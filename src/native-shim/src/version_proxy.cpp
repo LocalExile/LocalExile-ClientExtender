@@ -92,15 +92,6 @@ BOOL WINAPI GetFileVersionInfoExW(DWORD dwFlags, LPCWSTR lpwstrFilename, DWORD d
     return FALSE;
 }
 
-BOOL WINAPI GetFileVersionInfoW(LPCWSTR lptstrFilename, DWORD dwHandle, DWORD dwLen, LPVOID lpData) {
-    using Fn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
-    if (auto fn = resolve_real_export<Fn>("GetFileVersionInfoW")) {
-        return fn(lptstrFilename, dwHandle, dwLen, lpData);
-    }
-    SetLastError(ERROR_PROC_NOT_FOUND);
-    return FALSE;
-}
-
 DWORD WINAPI GetFileVersionInfoSizeA(LPCSTR lptstrFilename, LPDWORD lpdwHandle) {
     using Fn = DWORD(WINAPI*)(LPCSTR, LPDWORD);
     if (auto fn = resolve_real_export<Fn>("GetFileVersionInfoSizeA")) {
