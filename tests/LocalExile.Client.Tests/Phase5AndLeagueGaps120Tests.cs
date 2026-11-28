@@ -165,8 +165,8 @@ public sealed class Phase5AndLeagueGaps120Tests
     [Fact]
     public unsafe void Abi060_StructSizeOffsetsAndAll6Phase5SlotsRoundTripThroughNativeShimBridge()
     {
-        Assert.Equal("1.2.1", SdkVersion.Current);
-        Assert.Equal(new Version(1, 2, 1), SdkVersion.Parsed);
+        Assert.Equal("1.2.2", SdkVersion.Current);
+        Assert.Equal(new Version(1, 2, 2), SdkVersion.Parsed);
         Assert.Equal(0x00000600u, NativeShimConstants.AbiVersion);
         Assert.Equal(1168, sizeof(NmAbiTable));
 
@@ -310,9 +310,26 @@ public sealed class Phase5AndLeagueGaps120Tests
                 Path.GetFullPath(clientModsDir),
                 Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(clientDir, envModsDir: string.Empty)));
 
-            // 4. Explicit env override always wins:
+            // 4. Explicit env override always wins, and LECE_MODS_DIR takes precedence over NATIVEMODS_MODS_DIR:
             string explicitDir = Path.Combine(tempRoot, "CustomMods");
             Assert.Equal(explicitDir, NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: explicitDir));
+            string? prevLece = Environment.GetEnvironmentVariable("LECE_MODS_DIR");
+            string? prevNm = Environment.GetEnvironmentVariable("NATIVEMODS_MODS_DIR");
+            try
+            {
+                string leceDir = Path.Combine(tempRoot, "LeceMods");
+                string legacyEnvDir = Path.Combine(tempRoot, "LegacyEnvMods");
+                Environment.SetEnvironmentVariable("LECE_MODS_DIR", null);
+                Environment.SetEnvironmentVariable("NATIVEMODS_MODS_DIR", legacyEnvDir);
+                Assert.Equal(legacyEnvDir, NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: null));
+                Environment.SetEnvironmentVariable("LECE_MODS_DIR", leceDir);
+                Assert.Equal(leceDir, NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: null));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("LECE_MODS_DIR", prevLece);
+                Environment.SetEnvironmentVariable("NATIVEMODS_MODS_DIR", prevNm);
+            }
 
             // 5. Direct <hostDir>/Mods takes precedence over parent fallback when present:
             string directNestedMods = Path.Combine(nestedHostDir, "Mods");

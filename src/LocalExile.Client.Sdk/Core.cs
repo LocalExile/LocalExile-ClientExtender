@@ -8,18 +8,18 @@ using LocalExile.Client.Sdk.Raw;
 namespace LocalExile.Client.Sdk;
 
 /// <summary>
-/// Version constants and compatibility checks for the LocalExile NativeMods Client SDK.
+/// Version constants and compatibility checks for the LECE (LocalExile Client Extender) Client SDK.
 /// </summary>
 public static class SdkVersion
 {
     /// <summary>The current semantic version string of the Client SDK.</summary>
-    public const string Current = "1.2.1";
+    public const string Current = "1.2.2";
 
     /// <summary>The current binary/envelope wire protocol version.</summary>
     public const int ProtocolVersion = 1;
 
     /// <summary>The parsed major.minor.patch version of the Client SDK.</summary>
-    public static Version Parsed { get; } = new(1, 2, 1);
+    public static Version Parsed { get; } = new(1, 2, 2);
 
     /// <summary>
     /// Evaluates whether <see cref="Current"/> satisfies a simplified SemVer range string

@@ -13,7 +13,7 @@
 
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
-| [`SdkVersion`](#sdkversion) | `class` | `LocalExile.Client.Sdk` | Version constants and compatibility checks for the LocalExile NativeMods Client SDK. |
+| [`SdkVersion`](#sdkversion) | `class` | `LocalExile.Client.Sdk` | Version constants and compatibility checks for the LECE (LocalExile Client Extender) Client SDK. |
 | [`IClientMod`](#iclientmod) | `interface` | `LocalExile.Client.Sdk` | Entry point implemented by every managed LocalExile client mod assembly. |
 | [`ClientModManifest`](#clientmodmanifest) | `record` | `LocalExile.Client.Sdk` | Metadata describing a client mod, parsed from either a standalone client manifest or a LocalExile dual-side `mod.json`. |
 | [`IClientContext`](#iclientcontext) | `interface` | `LocalExile.Client.Sdk` | Per-mod host context passed to `Load`. |
@@ -31,7 +31,7 @@
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/Core.cs`
 
-Version constants and compatibility checks for the LocalExile NativeMods Client SDK.
+Version constants and compatibility checks for the LECE (LocalExile Client Extender) Client SDK.
 
 ```csharp
 public static class SdkVersion
@@ -41,7 +41,7 @@ public static class SdkVersion
 
 | Member | Summary |
 |---|---|
-| `public const string Current = "1.2.1"` | The current semantic version string of the Client SDK. |
+| `public const string Current = "1.2.2"` | The current semantic version string of the Client SDK. |
 | `public const int ProtocolVersion = 1` | The current binary/envelope wire protocol version. |
 
 **Properties:**

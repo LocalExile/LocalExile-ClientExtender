@@ -126,7 +126,7 @@ public static class NativeEntryPoint
     {
         string hostDir = ResolveHostDirectory();
         string logPath = ResolveLogPath(hostDir);
-        bool logToConsole = string.Equals(Environment.GetEnvironmentVariable("NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
+        bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
 
         void WriteLog(string level, string source, string message)
         {
@@ -238,15 +238,21 @@ public static class NativeEntryPoint
         return AppContext.BaseDirectory;
     }
 
+    private static string? GetEnvAlias(string primary, string legacy)
+    {
+        string? value = Environment.GetEnvironmentVariable(primary);
+        return !string.IsNullOrWhiteSpace(value) ? value : Environment.GetEnvironmentVariable(legacy);
+    }
+
     private static string ResolveLogPath(string hostDir)
     {
-        string? managedEnv = Environment.GetEnvironmentVariable("NATIVEMODS_MANAGED_LOG_PATH");
+        string? managedEnv = GetEnvAlias("LECE_MANAGED_LOG_PATH", "NATIVEMODS_MANAGED_LOG_PATH");
         if (!string.IsNullOrWhiteSpace(managedEnv))
         {
             return managedEnv;
         }
 
-        string? sharedEnv = Environment.GetEnvironmentVariable("NATIVEMODS_LOG_PATH");
+        string? sharedEnv = GetEnvAlias("LECE_LOG_PATH", "NATIVEMODS_LOG_PATH");
         if (!string.IsNullOrWhiteSpace(sharedEnv))
         {
             return sharedEnv;
@@ -261,7 +267,7 @@ public static class NativeEntryPoint
         Action<string, string, string> log)
     {
         List<string> candidates = [];
-        string? envDir = Environment.GetEnvironmentVariable("NATIVEMODS_ADDRESSES_DIR");
+        string? envDir = GetEnvAlias("LECE_ADDRESSES_DIR", "NATIVEMODS_ADDRESSES_DIR");
         if (!string.IsNullOrWhiteSpace(envDir))
         {
             candidates.Add(envDir);
@@ -313,7 +319,7 @@ public static class NativeEntryPoint
     }
 
     /// <summary>
-    /// Resolves the active client mods directory using <c>NATIVEMODS_MODS_DIR</c> when set, or probing
+    /// Resolves the active client mods directory using <c>LECE_MODS_DIR</c> / <c>NATIVEMODS_MODS_DIR</c> when set, or probing
     /// the self-contained client <c>Mods/</c> folder beside the game client first:
     /// <list type="number">
     /// <item><description><c>&lt;hostDir&gt;/Mods</c> (flat client layout where <c>LocalExile.Client.Host.dll</c> sits directly inside <c>Client/</c>)</description></item>
@@ -325,7 +331,7 @@ public static class NativeEntryPoint
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostDir);
 
-        string? configured = envModsDir ?? Environment.GetEnvironmentVariable("NATIVEMODS_MODS_DIR");
+        string? configured = envModsDir ?? GetEnvAlias("LECE_MODS_DIR", "NATIVEMODS_MODS_DIR");
         if (!string.IsNullOrWhiteSpace(configured))
         {
             return configured.Trim();

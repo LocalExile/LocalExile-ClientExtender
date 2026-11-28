@@ -359,13 +359,21 @@ public sealed class ClientHostRuntime : IDisposable
             return Path.Combine(options.ModsRootDirectory, ".merged-cache");
         }
 
-        string? envCache = Environment.GetEnvironmentVariable("NATIVEMODS_MERGED_CACHE_DIR");
+        string? envCache = Environment.GetEnvironmentVariable("LECE_MERGED_CACHE_DIR");
+        if (string.IsNullOrWhiteSpace(envCache))
+        {
+            envCache = Environment.GetEnvironmentVariable("NATIVEMODS_MERGED_CACHE_DIR");
+        }
         if (!string.IsNullOrWhiteSpace(envCache))
         {
             return envCache;
         }
 
-        string? envMods = Environment.GetEnvironmentVariable("NATIVEMODS_MODS_DIR");
+        string? envMods = Environment.GetEnvironmentVariable("LECE_MODS_DIR");
+        if (string.IsNullOrWhiteSpace(envMods))
+        {
+            envMods = Environment.GetEnvironmentVariable("NATIVEMODS_MODS_DIR");
+        }
         if (!string.IsNullOrWhiteSpace(envMods))
         {
             return Path.Combine(envMods, ".merged-cache");

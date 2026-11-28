@@ -9,14 +9,14 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <NoWarn>$(NoWarn);CA1711;CA1716;CA1720</NoWarn>
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
-    <VersionPrefix>1.2.1</VersionPrefix>
+    <VersionPrefix>1.2.2</VersionPrefix>
     <Authors>LocalExile Contributors</Authors>
-    <Product>LocalExile NativeMods</Product>
+    <Product>LECE (LocalExile Client Extender)</Product>
     <IsPackable>false</IsPackable>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/LocalExile/NativeMods</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/LocalExile/NativeMods</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/LocalExile/LocalExile-ClientExtender</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/LocalExile/LocalExile-ClientExtender</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>localexile;poe;nativemods;modding</PackageTags>
+    <PackageTags>localexile;poe;lece;nativemods;modding</PackageTags>
   </PropertyGroup>
 </Project>

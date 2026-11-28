@@ -1056,7 +1056,12 @@ void LiveEngineHooks::register_startup_disk_overlays(
         return wview_to_utf8(buf, n);
     };
 
-    if (get_env_str(L"NATIVEMODS_TRACE_FILES") == "1") {
+    auto get_env_alias = [&](const wchar_t* primary, const wchar_t* fallback) -> std::string {
+        std::string val = get_env_str(primary);
+        return val.empty() ? get_env_str(fallback) : val;
+    };
+
+    if (get_env_alias(L"LECE_TRACE_FILES", L"NATIVEMODS_TRACE_FILES") == "1") {
         g_trace_files.store(true, std::memory_order_relaxed);
     }
 
@@ -1099,8 +1104,8 @@ void LiveEngineHooks::register_startup_disk_overlays(
     };
 
     // 1. Auto-discover Client/Mods/<mod>/{files,client} (beside LocalExile.ClientHost.dll) first,
-    //    falling back to legacy Mods/Client layouts if present (lower priority than .merged-cache and NATIVEMODS_OVERLAY_DIR).
-    std::string mods_dir = get_env_str(L"NATIVEMODS_MODS_DIR");
+    //    falling back to legacy Mods/Client layouts if present (lower priority than .merged-cache and LECE_OVERLAY_DIR/NATIVEMODS_OVERLAY_DIR).
+    std::string mods_dir = get_env_alias(L"LECE_MODS_DIR", L"NATIVEMODS_MODS_DIR");
     if (mods_dir.empty() && !dll_dir_utf8.empty()) {
         const std::string local_mods = dll_dir_utf8 + "\\Mods";
         const std::string local_legacy_mods = local_mods + "\\Client";
@@ -1145,7 +1150,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
 
     // 1b. Auto-mount .merged-cache (merged .datc64 + generated StatDescriptions) with higher LIFO priority
     //     than individual mod loose directories so early table reads see merged rows from millisecond 0.
-    std::string merged_cache_dir = get_env_str(L"NATIVEMODS_MERGED_CACHE_DIR");
+    std::string merged_cache_dir = get_env_alias(L"LECE_MERGED_CACHE_DIR", L"NATIVEMODS_MERGED_CACHE_DIR");
     if (merged_cache_dir.empty() && !mods_dir.empty()) {
         merged_cache_dir = mods_dir + "\\.merged-cache";
     }
@@ -1157,8 +1162,8 @@ void LiveEngineHooks::register_startup_disk_overlays(
         }
     }
 
-    // 2. Explicit NATIVEMODS_OVERLAY_DIR (semicolon-separated, registered last = highest disk LIFO priority!).
-    const std::string env_ov = get_env_str(L"NATIVEMODS_OVERLAY_DIR");
+    // 2. Explicit LECE_OVERLAY_DIR / NATIVEMODS_OVERLAY_DIR (semicolon-separated, registered last = highest disk LIFO priority!).
+    const std::string env_ov = get_env_alias(L"LECE_OVERLAY_DIR", L"NATIVEMODS_OVERLAY_DIR");
     if (!env_ov.empty()) {
         size_t pos = 0;
         while (pos < env_ov.size()) {

@@ -1,4 +1,4 @@
-**NativeMods 3.29 Wiki (`1.2.0`)**
+**LECE (LocalExile Client Extender) Wiki (`1.2.2`)**
 
 - **Home**
   - [Documentation Home](README.md)

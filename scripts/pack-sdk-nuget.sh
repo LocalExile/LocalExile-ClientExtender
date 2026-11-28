@@ -71,7 +71,7 @@ PROJECTS=(
   "${REPO_ROOT}/src/LocalExile.Client.ServerBridge/LocalExile.Client.ServerBridge.csproj"
 )
 
-echo "Packing LocalExile NativeMods NuGet packages (${CONFIGURATION}) -> ${OUTPUT_DIR}"
+echo "Packing LECE (LocalExile Client Extender) NuGet packages (${CONFIGURATION}) -> ${OUTPUT_DIR}"
 for proj in "${PROJECTS[@]}"; do
   echo "  -> dotnet pack $(basename "${proj}")"
   dotnet pack "${proj}" "${PACK_ARGS[@]}"
