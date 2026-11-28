@@ -88,6 +88,28 @@ grep -q "nm_get_abi_table" <<< "${SHIM_PE}"
 grep -q "nm_register_file_overlay_dir" <<< "${SHIM_PE}"
 grep -q "nm_audio_play_ogg" <<< "${SHIM_PE}"
 grep -q "nm_ui_create_window" <<< "${SHIM_PE}"
-grep -q "GetFileVersionInfoSizeW" <<< "${VER_PE}"
+for ver_export in \
+    GetFileVersionInfoA \
+    GetFileVersionInfoByHandle \
+    GetFileVersionInfoExA \
+    GetFileVersionInfoExW \
+    GetFileVersionInfoSizeA \
+    GetFileVersionInfoSizeExA \
+    GetFileVersionInfoSizeExW \
+    GetFileVersionInfoSizeW \
+    GetFileVersionInfoW \
+    VerFindFileA \
+    VerFindFileW \
+    VerInstallFileA \
+    VerInstallFileW \
+    VerLanguageNameA \
+    VerLanguageNameW \
+    VerQueryValueA \
+    VerQueryValueW; do
+    if ! grep -qw "${ver_export}" <<< "${VER_PE}"; then
+        echo "ERROR: version.dll is missing required export: ${ver_export}" >&2
+        exit 1
+    fi
+done
 
 echo "==> Win64 build & staging complete: ${STAGE_DIR}"

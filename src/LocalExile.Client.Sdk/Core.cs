@@ -13,13 +13,13 @@ namespace LocalExile.Client.Sdk;
 public static class SdkVersion
 {
     /// <summary>The current semantic version string of the Client SDK.</summary>
-    public const string Current = "1.2.0";
+    public const string Current = "1.2.1";
 
     /// <summary>The current binary/envelope wire protocol version.</summary>
     public const int ProtocolVersion = 1;
 
     /// <summary>The parsed major.minor.patch version of the Client SDK.</summary>
-    public static Version Parsed { get; } = new(1, 2, 0);
+    public static Version Parsed { get; } = new(1, 2, 1);
 
     /// <summary>
     /// Evaluates whether <see cref="Current"/> satisfies a simplified SemVer range string
@@ -265,7 +265,8 @@ public sealed record ClientModManifest(
         string sdkRange = GetString(clientSection, "sdkVersionRange")
             ?? GetString(root, "sdkVersionRange")
             ?? "*";
-        string? assembly = GetString(clientSection, "assembly") ?? GetString(root, "assembly");
+        // For dual-side manifests (nativeClient present), root "assembly" is the server DLL; never fall back to it for the client half.
+        string? assembly = GetString(clientSection, "assembly");
         string? payloadDir = GetString(clientSection, "payloadDir") ?? GetString(root, "payloadDir");
         IReadOnlyList<string> depends;
         if (hasNativeClient && TryGetStringList(clientSection, "depends", out List<string> clientDepends))
