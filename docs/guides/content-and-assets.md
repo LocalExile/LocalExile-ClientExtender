@@ -15,9 +15,9 @@ NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.Cli
 ### Overlay Precedence (Highest Wins)
 
 1. Managed `IFileOverlayService`: `VirtualFile` (default priority `100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`).
-2. **`Mods/Client/.merged-cache/` (`t=0` Auto-Mount in `1.0.0`):** `ClientHostRuntime` automatically mounts `Mods/Client/.merged-cache/` (`Data/*.datc64` and generated `Metadata/StatDescriptions/*_custom_stats.txt`) before any client mod loads, parses `content-row-map.json` onto `context.Game.Content.RowMap` (excluding `content-row-map.json` itself from game file overlays), and advertises `ContentRowMapDigest` in `ClientHandshake`.
+2. **`Client/Mods/.merged-cache/` (`t=0` Auto-Mount in `1.0.0`):** Both the native shim (`t=0` before CoreCLR boots) and `ClientHostRuntime` automatically mount `Client/Mods/.merged-cache/` (`Data/*.datc64` and generated `Metadata/StatDescriptions/*_custom_stats.txt`) before any client mod loads, parse `content-row-map.json` onto `context.Game.Content.RowMap` (excluding `content-row-map.json` itself from game file overlays), and advertise `ContentRowMapDigest` in `ClientHandshake`.
 3. `NATIVEMODS_OVERLAY_DIR` environment variable (semicolon-separated directories, e.g., `dist/maxwell-assets;dist/siphon-assets` — active from millisecond 0 before CoreCLR boots).
-4. Auto-discovered `<NATIVEMODS_MODS_DIR>/<mod>/{client,files}` (or `<dll_dir>\Mods\Client\<mod>\{client,files}`).
+4. Auto-discovered `<NATIVEMODS_MODS_DIR>/<mod>/{files,client}` (or `<ClientDir>\Mods\<mod>\{files,client}` directly beside `LocalExile.ClientHost.dll`, with legacy `Mods\Client` fallback).
 
 > **Diagnostic Env Vars:** Set `NATIVEMODS_TRACE_FILES=1` to trace `mods/` and `.dat` lookups in `nativemods-shim.log`, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
@@ -183,7 +183,7 @@ int sfx = audio.PlayEvent("event:/UI/ButtonClick", volume: 1.0f);
 
 ## 3. Multi-Mod Declarative `.datpatch.json` Merging, Custom Stats & `content-row-map.json` (`1.0.0`)
 
-Instead of shipping conflicting whole-file `.datc64` binaries in `nativeClient.replaces`, `1.0.0` content mods declare **`nativeClient.datPatches`** (e.g., `client/patches/<mod>.datpatch.json`). Multiple mods can touch the **exact same `.datc64` tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `Mods`, dead `Stats` slots, etc.) and compose deterministically into **`Mods/Client/.merged-cache/`** via **`DatPatchMerger`** (`LocalExile.Client.AssetPipeline.Dat64`, bundled with the 3.29.3d `poe-dat-schema` via `Dat64SchemaRegistry`).
+Instead of shipping conflicting whole-file `.datc64` binaries in `nativeClient.replaces`, `1.0.0` content mods declare **`nativeClient.datPatches`** (e.g., `client/patches/<mod>.datpatch.json`). Multiple mods can touch the **exact same `.datc64` tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `Mods`, dead `Stats` slots, etc.) and compose deterministically into **`Client/Mods/.merged-cache/`** via **`DatPatchMerger`** (`LocalExile.Client.AssetPipeline.Dat64`, bundled with the 3.29.3d `poe-dat-schema` via `Dat64SchemaRegistry`).
 
 ### What `.datpatch.json` Supports
 
@@ -206,7 +206,7 @@ dotnet run --project src/LocalExile.Client.Cli -- validate \
 # 2. Merge into deterministic .merged-cache/ + content-row-map.json against stock 3.29.3d Bundles2
 dotnet run --project src/LocalExile.Client.Cli -- merge \
   --stock /path/to/LocalExile/Client \
-  --out ./Mods/Client/.merged-cache \
+  --out ./Client/Mods/.merged-cache \
   examples/DualMod.ContentPackDemo/ModAlpha.AetherRelics \
   examples/DualMod.ContentPackDemo/ModBeta.StackMastery
 ```
@@ -215,7 +215,7 @@ dotnet run --project src/LocalExile.Client.Cli -- merge \
 
 - **Client side (`LocalExile.Client.Sdk`):** `ClientHostRuntime` mounts `.merged-cache/` at `t=0` and exposes `context.Game.Content.RowMap`, `context.Game.Content.ContentRowMapDigest`, and `context.Game.Content.TryResolveRow(table, key, out ContentRowEntry? entry)`.
 - **Server side (`LocalExile.Client.ServerBridge`):** Call `ServerContentRowMap.TryLoadAndBind(bridge, mergedCacheDir)` to resolve `(table, entryKey) -> { RowIndex, Hash32, Hash16, StockId }` and verify every client's `ClientHandshake.ContentRowMapDigest` automatically (emitting `ClientBridgeHost.ContentRowMapDigestMismatch` on drift).
-- **Waypoint installer (`LocalExile.Client.Waypoint`):** `WaypointModInstaller.Install` / `Uninstall` automatically builds, rebuilds, and cleans up `Mods/Client/.merged-cache/` whenever installed mods declare `nativeClient.datPatches`, recording `DeploymentLedger.MergedCacheDigest`.
+- **Waypoint installer (`LocalExile.Client.Waypoint`):** `WaypointModInstaller.Install` / `Uninstall` automatically builds, rebuilds, and cleans up `Client/Mods/.merged-cache/` whenever installed mods declare `nativeClient.datPatches`, recording `DeploymentLedger.MergedCacheDigest`.
 
 ---
 
@@ -335,7 +335,7 @@ if (!report.IsValid)
     throw new InvalidOperationException(string.Join('\n', report.Errors));
 
 var installer = new WaypointModInstaller();
-// Automatically builds/rebuilds Mods/Client/.merged-cache/ + content-row-map.json when datPatches are declared:
+// Automatically builds/rebuilds Client/Mods/.merged-cache/ + content-row-map.json when datPatches are declared:
 InstallAuditReport audit = installer.Install(packageDir, localExileRoot, new InstallOptions
 {
     PackClientBundle = true,

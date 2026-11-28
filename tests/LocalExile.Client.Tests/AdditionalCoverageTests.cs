@@ -84,7 +84,7 @@ public sealed class AdditionalCoverageTests
         Assert.Equal("flat-client.Client.dll", flat.Assembly);
 
         // Also verify data-only dual-side mod (root server "assembly", no nativeClient.assembly)
-        // never falls back to the server assembly name, plus bundleSha256 & Mods/Client/<id>/files/ fallback.
+        // never falls back to the server assembly name, plus bundleSha256 & Client/Mods/<id>/files/ fallback.
         string tempModDir = Path.Combine(Path.GetTempPath(), $"nm-wp-layout-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(tempModDir, "files", "metadata", "ui", "mods", "wp"));
         try

@@ -312,7 +312,7 @@ RUN_LOG_DIR="${LOG_DIR}/${RUN_ID}"
 
 HOST_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host")"
 ADDR_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/addresses")"
-MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods/Client")"
+MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods")"
 MAXWELL_OVERLAY_WINE="$(to_wine_path "${STAGE_DIR}/overlay-maxwell")"
 SIPHON_OVERLAY_WINE="$(to_wine_path "${STAGE_DIR}/overlay-siphon")"
 LOG_PATH_WINE="$(to_wine_path "${SHIM_LOG_LINUX}")"
@@ -395,13 +395,13 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     if [[ "${ENABLE_MAXWELL}" -eq 1 ]]; then
         echo "    ${step}. Copy ${MAXWELL_ASSETS_DIR} -> ${STAGE_DIR}/overlay-maxwell (MtxTypes/MtxTypeGameSpecific/Pet + 3D/audio)"
         step=$((step + 1))
-        echo "    ${step}. Stage Maxwell client mod -> ${STAGE_DIR}/host/Mods/Client/maxwell & server mod -> ${STAGE_DIR}/server-mods/maxwell"
+        echo "    ${step}. Stage Maxwell client mod -> ${STAGE_DIR}/host/Mods/maxwell & server mod -> ${STAGE_DIR}/server-mods/maxwell"
         step=$((step + 1))
     fi
     if [[ "${ENABLE_SIPHON}" -eq 1 ]]; then
         echo "    ${step}. Copy ${SIPHON_ASSETS_DIR} -> ${STAGE_DIR}/overlay-siphon (BaseItemTypes/ItemVisualIdentity/CurrencyItems + icons/.it)"
         step=$((step + 1))
-        echo "    ${step}. Stage Siphon client mod -> ${STAGE_DIR}/host/Mods/Client/siphon & server mod -> ${STAGE_DIR}/server-mods/siphon"
+        echo "    ${step}. Stage Siphon client mod -> ${STAGE_DIR}/host/Mods/siphon & server mod -> ${STAGE_DIR}/server-mods/siphon"
         step=$((step + 1))
     fi
     if [[ "${MODE}" == "proxy" ]]; then
@@ -632,7 +632,7 @@ stage_dual_mod() {
     local server_bin_dir="$5"
     local overlay_stage="$6"
 
-    local client_stage="${STAGE_DIR}/host/Mods/Client/${mod_id}"
+    local client_stage="${STAGE_DIR}/host/Mods/${mod_id}"
     local server_stage="${STAGE_DIR}/server-mods/${mod_id}"
     mkdir -p "${overlay_stage}" "${client_stage}" "${server_stage}"
 

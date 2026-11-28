@@ -54,11 +54,11 @@
 | [`ItemBaseDeclaration`](#itembasedeclaration) | `record` | `LocalExile.Client.Sdk.Extend` | Declares a new append-only item base riding an existing compiled `ItemClasses` enum value. |
 | [`WorldObjectDeclaration`](#worldobjectdeclaration) | `record` | `LocalExile.Client.Sdk.Extend` | Declares a new server-creatable world object type using one of the 8 carrier dat tables (for example `MiscObjects`). |
 | [`ObjectOverlayDeclaration`](#objectoverlaydeclaration) | `record` | `LocalExile.Client.Sdk.Extend` | Declares an inline `.ot` or `.it` overlay text file. |
-| [`ContentRowEntry`](#contentrowentry) | `record` | `LocalExile.Client.Sdk.Extend` | Recorded row assignment and hash metadata for a single merged `.datc64` content entry loaded from `Mods/Client/.merged-cache/content-row-map.json`. |
+| [`ContentRowEntry`](#contentrowentry) | `record` | `LocalExile.Client.Sdk.Extend` | Recorded row assignment and hash metadata for a single merged `.datc64` content entry loaded from `Client/Mods/.merged-cache/content-row-map.json`. |
 | [`ContentTableMap`](#contenttablemap) | `record` | `LocalExile.Client.Sdk.Extend` | Per-table merged row counts, SHA-256 checksum, and symbolic key map recorded in `content-row-map.json`. |
 | [`ContentGeneratedOverlay`](#contentgeneratedoverlay) | `record` | `LocalExile.Client.Sdk.Extend` | Metadata for a generated Route A text overlay (such as `Metadata/StatDescriptions/<mod>_custom_stats.txt`) emitted alongside merged `.datc64` files in `.merged-cache/`. |
 | [`ContentRowMap`](#contentrowmap) | `record` | `LocalExile.Client.Sdk.Extend` | Deterministic `content-row-map.json` manifest shared between the client host (`IContentRegistry`) and `ServerBridge` so both sides resolve identical `(table, entryKey)` row indices, hashes, and handshake digests. |
-| [`IContentRegistry`](#icontentregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes the live `content-row-map.json` mounted at `t=0` from `Mods/Client/.merged-cache/`. |
+| [`IContentRegistry`](#icontentregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes the live `content-row-map.json` mounted at `t=0` from `Client/Mods/.merged-cache/`. |
 | [`ModEnvelope`](#modenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Self-delimiting cross-side message envelope transported over HostRuleset (`0x2c9`/`0x2ca`), reserved opcodes (`0x2fc+`), or the chat fallback (`##NM` / `/nm`). |
 | [`InstalledClientModInfo`](#installedclientmodinfo) | `record` | `LocalExile.Client.Sdk.Protocol` | Summary of an installed client mod reported by the client host during handshake negotiation. |
 | [`ClientHandshake`](#clienthandshake) | `record` | `LocalExile.Client.Sdk.Protocol` | Handshake sent from the client host to the LocalExile server upon entering an area or connecting. |
@@ -1105,7 +1105,7 @@ public sealed record ObjectOverlayDeclaration(string VirtualPath, string Content
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Extend` · **Source:** `LocalExile.Client.Sdk/Extend/ExtendRegistries.cs`
 
-Recorded row assignment and hash metadata for a single merged `.datc64` content entry loaded from `Mods/Client/.merged-cache/content-row-map.json`.
+Recorded row assignment and hash metadata for a single merged `.datc64` content entry loaded from `Client/Mods/.merged-cache/content-row-map.json`.
 
 ```csharp
 public sealed record ContentRowEntry
@@ -1178,7 +1178,7 @@ public sealed record ContentRowMap
 | Member | Summary |
 |---|---|
 | `public const int CurrentSchemaVersion = 1` | Current JSON schema version for `content-row-map.json`. |
-| `public const string FileName = "content-row-map.json"` | Canonical filename stored inside `Mods/Client/.merged-cache/`. |
+| `public const string FileName = "content-row-map.json"` | Canonical filename stored inside `Client/Mods/.merged-cache/`. |
 
 **Properties:**
 
@@ -1205,7 +1205,7 @@ public sealed record ContentRowMap
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Extend` · **Source:** `LocalExile.Client.Sdk/Extend/ExtendRegistries.cs`
 
-Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes the live `content-row-map.json` mounted at `t=0` from `Mods/Client/.merged-cache/`.
+Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes the live `content-row-map.json` mounted at `t=0` from `Client/Mods/.merged-cache/`.
 
 ```csharp
 public interface IContentRegistry
@@ -1215,7 +1215,7 @@ public interface IContentRegistry
 
 | Property | Summary |
 |---|---|
-| `ContentRowMap? RowMap { get; }` | Live `ContentRowMap` parsed from `Mods/Client/.merged-cache/content-row-map.json` at `t=0`, or `null` if none is mounted. |
+| `ContentRowMap? RowMap { get; }` | Live `ContentRowMap` parsed from `Client/Mods/.merged-cache/content-row-map.json` at `t=0`, or `null` if none is mounted. |
 | `string? ContentRowMapDigest { get; }` | SHA-256 digest of the mounted `RowMap` advertised in `ClientHandshake`, or `null` if no merged cache is mounted. |
 | `IReadOnlyList<DatRowDeclaration> DatRows { get; }` | All declared append-only dat table rows. |
 | `IReadOnlyList<ItemBaseDeclaration> ItemBases { get; }` | All declared item base definitions. |

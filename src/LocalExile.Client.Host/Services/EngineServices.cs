@@ -16,7 +16,7 @@ using LocalExile.Client.Sdk.Raw;
 namespace LocalExile.Client.Host.Services;
 
 /// <summary>
-/// Result of mounting a Waypoint-built <c>Mods/Client/.merged-cache/</c> directory into <see cref="FileOverlayService"/>
+/// Result of mounting a Waypoint-built <c>Client/Mods/.merged-cache/</c> directory into <see cref="FileOverlayService"/>
 /// and <see cref="ContentRegistry"/> at <c>t=0</c> startup.
 /// </summary>
 public sealed record MergedCacheMountResult(
@@ -107,7 +107,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     }
 
     /// <summary>
-    /// Detects and mounts a <c>Mods/Client/.merged-cache/</c> directory at <c>t=0</c>: registers all merged
+    /// Detects and mounts a <c>Client/Mods/.merged-cache/</c> directory at <c>t=0</c>: registers all merged
     /// <c>.datc64</c> tables and Route A <c>Metadata/StatDescriptions/*.txt</c> overlays (excluding metadata
     /// <c>content-row-map.json</c> from game file overlays) and parses <c>content-row-map.json</c> into
     /// <paramref name="contentRegistry"/> when provided.
@@ -1950,7 +1950,7 @@ public sealed class ContentRegistry(FileOverlayService files) : IContentRegistry
     /// <inheritdoc/>
     public IReadOnlyList<ObjectOverlayDeclaration> Overlays { get { lock (_gate) { return [.. _overlays]; } } }
 
-    /// <summary>Sets or replaces the live <see cref="ContentRowMap"/> loaded from <c>Mods/Client/.merged-cache/content-row-map.json</c>.</summary>
+    /// <summary>Sets or replaces the live <see cref="ContentRowMap"/> loaded from <c>Client/Mods/.merged-cache/content-row-map.json</c>.</summary>
     public void SetRowMap(ContentRowMap? rowMap) => Volatile.Write(ref _rowMap, rowMap);
 
     /// <summary>Loads a <see cref="ContentRowMap"/> from a <c>content-row-map.json</c> file on disk and binds it as the live <see cref="RowMap"/>.</summary>

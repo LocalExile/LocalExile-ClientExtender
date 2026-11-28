@@ -431,11 +431,11 @@ public sealed record KeybindEntry(
     bool SuppressGameInput = false);
 
 /// <summary>
-/// Centralized mod keybind registry persisted to <c>Mods/Client/keybinds.json</c> with conflict detection.
+/// Centralized mod keybind registry persisted to <c>Client/Mods/keybinds.json</c> with conflict detection.
 /// </summary>
 public interface IKeybindRegistry
 {
-    /// <summary>File path where user keybind overrides are persisted (typically <c>Mods/Client/keybinds.json</c>).</summary>
+    /// <summary>File path where user keybind overrides are persisted (typically <c>Client/Mods/keybinds.json</c>).</summary>
     string ConfigPath { get; }
 
     /// <summary>Snapshot of all currently registered keybinds.</summary>
@@ -499,7 +499,7 @@ public interface IInputService
     /// <summary>Latest observed cursor position in client coordinates.</summary>
     (int X, int Y) MousePosition { get; }
 
-    /// <summary>Centralized keybind registry persisted to <c>Mods/Client/keybinds.json</c>.</summary>
+    /// <summary>Centralized keybind registry persisted to <c>Client/Mods/keybinds.json</c>.</summary>
     IKeybindRegistry Keybinds { get; }
 
     /// <summary>

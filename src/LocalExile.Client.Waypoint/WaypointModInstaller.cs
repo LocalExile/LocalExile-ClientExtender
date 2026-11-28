@@ -16,10 +16,10 @@ public sealed record InstallOptions
     /// <summary>Current NativeMods Client SDK version used to check <c>nativeClient.sdkVersionRange</c>.</summary>
     public SemVer? CurrentSdkVersion { get; init; }
 
-    /// <summary>Whether to also pack <c>client/</c> into a deterministic <c>.bundle.bin</c> + <c>manifest.json</c> under <c>Mods/Client/&lt;id&gt;/</c>.</summary>
+    /// <summary>Whether to also pack <c>client/</c> into a deterministic <c>.bundle.bin</c> + <c>manifest.json</c> under <c>Client/Mods/&lt;id&gt;/</c>.</summary>
     public bool PackClientBundle { get; init; } = true;
 
-    /// <summary>Whether to also deploy loose UTF-16LE BOM CRLF text overlays under <c>Mods/Client/&lt;id&gt;/files/</c>.</summary>
+    /// <summary>Whether to also deploy loose UTF-16LE BOM CRLF text overlays under <c>Client/Mods/&lt;id&gt;/files/</c>.</summary>
     public bool DeployLooseOverlays { get; init; } = true;
 
     /// <summary>When false, cross-mod conflicts abort installation rather than warning.</summary>
@@ -33,7 +33,7 @@ public sealed record InstallOptions
 
     /// <summary>
     /// Optional stock PoE 3.29 client or <c>Data/</c> directory used by <see cref="DatPatchMerger"/>
-    /// to build <c>Mods/Client/.merged-cache/</c> when installed mods declare <c>nativeClient.datPatches</c>.
+    /// to build <c>Client/Mods/.merged-cache/</c> when installed mods declare <c>nativeClient.datPatches</c>.
     /// When omitted, <see cref="WaypointModInstaller"/> checks <c>&lt;localExileRoot&gt;/Client</c> automatically.
     /// </summary>
     public string? StockClientDirectory { get; init; }
@@ -45,13 +45,13 @@ public sealed record InstallOptions
     public IDat64Source? Dat64Source { get; init; }
 
     /// <summary>
-    /// Whether to deterministically build or update <c>Mods/Client/.merged-cache/</c> whenever installed mods
+    /// Whether to deterministically build or update <c>Client/Mods/.merged-cache/</c> whenever installed mods
     /// declare <c>nativeClient.datPatches</c> and a stock <c>.datc64</c> source is available (default <c>true</c>).
     /// </summary>
     public bool RebuildMergedCache { get; init; } = true;
 }
 
-/// <summary>Result of rebuilding <c>Mods/Client/.merged-cache/</c> via <see cref="DatPatchMerger"/>.</summary>
+/// <summary>Result of rebuilding <c>Client/Mods/.merged-cache/</c> via <see cref="DatPatchMerger"/>.</summary>
 public sealed record MergedCacheBuildResult(
     bool Built,
     string MergedCacheDirectory,
@@ -67,7 +67,7 @@ public sealed record DeployedFileRecord(
     [property: JsonPropertyName("sha256")] string Sha256,
     [property: JsonPropertyName("sizeBytes")] long SizeBytes);
 
-/// <summary>Deployment record for one installed dual-side mod in <c>Mods/Client/.nativemods-ledger.json</c>.</summary>
+/// <summary>Deployment record for one installed dual-side mod in <c>Client/Mods/.nativemods-ledger.json</c>.</summary>
 public sealed record InstalledDualModRecord(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("name")] string Name,
@@ -88,7 +88,7 @@ public sealed record InstalledDualModRecord(
     [property: JsonPropertyName("files")] IReadOnlyList<DeployedFileRecord> Files,
     [property: JsonPropertyName("datPatches")] IReadOnlyList<string>? DatPatches = null);
 
-/// <summary>Persistent deployment ledger stored at <c>&lt;serverRoot&gt;/Mods/Client/.nativemods-ledger.json</c>.</summary>
+/// <summary>Persistent deployment ledger stored at <c>&lt;localExileRoot&gt;/Client/Mods/.nativemods-ledger.json</c>.</summary>
 public sealed record DeploymentLedger(
     [property: JsonPropertyName("schemaVersion")] int SchemaVersion,
     [property: JsonPropertyName("updatedUtc")] DateTimeOffset UpdatedUtc,
@@ -203,7 +203,7 @@ public sealed record UninstallResult(
 
 /// <summary>
 /// Installs, upgrades, audits, and cleanly uninstalls dual-side mods into a LocalExile checkout's
-/// <c>Mods/Binaries/&lt;id&gt;/</c> and <c>Mods/Client/&lt;id&gt;/</c> directories.
+/// <c>Mods/Binaries/&lt;id&gt;/</c> and <c>Client/Mods/&lt;id&gt;/</c> directories.
 /// Never touches stock client files (<c>Client/Game.exe</c>, <c>Client/Content.ggpk</c>, <c>Client/Bundles2/</c>).
 /// </summary>
 public sealed class WaypointModInstaller
@@ -216,7 +216,7 @@ public sealed class WaypointModInstaller
         Path.Combine(localExileRoot, "Mods", "Binaries");
 
     public static string GetClientModsRoot(string localExileRoot) =>
-        Path.Combine(localExileRoot, "Mods", "Client");
+        Path.Combine(localExileRoot, "Client", "Mods");
 
     public static string GetMergedCacheDirectory(string localExileRoot) =>
         Path.Combine(GetClientModsRoot(localExileRoot), MergedCacheDirectoryName);
@@ -480,7 +480,7 @@ public sealed class WaypointModInstaller
                 try { Directory.Delete(serverStaging, recursive: true); } catch { }
         }
 
-        // 2. Deploy client half cleanly into Mods/Client/<id>/ (never touching Client/ stock files)
+        // 2. Deploy client half cleanly into Client/Mods/<id>/ (never touching stock Client/ game files)
         string? deployedBundleFile = null;
         if (manifest.NativeClient is { } nc && clientTarget is not null)
         {
@@ -545,7 +545,7 @@ public sealed class WaypointModInstaller
 
         updatedMods = updatedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase).ToList();
 
-        // 5. Deterministically build/update Mods/Client/.merged-cache/ when installed mods declare datPatches
+        // 5. Deterministically build/update Client/Mods/.merged-cache/ when installed mods declare datPatches
         string? mergedCacheDigest = ledger.MergedCacheDigest;
         DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
         if (options.RebuildMergedCache)
@@ -570,7 +570,7 @@ public sealed class WaypointModInstaller
     }
 
     /// <summary>
-    /// Deterministically rebuilds <c>Mods/Client/.merged-cache/</c> from all currently installed mods'
+    /// Deterministically rebuilds <c>Client/Mods/.merged-cache/</c> from all currently installed mods'
     /// declared <c>datPatches</c> using <paramref name="source"/> and updates the ledger's recorded digest.
     /// </summary>
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Uniform instance service API for Waypoint DI/composition.")]
@@ -593,7 +593,7 @@ public sealed class WaypointModInstaller
     }
 
     /// <summary>
-    /// Deterministically rebuilds <c>Mods/Client/.merged-cache/</c> from all currently installed mods'
+    /// Deterministically rebuilds <c>Client/Mods/.merged-cache/</c> from all currently installed mods'
     /// declared <c>datPatches</c> using stock tables in <paramref name="stockClientDirectory"/> and updates the ledger.
     /// </summary>
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Uniform instance service API for Waypoint DI/composition.")]
@@ -605,7 +605,7 @@ public sealed class WaypointModInstaller
     }
 
     /// <summary>
-    /// Cleanly uninstalls a dual-side mod from both <c>Mods/Binaries/&lt;id&gt;/</c> and <c>Mods/Client/&lt;id&gt;/</c>,
+    /// Cleanly uninstalls a dual-side mod from both <c>Mods/Binaries/&lt;id&gt;/</c> and <c>Client/Mods/&lt;id&gt;/</c>,
     /// removes it from <c>mod-state.txt</c> and the deployment ledger, updates or cleans <c>.merged-cache/</c>,
     /// and never touches stock client files.
     /// </summary>
@@ -614,7 +614,7 @@ public sealed class WaypointModInstaller
         Uninstall(modId, localExileRoot, options: null);
 
     /// <summary>
-    /// Cleanly uninstalls a dual-side mod and rebuilds (or removes) <c>Mods/Client/.merged-cache/</c> using
+    /// Cleanly uninstalls a dual-side mod and rebuilds (or removes) <c>Client/Mods/.merged-cache/</c> using
     /// optional stock source settings from <paramref name="options"/>.
     /// </summary>
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Uniform instance service API for Waypoint DI/composition.")]
@@ -772,7 +772,7 @@ public sealed class WaypointModInstaller
         string clientStaging,
         InstallOptions options)
     {
-        // Copy mod.json into Mods/Client/<id>/ so the managed client host can inspect manifest + RawAccess flags
+        // Copy mod.json into Client/Mods/<id>/ so the managed client host can inspect manifest + RawAccess flags
         File.Copy(Path.Combine(packageDir, "mod.json"), Path.Combine(clientStaging, "mod.json"), overwrite: true);
 
         // Copy client assembly if shipped in package root (or Client/)

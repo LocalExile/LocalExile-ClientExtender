@@ -47,7 +47,7 @@ public sealed class Phase3ContentAndRowMap100Tests
     public async Task HostT0AutoMount_MountsMergedCacheBeforeModLoadsAndExposesContentRowMap()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"nativemods-t0-cache-{Guid.NewGuid():N}");
-        string modsRoot = Path.Combine(tempRoot, "Mods", "Client");
+        string modsRoot = Path.Combine(tempRoot, "Client", "Mods");
         string mergedCache = Path.Combine(modsRoot, ".merged-cache");
         Directory.CreateDirectory(Path.Combine(mergedCache, "Data"));
         Directory.CreateDirectory(Path.Combine(mergedCache, "Metadata", "StatDescriptions"));
@@ -223,7 +223,7 @@ public sealed class Phase3ContentAndRowMap100Tests
     public async Task ClientHostAndServerContentRowMap_EndToEndHandshakeAdvertisesMountedDigest()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"nativemods-e2e-rowmap-{Guid.NewGuid():N}");
-        string mergedCache = Path.Combine(tempRoot, "Mods", "Client", ".merged-cache");
+        string mergedCache = Path.Combine(tempRoot, "Client", "Mods", ".merged-cache");
         Directory.CreateDirectory(mergedCache);
 
         try

@@ -1740,7 +1740,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         return 0;
     }
 
-    // Register startup disk overlay directories (NATIVEMODS_OVERLAY_DIR + Mods/Client/*/{client,files})
+    // Register startup disk overlay directories (NATIVEMODS_OVERLAY_DIR + Client/Mods/*/{files,client} + .merged-cache)
     // and immediately arm all live FileSystem, UI-root, Chat, and Ruleset 0x2c9 hooks BEFORE CoreCLR
     // boots so early .datc64/.ot/.ao/.ui reads are intercepted from millisecond 0!
     {

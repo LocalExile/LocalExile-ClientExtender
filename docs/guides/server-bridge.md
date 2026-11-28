@@ -212,13 +212,13 @@ string? customName = LocalExileItemAffixService.GetGatewayItemCustomName(namedIt
 
 ### `content-row-map.json` Handshake Verification (`ServerContentRowMap`)
 
-When multiple content mods share `.datc64` tables via `DatPatchMerger` (`Mods/Client/.merged-cache/`), bind the merged cache on your server mod so row indices, `HASH32`/`HASH16` IDs, and dead `Stats` stock IDs stay synchronized between client and server:
+When multiple content mods share `.datc64` tables via `DatPatchMerger` (`Client/Mods/.merged-cache/`), bind the merged cache on your server mod so row indices, `HASH32`/`HASH16` IDs, and dead `Stats` stock IDs stay synchronized between client and server:
 
 ```csharp
 using LocalExile.Client.ServerBridge;
 
-// 1. Load Mods/Client/.merged-cache/content-row-map.json and bind its SHA-256 digest onto ClientBridgeHost:
-ServerContentRowMap? rowMap = ServerContentRowMap.TryLoadAndBind(bridge, Path.Combine(localExileRoot, "Mods", "Client", ".merged-cache"));
+// 1. Load Client/Mods/.merged-cache/content-row-map.json and bind its SHA-256 digest onto ClientBridgeHost:
+ServerContentRowMap? rowMap = ServerContentRowMap.TryLoadAndBind(bridge, Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache"));
 
 // 2. React if a connected client has a stale or mismatched .merged-cache/:
 bridge.ContentRowMapDigestMismatch += (session, expectedDigest, actualDigest) =>

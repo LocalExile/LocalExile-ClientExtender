@@ -86,7 +86,7 @@ if [[ ! -d "${DIST_DIR}" ]]; then
 fi
 
 DIST_DIR="$(cd "${DIST_DIR}" && pwd)"
-for req in LocalExile.ClientHost.dll version.dll hostfxr.dll coreclr.dll LocalExile.Client.Host.dll LocalExile.Client.Host.runtimeconfig.json addresses/3.29.3d.json Mods/Client/harvest-garden/harvest-garden.Client.dll; do
+for req in LocalExile.ClientHost.dll version.dll hostfxr.dll coreclr.dll LocalExile.Client.Host.dll LocalExile.Client.Host.runtimeconfig.json addresses/3.29.3d.json Mods/harvest-garden/harvest-garden.Client.dll; do
     if [[ ! -f "${DIST_DIR}/${req}" ]]; then
         echo "ERROR: Missing required bundle artifact: ${DIST_DIR}/${req}" >&2
         exit 1
@@ -301,7 +301,7 @@ fi
 RUNNER_SCRIPT="${STAGE_DIR}/r1-client-runner.sh"
 HOST_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host")"
 ADDR_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/addresses")"
-MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods/Client")"
+MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods")"
 LOG_PATH_WINE="$(to_wine_path "${SHIM_LOG_LINUX}")"
 
 cat > "${RUNNER_SCRIPT}" <<EOF

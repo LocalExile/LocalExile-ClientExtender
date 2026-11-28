@@ -34,13 +34,13 @@ public sealed record ClientHostOptions
     /// <summary>Optional shadow-copy root directory for collectible mod loading.</summary>
     public string? ShadowCopyRoot { get; init; }
 
-    /// <summary>Optional path for the centralized keybind registry JSON file (defaults to <c>Mods/Client/keybinds.json</c>).</summary>
+    /// <summary>Optional path for the centralized keybind registry JSON file (defaults to <c>&lt;ModsRootDirectory&gt;/keybinds.json</c>, i.e. <c>Client/Mods/keybinds.json</c>).</summary>
     public string? KeybindsPath { get; init; }
 
-    /// <summary>Optional <c>Mods/Client</c> root directory used to auto-detect <c>.merged-cache/</c> at <c>t=0</c>.</summary>
+    /// <summary>Optional <c>Client/Mods</c> root directory used to auto-detect <c>.merged-cache/</c> at <c>t=0</c> and default <c>keybinds.json</c>.</summary>
     public string? ModsRootDirectory { get; init; }
 
-    /// <summary>Optional explicit path to <c>Mods/Client/.merged-cache/</c> mounted at <c>t=0</c> before any mod loads.</summary>
+    /// <summary>Optional explicit path to <c>Client/Mods/.merged-cache/</c> mounted at <c>t=0</c> before any mod loads.</summary>
     public string? MergedCacheDirectory { get; init; }
 
     /// <summary>Whether to automatically mount <c>.merged-cache/</c> at <c>t=0</c> during runtime construction (default <c>true</c>).</summary>
@@ -145,7 +145,7 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>In-game and pre-game screen/panel state and managed auto-flow toolbar slots.</summary>
     public ScreensService Screens { get; }
 
-    /// <summary>Centralized keybind registry persisted to <c>Mods/Client/keybinds.json</c>.</summary>
+    /// <summary>Centralized keybind registry persisted to <c>Client/Mods/keybinds.json</c>.</summary>
     public KeybindRegistry Keybinds { get; }
 
     /// <summary>Low-level suppressible keyboard/mouse input service.</summary>
@@ -202,7 +202,7 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Most recent <see cref="ServerHandshake"/> received from the LocalExile server, if negotiated.</summary>
     public ServerHandshake? LastServerHandshake { get; private set; }
 
-    /// <summary>Result of the <c>t=0</c> <c>Mods/Client/.merged-cache/</c> auto-mount, if a merged cache was discovered and mounted.</summary>
+    /// <summary>Result of the <c>t=0</c> <c>Client/Mods/.merged-cache/</c> auto-mount, if a merged cache was discovered and mounted.</summary>
     public MergedCacheMountResult? MergedCacheMount { get; private set; }
 
     /// <summary>Raised when a <see cref="ServerHandshake"/> is received and processed.</summary>
@@ -229,7 +229,12 @@ public sealed class ClientHostRuntime : IDisposable
         Stats = new StatsService(_bridge);
         Lifecycle = new GameLifecycle(_bridge);
         Screens = new ScreensService(_bridge, Ui, FileOverlayService);
-        Keybinds = new KeybindRegistry(_options.KeybindsPath, Log);
+        string? resolvedKeybindsPath = !string.IsNullOrWhiteSpace(_options.KeybindsPath)
+            ? _options.KeybindsPath
+            : !string.IsNullOrWhiteSpace(_options.ModsRootDirectory)
+                ? Path.Combine(_options.ModsRootDirectory, "keybinds.json")
+                : null;
+        Keybinds = new KeybindRegistry(resolvedKeybindsPath, Log);
         Input = new InputService(_bridge, Keybinds);
         Hover = new HoverService(_bridge, Ui);
         Tooltips = new TooltipService(_bridge, Ui, FileOverlayService, Hover);
@@ -246,7 +251,7 @@ public sealed class ClientHostRuntime : IDisposable
         Content = new ContentRegistry(FileOverlayService);
         RawMemory = new RawMemoryService(Addresses, _bridge);
 
-        // t=0: mount Mods/Client/.merged-cache/ BEFORE any mod loads or game .datc64 tables are read!
+        // t=0: mount Client/Mods/.merged-cache/ BEFORE any mod loads or game .datc64 tables are read!
         if (_options.AutoMountMergedCache)
         {
             string? resolvedMergedCache = ResolveMergedCacheDirectory(_options);
@@ -320,7 +325,7 @@ public sealed class ClientHostRuntime : IDisposable
     }
 
     /// <summary>
-    /// Mounts (or remounts) a <c>Mods/Client/.merged-cache/</c> directory into <see cref="FileOverlayService"/>
+    /// Mounts (or remounts) a <c>Client/Mods/.merged-cache/</c> directory into <see cref="FileOverlayService"/>
     /// and loads its <c>content-row-map.json</c> into <see cref="Content"/>.
     /// </summary>
     public MergedCacheMountResult MountMergedCache(string mergedCacheDirectory, int priority = 500)

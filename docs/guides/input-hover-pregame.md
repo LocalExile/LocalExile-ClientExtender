@@ -1,6 +1,6 @@
 # Input, Keybinds, Hover & Pre-Game
 
-Intercept and suppress keyboard/mouse chords, register player-remappable keybinds persisted in `Mods/Client/keybinds.json`, inspect hovered and cursor-held items, and inject custom character-creation options into `LeagueOverlay` and `C→S 0x12`.
+Intercept and suppress keyboard/mouse chords, register player-remappable keybinds persisted in `Client/Mods/keybinds.json`, inspect hovered and cursor-held items, and inject custom character-creation options into `LeagueOverlay` and `C→S 0x12`.
 
 [← Documentation Home](../README.md) · [Input, Hover & Pre-Game API Reference](../api/sdk-input-hover-pregame.md) · [UI & Screens Guide](ui-and-screens.md)
 
@@ -12,7 +12,7 @@ Intercept and suppress keyboard/mouse chords, register player-remappable keybind
 
 - **Priority-ordered low-level hooks:** `OnKey` / `OnMouse` handlers that can set `args.Handled = true` to suppress both button-down and the matching button-up event from reaching Path of Exile.
 - **Text-input focus guard:** `IsTextInputFocused` inspects PoE's live focus control via `TextBox::AsTextInput` (vtable slot 6 `0x14015f2b0`) so hotkeys never fire while the player is typing in chat, stash search, or a mod `TextBox`.
-- **Centralized `KeybindRegistry` (`Mods/Client/keybinds.json`):** Supports both keyboard chords (`Alt+M`, `Ctrl+Shift+F`) and mouse chords (`Ctrl+Shift+RMB`), persists user overrides to `Mods/Client/keybinds.json` (outside `Mods/Binaries`, so zero `ModHost` reload hazard), and exposes live `KeybindConflict` warnings when two mods claim the same chord.
+- **Centralized `KeybindRegistry` (`Client/Mods/keybinds.json`):** Supports both keyboard chords (`Alt+M`, `Ctrl+Shift+F`) and mouse chords (`Ctrl+Shift+RMB`), persists user overrides to `Client/Mods/keybinds.json` (outside `Mods/Binaries`, so zero `ModHost` reload hazard), and exposes live `KeybindConflict` warnings when two mods claim the same chord.
 
 ### Pattern: `Ctrl+Shift+RMB` Bulk Currency Use (With Input Suppression)
 

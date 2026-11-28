@@ -201,7 +201,7 @@ public static class DatPatchMerger
 
     /// <summary>
     /// Merges an ordered/unordered set of <see cref="DatPatchDocument"/> patches against stock <c>.datc64</c>
-    /// tables and optionally writes the <c>Mods/Client/.merged-cache/</c> output directory layout.
+    /// tables and optionally writes the <c>Client/Mods/.merged-cache/</c> output directory layout.
     /// </summary>
     public static DatPatchMergeResult Merge(
         IDat64Source source,
@@ -671,7 +671,7 @@ public static class DatPatchMerger
         };
         string rowMapJson = rowMap.ToJson();
 
-        // 11. Emit Mods/Client/.merged-cache/ directory layout if requested.
+        // 11. Emit Client/Mods/.merged-cache/ directory layout if requested.
         if (!string.IsNullOrWhiteSpace(outputDirectory))
         {
             WriteMergedCache(outputDirectory, mergedTableBytes, generatedOverlays, rowMapJson);

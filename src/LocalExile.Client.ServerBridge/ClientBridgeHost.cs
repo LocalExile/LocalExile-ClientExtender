@@ -1070,8 +1070,8 @@ public sealed class ClientBridgeHost : IDisposable
         }
 
         string message = actual is null
-            ? $"Client '{session.ConnectionId}' reported no content-row-map.json digest, but server expects '{expected}'. Rebuild Mods/Client/.merged-cache/ via Waypoint to avoid row-ID desynchronization."
-            : $"Client '{session.ConnectionId}' content-row-map.json digest '{actual}' does not match server expected digest '{expected}'. Rebuild Mods/Client/.merged-cache/ via Waypoint to avoid row-ID desynchronization.";
+            ? $"Client '{session.ConnectionId}' reported no content-row-map.json digest, but server expects '{expected}'. Rebuild Client/Mods/.merged-cache/ via Waypoint to avoid row-ID desynchronization."
+            : $"Client '{session.ConnectionId}' content-row-map.json digest '{actual}' does not match server expected digest '{expected}'. Rebuild Client/Mods/.merged-cache/ via Waypoint to avoid row-ID desynchronization.";
 
         Trace.TraceWarning($"[ClientBridgeHost] {message}");
 

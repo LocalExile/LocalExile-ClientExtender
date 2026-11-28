@@ -4,7 +4,7 @@ using LocalExile.Client.Sdk.Extend;
 namespace LocalExile.Client.ServerBridge;
 
 /// <summary>
-/// Server-side helper loader and resolver for <c>Mods/Client/.merged-cache/content-row-map.json</c>.
+/// Server-side helper loader and resolver for <c>Client/Mods/.merged-cache/content-row-map.json</c>.
 /// Allows LocalExile server mods to load the Waypoint-built row map, bind its SHA-256 digest onto
 /// <see cref="ClientBridgeHost"/> for handshake verification, and resolve symbolic
 /// <c>(table, entryKey) -&gt; { rowIndex, hash32, hash16, stockId }</c> values deterministically.
@@ -53,7 +53,8 @@ public sealed class ServerContentRowMap
     }
 
     /// <summary>
-    /// Attempts to load <c>&lt;localExileRoot&gt;/Mods/Client/.merged-cache/content-row-map.json</c>.
+    /// Attempts to load <c>&lt;localExileRoot&gt;/Client/Mods/.merged-cache/content-row-map.json</c>
+    /// (falling back to legacy <c>&lt;localExileRoot&gt;/Mods/Client/.merged-cache/</c> if present).
     /// Returns <c>null</c> if no merged cache exists.
     /// </summary>
     public static ServerContentRowMap? TryLoadFromLocalExileRoot(string localExileRoot)
@@ -63,8 +64,15 @@ public sealed class ServerContentRowMap
             return null;
         }
 
-        string mergedCacheDir = Path.Combine(localExileRoot, "Mods", "Client", ".merged-cache");
-        return TryLoadFromMergedCache(mergedCacheDir);
+        string clientMergedCacheDir = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache");
+        ServerContentRowMap? loaded = TryLoadFromMergedCache(clientMergedCacheDir);
+        if (loaded is not null)
+        {
+            return loaded;
+        }
+
+        string legacyMergedCacheDir = Path.Combine(localExileRoot, "Mods", "Client", ".merged-cache");
+        return TryLoadFromMergedCache(legacyMergedCacheDir);
     }
 
     /// <summary>

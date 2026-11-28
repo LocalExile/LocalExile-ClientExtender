@@ -102,7 +102,7 @@ int main() {
     SetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", log_path_w.c_str());
     SetEnvironmentVariableW(L"NATIVEMODS_LOG_CONSOLE", L"1");
     SetEnvironmentVariableW(L"NATIVEMODS_ADDRESSES_DIR", (dir_w + L"\\addresses").c_str());
-    SetEnvironmentVariableW(L"NATIVEMODS_MODS_DIR", (dir_w + L"\\Mods\\Client").c_str());
+    SetEnvironmentVariableW(L"NATIVEMODS_MODS_DIR", (dir_w + L"\\Mods").c_str());
 
     std::printf("[r1_wine_smoke] Staging directory: %s\n", dir_u8.c_str());
     std::fflush(stdout);
@@ -335,7 +335,7 @@ int main() {
 
     // 6b. Verify live file overlay dir + looping audio C ABI calls under Wine!
     uint64_t ov_dir_tok = 0;
-    const std::string garden_files_dir = dir_u8 + "\\Mods\\Client\\harvest-garden\\client";
+    const std::string garden_files_dir = dir_u8 + "\\Mods\\harvest-garden\\client";
     SMOKE_CHECK(abi->register_file_overlay_dir(garden_files_dir.c_str(), &ov_dir_tok) == NM_OK);
     size_t ui_size = 0;
     SMOKE_CHECK(abi->has_file_overlay("Metadata/UI/Mods/Garden/Stockpile.ui", &ui_size) == NM_OK);
