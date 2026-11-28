@@ -281,7 +281,7 @@ SHIM_LOG_LINUX="${STAGE_DIR}/nativemods-shim.log"
 
 HOST_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host")"
 ADDR_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/addresses")"
-MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods/Client")"
+MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods")"
 MAXWELL_OVERLAY_WINE="$(to_wine_path "${STAGE_DIR}/overlay-maxwell")"
 SIPHON_OVERLAY_WINE="$(to_wine_path "${STAGE_DIR}/overlay-siphon")"
 PHASE0_OVERLAY_WINE="$(to_wine_path "${STAGE_DIR}/overlay-phase0")"
@@ -350,7 +350,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "    2. ${MAXWELL_ASSETS_DIR}/. -> ${STAGE_DIR}/overlay-maxwell/"
     echo "    3. ${SIPHON_ASSETS_DIR}/. -> ${STAGE_DIR}/overlay-siphon/"
     echo "    4. ${PHASE0_OVERLAY_SRC}/. -> ${STAGE_DIR}/overlay-phase0/"
-    echo "    5. Client mods -> ${STAGE_DIR}/host/Mods/Client/{maxwell,siphon,phase0-e2e}/"
+    echo "    5. Client mods -> ${STAGE_DIR}/host/Mods/{maxwell,siphon,phase0-e2e}/"
     echo "    6. Server mods -> ${STAGE_DIR}/server-mods/{maxwell,siphon,phase0-e2e}/"
     if [[ "${MODE}" == "proxy" ]]; then
         echo "    7. Client/ <- LocalExile.ClientHost.dll + version.dll (removed on exit)"
@@ -701,7 +701,7 @@ stage_dual_mod() {
     local server_bin_dir="$5"
     local overlay_stage="$6"
 
-    local client_stage="${STAGE_DIR}/host/Mods/Client/${mod_id}"
+    local client_stage="${STAGE_DIR}/host/Mods/${mod_id}"
     local server_stage="${STAGE_DIR}/server-mods/${mod_id}"
     mkdir -p "${overlay_stage}" "${client_stage}" "${server_stage}"
 

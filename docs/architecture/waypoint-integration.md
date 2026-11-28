@@ -77,7 +77,7 @@ Actual example from `examples/DualMod.HarvestGarden/mod.json`:
 | `payloadDir` | `string` | `"client"` — relative folder containing loose overlays. |
 | `bundleFile` / `bundleSha256` | `string?` | Optional prebuilt `.bundle.bin` filename and SHA-256. |
 | `overlays` | `IReadOnlyList<string>` | Declared namespaced paths (`Mods/<id>/` or hyphen suffix, e.g., `Mods/Garden/`). |
-| `datPatches` | `IReadOnlyList<string>` | Relative paths under `payloadDir` to declarative `.datpatch.json` files (`DAT001`–`DAT009`, `NC022`–`NC023`, `PAY007`, cross-mod `CNF007`–`CNF009`). Merged atomically into `Mods/Client/.merged-cache/` + `content-row-map.json` on install/uninstall, with `DeploymentLedger.MergedCacheDigest` persisted. |
+| `datPatches` | `IReadOnlyList<string>` | Relative paths under `payloadDir` to declarative `.datpatch.json` files (`DAT001`–`DAT009`, `NC022`–`NC023`, `PAY007`, cross-mod `CNF007`–`CNF009`). Merged atomically into `Client/Mods/.merged-cache/` + `content-row-map.json` on install/uninstall, with `DeploymentLedger.MergedCacheDigest` persisted. |
 | `replaces` | `IReadOnlyList<string>` | Stock game paths explicitly overridden by this mod. Any payload file outside `Mods/<namespace>/` (other than declared `datPatches`) **must** appear here (`PAY003`). |
 | `rawAccess` / `rawAccessJustification` | `bool` / `string?` | If `rawAccess` is `true`, `rawAccessJustification` is mandatory (`NC008`) and surfaced as a warning (`NC009`) + audit disclosure. |
 | `customOpcodes` | `IReadOnlyList<CustomOpcodeDeclaration>` | `{ id: ushort, name: string, direction: OpcodeDirection }` (`ClientToServer`, `ServerToClient`, `Bidirectional`). ID `0` is rejected (`NC012`); cross-mod duplicates trigger `CNF003`. |
@@ -98,9 +98,9 @@ Actual example from `examples/DualMod.HarvestGarden/mod.json`:
 | `UiLayoutLinter` | `KnownControlTypes` (47 verified 3.29.3d controls, qualified & short names), `KnownProperties`, `Lint(content, filePath?, customControls?, knownModAssets?)` | Static `.ui` linter emitting `ValidationDiagnostic` (`UI001`–`UI017`). |
 | `DualModPackageValidator` | `ValidateManifest`, `ValidatePackageDirectory`, `DetectConflicts`, `AppendableRegistryTables`, `ClosedRegistryTables`, `IsModNamespacedPath`, `ComputeFileSha256` | Full manifest, package, integrity, namespace, `.ui`, and cross-mod conflict validation (`MAN*`, `NC*`, `PKG*`, `INT*`, `PAY*`, `CNF001`–`CNF006`). |
 | `ModBundlePacker` | `Pack`, `Verify`, `ReadEntry`, `Unpack`, `LoadManifest`, `EncodeClientText`, `IsClientTextExtension` | Deterministic `NMB1` stored-block `.bundle.bin` writer/verifier/reader. |
-| `WaypointModInstaller` | `AuditPackage`, `Install`, `InstallFromZip`, `Uninstall`, static `ReadLedger`, static `ReadModStateChoices` | Atomic staging install/upgrade/uninstall across `Mods/Binaries/<id>/` and `Mods/Client/<id>/`, preserving `settings.json` on upgrade and updating `mod-state.txt` + `.nativemods-ledger.json`. `InstallOptions.AllowRawAccess` defaults to `false` (explicit opt-in). |
+| `WaypointModInstaller` | `AuditPackage`, `Install`, `InstallFromZip`, `Uninstall`, static `ReadLedger`, static `ReadModStateChoices` | Atomic staging install/upgrade/uninstall across `Mods/Binaries/<id>/` and `Client/Mods/<id>/`, preserving `settings.json` on upgrade and updating `mod-state.txt` + `.nativemods-ledger.json`. `InstallOptions.AllowRawAccess` defaults to `false` (explicit opt-in). |
 | `InstallAuditReport` | `Succeeded`, `IsUpgrade`, `RawAccessRequested`, `ReplacedStockPaths`, `Conflicts`, `Validation`, `DeployedFiles`, `ToHumanReadableSummary()` | Pre- and post-install security & conflict summary for Waypoint UI. |
-| `WaypointExtenderManager` | `GetStatusAsync`, `InstallAsync`, `RemoveAsync`, static `ReadState` over `IPePatcherBridge` | Manages `Client/LocalExile.ClientHost.dll`, `Client/nativemods-host/`, optional `Client/version.dll`, `Mods/Client/.extender-state.json`, and PE patching (`ExtenderInstallMode.ImportTable` or `ExtenderInstallMode.ProxyVersionDll`). |
+| `WaypointExtenderManager` | `GetStatusAsync`, `InstallAsync`, `RemoveAsync`, static `ReadState` over `IPePatcherBridge` | Manages `Client/LocalExile.ClientHost.dll`, `Client/nativemods-host/`, optional `Client/version.dll`, `Client/Mods/.extender-state.json`, and PE patching (`ExtenderInstallMode.ImportTable` or `ExtenderInstallMode.ProxyVersionDll`). |
 | `ClientPatcherBridge` | Concrete `IPePatcherBridge` implementation (`CheckAsync`, `PatchAsync`, `UnpatchAsync`, `VerifyAsync`) | Adapts `LocalExile.Client.Patcher.ClientPatcher` directly for `WaypointExtenderManager`. |
 
 ### `.ui` Linter Rules (`UiLayoutLinter`)
@@ -149,31 +149,26 @@ Waypoint (`feat/nativemods-integration`, commits `9f2668c` & `1a346cb`, WPF `src
 - **Default Install Mode Policy:**
   - **`ExtenderInstallMode.ProxyVersionDll`** is the **default** on release installs and Linux/Proton (`NativeModsPreference(Enabled: false, Mode: "ProxyVersionDll")`), keeping `Game.patched.exe` untouched (preserving LocalExile release size checks) and non-destructively appending/stripping `WINEDLLOVERRIDES=version=n,b` on Linux/Proton.
   - **`ExtenderInstallMode.ImportTable`** (reversible `.nmimp` + `NMUNPAT1`) is supported on source checkouts (`live.ps1`), with running-game and linked-client guards and byte-exact uninstall restoring `Game.patched.exe`.
-- **Self-Contained Extender Acquisition:** Downloads verified GitHub releases (SHA-256 checked) or imports a local `.zip` / `dist/win-x64/` folder into `Client/LocalExile.ClientHost.dll`, optional `Client/version.dll`, and `Client/nativemods-host/` (private self-contained `win-x64` `.NET 10` runtime + `addresses/`).
-- **Launcher Environment Injection:** Sets `NATIVEMODS_HOST_DIR`, `NATIVEMODS_ADDRESSES_DIR`, `NATIVEMODS_MODS_DIR`, and `NATIVEMODS_LOG_PATH` (automatically translated to `Z:\...` Wine paths on Linux/Proton) across both source `live.ps1` and release `LocalExile.exe` launches.
-- **Dual-Side Mod & `.merged-cache/` Lifecycle:** Installs server halves into `Mods/Binaries/<id>/` and client halves into `Mods/Client/<id>/`, ignores `/Mods/Client/` in source checkout checks, archives uninstalled mods to `Mods/.replaced/`, surfaces `RawAccess` / `replaces` / conflict confirmation gates before deployment, and deterministically rebuilds `Mods/Client/.merged-cache/` (`Data/*.datc64` + `content-row-map.json`) on every install, toggle, or uninstall.
+- **Self-Contained Extender Acquisition:** Downloads verified GitHub releases from `LocalExile/LocalExile-ClientExtender` (SHA-256 checked) or imports a local `.zip` / `dist/win-x64/` folder into `Client/LocalExile.ClientHost.dll`, optional `Client/version.dll`, and `Client/nativemods-host/` (private self-contained `win-x64` `.NET 10` runtime + `addresses/`).
+- **Launcher Environment Injection:** Sets `NATIVEMODS_HOST_DIR`, `NATIVEMODS_ADDRESSES_DIR`, `NATIVEMODS_MODS_DIR`, and `NATIVEMODS_LOG_PATH` (LECE also accepts `LECE_*` aliases for all environment variables; automatically translated to `Z:\...` Wine paths on Linux/Proton) across both source `live.ps1` and release `LocalExile.exe` launches.
+- **Dual-Side Mod & `.merged-cache/` Lifecycle:** Installs server halves into `Mods/Binaries/<id>/` and client halves into `Client/Mods/<id>/` (keeping `Client/` completely self-contained and portable for multiplayer), archives uninstalled mods to `Mods/.replaced/`, surfaces `RawAccess` / `replaces` / conflict confirmation gates before deployment, and deterministically rebuilds `Client/Mods/.merged-cache/` (`Data/*.datc64` + `content-row-map.json`) on every install, toggle, or uninstall.
 
 ### On-Disk Installation Layout
 
 ```text
 <LocalExileRoot>/
-├─ Client/
+├─ Client/                             # Self-contained patched client (portable for multiplayer!)
 │  ├─ Game.exe                         # NEVER modified
 │  ├─ Game.patched.exe                 # Optional +1 import for LocalExile.ClientHost.dll
 │  ├─ LocalExile.ClientHost.dll        # Native shim (deployed by WaypointExtenderManager)
 │  ├─ version.dll                      # Only present in ExtenderInstallMode.ProxyVersionDll
-│  └─ nativemods-host/                 # Private self-contained win-x64 .NET 10 runtime + Host
-│     └─ addresses/                    # Optional copied Address Library JSONs
-├─ Mods/
-│  ├─ Binaries/
-│  │  ├─ mod-state.txt                 # Existing Waypoint enable state (`<id> on|off`)
-│  │  └─ <id>/
-│  │     ├─ mod.json
-│  │     ├─ settings.json              # Preserved across upgrades
-│  │     └─ <id>.dll                   # Server half
-│  └─ Client/
+│  ├─ nativemods-host/                 # Private self-contained win-x64 .NET 10 runtime + Host
+│  │  └─ addresses/                    # Optional copied Address Library JSONs
+│  └─ Mods/                            # Client mods mounted directly beside the client
 │     ├─ .extender-state.json          # ExtenderStateRecord (WaypointExtenderManager)
 │     ├─ .nativemods-ledger.json       # DeploymentLedger (WaypointModInstaller)
+│     ├─ .merged-cache/                # Deterministic merged .datc64 + content-row-map.json (t=0 mount)
+│     ├─ keybinds.json                 # Player-remapped client keybinds
 │     └─ <id>/
 │        ├─ mod.json
 │        ├─ <id>.Client.dll            # Client half (shadow-copied into collectible ALC)
@@ -181,4 +176,11 @@ Waypoint (`feat/nativemods-integration`, commits `9f2668c` & `1a346cb`, WPF `src
 │        ├─ manifest.json              # ModBundleManifest
 │        └─ files/                     # Loose dev overlays (UTF-16LE BOM CRLF for text)
 │           └─ metadata/ui/mods/<id>/...
+└─ Mods/
+   └─ Binaries/
+      ├─ mod-state.txt                 # Existing Waypoint enable state (`<id> on|off`)
+      └─ <id>/
+         ├─ mod.json
+         ├─ settings.json              # Preserved across upgrades
+         └─ <id>.dll                   # Server half
 ```

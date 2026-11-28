@@ -165,7 +165,7 @@ fi
 
 if [[ -z "${CLIENT_MOD_DIR}" ]]; then
     for cand in \
-        "${DIST_DIR}/Mods/Client/maxwell" \
+        "${DIST_DIR}/Mods/maxwell" \
         "${REPO_ROOT}/examples/DualMod.MaxwellPet/Client/bin/Release/net10.0" \
         "${REPO_ROOT}/examples/DualMod.MaxwellPet/Client/bin/Debug/net10.0" \
         "${REPO_ROOT}/dist/maxwell-mod/client"; do
@@ -440,8 +440,8 @@ mkdir -p "${STAGE_DIR}/host" "${STAGE_DIR}/overlay" "${STAGE_DIR}/server-mods"
 cp -a "${DIST_DIR}/." "${STAGE_DIR}/host/"
 cp -a "${ASSETS_DIR}/." "${STAGE_DIR}/overlay/"
 
-# Stage Maxwell client mod into host/Mods/Client/maxwell/
-MAXWELL_CLIENT_STAGE="${STAGE_DIR}/host/Mods/Client/maxwell"
+# Stage Maxwell client mod into host/Mods/maxwell/
+MAXWELL_CLIENT_STAGE="${STAGE_DIR}/host/Mods/maxwell"
 mkdir -p "${MAXWELL_CLIENT_STAGE}"
 if [[ -n "${CLIENT_MOD_DIR}" && -d "${CLIENT_MOD_DIR}" ]]; then
     cp -a "${CLIENT_MOD_DIR}/." "${MAXWELL_CLIENT_STAGE}/"
@@ -514,7 +514,7 @@ fi
 RUNNER_SCRIPT="${STAGE_DIR}/maxwell-client-runner.sh"
 HOST_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host")"
 ADDR_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/addresses")"
-MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods/Client")"
+MODS_DIR_WINE="$(to_wine_path "${STAGE_DIR}/host/Mods")"
 OVERLAY_DIR_WINE="$(to_wine_path "${STAGE_DIR}/overlay")"
 LOG_PATH_WINE="$(to_wine_path "${SHIM_LOG_LINUX}")"
 

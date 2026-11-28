@@ -126,7 +126,7 @@ public static class NativeEntryPoint
     {
         string hostDir = ResolveHostDirectory();
         string logPath = ResolveLogPath(hostDir);
-        bool logToConsole = string.Equals(Environment.GetEnvironmentVariable("NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
+        bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
 
         void WriteLog(string level, string source, string message)
         {
@@ -237,15 +237,21 @@ public static class NativeEntryPoint
         return AppContext.BaseDirectory;
     }
 
+    private static string? GetEnvAlias(string primary, string legacy)
+    {
+        string? value = Environment.GetEnvironmentVariable(primary);
+        return !string.IsNullOrWhiteSpace(value) ? value : Environment.GetEnvironmentVariable(legacy);
+    }
+
     private static string ResolveLogPath(string hostDir)
     {
-        string? managedEnv = Environment.GetEnvironmentVariable("NATIVEMODS_MANAGED_LOG_PATH");
+        string? managedEnv = GetEnvAlias("LECE_MANAGED_LOG_PATH", "NATIVEMODS_MANAGED_LOG_PATH");
         if (!string.IsNullOrWhiteSpace(managedEnv))
         {
             return managedEnv;
         }
 
-        string? sharedEnv = Environment.GetEnvironmentVariable("NATIVEMODS_LOG_PATH");
+        string? sharedEnv = GetEnvAlias("LECE_LOG_PATH", "NATIVEMODS_LOG_PATH");
         if (!string.IsNullOrWhiteSpace(sharedEnv))
         {
             return sharedEnv;
@@ -260,7 +266,7 @@ public static class NativeEntryPoint
         Action<string, string, string> log)
     {
         List<string> candidates = [];
-        string? envDir = Environment.GetEnvironmentVariable("NATIVEMODS_ADDRESSES_DIR");
+        string? envDir = GetEnvAlias("LECE_ADDRESSES_DIR", "NATIVEMODS_ADDRESSES_DIR");
         if (!string.IsNullOrWhiteSpace(envDir))
         {
             candidates.Add(envDir);
@@ -312,39 +318,129 @@ public static class NativeEntryPoint
     }
 
     /// <summary>
-    /// Resolves the active client mods directory using <c>NATIVEMODS_MODS_DIR</c> when set, or probing:
-    /// <c>&lt;hostDir&gt;/Mods/Client</c>, <c>&lt;hostDir&gt;/../Mods/Client</c>, and
-    /// <c>&lt;hostDir&gt;/../../Mods/Client</c> (matching Waypoint's <c>Client/nativemods-host/</c> → <c>Mods/Client/</c> layout).
+    /// Resolves the active client mods directory using <c>LECE_MODS_DIR</c> / <c>NATIVEMODS_MODS_DIR</c> when set, or probing
+    /// the self-contained client <c>Mods/</c> folder beside the game client first:
+    /// <list type="number">
+    /// <item><description><c>&lt;hostDir&gt;/Mods</c> (flat client layout where <c>LocalExile.Client.Host.dll</c> sits directly inside <c>Client/</c>)</description></item>
+    /// <item><description><c>&lt;hostDir&gt;/../Mods</c> (Waypoint / release layout <c>Client/nativemods-host/</c> → <c>Client/Mods/</c>; skips server <c>Mods/Binaries/</c> roots)</description></item>
+    /// <item><description>Legacy fallbacks: <c>&lt;hostDir&gt;/Mods/Client</c>, <c>&lt;hostDir&gt;/../Mods/Client</c>, and <c>&lt;hostDir&gt;/../../Mods/Client</c></description></item>
+    /// </list>
     /// </summary>
     public static string ResolveModsDirectory(string hostDir, string? envModsDir = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostDir);
 
-        string? configured = envModsDir ?? Environment.GetEnvironmentVariable("NATIVEMODS_MODS_DIR");
+        string? configured = envModsDir ?? GetEnvAlias("LECE_MODS_DIR", "NATIVEMODS_MODS_DIR");
         if (!string.IsNullOrWhiteSpace(configured))
         {
             return configured.Trim();
         }
 
-        string direct = Path.Combine(hostDir, "Mods", "Client");
+        string fullHostDir = Path.GetFullPath(hostDir);
+        string direct = Path.Combine(fullHostDir, "Mods");
         if (Directory.Exists(direct))
         {
-            return direct;
+            return IsLegacyClientBucket(direct)
+                ? Path.Combine(direct, "Client")
+                : direct;
         }
 
-        string sibling = Path.GetFullPath(Path.Combine(hostDir, "..", "Mods", "Client"));
+        string sibling = Path.GetFullPath(Path.Combine(fullHostDir, "..", "Mods"));
         if (Directory.Exists(sibling))
         {
-            return sibling;
+            if (IsServerModsRoot(sibling))
+            {
+                string legacySiblingClient = Path.Combine(sibling, "Client");
+                if (Directory.Exists(legacySiblingClient))
+                {
+                    return legacySiblingClient;
+                }
+            }
+            else if (IsLegacyClientBucket(sibling))
+            {
+                return Path.Combine(sibling, "Client");
+            }
+            else
+            {
+                return sibling;
+            }
         }
 
-        string waypointRootSibling = Path.GetFullPath(Path.Combine(hostDir, "..", "..", "Mods", "Client"));
-        if (Directory.Exists(waypointRootSibling))
+        string legacyParent = Path.GetFullPath(Path.Combine(fullHostDir, "..", "Mods", "Client"));
+        if (Directory.Exists(legacyParent))
         {
-            return waypointRootSibling;
+            return legacyParent;
         }
 
-        return direct;
+        string legacyWaypointRoot = Path.GetFullPath(Path.Combine(fullHostDir, "..", "..", "Mods", "Client"));
+        if (Directory.Exists(legacyWaypointRoot))
+        {
+            return legacyWaypointRoot;
+        }
+
+        return IsNestedHostDirectory(fullHostDir) ? sibling : direct;
+    }
+
+    private static bool IsServerModsRoot(string modsDir)
+    {
+        string binariesDir = Path.Combine(modsDir, "Binaries");
+        return Directory.Exists(binariesDir) && !File.Exists(Path.Combine(binariesDir, "mod.json"));
+    }
+
+    private static bool IsLegacyClientBucket(string modsDir)
+    {
+        string clientSubdir = Path.Combine(modsDir, "Client");
+        if (!Directory.Exists(clientSubdir) || File.Exists(Path.Combine(clientSubdir, "mod.json")))
+        {
+            return false;
+        }
+
+        if (Directory.Exists(Path.Combine(modsDir, ".merged-cache")))
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (string sub in Directory.EnumerateDirectories(modsDir))
+            {
+                if (File.Exists(Path.Combine(sub, "mod.json")))
+                {
+                    return false;
+                }
+            }
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsNestedHostDirectory(string fullHostDir)
+    {
+        string trimmed = fullHostDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string folderName = Path.GetFileName(trimmed);
+        if (string.Equals(folderName, "nativemods-host", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(folderName, "host", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string? parent = Path.GetDirectoryName(trimmed);
+        if (string.IsNullOrWhiteSpace(parent))
+        {
+            return false;
+        }
+
+        return File.Exists(Path.Combine(parent, "LocalExile.ClientHost.dll"))
+            || File.Exists(Path.Combine(parent, "Game.patched.exe"))
+            || File.Exists(Path.Combine(parent, "Game.exe"));
     }
 
     private static void AutoLoadClientMods(

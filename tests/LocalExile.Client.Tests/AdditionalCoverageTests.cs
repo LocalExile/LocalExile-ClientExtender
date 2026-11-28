@@ -12,10 +12,11 @@ public sealed class AdditionalCoverageTests
 {
     [Theory]
     [InlineData("*", true)]
-    [InlineData("1.2.0", true)]
+    [InlineData("1.2.2", true)]
     [InlineData(">=1.0.0 <2.0.0", true)]
     [InlineData(">=1.1.0 <2.0.0", true)]
     [InlineData(">=1.2.0 <2.0.0", true)]
+    [InlineData(">=1.2.2 <2.0.0", true)]
     [InlineData(">=0.2.0 <2.0.0", true)]
     [InlineData(">=0.3.0 <2.0.0", true)]
     [InlineData(">=0.4.0 <2.0.0", true)]
@@ -71,7 +72,19 @@ public sealed class AdditionalCoverageTests
         Assert.Equal("Reads camera node pointer", manifest.RawAccessJustification);
         Assert.Equal("deadbeef", manifest.PayloadHash);
 
-        // Also verify bundleSha256 fallback & Waypoint-deployed Mods/Client/<id>/files/ fallback.
+        // Also verify standalone flat client manifest still honors root "assembly".
+        ClientModManifest flat = ClientModManifest.Parse("""
+            {
+              "id": "flat-client",
+              "name": "Flat Client",
+              "version": "1.0.0",
+              "assembly": "flat-client.Client.dll"
+            }
+            """);
+        Assert.Equal("flat-client.Client.dll", flat.Assembly);
+
+        // Also verify data-only dual-side mod (root server "assembly", no nativeClient.assembly)
+        // never falls back to the server assembly name, plus bundleSha256 & Client/Mods/<id>/files/ fallback.
         string tempModDir = Path.Combine(Path.GetTempPath(), $"nm-wp-layout-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(tempModDir, "files", "metadata", "ui", "mods", "wp"));
         try
@@ -81,6 +94,7 @@ public sealed class AdditionalCoverageTests
                   "id": "wpmod",
                   "name": "Waypoint Deployed Mod",
                   "version": "1.0.0",
+                  "assembly": "wpmod.dll",
                   "nativeClient": {
                     "sdkVersionRange": ">=0.1.0-poc",
                     "payloadDir": "client",
@@ -95,6 +109,8 @@ public sealed class AdditionalCoverageTests
             using var bridge = new SimulatedNativeBridge();
             using var host = new ClientHostRuntime(bridge);
             LoadedClientMod loaded = host.Loader.LoadModFromDirectory(tempModDir);
+            Assert.Null(loaded.Manifest.Assembly);
+            Assert.Null(loaded.AssemblyPath);
             Assert.Equal("cafebabe01234567", loaded.Manifest.BundleSha256);
             Assert.Null(loaded.Manifest.PayloadHash);
             Assert.True(host.FileOverlayService.Exists("Metadata/UI/Mods/WP/Test.ui"));

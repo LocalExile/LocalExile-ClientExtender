@@ -488,8 +488,8 @@ public sealed class ClientModLoader : IDisposable
         var loaded = new LoadedClientMod(manifest, fullDir, assemblyPath, generation);
 
         // Register loose payload directory if present.
-        // WaypointModInstaller copies mod.json (with payloadDir: "client") into Mods/Client/<id>/mod.json
-        // while deploying UTF-16LE loose overlays into Mods/Client/<id>/files/, so fall back to "files"
+        // WaypointModInstaller copies mod.json (with payloadDir: "client") into Client/Mods/<id>/mod.json
+        // while deploying UTF-16LE loose overlays into Client/Mods/<id>/files/, so fall back to "files"
         // whenever manifest.PayloadDir does not exist in the deployed mod folder.
         string? payloadDir = null;
         if (!string.IsNullOrWhiteSpace(manifest.PayloadDir))

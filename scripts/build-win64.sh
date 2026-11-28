@@ -8,7 +8,7 @@
 #   - r1_wine_smoke.exe
 #   - hostfxr.dll, coreclr.dll, LocalExile.Client.Host.dll, LocalExile.Client.Host.runtimeconfig.json, ...
 #   - addresses/{3.29.3d.json,3.29.3c.json}
-#   - Mods/Client/harvest-garden/{mod.json,harvest-garden.Client.dll,client/...}
+#   - Mods/harvest-garden/{mod.json,harvest-garden.Client.dll,client/...}
 
 set -euo pipefail
 
@@ -43,7 +43,7 @@ cp "${REPO_ROOT}/data/addresses/3.29.3d.json" "${STAGE_DIR}/addresses/3.29.3d.js
 cp "${REPO_ROOT}/data/addresses/3.29.3c.json" "${STAGE_DIR}/addresses/3.29.3c.json"
 
 dotnet build "${REPO_ROOT}/examples/DualMod.HarvestGarden/Client/DualMod.HarvestGarden.Client.csproj" -c Release
-GARDEN_MOD_DIR="${STAGE_DIR}/Mods/Client/harvest-garden"
+GARDEN_MOD_DIR="${STAGE_DIR}/Mods/harvest-garden"
 mkdir -p "${GARDEN_MOD_DIR}"
 cp "${REPO_ROOT}/examples/DualMod.HarvestGarden/mod.json" "${GARDEN_MOD_DIR}/mod.json"
 cp "${REPO_ROOT}/examples/DualMod.HarvestGarden/Client/bin/Release/net10.0/harvest-garden.Client.dll" \
@@ -60,8 +60,8 @@ REQUIRED_FILES=(
     "LocalExile.Client.Host.dll"
     "LocalExile.Client.Host.runtimeconfig.json"
     "addresses/3.29.3d.json"
-    "Mods/Client/harvest-garden/mod.json"
-    "Mods/Client/harvest-garden/harvest-garden.Client.dll"
+    "Mods/harvest-garden/mod.json"
+    "Mods/harvest-garden/harvest-garden.Client.dll"
 )
 for rel in "${REQUIRED_FILES[@]}"; do
     if [[ ! -f "${STAGE_DIR}/${rel}" ]]; then
@@ -88,6 +88,28 @@ grep -q "nm_get_abi_table" <<< "${SHIM_PE}"
 grep -q "nm_register_file_overlay_dir" <<< "${SHIM_PE}"
 grep -q "nm_audio_play_ogg" <<< "${SHIM_PE}"
 grep -q "nm_ui_create_window" <<< "${SHIM_PE}"
-grep -q "GetFileVersionInfoSizeW" <<< "${VER_PE}"
+for ver_export in \
+    GetFileVersionInfoA \
+    GetFileVersionInfoByHandle \
+    GetFileVersionInfoExA \
+    GetFileVersionInfoExW \
+    GetFileVersionInfoSizeA \
+    GetFileVersionInfoSizeExA \
+    GetFileVersionInfoSizeExW \
+    GetFileVersionInfoSizeW \
+    GetFileVersionInfoW \
+    VerFindFileA \
+    VerFindFileW \
+    VerInstallFileA \
+    VerInstallFileW \
+    VerLanguageNameA \
+    VerLanguageNameW \
+    VerQueryValueA \
+    VerQueryValueW; do
+    if ! grep -qw "${ver_export}" <<< "${VER_PE}"; then
+        echo "ERROR: version.dll is missing required export: ${ver_export}" >&2
+        exit 1
+    fi
+done
 
 echo "==> Win64 build & staging complete: ${STAGE_DIR}"

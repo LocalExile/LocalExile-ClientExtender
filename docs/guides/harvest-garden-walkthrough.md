@@ -164,9 +164,9 @@ Uses verified `.ot` syntax (`version 2`, `extends "Metadata/MiscellaneousObjects
    Produces `harvest-garden-<shortHash12>.bundle.bin` (`NMB1`, `0xCC 0x06` stored blocks, UTF-16LE BOM CRLF text) + `manifest.json`.
 3. **Install via `WaypointModInstaller`:**
    - Generates an `InstallAuditReport` (`RawAccessRequested = false`, `ReplacedStockPaths = []`).
-   - Deploys `Mods/Binaries/harvest-garden/` (server DLL + `mod.json` + `settings.json`), `Mods/Client/harvest-garden/` (client DLL + UTF-16LE BOM CRLF `files/` + packed bundle), updates `Mods/Binaries/mod-state.txt`, and records `Mods/Client/.nativemods-ledger.json`.
+   - Deploys `Mods/Binaries/harvest-garden/` (server DLL + `mod.json` + `settings.json`), `Client/Mods/harvest-garden/` (client DLL + UTF-16LE BOM CRLF `files/` + packed bundle), updates `Mods/Binaries/mod-state.txt`, and records `Client/Mods/.nativemods-ledger.json`.
 4. **Hot Reload:**
-   - Replacing `harvest-garden.Client.dll` under `Mods/Client/harvest-garden/` triggers `ClientModLoader` to call `Unload()`, dispose tracked registrations, collect the old `AssemblyLoadContext` (`UnloadedCleanly == true`, enabled by `CollectibleJsonCodec`), shadow-copy the updated DLL, and invoke `Load()` without restarting the client.
+   - Replacing `harvest-garden.Client.dll` under `Client/Mods/harvest-garden/` triggers `ClientModLoader` to call `Unload()`, dispose tracked registrations, collect the old `AssemblyLoadContext` (`UnloadedCleanly == true`, enabled by `CollectibleJsonCodec`), shadow-copy the updated DLL, and invoke `Load()` without restarting the client.
 
 ---
 

@@ -85,7 +85,7 @@ public sealed record NativeClientManifest
 
     /// <summary>
     /// Relative paths under <see cref="PayloadDir"/> to declarative <c>.datpatch.json</c> files
-    /// merged conflict-free into <c>Mods/Client/.merged-cache/</c> by <c>DatPatchMerger</c>.
+    /// merged conflict-free into <c>Client/Mods/.merged-cache/</c> by <c>DatPatchMerger</c>.
     /// </summary>
     [JsonPropertyName("datPatches")]
     public IReadOnlyList<string> DatPatches { get; init; } = [];

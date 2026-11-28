@@ -27,7 +27,7 @@
 | [`KeyChord`](#keychord) | `record struct` | `LocalExile.Client.Sdk.Engine` | Represents a keyboard key or mouse button combined with optional `KeyModifiers` (for example `Ctrl+Shift+RMB` or `Ctrl+F6`). |
 | [`KeybindConflict`](#keybindconflict) | `record` | `LocalExile.Client.Sdk.Engine` | Diagnostic emitted when two registered keybinds share the same active `KeyChord`. |
 | [`KeybindEntry`](#keybindentry) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of a registered keybind entry managed by `IKeybindRegistry`. |
-| [`IKeybindRegistry`](#ikeybindregistry) | `interface` | `LocalExile.Client.Sdk.Engine` | Centralized mod keybind registry persisted to `Mods/Client/keybinds.json` with conflict detection. |
+| [`IKeybindRegistry`](#ikeybindregistry) | `interface` | `LocalExile.Client.Sdk.Engine` | Centralized mod keybind registry persisted to `Client/Mods/keybinds.json` with conflict detection. |
 | [`IInputService`](#iinputservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Low-level suppressible keyboard/mouse input interception service, text-input focus query, and centralized `IKeybindRegistry`. |
 | [`CharacterCreateContext`](#charactercreatecontext) | `class` | `LocalExile.Client.Sdk.Engine` | Mutable context passed to `CharacterCreating` when the client prepares an outgoing `C→S 0x12` (`CreateCharacter`) packet on the Login TCP connection. Mods attach structured key/value options formatted as `{BaseStartState}\|nm:k=v&...` matching LocalExile `LoginServerSession.ParseStartState`. |
 | [`CharacterCreatedEventArgs`](#charactercreatedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when the Login server replies with `S→C 0x13` (`CreateCharacterResult`). |
@@ -408,7 +408,7 @@ public sealed record KeybindEntry(string Id, string ModId, string DisplayName, K
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InputTypes.cs`
 
-Centralized mod keybind registry persisted to `Mods/Client/keybinds.json` with conflict detection.
+Centralized mod keybind registry persisted to `Client/Mods/keybinds.json` with conflict detection.
 
 ```csharp
 public interface IKeybindRegistry
@@ -418,7 +418,7 @@ public interface IKeybindRegistry
 
 | Property | Summary |
 |---|---|
-| `string ConfigPath { get; }` | File path where user keybind overrides are persisted (typically `Mods/Client/keybinds.json`). |
+| `string ConfigPath { get; }` | File path where user keybind overrides are persisted (typically `Client/Mods/keybinds.json`). |
 | `IReadOnlyList<KeybindEntry> Entries { get; }` | Snapshot of all currently registered keybinds. |
 | `IReadOnlyList<KeybindConflict> Conflicts { get; }` | Snapshot of all currently active chord conflicts across registered keybinds. |
 
@@ -457,7 +457,7 @@ public interface IInputService
 |---|---|
 | `bool IsTextInputFocused { get; }` | Returns `true` if the currently focused PoE UI control is a text input (`TextBox`, chat box, stash search, etc.). Hotkeys and key handlers skip invocation while this is `true` unless explicitly opted in. |
 | `KeyModifiers ActiveModifiers { get; }` | Currently held modifier keys. |
-| `IKeybindRegistry Keybinds { get; }` | Centralized keybind registry persisted to `Mods/Client/keybinds.json`. |
+| `IKeybindRegistry Keybinds { get; }` | Centralized keybind registry persisted to `Client/Mods/keybinds.json`. |
 
 **Methods:**
 

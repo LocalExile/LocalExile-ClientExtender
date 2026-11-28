@@ -1,6 +1,6 @@
-# NativeMods Documentation Wiki
+# LECE (LocalExile Client Extender) Documentation Wiki
 
-Developer and mod-authoring documentation for **NativeMods** (`SdkVersion 1.2.0`, C ABI `0.6.0`, `447` verified `3.29.3d` symbols / `373` offsets) — the universal client script extender, managed `.NET 10` mod host, public Client SDK, LocalExile ServerBridge, Asset Pipeline (`DatPatchMerger` + `.fmt`/`.ast`/`.smd` 3D pipeline), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
+Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.2.2`, C ABI `0.6.0`, `447` verified `3.29.3d` symbols / `373` offsets)* — the universal client extender, managed `.NET 10` mod host, public Client SDK, LocalExile ServerBridge, Asset Pipeline (`DatPatchMerger` + `.fmt`/`.ast`/`.smd` 3D pipeline), CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
 
 ---
 
@@ -23,7 +23,7 @@ Developer and mod-authoring documentation for **NativeMods** (`SdkVersion 1.2.0`
 | [**Getting Started**](guides/getting-started.md) | `nativemods new`/`validate`/`merge` CLI, `./scripts/pack-sdk-nuget.sh` local `1.2.0` NuGet feed, Tier 1 single-`.cs` Roslyn vs. Tier 2 dual-side DLL decision tree, reference showcases (`DualMod.IdolsAndGearVault`, `DualMod.ContentPackDemo`, `DualMod.SiphonOrb`, `DualMod.LootTools`, etc.), `.csproj` & `mod.json` skeletons |
 | [**Capabilities & Limits**](guides/capabilities-and-limits.md) | Structured What You CAN / CANNOT Do matrix, **22 appendable** vs. closed `ItemClasses` & `Stats` (30 dead slots + high-ID `>= 0x10000`), 12+3+1 text encodings, opt-in `u32` stacks, `ModHost` reload hazard, threading/TID migration, ALC/STJ pinning, `HookEngine` `<=8` vs `>8` args, `Control::ReleaseOrDestroy`, `.ui` crash traps, `GealBuiltinEntry` `alignas(16)` / 7-slot MSVC `_Func_base` / ruleset `0xA0` occupied rules, `WorldItem` zero-ghost-label rule, troubleshooting cheat sheet |
 | [**UI & Stock Screens**](guides/ui-and-screens.md) | `.ui` layouts, `UiLayoutLinter`, `IUiService`, typed & programmatic rich controls (`ILabel`, `IButton`, `ITextBox`, `ICheckBox`, `IPicture`, `IScrollableFrame`, `ITabContainer`, `IComboBox`, `IListBox`), `IUiItemGrid`, compact 6-socket rendering (`SetCompactSocketsEnabled`), `ITooltipService`, `IStashAffinityService`, `IClipboardService`, stock-tree traversal, live native `ICustomUiControl`, `IScreensService` & 9 `ScreenSlot`s, `IToastService` |
-| [**Input, Hover & Pre-Game**](guides/input-hover-pregame.md) | `IInputService`, `IKeybindRegistry` (`Mods/Client/keybinds.json`), `Ctrl+Shift+RMB` suppression, `IsTextInputFocused`, `IHoverService`, `IPreGameService` (`LeagueOverlay` & `C→S 0x12` `S78` injection) |
+| [**Input, Hover & Pre-Game**](guides/input-hover-pregame.md) | `IInputService`, `IKeybindRegistry` (`Client/Mods/keybinds.json`), `Ctrl+Shift+RMB` suppression, `IsTextInputFocused`, `IHoverService`, `IPreGameService` (`LeagueOverlay` & `C→S 0x12` `S78` injection) |
 | [**World, Filter, Stats & Camera**](guides/world-filter-stats-camera.md) | `IWorldService` (`EntityManager` + 14 components + `CreateClientObjectEx` + `PlayEffect`), `IItemFilterService`, `IStatsService` (incl. `>= 0x10000`), `IGameLifecycle` area events, `ICameraService` (`TryWorldToScreen`, `TryWorldToUiPosition` + ALC-safe zoom), `DualMod.LootTools` blueprint |
 | [**ServerBridge & Extender Registries**](guides/server-bridge.md) | `ServerBridge 1.2.0`, `HostRuleset` vs. `ChatFallback`, `LocalExileGatewayHost` (`global::Client.For`), `ServerContentRowMap` handshake digest check, LocalExile Part 2b & 2c catalog/drop-pool/league overlays, `IClientUiSession`, Tier 1 `IClientPhase1Session`, `IClientPhase2Session`, & **`IClientPhase4Session`**, `LocalExileGatewayTransactions`, `LocalExileItemAffixService`, `IStackExtensionService`, live native GEAL / Rulesets (`0xAE`) / Opcodes / `IRawMemory` |
 | [**Content, Assets & Packaging**](guides/content-and-assets.md) | Route A file overlays & `t=0` `.merged-cache/` auto-mount, schema-driven `.datpatch.json` + `DatPatchMerger` (**22 appendable tables**) + 30 dead `Stats` slots + `content-row-map.json`, `DualMod.ContentPackDemo`, `DualMod.SiphonOrb` natural currency drops, `.glb` → `.fmt` static meshes / multi-bone `.ast` / 4-bone skinned `.smd` (`convert-glb-fmt`/`convert-glb-smd`/`inspect-mesh`), `.dds` + `.dds.header`, FMOD 2.03 2D/3D spatial `.ogg` audio, Pet MTX Cosmetics `K` menu, `DualModPackageValidator`, `NMB1` bundles |
@@ -84,7 +84,7 @@ flowchart TB
         ServerMod --> Bridge
     end
 
-    Installer -->|"Mods/Client/<id>/ & .merged-cache/"| ClientMod
+    Installer -->|"Client/Mods/<id>/ & .merged-cache/"| ClientMod
     Installer -->|"Mods/Binaries/<id>/"| ServerMod
     PE -->|"Win32 / Wine Loader"| Shim
     AddrDB -.->|"Verified RVAs & Bytes"| Shim

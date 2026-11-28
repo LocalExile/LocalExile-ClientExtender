@@ -99,7 +99,7 @@ public sealed class WaypointInstallerAndExtenderTests
             Assert.True(choices["harvest-garden"]);
 
             // Verify client deployment: UTF-16LE BOM CRLF loose overlay + deterministic verified bundle
-            string clientModDir = Path.Combine(serverRoot, "Mods", "Client", "harvest-garden");
+            string clientModDir = Path.Combine(serverRoot, "Client", "Mods", "harvest-garden");
             Assert.True(File.Exists(Path.Combine(clientModDir, "harvest-garden.Client.dll")));
             string deployedUi = Path.Combine(clientModDir, "files", "metadata", "ui", "mods", "garden", "stockpile.ui");
             Assert.True(File.Exists(deployedUi));
@@ -426,7 +426,7 @@ public sealed class WaypointInstallerAndExtenderTests
             });
             Assert.True(report.Succeeded, report.ToHumanReadableSummary());
 
-            string clientModDir = Path.Combine(serverRoot, "Mods", "Client", "cat");
+            string clientModDir = Path.Combine(serverRoot, "Client", "Mods", "cat");
             string bundlePath = Path.Combine(clientModDir, report.BundleFile!);
             string bundleManifestPath = Path.Combine(clientModDir, "manifest.json");
             Assert.True(ModBundlePacker.Verify(bundlePath, bundleManifestPath).IsValid);

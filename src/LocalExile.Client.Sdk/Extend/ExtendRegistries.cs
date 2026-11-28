@@ -279,7 +279,7 @@ public sealed record ObjectOverlayDeclaration(
 
 /// <summary>
 /// Recorded row assignment and hash metadata for a single merged <c>.datc64</c> content entry
-/// loaded from <c>Mods/Client/.merged-cache/content-row-map.json</c>.
+/// loaded from <c>Client/Mods/.merged-cache/content-row-map.json</c>.
 /// </summary>
 public sealed record ContentRowEntry
 {
@@ -351,7 +351,7 @@ public sealed record ContentRowMap
     /// <summary>Current JSON schema version for <c>content-row-map.json</c>.</summary>
     public const int CurrentSchemaVersion = 1;
 
-    /// <summary>Canonical filename stored inside <c>Mods/Client/.merged-cache/</c>.</summary>
+    /// <summary>Canonical filename stored inside <c>Client/Mods/.merged-cache/</c>.</summary>
     public const string FileName = "content-row-map.json";
 
     private static readonly JsonSerializerOptions ReadOptions = new()
@@ -470,11 +470,11 @@ public sealed record ContentRowMap
 
 /// <summary>
 /// Collects append-only content declarations (dat rows, item bases, world objects, and <c>.ot</c>/<c>.it</c> overlays)
-/// and exposes the live <c>content-row-map.json</c> mounted at <c>t=0</c> from <c>Mods/Client/.merged-cache/</c>.
+/// and exposes the live <c>content-row-map.json</c> mounted at <c>t=0</c> from <c>Client/Mods/.merged-cache/</c>.
 /// </summary>
 public interface IContentRegistry
 {
-    /// <summary>Live <see cref="ContentRowMap"/> parsed from <c>Mods/Client/.merged-cache/content-row-map.json</c> at <c>t=0</c>, or <c>null</c> if none is mounted.</summary>
+    /// <summary>Live <see cref="ContentRowMap"/> parsed from <c>Client/Mods/.merged-cache/content-row-map.json</c> at <c>t=0</c>, or <c>null</c> if none is mounted.</summary>
     ContentRowMap? RowMap { get; }
 
     /// <summary>SHA-256 digest of the mounted <see cref="RowMap"/> advertised in <see cref="Protocol.ClientHandshake"/>, or <c>null</c> if no merged cache is mounted.</summary>

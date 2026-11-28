@@ -1056,7 +1056,12 @@ void LiveEngineHooks::register_startup_disk_overlays(
         return wview_to_utf8(buf, n);
     };
 
-    if (get_env_str(L"NATIVEMODS_TRACE_FILES") == "1") {
+    auto get_env_alias = [&](const wchar_t* primary, const wchar_t* fallback) -> std::string {
+        std::string val = get_env_str(primary);
+        return val.empty() ? get_env_str(fallback) : val;
+    };
+
+    if (get_env_alias(L"LECE_TRACE_FILES", L"NATIVEMODS_TRACE_FILES") == "1") {
         g_trace_files.store(true, std::memory_order_relaxed);
     }
 
@@ -1067,15 +1072,54 @@ void LiveEngineHooks::register_startup_disk_overlays(
         return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
     };
 
-    // 1. Auto-discover Mods/Client/<mod>/{client,files} first (lower priority than explicit NATIVEMODS_OVERLAY_DIR).
-    std::string mods_dir = get_env_str(L"NATIVEMODS_MODS_DIR");
+    auto file_exists = [](const std::string& path) -> bool {
+        const std::wstring w = utf8_to_wide_hooks(path.c_str());
+        if (w.empty()) return false;
+        const DWORD a = GetFileAttributesW(w.c_str());
+        return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+
+    auto has_direct_client_mods = [&](const std::string& root) -> bool {
+        if (dir_exists(root + "\\.merged-cache")) {
+            return true;
+        }
+        const std::wstring pat = utf8_to_wide_hooks((root + "\\*").c_str());
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW(pat.c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        bool found = false;
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && fd.cFileName[0] != L'.') {
+                const std::string sub = root + "\\" + wview_to_utf8(fd.cFileName, std::wcslen(fd.cFileName));
+                if (file_exists(sub + "\\mod.json")) {
+                    found = true;
+                    break;
+                }
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+        return found;
+    };
+
+    // 1. Auto-discover Client/Mods/<mod>/{files,client} (beside LocalExile.ClientHost.dll) first,
+    //    falling back to legacy Mods/Client layouts if present (lower priority than .merged-cache and LECE_OVERLAY_DIR/NATIVEMODS_OVERLAY_DIR).
+    std::string mods_dir = get_env_alias(L"LECE_MODS_DIR", L"NATIVEMODS_MODS_DIR");
     if (mods_dir.empty() && !dll_dir_utf8.empty()) {
-        const std::string local_mods = dll_dir_utf8 + "\\Mods\\Client";
-        const std::string parent_mods = dll_dir_utf8 + "\\..\\Mods\\Client";
+        const std::string local_mods = dll_dir_utf8 + "\\Mods";
+        const std::string local_legacy_mods = local_mods + "\\Client";
+        const std::string parent_legacy_mods = dll_dir_utf8 + "\\..\\Mods\\Client";
         if (dir_exists(local_mods)) {
-            mods_dir = local_mods;
-        } else if (dir_exists(parent_mods)) {
-            mods_dir = parent_mods;
+            if (dir_exists(local_legacy_mods) &&
+                !file_exists(local_legacy_mods + "\\mod.json") &&
+                !has_direct_client_mods(local_mods)) {
+                mods_dir = local_legacy_mods;
+            } else {
+                mods_dir = local_mods;
+            }
+        } else if (dir_exists(parent_legacy_mods)) {
+            mods_dir = parent_legacy_mods;
         }
     }
     if (!mods_dir.empty() && dir_exists(mods_dir)) {
@@ -1085,8 +1129,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
         if (h != INVALID_HANDLE_VALUE) {
             do {
                 if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-                    std::wcscmp(fd.cFileName, L".") != 0 &&
-                    std::wcscmp(fd.cFileName, L"..") != 0) {
+                    fd.cFileName[0] != L'.') {
                     const std::string mod_sub = mods_dir + "\\" + wview_to_utf8(fd.cFileName, std::wcslen(fd.cFileName));
                     const char* subnames[2] = {"files", "client"};
                     for (const char* sub : subnames) {
@@ -1105,8 +1148,22 @@ void LiveEngineHooks::register_startup_disk_overlays(
         }
     }
 
-    // 2. Explicit NATIVEMODS_OVERLAY_DIR (semicolon-separated, registered last = highest disk LIFO priority!).
-    const std::string env_ov = get_env_str(L"NATIVEMODS_OVERLAY_DIR");
+    // 1b. Auto-mount .merged-cache (merged .datc64 + generated StatDescriptions) with higher LIFO priority
+    //     than individual mod loose directories so early table reads see merged rows from millisecond 0.
+    std::string merged_cache_dir = get_env_alias(L"LECE_MERGED_CACHE_DIR", L"NATIVEMODS_MERGED_CACHE_DIR");
+    if (merged_cache_dir.empty() && !mods_dir.empty()) {
+        merged_cache_dir = mods_dir + "\\.merged-cache";
+    }
+    if (!merged_cache_dir.empty() && dir_exists(merged_cache_dir)) {
+        uint64_t tok = 0;
+        if (overlay.register_file_overlay_dir(merged_cache_dir.c_str(), &tok) == NM_OK) {
+            logger_logf("INFO", "[OVERLAY] Registered startup .merged-cache dir '%s' (token=%llu)",
+                        merged_cache_dir.c_str(), static_cast<unsigned long long>(tok));
+        }
+    }
+
+    // 2. Explicit LECE_OVERLAY_DIR / NATIVEMODS_OVERLAY_DIR (semicolon-separated, registered last = highest disk LIFO priority!).
+    const std::string env_ov = get_env_alias(L"LECE_OVERLAY_DIR", L"NATIVEMODS_OVERLAY_DIR");
     if (!env_ov.empty()) {
         size_t pos = 0;
         while (pos < env_ov.size()) {

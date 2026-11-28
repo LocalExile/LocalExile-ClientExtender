@@ -137,6 +137,15 @@ DWORD WINAPI GetFileVersionInfoSizeW(LPCWSTR lptstrFilename, LPDWORD lpdwHandle)
     return 0;
 }
 
+BOOL WINAPI GetFileVersionInfoW(LPCWSTR lptstrFilename, DWORD dwHandle, DWORD dwLen, LPVOID lpData) {
+    using Fn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+    if (auto fn = resolve_real_export<Fn>("GetFileVersionInfoW")) {
+        return fn(lptstrFilename, dwHandle, dwLen, lpData);
+    }
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return FALSE;
+}
+
 DWORD WINAPI VerFindFileA(
     DWORD uFlags, LPSTR szFileName, LPSTR szWinDir, LPSTR szAppDir,
     LPSTR szCurDir, PUINT puCurDirLen, LPSTR szDestDir, PUINT puDestDirLen) {

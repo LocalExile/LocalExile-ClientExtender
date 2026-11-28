@@ -286,7 +286,7 @@ public sealed class DatPatchWaypointPipelineTests
                 Dat64Source = stock,
             };
 
-            // 1. Install mod-alpha -> builds Mods/Client/.merged-cache/
+            // 1. Install mod-alpha -> builds Client/Mods/.merged-cache/
             InstallAuditReport alphaReport = installer.Install(pkgAlphaDir, localExileRoot, installOpts);
             Assert.True(alphaReport.Succeeded, alphaReport.ToHumanReadableSummary());
             Assert.False(string.IsNullOrWhiteSpace(alphaReport.MergedCacheDigest));
@@ -313,7 +313,7 @@ public sealed class DatPatchWaypointPipelineTests
             Assert.False(collisionReport.Succeeded);
             Assert.Contains(collisionReport.Conflicts, c => c.Code == "CNF007" && c.Resource == "BaseItemTypes:alpha_orb");
 
-            // 4. Host t=0 auto-mounts Mods/Client/.merged-cache/, resolves both mods' rows, and matches ServerBridge digest!
+            // 4. Host t=0 auto-mounts Client/Mods/.merged-cache/, resolves both mods' rows, and matches ServerBridge digest!
             using var sim = new SimulatedNativeBridge();
             var sentRulesetPackets = new List<(byte RulesetId, byte[] InnerPayload)>();
             sim.OnOutgoingRulesetPacket = (rulesetId, innerPayload) => sentRulesetPackets.Add((rulesetId, innerPayload.ToArray()));

@@ -263,7 +263,10 @@ void trigger_auto_coreclr_bootstrap(const char* trigger_reason) {
     }
 
     const std::string dll_dir = wide_to_utf8(g_dll_dir_w);
-    const std::string env_host_dir = get_env_utf8(L"NATIVEMODS_HOST_DIR");
+    std::string env_host_dir = get_env_utf8(L"LECE_HOST_DIR");
+    if (env_host_dir.empty()) {
+        env_host_dir = get_env_utf8(L"NATIVEMODS_HOST_DIR");
+    }
 
     std::string candidates[4];
     size_t cand_count = 0;
@@ -1656,8 +1659,8 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                 dll_dir.c_str(),
                 NM_ABI_VERSION);
 
-    if (get_env_utf8(L"NATIVEMODS_DISABLE_AUTO_INIT") == "1") {
-        logger_logf("INFO", "NATIVEMODS_DISABLE_AUTO_INIT=1; skipping automatic build detection");
+    if (get_env_utf8(L"LECE_DISABLE_AUTO_INIT") == "1" || get_env_utf8(L"NATIVEMODS_DISABLE_AUTO_INIT") == "1") {
+        logger_logf("INFO", "LECE_DISABLE_AUTO_INIT/NATIVEMODS_DISABLE_AUTO_INIT=1; skipping automatic build detection");
         return 0;
     }
 
@@ -1754,7 +1757,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         return 0;
     }
 
-    // Register startup disk overlay directories (NATIVEMODS_OVERLAY_DIR + Mods/Client/*/{client,files})
+    // Register startup disk overlay directories (NATIVEMODS_OVERLAY_DIR + Client/Mods/*/{files,client} + .merged-cache)
     // and immediately arm all live FileSystem, UI-root, Chat, and Ruleset 0x2c9 hooks BEFORE CoreCLR
     // boots so early .datc64/.ot/.ao/.ui reads are intercepted from millisecond 0!
     {

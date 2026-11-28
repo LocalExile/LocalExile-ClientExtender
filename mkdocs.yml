@@ -1,6 +1,6 @@
-site_name: NativeMods 3.29 Documentation
-site_description: Path of Exile 3.29 client script extender, .NET 10 Client SDK, LocalExile ServerBridge, AssetPipeline, and Waypoint dual-side modding reference.
-repo_name: LocalExile/NativeMods
+site_name: LECE (LocalExile Client Extender) 3.29 Documentation
+site_description: LECE (LocalExile Client Extender) — Path of Exile 3.29 client extender, .NET 10 Client SDK, LocalExile ServerBridge, AssetPipeline, and Waypoint dual-side modding reference.
+repo_name: LocalExile/LocalExile-ClientExtender
 docs_dir: docs
 
 theme:

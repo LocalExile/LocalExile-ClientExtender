@@ -165,8 +165,8 @@ public sealed class Phase5AndLeagueGaps120Tests
     [Fact]
     public unsafe void Abi060_StructSizeOffsetsAndAll6Phase5SlotsRoundTripThroughNativeShimBridge()
     {
-        Assert.Equal("1.2.0", SdkVersion.Current);
-        Assert.Equal(new Version(1, 2, 0), SdkVersion.Parsed);
+        Assert.Equal("1.2.2", SdkVersion.Current);
+        Assert.Equal(new Version(1, 2, 2), SdkVersion.Parsed);
         Assert.Equal(0x00000600u, NativeShimConstants.AbiVersion);
         Assert.Equal(1168, sizeof(NmAbiTable));
 
@@ -271,35 +271,100 @@ public sealed class Phase5AndLeagueGaps120Tests
     }
 
     [Fact]
-    public void NativeEntryPoint_ResolveModsDirectory_SupportsWaypointSiblingAndNestedHostLayouts()
+    public void NativeEntryPoint_ResolveModsDirectory_SupportsClientModsAndLegacyLayouts()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"nm-mods-probe-{Guid.NewGuid():N}");
         try
         {
-            string waypointRootMods = Path.Combine(tempRoot, "Mods", "Client");
             string clientDir = Path.Combine(tempRoot, "Client");
             string nestedHostDir = Path.Combine(clientDir, "nativemods-host");
-            Directory.CreateDirectory(waypointRootMods);
+            string clientModsDir = Path.Combine(clientDir, "Mods");
+            string serverBinariesDir = Path.Combine(tempRoot, "Mods", "Binaries");
+            string legacyRootMods = Path.Combine(tempRoot, "Mods", "Client");
             Directory.CreateDirectory(nestedHostDir);
+            Directory.CreateDirectory(serverBinariesDir);
 
-            // 1. Waypoint layout: Client/nativemods-host/ -> ../../Mods/Client
-            string fromNested = NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: string.Empty);
-            Assert.Equal(Path.GetFullPath(waypointRootMods), Path.GetFullPath(fromNested));
+            // 1. Default when no client mods folder exists yet (must NOT pick server Mods/ containing Binaries/):
+            Assert.Equal(
+                Path.GetFullPath(clientModsDir),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: string.Empty)));
+            Assert.Equal(
+                Path.GetFullPath(clientModsDir),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(clientDir, envModsDir: string.Empty)));
 
-            // 2. Client/ layout -> ../Mods/Client
-            string fromClient = NativeEntryPoint.ResolveModsDirectory(clientDir, envModsDir: string.Empty);
-            Assert.Equal(Path.GetFullPath(waypointRootMods), Path.GetFullPath(fromClient));
+            // 2. Legacy transition fallback when only <LocalExileRoot>/Mods/Client exists:
+            Directory.CreateDirectory(legacyRootMods);
+            Assert.Equal(
+                Path.GetFullPath(legacyRootMods),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: string.Empty)));
+            Assert.Equal(
+                Path.GetFullPath(legacyRootMods),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(clientDir, envModsDir: string.Empty)));
 
-            // 3. Explicit env override always wins
+            // 3. Primary Client/Mods/ wins over legacy Mods/Client/ for BOTH nested Client/nativemods-host/ and flat Client/:
+            Directory.CreateDirectory(clientModsDir);
+            Assert.Equal(
+                Path.GetFullPath(clientModsDir),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: string.Empty)));
+            Assert.Equal(
+                Path.GetFullPath(clientModsDir),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(clientDir, envModsDir: string.Empty)));
+
+            // 4. Explicit env override always wins, and LECE_MODS_DIR takes precedence over NATIVEMODS_MODS_DIR:
             string explicitDir = Path.Combine(tempRoot, "CustomMods");
-            string fromEnv = NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: explicitDir);
-            Assert.Equal(explicitDir, fromEnv);
+            Assert.Equal(explicitDir, NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: explicitDir));
+            string? prevLece = Environment.GetEnvironmentVariable("LECE_MODS_DIR");
+            string? prevNm = Environment.GetEnvironmentVariable("NATIVEMODS_MODS_DIR");
+            try
+            {
+                string leceDir = Path.Combine(tempRoot, "LeceMods");
+                string legacyEnvDir = Path.Combine(tempRoot, "LegacyEnvMods");
+                Environment.SetEnvironmentVariable("LECE_MODS_DIR", null);
+                Environment.SetEnvironmentVariable("NATIVEMODS_MODS_DIR", legacyEnvDir);
+                Assert.Equal(legacyEnvDir, NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: null));
+                Environment.SetEnvironmentVariable("LECE_MODS_DIR", leceDir);
+                Assert.Equal(leceDir, NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: null));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("LECE_MODS_DIR", prevLece);
+                Environment.SetEnvironmentVariable("NATIVEMODS_MODS_DIR", prevNm);
+            }
 
-            // 4. Direct <hostDir>/Mods/Client takes precedence over parent fallback when present
-            string directMods = Path.Combine(nestedHostDir, "Mods", "Client");
-            Directory.CreateDirectory(directMods);
-            string fromDirect = NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: string.Empty);
-            Assert.Equal(Path.GetFullPath(directMods), Path.GetFullPath(fromDirect));
+            // 5. Direct <hostDir>/Mods takes precedence over parent fallback when present:
+            string directNestedMods = Path.Combine(nestedHostDir, "Mods");
+            Directory.CreateDirectory(directNestedMods);
+            Assert.Equal(
+                Path.GetFullPath(directNestedMods),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(nestedHostDir, envModsDir: string.Empty)));
+
+            // 6. Legacy flat <hostDir>/Mods/Client bucket is detected when no direct mods live in <hostDir>/Mods:
+            string legacyFlatHost = Path.Combine(tempRoot, "LegacyFlat");
+            string legacyFlatBucket = Path.Combine(legacyFlatHost, "Mods", "Client");
+            Directory.CreateDirectory(legacyFlatBucket);
+            Assert.Equal(
+                Path.GetFullPath(legacyFlatBucket),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(legacyFlatHost, envModsDir: string.Empty)));
+
+            // 7. Standalone copied Client/ folder (no parent LocalExile checkout) resolves Client/Mods cleanly:
+            string standaloneClient = Path.Combine(tempRoot, "StandalonePoE");
+            string standaloneHost = Path.Combine(standaloneClient, "nativemods-host");
+            string standaloneMods = Path.Combine(standaloneClient, "Mods");
+            Directory.CreateDirectory(standaloneHost);
+            Directory.CreateDirectory(standaloneMods);
+            Assert.Equal(
+                Path.GetFullPath(standaloneMods),
+                Path.GetFullPath(NativeEntryPoint.ResolveModsDirectory(standaloneHost, envModsDir: string.Empty)));
+
+            // 8. ClientHostRuntime defaults Keybinds.ConfigPath to <ModsRootDirectory>/keybinds.json:
+            using var sim = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(sim, new ClientHostOptions
+            {
+                ModsRootDirectory = standaloneMods,
+            });
+            Assert.Equal(
+                Path.GetFullPath(Path.Combine(standaloneMods, "keybinds.json")),
+                Path.GetFullPath(runtime.Keybinds.ConfigPath));
         }
         finally
         {

@@ -59,7 +59,7 @@ Launch the real 3.29.3d Path of Exile client + LocalExile Gateway with NativeMod
    This converts Maxwell's `.glb` + textures and *Stock Market* `.opus` into native 3.29.3d assets (`Data/MtxTypes.datc64`, `Data/MtxTypeGameSpecific.datc64`, `Data/Pet.datc64`, `Art/Models/Mods/Maxwell/*`, `Art/2DItems/Pets/Mods/Maxwell/MaxwellPet.dds`, `Metadata/Pet/Mods/Maxwell/MaxwellPet.ao`, `Audio/Mods/Maxwell/stock_market.ogg`).
 3. **Stage and install via Waypoint (`WaypointModInstaller`):**
    - Copy `examples/DualMod.MaxwellPet/` + compiled `maxwell.dll`, `maxwell.Client.dll`, and `dist/maxwell-assets/*` under `client/` into a staging folder.
-   - Install with `WaypointModInstaller.Install(stagingDir, localExileRoot)` — deploys server binaries (`Mods/Binaries/maxwell/`, including `MaxwellLocalExileEntry.cs`) and client payload/bundle (`Mods/Client/maxwell/`) without ever mutating stock `Client/Game.exe` or `Bundles2/`.
+   - Install with `WaypointModInstaller.Install(stagingDir, localExileRoot)` — deploys server binaries (`Mods/Binaries/maxwell/`, including `MaxwellLocalExileEntry.cs`) and client payload/bundle (`Client/Mods/maxwell/`) without ever mutating stock `Client/Game.exe` or `Bundles2/`.
 
 ## In-Game Commands
 

@@ -46,7 +46,7 @@ public sealed record ExtenderInstallOptions(
     string? AddressLibraryDir = null,
     string? ProxyVersionDllSourcePath = null);
 
-/// <summary>Persistent state recorded at <c>Mods/Client/.extender-state.json</c>.</summary>
+/// <summary>Persistent state recorded at <c>Client/Mods/.extender-state.json</c>.</summary>
 public sealed record ExtenderStateRecord(
     [property: JsonPropertyName("extenderVersion")] string ExtenderVersion,
     [property: JsonPropertyName("mode")] ExtenderInstallMode Mode,
@@ -300,7 +300,7 @@ public sealed class WaypointExtenderManager
             proxyHash = DualModPackageValidator.ComputeFileSha256(destProxy);
         }
 
-        // 4. Write extender state record under Mods/Client/.extender-state.json
+        // 4. Write extender state record under Client/Mods/.extender-state.json
         var state = new ExtenderStateRecord(
             options.ExtenderVersion,
             options.Mode,

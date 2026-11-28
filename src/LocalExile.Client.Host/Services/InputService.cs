@@ -5,7 +5,7 @@ using LocalExile.Client.Sdk.Engine;
 namespace LocalExile.Client.Host.Services;
 
 /// <summary>
-/// Centralized mod keybind registry persisted to <c>Mods/Client/keybinds.json</c> with conflict detection.
+/// Centralized mod keybind registry persisted to <c>Client/Mods/keybinds.json</c> with conflict detection.
 /// </summary>
 public sealed class KeybindRegistry : IKeybindRegistry
 {
@@ -78,7 +78,7 @@ public sealed class KeybindRegistry : IKeybindRegistry
     public KeybindRegistry(string? configPath = null, Action<string, string, string>? log = null)
     {
         ConfigPath = string.IsNullOrWhiteSpace(configPath)
-            ? Path.Combine(AppContext.BaseDirectory, "Mods", "Client", "keybinds.json")
+            ? Path.Combine(AppContext.BaseDirectory, "Mods", "keybinds.json")
             : Path.GetFullPath(configPath);
         _log = log;
         Reload();

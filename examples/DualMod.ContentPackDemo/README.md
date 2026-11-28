@@ -24,7 +24,7 @@ dotnet run --project src/LocalExile.Client.Cli -- validate \
 ```bash
 dotnet run --project src/LocalExile.Client.Cli -- merge \
   --stock /path/to/PoE/Client \
-  --out ./Mods/Client/.merged-cache \
+  --out ./Client/Mods/.merged-cache \
   examples/DualMod.ContentPackDemo/ModAlpha.AetherRelics \
   examples/DualMod.ContentPackDemo/ModBeta.StackMastery
 ```

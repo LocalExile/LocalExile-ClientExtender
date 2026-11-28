@@ -41,18 +41,18 @@
 | [`PePatchResult`](#pepatchresult) | `record` | `LocalExile.Client.Waypoint` | Result returned by an `IPePatcherBridge` operation. |
 | [`IPePatcherBridge`](#ipepatcherbridge) | `interface` | `LocalExile.Client.Waypoint` | Abstraction decoupling Waypoint's extender manager from the concrete PE32+ patcher implementation (`LocalExile.Client.Patcher` library or CLI). |
 | [`ExtenderInstallOptions`](#extenderinstalloptions) | `record` | `LocalExile.Client.Waypoint` | Source bundle paths and options for installing the NativeMods script extender via Waypoint. |
-| [`ExtenderStateRecord`](#extenderstaterecord) | `record` | `LocalExile.Client.Waypoint` | Persistent state recorded at `Mods/Client/.extender-state.json`. |
+| [`ExtenderStateRecord`](#extenderstaterecord) | `record` | `LocalExile.Client.Waypoint` | Persistent state recorded at `Client/Mods/.extender-state.json`. |
 | [`ExtenderStatus`](#extenderstatus) | `record` | `LocalExile.Client.Waypoint` | Live status snapshot presented in Waypoint's NativeMods extender UI panel. |
 | [`ExtenderOperationResult`](#extenderoperationresult) | `record` | `LocalExile.Client.Waypoint` | Result of installing or removing the NativeMods script extender. |
 | [`WaypointExtenderManager`](#waypointextendermanager) | `class` | `LocalExile.Client.Waypoint` | High-level Waypoint API for inspecting, installing, verifying, and cleanly removing the NativeMods script extender (`LocalExile.ClientHost.dll` + managed host bundle + PE import patch). Never modifies `Client/Game.exe`, `Client/Content.ggpk`, or `Client/Bundles2/`. |
 | [`InstallOptions`](#installoptions) | `record` | `LocalExile.Client.Waypoint` | Options controlling how `WaypointModInstaller` deploys a dual-side mod. |
-| [`MergedCacheBuildResult`](#mergedcachebuildresult) | `record` | `LocalExile.Client.Waypoint` | Result of rebuilding `Mods/Client/.merged-cache/` via `DatPatchMerger`. |
+| [`MergedCacheBuildResult`](#mergedcachebuildresult) | `record` | `LocalExile.Client.Waypoint` | Result of rebuilding `Client/Mods/.merged-cache/` via `DatPatchMerger`. |
 | [`DeployedFileRecord`](#deployedfilerecord) | `record` | `LocalExile.Client.Waypoint` | A single file recorded in the deployment ledger. |
-| [`InstalledDualModRecord`](#installeddualmodrecord) | `record` | `LocalExile.Client.Waypoint` | Deployment record for one installed dual-side mod in `Mods/Client/.nativemods-ledger.json`. |
-| [`DeploymentLedger`](#deploymentledger) | `record` | `LocalExile.Client.Waypoint` | Persistent deployment ledger stored at `<serverRoot>/Mods/Client/.nativemods-ledger.json`. |
+| [`InstalledDualModRecord`](#installeddualmodrecord) | `record` | `LocalExile.Client.Waypoint` | Deployment record for one installed dual-side mod in `Client/Mods/.nativemods-ledger.json`. |
+| [`DeploymentLedger`](#deploymentledger) | `record` | `LocalExile.Client.Waypoint` | Persistent deployment ledger stored at `<localExileRoot>/Client/Mods/.nativemods-ledger.json`. |
 | [`InstallAuditReport`](#installauditreport) | `record` | `LocalExile.Client.Waypoint` | Human-readable and machine-readable audit report returned by `WaypointModInstaller` before or after installing a dual-side mod. |
 | [`UninstallResult`](#uninstallresult) | `record` | `LocalExile.Client.Waypoint` | Result of uninstalling a dual-side mod. |
-| [`WaypointModInstaller`](#waypointmodinstaller) | `class` | `LocalExile.Client.Waypoint` | Installs, upgrades, audits, and cleanly uninstalls dual-side mods into a LocalExile checkout's `Mods/Binaries/<id>/` and `Mods/Client/<id>/` directories. Never touches stock client files (`Client/Game.exe`, `Client/Content.ggpk`, `Client/Bundles2/`). |
+| [`WaypointModInstaller`](#waypointmodinstaller) | `class` | `LocalExile.Client.Waypoint` | Installs, upgrades, audits, and cleanly uninstalls dual-side mods into a LocalExile checkout's `Mods/Binaries/<id>/` and `Client/Mods/<id>/` directories. Never touches stock client files (`Client/Game.exe`, `Client/Content.ggpk`, `Client/Bundles2/`). |
 
 ## Namespace `LocalExile.Client.Waypoint`
 
@@ -208,7 +208,7 @@ public sealed record NativeClientManifest
 | `public string? BundleSha256 { get; init; }` | — |
 | `public IReadOnlyList<string> Overlays { get; init; }` | — |
 | `public IReadOnlyList<string> Replaces { get; init; }` | — |
-| `public IReadOnlyList<string> DatPatches { get; init; }` | Relative paths under `PayloadDir` to declarative `.datpatch.json` files merged conflict-free into `Mods/Client/.merged-cache/` by `DatPatchMerger`. |
+| `public IReadOnlyList<string> DatPatches { get; init; }` | Relative paths under `PayloadDir` to declarative `.datpatch.json` files merged conflict-free into `Client/Mods/.merged-cache/` by `DatPatchMerger`. |
 | `public bool RawAccess { get; init; }` | — |
 | `public string? RawAccessJustification { get; init; }` | — |
 | `public IReadOnlyList<CustomOpcodeDeclaration> CustomOpcodes { get; init; }` | — |
@@ -767,7 +767,7 @@ public sealed record ExtenderInstallOptions(string ExtenderVersion, string Nativ
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/WaypointExtenderManager.cs`
 
-Persistent state recorded at `Mods/Client/.extender-state.json`.
+Persistent state recorded at `Client/Mods/.extender-state.json`.
 
 ```csharp
 public sealed record ExtenderStateRecord([property: JsonPropertyName("extenderVersion")] string ExtenderVersion, [property: JsonPropertyName("mode")] ExtenderInstallMode Mode, [property: JsonPropertyName("installedUtc")] DateTimeOffset InstalledUtc, [property: JsonPropertyName("nativeShimSha256")] string NativeShimSha256, [property: JsonPropertyName("proxyDllSha256")] string? ProxyDllSha256, [property: JsonPropertyName("managedHostFileCount")] int ManagedHostFileCount, [property: JsonPropertyName("patchedExePath")] string? PatchedExePath, [property: JsonPropertyName("detectedBuild")] string? DetectedBuild)
@@ -898,14 +898,14 @@ public sealed record InstallOptions
 | Property | Summary |
 |---|---|
 | `public SemVer? CurrentSdkVersion { get; init; }` | Current NativeMods Client SDK version used to check `nativeClient.sdkVersionRange`. |
-| `public bool PackClientBundle { get; init; }` | Whether to also pack `client/` into a deterministic `.bundle.bin` + `manifest.json` under `Mods/Client/<id>/`. |
-| `public bool DeployLooseOverlays { get; init; }` | Whether to also deploy loose UTF-16LE BOM CRLF text overlays under `Mods/Client/<id>/files/`. |
+| `public bool PackClientBundle { get; init; }` | Whether to also pack `client/` into a deterministic `.bundle.bin` + `manifest.json` under `Client/Mods/<id>/`. |
+| `public bool DeployLooseOverlays { get; init; }` | Whether to also deploy loose UTF-16LE BOM CRLF text overlays under `Client/Mods/<id>/files/`. |
 | `public bool AllowConflicts { get; init; }` | When false, cross-mod conflicts abort installation rather than warning. |
 | `public bool AllowRawAccess { get; init; }` | When false (the safe default), mods requesting `rawAccess: true` are blocked until explicitly approved by the player. |
 | `public bool? EnableOnInstall { get; init; }` | Whether to enable the mod in `Mods/Binaries/mod-state.txt` upon install (null uses manifest default). |
-| `public string? StockClientDirectory { get; init; }` | Optional stock PoE 3.29 client or `Data/` directory used by `DatPatchMerger` to build `Mods/Client/.merged-cache/` when installed mods declare `nativeClient.datPatches`. When omitted, `WaypointModInstaller` checks `<localExileRoot>/Client` automatically. |
+| `public string? StockClientDirectory { get; init; }` | Optional stock PoE 3.29 client or `Data/` directory used by `DatPatchMerger` to build `Client/Mods/.merged-cache/` when installed mods declare `nativeClient.datPatches`. When omitted, `WaypointModInstaller` checks `<localExileRoot>/Client` automatically. |
 | `public IDat64Source? Dat64Source { get; init; }` | Optional explicit `IDat64Source` supplying stock `.datc64` tables for `DatPatchMerger` (takes precedence over `StockClientDirectory`). |
-| `public bool RebuildMergedCache { get; init; }` | Whether to deterministically build or update `Mods/Client/.merged-cache/` whenever installed mods declare `nativeClient.datPatches` and a stock `.datc64` source is available (default `true`). |
+| `public bool RebuildMergedCache { get; init; }` | Whether to deterministically build or update `Client/Mods/.merged-cache/` whenever installed mods declare `nativeClient.datPatches` and a stock `.datc64` source is available (default `true`). |
 
 ---
 
@@ -913,7 +913,7 @@ public sealed record InstallOptions
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/WaypointModInstaller.cs`
 
-Result of rebuilding `Mods/Client/.merged-cache/` via `DatPatchMerger`.
+Result of rebuilding `Client/Mods/.merged-cache/` via `DatPatchMerger`.
 
 ```csharp
 public sealed record MergedCacheBuildResult(bool Built, string MergedCacheDirectory, string? Digest, IReadOnlyList<string> IncludedMods, IReadOnlyList<string> MergedTables, IReadOnlyList<string> GeneratedOverlays)
@@ -957,7 +957,7 @@ public sealed record DeployedFileRecord([property: JsonPropertyName("relativePat
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/WaypointModInstaller.cs`
 
-Deployment record for one installed dual-side mod in `Mods/Client/.nativemods-ledger.json`.
+Deployment record for one installed dual-side mod in `Client/Mods/.nativemods-ledger.json`.
 
 ```csharp
 public sealed record InstalledDualModRecord([property: JsonPropertyName("id")] string Id, [property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("version")] string Version, [property: JsonPropertyName("installedUtc")] DateTimeOffset InstalledUtc, [property: JsonPropertyName("serverDir")] string ServerDir, [property: JsonPropertyName("clientDir")] string? ClientDir, [property: JsonPropertyName("bundleFile")] string? BundleFile, [property: JsonPropertyName("rawAccess")] bool RawAccess, [property: JsonPropertyName("rawAccessJustification")] string? RawAccessJustification, [property: JsonPropertyName("replaces")] IReadOnlyList<string> Replaces, [property: JsonPropertyName("overlays")] IReadOnlyList<string> Overlays, [property: JsonPropertyName("customOpcodes")] IReadOnlyList<CustomOpcodeDeclaration> CustomOpcodes, [property: JsonPropertyName("gealBuiltins")] IReadOnlyList<string> GealBuiltins, [property: JsonPropertyName("customControls")] IReadOnlyList<string> CustomControls, [property: JsonPropertyName("contentRegistries")] IReadOnlyList<ContentRegistryDeclaration> ContentRegistries, [property: JsonPropertyName("manifest")] DualModManifest Manifest, [property: JsonPropertyName("files")] IReadOnlyList<DeployedFileRecord> Files, [property: JsonPropertyName("datPatches")] IReadOnlyList<string>? DatPatches = null)
@@ -992,7 +992,7 @@ public sealed record InstalledDualModRecord([property: JsonPropertyName("id")] s
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/WaypointModInstaller.cs`
 
-Persistent deployment ledger stored at `<serverRoot>/Mods/Client/.nativemods-ledger.json`.
+Persistent deployment ledger stored at `<localExileRoot>/Client/Mods/.nativemods-ledger.json`.
 
 ```csharp
 public sealed record DeploymentLedger([property: JsonPropertyName("schemaVersion")] int SchemaVersion, [property: JsonPropertyName("updatedUtc")] DateTimeOffset UpdatedUtc, [property: JsonPropertyName("mods")] IReadOnlyList<InstalledDualModRecord> Mods, [property: JsonPropertyName("mergedCacheDigest")] string? MergedCacheDigest = null, [property: JsonPropertyName("mergedCacheUpdatedUtc")] DateTimeOffset? MergedCacheUpdatedUtc = null)
@@ -1083,7 +1083,7 @@ public sealed record UninstallResult(bool Succeeded, string ModId, bool RemovedS
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/WaypointModInstaller.cs`
 
-Installs, upgrades, audits, and cleanly uninstalls dual-side mods into a LocalExile checkout's `Mods/Binaries/<id>/` and `Mods/Client/<id>/` directories. Never touches stock client files (`Client/Game.exe`, `Client/Content.ggpk`, `Client/Bundles2/`).
+Installs, upgrades, audits, and cleanly uninstalls dual-side mods into a LocalExile checkout's `Mods/Binaries/<id>/` and `Client/Mods/<id>/` directories. Never touches stock client files (`Client/Game.exe`, `Client/Content.ggpk`, `Client/Bundles2/`).
 
 ```csharp
 public sealed class WaypointModInstaller
@@ -1109,10 +1109,10 @@ public sealed class WaypointModInstaller
 | `public InstallAuditReport AuditPackage(string packageDir, string localExileRoot, InstallOptions? options = null)` | Audits a candidate dual-side mod package directory against the target LocalExile checkout without modifying disk. |
 | `public InstallAuditReport InstallFromZip(string zipPath, string localExileRoot, InstallOptions? options = null)` | Installs or upgrades a dual-side mod from a `.zip` release archive into the LocalExile checkout. |
 | `public InstallAuditReport Install(string packageDir, string localExileRoot, InstallOptions? options = null)` | Installs or cleanly upgrades a dual-side mod from `packageDir` into `localExileRoot`. |
-| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, IDat64Source source)` | Deterministically rebuilds `Mods/Client/.merged-cache/` from all currently installed mods' declared `datPatches` using `source` and updates the ledger's recorded digest. |
-| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, string stockClientDirectory)` | Deterministically rebuilds `Mods/Client/.merged-cache/` from all currently installed mods' declared `datPatches` using stock tables in `stockClientDirectory` and updates the ledger. |
-| `public UninstallResult Uninstall(string modId, string localExileRoot)` | Cleanly uninstalls a dual-side mod from both `Mods/Binaries/<id>/` and `Mods/Client/<id>/`, removes it from `mod-state.txt` and the deployment ledger, updates or cleans `.merged-cache/`, and never touches stock client files. |
-| `public UninstallResult Uninstall(string modId, string localExileRoot, InstallOptions? options)` | Cleanly uninstalls a dual-side mod and rebuilds (or removes) `Mods/Client/.merged-cache/` using optional stock source settings from `options`. |
+| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, IDat64Source source)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches` using `source` and updates the ledger's recorded digest. |
+| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, string stockClientDirectory)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches` using stock tables in `stockClientDirectory` and updates the ledger. |
+| `public UninstallResult Uninstall(string modId, string localExileRoot)` | Cleanly uninstalls a dual-side mod from both `Mods/Binaries/<id>/` and `Client/Mods/<id>/`, removes it from `mod-state.txt` and the deployment ledger, updates or cleans `.merged-cache/`, and never touches stock client files. |
+| `public UninstallResult Uninstall(string modId, string localExileRoot, InstallOptions? options)` | Cleanly uninstalls a dual-side mod and rebuilds (or removes) `Client/Mods/.merged-cache/` using optional stock source settings from `options`. |
 | `public static Dictionary<string, bool> ReadModStateChoices(string serverBinariesRoot)` | Reads `Mods/Binaries/mod-state.txt` using Waypoint's exact format. |
 
 ---

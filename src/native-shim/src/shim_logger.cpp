@@ -223,7 +223,10 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
 
     std::wstring target_path;
     wchar_t env_buf[1024] = {};
-    const DWORD env_len = GetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", env_buf, 1024);
+    DWORD env_len = GetEnvironmentVariableW(L"LECE_LOG_PATH", env_buf, 1024);
+    if (env_len == 0 || env_len >= 1024) {
+        env_len = GetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", env_buf, 1024);
+    }
     if (env_len > 0 && env_len < 1024) {
         target_path.assign(env_buf, env_len);
     } else if (!default_dir_utf8.empty()) {
@@ -250,7 +253,10 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
         std::fclose(st.file_ptr);
         st.file_ptr = nullptr;
     }
-    const char* env = std::getenv("NATIVEMODS_LOG_PATH");
+    const char* env = std::getenv("LECE_LOG_PATH");
+    if (!env || env[0] == '\0') {
+        env = std::getenv("NATIVEMODS_LOG_PATH");
+    }
     if (env && env[0] != '\0') {
         st.file_ptr = std::fopen(env, "a");
     } else if (!default_dir_utf8.empty()) {

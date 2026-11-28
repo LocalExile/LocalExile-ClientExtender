@@ -91,7 +91,7 @@
 | [`ServerSlotButtonHandle`](#serverslotbuttonhandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered native toolbar button in a managed `ScreenSlot`. |
 | [`ServerHotkeyHandle`](#serverhotkeyhandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered centralized keybind/hotkey on a connected client. |
 | [`IClientPhase1Session`](#iclientphase1session) | `interface` | `LocalExile.Client.ServerBridge` | Tier 1 `ServerBridge 0.3.0` session surface allowing single-`.cs` server mods (with zero custom client DLL) to attach native toolbar buttons to managed `ScreenSlot`s, display HUD toasts, register suppressible keybinds/mouse chords, and query or subscribe to client screen, stash-tab, and item hover state. |
-| [`ServerContentRowMap`](#servercontentrowmap) | `class` | `LocalExile.Client.ServerBridge` | Server-side helper loader and resolver for `Mods/Client/.merged-cache/content-row-map.json`. Allows LocalExile server mods to load the Waypoint-built row map, bind its SHA-256 digest onto `ClientBridgeHost` for handshake verification, and resolve symbolic `(table, entryKey) -> { rowIndex, hash32, hash16, stockId }` values deterministically. |
+| [`ServerContentRowMap`](#servercontentrowmap) | `class` | `LocalExile.Client.ServerBridge` | Server-side helper loader and resolver for `Client/Mods/.merged-cache/content-row-map.json`. Allows LocalExile server mods to load the Waypoint-built row map, bind its SHA-256 digest onto `ClientBridgeHost` for handshake verification, and resolve symbolic `(table, entryKey) -> { rowIndex, hash32, hash16, stockId }` values deterministically. |
 
 ## Namespace `LocalExile.Client.ServerBridge`
 
@@ -2377,7 +2377,7 @@ public interface IClientPhase1Session
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerContentRowMap.cs`
 
-Server-side helper loader and resolver for `Mods/Client/.merged-cache/content-row-map.json`. Allows LocalExile server mods to load the Waypoint-built row map, bind its SHA-256 digest onto `ClientBridgeHost` for handshake verification, and resolve symbolic `(table, entryKey) -> { rowIndex, hash32, hash16, stockId }` values deterministically.
+Server-side helper loader and resolver for `Client/Mods/.merged-cache/content-row-map.json`. Allows LocalExile server mods to load the Waypoint-built row map, bind its SHA-256 digest onto `ClientBridgeHost` for handshake verification, and resolve symbolic `(table, entryKey) -> { rowIndex, hash32, hash16, stockId }` values deterministically.
 
 ```csharp
 public sealed class ServerContentRowMap
@@ -2404,7 +2404,7 @@ public sealed class ServerContentRowMap
 | `public static ServerContentRowMap Parse(string json)` | Parses a `content-row-map.json` string into a `ServerContentRowMap`. |
 | `public static ServerContentRowMap LoadFromFile(string path)` | Loads `content-row-map.json` directly from `path`. |
 | `public static ServerContentRowMap? TryLoadFromMergedCache(string mergedCachePathOrFile)` | Attempts to load `content-row-map.json` from a `.merged-cache/` directory (or directly from a file path). Returns `null` if the file does not exist. |
-| `public static ServerContentRowMap? TryLoadFromLocalExileRoot(string localExileRoot)` | Attempts to load `<localExileRoot>/Mods/Client/.merged-cache/content-row-map.json`. Returns `null` if no merged cache exists. |
+| `public static ServerContentRowMap? TryLoadFromLocalExileRoot(string localExileRoot)` | Attempts to load `<localExileRoot>/Client/Mods/.merged-cache/content-row-map.json` (falling back to legacy `<localExileRoot>/Mods/Client/.merged-cache/` if present). Returns `null` if no merged cache exists. |
 | `public static ServerContentRowMap? TryLoadAndBind(ClientBridgeHost bridge, string pathOrMergedCacheDir)` | Loads `content-row-map.json` from `pathOrMergedCacheDir` and binds it onto `bridge` so all incoming client handshakes are verified against its digest. |
 | `public bool TryResolveRow(string tableName, string entryKey, [NotNullWhen(true)] out ContentRowEntry? entry)` | Resolves a merged entry by table name and symbolic entry key. |
 | `public ContentRowEntry RequireRow(string tableName, string entryKey)` | Resolves a merged entry or throws `KeyNotFoundException` if absent. |

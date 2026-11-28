@@ -40,7 +40,7 @@ using var host = new ClientHostRuntime(bridge, new ClientHostOptions
     ShadowCopyRoot = Path.Combine(tempRoot, "shadow"),
 });
 host.Start();
-host.Loader.LoadModFromDirectory(Path.Combine(tempLocalExileRoot, "Mods", "Client", "my-feature"));
+host.Loader.LoadModFromDirectory(Path.Combine(tempLocalExileRoot, "Client", "Mods", "my-feature"));
 host.TickFrame(1f / 60f);
 
 // Verify zero ALC pinning (catches System.Text.Json leaks, forgotten TrackDisposable, & leaked Game.Frame delegates!)
