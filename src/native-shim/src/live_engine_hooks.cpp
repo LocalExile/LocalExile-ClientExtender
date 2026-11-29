@@ -825,6 +825,57 @@ void* g_ui_event_vtable[4] = {
     reinterpret_cast<void*>(&ui_event_invoke),
 };
 
+// Whether a control's native event list still holds the record: a button or checkbox the game destroyed can leave its
+// address to a new one, which needs an entry of its own.
+bool ui_event_list_holds(void* event_key, const UiClickHandlerRecord* rec, uint64_t get_addr) {
+    struct Ctx { void* key; const UiClickHandlerRecord* rec; uint64_t get; } ctx{event_key, rec, get_addr};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!is_ptr_readable(c->key, sizeof(void*))) return 0;
+        using EventGetFn = void*(NM_CALL*)(void*, void*, uint8_t);
+        using StepFn     = uint64_t(NM_CALL*)(void*);
+        using ReleaseFn  = void(NM_CALL*)(void*);
+        void* shared[2] = {nullptr, nullptr}; // a std::shared_ptr: the list, its control block
+        reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get))(c->key, shared, 0);
+        int64_t held = 0;
+        if (auto* list = static_cast<uint8_t*>(shared[0])) {
+            auto* p = *reinterpret_cast<uint8_t**>(list + 8);
+            for (int n = 0; n < 64 && held == 0; ++n) {
+                void* vt = *reinterpret_cast<void**>(p);
+                if (!vt) break;
+                if (vt == static_cast<void*>(g_ui_event_vtable) && *reinterpret_cast<void**>(p + 8) == c->rec) held = 1;
+                p += reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1])(p);
+            }
+        }
+        if (auto* block = static_cast<uint8_t*>(shared[1])) {
+            auto** vt = *reinterpret_cast<void***>(block);
+            if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(block + 8)) == 0) {
+                reinterpret_cast<ReleaseFn>(vt[0])(block);
+                if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(block + 0xC)) == 0) {
+                    reinterpret_cast<ReleaseFn>(vt[1])(block);
+                }
+            }
+        }
+        return held;
+    };
+    int64_t held = 0;
+    nm_exception_info_t ex{};
+    return invoke_guarded(fn, &ctx, &held, &ex) == NM_OK && held != 0;
+}
+
+// The record a slot map keeps for the control, if its event list still holds it. The game's list is asked without the
+// handlers lock: the game holds a lock of its own there, and takes ours when it runs a handler.
+const UiClickHandlerRecord* held_ui_record(
+    const std::unordered_map<void*, UiClickHandlerRecord*>& slots, void* control, size_t event_off, uint64_t get_addr) {
+    const UiClickHandlerRecord* rec = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
+        auto it = slots.find(control);
+        if (it != slots.end()) rec = it->second;
+    }
+    return rec && ui_event_list_holds(static_cast<uint8_t*>(control) + event_off, rec, get_addr) ? rec : nullptr;
+}
+
 bool is_control_in_parent_children(nm_build_id_t build_id, void* parent, void* target) {
     if (!parent || !target) return false;
     const size_t begin_off = resolve_offset_or(build_id, "ui.control.children_begin", 0xC0u);
@@ -1676,11 +1727,22 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
         std::lock_guard<std::mutex> lock(g_ui_windows_mutex);
         if (root != nullptr && g_ui_windows_root != root) {
             // A new UI root (an area change, the game rebuilding its screens): windows loaded under the old root are
-            // reloaded fresh. Click and change handlers stay: each control's own are dropped when the game destroys
-            // it (the ui_destroy hook). Dropping all of them here silenced every live button whenever any window was
-            // made after the root changed (a toast after an area change stopped all of a mod's buttons).
+            // reloaded fresh. Button and checkbox handlers stay, or every live button would fall silent as soon as any
+            // window was made (a toast after an area change stopped all of a mod's buttons); subscribing checks that a
+            // kept one is still in its control's event list. Text box handlers are found by address alone, so they go.
             g_ui_windows_root = root;
             g_ui_loaded_windows.clear();
+            std::lock_guard<std::mutex> hlock(g_ui_handlers_mutex);
+            for (auto* slots : {&g_ui_tb_changed_slots, &g_ui_tb_submitted_slots}) {
+                for (auto& [control, rec] : *slots) {
+                    if (rec) {
+                        rec->cb = nullptr;
+                        rec->user_data = nullptr;
+                        g_ui_token_map.erase(rec->token);
+                    }
+                }
+                slots->clear();
+            }
         } else {
             auto it = g_ui_loaded_windows.find(cache_key);
             if (it != g_ui_loaded_windows.end() && it->second != nullptr) {
@@ -1991,10 +2053,17 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
 
     // Reuse existing handler slot for this native Button control so closing/reopening
     // a window never appends duplicate entries into PoE's button+0x2a0 event list!
+    const UiClickHandlerRecord* held = held_ui_record(
+        g_ui_button_slots, button_control, resolve_offset_or(build_id_, "ui.button.clicked_event", 0x2A0u), image_base_ + sym_get->rva);
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         auto it = g_ui_button_slots.find(button_control);
-        if (it != g_ui_button_slots.end() && it->second != nullptr) {
+        if (it != g_ui_button_slots.end() && it->second != nullptr && held != it->second) {
+            it->second->cb = nullptr;
+            it->second->user_data = nullptr;
+            g_ui_token_map.erase(it->second->token);
+            g_ui_button_slots.erase(it);
+        } else if (it != g_ui_button_slots.end() && it->second != nullptr) {
             UiClickHandlerRecord* existing = it->second;
             g_ui_token_map.erase(existing->token);
             existing->token = g_ui_next_token++;
@@ -2633,10 +2702,17 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
     const EmbeddedSymbol* sym_grow = find_symbol(build_id_, "ui.event_list_grow");
     if (!sym_get || !sym_grow || sym_get->rva == 0 || sym_grow->rva == 0) return NM_ERR_SYMBOL_NOT_FOUND;
 
+    const UiClickHandlerRecord* held = held_ui_record(
+        g_ui_checkbox_slots, checkbox_control, resolve_offset_or(build_id_, "ui.checkbox.event_key", 0x418u), image_base_ + sym_get->rva);
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         auto it = g_ui_checkbox_slots.find(checkbox_control);
-        if (it != g_ui_checkbox_slots.end() && it->second != nullptr) {
+        if (it != g_ui_checkbox_slots.end() && it->second != nullptr && held != it->second) {
+            it->second->cb = nullptr;
+            it->second->user_data = nullptr;
+            g_ui_token_map.erase(it->second->token);
+            g_ui_checkbox_slots.erase(it);
+        } else if (it != g_ui_checkbox_slots.end() && it->second != nullptr) {
             g_ui_token_map.erase(it->second->token);
             it->second->token = g_ui_next_token++;
             it->second->cb = cb;
