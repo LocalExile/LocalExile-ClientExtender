@@ -214,7 +214,9 @@ int main() {
     SMOKE_CHECK(guarded_res == 42);
 
     auto msvc_throw_fn = [](void*) -> int64_t {
-        RaiseException(NM_MSVC_CXX_EXCEPTION_CODE, 0, 0, nullptr);
+        // As MSVC raises a throw of the game executable: the fourth parameter is the thrower's image base.
+        const ULONG_PTR args[4] = {0x19930520, 0, 0, reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr))};
+        RaiseException(NM_MSVC_CXX_EXCEPTION_CODE, 0, 4, args);
         return 0;
     };
     SMOKE_CHECK(abi->call_guarded(msvc_throw_fn, nullptr, &guarded_res, &ex) == NM_ERR_GAME_EXCEPTION);

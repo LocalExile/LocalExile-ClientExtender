@@ -510,6 +510,18 @@ public sealed class ClientHostRuntime : IDisposable
         _ => new HostRulesetTransport(_bridge, rulesetId),
     };
 
+    // Automatic handshakes not answered on the current connection: the interval doubles from its start up to ten seconds
+    // and stays there (a server without the ServerBridge never answers, and resending every 1.5 s cost a send and a log
+    // line each time; one that loads the ServerBridge later is still found).
+    private int _unansweredHandshakes;
+    private ulong _unansweredForToken;
+
+    private TimeSpan NextHandshakeInterval(TimeSpan first)
+    {
+        double seconds = first.TotalSeconds * Math.Pow(2, Math.Min(_unansweredHandshakes, 3));
+        return TimeSpan.FromSeconds(Math.Min(seconds, 10));
+    }
+
     private void OnFrame(float deltaSeconds)
     {
         long frame = Interlocked.Increment(ref _frameCount);
@@ -585,13 +597,20 @@ public sealed class ClientHostRuntime : IDisposable
             if (_lastObservedConnectionToken != 0 &&
                 (LastServerHandshake is null || _handshakeConnectionToken != _lastObservedConnectionToken))
             {
+                if (_unansweredForToken != _lastObservedConnectionToken)
+                {
+                    _unansweredForToken = _lastObservedConnectionToken;
+                    _unansweredHandshakes = 0;
+                }
+
                 long lastTs = Interlocked.Read(ref _lastAutoHandshakeTimestamp);
-                if (lastTs == 0 || Stopwatch.GetElapsedTime(lastTs) >= TimeSpan.FromMilliseconds(1500))
+                if (lastTs == 0 || Stopwatch.GetElapsedTime(lastTs) >= NextHandshakeInterval(TimeSpan.FromMilliseconds(1500)))
                 {
                     Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, Stopwatch.GetTimestamp());
                     try
                     {
                         SendHandshake();
+                        _unansweredHandshakes++;
                         Log("INFO", "host", $"Sent automatic live ClientHandshake on frame #{frame} (token=0x{_lastObservedConnectionToken:X16}, mods={Loader.LoadedMods.Count}).");
                     }
                     catch
@@ -605,12 +624,13 @@ public sealed class ClientHostRuntime : IDisposable
         {
             // Fallback for minimal mock ABI tables that omit GetActiveConnectionToken.
             long lastTs = Interlocked.Read(ref _lastAutoHandshakeTimestamp);
-            if (lastTs == 0 || Stopwatch.GetElapsedTime(lastTs) >= TimeSpan.FromSeconds(2))
+            if (lastTs == 0 || Stopwatch.GetElapsedTime(lastTs) >= NextHandshakeInterval(TimeSpan.FromSeconds(2)))
             {
                 Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, Stopwatch.GetTimestamp());
                 try
                 {
                     SendHandshake();
+                    _unansweredHandshakes++;
                     Log("INFO", "host", $"Sent automatic live ClientHandshake on frame #{frame} (mods={Loader.LoadedMods.Count}).");
                 }
                 catch

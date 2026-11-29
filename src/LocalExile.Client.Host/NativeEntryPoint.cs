@@ -198,14 +198,21 @@ public static class NativeEntryPoint
 
                 bool enqueued = bridge.EnqueueGameThread(() =>
                 {
-                    lock (Gate)
+                    try
                     {
-                        if (!ReferenceEquals(ActiveRuntime, runtime) || runtime.IsDisposed)
+                        lock (Gate)
                         {
-                            return;
-                        }
+                            if (!ReferenceEquals(ActiveRuntime, runtime) || runtime.IsDisposed)
+                            {
+                                return;
+                            }
 
-                        AutoLoadClientMods(hostDir, runtime, WriteLog);
+                            AutoLoadClientMods(hostDir, runtime, WriteLog);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteLog("ERROR", "loader", $"Client mod auto-load failed: {ex}");
                     }
                 });
                 if (!enqueued)
