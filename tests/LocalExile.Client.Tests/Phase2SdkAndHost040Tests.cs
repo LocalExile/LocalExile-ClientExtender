@@ -19,8 +19,8 @@ public sealed class Phase2SdkAndHost040Tests
     [Fact]
     public void SdkVersion_040_MaintainsBackwardCompatibilityWith020And030Ranges()
     {
-        Assert.Equal("1.2.3", SdkVersion.Current);
-        Assert.Equal(new Version(1, 2, 3), SdkVersion.Parsed);
+        Assert.Equal("1.2.4", SdkVersion.Current);
+        Assert.Equal(new Version(1, 2, 4), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
 
         Assert.True(SdkVersion.IsCompatible(">=0.2.0 <2.0.0"));
