@@ -1,6 +1,6 @@
-# Architecture Decisions — LECE (LocalExile Client Extender) 3.29 (`1.2.3`)
+# Architecture Decisions — LECE (LocalExile Client Extender) 3.29 (`1.2.4`)
 
-> Living decision log for LECE (LocalExile Client Extender, formerly NativeMods; repo `LocalExile/LocalExile-ClientExtender`), Client SDK (`1.2.3`, C ABI `0.6.0`), Managed Host, Server Bridge (`1.2.3`), Asset Pipeline (`DatPatchMerger` + `.fmt`/`.ast`/`.smd` 3D pipeline), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration. **ALL 5 PHASES (`0.2.0` → `1.2.0`) COMPLETE; `1.2.3` adds self-contained `Client/Mods/` mounting, LECE branding, and `LECE_*` env var aliases alongside `NATIVEMODS_*`.**
+> Living decision log for LECE (LocalExile Client Extender, formerly NativeMods; repo `LocalExile/LocalExile-ClientExtender`), Client SDK (`1.2.4`, C ABI `0.6.0`), Managed Host, Server Bridge (`1.2.4`), Asset Pipeline (`DatPatchMerger` + `.fmt`/`.ast`/`.smd` 3D pipeline), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration. **ALL 5 PHASES (`0.2.0` → `1.2.0`) COMPLETE; `1.2.4` adds self-contained `Client/Mods/` mounting, LECE branding, and `LECE_*` env var aliases alongside `NATIVEMODS_*`.**
 
 ## 1. Frozen-Target Scope (3.29.3c & 3.29.3d Only)
 

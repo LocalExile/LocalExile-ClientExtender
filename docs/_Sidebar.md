@@ -1,4 +1,4 @@
-**LECE (LocalExile Client Extender) Wiki (`1.2.3`)**
+**LECE (LocalExile Client Extender) Wiki (`1.2.4`)**
 
 - **Home**
   - [Documentation Home](README.md)

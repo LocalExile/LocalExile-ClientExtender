@@ -9,7 +9,7 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <NoWarn>$(NoWarn);CA1711;CA1716;CA1720</NoWarn>
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
-    <VersionPrefix>1.2.3</VersionPrefix>
+    <VersionPrefix>1.2.4</VersionPrefix>
     <Authors>LocalExile Contributors</Authors>
     <Product>LECE (LocalExile Client Extender)</Product>
     <IsPackable>false</IsPackable>

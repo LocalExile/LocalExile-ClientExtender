@@ -1,6 +1,6 @@
 # LECE — LocalExile Client Extender & Dual-Side Modding Platform
 
-**LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.2.3`, C ABI `0.6.0`)* is the client-side extender, managed `.NET 10` mod host, Client SDK, Gateway ServerBridge, Asset Pipeline, CLI, PE32+ Patcher, and Waypoint packaging stack for [LocalExile](https://github.com/LocalExile/LocalExile), targeting **Path of Exile 3.29.3d and 3.29.3c** (Win64 / Linux Proton).
+**LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.2.4`, C ABI `0.6.0`)* is the client-side extender, managed `.NET 10` mod host, Client SDK, Gateway ServerBridge, Asset Pipeline, CLI, PE32+ Patcher, and Waypoint packaging stack for [LocalExile](https://github.com/LocalExile/LocalExile), targeting **Path of Exile 3.29.3d and 3.29.3c** (Win64 / Linux Proton).
 
 ![A native .ui window opened in Path of Exile 3.29.3d by a LocalExile server mod](screenshots/s4-button-reaches-server-mod.png)
 
@@ -21,7 +21,7 @@
 
 ---
 
-## What LECE Ships Today (`1.2.3`)
+## What LECE Ships Today (`1.2.4`)
 
 - **SDK `1.2.0` & Local NuGet Packaging (`src/LocalExile.Client.Sdk/`, `scripts/pack-sdk-nuget.sh`):** Versioned `LocalExile.Client.Sdk.1.2.0.nupkg` and `LocalExile.Client.ServerBridge.1.2.0.nupkg` (plus `.snupkg` symbols & XML docs), backward-compatible with `>=0.2.0`..`>=1.2.0 <2.0.0` manifests, exposing `IUiService` (plus programmatic slab-pooled `IPicture`, `IScrollableFrame`, `ITabContainer`, `IComboBox`, `IListBox`, composite `IUiItemGrid`, and `SetCompactSocketsEnabled`), `ITooltipService` (stock `ItemPopup` augmentation + anchored custom tooltips), `IStashAffinityService` (custom Ctrl+Click routing to arbitrary stash tab indices bypassing the stock `0..21` cap), `IStackExtensionService` (opt-in `0xFFFF + u32` stack decoding, `"1M"`/`"1.2M"` formatting, sideband stack overrides), `IScreensService` (9 `ScreenSlot`s), `IToastService`, `IInputService` / `IKeybindRegistry`, `IHoverService`, `IPreGameService`, `IWorldService` (incl. `PlayEffect` & `CreateClientObjectEx`), `IItemFilterService`, `IStatsService`, `IGameLifecycle`, `ICameraService` (incl. `TryWorldToUiPosition`), `IAudioService` (2D & 3D spatial `PlaySoundFile3D`/`SetChannel3DPosition`/`SetListener3D`), `IFileOverlayService`, `INetChannel`, **live native `Extend` registries** (`IGealBuiltinRegistry`, `IRulesetRegistry` on verified free slots e.g. `0xAE`, `IUiControlRegistry`, `IOpcodeRegistry`, `IContentRegistry.{RowMap, ContentRowMapDigest, TryResolveRow}`), and gated `IRawMemory`.
 - **Multi-Mod `.datpatch.json` Merger & Dead-Slot Custom Stats (`src/LocalExile.Client.AssetPipeline/`, `data/schemas/`):** Schema-driven `DatPatchMerger` (`Dat64SchemaRegistry` bundled with 3.29.3d `poe-dat-schema`), Kahn topological deterministic merging across all **22 appendable tables** (adding `MinimapIcons`, `BuffVisuals`, `NPCTalk`, and `Words` in `1.2.0`), `$ref:TableName:EntryKey` cross-table wiring, `CloneRowDeep` zero-aliasing, auto `HASH32`/`HASH16`/unique `MtxTypes.__col18`, in-place `modify` (e.g., `StackSize = 65535`), 30-slot dead `Stats` allocator preserving stock `Stats[row].Id` + emitting UTF-16LE BOM+CRLF `Metadata/StatDescriptions/<mod>_custom_stats.txt`, and deterministic `Client/Mods/.merged-cache/content-row-map.json` SHA-256 handshake digest.
