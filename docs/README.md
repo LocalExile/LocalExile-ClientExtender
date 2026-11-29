@@ -1,6 +1,6 @@
 # LECE (LocalExile Client Extender) Documentation Wiki
 
-Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.2.2`, C ABI `0.6.0`, `447` verified `3.29.3d` symbols / `373` offsets)* — the universal client extender, managed `.NET 10` mod host, public Client SDK, LocalExile ServerBridge, Asset Pipeline (`DatPatchMerger` + `.fmt`/`.ast`/`.smd` 3D pipeline), CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
+Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.2.3`, C ABI `0.6.0`, `447` verified `3.29.3d` symbols / `373` offsets)* — the universal client extender, managed `.NET 10` mod host, public Client SDK, LocalExile ServerBridge, Asset Pipeline (`DatPatchMerger` + `.fmt`/`.ast`/`.smd` 3D pipeline), CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
 
 ---
 
