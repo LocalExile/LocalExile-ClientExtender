@@ -795,11 +795,6 @@ public sealed class ScreensService : IScreensService, IDisposable
                 _lastLeagueCardLayouts[card.CardIndex] = layout;
             }
 
-            if (layout.GapCompacted)
-            {
-                _bridge.SetNativeUiPosition(card.ModeStackHandle, 0f, layout.ModeStackY);
-            }
-
             foreach (nint cbHandle in allCheckBoxHandles)
             {
                 _bridge.SetNativeUiAutoWidth(cbHandle, false);
@@ -808,6 +803,16 @@ public sealed class ScreensService : IScreensService, IDisposable
             }
 
             _bridge.UpdateNativeUiLayout(card.ModeStackHandle);
+            if (layout.GapCompacted)
+            {
+                // The game places a control by the distance between its centre and its parent's.
+                float stackHeight = layout.TotalCheckboxes * layout.CheckboxHeight;
+                _bridge.SetNativeUiPosition(
+                    card.ModeStackHandle,
+                    0f,
+                    layout.ModeStackY + ((stackHeight - LeagueCardLayoutSolver.CardHeight) / 2f));
+            }
+
             if (card.CardHandle != nint.Zero)
             {
                 _bridge.UpdateNativeUiLayout(card.CardHandle);

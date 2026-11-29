@@ -317,6 +317,16 @@ public sealed class Phase1SdkAndHost030Tests
         IReadOnlyList<nint> stack2Children = bridge.GetNativeUiChildren(stack2.Handle);
         Assert.Single(stack2Children);
         Assert.True(bridge.GetSimulatedNativeUiControlByHandle(stack2Children[0])!.IsChecked);
+
+        // A long description leaves no room: the stack moves up to 16 below it. The game's position is the distance between
+        // centres: 678 from the top of the 905 high card is 314 for the 177 high stack (live on 3.29.3d).
+        var card3 = bridge.RegisterSimulatedStockControl("Hardcore", tag: NativeShimConstants.TagLeagueCard, rect: new UiRect(0, 0, 500, 905));
+        var stack3 = bridge.RegisterSimulatedStockControl("mode_stack_3", parentHandle: card3.Handle, rect: new UiRect(0, 710, 257, 118));
+        bridge.RegisterSimulatedStockControl("ssf_3", parentHandle: stack3.Handle, rect: new UiRect(0, 0, 257, 59));
+        bridge.RegisterSimulatedStockControl("ruthless_3", parentHandle: stack3.Handle, rect: new UiRect(0, 59, 257, 59));
+        bridge.SimulateLeagueOverlayFilled(0x8800, [new LeagueCardInfo(0, "Hardcore", card3.Handle, stack3.Handle, 2, 662f, 710f, 257f)]);
+        Assert.Equal(314f, stack3.Rect.Y);
+        Assert.Equal(0f, stack3.Rect.X);
     }
 
     [Fact]

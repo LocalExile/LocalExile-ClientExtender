@@ -2723,9 +2723,12 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             int stockCount = 0;
             float maxStockW = 0f;
 
+            // Rects are in screen space; the card's layout is in its own.
+            float cardY = TryGetNativeUiRect(child, out UiRect cardRect) ? cardRect.Y : 0f;
+
             if (cardChildren.Count >= 4 && TryGetNativeUiRect(cardChildren[3], out UiRect descRect))
             {
-                descBottomY = descRect.Y + descRect.Height;
+                descBottomY = descRect.Y - cardY + descRect.Height;
             }
 
             foreach (nint cardChild in cardChildren)
@@ -2744,9 +2747,9 @@ public sealed unsafe class NativeShimBridge : INativeBridge
 
             if (modeStack != nint.Zero)
             {
-                if (TryGetNativeUiRect(modeStack, out UiRect stackRect) && stackRect.Y > 0f)
+                if (TryGetNativeUiRect(modeStack, out UiRect stackRect) && stackRect.Y > cardY)
                 {
-                    modeStackY = stackRect.Y;
+                    modeStackY = stackRect.Y - cardY;
                 }
 
                 IReadOnlyList<nint> stockCheckBoxes = GetNativeUiChildren(modeStack);
