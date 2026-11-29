@@ -36,12 +36,42 @@ WorldPosition3D? pos = context.Game.World.GetEntityPosition(entityId);
 uint markerId = context.Game.World.SpawnClientObject(
     "Metadata/MiscellaneousObjects/Mods/MyMod/Marker.ot", 120f, 240f, 0f);
 // 1.2.0 extended spawn with explicit rotation (radians) and uniform scale:
-uint scaledMarkerId = context.Game.World.CreateClientObjectEx(
-    "Metadata/MiscellaneousObjects/Mods/MyMod/Altar.ot", 140f, 240f, 0f, rotationRad: 1.57f, scale: 1.25f);
+uint scaledMarkerId = context.Game.World.SpawnClientObject(
+    "Metadata/MiscellaneousObjects/Mods/MyMod/Altar.ot", 140f, 240f, 0f, rotationRadians: 1.57f, scale: 1.25f);
 // 1.2.0 live native entity VFX playback:
-context.Game.World.PlayEffect(markerId, "Metadata/Effects/Mods/MyMod/Pulse.ao");
+context.Game.World.PlayEffect(markerId, "Metadata/Effects/Mods/MyMod/Pulse");
 context.Game.World.RemoveClientObject(markerId);
 context.Game.World.RemoveClientObject(scaledMarkerId);
+```
+
+### 1.1 Ground Loot Allocation, Life/Mana/ES Pools & Player Quest Flags (`1.3.0`)
+
+LECE `1.3.0` (C ABI `0.7.0`) adds four zero-hook guarded memory-read capabilities on `IWorldService` (with matching Tier 1 `IClientPhase2Session` async query methods):
+
+```csharp
+// 1. Player allocation key (Player+0x188) & ground WorldItem allocation (WorldItem+0x40..0x52)
+uint myAllocKey = context.Game.World.GetPlayerAllocationKey(); // entityId = 0 -> local player
+if (context.Game.World.GetWorldItemAllocation(worldItemEntityId) is { } alloc)
+{
+    bool canLootNow = alloc.IsFreeForAll || alloc.IsAllocatedToLocal;
+    context.Logger.Debug(
+        $"Item {alloc.EntityId}: owner=0x{alloc.OwnerAllocationKey:X}, remaining={alloc.RemainingMs}ms, " +
+        $"perm={alloc.IsPermanentlyAllocated}, other={alloc.IsAllocatedToOther}, fresh={alloc.IsDroppedFresh}");
+}
+
+// 2. Full Life / Mana / Energy Shield pools (reservation + ES recharge delay + corpse flags)
+if (context.Game.World.GetEntityLifePools() is { } pools) // entityId = 0 -> local player
+{
+    context.Logger.Debug(
+        $"HP {pools.Life.Current}/{pools.Life.UnreservedMax} (max={pools.Life.Maximum}, reserved={pools.Life.TotalReserved}), " +
+        $"Mana reserved={pools.Mana.ReservedPermyriad / 100.0:0.##}%, " +
+        $"ES recharge delay={pools.EnergyShield.RechargeDelaySeconds:0.00}s, corpseUsable={pools.CorpseUsable}");
+}
+
+// 3. Player QuestFlags (Player+0x1b8) & LeagueQuestFlags (Player+0x1d0)
+bool killedHillock = context.Game.World.HasPlayerQuestFlag(flagId: 42u);
+bool hasLeagueFlag = context.Game.World.HasPlayerQuestFlag(flagId: 7u, isLeagueFlag: true);
+IReadOnlyList<uint> allQuestFlags = context.Game.World.GetPlayerQuestFlags(isLeagueFlag: false);
 ```
 
 ---
@@ -117,7 +147,7 @@ context.Game.Lifecycle.AreaEntered += ev =>
 {
     AreaInfo? area = ev.Area ?? context.Game.Lifecycle.CurrentArea;
     context.Logger.Info(
-        $"Entered {ev.AreaId} ({area?.AreaName}, Act {area?.Act}, L{area?.EffectiveLevel}, " +
+        $"Entered {ev.AreaId} via {ev.TransitionType} ({area?.AreaName}, Act {area?.Act}, L{area?.EffectiveLevel}, " +
         $"town={area?.IsTown}, hideout={area?.IsHideout}, seed={area?.AreaSeed})");
 };
 
@@ -173,16 +203,16 @@ context.Game.Camera.SetZoomOverride(1.35f);
 
 ---
 
-## Tier 1 Server-Only Parity (`0.4.0` & `1.2.0`)
+## Tier 1 Server-Only Parity (`0.4.0`, `1.2.0` & `1.3.0`)
 
-Single-`.cs` Roslyn server mods can query all of these Phase 2/4/5 services without shipping a client DLL via `session.Phase2` (`IClientPhase2Session`) and `session.Phase4` (`IClientPhase4Session`) — see [ServerBridge Guide](server-bridge.md#4-tier-1-server-only-parity-030-040-and-120).
+Single-`.cs` Roslyn server mods can query all of these Phase 2/4/5/6 services without shipping a client DLL via `session.Phase2` (`IClientPhase2Session`, incl. `QueryPlayerAllocationKeyAsync`, `QueryWorldItemAllocationAsync`, `QueryEntityLifePoolsAsync`, `QueryPlayerQuestFlagAsync`, `QueryPlayerQuestFlagsAsync`, and `AreaInfo.TransitionType`) and `session.Phase4` (`IClientPhase4Session`) — see [ServerBridge Guide](server-bridge.md#4-tier-1-server-only-parity-030-040-and-120).
 
 ---
 
 ## Related API Reference
 
-- [`IWorldService`, `WorldEntitySnapshot`, `WorldEntityQuery`, `WorldEntityKind`, `WorldPosition3D`](../api/sdk-world-filter-stats-camera.md)
+- [`IWorldService`, `WorldEntitySnapshot`, `WorldEntityQuery`, `WorldEntityKind`, `WorldPosition3D`, `WorldItemAllocationInfo`, `LifePoolSnapshot`, `EntityLifePoolsSnapshot`](../api/sdk-world-filter-stats-camera.md)
 - [`IItemFilterService`, `ItemFilterState`, `ItemFilterResult`](../api/sdk-world-filter-stats-camera.md)
-- [`IStatsService`, `IGameLifecycle`, `AreaInfo`, `AreaEventArgs`](../api/sdk-world-filter-stats-camera.md)
+- [`IStatsService`, `IGameLifecycle`, `AreaInfo`, `AreaEventArgs`, `AreaTransitionType`](../api/sdk-world-filter-stats-camera.md)
 - [`ICameraService`, `CameraState`](../api/sdk-world-filter-stats-camera.md)
 - [`IClientPhase2Session`](../api/server-bridge.md#iclientphase2session)

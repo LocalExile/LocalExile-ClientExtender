@@ -19,8 +19,8 @@ public sealed class Phase2SdkAndHost040Tests
     [Fact]
     public void SdkVersion_040_MaintainsBackwardCompatibilityWith020And030Ranges()
     {
-        Assert.Equal("1.2.4", SdkVersion.Current);
-        Assert.Equal(new Version(1, 2, 4), SdkVersion.Parsed);
+        Assert.Equal("1.3.0", SdkVersion.Current);
+        Assert.Equal(new Version(1, 3, 0), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
 
         Assert.True(SdkVersion.IsCompatible(">=0.2.0 <2.0.0"));
@@ -29,8 +29,9 @@ public sealed class Phase2SdkAndHost040Tests
         Assert.True(SdkVersion.IsCompatible(">=1.0.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible(">=1.1.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible(">=1.2.0 <2.0.0"));
+        Assert.True(SdkVersion.IsCompatible(">=1.3.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible("^1.0.0"));
-        Assert.True(SdkVersion.IsCompatible("~1.2.0"));
+        Assert.True(SdkVersion.IsCompatible("~1.3.0"));
         Assert.False(SdkVersion.IsCompatible(">=0.3.0 <0.4.0"));
         Assert.False(SdkVersion.IsCompatible(">=2.0.0"));
     }
@@ -511,8 +512,8 @@ public sealed class Phase2SdkAndHost040Tests
     [Fact]
     public unsafe void NativeShimBridge_Abi040StructSizesOffsetsAndAllSlots89To106RoundTrip()
     {
-        // Exact C ABI 0.4.0/0.5.0/0.6.0 struct sizes and key offsets matching nativemods_abi.h (x64).
-        Assert.Equal(0x00000600u, NativeShimConstants.AbiVersion);
+        // Exact C ABI 0.4.0..0.7.0 struct sizes and key offsets matching nativemods_abi.h (x64).
+        Assert.Equal(0x00000700u, NativeShimConstants.AbiVersion);
         Assert.Equal(160, sizeof(NmWorldEntityQuery));
         Assert.Equal(760, sizeof(NmWorldEntitySnapshot));
         Assert.Equal(8, sizeof(NmStatEntry));
@@ -520,7 +521,7 @@ public sealed class Phase2SdkAndHost040Tests
         Assert.Equal(784, sizeof(NmItemFilterState));
         Assert.Equal(72, sizeof(NmItemFilterResult));
         Assert.Equal(120, sizeof(NmCameraState));
-        Assert.Equal(1168, sizeof(NmAbiTable));
+        Assert.Equal(1208, sizeof(NmAbiTable));
 
         Assert.Equal(32, (int)Marshal.OffsetOf<NmWorldEntityQuery>(nameof(NmWorldEntityQuery.MetadataPrefix)));
         Assert.Equal(56, (int)Marshal.OffsetOf<NmWorldEntitySnapshot>(nameof(NmWorldEntitySnapshot.MetadataPath)));

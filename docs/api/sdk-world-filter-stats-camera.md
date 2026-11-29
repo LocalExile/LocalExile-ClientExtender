@@ -3,7 +3,7 @@
 
 # Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `18`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `22`
 >
 > Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`).
 
@@ -27,6 +27,10 @@
 | [`WorldEntitySnapshot`](#worldentitysnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot describing a live entity in the active client world (`EntityManager`). |
 | [`WorldEntityQuery`](#worldentityquery) | `record` | `LocalExile.Client.Sdk.Engine` | Filter criteria for querying live entities from `GetEntities`. |
 | [`WorldObjectInfo`](#worldobjectinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot describing an object in the active client area. |
+| [`AreaTransitionType`](#areatransitiontype) | `enum` | `LocalExile.Client.Sdk.Engine` | Transition kind carried by `ConnectInstance (0x27) + 0x89` and persisted on `InstanceDetails + 0x84` for the lifetime of the loaded area instance. |
+| [`WorldItemAllocationInfo`](#worlditemallocationinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of ground `WorldItem` loot allocation state (`WorldItem+0x40..0x52`) compared against the local player's `Player+0x188` allocation key. |
+| [`LifePoolSnapshot`](#lifepoolsnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of a single `Life` component resource pool (Life, Mana, or Energy Shield), including flat/permyriad reservation, computed total reserved, unreserved maximum, and recharge delay. |
+| [`EntityLifePoolsSnapshot`](#entitylifepoolssnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of all three `Life` component resource pools (Life, Mana, Energy Shield) and corpse state flags for a live world entity. |
 | [`IWorldService`](#iworldservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects world objects and live entities in the current area, spawns client-only objects, and plays visual effects. |
 | [`AreaInfo`](#areainfo) | `record` | `LocalExile.Client.Sdk.Engine` | Rich metadata snapshot describing the currently loaded game area (`WorldAreasRow` + `ClientWorld`). |
 | [`AreaEventArgs`](#areaeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Payload delivered when the client enters a game area. |
@@ -456,6 +460,109 @@ public sealed record WorldObjectInfo(uint ObjectId, string MetadataPath, float X
 
 ---
 
+### `AreaTransitionType`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Transition kind carried by `ConnectInstance (0x27) + 0x89` and persisted on `InstanceDetails + 0x84` for the lifetime of the loaded area instance.
+
+```csharp
+public enum AreaTransitionType: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Exit = 0` | Standard area exit or initial character login (`0x14`). |
+| `TownPortal = 1` | Town portal transition (triggers `PortalEnter` presentation). |
+| `Waypoint = 2` | Waypoint teleport transition. |
+| `HideoutReturn = 4` | Return to hideout transition. |
+| `MapPortal = 5` | Map portal transition (triggers `PortalEnter` presentation). |
+| `Special = 7` | Special server-directed area transition. |
+
+---
+
+### `WorldItemAllocationInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Immutable snapshot of ground `WorldItem` loot allocation state (`WorldItem+0x40..0x52`) compared against the local player's `Player+0x188` allocation key.
+
+```csharp
+public sealed record WorldItemAllocationInfo(uint EntityId, uint OwnerAllocationKey, uint LocalPlayerAllocationKey, uint DurationMs, uint ExpireTickMs, int RemainingMs, bool IsPermanentlyAllocated, bool IsAllocatedToOther, bool IsAllocatedToLocal, bool IsDroppedFresh)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | World entity identifier of the ground `WorldItem`. |
+| `uint OwnerAllocationKey` | Owner player's allocation key (`WorldItem+0x40`), or `0` for free-for-all. |
+| `uint LocalPlayerAllocationKey` | Local player's allocation key (`Player+0x188`), or `0` if unavailable. |
+| `uint DurationMs` | Allocation duration in milliseconds (`WorldItem+0x44 & 0x7FFFFFFF`). |
+| `uint ExpireTickMs` | Win32 `GetTickCount()` tick when timed allocation expires (`WorldItem+0x48`). |
+| `int RemainingMs` | Remaining allocation duration in milliseconds (clamped to `>= 0`; `0` when FFA, expired, or permanently allocated). |
+| `bool IsPermanentlyAllocated` | `true` if the item is permanently allocated (`WorldItem+0x52 != 0`). |
+| `bool IsAllocatedToOther` | `true` if the item is currently allocated to another player. |
+| `bool IsAllocatedToLocal` | `true` if the item is currently allocated to the local player. |
+| `bool IsDroppedFresh` | `true` if the item was freshly dropped (`WorldItem+0x50 != 0`). |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsFreeForAll { get; }` | Gets whether the ground item is currently free-for-all (unallocated, or timed allocation expired). |
+
+---
+
+### `LifePoolSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Immutable snapshot of a single `Life` component resource pool (Life, Mana, or Energy Shield), including flat/permyriad reservation, computed total reserved, unreserved maximum, and recharge delay.
+
+```csharp
+public sealed record LifePoolSnapshot(int Current, int Maximum, int FlatReserved, int ReservedPermyriad, int TotalReserved, int UnreservedMax, float RechargeDelaySeconds)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Current` | Current pool value (`pool+0x30`). |
+| `int Maximum` | Maximum pool value (`pool+0x2c`). |
+| `int FlatReserved` | Flat reserved amount (`pool+0x10`). |
+| `int ReservedPermyriad` | Percentage reserved in basis points / permyriad (`10000 = 100%`, signed `pool+0x14`). |
+| `int TotalReserved` | Total reserved amount computed identically to retail `LifePool::GetTotalReserved`. |
+| `int UnreservedMax` | Effective unreserved maximum (`max(0, Maximum - TotalReserved)`). |
+| `float RechargeDelaySeconds` | Remaining recharge delay countdown in seconds (`pool+0x40`, primarily used by Energy Shield). |
+
+---
+
+### `EntityLifePoolsSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Immutable snapshot of all three `Life` component resource pools (Life, Mana, Energy Shield) and corpse state flags for a live world entity.
+
+```csharp
+public sealed record EntityLifePoolsSnapshot(uint EntityId, LifePoolSnapshot Life, LifePoolSnapshot Mana, LifePoolSnapshot EnergyShield, bool CorpseUsable, bool PreventCorpseSinking)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | Resolved world entity identifier (local player id when queried with `0`). |
+| `LifePoolSnapshot Life` | Life (HP) pool snapshot (`Life+0x178`). |
+| `LifePoolSnapshot Mana` | Mana pool snapshot (`Life+0x1c8`). |
+| `LifePoolSnapshot EnergyShield` | Energy Shield pool snapshot (`Life+0x210`). |
+| `bool CorpseUsable` | `true` if the entity's corpse is usable by skills (`Life+0x26a`). |
+| `bool PreventCorpseSinking` | `true` if the entity's corpse is prevented from sinking (`Life+0x26b`). |
+
+---
+
 ### `IWorldService`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
@@ -487,6 +594,11 @@ public interface IWorldService
 | `WorldEntitySnapshot? GetEntity(uint entityId)` | Looks up a single live entity by its world entity id, or returns `null` if absent. |
 | `IReadOnlyList<WorldEntitySnapshot> GetWorldItems(bool filterVisibleOnly = false, float? maxDistance = null)` | Returns all ground `WorldItem` entities in the current area, optionally filtering by item-filter visibility and distance from the local player. |
 | `WorldPosition3D? GetEntityPosition(uint entityId)` | Returns the current 3D world position of the specified entity, or `null` if not found. |
+| `uint GetPlayerAllocationKey(uint entityId = 0)` | Reads the loot allocation key (`Player+0x188`) of the specified player entity (passing `0` targets the local player). Returns `0` if unavailable. |
+| `WorldItemAllocationInfo? GetWorldItemAllocation(uint entityId)` | Reads live loot allocation metadata (`WorldItem+0x40..0x52`) for a ground `WorldItem` entity, compared against the local player's allocation key, or `null` if absent or not a `WorldItem`. |
+| `EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0)` | Reads full `Life`, `Mana`, and `EnergyShield` pool snapshots (including flat/permyriad reservation, computed total reserved, unreserved max, and recharge delay) plus corpse flags for `entityId` (passing `0` targets the local player), or `null` if unavailable. |
+| `bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0)` | Checks whether a quest flag (`Player+0x1b8`) or league quest flag (`Player+0x1d0`) is set on the specified player entity (passing `0` targets the local player). |
+| `IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0)` | Returns all active quest flag IDs (`Player+0x1b8`) or league quest flag IDs (`Player+0x1d0`) set on the specified player entity (passing `0` targets the local player), sorted ascending. |
 
 ---
 
@@ -497,7 +609,7 @@ public interface IWorldService
 Rich metadata snapshot describing the currently loaded game area (`WorldAreasRow` + `ClientWorld`).
 
 ```csharp
-public sealed record AreaInfo(string AreaId, string AreaName, int Act, int AreaLevel, int EffectiveLevel, ushort Hash16, bool IsTown, bool IsHideout, bool IsGuildHideout, IReadOnlyList<uint> ActiveRulesetIds, uint AreaSeed = 0)
+public sealed record AreaInfo(string AreaId, string AreaName, int Act, int AreaLevel, int EffectiveLevel, ushort Hash16, bool IsTown, bool IsHideout, bool IsGuildHideout, IReadOnlyList<uint> ActiveRulesetIds, uint AreaSeed = 0, AreaTransitionType TransitionType = AreaTransitionType.Exit)
 ```
 
 **Parameters / Properties:**
@@ -515,6 +627,7 @@ public sealed record AreaInfo(string AreaId, string AreaName, int Act, int AreaL
 | `bool IsGuildHideout` | `true` if the area is a guild hideout. |
 | `IReadOnlyList<uint> ActiveRulesetIds` | Active ruleset identifiers reported by `InstanceClient` for this instance. |
 | `uint AreaSeed = 0` | Deterministic area generation seed from `ClientWorld + 0x8e0`, if available. |
+| `AreaTransitionType TransitionType = AreaTransitionType.Exit` | Transition kind from `InstanceDetails + 0x84` describing how the client entered this area. |
 
 ---
 
@@ -525,7 +638,7 @@ public sealed record AreaInfo(string AreaId, string AreaName, int Act, int AreaL
 Payload delivered when the client enters a game area.
 
 ```csharp
-public sealed record AreaEventArgs(string AreaId, uint Seed, IReadOnlyList<byte> ActiveRulesetIds)
+public sealed record AreaEventArgs(string AreaId, uint Seed, IReadOnlyList<byte> ActiveRulesetIds, AreaTransitionType TransitionType = AreaTransitionType.Exit)
 ```
 
 **Parameters / Properties:**
@@ -535,6 +648,7 @@ public sealed record AreaEventArgs(string AreaId, uint Seed, IReadOnlyList<byte>
 | `string AreaId` | The area identifier (for example `1_1_town` or `HarvestGrove`). |
 | `uint Seed` | Deterministic area generation seed. |
 | `IReadOnlyList<byte> ActiveRulesetIds` | Ruleset ids requested by the server for this area. |
+| `AreaTransitionType TransitionType = AreaTransitionType.Exit` | Transition kind describing how the client entered this area (populated from `GetAreaInfo()` when available). |
 
 **Properties:**
 

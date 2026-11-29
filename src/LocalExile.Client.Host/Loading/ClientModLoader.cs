@@ -1576,6 +1576,11 @@ internal sealed class ScopedGameServices : IGameServices
         public WorldEntitySnapshot? GetEntity(uint entityId) => inner.GetEntity(entityId);
         public IReadOnlyList<WorldEntitySnapshot> GetWorldItems(bool filterVisibleOnly = false, float? maxDistance = null) => inner.GetWorldItems(filterVisibleOnly, maxDistance);
         public WorldPosition3D? GetEntityPosition(uint entityId) => inner.GetEntityPosition(entityId);
+        public uint GetPlayerAllocationKey(uint entityId = 0) => inner.GetPlayerAllocationKey(entityId);
+        public WorldItemAllocationInfo? GetWorldItemAllocation(uint entityId) => inner.GetWorldItemAllocation(entityId);
+        public EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0) => inner.GetEntityLifePools(entityId);
+        public bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0) => inner.HasPlayerQuestFlag(flagId, isLeagueFlag, entityId);
+        public IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) => inner.GetPlayerQuestFlags(isLeagueFlag, entityId);
 
         public void Dispose()
         {

@@ -543,6 +543,23 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Enables or disables 6-socket compact icon layout scaling on <c>SocketOverlay</c>.</summary>
     void SetCompactSocketsEnabled(bool enabled) { }
+
+    // ── Phase 6 (ABI 0.7.0 / SDK 1.3.0): Allocation, Life Pools & Quest Flags ──────────────────
+
+    /// <summary>Reads a player's loot allocation key (<c>Player+0x188</c>; <c>entityId == 0</c> targets the local player).</summary>
+    uint GetPlayerAllocationKey(uint entityId = 0) => 0;
+
+    /// <summary>Reads live loot allocation metadata for a ground <c>WorldItem</c> entity, or <c>null</c> if unavailable.</summary>
+    WorldItemAllocationInfo? GetWorldItemAllocation(uint entityId) => null;
+
+    /// <summary>Reads full Life/Mana/Energy Shield pool snapshots and corpse flags for an entity (<c>entityId == 0</c> targets the local player).</summary>
+    EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0) => null;
+
+    /// <summary>Checks whether a quest flag (<c>Player+0x1b8</c>) or league quest flag (<c>Player+0x1d0</c>) is set on a player entity.</summary>
+    bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0) => false;
+
+    /// <summary>Returns all active quest flag IDs or league quest flag IDs on a player entity, sorted ascending.</summary>
+    IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) => [];
 }
 
 /// <summary>
@@ -3187,6 +3204,133 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public uint GetPlayerAllocationKey(uint entityId = 0)
+    {
+        if (_table->WorldGetPlayerAllocationKey is null)
+        {
+            return 0u;
+        }
+
+        uint key = 0;
+        return _table->WorldGetPlayerAllocationKey(entityId, &key) == NmStatus.Ok ? key : 0u;
+    }
+
+    /// <inheritdoc/>
+    public WorldItemAllocationInfo? GetWorldItemAllocation(uint entityId)
+    {
+        if (_table->WorldGetWorldItemAllocation is null || entityId == 0)
+        {
+            return null;
+        }
+
+        NmWorldItemAllocation alloc = default;
+        if (_table->WorldGetWorldItemAllocation(entityId, &alloc) != NmStatus.Ok || alloc.EntityId == 0)
+        {
+            return null;
+        }
+
+        return new WorldItemAllocationInfo(
+            EntityId: alloc.EntityId,
+            OwnerAllocationKey: alloc.OwnerAllocationKey,
+            LocalPlayerAllocationKey: alloc.LocalPlayerAllocationKey,
+            DurationMs: alloc.DurationMs,
+            ExpireTickMs: alloc.ExpireTickMs,
+            RemainingMs: alloc.RemainingMs,
+            IsPermanentlyAllocated: alloc.IsPermanentlyAllocated != 0,
+            IsAllocatedToOther: alloc.IsAllocatedToOther != 0,
+            IsAllocatedToLocal: alloc.IsAllocatedToLocal != 0,
+            IsDroppedFresh: alloc.IsDroppedFresh != 0);
+    }
+
+    /// <inheritdoc/>
+    public EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0)
+    {
+        if (_table->WorldGetEntityLifePools is null)
+        {
+            return null;
+        }
+
+        NmLifePools pools = default;
+        if (_table->WorldGetEntityLifePools(entityId, &pools) != NmStatus.Ok || pools.EntityId == 0)
+        {
+            return null;
+        }
+
+        return new EntityLifePoolsSnapshot(
+            EntityId: pools.EntityId,
+            Life: MapLifePool(in pools.Life),
+            Mana: MapLifePool(in pools.Mana),
+            EnergyShield: MapLifePool(in pools.EnergyShield),
+            CorpseUsable: pools.CorpseUsable != 0,
+            PreventCorpseSinking: pools.PreventCorpseSinking != 0);
+    }
+
+    /// <inheritdoc/>
+    public bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0)
+    {
+        if (_table->WorldHasPlayerQuestFlag is null)
+        {
+            return false;
+        }
+
+        int hasFlag = 0;
+        return _table->WorldHasPlayerQuestFlag(entityId, flagId, isLeagueFlag ? 1 : 0, &hasFlag) == NmStatus.Ok && hasFlag != 0;
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0)
+    {
+        if (_table->WorldListPlayerQuestFlags is null)
+        {
+            return [];
+        }
+
+        int league = isLeagueFlag ? 1 : 0;
+        uint[] buffer = new uint[256];
+        uint count = 0;
+        uint total = 0;
+        NmStatus status;
+        fixed (uint* pBuf = buffer)
+        {
+            status = _table->WorldListPlayerQuestFlags(entityId, league, pBuf, (uint)buffer.Length, &count, &total);
+        }
+
+        if ((status == NmStatus.ErrBufferTooSmall || (status == NmStatus.Ok && total > count && total > (uint)buffer.Length)) && total > 0)
+        {
+            int grownCap = (int)Math.Min(total, 16384u);
+            if (grownCap > buffer.Length)
+            {
+                buffer = new uint[grownCap];
+                count = 0;
+                fixed (uint* pBuf = buffer)
+                {
+                    status = _table->WorldListPlayerQuestFlags(entityId, league, pBuf, (uint)buffer.Length, &count, &total);
+                }
+            }
+        }
+
+        if (status != NmStatus.Ok || count == 0)
+        {
+            return [];
+        }
+
+        int finalCount = (int)Math.Min(count, (uint)buffer.Length);
+        uint[] result = new uint[finalCount];
+        Array.Copy(buffer, result, finalCount);
+        return result;
+    }
+
+    private static LifePoolSnapshot MapLifePool(in NmLifePool pool) =>
+        new(
+            Current: pool.Current,
+            Maximum: pool.Maximum,
+            FlatReserved: pool.FlatReserved,
+            ReservedPermyriad: pool.ReservedPermyriad,
+            TotalReserved: pool.TotalReserved,
+            UnreservedMax: pool.UnreservedMax,
+            RechargeDelaySeconds: pool.RechargeDelaySeconds);
+
+    /// <inheritdoc/>
     public bool TryReadEntityStat(uint entityId, int statId, out int value)
     {
         if (_table->StatsReadEntity is null)
@@ -4265,7 +4409,8 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             IsHideout: info.IsHideout != 0,
             IsGuildHideout: info.IsGuildHideout != 0,
             ActiveRulesetIds: rulesets,
-            AreaSeed: info.AreaSeed);
+            AreaSeed: info.AreaSeed,
+            TransitionType: (AreaTransitionType)info.TransitionType);
     }
 
     private static ItemFilterState MapItemFilterState(in NmItemFilterState state) =>
@@ -5409,7 +5554,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
                 byte[] active = area is not null
                     ? [.. area.ActiveRulesetIds.Where(id => id <= byte.MaxValue).Select(id => (byte)id)]
                     : [(byte)rulesetId];
-                wrapper.OnAreaEntered(new AreaEventArgs(areaId, seed, active) { Area = area });
+                wrapper.OnAreaEntered(new AreaEventArgs(areaId, seed, active, area?.TransitionType ?? AreaTransitionType.Exit) { Area = area });
             }
         }
         catch { }

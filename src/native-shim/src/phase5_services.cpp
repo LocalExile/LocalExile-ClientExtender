@@ -29,9 +29,9 @@
 
 namespace nativemods {
 
-// --- ABI 0.6.0 exact layout static_asserts (strict 0.5.0 prefix + 6 Phase 5 tail slots) ---
-static_assert(NM_ABI_VERSION == 0x00000600u, "NM_ABI_VERSION must be 0.6.0");
-static_assert(sizeof(nm_abi_table_t) == 1168u, "nm_abi_table_t must be 1168 bytes (8 + 145*8)");
+// --- ABI 0.6.0 prefix layout static_asserts (strict 0.5.0 prefix + 6 Phase 5 tail slots) ---
+static_assert(NM_ABI_VERSION >= 0x00000600u, "NM_ABI_VERSION must be >= 0.6.0");
+static_assert(sizeof(nm_abi_table_t) >= 1168u, "nm_abi_table_t must preserve 0.6.0 prefix (8 + 145*8)");
 static_assert(offsetof(nm_abi_table_t, ui_unregister_custom_control_kind) == 8u + 138u * 8u, "ABI 0.5.0 prefix preserved");
 static_assert(offsetof(nm_abi_table_t, stack_set_u32_wire_enabled) == 8u + 139u * 8u, "ABI 0.6.0 starts at slot 139");
 static_assert(offsetof(nm_abi_table_t, stack_set_format_millions_enabled) == 8u + 140u * 8u, "Slot 140 format millions");

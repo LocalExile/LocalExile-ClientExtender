@@ -205,6 +205,38 @@ public static class Tier1MessageTypes
 
     /// <summary>S→C command enabling or disabling 6-socket compact icon scaling on small items.</summary>
     public const string SetCompactSockets = "Tier1SetCompactSockets";
+
+    // ---- Phase 6 (ServerBridge 1.3.0) ----
+
+    /// <summary>S→C request querying a player's loot allocation key (<c>Player+0x188</c>).</summary>
+    public const string QueryPlayerAllocationKey = "Tier1QueryPlayerAllocationKey";
+
+    /// <summary>C→S response carrying the resolved player loot allocation key.</summary>
+    public const string PlayerAllocationKeyResponse = "Tier1PlayerAllocationKeyResponse";
+
+    /// <summary>S→C request querying ground <c>WorldItem</c> loot allocation metadata.</summary>
+    public const string QueryWorldItemAllocation = "Tier1QueryWorldItemAllocation";
+
+    /// <summary>C→S response carrying a <see cref="WorldItemAllocationInfo"/> snapshot (or <c>null</c>).</summary>
+    public const string WorldItemAllocationResponse = "Tier1WorldItemAllocationResponse";
+
+    /// <summary>S→C request querying full Life/Mana/Energy Shield pool snapshots and corpse flags for an entity.</summary>
+    public const string QueryEntityLifePools = "Tier1QueryEntityLifePools";
+
+    /// <summary>C→S response carrying an <see cref="EntityLifePoolsSnapshot"/> (or <c>null</c>).</summary>
+    public const string EntityLifePoolsResponse = "Tier1EntityLifePoolsResponse";
+
+    /// <summary>S→C request checking whether a quest flag or league quest flag is set on a player entity.</summary>
+    public const string QueryPlayerQuestFlag = "Tier1QueryPlayerQuestFlag";
+
+    /// <summary>C→S response carrying the boolean quest flag lookup result.</summary>
+    public const string PlayerQuestFlagResponse = "Tier1PlayerQuestFlagResponse";
+
+    /// <summary>S→C request listing all active quest flags or league quest flags on a player entity.</summary>
+    public const string QueryPlayerQuestFlags = "Tier1QueryPlayerQuestFlags";
+
+    /// <summary>C→S response carrying the sorted list of active quest flag IDs.</summary>
+    public const string PlayerQuestFlagsResponse = "Tier1PlayerQuestFlagsResponse";
 }
 
 /// <summary>

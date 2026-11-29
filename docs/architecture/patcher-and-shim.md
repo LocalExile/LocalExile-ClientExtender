@@ -60,16 +60,17 @@ dump-addresses [--build <3.29.3d|3.29.3c>] [--category <cat>] [--addresses <dir>
 
 ### Public C ABI (`include/nativemods_abi.h`)
 
-- **ABI Version:** `0.6.0` (`NM_ABI_VERSION = 0x00000600u`), Win64 / `__cdecl` (`NM_CALL`).
+- **ABI Version:** `0.7.0` (`NM_ABI_VERSION = 0x00000700u`), Win64 / `__cdecl` (`NM_CALL`).
 - **Import Anchor:** `NM_API void NM_CALL LocalExileClientHost_ImportAnchor(void)` — anchor export referenced by the `.nmimp` import descriptor so the Windows/Wine loader eagerly maps `LocalExile.ClientHost.dll`.
-- **Managed Entry Point:** `[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])] public static int LocalExile.Client.Host.NativeEntryPoint.Initialize(nint abiTablePtr)` receives a `const nm_abi_table_t*` (`struct_size = 1168`, `abi_version = 0x00000600u`, and **`145` function-pointer slots `0..144`**; **`162` DLL exports** in `src/native-shim/src/LocalExile.ClientHost.def`).
+- **Managed Entry Point:** `[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])] public static int LocalExile.Client.Host.NativeEntryPoint.Initialize(nint abiTablePtr)` receives a `const nm_abi_table_t*` (`struct_size = 1208`, `abi_version = 0x00000700u`, and **`150` function-pointer slots `0..149`**; **`167` DLL exports** in `src/native-shim/src/LocalExile.ClientHost.def`).
 - **Verified C ABI Struct Sizes (64-bit C++ `static_assert` & C# `LayoutKind.Sequential` parity):**
-  - `nm_abi_table_t` / `NmAbiTable`: **1168 bytes** (`145` function pointers, strictly backward-appended across `0.2.0` `0..68`, `0.3.0` `69..88`, `0.4.0` `89..106`, `0.5.0` `107..138`, and `0.6.0` `139..144`: `StackSetU32WireEnabled`, `StackSetFormatMillionsEnabled`, `StackSetEntityOverride`, `UiSetCompactSocketsEnabled`, `WorldPlayEffect`, `WorldCreateClientObjectEx`)
+  - `nm_abi_table_t` / `NmAbiTable`: **1208 bytes** (`150` function pointers, strictly backward-appended across `0.2.0` `0..68`, `0.3.0` `69..88`, `0.4.0` `89..106`, `0.5.0` `107..138`, `0.6.0` `139..144`, and `0.7.0` `145..149`: `WorldGetPlayerAllocationKey`, `WorldGetWorldItemAllocation`, `WorldGetEntityLifePools`, `WorldHasPlayerQuestFlag`, `WorldListPlayerQuestFlags`)
   - `nm_host_info_t` / `NmHostInfo`: **120 bytes** · `nm_symbol_info_t`: **48 bytes** · `nm_game_alloc_header_t`: **16 bytes** · `nm_exception_info_t`: **528 bytes**
   - Phase 1 (`0.3.0`) structs: `nm_screens_state_t` (**280 B**), `nm_input_event_t` (**40 B**), `nm_item_snapshot_t` (**448 B**), `nm_hover_state_t` (**952 B**)
-  - Phase 2 (`0.4.0`) structs: `nm_world_entity_query_t` (**160 B**), `nm_world_entity_snapshot_t` (**760 B**), `nm_stat_entry_t` (**8 B**), `nm_area_info_t` (**352 B**), `nm_item_filter_state_t` (**784 B**), `nm_item_filter_result_t` (**72 B**), `nm_camera_state_t` (**120 B**)
+  - Phase 2 (`0.4.0`) structs: `nm_world_entity_query_t` (**160 B**), `nm_world_entity_snapshot_t` (**760 B**), `nm_stat_entry_t` (**8 B**), `nm_area_info_t` (**352 B**, `+0x16 transition_type` / `+0x17 reserved` in `0.7.0`), `nm_item_filter_state_t` (**784 B**), `nm_item_filter_result_t` (**72 B**), `nm_camera_state_t` (**120 B**)
   - Phase 4 (`0.5.0`) structs & constants: `nm_affinity_target_t` (**4 B**), `nm_affinity_route_result_t` (**32 B**), `nm_native_ruleset_callbacks_t` (**64 B**), `nm_custom_ui_control_callbacks_t` (**32 B**), `NM_RULESET_FIRST_FREE_NATIVE_ID = 0xAEu`, `NM_AFFINITY_MAX_TARGETS = 4u`
-- **`HookEngine` & Phase 4/5 Win64 ABI Safety Rules (`35/35` C++20 shim tests):**
+  - Phase 6 (`0.7.0`) structs: `nm_world_item_allocation_t` (**32 B**), `nm_life_pool_t` (**28 B**), `nm_life_pools_t` (**96 B**)
+- **`HookEngine` & Phase 4/5/6 Win64 ABI Safety Rules (`37/37` C++20 shim tests):**
   - Shared Pre/Post hook chains (`install_inline_chain`) register DWARF `.eh_frame` / Win64 `RUNTIME_FUNCTION`+`UNWIND_INFO` unwind tables and verify multi-chain `expectedBytes` tails beyond `stolen_len` directly against live unpatched memory.
   - **`> 8`-arg Win64 limit:** `install_inline_chain` forwards at most `8` arguments (`args[0..7]`). Any native target taking `> 8` Win64 arguments — such as 10-arg `world.client_world_init_area` (`0x141653ee0`) — MUST use a typed raw `hooks.install_inline` detour forwarding all parameters (`a0..a9`).
   - **Slab-pool control teardown:** `ui_destroy_control` calls `Control::ReleaseOrDestroy` (`0x18b6810`) for slab-pooled controls (`[control + 0x08] != 0`) instead of `vtbl[8]`.

@@ -48,6 +48,29 @@ public:
         uint64_t*   out_handle);
     nm_status_t world_remove_client_object(uint64_t handle);
 
+    // World extended queries (ABI 0.7.0)
+    nm_status_t world_get_player_allocation_key(
+        uint32_t  entity_id,
+        uint32_t* out_key) const;
+    nm_status_t world_get_world_item_allocation(
+        uint32_t                    entity_id,
+        nm_world_item_allocation_t* out_alloc) const;
+    nm_status_t world_get_entity_life_pools(
+        uint32_t         entity_id,
+        nm_life_pools_t* out_pools) const;
+    nm_status_t world_has_player_quest_flag(
+        uint32_t entity_id,
+        uint32_t flag_id,
+        int32_t  is_league_flag,
+        int32_t* out_has_flag) const;
+    nm_status_t world_list_player_quest_flags(
+        uint32_t  entity_id,
+        int32_t   is_league_flag,
+        uint32_t* out_flag_ids,
+        uint32_t  capacity,
+        uint32_t* out_count,
+        uint32_t* out_total) const;
+
     // Stats (0.4.0)
     nm_status_t stats_read_entity(uint32_t entity_id, int32_t stat_id, int32_t* out_value) const;
     nm_status_t stats_set_local_entity(uint32_t entity_id, int32_t stat_id, int32_t value) const;
@@ -107,6 +130,38 @@ public:
         const void*     client_world,
         const void*     instance_client,
         nm_area_info_t& out) noexcept;
+
+    // ABI 0.7.0 pure layout & math helpers exposed for deterministic cross-platform unit tests.
+    static bool read_world_item_allocation_from_structs(
+        const void*                 world_item_comp,
+        uint32_t                    entity_id,
+        uint32_t                    local_player_alloc_key,
+        uint32_t                    now_tick_ms,
+        nm_world_item_allocation_t& out) noexcept;
+
+    static int32_t compute_life_pool_total_reserved(
+        int32_t maximum,
+        int32_t flat_reserved,
+        int32_t reserved_permyriad) noexcept;
+
+    static bool read_life_pools_from_struct(
+        const void*      life_comp,
+        uint32_t         entity_id,
+        nm_life_pools_t& out) noexcept;
+
+    static nm_status_t read_player_quest_flag_from_vector(
+        const void* player_comp,
+        size_t      vec_offset,
+        uint32_t    flag_id,
+        int32_t*    out_has_flag) noexcept;
+
+    static nm_status_t list_player_quest_flags_from_vector(
+        const void* player_comp,
+        size_t      vec_offset,
+        uint32_t*   out_flag_ids,
+        uint32_t    capacity,
+        uint32_t*   out_count,
+        uint32_t*   out_total) noexcept;
 
     static bool extract_item_filter_style(
         const void*              style_ptr,

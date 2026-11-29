@@ -53,6 +53,47 @@ static_assert(offsetof(nm_item_filter_result_t, label_x) == 52u, "label_x at +52
 static_assert(sizeof(nm_camera_state_t) == 120u, "nm_camera_state_t must be 120 bytes");
 static_assert(offsetof(nm_camera_state_t, view_proj) == 56u, "view_proj at +56");
 
+// --- ABI 0.7.0 exact layout static_asserts (zero hidden padding, exact C# LayoutKind.Sequential parity) ---
+static_assert(NM_ABI_VERSION == 0x00000700u, "NM_ABI_VERSION must be 0.7.0");
+static_assert(sizeof(nm_abi_table_t) == 1208u, "nm_abi_table_t must be 1208 bytes (8 + 150*8)");
+static_assert(offsetof(nm_abi_table_t, world_create_client_object_ex) == 8u + 144u * 8u, "ABI 0.6.0 prefix preserved");
+static_assert(offsetof(nm_abi_table_t, world_get_player_allocation_key) == 8u + 145u * 8u, "ABI 0.7.0 starts at slot 145");
+static_assert(offsetof(nm_abi_table_t, world_get_world_item_allocation) == 8u + 146u * 8u, "Slot 146 world item allocation");
+static_assert(offsetof(nm_abi_table_t, world_get_entity_life_pools) == 8u + 147u * 8u, "Slot 147 entity life pools");
+static_assert(offsetof(nm_abi_table_t, world_has_player_quest_flag) == 8u + 148u * 8u, "Slot 148 has player quest flag");
+static_assert(offsetof(nm_abi_table_t, world_list_player_quest_flags) == 8u + 149u * 8u, "ABI 0.7.0 ends at slot 149");
+static_assert(offsetof(nm_area_info_t, transition_type) == 0x16u, "nm_area_info_t.transition_type at +0x16");
+static_assert(offsetof(nm_area_info_t, reserved) == 0x17u, "nm_area_info_t.reserved at +0x17");
+static_assert(sizeof(nm_world_item_allocation_t) == 32u, "nm_world_item_allocation_t must be 32 bytes");
+static_assert(offsetof(nm_world_item_allocation_t, entity_id) == 0x00u, "alloc.entity_id at +0x00");
+static_assert(offsetof(nm_world_item_allocation_t, owner_allocation_key) == 0x04u, "alloc.owner_allocation_key at +0x04");
+static_assert(offsetof(nm_world_item_allocation_t, local_player_allocation_key) == 0x08u, "alloc.local_player_allocation_key at +0x08");
+static_assert(offsetof(nm_world_item_allocation_t, duration_ms) == 0x0Cu, "alloc.duration_ms at +0x0c");
+static_assert(offsetof(nm_world_item_allocation_t, expire_tick_ms) == 0x10u, "alloc.expire_tick_ms at +0x10");
+static_assert(offsetof(nm_world_item_allocation_t, remaining_ms) == 0x14u, "alloc.remaining_ms at +0x14");
+static_assert(offsetof(nm_world_item_allocation_t, is_permanently_allocated) == 0x18u, "alloc.is_permanently_allocated at +0x18");
+static_assert(offsetof(nm_world_item_allocation_t, is_allocated_to_other) == 0x19u, "alloc.is_allocated_to_other at +0x19");
+static_assert(offsetof(nm_world_item_allocation_t, is_allocated_to_local) == 0x1Au, "alloc.is_allocated_to_local at +0x1a");
+static_assert(offsetof(nm_world_item_allocation_t, is_dropped_fresh) == 0x1Bu, "alloc.is_dropped_fresh at +0x1b");
+static_assert(offsetof(nm_world_item_allocation_t, reserved) == 0x1Cu, "alloc.reserved at +0x1c");
+static_assert(sizeof(nm_life_pool_t) == 28u, "nm_life_pool_t must be 28 bytes");
+static_assert(offsetof(nm_life_pool_t, current) == 0x00u, "pool.current at +0x00");
+static_assert(offsetof(nm_life_pool_t, maximum) == 0x04u, "pool.maximum at +0x04");
+static_assert(offsetof(nm_life_pool_t, flat_reserved) == 0x08u, "pool.flat_reserved at +0x08");
+static_assert(offsetof(nm_life_pool_t, reserved_permyriad) == 0x0Cu, "pool.reserved_permyriad at +0x0c");
+static_assert(offsetof(nm_life_pool_t, total_reserved) == 0x10u, "pool.total_reserved at +0x10");
+static_assert(offsetof(nm_life_pool_t, unreserved_max) == 0x14u, "pool.unreserved_max at +0x14");
+static_assert(offsetof(nm_life_pool_t, recharge_delay_sec) == 0x18u, "pool.recharge_delay_sec at +0x18");
+static_assert(sizeof(nm_life_pools_t) == 96u, "nm_life_pools_t must be 96 bytes");
+static_assert(offsetof(nm_life_pools_t, entity_id) == 0x00u, "pools.entity_id at +0x00");
+static_assert(offsetof(nm_life_pools_t, corpse_usable) == 0x04u, "pools.corpse_usable at +0x04");
+static_assert(offsetof(nm_life_pools_t, prevent_corpse_sinking) == 0x05u, "pools.prevent_corpse_sinking at +0x05");
+static_assert(offsetof(nm_life_pools_t, reserved) == 0x06u, "pools.reserved at +0x06");
+static_assert(offsetof(nm_life_pools_t, life) == 0x08u, "pools.life at +0x08");
+static_assert(offsetof(nm_life_pools_t, mana) == 0x24u, "pools.mana at +0x24");
+static_assert(offsetof(nm_life_pools_t, energy_shield) == 0x40u, "pools.energy_shield at +0x40");
+static_assert(offsetof(nm_life_pools_t, reserved2) == 0x5Cu, "pools.reserved2 at +0x5c");
+
 namespace {
 
 std::mutex                  g_p2_cb_mutex;
@@ -1298,6 +1339,308 @@ nm_status_t Phase2Services::world_remove_client_object(uint64_t handle) {
 #endif
 }
 
+// --- World Extended Queries (ABI 0.7.0) ---
+
+nm_status_t Phase2Services::world_get_player_allocation_key(
+    uint32_t  entity_id,
+    uint32_t* out_key) const {
+    if (!out_key) return NM_ERR_INVALID_ARG;
+    *out_key = 0u;
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint32_t      entity_id;
+        uint32_t      key = 0u;
+    } ctx{build_id_, image_base_, entity_id, 0u};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        LiveInGamePointers ig = resolve_ingame_pointers_unguarded(c->bid, c->base);
+        if (!ig.client_world) return -1;
+        void* ent = resolve_entity_by_id_unguarded(c->bid, ig.client_world, c->entity_id);
+        if (!ent) return -2;
+        uint8_t flags = 0;
+        if (read_mem(ent, off_or(c->bid, "world.entity.flags", 0x8Cu), flags) && (flags & 0x03u) != 0u) {
+            return -2;
+        }
+        void* player = call_get_component_unguarded(c->bid, c->base, "components.get_player", ent);
+        if (!player) return -2;
+        const size_t key_off = off_or(c->bid, "components.player.allocation_key", 0x188u);
+        if (!read_mem(player, key_off, c->key)) return -3;
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc == -1) return NM_ERR_NOT_INITIALIZED;
+    if (rc == -2) return NM_ERR_NOT_FOUND;
+    if (rc != 0) return NM_ERR_GAME_EXCEPTION;
+    *out_key = ctx.key;
+    return NM_OK;
+#else
+    (void)entity_id;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase2Services::world_get_world_item_allocation(
+    uint32_t                    entity_id,
+    nm_world_item_allocation_t* out_alloc) const {
+    if (!out_alloc) return NM_ERR_INVALID_ARG;
+    std::memset(out_alloc, 0, sizeof(*out_alloc));
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+
+    struct Ctx {
+        nm_build_id_t               bid;
+        uint64_t                    base;
+        uint32_t                    entity_id;
+        nm_world_item_allocation_t* out;
+    } ctx{build_id_, image_base_, entity_id, out_alloc};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        LiveInGamePointers ig = resolve_ingame_pointers_unguarded(c->bid, c->base);
+        if (!ig.client_world) return -1;
+        void* ent = resolve_entity_by_id_unguarded(c->bid, ig.client_world, c->entity_id);
+        if (!ent) return -2;
+        uint8_t flags = 0;
+        if (read_mem(ent, off_or(c->bid, "world.entity.flags", 0x8Cu), flags) && (flags & 0x03u) != 0u) {
+            return -2;
+        }
+        void* wi = call_get_component_unguarded(c->bid, c->base, "components.get_world_item", ent);
+        if (!wi) return -2;
+
+        uint32_t resolved_id = c->entity_id;
+        (void)read_mem(ent, off_or(c->bid, "world.entity.id", 0x88u), resolved_id);
+
+        uint32_t local_key = 0u;
+        if (void* lp = resolve_entity_by_id_unguarded(c->bid, ig.client_world, 0u)) {
+            if (void* lp_player = call_get_component_unguarded(c->bid, c->base, "components.get_player", lp)) {
+                (void)read_mem(lp_player, off_or(c->bid, "components.player.allocation_key", 0x188u), local_key);
+            }
+        }
+
+        const uint32_t now_tick_ms = static_cast<uint32_t>(GetTickCount());
+        if (!Phase2Services::read_world_item_allocation_from_structs(
+                wi, resolved_id, local_key, now_tick_ms, *c->out)) {
+            return -3;
+        }
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc == -1) return NM_ERR_NOT_INITIALIZED;
+    if (rc == -2) return NM_ERR_NOT_FOUND;
+    if (rc != 0) return NM_ERR_GAME_EXCEPTION;
+    return NM_OK;
+#else
+    (void)entity_id;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase2Services::world_get_entity_life_pools(
+    uint32_t         entity_id,
+    nm_life_pools_t* out_pools) const {
+    if (!out_pools) return NM_ERR_INVALID_ARG;
+    std::memset(out_pools, 0, sizeof(*out_pools));
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+
+    struct Ctx {
+        nm_build_id_t    bid;
+        uint64_t         base;
+        uint32_t         entity_id;
+        nm_life_pools_t* out;
+    } ctx{build_id_, image_base_, entity_id, out_pools};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        LiveInGamePointers ig = resolve_ingame_pointers_unguarded(c->bid, c->base);
+        if (!ig.client_world) return -1;
+        void* ent = resolve_entity_by_id_unguarded(c->bid, ig.client_world, c->entity_id);
+        if (!ent) return -2;
+        uint8_t flags = 0;
+        if (read_mem(ent, off_or(c->bid, "world.entity.flags", 0x8Cu), flags) && (flags & 0x03u) != 0u) {
+            return -2;
+        }
+        void* life = call_get_component_unguarded(c->bid, c->base, "components.get_life", ent);
+        if (!life) return -2;
+
+        uint32_t resolved_id = c->entity_id;
+        (void)read_mem(ent, off_or(c->bid, "world.entity.id", 0x88u), resolved_id);
+
+        if (!Phase2Services::read_life_pools_from_struct(life, resolved_id, *c->out)) {
+            return -3;
+        }
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc == -1) return NM_ERR_NOT_INITIALIZED;
+    if (rc == -2) return NM_ERR_NOT_FOUND;
+    if (rc != 0) return NM_ERR_GAME_EXCEPTION;
+    return NM_OK;
+#else
+    (void)entity_id;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase2Services::world_has_player_quest_flag(
+    uint32_t entity_id,
+    uint32_t flag_id,
+    int32_t  is_league_flag,
+    int32_t* out_has_flag) const {
+    if (!out_has_flag) return NM_ERR_INVALID_ARG;
+    *out_has_flag = 0;
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint32_t      entity_id;
+        uint32_t      flag_id;
+        int32_t       is_league_flag;
+        int32_t       has_flag = 0;
+        nm_status_t   status = NM_OK;
+    } ctx{build_id_, image_base_, entity_id, flag_id, is_league_flag, 0, NM_OK};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        LiveInGamePointers ig = resolve_ingame_pointers_unguarded(c->bid, c->base);
+        if (!ig.client_world) {
+            c->status = NM_ERR_NOT_INITIALIZED;
+            return -1;
+        }
+        void* ent = resolve_entity_by_id_unguarded(c->bid, ig.client_world, c->entity_id);
+        if (!ent) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -2;
+        }
+        uint8_t flags = 0;
+        if (read_mem(ent, off_or(c->bid, "world.entity.flags", 0x8Cu), flags) && (flags & 0x03u) != 0u) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -2;
+        }
+        void* player = call_get_component_unguarded(c->bid, c->base, "components.get_player", ent);
+        if (!player) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -2;
+        }
+        const size_t vec_off = (c->is_league_flag != 0)
+                                   ? off_or(c->bid, "components.player.league_quest_flags", 0x1D0u)
+                                   : off_or(c->bid, "components.player.quest_flags", 0x1B8u);
+        c->status = Phase2Services::read_player_quest_flag_from_vector(
+            player, vec_off, c->flag_id, &c->has_flag);
+        return (c->status == NM_OK) ? 0 : -3;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0) return ctx.status;
+    *out_has_flag = ctx.has_flag;
+    return NM_OK;
+#else
+    (void)entity_id;
+    (void)flag_id;
+    (void)is_league_flag;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase2Services::world_list_player_quest_flags(
+    uint32_t  entity_id,
+    int32_t   is_league_flag,
+    uint32_t* out_flag_ids,
+    uint32_t  capacity,
+    uint32_t* out_count,
+    uint32_t* out_total) const {
+    if (!out_count || !out_total) return NM_ERR_INVALID_ARG;
+    *out_count = 0u;
+    *out_total = 0u;
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint32_t      entity_id;
+        int32_t       is_league_flag;
+        uint32_t*     out_flag_ids;
+        uint32_t      capacity;
+        uint32_t      count = 0u;
+        uint32_t      total = 0u;
+        nm_status_t   status = NM_OK;
+    } ctx{build_id_, image_base_, entity_id, is_league_flag, out_flag_ids, capacity, 0u, 0u, NM_OK};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        LiveInGamePointers ig = resolve_ingame_pointers_unguarded(c->bid, c->base);
+        if (!ig.client_world) {
+            c->status = NM_ERR_NOT_INITIALIZED;
+            return -1;
+        }
+        void* ent = resolve_entity_by_id_unguarded(c->bid, ig.client_world, c->entity_id);
+        if (!ent) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -2;
+        }
+        uint8_t flags = 0;
+        if (read_mem(ent, off_or(c->bid, "world.entity.flags", 0x8Cu), flags) && (flags & 0x03u) != 0u) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -2;
+        }
+        void* player = call_get_component_unguarded(c->bid, c->base, "components.get_player", ent);
+        if (!player) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -2;
+        }
+        const size_t vec_off = (c->is_league_flag != 0)
+                                   ? off_or(c->bid, "components.player.league_quest_flags", 0x1D0u)
+                                   : off_or(c->bid, "components.player.quest_flags", 0x1B8u);
+        c->status = Phase2Services::list_player_quest_flags_from_vector(
+            player, vec_off, c->out_flag_ids, c->capacity, &c->count, &c->total);
+        return (c->status == NM_OK) ? 0 : -3;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0) return ctx.status;
+    *out_count = ctx.count;
+    *out_total = ctx.total;
+    return NM_OK;
+#else
+    (void)entity_id;
+    (void)is_league_flag;
+    (void)out_flag_ids;
+    (void)capacity;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
 // --- Stats (0.4.0) ---
 
 nm_status_t Phase2Services::stats_read_entity(uint32_t entity_id, int32_t stat_id, int32_t* out_value) const {
@@ -2020,6 +2363,22 @@ bool Phase2Services::read_area_info_from_structs(
     (void)read_mem(area_row, 0x14Eu, out.is_hideout);
 
     if (instance_client) {
+        const void* instance_details = nullptr;
+#if defined(_WIN32)
+        const nm_build_id_t active_bid = g_p2_build_id.load(std::memory_order_acquire);
+        const size_t details_ptr_off = off_or(active_bid, "network.instance_client.instance_details", 0xC298u);
+        const size_t transition_off  = off_or(active_bid, "network.instance_details.transition_type", 0x84u);
+#else
+        constexpr size_t details_ptr_off = 0xC298u;
+        constexpr size_t transition_off  = 0x84u;
+#endif
+        if (read_mem(instance_client, details_ptr_off, instance_details) && instance_details) {
+            uint8_t transition = 0u;
+            if (read_mem(instance_details, transition_off, transition)) {
+                out.transition_type = transition;
+            }
+        }
+
         const void* const* rs_begin = nullptr;
         const void* const* rs_end = nullptr;
         if (read_mem(instance_client, 0xCFD8u, rs_begin) &&
@@ -2042,6 +2401,306 @@ bool Phase2Services::read_area_info_from_structs(
     }
 
     return true;
+}
+
+bool Phase2Services::read_world_item_allocation_from_structs(
+    const void*                 world_item_comp,
+    uint32_t                    entity_id,
+    uint32_t                    local_player_alloc_key,
+    uint32_t                    now_tick_ms,
+    nm_world_item_allocation_t& out) noexcept {
+    std::memset(&out, 0, sizeof(out));
+    out.entity_id = entity_id;
+    out.local_player_allocation_key = local_player_alloc_key;
+    if (!world_item_comp) return false;
+
+#if defined(_WIN32)
+    const nm_build_id_t active_bid = g_p2_build_id.load(std::memory_order_acquire);
+    const size_t alloc_id_off = off_or(active_bid, "items.world_item.allocation_id", 0x40u);
+    const size_t duration_off = off_or(active_bid, "items.world_item.allocation_duration_ms", 0x44u);
+    const size_t expire_off   = off_or(active_bid, "items.world_item.allocation_expire_ms", 0x48u);
+    const size_t fresh_off    = off_or(active_bid, "items.world_item.dropped_fresh", 0x50u);
+    const size_t perm_off     = off_or(active_bid, "items.world_item.permanently_allocated", 0x52u);
+#else
+    constexpr size_t alloc_id_off = 0x40u;
+    constexpr size_t duration_off = 0x44u;
+    constexpr size_t expire_off   = 0x48u;
+    constexpr size_t fresh_off    = 0x50u;
+    constexpr size_t perm_off     = 0x52u;
+#endif
+
+    uint32_t owner_key = 0u;
+    uint32_t raw_duration = 0u;
+    uint32_t expire_tick = 0u;
+    uint8_t  dropped_fresh = 0u;
+    uint8_t  perm_flag = 0u;
+    if (!read_mem(world_item_comp, alloc_id_off, owner_key) ||
+        !read_mem(world_item_comp, duration_off, raw_duration) ||
+        !read_mem(world_item_comp, expire_off, expire_tick) ||
+        !read_mem(world_item_comp, fresh_off, dropped_fresh) ||
+        !read_mem(world_item_comp, perm_off, perm_flag)) {
+        return false;
+    }
+
+    out.owner_allocation_key = owner_key;
+    out.duration_ms = raw_duration & 0x7FFFFFFFu;
+    out.expire_tick_ms = expire_tick;
+    out.is_permanently_allocated = (perm_flag != 0u) ? 1u : 0u;
+    out.is_dropped_fresh = (dropped_fresh != 0u) ? 1u : 0u;
+
+    int32_t remaining = 0;
+    if (owner_key != 0u && out.is_permanently_allocated == 0u) {
+        const int32_t diff = static_cast<int32_t>(expire_tick - now_tick_ms);
+        remaining = (diff > 0) ? diff : 0;
+    }
+    out.remaining_ms = remaining;
+
+    const bool active = (owner_key != 0u) && (out.is_permanently_allocated != 0u || remaining > 0);
+    out.is_allocated_to_other = (active && local_player_alloc_key != owner_key) ? 1u : 0u;
+    out.is_allocated_to_local = (active && local_player_alloc_key == owner_key) ? 1u : 0u;
+    return true;
+}
+
+int32_t Phase2Services::compute_life_pool_total_reserved(
+    int32_t maximum,
+    int32_t flat_reserved,
+    int32_t reserved_permyriad) noexcept {
+    // Exact float32 match for Game.exe 0x1401f2340 (LifePool::GetTotalReserved):
+    //   xmm1 = (float)permyriad * (float)maximum * 0.0001f (0x38d1b717)
+    //   pct  = ceil_pos(xmm1) (exact IEEE-754 float32 ceilf)
+    //   return flat_reserved + pct;
+    const float raw = static_cast<float>(reserved_permyriad) * static_cast<float>(maximum) * 0.0001f;
+    int32_t pct = 0;
+    if (std::isfinite(raw)) {
+        const float c = std::ceil(raw);
+        if (c >= -2147483648.0f && c < 2147483648.0f) {
+            pct = static_cast<int32_t>(c);
+        } else if (c >= 2147483648.0f) {
+            pct = 2147483647;
+        } else {
+            pct = -2147483647 - 1;
+        }
+    }
+    const int64_t sum = static_cast<int64_t>(flat_reserved) + static_cast<int64_t>(pct);
+    if (sum > 2147483647LL) return 2147483647;
+    if (sum < -2147483648LL) return -2147483647 - 1;
+    return static_cast<int32_t>(sum);
+}
+
+bool Phase2Services::read_life_pools_from_struct(
+    const void*      life_comp,
+    uint32_t         entity_id,
+    nm_life_pools_t& out) noexcept {
+    std::memset(&out, 0, sizeof(out));
+    out.entity_id = entity_id;
+    if (!life_comp) return false;
+
+#if defined(_WIN32)
+    const nm_build_id_t active_bid = g_p2_build_id.load(std::memory_order_acquire);
+    const size_t hp_base_off    = off_or(active_bid, "components.life.hp_pool", 0x178u);
+    const size_t mana_base_off  = off_or(active_bid, "components.life.mana_pool", 0x1C8u);
+    const size_t es_base_off    = off_or(active_bid, "components.life.es_pool", 0x210u);
+    const size_t corpse_use_off = off_or(active_bid, "components.life.corpse_usable", 0x26Au);
+    const size_t no_sink_off    = off_or(active_bid, "components.life.prevent_corpse_sinking", 0x26Bu);
+#else
+    constexpr size_t hp_base_off    = 0x178u;
+    constexpr size_t mana_base_off  = 0x1C8u;
+    constexpr size_t es_base_off    = 0x210u;
+    constexpr size_t corpse_use_off = 0x26Au;
+    constexpr size_t no_sink_off    = 0x26Bu;
+#endif
+
+    auto read_one_pool = [&](size_t pool_base, nm_life_pool_t& dst) noexcept -> bool {
+        if (!read_mem(life_comp, pool_base + 0x10u, dst.flat_reserved) ||
+            !read_mem(life_comp, pool_base + 0x14u, dst.reserved_permyriad) ||
+            !read_mem(life_comp, pool_base + 0x2Cu, dst.maximum) ||
+            !read_mem(life_comp, pool_base + 0x30u, dst.current) ||
+            !read_mem(life_comp, pool_base + 0x40u, dst.recharge_delay_sec)) {
+            return false;
+        }
+        dst.total_reserved = compute_life_pool_total_reserved(
+            dst.maximum, dst.flat_reserved, dst.reserved_permyriad);
+        const int64_t unres = static_cast<int64_t>(dst.maximum) - static_cast<int64_t>(dst.total_reserved);
+        if (unres <= 0) {
+            dst.unreserved_max = 0;
+        } else if (unres > 2147483647LL) {
+            dst.unreserved_max = 2147483647;
+        } else {
+            dst.unreserved_max = static_cast<int32_t>(unres);
+        }
+        return true;
+    };
+
+    if (!read_one_pool(hp_base_off, out.life) ||
+        !read_one_pool(mana_base_off, out.mana) ||
+        !read_one_pool(es_base_off, out.energy_shield)) {
+        return false;
+    }
+
+    uint8_t corpse_usable = 0u;
+    uint8_t prevent_sinking = 0u;
+    if (!read_mem(life_comp, corpse_use_off, corpse_usable) ||
+        !read_mem(life_comp, no_sink_off, prevent_sinking)) {
+        return false;
+    }
+    out.corpse_usable = (corpse_usable != 0u) ? 1u : 0u;
+    out.prevent_corpse_sinking = (prevent_sinking != 0u) ? 1u : 0u;
+    return true;
+}
+
+nm_status_t Phase2Services::read_player_quest_flag_from_vector(
+    const void* player_comp,
+    size_t      vec_offset,
+    uint32_t    flag_id,
+    int32_t*    out_has_flag) noexcept {
+    if (!player_comp || !out_has_flag) return NM_ERR_INVALID_ARG;
+    *out_has_flag = 0;
+
+    const uint8_t* vec_begin = nullptr;
+    const uint8_t* vec_end = nullptr;
+    if (!read_mem(player_comp, vec_offset + 0x00u, vec_begin) ||
+        !read_mem(player_comp, vec_offset + 0x08u, vec_end)) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    if (vec_begin == nullptr && vec_end == nullptr) {
+        return NM_OK;
+    }
+    if (!vec_begin || !vec_end || vec_end < vec_begin) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+
+    const size_t byte_len = static_cast<size_t>(vec_end - vec_begin);
+    if ((byte_len % 9u) != 0u) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    const size_t blocks = byte_len / 9u;
+    if (blocks > 256u) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    if (byte_len > 0u && !ptr_readable_safe(vec_begin, byte_len)) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    if (blocks == 0u || flag_id >= 16384u) {
+        return NM_OK;
+    }
+
+    const uint8_t  target_block = static_cast<uint8_t>(flag_id >> 6u);
+    const uint64_t target_mask  = 1ull << (flag_id & 63u);
+
+    // Every element is a packed 9-byte record { u8 block_index, unaligned u64 bitmask LE }.
+    // Always read via std::memcpy (never unaligned uint64_t* cast).
+    for (size_t i = 0; i < blocks; ++i) {
+        const uint8_t* elem = vec_begin + i * 9u;
+        uint8_t blk_idx = 0u;
+        std::memcpy(&blk_idx, elem, 1u);
+        if (blk_idx == target_block) {
+            uint64_t bitmask = 0ull;
+            std::memcpy(&bitmask, elem + 1u, sizeof(bitmask));
+            if ((bitmask & target_mask) != 0ull) {
+                *out_has_flag = 1;
+                return NM_OK;
+            }
+        }
+    }
+    return NM_OK;
+}
+
+nm_status_t Phase2Services::list_player_quest_flags_from_vector(
+    const void* player_comp,
+    size_t      vec_offset,
+    uint32_t*   out_flag_ids,
+    uint32_t    capacity,
+    uint32_t*   out_count,
+    uint32_t*   out_total) noexcept {
+    if (!player_comp || !out_count || !out_total) return NM_ERR_INVALID_ARG;
+    *out_count = 0u;
+    *out_total = 0u;
+
+    const uint8_t* vec_begin = nullptr;
+    const uint8_t* vec_end = nullptr;
+    if (!read_mem(player_comp, vec_offset + 0x00u, vec_begin) ||
+        !read_mem(player_comp, vec_offset + 0x08u, vec_end)) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    if (vec_begin == nullptr && vec_end == nullptr) {
+        return NM_OK;
+    }
+    if (!vec_begin || !vec_end || vec_end < vec_begin) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+
+    const size_t byte_len = static_cast<size_t>(vec_end - vec_begin);
+    if ((byte_len % 9u) != 0u) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    const size_t blocks = byte_len / 9u;
+    if (blocks > 256u) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    if (byte_len > 0u && !ptr_readable_safe(vec_begin, byte_len)) {
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    if (blocks == 0u) {
+        return NM_OK;
+    }
+
+    // Stack-allocated block table (max 256 blocks, trivially destructible -> SEH/longjmp safe).
+    struct DecodedFlagBlock {
+        uint8_t  block_index;
+        uint64_t bitmask;
+    };
+    DecodedFlagBlock decoded[256];
+    bool strictly_sorted = true;
+
+    for (size_t i = 0; i < blocks; ++i) {
+        const uint8_t* elem = vec_begin + i * 9u;
+        uint8_t  blk_idx = 0u;
+        uint64_t bitmask = 0ull;
+        std::memcpy(&blk_idx, elem, 1u);
+        std::memcpy(&bitmask, elem + 1u, sizeof(bitmask));
+        decoded[i] = {blk_idx, bitmask};
+        if (i > 0u && blk_idx <= decoded[i - 1u].block_index) {
+            strictly_sorted = false;
+        }
+    }
+
+    size_t unique_blocks = blocks;
+    if (!strictly_sorted) {
+        std::sort(decoded, decoded + blocks, [](const DecodedFlagBlock& a, const DecodedFlagBlock& b) {
+            return a.block_index < b.block_index;
+        });
+        size_t w = 0u;
+        for (size_t r = 0u; r < blocks; ++r) {
+            if (w > 0u && decoded[w - 1u].block_index == decoded[r].block_index) {
+                decoded[w - 1u].bitmask |= decoded[r].bitmask;
+            } else {
+                decoded[w++] = decoded[r];
+            }
+        }
+        unique_blocks = w;
+    }
+
+    const uint32_t effective_cap = (out_flag_ids != nullptr) ? capacity : 0u;
+    uint32_t written = 0u;
+    uint32_t total = 0u;
+
+    for (size_t i = 0u; i < unique_blocks; ++i) {
+        uint64_t mask = decoded[i].bitmask;
+        if (mask == 0ull) continue;
+        const uint32_t base_id = static_cast<uint32_t>(decoded[i].block_index) << 6u;
+        for (uint32_t bit = 0u; bit < 64u && mask != 0ull; ++bit, mask >>= 1u) {
+            if ((mask & 1ull) != 0ull) {
+                if (written < effective_cap) {
+                    out_flag_ids[written++] = base_id | bit;
+                }
+                ++total;
+            }
+        }
+    }
+
+    *out_count = written;
+    *out_total = total;
+    return NM_OK;
 }
 
 bool Phase2Services::extract_item_filter_style(

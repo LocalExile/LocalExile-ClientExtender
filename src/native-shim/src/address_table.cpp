@@ -920,7 +920,7 @@ constexpr std::array<EmbeddedSymbol, 447> kSymbols3293c = {{
     {"ui.vtable_item_view",                "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
 }};
 
-constexpr std::array<EmbeddedOffset, 373> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 394> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -1294,9 +1294,30 @@ constexpr std::array<EmbeddedOffset, 373> kOffsets3293d = {{
     {"ui.socket_overlay.entity",           0x430u},
     {"ui.socket_overlay.sockets_comp",     0x438u},
     {"ui.socket_element.cell_side",        0x280u},
+    {"components.player.allocation_key",   0x188u},
+    {"components.player.quest_flags",      0x1b8u},
+    {"components.player.league_quest_flags", 0x1d0u},
+    {"items.world_item.allocation_duration_ms", 0x44u},
+    {"items.world_item.permanently_allocated", 0x52u},
+    {"components.life.hp_pool",            0x178u},
+    {"components.life.mana_pool",          0x1c8u},
+    {"components.life.es_pool",            0x210u},
+    {"components.life.hp_flat_reserved",   0x188u},
+    {"components.life.hp_reserved_permyriad", 0x18cu},
+    {"components.life.hp_recharge_delay",  0x1b8u},
+    {"components.life.mana_flat_reserved", 0x1d8u},
+    {"components.life.mana_reserved_permyriad", 0x1dcu},
+    {"components.life.mana_recharge_delay", 0x208u},
+    {"components.life.es_flat_reserved",   0x220u},
+    {"components.life.es_reserved_permyriad", 0x224u},
+    {"components.life.es_recharge_delay",  0x250u},
+    {"components.life.corpse_usable",      0x26au},
+    {"components.life.prevent_corpse_sinking", 0x26bu},
+    {"network.instance_client.instance_details", 0xc298u},
+    {"network.instance_details.transition_type", 0x84u},
 }};
 
-constexpr std::array<EmbeddedOffset, 373> kOffsets3293c = {{
+constexpr std::array<EmbeddedOffset, 394> kOffsets3293c = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -1670,6 +1691,27 @@ constexpr std::array<EmbeddedOffset, 373> kOffsets3293c = {{
     {"ui.socket_overlay.entity",           0x430u},
     {"ui.socket_overlay.sockets_comp",     0x438u},
     {"ui.socket_element.cell_side",        0x280u},
+    {"components.player.allocation_key",   0x188u},
+    {"components.player.quest_flags",      0x1b8u},
+    {"components.player.league_quest_flags", 0x1d0u},
+    {"items.world_item.allocation_duration_ms", 0x44u},
+    {"items.world_item.permanently_allocated", 0x52u},
+    {"components.life.hp_pool",            0x178u},
+    {"components.life.mana_pool",          0x1c8u},
+    {"components.life.es_pool",            0x210u},
+    {"components.life.hp_flat_reserved",   0x188u},
+    {"components.life.hp_reserved_permyriad", 0x18cu},
+    {"components.life.hp_recharge_delay",  0x1b8u},
+    {"components.life.mana_flat_reserved", 0x1d8u},
+    {"components.life.mana_reserved_permyriad", 0x1dcu},
+    {"components.life.mana_recharge_delay", 0x208u},
+    {"components.life.es_flat_reserved",   0x220u},
+    {"components.life.es_reserved_permyriad", 0x224u},
+    {"components.life.es_recharge_delay",  0x250u},
+    {"components.life.corpse_usable",      0x26au},
+    {"components.life.prevent_corpse_sinking", 0x26bu},
+    {"network.instance_client.instance_details", 0xc298u},
+    {"network.instance_details.transition_type", 0x84u},
 }};
 
 int hex_nibble(char c) {

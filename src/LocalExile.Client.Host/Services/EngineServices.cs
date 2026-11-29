@@ -1369,6 +1369,23 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
         return null;
     }
 
+    /// <inheritdoc/>
+    public uint GetPlayerAllocationKey(uint entityId = 0) => bridge.GetPlayerAllocationKey(entityId);
+
+    /// <inheritdoc/>
+    public WorldItemAllocationInfo? GetWorldItemAllocation(uint entityId) => bridge.GetWorldItemAllocation(entityId);
+
+    /// <inheritdoc/>
+    public EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0) => bridge.GetEntityLifePools(entityId);
+
+    /// <inheritdoc/>
+    public bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0) =>
+        bridge.HasPlayerQuestFlag(flagId, isLeagueFlag, entityId);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) =>
+        bridge.GetPlayerQuestFlags(isLeagueFlag, entityId);
+
     private static bool MatchesQuery(WorldEntitySnapshot entity, WorldEntityQuery query, WorldPosition3D? origin, float? maxDistSq)
     {
         if (query.RequiredKind != WorldEntityKind.None && (entity.Kind & query.RequiredKind) != query.RequiredKind)
@@ -1469,7 +1486,22 @@ public sealed class GameLifecycle : IGameLifecycle
     {
         _hasObservedAreaState = true;
         _currentAreaId = args.AreaId;
-        _currentArea = args.Area ?? _bridge?.GetAreaInfo();
+        AreaInfo? resolvedArea = args.Area ?? _bridge?.GetAreaInfo();
+        _currentArea = resolvedArea;
+        AreaEventArgs effectiveArgs = args;
+        if (resolvedArea is not null)
+        {
+            if (effectiveArgs.Area is null)
+            {
+                effectiveArgs = effectiveArgs with { Area = resolvedArea };
+            }
+
+            if (effectiveArgs.TransitionType == AreaTransitionType.Exit && resolvedArea.TransitionType != AreaTransitionType.Exit)
+            {
+                effectiveArgs = effectiveArgs with { TransitionType = resolvedArea.TransitionType };
+            }
+        }
+
         Action<AreaEventArgs>? snapshot = AreaEntered;
         if (snapshot is null)
         {
@@ -1478,7 +1510,7 @@ public sealed class GameLifecycle : IGameLifecycle
 
         foreach (Delegate d in snapshot.GetInvocationList())
         {
-            try { ((Action<AreaEventArgs>)d)(args); }
+            try { ((Action<AreaEventArgs>)d)(effectiveArgs); }
             catch { }
         }
     }

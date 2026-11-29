@@ -449,9 +449,18 @@ public sealed class ClientHostRuntime : IDisposable
     }
 
     /// <summary>Notifies lifecycle and rulesets that the client entered an area.</summary>
-    public void NotifyAreaEntered(string areaId, uint seed = 0, IReadOnlyList<byte>? activeRulesets = null)
+    public void NotifyAreaEntered(
+        string areaId,
+        uint seed = 0,
+        IReadOnlyList<byte>? activeRulesets = null,
+        AreaTransitionType? transitionType = null)
     {
-        var args = new AreaEventArgs(areaId, seed, activeRulesets ?? []);
+        AreaInfo? liveArea = _bridge.GetAreaInfo();
+        AreaTransitionType effectiveTransition = transitionType ?? liveArea?.TransitionType ?? AreaTransitionType.Exit;
+        var args = new AreaEventArgs(areaId, seed, activeRulesets ?? [], effectiveTransition)
+        {
+            Area = liveArea,
+        };
         Lifecycle.RaiseAreaEntered(args);
         Rulesets.NotifyAreaEntered(args);
     }
@@ -465,7 +474,7 @@ public sealed class ClientHostRuntime : IDisposable
 
         byte[] byteRulesets = [.. area.ActiveRulesetIds.Where(id => id <= byte.MaxValue).Select(id => (byte)id)];
         uint seed = area.AreaSeed != 0 ? area.AreaSeed : area.Hash16;
-        var args = new AreaEventArgs(area.AreaId, seed, byteRulesets) { Area = area };
+        var args = new AreaEventArgs(area.AreaId, seed, byteRulesets, area.TransitionType) { Area = area };
         Lifecycle.RaiseAreaEntered(args);
         Rulesets.NotifyAreaEntered(args);
     }

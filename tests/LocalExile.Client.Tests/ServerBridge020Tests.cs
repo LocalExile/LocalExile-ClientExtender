@@ -49,6 +49,20 @@ public sealed class ServerBridge020Tests
         Description = "Test charged orb",
     };
 
+    private static string ResolveGatewayBinDirForGameDll(string repoRoot)
+    {
+        string releaseDir = Path.Combine(repoRoot, "src", "GameServer.Gateway", "bin", "Release", "net10.0");
+        string debugDir = Path.Combine(repoRoot, "src", "GameServer.Gateway", "bin", "Debug", "net10.0");
+        string releaseDll = Path.Combine(releaseDir, "GameServer.Gateway.dll");
+        string debugDll = Path.Combine(debugDir, "GameServer.Gateway.dll");
+        if (File.Exists(debugDll) && (!File.Exists(releaseDll) || File.GetLastWriteTimeUtc(debugDll) > File.GetLastWriteTimeUtc(releaseDll)))
+        {
+            return debugDir;
+        }
+
+        return releaseDir;
+    }
+
     private static string? FindLocalExileRepoRoot()
     {
         string candidate = "/home/nam/Git/LocalExile";
@@ -696,7 +710,7 @@ public sealed class ServerBridge020Tests
             return; // Gracefully skipped only if external LocalExile repo is absent on machine.
         }
 
-        string gatewayBinDir = Path.Combine(repoRoot, "src", "GameServer.Gateway", "bin", "Release", "net10.0");
+        string gatewayBinDir = ResolveGatewayBinDirForGameDll(repoRoot);
         string gatewayDll = Path.Combine(gatewayBinDir, "GameServer.Gateway.dll");
         string gameDll = Path.Combine(repoRoot, "Modules", "Core", "Game", "bin", "game.dll");
         string dataDir = Path.Combine(repoRoot, "data");
@@ -1207,7 +1221,7 @@ public sealed class ServerBridge020Tests
             return;
         }
 
-        string gatewayBinDir = Path.Combine(repoRoot, "src", "GameServer.Gateway", "bin", "Release", "net10.0");
+        string gatewayBinDir = ResolveGatewayBinDirForGameDll(repoRoot);
         string gatewayDll = Path.Combine(gatewayBinDir, "GameServer.Gateway.dll");
         string gameDll = Path.Combine(repoRoot, "Modules", "Core", "Game", "bin", "game.dll");
         if (!File.Exists(gameDll))

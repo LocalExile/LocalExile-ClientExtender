@@ -208,6 +208,11 @@ const nm_abi_table_t kAbiTable = {
     &nm_ui_set_compact_sockets_enabled,
     &nm_world_play_effect,
     &nm_world_create_client_object_ex,
+    &nm_world_get_player_allocation_key,
+    &nm_world_get_world_item_allocation,
+    &nm_world_get_entity_life_pools,
+    &nm_world_has_player_quest_flag,
+    &nm_world_list_player_quest_flags,
 };
 
 #if defined(_WIN32)
@@ -1627,6 +1632,50 @@ NM_API nm_status_t NM_CALL nm_world_create_client_object_ex(
     uint64_t*   out_handle) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase5.world_create_client_object_ex(metadata_utf8, x, y, z, rotation_rad, scale, out_handle);
+}
+
+/* --- ABI 0.7.0 exports --- */
+
+NM_API nm_status_t NM_CALL nm_world_get_player_allocation_key(
+    uint32_t  entity_id,
+    uint32_t* out_key) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase2.world_get_player_allocation_key(entity_id, out_key);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_world_item_allocation(
+    uint32_t                    entity_id,
+    nm_world_item_allocation_t* out_alloc) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase2.world_get_world_item_allocation(entity_id, out_alloc);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_entity_life_pools(
+    uint32_t         entity_id,
+    nm_life_pools_t* out_pools) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase2.world_get_entity_life_pools(entity_id, out_pools);
+}
+
+NM_API nm_status_t NM_CALL nm_world_has_player_quest_flag(
+    uint32_t entity_id,
+    uint32_t flag_id,
+    int32_t  is_league_flag,
+    int32_t* out_has_flag) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase2.world_has_player_quest_flag(entity_id, flag_id, is_league_flag, out_has_flag);
+}
+
+NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
+    uint32_t  entity_id,
+    int32_t   is_league_flag,
+    uint32_t* out_flag_ids,
+    uint32_t  capacity,
+    uint32_t* out_count,
+    uint32_t* out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase2.world_list_player_quest_flags(
+        entity_id, is_league_flag, out_flag_ids, capacity, out_count, out_total);
 }
 
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(

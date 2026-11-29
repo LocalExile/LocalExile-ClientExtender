@@ -1,7 +1,8 @@
-**LECE (LocalExile Client Extender) Wiki (`1.2.4`)**
+**LECE (LocalExile Client Extender) Wiki (`1.3.0`)**
 
 - **Home**
   - [Documentation Home](README.md)
+  - [Changelog](../CHANGELOG.md)
   - [Modding Reference Index](modding-reference.md)
 
 - **Guides**

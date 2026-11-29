@@ -12,11 +12,12 @@ public sealed class AdditionalCoverageTests
 {
     [Theory]
     [InlineData("*", true)]
-    [InlineData("1.2.4", true)]
+    [InlineData("1.3.0", true)]
     [InlineData(">=1.0.0 <2.0.0", true)]
     [InlineData(">=1.1.0 <2.0.0", true)]
     [InlineData(">=1.2.0 <2.0.0", true)]
     [InlineData(">=1.2.4 <2.0.0", true)]
+    [InlineData(">=1.3.0 <2.0.0", true)]
     [InlineData(">=0.2.0 <2.0.0", true)]
     [InlineData(">=0.3.0 <2.0.0", true)]
     [InlineData(">=0.4.0 <2.0.0", true)]
@@ -24,13 +25,15 @@ public sealed class AdditionalCoverageTests
     [InlineData("^1.0.0", true)]
     [InlineData("^1.1.0", true)]
     [InlineData("^1.2.0", true)]
-    [InlineData("~1.2.0", true)]
+    [InlineData("^1.3.0", true)]
+    [InlineData("~1.3.0", true)]
     [InlineData("=0.1.0-poc", false)]
     [InlineData(">=2.0.0", false)]
     [InlineData("^0.4.0", false)]
     [InlineData("<1.0.0", false)]
     [InlineData("~1.0.0", false)]
     [InlineData("~1.1.0", false)]
+    [InlineData("~1.2.0", false)]
     public void SdkVersion_EvaluatesSemVerRangesAccurately(string range, bool expected)
     {
         Assert.Equal(expected, SdkVersion.IsCompatible(range));

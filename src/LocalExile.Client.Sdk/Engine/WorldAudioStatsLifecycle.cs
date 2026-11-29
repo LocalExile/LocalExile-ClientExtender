@@ -332,6 +332,101 @@ public sealed record WorldObjectInfo(
     IReadOnlyDictionary<string, string> Components);
 
 /// <summary>
+/// Transition kind carried by <c>ConnectInstance (0x27) + 0x89</c> and persisted on
+/// <c>InstanceDetails + 0x84</c> for the lifetime of the loaded area instance.
+/// </summary>
+public enum AreaTransitionType : byte
+{
+    /// <summary>Standard area exit or initial character login (<c>0x14</c>).</summary>
+    Exit = 0,
+
+    /// <summary>Town portal transition (triggers <c>PortalEnter</c> presentation).</summary>
+    TownPortal = 1,
+
+    /// <summary>Waypoint teleport transition.</summary>
+    Waypoint = 2,
+
+    /// <summary>Return to hideout transition.</summary>
+    HideoutReturn = 4,
+
+    /// <summary>Map portal transition (triggers <c>PortalEnter</c> presentation).</summary>
+    MapPortal = 5,
+
+    /// <summary>Special server-directed area transition.</summary>
+    Special = 7,
+}
+
+/// <summary>
+/// Immutable snapshot of ground <c>WorldItem</c> loot allocation state (<c>WorldItem+0x40..0x52</c>)
+/// compared against the local player's <c>Player+0x188</c> allocation key.
+/// </summary>
+/// <param name="EntityId">World entity identifier of the ground <c>WorldItem</c>.</param>
+/// <param name="OwnerAllocationKey">Owner player's allocation key (<c>WorldItem+0x40</c>), or <c>0</c> for free-for-all.</param>
+/// <param name="LocalPlayerAllocationKey">Local player's allocation key (<c>Player+0x188</c>), or <c>0</c> if unavailable.</param>
+/// <param name="DurationMs">Allocation duration in milliseconds (<c>WorldItem+0x44 &amp; 0x7FFFFFFF</c>).</param>
+/// <param name="ExpireTickMs">Win32 <c>GetTickCount()</c> tick when timed allocation expires (<c>WorldItem+0x48</c>).</param>
+/// <param name="RemainingMs">Remaining allocation duration in milliseconds (clamped to <c>&gt;= 0</c>; <c>0</c> when FFA, expired, or permanently allocated).</param>
+/// <param name="IsPermanentlyAllocated"><c>true</c> if the item is permanently allocated (<c>WorldItem+0x52 != 0</c>).</param>
+/// <param name="IsAllocatedToOther"><c>true</c> if the item is currently allocated to another player.</param>
+/// <param name="IsAllocatedToLocal"><c>true</c> if the item is currently allocated to the local player.</param>
+/// <param name="IsDroppedFresh"><c>true</c> if the item was freshly dropped (<c>WorldItem+0x50 != 0</c>).</param>
+public sealed record WorldItemAllocationInfo(
+    uint EntityId,
+    uint OwnerAllocationKey,
+    uint LocalPlayerAllocationKey,
+    uint DurationMs,
+    uint ExpireTickMs,
+    int RemainingMs,
+    bool IsPermanentlyAllocated,
+    bool IsAllocatedToOther,
+    bool IsAllocatedToLocal,
+    bool IsDroppedFresh)
+{
+    /// <summary>
+    /// Gets whether the ground item is currently free-for-all (unallocated, or timed allocation expired).
+    /// </summary>
+    public bool IsFreeForAll => OwnerAllocationKey == 0 || (!IsPermanentlyAllocated && RemainingMs <= 0);
+}
+
+/// <summary>
+/// Immutable snapshot of a single <c>Life</c> component resource pool (Life, Mana, or Energy Shield),
+/// including flat/permyriad reservation, computed total reserved, unreserved maximum, and recharge delay.
+/// </summary>
+/// <param name="Current">Current pool value (<c>pool+0x30</c>).</param>
+/// <param name="Maximum">Maximum pool value (<c>pool+0x2c</c>).</param>
+/// <param name="FlatReserved">Flat reserved amount (<c>pool+0x10</c>).</param>
+/// <param name="ReservedPermyriad">Percentage reserved in basis points / permyriad (<c>10000 = 100%</c>, signed <c>pool+0x14</c>).</param>
+/// <param name="TotalReserved">Total reserved amount computed identically to retail <c>LifePool::GetTotalReserved</c>.</param>
+/// <param name="UnreservedMax">Effective unreserved maximum (<c>max(0, Maximum - TotalReserved)</c>).</param>
+/// <param name="RechargeDelaySeconds">Remaining recharge delay countdown in seconds (<c>pool+0x40</c>, primarily used by Energy Shield).</param>
+public sealed record LifePoolSnapshot(
+    int Current,
+    int Maximum,
+    int FlatReserved,
+    int ReservedPermyriad,
+    int TotalReserved,
+    int UnreservedMax,
+    float RechargeDelaySeconds);
+
+/// <summary>
+/// Immutable snapshot of all three <c>Life</c> component resource pools (Life, Mana, Energy Shield)
+/// and corpse state flags for a live world entity.
+/// </summary>
+/// <param name="EntityId">Resolved world entity identifier (local player id when queried with <c>0</c>).</param>
+/// <param name="Life">Life (HP) pool snapshot (<c>Life+0x178</c>).</param>
+/// <param name="Mana">Mana pool snapshot (<c>Life+0x1c8</c>).</param>
+/// <param name="EnergyShield">Energy Shield pool snapshot (<c>Life+0x210</c>).</param>
+/// <param name="CorpseUsable"><c>true</c> if the entity's corpse is usable by skills (<c>Life+0x26a</c>).</param>
+/// <param name="PreventCorpseSinking"><c>true</c> if the entity's corpse is prevented from sinking (<c>Life+0x26b</c>).</param>
+public sealed record EntityLifePoolsSnapshot(
+    uint EntityId,
+    LifePoolSnapshot Life,
+    LifePoolSnapshot Mana,
+    LifePoolSnapshot EnergyShield,
+    bool CorpseUsable,
+    bool PreventCorpseSinking);
+
+/// <summary>
 /// Inspects world objects and live entities in the current area, spawns client-only objects, and plays visual effects.
 /// </summary>
 public interface IWorldService
@@ -395,6 +490,45 @@ public interface IWorldService
     /// <summary>Returns the current 3D world position of the specified entity, or <c>null</c> if not found.</summary>
     /// <param name="entityId">World entity identifier.</param>
     WorldPosition3D? GetEntityPosition(uint entityId) => GetEntity(entityId)?.Position;
+
+    /// <summary>
+    /// Reads the loot allocation key (<c>Player+0x188</c>) of the specified player entity
+    /// (passing <c>0</c> targets the local player). Returns <c>0</c> if unavailable.
+    /// </summary>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    uint GetPlayerAllocationKey(uint entityId = 0) => 0;
+
+    /// <summary>
+    /// Reads live loot allocation metadata (<c>WorldItem+0x40..0x52</c>) for a ground <c>WorldItem</c> entity,
+    /// compared against the local player's allocation key, or <c>null</c> if absent or not a <c>WorldItem</c>.
+    /// </summary>
+    /// <param name="entityId">World entity identifier of the ground item.</param>
+    WorldItemAllocationInfo? GetWorldItemAllocation(uint entityId) => null;
+
+    /// <summary>
+    /// Reads full <c>Life</c>, <c>Mana</c>, and <c>EnergyShield</c> pool snapshots (including flat/permyriad
+    /// reservation, computed total reserved, unreserved max, and recharge delay) plus corpse flags for
+    /// <paramref name="entityId"/> (passing <c>0</c> targets the local player), or <c>null</c> if unavailable.
+    /// </summary>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0) => null;
+
+    /// <summary>
+    /// Checks whether a quest flag (<c>Player+0x1b8</c>) or league quest flag (<c>Player+0x1d0</c>)
+    /// is set on the specified player entity (passing <c>0</c> targets the local player).
+    /// </summary>
+    /// <param name="flagId">Zero-based quest flag identifier (<c>0..16383</c>).</param>
+    /// <param name="isLeagueFlag"><c>false</c> to query <c>QuestFlags</c> (<c>Player+0x1b8</c>); <c>true</c> to query <c>LeagueQuestFlags</c> (<c>Player+0x1d0</c>).</param>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0) => false;
+
+    /// <summary>
+    /// Returns all active quest flag IDs (<c>Player+0x1b8</c>) or league quest flag IDs (<c>Player+0x1d0</c>)
+    /// set on the specified player entity (passing <c>0</c> targets the local player), sorted ascending.
+    /// </summary>
+    /// <param name="isLeagueFlag"><c>false</c> to list <c>QuestFlags</c>; <c>true</c> to list <c>LeagueQuestFlags</c>.</param>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) => Array.Empty<uint>();
 }
 
 /// <summary>
@@ -411,6 +545,7 @@ public interface IWorldService
 /// <param name="IsGuildHideout"><c>true</c> if the area is a guild hideout.</param>
 /// <param name="ActiveRulesetIds">Active ruleset identifiers reported by <c>InstanceClient</c> for this instance.</param>
 /// <param name="AreaSeed">Deterministic area generation seed from <c>ClientWorld + 0x8e0</c>, if available.</param>
+/// <param name="TransitionType">Transition kind from <c>InstanceDetails + 0x84</c> describing how the client entered this area.</param>
 public sealed record AreaInfo(
     string AreaId,
     string AreaName,
@@ -422,7 +557,8 @@ public sealed record AreaInfo(
     bool IsHideout,
     bool IsGuildHideout,
     IReadOnlyList<uint> ActiveRulesetIds,
-    uint AreaSeed = 0);
+    uint AreaSeed = 0,
+    AreaTransitionType TransitionType = AreaTransitionType.Exit);
 
 /// <summary>
 /// Payload delivered when the client enters a game area.
@@ -430,10 +566,12 @@ public sealed record AreaInfo(
 /// <param name="AreaId">The area identifier (for example <c>1_1_town</c> or <c>HarvestGrove</c>).</param>
 /// <param name="Seed">Deterministic area generation seed.</param>
 /// <param name="ActiveRulesetIds">Ruleset ids requested by the server for this area.</param>
+/// <param name="TransitionType">Transition kind describing how the client entered this area (populated from <c>GetAreaInfo()</c> when available).</param>
 public sealed record AreaEventArgs(
     string AreaId,
     uint Seed,
-    IReadOnlyList<byte> ActiveRulesetIds)
+    IReadOnlyList<byte> ActiveRulesetIds,
+    AreaTransitionType TransitionType = AreaTransitionType.Exit)
 {
     /// <summary>Optional full <see cref="AreaInfo"/> metadata snapshot populated by live 3.29 area hooks.</summary>
     public AreaInfo? Area { get; init; }

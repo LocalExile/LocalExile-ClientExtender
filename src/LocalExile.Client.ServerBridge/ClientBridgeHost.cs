@@ -492,6 +492,49 @@ public sealed class ClientBridgeHost : IDisposable
         CancellationToken cancellationToken = default) =>
         GetOrCreateSession(connectionId).SetCameraZoomOverrideAsync(zoomOverride, cancellationToken);
 
+    /// <summary>Queries a player's loot allocation key (<c>Player+0x188</c>) on <paramref name="connectionId"/>.</summary>
+    public Task<uint> QueryPlayerAllocationKeyAsync(
+        string connectionId,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryPlayerAllocationKeyAsync(entityId, timeout, cancellationToken);
+
+    /// <summary>Queries ground <c>WorldItem</c> loot allocation state on <paramref name="connectionId"/>.</summary>
+    public Task<WorldItemAllocationInfo?> QueryWorldItemAllocationAsync(
+        string connectionId,
+        uint entityId,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryWorldItemAllocationAsync(entityId, timeout, cancellationToken);
+
+    /// <summary>Queries full Life/Mana/Energy Shield pool snapshots and corpse flags for an entity on <paramref name="connectionId"/>.</summary>
+    public Task<EntityLifePoolsSnapshot?> QueryEntityLifePoolsAsync(
+        string connectionId,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryEntityLifePoolsAsync(entityId, timeout, cancellationToken);
+
+    /// <summary>Queries whether a quest flag or league quest flag is set on a player entity on <paramref name="connectionId"/>.</summary>
+    public Task<bool> QueryPlayerQuestFlagAsync(
+        string connectionId,
+        uint flagId,
+        bool isLeagueFlag = false,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryPlayerQuestFlagAsync(flagId, isLeagueFlag, entityId, timeout, cancellationToken);
+
+    /// <summary>Queries all active quest flag IDs or league quest flag IDs on a player entity on <paramref name="connectionId"/>.</summary>
+    public Task<IReadOnlyList<uint>> QueryPlayerQuestFlagsAsync(
+        string connectionId,
+        bool isLeagueFlag = false,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryPlayerQuestFlagsAsync(isLeagueFlag, entityId, timeout, cancellationToken);
+
     internal string ResolveDefaultChannel() => DefaultChannel ?? MessageCodec.SystemChannel;
 
     /// <summary>
@@ -1029,6 +1072,41 @@ public sealed class ClientBridgeHost : IDisposable
                 await session.DispatchTier1GridCellClickAsync(gridClick, cancellationToken).ConfigureAwait(false);
                 return GatewayBridgeBus.ResultHandled;
             }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.PlayerAllocationKeyResponse, StringComparison.Ordinal))
+            {
+                Tier1PlayerAllocationKeyResponsePayload allocKeyResp = MessageCodec.DeserializePayload<Tier1PlayerAllocationKeyResponsePayload>(envelope);
+                session.HandleTier1PlayerAllocationKeyResponse(allocKeyResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.WorldItemAllocationResponse, StringComparison.Ordinal))
+            {
+                Tier1WorldItemAllocationResponsePayload itemAllocResp = MessageCodec.DeserializePayload<Tier1WorldItemAllocationResponsePayload>(envelope);
+                session.HandleTier1WorldItemAllocationResponse(itemAllocResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.EntityLifePoolsResponse, StringComparison.Ordinal))
+            {
+                Tier1EntityLifePoolsResponsePayload poolsResp = MessageCodec.DeserializePayload<Tier1EntityLifePoolsResponsePayload>(envelope);
+                session.HandleTier1EntityLifePoolsResponse(poolsResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.PlayerQuestFlagResponse, StringComparison.Ordinal))
+            {
+                Tier1PlayerQuestFlagResponsePayload flagResp = MessageCodec.DeserializePayload<Tier1PlayerQuestFlagResponsePayload>(envelope);
+                session.HandleTier1PlayerQuestFlagResponse(flagResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.PlayerQuestFlagsResponse, StringComparison.Ordinal))
+            {
+                Tier1PlayerQuestFlagsResponsePayload flagsResp = MessageCodec.DeserializePayload<Tier1PlayerQuestFlagsResponsePayload>(envelope);
+                session.HandleTier1PlayerQuestFlagsResponse(flagsResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
         }
 
         await session.DispatchEnvelopeAsync(envelope, cancellationToken).ConfigureAwait(false);
@@ -1543,6 +1621,21 @@ internal sealed class ClientSession : IClientSession
     public Task SetCameraZoomOverrideAsync(float? zoomOverride, CancellationToken cancellationToken = default) =>
         _phase2.SetCameraZoomOverrideAsync(zoomOverride, cancellationToken);
 
+    public Task<uint> QueryPlayerAllocationKeyAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase2.QueryPlayerAllocationKeyAsync(entityId, timeout, cancellationToken);
+
+    public Task<WorldItemAllocationInfo?> QueryWorldItemAllocationAsync(uint entityId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase2.QueryWorldItemAllocationAsync(entityId, timeout, cancellationToken);
+
+    public Task<EntityLifePoolsSnapshot?> QueryEntityLifePoolsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase2.QueryEntityLifePoolsAsync(entityId, timeout, cancellationToken);
+
+    public Task<bool> QueryPlayerQuestFlagAsync(uint flagId, bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase2.QueryPlayerQuestFlagAsync(flagId, isLeagueFlag, entityId, timeout, cancellationToken);
+
+    public Task<IReadOnlyList<uint>> QueryPlayerQuestFlagsAsync(bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase2.QueryPlayerQuestFlagsAsync(isLeagueFlag, entityId, timeout, cancellationToken);
+
     // ---- IClientPhase4Session forwarding ----
 
     public Task ShowTooltipAsync(TooltipContent content, float screenX, float screenY, CancellationToken cancellationToken = default) =>
@@ -2010,6 +2103,21 @@ internal sealed class ClientSession : IClientSession
 
     internal void HandleTier1CameraStateResponse(Tier1CameraStateResponsePayload payload) =>
         _phase2.HandleCameraStateResponse(payload);
+
+    internal void HandleTier1PlayerAllocationKeyResponse(Tier1PlayerAllocationKeyResponsePayload payload) =>
+        _phase2.HandlePlayerAllocationKeyResponse(payload);
+
+    internal void HandleTier1WorldItemAllocationResponse(Tier1WorldItemAllocationResponsePayload payload) =>
+        _phase2.HandleWorldItemAllocationResponse(payload);
+
+    internal void HandleTier1EntityLifePoolsResponse(Tier1EntityLifePoolsResponsePayload payload) =>
+        _phase2.HandleEntityLifePoolsResponse(payload);
+
+    internal void HandleTier1PlayerQuestFlagResponse(Tier1PlayerQuestFlagResponsePayload payload) =>
+        _phase2.HandlePlayerQuestFlagResponse(payload);
+
+    internal void HandleTier1PlayerQuestFlagsResponse(Tier1PlayerQuestFlagsResponsePayload payload) =>
+        _phase2.HandlePlayerQuestFlagsResponse(payload);
 
     internal void HandleTier1PlayAudioExResponse(Tier1PlayAudioExResponsePayload payload) =>
         _phase4.HandlePlayAudioExResponse(payload);

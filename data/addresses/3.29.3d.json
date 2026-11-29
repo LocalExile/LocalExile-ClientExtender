@@ -9183,6 +9183,195 @@
       "status": "static_verified",
       "notes": "Per-element scaled cell side written by SocketElement::SetSize.",
       "source": "Phase 5 RE #162/#163"
+    },
+    {
+      "name": "components.player.allocation_key",
+      "struct": "Player",
+      "offset": "0x188",
+      "type": "uint32_t",
+      "status": "static_verified",
+      "notes": "Item-allocation key matching WorldItem+0x40 (Player::Deserialise 0x141e84383).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.player.quest_flags",
+      "struct": "Player",
+      "offset": "0x1b8",
+      "type": "std::vector<PackedFlagBlock>",
+      "status": "static_verified",
+      "notes": "Sorted 9-byte packed QuestFlags.dat bitset blocks {u8 block_index, unaligned u64 bitmask} (ReadFlagSet 0x141e89be0, FlagSet::HasFlag 0x14012ae40).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.player.league_quest_flags",
+      "struct": "Player",
+      "offset": "0x1d0",
+      "type": "std::vector<PackedFlagBlock>",
+      "status": "static_verified",
+      "notes": "Sorted 9-byte packed LeagueQuestFlags bitset blocks {u8 block_index, unaligned u64 bitmask} (bit = id - 1; ReadFlagSet 0x141e89be0).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "items.world_item.allocation_duration_ms",
+      "struct": "WorldItemComponent",
+      "offset": "0x44",
+      "type": "uint32_t",
+      "status": "static_verified",
+      "notes": "Allocation duration in milliseconds (bit 31 cleared via btr in WorldItem::SetAlloc 0x141ea7e50).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "items.world_item.permanently_allocated",
+      "struct": "WorldItemComponent",
+      "offset": "0x52",
+      "type": "uint8_t",
+      "status": "static_verified",
+      "notes": "Non-zero when item is permanently allocated (WorldItem::SetAlloc 0x141ea7e84).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.hp_pool",
+      "struct": "Life",
+      "offset": "0x178",
+      "type": "LifePool",
+      "status": "static_verified",
+      "notes": "Base offset of the life (HP) pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.mana_pool",
+      "struct": "Life",
+      "offset": "0x1c8",
+      "type": "LifePool",
+      "status": "static_verified",
+      "notes": "Base offset of the mana pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.es_pool",
+      "struct": "Life",
+      "offset": "0x210",
+      "type": "LifePool",
+      "status": "static_verified",
+      "notes": "Base offset of the energy shield pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.hp_flat_reserved",
+      "struct": "Life",
+      "offset": "0x188",
+      "type": "int32_t",
+      "status": "static_verified",
+      "notes": "Flat life reserved (hp_pool+0x10; LifePool::Deserialise 0x141e72410).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.hp_reserved_permyriad",
+      "struct": "Life",
+      "offset": "0x18c",
+      "type": "int32_t",
+      "status": "static_verified",
+      "notes": "Percent life reserved in 1/100% (10000 = 100%, hp_pool+0x14; wire i16 sign-extended to int32_t).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.hp_recharge_delay",
+      "struct": "Life",
+      "offset": "0x1b8",
+      "type": "float",
+      "status": "static_verified",
+      "notes": "Life pool recharge delay remaining in seconds (hp_pool+0x40).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.mana_flat_reserved",
+      "struct": "Life",
+      "offset": "0x1d8",
+      "type": "int32_t",
+      "status": "static_verified",
+      "notes": "Flat mana reserved (mana_pool+0x10; LifePool::Deserialise 0x141e72410).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.mana_reserved_permyriad",
+      "struct": "Life",
+      "offset": "0x1dc",
+      "type": "int32_t",
+      "status": "static_verified",
+      "notes": "Percent mana reserved in 1/100% (10000 = 100%, mana_pool+0x14; wire i16 sign-extended to int32_t).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.mana_recharge_delay",
+      "struct": "Life",
+      "offset": "0x208",
+      "type": "float",
+      "status": "static_verified",
+      "notes": "Mana pool recharge delay remaining in seconds (mana_pool+0x40).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.es_flat_reserved",
+      "struct": "Life",
+      "offset": "0x220",
+      "type": "int32_t",
+      "status": "static_verified",
+      "notes": "Flat energy shield reserved (es_pool+0x10; LifePool::Deserialise 0x141e72410).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.es_reserved_permyriad",
+      "struct": "Life",
+      "offset": "0x224",
+      "type": "int32_t",
+      "status": "static_verified",
+      "notes": "Percent energy shield reserved in 1/100% (10000 = 100%, es_pool+0x14; wire i16 sign-extended to int32_t).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.es_recharge_delay",
+      "struct": "Life",
+      "offset": "0x250",
+      "type": "float",
+      "status": "static_verified",
+      "notes": "Energy shield recharge delay remaining in seconds (es_pool+0x40; ticked in 0x141e718c0, reset in 0x141e72380).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.corpse_usable",
+      "struct": "Life",
+      "offset": "0x26a",
+      "type": "uint8_t",
+      "status": "static_verified",
+      "notes": "Non-zero when corpse is usable (Life+0x26a, wire flag bit 0).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "components.life.prevent_corpse_sinking",
+      "struct": "Life",
+      "offset": "0x26b",
+      "type": "uint8_t",
+      "status": "static_verified",
+      "notes": "Non-zero when corpse sinking is prevented (Life+0x26b, wire flag bit 1).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "network.instance_client.instance_details",
+      "struct": "InstanceClient",
+      "offset": "0xc298",
+      "type": "InstanceDetails*",
+      "status": "static_verified",
+      "notes": "Persisted InstanceDetails* populated in InstanceClient::ctor (0x14214b4a0, read at 0x14214da99).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
+    },
+    {
+      "name": "network.instance_details.transition_type",
+      "struct": "InstanceDetails",
+      "offset": "0x84",
+      "type": "uint8_t",
+      "status": "static_verified",
+      "notes": "Area transition type from ConnectInstance 0x27+0x89 (0=Exit/Login, 1=TownPortal, 2=Waypoint, 4=HideoutReturn, 5=MapPortal, 7=Special).",
+      "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     }
   ],
   "constants": {

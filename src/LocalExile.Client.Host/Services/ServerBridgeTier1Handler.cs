@@ -85,6 +85,18 @@ public sealed class ServerBridgeTier1Handler : IDisposable
     private const string MsgSetEntityStackOverride = "Tier1SetEntityStackOverride";
     private const string MsgSetCompactSockets = "Tier1SetCompactSockets";
 
+    // Phase 6 (1.3.0)
+    private const string MsgQueryPlayerAllocationKey = "Tier1QueryPlayerAllocationKey";
+    private const string MsgPlayerAllocationKeyResponse = "Tier1PlayerAllocationKeyResponse";
+    private const string MsgQueryWorldItemAllocation = "Tier1QueryWorldItemAllocation";
+    private const string MsgWorldItemAllocationResponse = "Tier1WorldItemAllocationResponse";
+    private const string MsgQueryEntityLifePools = "Tier1QueryEntityLifePools";
+    private const string MsgEntityLifePoolsResponse = "Tier1EntityLifePoolsResponse";
+    private const string MsgQueryPlayerQuestFlag = "Tier1QueryPlayerQuestFlag";
+    private const string MsgPlayerQuestFlagResponse = "Tier1PlayerQuestFlagResponse";
+    private const string MsgQueryPlayerQuestFlags = "Tier1QueryPlayerQuestFlags";
+    private const string MsgPlayerQuestFlagsResponse = "Tier1PlayerQuestFlagsResponse";
+
     private sealed class GridKeyComparer : IEqualityComparer<(string WindowId, string GridPath)>
     {
         public static readonly GridKeyComparer Instance = new();
@@ -357,6 +369,13 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         _channelSubs.Add(_systemChannel.On<SetExtendedU32StacksDto>(HandleSetExtendedU32Stacks, MsgSetExtendedU32Stacks));
         _channelSubs.Add(_systemChannel.On<SetEntityStackOverrideDto>(HandleSetEntityStackOverride, MsgSetEntityStackOverride));
         _channelSubs.Add(_systemChannel.On<SetCompactSocketsDto>(HandleSetCompactSockets, MsgSetCompactSockets));
+
+        // Phase 6 (1.3.0)
+        _channelSubs.Add(_systemChannel.On<QueryPlayerAllocationKeyDto>(HandleQueryPlayerAllocationKey, MsgQueryPlayerAllocationKey));
+        _channelSubs.Add(_systemChannel.On<QueryWorldItemAllocationDto>(HandleQueryWorldItemAllocation, MsgQueryWorldItemAllocation));
+        _channelSubs.Add(_systemChannel.On<QueryEntityLifePoolsDto>(HandleQueryEntityLifePools, MsgQueryEntityLifePools));
+        _channelSubs.Add(_systemChannel.On<QueryPlayerQuestFlagDto>(HandleQueryPlayerQuestFlag, MsgQueryPlayerQuestFlag));
+        _channelSubs.Add(_systemChannel.On<QueryPlayerQuestFlagsDto>(HandleQueryPlayerQuestFlags, MsgQueryPlayerQuestFlags));
 
         if (_ui is not null)
         {
@@ -863,6 +882,101 @@ public sealed class ServerBridgeTier1Handler : IDisposable
 
             AreaInfo? area = _lifecycle?.CurrentArea;
             _systemChannel.Send(new AreaInfoResponseDto(req.RequestId, area), MsgAreaInfoResponse);
+        });
+    }
+
+    private void HandleQueryPlayerAllocationKey(QueryPlayerAllocationKeyDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            uint key = _world?.GetPlayerAllocationKey(req.EntityId) ?? 0u;
+            _systemChannel.Send(new PlayerAllocationKeyResponseDto(req.RequestId, key), MsgPlayerAllocationKeyResponse);
+        });
+    }
+
+    private void HandleQueryWorldItemAllocation(QueryWorldItemAllocationDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            WorldItemAllocationInfo? alloc = _world?.GetWorldItemAllocation(req.EntityId);
+            _systemChannel.Send(new WorldItemAllocationResponseDto(req.RequestId, alloc), MsgWorldItemAllocationResponse);
+        });
+    }
+
+    private void HandleQueryEntityLifePools(QueryEntityLifePoolsDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            EntityLifePoolsSnapshot? pools = _world?.GetEntityLifePools(req.EntityId);
+            _systemChannel.Send(new EntityLifePoolsResponseDto(req.RequestId, pools), MsgEntityLifePoolsResponse);
+        });
+    }
+
+    private void HandleQueryPlayerQuestFlag(QueryPlayerQuestFlagDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            bool hasFlag = _world?.HasPlayerQuestFlag(req.FlagId, req.IsLeagueFlag, req.EntityId) ?? false;
+            _systemChannel.Send(new PlayerQuestFlagResponseDto(req.RequestId, hasFlag), MsgPlayerQuestFlagResponse);
+        });
+    }
+
+    private void HandleQueryPlayerQuestFlags(QueryPlayerQuestFlagsDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            IReadOnlyList<uint> flags = _world?.GetPlayerQuestFlags(req.IsLeagueFlag, req.EntityId) ?? [];
+            _systemChannel.Send(new PlayerQuestFlagsResponseDto(req.RequestId, flags), MsgPlayerQuestFlagsResponse);
         });
     }
 
@@ -2026,7 +2140,15 @@ public sealed class ServerBridgeTier1Handler : IDisposable
             : [.. args.ActiveRulesetIds.Select(static id => (uint)id)];
 
         _systemChannel.Send(
-            new AreaChangedDto(Kind: 0, AreaId: args.AreaId ?? string.Empty, Area: area, Seed: args.Seed, ActiveRulesetIds: rulesets),
+            new AreaChangedDto(
+                Kind: 0,
+                AreaId: args.AreaId ?? string.Empty,
+                Area: area,
+                Seed: args.Seed,
+                ActiveRulesetIds: rulesets,
+                TransitionType: args.TransitionType != AreaTransitionType.Exit
+                    ? args.TransitionType
+                    : (area?.TransitionType ?? AreaTransitionType.Exit)),
             MsgAreaChanged);
     }
 
@@ -2467,7 +2589,8 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         string AreaId,
         AreaInfo? Area = null,
         uint Seed = 0,
-        IReadOnlyList<uint>? ActiveRulesetIds = null);
+        IReadOnlyList<uint>? ActiveRulesetIds = null,
+        AreaTransitionType TransitionType = AreaTransitionType.Exit);
 
     private sealed record QueryItemFilterStateDto(string RequestId);
 
@@ -2589,4 +2712,26 @@ public sealed class ServerBridgeTier1Handler : IDisposable
     private sealed record SetEntityStackOverrideDto(uint EntityId, uint StackSize);
 
     private sealed record SetCompactSocketsDto(bool Enabled);
+
+    // Phase 6 (1.3.0) Wire DTOs
+
+    private sealed record QueryPlayerAllocationKeyDto(string RequestId, uint EntityId = 0);
+
+    private sealed record PlayerAllocationKeyResponseDto(string RequestId, uint AllocationKey);
+
+    private sealed record QueryWorldItemAllocationDto(string RequestId, uint EntityId);
+
+    private sealed record WorldItemAllocationResponseDto(string RequestId, WorldItemAllocationInfo? Allocation);
+
+    private sealed record QueryEntityLifePoolsDto(string RequestId, uint EntityId = 0);
+
+    private sealed record EntityLifePoolsResponseDto(string RequestId, EntityLifePoolsSnapshot? Pools);
+
+    private sealed record QueryPlayerQuestFlagDto(string RequestId, uint FlagId, bool IsLeagueFlag = false, uint EntityId = 0);
+
+    private sealed record PlayerQuestFlagResponseDto(string RequestId, bool HasFlag);
+
+    private sealed record QueryPlayerQuestFlagsDto(string RequestId, bool IsLeagueFlag = false, uint EntityId = 0);
+
+    private sealed record PlayerQuestFlagsResponseDto(string RequestId, IReadOnlyList<uint> FlagIds);
 }

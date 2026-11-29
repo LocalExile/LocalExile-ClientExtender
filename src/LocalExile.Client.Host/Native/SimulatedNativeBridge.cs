@@ -120,6 +120,11 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private readonly List<Action<string, string, ushort>> _charCreatedCallbacks = [];
     private readonly Dictionary<uint, WorldEntitySnapshot> _simulatedEntities = [];
     private readonly Dictionary<uint, Dictionary<int, int>> _simulatedEntityStats = [];
+    private readonly Dictionary<uint, uint> _simulatedPlayerAllocationKeys = [];
+    private readonly Dictionary<uint, WorldItemAllocationInfo> _simulatedWorldItemAllocations = [];
+    private readonly Dictionary<uint, EntityLifePoolsSnapshot> _simulatedEntityLifePools = [];
+    private readonly Dictionary<uint, SortedSet<uint>> _simulatedPlayerQuestFlags = [];
+    private readonly Dictionary<uint, SortedSet<uint>> _simulatedPlayerLeagueQuestFlags = [];
     private readonly List<(Action<AreaInfo> OnEntered, Action<string> OnLeft)> _areaLifecycleCallbacks = [];
     private readonly Dictionary<uint, ItemFilterResult> _simulatedWorldItemFilterResults = [];
     private readonly Dictionary<uint, ItemFilterResult> _simulatedEvaluatedFilterResults = [];
@@ -2709,7 +2714,147 @@ public sealed class SimulatedNativeBridge : INativeBridge
         {
             _simulatedEntities.Clear();
             _simulatedEntityStats.Clear();
+            _simulatedPlayerAllocationKeys.Clear();
+            _simulatedWorldItemAllocations.Clear();
+            _simulatedEntityLifePools.Clear();
+            _simulatedPlayerQuestFlags.Clear();
+            _simulatedPlayerLeagueQuestFlags.Clear();
             _simulatedLocalPlayerId = 0;
+        }
+    }
+
+    /// <summary>Sets a simulated loot allocation key (<c>Player+0x188</c>) for a player entity (<c>entityId == 0</c> targets the local player).</summary>
+    public void SetSimulatedPlayerAllocationKey(uint allocationKey, uint entityId = 0)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            _simulatedPlayerAllocationKeys[resolvedId] = allocationKey;
+        }
+    }
+
+    /// <summary>Sets an explicit simulated <see cref="WorldItemAllocationInfo"/> snapshot for a ground <c>WorldItem</c> entity.</summary>
+    public void SetSimulatedWorldItemAllocation(WorldItemAllocationInfo allocation)
+    {
+        ArgumentNullException.ThrowIfNull(allocation);
+        lock (_gate)
+        {
+            _simulatedWorldItemAllocations[allocation.EntityId] = allocation;
+        }
+    }
+
+    /// <summary>
+    /// Computes and stores a simulated <see cref="WorldItemAllocationInfo"/> snapshot for a ground <c>WorldItem</c>
+    /// using retail ownership semantics against the current simulated local player allocation key.
+    /// </summary>
+    public void SetSimulatedWorldItemAllocation(
+        uint entityId,
+        uint ownerAllocationKey,
+        uint durationMs = 0,
+        uint expireTickMs = 0,
+        int remainingMs = 0,
+        bool isPermanentlyAllocated = false,
+        bool isDroppedFresh = false)
+    {
+        lock (_gate)
+        {
+            uint localEntityId = ResolveSimulatedStatEntityIdLocked(0);
+            uint localKey = _simulatedPlayerAllocationKeys.TryGetValue(localEntityId, out uint k) ? k : 0u;
+            int clampedRemaining = ownerAllocationKey != 0 && !isPermanentlyAllocated && remainingMs > 0 ? remainingMs : 0;
+            bool active = ownerAllocationKey != 0 && (isPermanentlyAllocated || clampedRemaining > 0);
+            bool isToOther = active && localKey != ownerAllocationKey;
+            bool isToLocal = active && localKey == ownerAllocationKey;
+
+            _simulatedWorldItemAllocations[entityId] = new WorldItemAllocationInfo(
+                EntityId: entityId,
+                OwnerAllocationKey: ownerAllocationKey,
+                LocalPlayerAllocationKey: localKey,
+                DurationMs: durationMs & 0x7FFF_FFFFu,
+                ExpireTickMs: expireTickMs,
+                RemainingMs: clampedRemaining,
+                IsPermanentlyAllocated: isPermanentlyAllocated,
+                IsAllocatedToOther: isToOther,
+                IsAllocatedToLocal: isToLocal,
+                IsDroppedFresh: isDroppedFresh);
+        }
+    }
+
+    /// <summary>Sets simulated <see cref="EntityLifePoolsSnapshot"/> data for an entity (<c>EntityId == 0</c> targets the local player).</summary>
+    public void SetSimulatedEntityLifePools(EntityLifePoolsSnapshot pools)
+    {
+        ArgumentNullException.ThrowIfNull(pools);
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(pools.EntityId);
+            _simulatedEntityLifePools[resolvedId] = resolvedId != pools.EntityId
+                ? pools with { EntityId = resolvedId }
+                : pools;
+        }
+    }
+
+    /// <summary>
+    /// Builds a <see cref="LifePoolSnapshot"/> whose <see cref="LifePoolSnapshot.TotalReserved"/> and
+    /// <see cref="LifePoolSnapshot.UnreservedMax"/> match retail <c>LifePool::GetTotalReserved</c> (<c>0x1401f2340</c>).
+    /// </summary>
+    public static LifePoolSnapshot CreateSimulatedLifePool(
+        int current,
+        int maximum,
+        int flatReserved = 0,
+        int reservedPermyriad = 0,
+        float rechargeDelaySeconds = 0f)
+    {
+        float pctScaled = (float)maximum * (float)reservedPermyriad * 0.0001f;
+        int pctReserved = pctScaled > 0f ? (int)MathF.Ceiling(pctScaled) : (int)MathF.Truncate(pctScaled);
+        int totalReserved = flatReserved + pctReserved;
+        int unreservedMax = Math.Max(0, maximum - totalReserved);
+        return new LifePoolSnapshot(
+            Current: current,
+            Maximum: maximum,
+            FlatReserved: flatReserved,
+            ReservedPermyriad: reservedPermyriad,
+            TotalReserved: totalReserved,
+            UnreservedMax: unreservedMax,
+            RechargeDelaySeconds: rechargeDelaySeconds);
+    }
+
+    /// <summary>Sets or clears a simulated quest flag (<c>Player+0x1b8</c>) or league quest flag (<c>Player+0x1d0</c>).</summary>
+    public void SetSimulatedPlayerQuestFlag(uint flagId, bool isSet = true, bool isLeagueFlag = false, uint entityId = 0)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            Dictionary<uint, SortedSet<uint>> map = isLeagueFlag ? _simulatedPlayerLeagueQuestFlags : _simulatedPlayerQuestFlags;
+            if (!map.TryGetValue(resolvedId, out SortedSet<uint>? flags))
+            {
+                if (!isSet)
+                {
+                    return;
+                }
+
+                flags = [];
+                map[resolvedId] = flags;
+            }
+
+            if (isSet)
+            {
+                flags.Add(flagId);
+            }
+            else
+            {
+                flags.Remove(flagId);
+            }
+        }
+    }
+
+    /// <summary>Replaces all simulated quest flags or league quest flags for a player entity (<c>entityId == 0</c> targets the local player).</summary>
+    public void SetSimulatedPlayerQuestFlags(IEnumerable<uint> flagIds, bool isLeagueFlag = false, uint entityId = 0)
+    {
+        ArgumentNullException.ThrowIfNull(flagIds);
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            Dictionary<uint, SortedSet<uint>> map = isLeagueFlag ? _simulatedPlayerLeagueQuestFlags : _simulatedPlayerQuestFlags;
+            map[resolvedId] = [.. flagIds];
         }
     }
 
@@ -2827,6 +2972,68 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
 
             return _simulatedEntities.TryGetValue(entityId, out WorldEntitySnapshot? entity) ? entity : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    public uint GetPlayerAllocationKey(uint entityId = 0)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            return _simulatedPlayerAllocationKeys.TryGetValue(resolvedId, out uint key) ? key : 0u;
+        }
+    }
+
+    /// <inheritdoc/>
+    public WorldItemAllocationInfo? GetWorldItemAllocation(uint entityId)
+    {
+        if (entityId == 0)
+        {
+            return null;
+        }
+
+        lock (_gate)
+        {
+            return _simulatedWorldItemAllocations.TryGetValue(entityId, out WorldItemAllocationInfo? alloc)
+                ? alloc
+                : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    public EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            return _simulatedEntityLifePools.TryGetValue(resolvedId, out EntityLifePoolsSnapshot? pools)
+                ? pools
+                : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            Dictionary<uint, SortedSet<uint>> map = isLeagueFlag ? _simulatedPlayerLeagueQuestFlags : _simulatedPlayerQuestFlags;
+            return map.TryGetValue(resolvedId, out SortedSet<uint>? flags) && flags.Contains(flagId);
+        }
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            Dictionary<uint, SortedSet<uint>> map = isLeagueFlag ? _simulatedPlayerLeagueQuestFlags : _simulatedPlayerQuestFlags;
+            return map.TryGetValue(resolvedId, out SortedSet<uint>? flags) && flags.Count > 0
+                ? [.. flags]
+                : [];
         }
     }
 

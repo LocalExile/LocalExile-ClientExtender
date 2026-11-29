@@ -124,12 +124,14 @@ public enum ClientAreaChangeKind
 /// <param name="Area">Full <see cref="AreaInfo"/> metadata snapshot when <paramref name="Kind"/> is <see cref="ClientAreaChangeKind.Entered"/>; <c>null</c> on leave.</param>
 /// <param name="Seed">Deterministic area generation seed when entering an area; <c>0</c> on leave.</param>
 /// <param name="ActiveRulesetIds">Active ruleset identifiers reported for the area when entering; <c>null</c> on leave.</param>
+/// <param name="TransitionType">Transition kind describing how the client entered the area when <paramref name="Kind"/> is <see cref="ClientAreaChangeKind.Entered"/>.</param>
 public sealed record ClientAreaChangedEvent(
     ClientAreaChangeKind Kind,
     string AreaId,
     AreaInfo? Area = null,
     uint Seed = 0,
-    IReadOnlyList<uint>? ActiveRulesetIds = null);
+    IReadOnlyList<uint>? ActiveRulesetIds = null,
+    AreaTransitionType TransitionType = AreaTransitionType.Exit);
 
 /// <summary>
 /// Tier 1 <c>ServerBridge 0.4.0</c> Phase 2 session surface allowing single-<c>.cs</c> Roslyn server mods
@@ -282,6 +284,72 @@ public interface IClientPhase2Session
     Task SetCameraZoomOverrideAsync(
         float? zoomOverride,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Queries the loot allocation key (<c>Player+0x188</c>) of <paramref name="entityId"/> on the connected client
+    /// (passing <c>0</c> targets the local player). Returns <c>0</c> when unavailable.
+    /// </summary>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    /// <param name="timeout">Optional query timeout (defaults to 5 seconds).</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    Task<uint> QueryPlayerAllocationKeyAsync(
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) => Task.FromResult(0u);
+
+    /// <summary>
+    /// Queries ground <c>WorldItem</c> loot allocation state (<c>WorldItem+0x40..0x52</c>) for <paramref name="entityId"/>
+    /// on the connected client, or <c>null</c> if absent or not a <c>WorldItem</c>.
+    /// </summary>
+    /// <param name="entityId">World entity identifier of the ground item.</param>
+    /// <param name="timeout">Optional query timeout (defaults to 5 seconds).</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    Task<WorldItemAllocationInfo?> QueryWorldItemAllocationAsync(
+        uint entityId,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) => Task.FromResult<WorldItemAllocationInfo?>(null);
+
+    /// <summary>
+    /// Queries full <c>Life</c>, <c>Mana</c>, and <c>EnergyShield</c> pool snapshots (including reservation and recharge delay)
+    /// plus corpse flags for <paramref name="entityId"/> on the connected client (<c>0</c> targets the local player).
+    /// </summary>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    /// <param name="timeout">Optional query timeout (defaults to 5 seconds).</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    Task<EntityLifePoolsSnapshot?> QueryEntityLifePoolsAsync(
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) => Task.FromResult<EntityLifePoolsSnapshot?>(null);
+
+    /// <summary>
+    /// Queries whether a quest flag (<c>Player+0x1b8</c>) or league quest flag (<c>Player+0x1d0</c>) is set
+    /// on <paramref name="entityId"/> on the connected client (<c>0</c> targets the local player).
+    /// </summary>
+    /// <param name="flagId">Zero-based quest flag identifier.</param>
+    /// <param name="isLeagueFlag"><c>false</c> for <c>QuestFlags</c>; <c>true</c> for <c>LeagueQuestFlags</c>.</param>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    /// <param name="timeout">Optional query timeout (defaults to 5 seconds).</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    Task<bool> QueryPlayerQuestFlagAsync(
+        uint flagId,
+        bool isLeagueFlag = false,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>
+    /// Queries all active quest flag IDs (<c>Player+0x1b8</c>) or league quest flag IDs (<c>Player+0x1d0</c>)
+    /// on <paramref name="entityId"/> on the connected client (<c>0</c> targets the local player), sorted ascending.
+    /// </summary>
+    /// <param name="isLeagueFlag"><c>false</c> for <c>QuestFlags</c>; <c>true</c> for <c>LeagueQuestFlags</c>.</param>
+    /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
+    /// <param name="timeout">Optional query timeout (defaults to 5 seconds).</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    Task<IReadOnlyList<uint>> QueryPlayerQuestFlagsAsync(
+        bool isLeagueFlag = false,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<uint>>([]);
 }
 
 // -----------------------------------------------------------------------------
@@ -326,6 +394,26 @@ internal sealed record Tier1CameraStateResponsePayload(string RequestId, CameraS
 
 internal sealed record Tier1SetCameraZoomOverridePayload(float? ZoomOverride);
 
+internal sealed record Tier1QueryPlayerAllocationKeyPayload(string RequestId, uint EntityId = 0);
+
+internal sealed record Tier1PlayerAllocationKeyResponsePayload(string RequestId, uint AllocationKey);
+
+internal sealed record Tier1QueryWorldItemAllocationPayload(string RequestId, uint EntityId);
+
+internal sealed record Tier1WorldItemAllocationResponsePayload(string RequestId, WorldItemAllocationInfo? Allocation);
+
+internal sealed record Tier1QueryEntityLifePoolsPayload(string RequestId, uint EntityId = 0);
+
+internal sealed record Tier1EntityLifePoolsResponsePayload(string RequestId, EntityLifePoolsSnapshot? Pools);
+
+internal sealed record Tier1QueryPlayerQuestFlagPayload(string RequestId, uint FlagId, bool IsLeagueFlag = false, uint EntityId = 0);
+
+internal sealed record Tier1PlayerQuestFlagResponsePayload(string RequestId, bool HasFlag);
+
+internal sealed record Tier1QueryPlayerQuestFlagsPayload(string RequestId, bool IsLeagueFlag = false, uint EntityId = 0);
+
+internal sealed record Tier1PlayerQuestFlagsResponsePayload(string RequestId, IReadOnlyList<uint> FlagIds);
+
 // -----------------------------------------------------------------------------
 // Session Implementation
 // -----------------------------------------------------------------------------
@@ -346,6 +434,11 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
     private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pendingFilterReloadQueries = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ItemFilterResult>> _pendingFilterEvalQueries = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<CameraState>> _pendingCameraStateQueries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<uint>> _pendingAllocationKeyQueries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<WorldItemAllocationInfo?>> _pendingWorldItemAllocationQueries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<EntityLifePoolsSnapshot?>> _pendingLifePoolsQueries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pendingQuestFlagQueries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<IReadOnlyList<uint>>> _pendingQuestFlagsQueries = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
     private long _nextRequestSeq;
     private bool _closed;
@@ -665,6 +758,74 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
             cancellationToken);
     }
 
+    public Task<uint> QueryPlayerAllocationKeyAsync(
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        ExecuteQueryAsync(
+            _pendingAllocationKeyQueries,
+            "pak",
+            Tier1MessageTypes.QueryPlayerAllocationKey,
+            requestId => new Tier1QueryPlayerAllocationKeyPayload(requestId, entityId),
+            nameof(QueryPlayerAllocationKeyAsync),
+            timeout,
+            cancellationToken);
+
+    public Task<WorldItemAllocationInfo?> QueryWorldItemAllocationAsync(
+        uint entityId,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        ExecuteQueryAsync(
+            _pendingWorldItemAllocationQueries,
+            "wia",
+            Tier1MessageTypes.QueryWorldItemAllocation,
+            requestId => new Tier1QueryWorldItemAllocationPayload(requestId, entityId),
+            nameof(QueryWorldItemAllocationAsync),
+            timeout,
+            cancellationToken);
+
+    public Task<EntityLifePoolsSnapshot?> QueryEntityLifePoolsAsync(
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        ExecuteQueryAsync(
+            _pendingLifePoolsQueries,
+            "lfp",
+            Tier1MessageTypes.QueryEntityLifePools,
+            requestId => new Tier1QueryEntityLifePoolsPayload(requestId, entityId),
+            nameof(QueryEntityLifePoolsAsync),
+            timeout,
+            cancellationToken);
+
+    public Task<bool> QueryPlayerQuestFlagAsync(
+        uint flagId,
+        bool isLeagueFlag = false,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        ExecuteQueryAsync(
+            _pendingQuestFlagQueries,
+            "qf1",
+            Tier1MessageTypes.QueryPlayerQuestFlag,
+            requestId => new Tier1QueryPlayerQuestFlagPayload(requestId, flagId, isLeagueFlag, entityId),
+            nameof(QueryPlayerQuestFlagAsync),
+            timeout,
+            cancellationToken);
+
+    public Task<IReadOnlyList<uint>> QueryPlayerQuestFlagsAsync(
+        bool isLeagueFlag = false,
+        uint entityId = 0,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        ExecuteQueryAsync(
+            _pendingQuestFlagsQueries,
+            "qfl",
+            Tier1MessageTypes.QueryPlayerQuestFlags,
+            requestId => new Tier1QueryPlayerQuestFlagsPayload(requestId, isLeagueFlag, entityId),
+            nameof(QueryPlayerQuestFlagsAsync),
+            timeout,
+            cancellationToken);
+
     // ---- Incoming Response & Event Dispatch ----
 
     internal void HandleWorldEntitiesResponse(Tier1WorldEntitiesResponsePayload payload)
@@ -748,6 +909,51 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
         }
     }
 
+    internal void HandlePlayerAllocationKeyResponse(Tier1PlayerAllocationKeyResponsePayload payload)
+    {
+        if (!string.IsNullOrWhiteSpace(payload.RequestId) &&
+            _pendingAllocationKeyQueries.TryRemove(payload.RequestId, out TaskCompletionSource<uint>? tcs))
+        {
+            tcs.TrySetResult(payload.AllocationKey);
+        }
+    }
+
+    internal void HandleWorldItemAllocationResponse(Tier1WorldItemAllocationResponsePayload payload)
+    {
+        if (!string.IsNullOrWhiteSpace(payload.RequestId) &&
+            _pendingWorldItemAllocationQueries.TryRemove(payload.RequestId, out TaskCompletionSource<WorldItemAllocationInfo?>? tcs))
+        {
+            tcs.TrySetResult(payload.Allocation);
+        }
+    }
+
+    internal void HandleEntityLifePoolsResponse(Tier1EntityLifePoolsResponsePayload payload)
+    {
+        if (!string.IsNullOrWhiteSpace(payload.RequestId) &&
+            _pendingLifePoolsQueries.TryRemove(payload.RequestId, out TaskCompletionSource<EntityLifePoolsSnapshot?>? tcs))
+        {
+            tcs.TrySetResult(payload.Pools);
+        }
+    }
+
+    internal void HandlePlayerQuestFlagResponse(Tier1PlayerQuestFlagResponsePayload payload)
+    {
+        if (!string.IsNullOrWhiteSpace(payload.RequestId) &&
+            _pendingQuestFlagQueries.TryRemove(payload.RequestId, out TaskCompletionSource<bool>? tcs))
+        {
+            tcs.TrySetResult(payload.HasFlag);
+        }
+    }
+
+    internal void HandlePlayerQuestFlagsResponse(Tier1PlayerQuestFlagsResponsePayload payload)
+    {
+        if (!string.IsNullOrWhiteSpace(payload.RequestId) &&
+            _pendingQuestFlagsQueries.TryRemove(payload.RequestId, out TaskCompletionSource<IReadOnlyList<uint>>? tcs))
+        {
+            tcs.TrySetResult(payload.FlagIds ?? []);
+        }
+    }
+
     internal async Task DispatchAreaChangedAsync(ClientAreaChangedEvent evt, CancellationToken cancellationToken)
     {
         Func<IClientSession, ClientAreaChangedEvent, CancellationToken, Task>[] handlers;
@@ -816,6 +1022,11 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
         CancelAllPending(_pendingFilterReloadQueries);
         CancelAllPending(_pendingFilterEvalQueries);
         CancelAllPending(_pendingCameraStateQueries);
+        CancelAllPending(_pendingAllocationKeyQueries);
+        CancelAllPending(_pendingWorldItemAllocationQueries);
+        CancelAllPending(_pendingLifePoolsQueries);
+        CancelAllPending(_pendingQuestFlagQueries);
+        CancelAllPending(_pendingQuestFlagsQueries);
     }
 
     // ---- Shared Request/Response & Subscription Helpers ----

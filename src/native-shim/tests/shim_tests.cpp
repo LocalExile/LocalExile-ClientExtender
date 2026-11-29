@@ -51,7 +51,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1168u);
+    CHECK(sizeof(nm_abi_table_t) == 1208u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_input_event_t) == 40u);
     CHECK(sizeof(nm_item_snapshot_t) == 448u);
@@ -60,6 +60,11 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_world_entity_snapshot_t) == 760u);
     CHECK(sizeof(nm_stat_entry_t) == 8u);
     CHECK(sizeof(nm_area_info_t) == 352u);
+    CHECK(offsetof(nm_area_info_t, transition_type) == 0x16u);
+    CHECK(offsetof(nm_area_info_t, reserved) == 0x17u);
+    CHECK(sizeof(nm_world_item_allocation_t) == 32u);
+    CHECK(sizeof(nm_life_pool_t) == 28u);
+    CHECK(sizeof(nm_life_pools_t) == 96u);
     CHECK(sizeof(nm_item_filter_state_t) == 784u);
     CHECK(sizeof(nm_item_filter_result_t) == 72u);
     CHECK(sizeof(nm_camera_state_t) == 120u);
@@ -68,7 +73,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_native_ruleset_callbacks_t) == 64u);
     CHECK(sizeof(nm_custom_ui_control_callbacks_t) == 32u);
     CHECK(table->abi_version == NM_ABI_VERSION);
-    CHECK(NM_ABI_VERSION == 0x00000600u);
+    CHECK(NM_ABI_VERSION == 0x00000700u);
     CHECK(table->get_host_info != nullptr);
     CHECK(table->lookup_symbol != nullptr);
     CHECK(table->install_inline_hook != nullptr);
@@ -180,6 +185,11 @@ int test_abi_table_and_build_recognition() {
     CHECK(table->ui_set_compact_sockets_enabled == &nm_ui_set_compact_sockets_enabled);
     CHECK(table->world_play_effect == &nm_world_play_effect);
     CHECK(table->world_create_client_object_ex == &nm_world_create_client_object_ex);
+    CHECK(table->world_get_player_allocation_key == &nm_world_get_player_allocation_key);
+    CHECK(table->world_get_world_item_allocation == &nm_world_get_world_item_allocation);
+    CHECK(table->world_get_entity_life_pools == &nm_world_get_entity_life_pools);
+    CHECK(table->world_has_player_quest_flag == &nm_world_has_player_quest_flag);
+    CHECK(table->world_list_player_quest_flags == &nm_world_list_player_quest_flags);
 
     // SHA-256 build recognition matches LocalExile ClientBuilds.cs verbatim
     CHECK(nativemods::identify_build_by_sha256("e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d")
@@ -3562,7 +3572,7 @@ int test_phase5_prologues_and_address_table() {
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 373u);
+    CHECK(off_count == 394u);
 
     // Verify all 16 new Phase 5 offsets resolve to exact verified values.
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.stack.size")->offset == 0x18u);
@@ -4135,6 +4145,369 @@ int test_object_type_path_and_slot_guards() {
     return 0;
 }
 
+int test_abi_070_area_transition_alloc_life_and_quest_flags() {
+    using nativemods::Phase2Services;
+
+    // 1. Exact ABI 0.7.0 struct layouts & tail slot offsets (150 slots, 1208 bytes)
+    CHECK(NM_ABI_VERSION == 0x00000700u);
+    CHECK(sizeof(nm_abi_table_t) == 1208u);
+    CHECK(offsetof(nm_abi_table_t, world_get_player_allocation_key) == 8u + 145u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_get_world_item_allocation) == 8u + 146u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_get_entity_life_pools) == 8u + 147u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_has_player_quest_flag) == 8u + 148u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_list_player_quest_flags) == 8u + 149u * 8u);
+    CHECK(sizeof(nm_area_info_t) == 352u);
+    CHECK(offsetof(nm_area_info_t, hash16) == 0x14u);
+    CHECK(offsetof(nm_area_info_t, transition_type) == 0x16u);
+    CHECK(offsetof(nm_area_info_t, reserved) == 0x17u);
+    CHECK(sizeof(nm_world_item_allocation_t) == 32u);
+    CHECK(offsetof(nm_world_item_allocation_t, remaining_ms) == 0x14u);
+    CHECK(offsetof(nm_world_item_allocation_t, is_permanently_allocated) == 0x18u);
+    CHECK(offsetof(nm_world_item_allocation_t, is_allocated_to_other) == 0x19u);
+    CHECK(offsetof(nm_world_item_allocation_t, is_allocated_to_local) == 0x1Au);
+    CHECK(offsetof(nm_world_item_allocation_t, is_dropped_fresh) == 0x1Bu);
+    CHECK(sizeof(nm_life_pool_t) == 28u);
+    CHECK(offsetof(nm_life_pool_t, recharge_delay_sec) == 0x18u);
+    CHECK(sizeof(nm_life_pools_t) == 96u);
+    CHECK(offsetof(nm_life_pools_t, life) == 0x08u);
+    CHECK(offsetof(nm_life_pools_t, mana) == 0x24u);
+    CHECK(offsetof(nm_life_pools_t, energy_shield) == 0x40u);
+    CHECK(offsetof(nm_life_pools_t, reserved2) == 0x5Cu);
+
+    // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
+    {
+        uint32_t off_count_3d = 0u, off_count_3c = 0u;
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 394u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 394u);
+        struct ExpectedOff {
+            const char* name;
+            size_t      offset;
+        };
+        const ExpectedOff expected[] = {
+            {"components.player.allocation_key", 0x188u},
+            {"components.player.quest_flags", 0x1B8u},
+            {"components.player.league_quest_flags", 0x1D0u},
+            {"items.world_item.allocation_duration_ms", 0x44u},
+            {"items.world_item.permanently_allocated", 0x52u},
+            {"components.life.hp_pool", 0x178u},
+            {"components.life.mana_pool", 0x1C8u},
+            {"components.life.es_pool", 0x210u},
+            {"components.life.hp_flat_reserved", 0x188u},
+            {"components.life.hp_reserved_permyriad", 0x18Cu},
+            {"components.life.hp_recharge_delay", 0x1B8u},
+            {"components.life.mana_flat_reserved", 0x1D8u},
+            {"components.life.mana_reserved_permyriad", 0x1DCu},
+            {"components.life.mana_recharge_delay", 0x208u},
+            {"components.life.es_flat_reserved", 0x220u},
+            {"components.life.es_reserved_permyriad", 0x224u},
+            {"components.life.es_recharge_delay", 0x250u},
+            {"components.life.corpse_usable", 0x26Au},
+            {"components.life.prevent_corpse_sinking", 0x26Bu},
+            {"network.instance_client.instance_details", 0xC298u},
+            {"network.instance_details.transition_type", 0x84u},
+        };
+        for (const auto& e : expected) {
+            const auto* o3d = nativemods::find_offset(NM_BUILD_3_29_3D_328228, e.name);
+            const auto* o3c = nativemods::find_offset(NM_BUILD_3_29_3C_327984, e.name);
+            CHECK(o3d != nullptr && o3d->offset == e.offset);
+            CHECK(o3c != nullptr && o3c->offset == e.offset);
+        }
+    }
+
+    // 3. AreaInfo.transition_type via InstanceClient+0xc298 -> InstanceDetails+0x84
+    {
+        const wchar_t* area_id_w = L"MapWorldsBeach";
+        const wchar_t* area_name_w = L"Beach";
+        alignas(8) uint8_t fake_row[0x160] = {};
+        std::memcpy(fake_row + 0x00u, &area_id_w, sizeof(area_id_w));
+        std::memcpy(fake_row + 0x08u, &area_name_w, sizeof(area_name_w));
+
+        std::vector<uint8_t> fake_world(0xA00u, 0);
+        const void* row_ptr = fake_row;
+        std::memcpy(fake_world.data() + 0xB0u, &row_ptr, sizeof(row_ptr));
+
+        std::vector<uint8_t> fake_ic(0xD000u, 0);
+        alignas(8) uint8_t fake_details[0x100] = {};
+
+        // Null instance_client -> transition_type == 0
+        nm_area_info_t info{};
+        CHECK(Phase2Services::read_area_info_from_structs(fake_world.data(), nullptr, info));
+        CHECK(info.transition_type == 0u);
+
+        // Null InstanceDetails* at +0xc298 -> transition_type == 0
+        CHECK(Phase2Services::read_area_info_from_structs(fake_world.data(), fake_ic.data(), info));
+        CHECK(info.transition_type == 0u);
+
+        // Valid InstanceDetails* for every documented transition type (0,1,2,4,5,7)
+        const void* details_ptr = fake_details;
+        std::memcpy(fake_ic.data() + 0xC298u, &details_ptr, sizeof(details_ptr));
+        const uint8_t types[] = {0u, 1u, 2u, 4u, 5u, 7u};
+        for (uint8_t tt : types) {
+            fake_details[0x84u] = tt;
+            CHECK(Phase2Services::read_area_info_from_structs(fake_world.data(), fake_ic.data(), info));
+            CHECK(info.transition_type == tt);
+            CHECK(info.reserved == 0u);
+        }
+    }
+
+    // 4. WorldItem allocation: FFA, timed local/other, wrap-safe tick rollover, permanent, fresh drop
+    {
+        auto make_wi = [](uint32_t owner, uint32_t raw_dur, uint32_t expire, uint8_t fresh, uint8_t perm) {
+            std::vector<uint8_t> buf(0x60u, 0);
+            std::memcpy(buf.data() + 0x40u, &owner, 4u);
+            std::memcpy(buf.data() + 0x44u, &raw_dur, 4u);
+            std::memcpy(buf.data() + 0x48u, &expire, 4u);
+            buf[0x50u] = fresh;
+            buf[0x52u] = perm;
+            return buf;
+        };
+
+        nm_world_item_allocation_t alloc{};
+
+        // 4a. FFA (owner == 0), even if stale permanent flag byte is set
+        auto wi_ffa = make_wi(0u, 0u, 10000u, 1u, 1u);
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_ffa.data(), 42u, 777u, 5000u, alloc));
+        CHECK(alloc.entity_id == 42u);
+        CHECK(alloc.owner_allocation_key == 0u);
+        CHECK(alloc.local_player_allocation_key == 777u);
+        CHECK(alloc.remaining_ms == 0);
+        CHECK(alloc.is_permanently_allocated == 1u);
+        CHECK(alloc.is_allocated_to_other == 0u);
+        CHECK(alloc.is_allocated_to_local == 0u);
+        CHECK(alloc.is_dropped_fresh == 1u);
+
+        // 4b. Timed allocation to other player (also strips bit 31 from duration_ms)
+        auto wi_other = make_wi(999u, 0x80001388u, 15000u, 1u, 0u);
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_other.data(), 43u, 777u, 12000u, alloc));
+        CHECK(alloc.duration_ms == 5000u);
+        CHECK(alloc.expire_tick_ms == 15000u);
+        CHECK(alloc.remaining_ms == 3000);
+        CHECK(alloc.is_permanently_allocated == 0u);
+        CHECK(alloc.is_allocated_to_other == 1u);
+        CHECK(alloc.is_allocated_to_local == 0u);
+
+        // 4c. Timed allocation to local player
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_other.data(), 43u, 999u, 12000u, alloc));
+        CHECK(alloc.remaining_ms == 3000);
+        CHECK(alloc.is_allocated_to_other == 0u);
+        CHECK(alloc.is_allocated_to_local == 1u);
+
+        // 4d. Expired timed allocation -> remaining_ms == 0, neither local nor other
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_other.data(), 43u, 777u, 15000u, alloc));
+        CHECK(alloc.remaining_ms == 0);
+        CHECK(alloc.is_allocated_to_other == 0u);
+        CHECK(alloc.is_allocated_to_local == 0u);
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_other.data(), 43u, 777u, 20000u, alloc));
+        CHECK(alloc.remaining_ms == 0);
+        CHECK(alloc.is_allocated_to_other == 0u);
+
+        // 4e. Wrap-safe 32-bit GetTickCount() rollover!
+        auto wi_wrap = make_wi(999u, 5000u, 0x00000200u, 0u, 0u);
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_wrap.data(), 44u, 777u, 0xFFFFFF00u, alloc));
+        CHECK(alloc.remaining_ms == 768);
+        CHECK(alloc.is_allocated_to_other == 1u);
+        CHECK(alloc.is_allocated_to_local == 0u);
+
+        // Just past wraparound: now = 0x00000201 -> expired
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_wrap.data(), 44u, 777u, 0x00000201u, alloc));
+        CHECK(alloc.remaining_ms == 0);
+        CHECK(alloc.is_allocated_to_other == 0u);
+
+        // 4f. Permanent allocation active even when expire_tick_ms is in the past; remaining_ms == 0
+        auto wi_perm = make_wi(999u, 0u, 1000u, 0u, 1u);
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_perm.data(), 45u, 777u, 999999u, alloc));
+        CHECK(alloc.is_permanently_allocated == 1u);
+        CHECK(alloc.remaining_ms == 0);
+        CHECK(alloc.is_allocated_to_other == 1u);
+        CHECK(alloc.is_allocated_to_local == 0u);
+        CHECK(Phase2Services::read_world_item_allocation_from_structs(wi_perm.data(), 45u, 999u, 999999u, alloc));
+        CHECK(alloc.is_allocated_to_other == 0u);
+        CHECK(alloc.is_allocated_to_local == 1u);
+    }
+
+    // 5. LifePool reservation rounding (exact 0x1401f2340 parity) & full Life struct read
+    {
+        CHECK(Phase2Services::compute_life_pool_total_reserved(1000, 0, 5000) == 500);
+        CHECK(Phase2Services::compute_life_pool_total_reserved(1001, 0, 5000) == 501);    // ceil(500.5) = 501
+        CHECK(Phase2Services::compute_life_pool_total_reserved(100, 10, 1) == 11);        // 10 + ceil(0.01) = 11
+        CHECK(Phase2Services::compute_life_pool_total_reserved(1000, 200, 0) == 200);
+        CHECK(Phase2Services::compute_life_pool_total_reserved(1001, 100, -150) == 85);   // 100 + ceil(-15.015) = 85
+        CHECK(Phase2Services::compute_life_pool_total_reserved(0, 0, 5000) == 0);
+
+        std::vector<uint8_t> fake_life(0x280u, 0);
+        auto write_pool = [&](size_t base, int32_t cur, int32_t max_v, int32_t flat, int32_t perm, float delay) {
+            std::memcpy(fake_life.data() + base + 0x10u, &flat, 4u);
+            std::memcpy(fake_life.data() + base + 0x14u, &perm, 4u);
+            std::memcpy(fake_life.data() + base + 0x2Cu, &max_v, 4u);
+            std::memcpy(fake_life.data() + base + 0x30u, &cur, 4u);
+            std::memcpy(fake_life.data() + base + 0x40u, &delay, 4u);
+        };
+
+        write_pool(0x178u, 3200, 5001, 100, 3500, 0.0f);   // HP: 100 + ceil(5001 * 0.35 = 1750.35) = 1851; unres = 3150
+        write_pool(0x1C8u, 80,   1000, 50,  9600, 0.0f);   // Mana: 50 + 960 = 1010 > 1000 -> unres clamped to 0
+        write_pool(0x210u, 1200, 2500, 0,   0,    1.75f);  // ES: delay 1.75s
+        fake_life[0x26Au] = 1u;                            // corpse_usable
+        fake_life[0x26Bu] = 0u;                            // prevent_corpse_sinking
+
+        nm_life_pools_t pools{};
+        CHECK(Phase2Services::read_life_pools_from_struct(fake_life.data(), 1234u, pools));
+        CHECK(pools.entity_id == 1234u);
+        CHECK(pools.corpse_usable == 1u);
+        CHECK(pools.prevent_corpse_sinking == 0u);
+        CHECK(pools.life.current == 3200 && pools.life.maximum == 5001);
+        CHECK(pools.life.flat_reserved == 100 && pools.life.reserved_permyriad == 3500);
+        CHECK(pools.life.total_reserved == 1851 && pools.life.unreserved_max == 3150);
+        CHECK(pools.mana.current == 80 && pools.mana.maximum == 1000);
+        CHECK(pools.mana.total_reserved == 1010 && pools.mana.unreserved_max == 0);
+        CHECK(pools.energy_shield.current == 1200 && pools.energy_shield.maximum == 2500);
+        CHECK(pools.energy_shield.total_reserved == 0 && pools.energy_shield.unreserved_max == 2500);
+        CHECK(std::fabs(pools.energy_shield.recharge_delay_sec - 1.75f) < 1e-6f);
+    }
+
+    // 6. 9-byte unaligned packed QuestFlags (+0x1b8) & LeagueQuestFlags (+0x1d0)
+    {
+        auto append_block = [](std::vector<uint8_t>& raw, uint8_t block_idx, uint64_t mask) {
+            const size_t pos = raw.size();
+            raw.resize(pos + 9u);
+            raw[pos] = block_idx;
+            std::memcpy(raw.data() + pos + 1u, &mask, sizeof(mask));
+        };
+
+        // Offset by +1 byte inside storage so even block 0's u64 is deliberately unaligned!
+        std::vector<uint8_t> storage(1u, 0xCCu);
+        append_block(storage, 0u, (1ull << 0u) | (1ull << 63u));  // flags 0, 63
+        append_block(storage, 1u, (1ull << 0u) | (1ull << 5u));   // flags 64, 69
+        append_block(storage, 5u, (1ull << 10u));                 // flag 330
+        append_block(storage, 255u, (1ull << 63u));               // flag 16383 (max)
+
+        std::vector<uint8_t> fake_player(0x200u, 0);
+        const uint8_t* vec_begin = storage.data() + 1u;
+        const uint8_t* vec_end = storage.data() + storage.size();
+        std::memcpy(fake_player.data() + 0x1B8u, &vec_begin, sizeof(vec_begin));
+        std::memcpy(fake_player.data() + 0x1C0u, &vec_end, sizeof(vec_end));
+
+        // HasFlag positive & negative & boundary checks
+        int32_t has = -1;
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 0u, &has) == NM_OK && has == 1);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 1u, &has) == NM_OK && has == 0);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 63u, &has) == NM_OK && has == 1);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 64u, &has) == NM_OK && has == 1);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 69u, &has) == NM_OK && has == 1);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 330u, &has) == NM_OK && has == 1);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 16383u, &has) == NM_OK && has == 1);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 16384u, &has) == NM_OK && has == 0);
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 0xFFFFFFFFu, &has) == NM_OK && has == 0);
+
+        // Count-only query (out_flag_ids == nullptr)
+        uint32_t count = 99u, total = 99u;
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1B8u, nullptr, 0u, &count, &total) == NM_OK);
+        CHECK(count == 0u && total == 6u);
+
+        // Truncated capacity
+        uint32_t partial[3] = {};
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1B8u, partial, 3u, &count, &total) == NM_OK);
+        CHECK(count == 3u && total == 6u);
+        CHECK(partial[0] == 0u && partial[1] == 63u && partial[2] == 64u);
+
+        // Full list (strictly ascending)
+        uint32_t full[8] = {};
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1B8u, full, 8u, &count, &total) == NM_OK);
+        CHECK(count == 6u && total == 6u);
+        CHECK(full[0] == 0u && full[1] == 63u && full[2] == 64u &&
+              full[3] == 69u && full[4] == 330u && full[5] == 16383u);
+
+        // Unsorted & duplicate blocks at LeagueQuestFlags (+0x1d0) -> still returned sorted ascending & deduplicated!
+        std::vector<uint8_t> unsorted;
+        append_block(unsorted, 2u, 1ull << 3u);  // 131
+        append_block(unsorted, 0u, 1ull << 4u);  // 4
+        append_block(unsorted, 2u, 1ull << 1u);  // 129
+        const uint8_t* u_begin = unsorted.data();
+        const uint8_t* u_end = unsorted.data() + unsorted.size();
+        std::memcpy(fake_player.data() + 0x1D0u, &u_begin, sizeof(u_begin));
+        std::memcpy(fake_player.data() + 0x1D8u, &u_end, sizeof(u_end));
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1D0u, full, 8u, &count, &total) == NM_OK);
+        CHECK(count == 3u && total == 3u);
+        CHECK(full[0] == 4u && full[1] == 129u && full[2] == 131u);
+
+        // Empty vector (nullptr, nullptr) -> NM_OK, 0 flags
+        const uint8_t* null_ptr = nullptr;
+        std::memcpy(fake_player.data() + 0x1B8u, &null_ptr, sizeof(null_ptr));
+        std::memcpy(fake_player.data() + 0x1C0u, &null_ptr, sizeof(null_ptr));
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 0u, &has) == NM_OK && has == 0);
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1B8u, full, 8u, &count, &total) == NM_OK);
+        CHECK(count == 0u && total == 0u);
+
+        // Malformed vector guards:
+        // (a) Non-multiple-of-9 byte length
+        const uint8_t* bad_end = vec_begin + 10u;
+        std::memcpy(fake_player.data() + 0x1B8u, &vec_begin, sizeof(vec_begin));
+        std::memcpy(fake_player.data() + 0x1C0u, &bad_end, sizeof(bad_end));
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 0u, &has) == NM_ERR_GAME_EXCEPTION);
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1B8u, full, 8u, &count, &total) == NM_ERR_GAME_EXCEPTION);
+
+        // (b) end < begin
+        const uint8_t* rev_end = vec_begin - 9u;
+        std::memcpy(fake_player.data() + 0x1C0u, &rev_end, sizeof(rev_end));
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 0u, &has) == NM_ERR_GAME_EXCEPTION);
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1B8u, full, 8u, &count, &total) == NM_ERR_GAME_EXCEPTION);
+
+        // (c) blocks > 256 (257 blocks = 2313 bytes)
+        std::vector<uint8_t> oversized(257u * 9u, 0u);
+        const uint8_t* ov_begin = oversized.data();
+        const uint8_t* ov_end = oversized.data() + oversized.size();
+        std::memcpy(fake_player.data() + 0x1B8u, &ov_begin, sizeof(ov_begin));
+        std::memcpy(fake_player.data() + 0x1C0u, &ov_end, sizeof(ov_end));
+        CHECK(Phase2Services::read_player_quest_flag_from_vector(fake_player.data(), 0x1B8u, 0u, &has) == NM_ERR_GAME_EXCEPTION);
+        CHECK(Phase2Services::list_player_quest_flags_from_vector(
+                  fake_player.data(), 0x1B8u, full, 8u, &count, &total) == NM_ERR_GAME_EXCEPTION);
+    }
+
+    // 7. C ABI entry-point argument validation & synthetic platform guards
+    {
+        uint32_t key = 0u;
+        nm_world_item_allocation_t alloc{};
+        nm_life_pools_t pools{};
+        int32_t has = 0;
+        uint32_t cnt = 0u, tot = 0u;
+
+        // Before initialization -> NM_ERR_NOT_INITIALIZED
+        CHECK(nm_world_get_player_allocation_key(0u, &key) == NM_ERR_NOT_INITIALIZED);
+        CHECK(nm_world_get_world_item_allocation(1u, &alloc) == NM_ERR_NOT_INITIALIZED);
+        CHECK(nm_world_get_entity_life_pools(0u, &pools) == NM_ERR_NOT_INITIALIZED);
+        CHECK(nm_world_has_player_quest_flag(0u, 1u, 0, &has) == NM_ERR_NOT_INITIALIZED);
+        CHECK(nm_world_list_player_quest_flags(0u, 0, nullptr, 0u, &cnt, &tot) == NM_ERR_NOT_INITIALIZED);
+
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x140000000ull, 0x1000000u, nullptr) == NM_OK);
+
+        // Null output args -> NM_ERR_INVALID_ARG
+        CHECK(nm_world_get_player_allocation_key(0u, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_get_world_item_allocation(1u, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_get_entity_life_pools(0u, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_has_player_quest_flag(0u, 1u, 0, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_list_player_quest_flags(0u, 0, nullptr, 0u, nullptr, &tot) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_list_player_quest_flags(0u, 0, nullptr, 0u, &cnt, nullptr) == NM_ERR_INVALID_ARG);
+
+        // Valid args on synthetic build -> NM_ERR_NOT_SUPPORTED_ON_PLATFORM
+        CHECK(nm_world_get_player_allocation_key(0u, &key) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_get_world_item_allocation(1u, &alloc) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_get_entity_life_pools(0u, &pools) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_has_player_quest_flag(0u, 1u, 0, &has) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_list_player_quest_flags(0u, 0, nullptr, 0u, &cnt, &tot) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -4174,6 +4547,7 @@ int main() {
     if (test_phase5_u32_stack_wire_format_and_override() != 0) return 1;
     if (test_phase5_compact_sockets_and_world_vfx() != 0) return 1;
     if (test_object_type_path_and_slot_guards() != 0) return 1;
+    if (test_abi_070_area_transition_alloc_life_and_quest_flags() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

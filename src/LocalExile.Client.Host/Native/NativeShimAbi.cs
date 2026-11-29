@@ -4,12 +4,12 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.6.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.7.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (6 &lt;&lt; 8) | 0</c>.</summary>
-    public const uint AbiVersion = 0x00000600u;
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (7 &lt;&lt; 8) | 0</c>.</summary>
+    public const uint AbiVersion = 0x00000700u;
 
     /// <summary>Highest verified unoccupied native ruleset slot (<c>0xAE</c>; <c>0xA0</c> is occupied on 3.29.3d).</summary>
     public const byte RulesetFirstFreeNativeId = 0xAE;
@@ -575,7 +575,7 @@ public struct NmStatEntry
     public int Value;
 }
 
-/// <summary>Matches <c>nm_area_info_t</c> (352 bytes on x64) in <c>nativemods_abi.h</c> (ABI 0.4.0).</summary>
+/// <summary>Matches <c>nm_area_info_t</c> (352 bytes on x64) in <c>nativemods_abi.h</c> (ABI 0.4.0; <c>TransitionType</c> populated in ABI 0.7.0).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NmAreaInfo
 {
@@ -588,7 +588,8 @@ public unsafe struct NmAreaInfo
     public int AreaLevel;
     public int EffectiveLevel;
     public ushort Hash16;
-    public ushort Reserved;
+    public byte TransitionType;
+    public byte Reserved;
     public uint AreaSeed;
     public uint RulesetCount;
     public fixed uint RulesetIds[16];
@@ -771,8 +772,52 @@ public unsafe struct NmCustomUiControlCallbacks
     public delegate* unmanaged[Cdecl]<void*, void*, void> OnDestroyed;
 }
 
+/// <summary>Matches <c>nm_world_item_allocation_t</c> (32 bytes on x64) in <c>nativemods_abi.h</c> (ABI 0.7.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NmWorldItemAllocation
+{
+    public uint EntityId;
+    public uint OwnerAllocationKey;
+    public uint LocalPlayerAllocationKey;
+    public uint DurationMs;
+    public uint ExpireTickMs;
+    public int RemainingMs;
+    public byte IsPermanentlyAllocated;
+    public byte IsAllocatedToOther;
+    public byte IsAllocatedToLocal;
+    public byte IsDroppedFresh;
+    public uint Reserved;
+}
+
+/// <summary>Matches <c>nm_life_pool_t</c> (28 bytes on x64) in <c>nativemods_abi.h</c> (ABI 0.7.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NmLifePool
+{
+    public int Current;
+    public int Maximum;
+    public int FlatReserved;
+    public int ReservedPermyriad;
+    public int TotalReserved;
+    public int UnreservedMax;
+    public float RechargeDelaySeconds;
+}
+
+/// <summary>Matches <c>nm_life_pools_t</c> (96 bytes on x64) in <c>nativemods_abi.h</c> (ABI 0.7.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NmLifePools
+{
+    public uint EntityId;
+    public byte CorpseUsable;
+    public byte PreventCorpseSinking;
+    public ushort Reserved;
+    public NmLifePool Life;
+    public NmLifePool Mana;
+    public NmLifePool EnergyShield;
+    public uint Reserved2;
+}
+
 /// <summary>
-/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.6.0, 145 function pointers, 1168 bytes).
+/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.7.0, 150 function pointers, 1208 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NmAbiTable
@@ -988,4 +1033,11 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<int, NmStatus> UiSetCompactSocketsEnabled;
     public delegate* unmanaged[Cdecl]<uint, byte*, NmStatus> WorldPlayEffect;
     public delegate* unmanaged[Cdecl]<byte*, float, float, float, float, float, ulong*, NmStatus> WorldCreateClientObjectEx;
+
+    /* ABI 0.7.0: Protocol 1.3.0 Allocation, Life Pools & Quest Flags (5; slots 145..149) */
+    public delegate* unmanaged[Cdecl]<uint, uint*, NmStatus> WorldGetPlayerAllocationKey;
+    public delegate* unmanaged[Cdecl]<uint, NmWorldItemAllocation*, NmStatus> WorldGetWorldItemAllocation;
+    public delegate* unmanaged[Cdecl]<uint, NmLifePools*, NmStatus> WorldGetEntityLifePools;
+    public delegate* unmanaged[Cdecl]<uint, uint, int, int*, NmStatus> WorldHasPlayerQuestFlag;
+    public delegate* unmanaged[Cdecl]<uint, int, uint*, uint, uint*, uint*, NmStatus> WorldListPlayerQuestFlags;
 }

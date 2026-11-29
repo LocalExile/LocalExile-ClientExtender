@@ -159,6 +159,11 @@ EXPORTS
     nm_ui_set_compact_sockets_enabled
     nm_world_play_effect
     nm_world_create_client_object_ex
+    nm_world_get_player_allocation_key
+    nm_world_get_world_item_allocation
+    nm_world_get_entity_life_pools
+    nm_world_has_player_quest_flag
+    nm_world_list_player_quest_flags
     nm_bootstrap_managed_host
     nm_initialize_for_build
     nm_shutdown

@@ -188,6 +188,11 @@ int main() {
     SMOKE_CHECK(abi->geal_invoke_function != nullptr);
     SMOKE_CHECK(abi->ruleset_register_native != nullptr);
     SMOKE_CHECK(abi->ui_register_custom_control_kind != nullptr);
+    SMOKE_CHECK(abi->world_get_player_allocation_key != nullptr);
+    SMOKE_CHECK(abi->world_get_world_item_allocation != nullptr);
+    SMOKE_CHECK(abi->world_get_entity_life_pools != nullptr);
+    SMOKE_CHECK(abi->world_has_player_quest_flag != nullptr);
+    SMOKE_CHECK(abi->world_list_player_quest_flags != nullptr);
 
     constexpr const char* kSha3293d = "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d";
     SMOKE_CHECK(p_init(NM_BUILD_3_29_3D_328228, NM_NOMINAL_IMAGE_BASE, 0x4d9a000u, kSha3293d) == NM_OK);

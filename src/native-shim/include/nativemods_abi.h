@@ -36,7 +36,7 @@ extern "C" {
 
 /* Semantic ABI version encoded as (major << 16) | (minor << 8) | patch. */
 #define NM_ABI_VERSION_MAJOR 0u
-#define NM_ABI_VERSION_MINOR 6u
+#define NM_ABI_VERSION_MINOR 7u
 #define NM_ABI_VERSION_PATCH 0u
 #define NM_ABI_VERSION ((NM_ABI_VERSION_MAJOR << 16) | (NM_ABI_VERSION_MINOR << 8) | NM_ABI_VERSION_PATCH)
 
@@ -521,7 +521,8 @@ typedef struct nm_area_info_t {
     int32_t  area_level;                    /* WorldAreasRow+0x26 base level */
     int32_t  effective_level;               /* ClientWorld+0xd4 effective runtime level */
     uint16_t hash16;                        /* WorldAreasRow+0x2a */
-    uint16_t reserved;
+    uint8_t  transition_type;               /* InstanceClient+0xc298 -> InstanceDetails+0x84 (0=Exit/Login,1=TownPortal,2=Waypoint,4=HideoutReturn,5=MapPortal,7=Special) */
+    uint8_t  reserved;
     uint32_t area_seed;                     /* ClientWorld+0x8e0 */
     uint32_t ruleset_count;                 /* clamped to NM_AREA_MAX_RULESETS */
     uint32_t ruleset_ids[NM_AREA_MAX_RULESETS];
@@ -737,6 +738,46 @@ typedef struct nm_custom_ui_control_callbacks_t {
     nm_custom_ui_property_cb_t  on_property;
     nm_custom_ui_destroyed_cb_t on_destroyed;
 } nm_custom_ui_control_callbacks_t;
+
+/* --- ABI 0.7.0: WorldItem Allocation, Life Pool Reservation/Recharge & Player Quest Flags --- */
+
+/* WorldItem loot-allocation snapshot (32 bytes, zero hidden padding). */
+typedef struct nm_world_item_allocation_t {
+    uint32_t entity_id;                   /* +0x00 */
+    uint32_t owner_allocation_key;        /* +0x04 (WorldItem+0x40; 0 = FFA) */
+    uint32_t local_player_allocation_key; /* +0x08 (local Player+0x188) */
+    uint32_t duration_ms;                 /* +0x0c (WorldItem+0x44 & 0x7FFFFFFFu) */
+    uint32_t expire_tick_ms;              /* +0x10 (WorldItem+0x48) */
+    int32_t  remaining_ms;                /* +0x14 (wrap-safe >= 0 when timed & owned, else 0) */
+    uint8_t  is_permanently_allocated;    /* +0x18 (WorldItem+0x52 != 0) */
+    uint8_t  is_allocated_to_other;       /* +0x19 */
+    uint8_t  is_allocated_to_local;       /* +0x1a */
+    uint8_t  is_dropped_fresh;            /* +0x1b (WorldItem+0x50 != 0) */
+    uint32_t reserved;                    /* +0x1c */
+} nm_world_item_allocation_t;
+
+/* Single Life / Mana / Energy Shield pool snapshot with reservation & recharge delay (28 bytes). */
+typedef struct nm_life_pool_t {
+    int32_t current;                      /* +0x00 (pool+0x30) */
+    int32_t maximum;                      /* +0x04 (pool+0x2c) */
+    int32_t flat_reserved;                /* +0x08 (pool+0x10) */
+    int32_t reserved_permyriad;           /* +0x0c (pool+0x14, 10000 = 100%, signed int32_t) */
+    int32_t total_reserved;               /* +0x10 (flat + ceil_pos(max * permyriad * 0.0001f)) */
+    int32_t unreserved_max;               /* +0x14 (max(0, maximum - total_reserved)) */
+    float   recharge_delay_sec;           /* +0x18 (pool+0x40) */
+} nm_life_pool_t;
+
+/* Full Life component pool + corpse-flag snapshot (96 bytes, zero hidden padding). */
+typedef struct nm_life_pools_t {
+    uint32_t       entity_id;              /* +0x00 */
+    uint8_t        corpse_usable;          /* +0x04 (Life+0x26a != 0) */
+    uint8_t        prevent_corpse_sinking; /* +0x05 (Life+0x26b != 0) */
+    uint16_t       reserved;               /* +0x06 */
+    nm_life_pool_t life;                   /* +0x08 (28 B, HP pool Life+0x178) */
+    nm_life_pool_t mana;                   /* +0x24 (28 B, Mana pool Life+0x1c8) */
+    nm_life_pool_t energy_shield;          /* +0x40 (28 B, ES pool Life+0x210) */
+    uint32_t       reserved2;              /* +0x5c */
+} nm_life_pools_t;
 
 /*
  * Versioned function-pointer table passed to the managed host entry point:
@@ -1233,6 +1274,29 @@ typedef struct nm_abi_table_t {
         float       rotation_rad,
         float       scale,
         uint64_t*   out_handle);
+
+    /* ABI 0.7.0: WorldItem Allocation, Life Pools & Player Quest Flags (5; slots 145..149) */
+    nm_status_t (NM_CALL *world_get_player_allocation_key)(
+        uint32_t  entity_id,
+        uint32_t* out_key);
+    nm_status_t (NM_CALL *world_get_world_item_allocation)(
+        uint32_t                    entity_id,
+        nm_world_item_allocation_t* out_alloc);
+    nm_status_t (NM_CALL *world_get_entity_life_pools)(
+        uint32_t         entity_id,
+        nm_life_pools_t* out_pools);
+    nm_status_t (NM_CALL *world_has_player_quest_flag)(
+        uint32_t entity_id,
+        uint32_t flag_id,
+        int32_t  is_league_flag,
+        int32_t* out_has_flag);
+    nm_status_t (NM_CALL *world_list_player_quest_flags)(
+        uint32_t  entity_id,
+        int32_t   is_league_flag,
+        uint32_t* out_flag_ids,
+        uint32_t  capacity,
+        uint32_t* out_count,
+        uint32_t* out_total);
 } nm_abi_table_t;
 
 /* Exported C ABI functions. */
@@ -1729,6 +1793,29 @@ NM_API nm_status_t NM_CALL nm_world_create_client_object_ex(
     float       rotation_rad,
     float       scale,
     uint64_t*   out_handle);
+
+/* ABI 0.7.0 exported functions: WorldItem Allocation, Life Pools & Player Quest Flags. */
+NM_API nm_status_t NM_CALL nm_world_get_player_allocation_key(
+    uint32_t  entity_id,
+    uint32_t* out_key);
+NM_API nm_status_t NM_CALL nm_world_get_world_item_allocation(
+    uint32_t                    entity_id,
+    nm_world_item_allocation_t* out_alloc);
+NM_API nm_status_t NM_CALL nm_world_get_entity_life_pools(
+    uint32_t         entity_id,
+    nm_life_pools_t* out_pools);
+NM_API nm_status_t NM_CALL nm_world_has_player_quest_flag(
+    uint32_t entity_id,
+    uint32_t flag_id,
+    int32_t  is_league_flag,
+    int32_t* out_has_flag);
+NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
+    uint32_t  entity_id,
+    int32_t   is_league_flag,
+    uint32_t* out_flag_ids,
+    uint32_t  capacity,
+    uint32_t* out_count,
+    uint32_t* out_total);
 
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
