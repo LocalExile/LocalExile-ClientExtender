@@ -1374,8 +1374,25 @@ NM_NOINLINE int64_t NM_CALL throw_8args(int64_t, int64_t, int64_t, int64_t, int6
 
 #if defined(_WIN32)
 NM_NOINLINE int64_t NM_CALL raise_seh_8args(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t) {
-    RaiseException(NM_MSVC_CXX_EXCEPTION_CODE, 0, 0, nullptr);
+    // As MSVC raises a throw of the game executable: the fourth parameter is the thrower's image base.
+    const ULONG_PTR args[4] = {0x19930520, 0, 0, reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr))};
+    RaiseException(NM_MSVC_CXX_EXCEPTION_CODE, 0, 4, args);
     return 0;
+}
+
+// A C++ exception another module throws, as CoreCLR does inside itself: its own handlers must see it, not the guard.
+int g_foreign_throws_seen = 0;
+
+LONG CALLBACK resume_foreign_throw(PEXCEPTION_POINTERS ep) {
+    if (ep->ExceptionRecord->ExceptionCode != NM_MSVC_CXX_EXCEPTION_CODE) return EXCEPTION_CONTINUE_SEARCH;
+    ++g_foreign_throws_seen;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+NM_NOINLINE int64_t NM_CALL raise_foreign_8args(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t) {
+    const ULONG_PTR args[4] = {0x19930520, 0, 0, reinterpret_cast<ULONG_PTR>(GetModuleHandleW(L"kernel32.dll"))};
+    RaiseException(NM_MSVC_CXX_EXCEPTION_CODE, 0, 4, args);
+    return 42;
 }
 #endif
 } // namespace
@@ -1421,6 +1438,23 @@ int test_guarded_8arg_int_float_calls() {
     bad_seh.arg_count = 8;
     CHECK(nm_call_native_guarded(&bad_seh, &ex) == NM_ERR_GAME_EXCEPTION);
     CHECK(ex.exception_code == NM_MSVC_CXX_EXCEPTION_CODE);
+
+    // Last in the vectored chain, after the guard's handler, so it only sees what the guard left alone.
+    PVOID after_guard = AddVectoredExceptionHandler(0, &resume_foreign_throw);
+    nm_native_call_desc_t foreign{};
+    foreign.target_address = reinterpret_cast<uint64_t>(&raise_foreign_8args);
+    foreign.arg_count = 8;
+    CHECK(nm_call_native_guarded(&foreign, &ex) == NM_OK);
+    CHECK(foreign.out_int == 42u);
+    CHECK(g_foreign_throws_seen == 1);
+    RemoveVectoredExceptionHandler(after_guard);
+
+    // Faults are the guard's wherever they happen, here at an address in no module.
+    nm_native_call_desc_t nowhere{};
+    nowhere.target_address = 0x1234;
+    nowhere.arg_count = 8;
+    CHECK(nm_call_native_guarded(&nowhere, &ex) == NM_ERR_GAME_EXCEPTION);
+    CHECK(ex.exception_code == EXCEPTION_ACCESS_VIOLATION);
 #endif
 
     ++g_tests_passed;

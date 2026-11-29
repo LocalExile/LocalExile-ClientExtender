@@ -299,24 +299,12 @@ void trigger_auto_coreclr_bootstrap(const char* trigger_reason) {
                 trigger_reason);
 }
 
-// Invoked on the game thread by our register-preserving frame.state_stack_pass_a stub.
-// Returns the trampoline address in RAX so the stub can tail-jump directly to the original function.
 std::atomic<uint64_t> g_frame_work_overlaps{0};
 
+// Invoked once per frame, on whichever thread runs the pass, by our register-preserving frame.state_stack_pass_a stub.
+// Returns the trampoline address in RAX so the stub can tail-jump directly to the original function.
 extern "C" void* NM_CALL on_live_game_frame_tick() {
     const uint64_t frame_num = g_live_frame_count.fetch_add(1, std::memory_order_relaxed) + 1;
-
-    float dt = 1.0f / 60.0f;
-    LARGE_INTEGER now{};
-    QueryPerformanceCounter(&now);
-    if (g_qpc_freq.QuadPart > 0 && g_last_frame_qpc.QuadPart > 0) {
-        const double sec = static_cast<double>(now.QuadPart - g_last_frame_qpc.QuadPart) /
-                           static_cast<double>(g_qpc_freq.QuadPart);
-        if (sec >= 0.0001 && sec <= 0.25) {
-            dt = static_cast<float>(sec);
-        }
-    }
-    g_last_frame_qpc = now;
 
     if (frame_num == 1) {
         logger_logf("INFO", "First frame hook hit on game thread (tid=%lu)",
@@ -324,22 +312,34 @@ extern "C" void* NM_CALL on_live_game_frame_tick() {
         trigger_auto_coreclr_bootstrap("first-frame");
     } else if (frame_num == 10 || frame_num == 60 || frame_num == 120 || (frame_num % 300) == 0) {
         auto& s = state();
-        logger_logf("INFO", "Frame heartbeat: frames=%llu tid=%lu coreclr_booted=%d coreclr_booting=%d msvc_cxx_passthrough=%llu managed_fault_passthrough=%llu frame_overlaps=%llu",
+        logger_logf("INFO", "Frame heartbeat: frames=%llu tid=%lu coreclr_booted=%d coreclr_booting=%d msvc_cxx_passthrough=%llu foreign_cxx_passthrough=%llu frame_overlaps=%llu",
                     static_cast<unsigned long long>(frame_num),
                     static_cast<unsigned long>(GetCurrentThreadId()),
                     s.clr.is_booted() ? 1 : 0,
                     s.clr.is_booting() ? 1 : 0,
                     static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
-                    static_cast<unsigned long long>(get_managed_fault_passthrough_count()),
+                    static_cast<unsigned long long>(get_foreign_cxx_passthrough_count()),
                     static_cast<unsigned long long>(g_frame_work_overlaps.load(std::memory_order_relaxed)));
     }
 
-    // The game calls this pass from more than one thread. Managed frame work (mod frame callbacks, the
-    // main-thread queue) assumes one frame at a time, so a call that arrives while another thread is still
-    // running it skips the managed work and only runs the game's own pass.
+    // The game runs this pass once per frame as a job, so it moves between its threads. Its frame graph keeps the calls
+    // from overlapping; the flag makes sure of it for the managed frame work, which assumes one frame at a time
+    // (frame_overlaps in the heartbeat counts the calls that had to skip it, and should stay 0).
     static std::atomic<bool> s_frame_work_busy{false};
     bool expected_idle = false;
     if (s_frame_work_busy.compare_exchange_strong(expected_idle, true, std::memory_order_acq_rel)) {
+        float dt = 1.0f / 60.0f;
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        if (g_qpc_freq.QuadPart > 0 && g_last_frame_qpc.QuadPart > 0) {
+            const double sec = static_cast<double>(now.QuadPart - g_last_frame_qpc.QuadPart) /
+                               static_cast<double>(g_qpc_freq.QuadPart);
+            if (sec >= 0.0001 && sec <= 0.25) {
+                dt = static_cast<float>(sec);
+            }
+        }
+        g_last_frame_qpc = now;
+
         (void)nm_drain_main_thread_queue(dt, 64);
         state().audio.tick_update();
         s_frame_work_busy.store(false, std::memory_order_release);

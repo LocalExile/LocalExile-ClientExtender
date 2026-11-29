@@ -4,8 +4,8 @@
 // VirtualQuery is a system call. Asking it before every field read (hundreds per frame while an item is hovered)
 // cost Windows players most of their frame rate. Game objects live in a few large committed regions, so each thread
 // keeps the last regions it was told are readable and answers from them until the system tick moves on (about 16 ms,
-// so at most one frame). A region freed within that window is the same race the uncached check already had between
-// VirtualQuery and the read itself.
+// so at most one frame). A region released within that window still passes: the read then faults, as it could before
+// between VirtualQuery and the read, so the services read inside invoke_guarded.
 
 #include <cstddef>
 #include <cstdint>
