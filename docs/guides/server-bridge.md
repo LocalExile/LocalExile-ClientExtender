@@ -8,7 +8,7 @@ Wire bidirectional typed networking between LocalExile Gateway server mods and 3
 
 ## 1. Wire Transports: `HostRuleset` vs. `ChatFallback`
 
-NativeMods negotiates its wire transport automatically via `ClientHandshake` / `ServerHandshake` (on live `NativeShimBridge`, `ClientHostRuntime.OnFrame` automatically sends `ClientHandshake` starting at frame `30` and retries every `2.0 s` wall-clock until `LastServerHandshake` arrives):
+NativeMods negotiates its wire transport automatically via `ClientHandshake` / `ServerHandshake` (on live `NativeShimBridge`, `ClientHostRuntime.OnFrame` automatically sends `ClientHandshake` starting at frame `30` and retries at an interval that doubles from 1.5 s (2 s without a connection token) up to 10 s until `LastServerHandshake` arrives):
 
 | Transport | Wire Framing | Max Payload | Vanilla Client Safety |
 |---|---|---|---|

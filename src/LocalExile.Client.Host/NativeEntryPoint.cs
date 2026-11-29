@@ -196,21 +196,29 @@ public static class NativeEntryPoint
                 runtime.Start();
                 ActiveRuntime = runtime;
 
-                // The client mods load on the first managed frame (the game thread). A work item queued for the native
-                // main-thread queue was never seen to run on Windows: no mod loaded and nothing was logged.
-                WriteLog("INFO", "loader", $"Client mods load on the next frame from '{modsDir}'.");
-                runtime.FirstFrameWork = () =>
+                bool enqueued = bridge.EnqueueGameThread(() =>
                 {
-                    lock (Gate)
+                    try
                     {
-                        if (!ReferenceEquals(ActiveRuntime, runtime) || runtime.IsDisposed)
+                        lock (Gate)
                         {
-                            return;
-                        }
+                            if (!ReferenceEquals(ActiveRuntime, runtime) || runtime.IsDisposed)
+                            {
+                                return;
+                            }
 
-                        AutoLoadClientMods(hostDir, runtime, WriteLog);
+                            AutoLoadClientMods(hostDir, runtime, WriteLog);
+                        }
                     }
-                };
+                    catch (Exception ex)
+                    {
+                        WriteLog("ERROR", "loader", $"Client mod auto-load failed: {ex}");
+                    }
+                });
+                if (!enqueued)
+                {
+                    WriteLog("ERROR", "loader", "Failed to enqueue client mod auto-load onto game thread queue.");
+                }
 
                 return (int)NmStatus.Ok;
             }
