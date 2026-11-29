@@ -1,7 +1,9 @@
 #include "frame_queue.hpp"
 #include "exception_wall.hpp"
+#include "shim_logger.hpp"
 
 #include <algorithm>
+#include <atomic>
 
 namespace nativemods {
 
@@ -28,6 +30,14 @@ int64_t NM_CALL run_frame_trampoline(void* raw) {
     auto* ctx = static_cast<FrameDispatchCtx*>(raw);
     ctx->cb(ctx->dt, ctx->user_data);
     return 0;
+}
+
+void log_if_abandoned(const char* what, nm_status_t status, const nm_exception_info_t& ex) {
+    static std::atomic<int> logs{0};
+    if (status == NM_OK || logs.fetch_add(1, std::memory_order_relaxed) >= 10) {
+        return;
+    }
+    logger_logf("ERROR", "[FRAME] Abandoned a %s: code=0x%08X %s", what, ex.exception_code, ex.message);
 }
 
 } // namespace
@@ -84,13 +94,13 @@ nm_status_t FrameQueue::drain(float delta_seconds, uint32_t max_items) {
     for (const auto& item : batch) {
         WorkDispatchCtx ctx{item.cb, item.user_data};
         nm_exception_info_t ex{};
-        (void)invoke_guarded(&run_work_trampoline, &ctx, nullptr, &ex);
+        log_if_abandoned("work item", invoke_guarded(&run_work_trampoline, &ctx, nullptr, &ex), ex);
     }
 
     for (const auto& entry : frame_snapshot) {
         FrameDispatchCtx ctx{entry.cb, delta_seconds, entry.user_data};
         nm_exception_info_t ex{};
-        (void)invoke_guarded(&run_frame_trampoline, &ctx, nullptr, &ex);
+        log_if_abandoned("frame callback", invoke_guarded(&run_frame_trampoline, &ctx, nullptr, &ex), ex);
     }
 
     return NM_OK;
