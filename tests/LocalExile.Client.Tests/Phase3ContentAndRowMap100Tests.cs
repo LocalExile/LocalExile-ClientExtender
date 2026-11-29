@@ -25,8 +25,8 @@ public sealed class Phase3ContentAndRowMap100Tests
     [Fact]
     public void Sdk100Freeze_PreservesProtocol1Abi040AndBackwardCompatRanges()
     {
-        Assert.Equal("1.2.2", SdkVersion.Current);
-        Assert.Equal(new Version(1, 2, 2), SdkVersion.Parsed);
+        Assert.Equal("1.2.3", SdkVersion.Current);
+        Assert.Equal(new Version(1, 2, 3), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
         Assert.Equal(0x00000600u, NativeShimConstants.AbiVersion);
 
