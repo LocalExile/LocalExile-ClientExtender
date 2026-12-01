@@ -1205,6 +1205,9 @@ internal sealed class ScopedGameServices : IGameServices
     private readonly ClientModLoader _loader;
     private readonly LoadedClientMod _mod;
 
+    /// <summary>The client's own language tag, shared by every mod.</summary>
+    public string Language => Services.ClientLanguage.Current;
+
     public ScopedGameServices(ClientHostRuntime runtime, ClientModLoader loader, LoadedClientMod mod, Action<IDisposable> track)
     {
         _runtime = runtime;
