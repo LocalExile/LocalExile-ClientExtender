@@ -1,4 +1,4 @@
-using System.IO.Compression;
+﻿using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Audio;
@@ -43,7 +43,7 @@ public static class Program
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
-            Console.Error.WriteLine($"ERROR: {ex.Message}");
+            Console.Error.WriteLine($"错误：{ex.Message}");
             return 2;
         }
     }
@@ -55,8 +55,8 @@ public static class Program
         string clientDir = RequireOption(opts, "--client");
         string outDir = RequireOption(opts, "--out");
 
-        if (!File.Exists(zipPath)) throw new FileNotFoundException($"Maxwell zip not found: '{zipPath}'.", zipPath);
-        if (!File.Exists(audioPath)) throw new FileNotFoundException($"Maxwell audio not found: '{audioPath}'.", audioPath);
+        if (!File.Exists(zipPath)) throw new FileNotFoundException($"Maxwell zip 未找到: '{zipPath}'。", zipPath);
+        if (!File.Exists(audioPath)) throw new FileNotFoundException($"Maxwell 音频 未找到: '{audioPath}'。", audioPath);
 
         Directory.CreateDirectory(outDir);
 
@@ -67,7 +67,7 @@ public static class Program
         using (ZipArchive archive = ZipFile.OpenRead(zipPath))
         {
             ZipArchiveEntry glbEntry = archive.Entries.FirstOrDefault(e => e.FullName.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
-                ?? throw new InvalidDataException($"No .glb entry found in '{zipPath}'.");
+                ?? throw new InvalidDataException($"无 .glb 条目 找到 在 '{zipPath}'。");
             glbBytes = ReadEntryBytes(glbEntry);
 
             ZipArchiveEntry? tex0 = archive.GetEntry("textures/gltf_embedded_0.jpeg");
@@ -132,7 +132,7 @@ public static class Program
         // 5. Full round-trip verification of the entire output tree
         VerifyMaxwellDirectory(outDir, datSpec);
 
-        Console.WriteLine($"Built & verified Maxwell 3.29.3d asset overlay at '{outDir}':");
+        Console.WriteLine($"已在“{outDir}”构建并校验 Maxwell 3.29.3d 资产覆盖层：");
         Console.WriteLine($"  Mesh: {bundle.VertexCount} verts, {bundle.TriangleCount} tris, shapes=[{string.Join(", ", bundle.ShapeNames)}]");
         Console.WriteLine($"  Textures: body={bodyDds.Width}x{bodyDds.Height} BC1 ({bodyDds.MipCount} mips), whiskers={whiskersDds.Width}x{whiskersDds.Height} RGBA8 ({whiskersDds.MipCount} mips), icon={iconDds.Width}x{iconDds.Height} RGBA8");
         Console.WriteLine($"  Audio: {audioVirtualPath} ({oggInfo.SampleRate}Hz, {oggInfo.Channels}ch Vorbis, {oggInfo.FileSizeBytes} bytes)");
@@ -144,7 +144,7 @@ public static class Program
     {
         string dir = RequireOption(opts, "--dir");
         VerifyMaxwellDirectory(dir, new PetMtxPatchSpec());
-        Console.WriteLine($"Verified all Maxwell 3.29.3d assets in '{dir}' cleanly.");
+        Console.WriteLine($"已完整校验“{dir}”中的 Maxwell 3.29.3d 资产。");
         return 0;
     }
 
@@ -162,11 +162,11 @@ public static class Program
         int petRow = pet.FindRowByString(MaxwellDatPatcher.PetIdOffset, spec.PetId);
         if (mtxRow < 0 || petRow < 0)
         {
-            throw new InvalidDataException($"Appended Maxwell rows missing (MtxTypes row={mtxRow}, Pet row={petRow}).");
+            throw new InvalidDataException($"已追加 Maxwell 行 缺失 (MtxTypes 行={mtxRow}, Pet 行={petRow})。");
         }
 
         ulong gsRow = pet.ReadForeignRow(petRow, MaxwellDatPatcher.PetMtxGsKeyOffset)
-            ?? throw new InvalidDataException("Pet.MtxTypeGameSpecificKey is null.");
+            ?? throw new InvalidDataException("Pet.MtxTypeGameSpecificKey 为空。");
         MaxwellDatPatcher.VerifyAppendedPetMtx(mtxTypes, mtxGs, pet, spec, mtxRow, checked((int)gsRow), petRow);
 
         // 2. Verify mesh & animation binaries
@@ -178,7 +178,7 @@ public static class Program
         AstValidationInfo astInfo = PoeAstWriter.ValidateV7(ast);
         if (!astInfo.AnimationNames.Contains("idle") || !astInfo.AnimationNames.Contains("run") || !astInfo.AnimationNames.Contains("happy"))
         {
-            throw new InvalidDataException("AST missing required pet animations (idle, run, happy).");
+            throw new InvalidDataException("AST 缺失 必需 pet 动画 (idle, run, happy)。");
         }
 
         // 3. Verify text metadata files (.ot, .ao, .act, .sm, .amd, .mat)
@@ -193,14 +193,14 @@ public static class Program
             byte[] matBytes = File.ReadAllBytes(matFile);
             if (matBytes.Length >= 2 && matBytes[0] == 0xFF && matBytes[1] == 0xFE)
             {
-                throw new InvalidDataException($"Unexpected UTF-16LE BOM in '{matFile}'.");
+                throw new InvalidDataException($"意外的 UTF-16LE BOM 在 '{matFile}'。");
             }
 
             string matText = Encoding.Unicode.GetString(matBytes);
             using JsonDocument doc = JsonDocument.Parse(matText);
             if (doc.RootElement.GetProperty("version").GetInt32() != 4)
             {
-                throw new InvalidDataException($"Unexpected .mat version in '{matFile}'.");
+                throw new InvalidDataException($"意外的 .mat 版本 在 '{matFile}'。");
             }
 
             foreach (JsonElement texEl in doc.RootElement.GetProperty("textures").EnumerateArray())
@@ -208,14 +208,14 @@ public static class Program
                 string fmt = texEl.GetProperty("format").GetString() ?? string.Empty;
                 if (fmt is not ("DXT1" or "BC1" or "DXT5" or "BC7" or "Uncompressed"))
                 {
-                    throw new InvalidDataException($"Invalid PoE 3.29 .mat texture format '{fmt}' in '{matFile}'.");
+                    throw new InvalidDataException($"无效的 PoE 3.29 .mat 纹理 格式 '{fmt}' 在 '{matFile}'。");
                 }
 
                 string filename = texEl.GetProperty("filename").GetString() ?? string.Empty;
                 string fullTexPath = ResolveVirtualPath(rootDir, filename);
                 if (!File.Exists(fullTexPath) || !File.Exists(fullTexPath + ".header"))
                 {
-                    throw new FileNotFoundException($"Material '{matFile}' references missing texture '{filename}' (or its .header).", fullTexPath);
+                    throw new FileNotFoundException($"材质 '{matFile}' 引用 缺失 纹理 '{filename}' (或 它的 .文件头)。", fullTexPath);
                 }
             }
         }
@@ -226,7 +226,7 @@ public static class Program
             string hdrPath = ddsPath + ".header";
             if (!File.Exists(hdrPath))
             {
-                throw new FileNotFoundException($"Missing streaming header '{hdrPath}'.", hdrPath);
+                throw new FileNotFoundException($"缺失 streaming 文件头 '{hdrPath}'。", hdrPath);
             }
 
             DdsTextureConverter.Validate(File.ReadAllBytes(ddsPath), File.ReadAllBytes(hdrPath));
@@ -237,7 +237,7 @@ public static class Program
         OggVorbisInfo oggInfo = AudioTranscoder.ValidateOggVorbis(ogg);
         if (oggInfo.Channels != 2 || (oggInfo.SampleRate != 48000 && oggInfo.SampleRate != 44100))
         {
-            throw new InvalidDataException($"Unexpected OGG format: {oggInfo.SampleRate}Hz {oggInfo.Channels}ch.");
+            throw new InvalidDataException($"意外的 OGG 格式：{oggInfo.SampleRate}Hz {oggInfo.Channels}ch。");
         }
     }
 
@@ -252,14 +252,14 @@ public static class Program
             ? int.Parse(sizeStr, System.Globalization.CultureInfo.InvariantCulture)
             : 78;
 
-        if (!File.Exists(emptyIconPath)) throw new FileNotFoundException($"Empty Siphon Orb icon not found: '{emptyIconPath}'.", emptyIconPath);
-        if (!File.Exists(chargedIconPath)) throw new FileNotFoundException($"Charged Siphon Orb icon not found: '{chargedIconPath}'.", chargedIconPath);
+        if (!File.Exists(emptyIconPath)) throw new FileNotFoundException($"空 虹吸 宝珠 图标 未找到: '{emptyIconPath}'。", emptyIconPath);
+        if (!File.Exists(chargedIconPath)) throw new FileNotFoundException($"充能 虹吸 宝珠 图标 未找到: '{chargedIconPath}'。", chargedIconPath);
 
         IReadOnlyList<CurrencyItemPatchSpec> specs = CurrencyDatPatcher.CreateSiphonOrbSpecs(emptyIconPath, chargedIconPath);
         PatchedCurrencyResult result = BuildCurrencyOverlay(specs, clientDir, outDir, baseOverlayDir, iconSize);
         VerifyCurrencyDirectory(outDir, specs);
 
-        Console.WriteLine($"Built & verified Orb of Siphoning 3.29.3d asset overlay at '{outDir}':");
+        Console.WriteLine($"已在“{outDir}”构建并校验虹吸宝珠 3.29.3d 资产覆盖层：");
         foreach (PatchedCurrencyEntry e in result.Entries)
         {
             Console.WriteLine(
@@ -274,7 +274,7 @@ public static class Program
         string dir = RequireOption(opts, "--dir");
         IReadOnlyList<CurrencyItemPatchSpec> specs = CurrencyDatPatcher.CreateSiphonOrbSpecs();
         VerifyCurrencyDirectory(dir, specs);
-        Console.WriteLine($"Verified all Orb of Siphoning 3.29.3d assets in '{dir}' cleanly.");
+        Console.WriteLine($"已完整校验“{dir}”中的虹吸宝珠 3.29.3d 资产。");
         return 0;
     }
 
@@ -288,7 +288,7 @@ public static class Program
             ? int.Parse(sizeStr, System.Globalization.CultureInfo.InvariantCulture)
             : 78;
 
-        if (!File.Exists(specPath)) throw new FileNotFoundException($"Currency spec JSON not found: '{specPath}'.", specPath);
+        if (!File.Exists(specPath)) throw new FileNotFoundException($"通货 spec JSON 未找到: '{specPath}'。", specPath);
 
         string json = File.ReadAllText(specPath);
         var jsonOpts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
@@ -298,12 +298,12 @@ public static class Program
             if (doc.RootElement.ValueKind == JsonValueKind.Array)
             {
                 specs = JsonSerializer.Deserialize<List<CurrencyItemPatchSpec>>(json, jsonOpts)
-                    ?? throw new InvalidDataException("Currency spec array deserialized to null.");
+                    ?? throw new InvalidDataException("通货 spec 数组 deserialized 到 空。");
             }
             else
             {
                 CurrencyItemPatchSpec single = JsonSerializer.Deserialize<CurrencyItemPatchSpec>(json, jsonOpts)
-                    ?? throw new InvalidDataException("Currency spec object deserialized to null.");
+                    ?? throw new InvalidDataException("通货 spec 对象 deserialized 到 空。");
                 specs = [single];
             }
         }
@@ -317,7 +317,7 @@ public static class Program
         PatchedCurrencyResult result = BuildCurrencyOverlay(resolvedSpecs, clientDir, outDir, baseOverlayDir, iconSize);
         VerifyCurrencyDirectory(outDir, resolvedSpecs, requireIcons: resolvedSpecs.All(s => !string.IsNullOrWhiteSpace(s.SourceIconPath)));
 
-        Console.WriteLine($"Built & verified {result.Entries.Count} custom currency item(s) into '{outDir}':");
+        Console.WriteLine($"已构建并校验 {result.Entries.Count} 个自定义通货物品，输出到“{outDir}”：");
         foreach (PatchedCurrencyEntry e in result.Entries)
         {
             Console.WriteLine($"  {e.Spec.DisplayName}: BIT[{e.BaseItemTypesRowIndex}] HASH32=0x{e.BaseItemHash32:X8}, IVI[{e.ItemVisualIdentityRowIndex}] HASH16=0x{e.VisualIdentityHash16:X4}, CUR[{e.CurrencyItemsRowIndex}]");
@@ -383,7 +383,7 @@ public static class Program
             if (bitRow < 0 || iviRow < 0)
             {
                 throw new InvalidDataException(
-                    $"Appended currency rows missing for '{spec.BaseItemTypeId}' (BIT row={bitRow}, IVI row={iviRow}).");
+                    $"已追加 通货 行 缺失 用于 '{spec.BaseItemTypeId}' (位 行={bitRow}, IVI 行={iviRow})。");
             }
 
             int curRow = -1;
@@ -398,14 +398,14 @@ public static class Program
 
             if (curRow < 0)
             {
-                throw new InvalidDataException($"Appended CurrencyItems row missing for '{spec.BaseItemTypeId}' (BIT row={bitRow}).");
+                throw new InvalidDataException($"已追加 CurrencyItems 行 缺失 用于 '{spec.BaseItemTypeId}' (位 行={bitRow})。");
             }
 
             ushort hash16 = ivi.ReadUInt16(iviRow, CurrencyDatPatcher.IviHash16Offset);
             if (spec.VisualIdentityHash16.HasValue && hash16 != spec.VisualIdentityHash16.Value)
             {
                 throw new InvalidDataException(
-                    $"ItemVisualIdentity[{iviRow}].HASH16 mismatch for '{spec.VisualIdentityId}': expected 0x{spec.VisualIdentityHash16.Value:X4}, got 0x{hash16:X4}.");
+                    $"ItemVisualIdentity[{iviRow}].HASH16 不匹配 用于 '{spec.VisualIdentityId}': 预期为 0x{spec.VisualIdentityHash16.Value:X4}，实际为 0x{hash16:X4}。");
             }
 
             string itFullPath = ResolveVirtualPath(rootDir, spec.ItVirtualPath);
@@ -422,14 +422,14 @@ public static class Program
                 string hdrFullPath = ddsFullPath + ".header";
                 if (!File.Exists(ddsFullPath) || !File.Exists(hdrFullPath))
                 {
-                    throw new FileNotFoundException($"Missing currency icon DDS or .header for '{spec.BaseItemTypeId}' at '{ddsFullPath}'.", ddsFullPath);
+                    throw new FileNotFoundException($"缺失 通货 图标 DDS 或 .文件头 用于 '{spec.BaseItemTypeId}' 在 '{ddsFullPath}'。", ddsFullPath);
                 }
 
                 DdsValidationInfo info = DdsTextureConverter.Validate(File.ReadAllBytes(ddsFullPath), File.ReadAllBytes(hdrFullPath));
                 if (info.DxgiFormat != 28u || info.PoeHeaderFormat != 21u)
                 {
                     throw new InvalidDataException(
-                        $"Currency icon '{spec.IconDdsPath}' expected RGBA8 (DXGI 28 / PoE 21), got DXGI {info.DxgiFormat} / PoE {info.PoeHeaderFormat}.");
+                        $"通货 图标 '{spec.IconDdsPath}' 预期为 RGBA8 (DXGI 28 / PoE 21)，实际为 DXGI {info.DxgiFormat} / PoE {info.PoeHeaderFormat}。");
                 }
             }
 
@@ -457,13 +457,13 @@ public static class Program
             "bc1" or "dxt1" => PoeDdsFormat.Bc1,
             "bc3" or "dxt5" => PoeDdsFormat.Bc3,
             "rgba8" or "rgba" => PoeDdsFormat.Rgba8,
-            _ => throw new ArgumentException($"Unsupported DDS format '{fmtStr}' (use bc1|bc3|rgba8)."),
+            _ => throw new ArgumentException($"不支持的 DDS 格式 '{fmtStr}' (use bc1|bc3|rgba8)。"),
         };
 
         DdsOutput dds = DdsTextureConverter.ConvertImageFile(input, fmt);
         DdsTextureConverter.Validate(dds.DdsBytes, dds.HeaderBytes);
         DdsTextureConverter.WritePair(output, dds);
-        Console.WriteLine($"Wrote {output} + .header ({dds.Width}x{dds.Height}, {dds.MipCount} mips, {fmt}).");
+        Console.WriteLine($"已写入 {output} 与 .header（{dds.Width}x{dds.Height}，{dds.MipCount} 个 mip 层，{fmt}）。");
         return 0;
     }
 
@@ -478,7 +478,7 @@ public static class Program
             WriteVirtualFile(outDir, vp, data);
         }
 
-        Console.WriteLine($"Converted '{input}' -> {bundle.Files.Count} files in '{outDir}' ({bundle.VertexCount} verts, {bundle.TriangleCount} tris).");
+        Console.WriteLine($"已转换“{input}” → “{outDir}”中的 {bundle.Files.Count} 个文件（{bundle.VertexCount} 个顶点，{bundle.TriangleCount} 个三角形）。");
         return 0;
     }
 
@@ -514,7 +514,7 @@ public static class Program
         }
 
         Console.WriteLine(
-            $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
+            $"已转换“{input}” → “{outDir}”中的 {bundle.Files.Count} 个静态网格文件：" +
             $"{bundle.FmtVirtualPath} ({bundle.VertexCount} verts, {bundle.TriangleCount} tris, {bundle.Shapes.Count} shape(s)).");
         return 0;
     }
@@ -555,7 +555,7 @@ public static class Program
         }
 
         Console.WriteLine(
-            $"Converted '{input}' -> {bundle.Files.Count} skinned mesh file(s) in '{outDir}': " +
+            $"已转换“{input}” → “{outDir}”中的 {bundle.Files.Count} 个蒙皮网格文件：" +
             $"{bundle.SmdVirtualPath} ({bundle.VertexCount} verts, {bundle.TriangleCount} tris, {bundle.BoneCount} bone(s), {bundle.AnimationNames.Count} clip(s)).");
         return 0;
     }
@@ -565,7 +565,7 @@ public static class Program
         string input = RequireOption(opts, "--in");
         if (!File.Exists(input))
         {
-            throw new FileNotFoundException($"Mesh/skeleton file not found: '{input}'.", input);
+            throw new FileNotFoundException($"网格/骨架 文件 未找到: '{input}'。", input);
         }
 
         string ext = Path.GetExtension(input).ToLowerInvariant();
@@ -638,7 +638,7 @@ public static class Program
                 }
 
             default:
-                throw new ArgumentException($"Unsupported mesh/skeleton extension '{ext}' (expected .fmt, .smd, or .ast).");
+                throw new ArgumentException($"不支持的 网格/骨架 扩展 '{ext}' (预期 .fmt, .smd, 或 .ast)。");
         }
     }
 
@@ -647,7 +647,7 @@ public static class Program
         string input = RequireOption(opts, "--in");
         string output = RequireOption(opts, "--out");
         OggVorbisInfo info = AudioTranscoder.TranscodeToOggVorbis(input, output);
-        Console.WriteLine($"Transcoded '{input}' -> '{output}' ({info.SampleRate}Hz, {info.Channels}ch Vorbis, {info.FileSizeBytes} bytes).");
+        Console.WriteLine($"已转码“{input}” → “{output}”（{info.SampleRate}Hz，{info.Channels} 声道 Vorbis，{info.FileSizeBytes} 字节）。");
         return 0;
     }
 
@@ -660,7 +660,7 @@ public static class Program
         WriteVirtualFile(outDir, "Data/MtxTypes.datc64", res.MtxTypesBytes);
         WriteVirtualFile(outDir, "Data/MtxTypeGameSpecific.datc64", res.MtxTypeGameSpecificBytes);
         WriteVirtualFile(outDir, "Data/Pet.datc64", res.PetBytes);
-        Console.WriteLine($"Patched 3 .datc64 tables into '{outDir}/Data' (Pet row {res.PetRowIndex}).");
+        Console.WriteLine($"已将 3 张 .datc64 表补丁写入“{outDir}/Data”（Pet 行 {res.PetRowIndex}）。");
         return 0;
     }
 
@@ -674,7 +674,7 @@ public static class Program
         List<string> patchFiles = ResolvePatchFiles(patchesArg);
         if (patchFiles.Count == 0)
         {
-            throw new InvalidOperationException($"No .datpatch.json files found in '{patchesArg}'.");
+            throw new InvalidOperationException($"无 .datpatch.json 文件 找到 在 '{patchesArg}'。");
         }
 
         List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadFromFile).ToList();
@@ -685,7 +685,7 @@ public static class Program
         using var source = new DirectoryDat64Source(clientDir);
         DatPatchMergeResult result = DatPatchMerger.Merge(source, docs, schema, outDir);
 
-        Console.WriteLine($"Merged {docs.Count} mod patch(es) into '{outDir}' (digest={result.RowMap.Digest}):");
+        Console.WriteLine($"已将 {docs.Count} 个模组补丁合并到“{outDir}”（摘要={result.RowMap.Digest}）：");
         foreach (var (tableName, tbl) in result.RowMap.Tables)
         {
             Console.WriteLine($"  Data/{tableName}.datc64: {tbl.StockRowCount} -> {tbl.MergedRowCount} rows ({tbl.Entries.Count} mapped entries, sha256={tbl.TableSha256[..12]}...)");
@@ -715,7 +715,7 @@ public static class Program
             }
             else
             {
-                throw new FileNotFoundException($"Patch file or directory not found: '{token}'.", token);
+                throw new FileNotFoundException($"补丁 文件 或 目录 未找到: '{token}'。", token);
             }
         }
 
@@ -797,18 +797,18 @@ public static class Program
         bool hasBom = bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE;
         if (expectBom && !hasBom)
         {
-            throw new InvalidDataException($"Expected UTF-16LE BOM in '{path}'.");
+            throw new InvalidDataException($"在 '{path}' 中预期 UTF-16LE BOM。");
         }
 
         if (!expectBom && hasBom)
         {
-            throw new InvalidDataException($"Unexpected UTF-16LE BOM in '{path}'.");
+            throw new InvalidDataException($"意外的 UTF-16LE BOM 在 '{path}'。");
         }
 
         string text = Encoding.Unicode.GetString(bytes, hasBom ? 2 : 0, bytes.Length - (hasBom ? 2 : 0));
         if (!text.Contains(mustContain, StringComparison.Ordinal))
         {
-            throw new InvalidDataException($"File '{path}' does not contain expected token '{mustContain}'.");
+            throw new InvalidDataException($"文件 '{path}' 不包含 预期 token '{mustContain}'。");
         }
     }
 
@@ -846,7 +846,7 @@ public static class Program
             return (fallbackZipBytes, fallbackExtension);
         }
 
-        throw new InvalidDataException($"Missing {label} texture (neither GLB embedded image #{imgIdx} nor zip fallback found).");
+        throw new InvalidDataException($"缺失 {label} 纹理 (两者都不 GLB embedded 图像 #{imgIdx} nor zip fallback 找到)。");
     }
 
     private static byte[] ReadEntryBytes(ZipArchiveEntry entry)
@@ -897,19 +897,19 @@ public static class Program
     private static string RequireOption(Dictionary<string, string> opts, string key) =>
         opts.TryGetValue(key, out string? val) && !string.IsNullOrWhiteSpace(val)
             ? val
-            : throw new ArgumentException($"Missing required option '{key}'.");
+            : throw new ArgumentException($"缺失 必需 选项 '{key}'。");
 
     private static int UnknownCommand(string cmd)
     {
-        Console.Error.WriteLine($"Unknown command '{cmd}'.");
+        Console.Error.WriteLine($"未知命令“{cmd}”。");
         PrintUsage();
         return 1;
     }
 
     private static void PrintUsage()
     {
-        Console.WriteLine("LocalExile.Client.AssetPipeline — Path of Exile 3.29 Asset & .datc64 Pipeline");
-        Console.WriteLine("Commands:");
+        Console.WriteLine("LocalExile.Client.AssetPipeline — 流放之路 3.29 资产与 .datc64 管线");
+        Console.WriteLine("命令：");
         Console.WriteLine("  build-maxwell  --zip <maxwell.zip> --audio <stock_market.opus> --client <PoE Client or Dat dir> --out <outDir>");
         Console.WriteLine("  verify-maxwell --dir <outDir>");
         Console.WriteLine("  build-siphon   --empty-icon <empty.png> --charged-icon <charged.png> --client <PoE Client or Dat dir> --out <outDir> [--base-overlay <dir>] [--icon-size 78]");

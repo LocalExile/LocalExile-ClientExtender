@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 
 namespace LocalExile.Client.Waypoint;
 
@@ -39,7 +39,7 @@ public readonly partial record struct SemVer(int Major, int Minor, int Patch, st
     }
 
     public static SemVer Parse(string text) =>
-        TryParse(text, out var v) ? v : throw new FormatException($"Invalid semantic version '{text}'.");
+        TryParse(text, out var v) ? v : throw new FormatException($"无效的 语义化版本 '{text}'。");
 
     public int CompareTo(SemVer other)
     {
@@ -139,7 +139,7 @@ public sealed class SemVerRange
     public static SemVerRange Parse(string expression) =>
         TryParse(expression, out var r) && r is not null
             ? r
-            : throw new FormatException($"Invalid SemVer range '{expression}'.");
+            : throw new FormatException($"无效的 SemVer 范围 '{expression}'。");
 
     private static bool TryParseComparator(string token, List<Func<SemVer, bool>> predicates)
     {

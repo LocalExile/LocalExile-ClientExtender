@@ -162,7 +162,7 @@ public sealed record ContentRowMap
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
         return JsonSerializer.Deserialize<ContentRowMap>(json, ReadJsonOptions)
-            ?? throw new InvalidDataException("Failed to deserialize content-row-map.json.");
+            ?? throw new InvalidDataException("无法反序列化 content-row-map.json。");
     }
 }
 
@@ -233,14 +233,14 @@ public static class DatPatchMerger
                 {
                     if (string.IsNullOrWhiteSpace(deadSpec.Key))
                     {
-                        throw new InvalidOperationException($"Mod '{mod.ModId}' contains an allocateDeadStat entry with an empty key.");
+                        throw new InvalidOperationException($"模组 '{mod.ModId}' 包含 allocateDeadStat 条目 带有 空 键。");
                     }
 
                     var tupleKey = ("Stats", deadSpec.Key.Trim());
                     if (seenEntryKeys.TryGetValue(tupleKey, out string? existingMod))
                     {
                         throw new InvalidOperationException(
-                            $"Duplicate (table, entryKey) conflict for ('Stats', '{deadSpec.Key}'): declared by both '{existingMod}' and '{mod.ModId}'.");
+                            $"重复的 (表, entryKey) 冲突 用于 ('Stats', '{deadSpec.Key}')：声明 由 两者 '{existingMod}' 和 '{mod.ModId}'。");
                     }
 
                     seenEntryKeys[tupleKey] = mod.ModId;
@@ -266,14 +266,14 @@ public static class DatPatchMerger
                         if (string.IsNullOrWhiteSpace(entry.Key))
                         {
                             throw new InvalidOperationException(
-                                $"Mod '{mod.ModId}' contains an append entry on table '{canonicalName}' with an empty key.");
+                                $"模组 '{mod.ModId}' 包含 追加 条目 在 表 '{canonicalName}' 带有 空 键。");
                         }
 
                         var tupleKey = (canonicalName, entry.Key.Trim());
                         if (seenEntryKeys.TryGetValue(tupleKey, out string? existingMod))
                         {
                             throw new InvalidOperationException(
-                                $"Duplicate (table, entryKey) conflict for ('{canonicalName}', '{entry.Key}'): declared by both '{existingMod}' and '{mod.ModId}'.");
+                                $"重复的 (表, entryKey) 冲突 用于 ('{canonicalName}', '{entry.Key}')：声明 由 两者 '{existingMod}' 和 '{mod.ModId}'。");
                         }
 
                         seenEntryKeys[tupleKey] = mod.ModId;
@@ -290,8 +290,8 @@ public static class DatPatchMerger
         if (totalDeadStatRequests > Dat64SchemaRegistry.DeadStatSlots.Count)
         {
             throw new InvalidOperationException(
-                $"Dead stat allocation limit exceeded: mods requested {totalDeadStatRequests} custom Stats slots, but only {Dat64SchemaRegistry.DeadStatSlots.Count} verified dead stock rows exist in Stats.datc64. " +
-                "Use unbounded high-ID StatsComponent (>= 0x10000) for additional entity stats.");
+                $"Dead 属性 allocation 限制 超过: 模组 请求 {totalDeadStatRequests} 自定义 属性 栏位, 但是 仅 {Dat64SchemaRegistry.DeadStatSlots.Count} 已验证 死亡 现有 行 存在 在 Stats.datc64." +
+                "Use unbounded high-ID StatsComponent (>= 0x10000) 用于 additional entity 属性。");
         }
 
         // 3. Load stock tables & validate row strides.
@@ -328,19 +328,19 @@ public static class DatPatchMerger
                     if (slot == Dat64SchemaRegistry.ForbiddenDummyStatRow)
                     {
                         throw new InvalidOperationException(
-                            $"Mod '{mod.ModId}' requested forbidden Stats row {Dat64SchemaRegistry.ForbiddenDummyStatRow} ('dummy_stat_display_nothing', referenced by 375 stock mods) for dead stat '{spec.Key}'.");
+                            $"模组 '{mod.ModId}' 请求 禁止 属性 行 {Dat64SchemaRegistry.ForbiddenDummyStatRow} ('dummy_stat_display_nothing', 引用 由 375 现有 模组) 用于 死亡 属性 '{spec.Key}'。");
                     }
 
                     if (!Dat64SchemaRegistry.DeadStatSlotSet.Contains(slot))
                     {
                         throw new InvalidOperationException(
-                            $"Mod '{mod.ModId}' requested Stats row {slot} for dead stat '{spec.Key}', which is not in the 30 live-verified dead stock slots.");
+                            $"模组 '{mod.ModId}' 请求 属性 行 {slot} 用于 死亡 属性 '{spec.Key}', 该 不是 在 30 live-已验证 死亡 现有 栏位。");
                     }
 
                     if (!usedDeadSlots.Add(slot))
                     {
                         throw new InvalidOperationException(
-                            $"Dead stat slot {slot} collision: requested by mod '{mod.ModId}' ('{spec.Key}') after already being allocated.");
+                            $"Dead 属性 栏位 {slot} 碰撞: 请求 由 模组 '{mod.ModId}' ('{spec.Key}') 之后 已 正在 分配。");
                     }
 
                     assignedSlots[(mod.ModId, spec.Key.Trim())] = slot;
@@ -366,7 +366,7 @@ public static class DatPatchMerger
                         if (poolCursor >= Dat64SchemaRegistry.DeadStatSlots.Count)
                         {
                             throw new InvalidOperationException(
-                                $"Dead stat slot pool exhausted while allocating '{key}' for mod '{mod.ModId}' (max {Dat64SchemaRegistry.DeadStatSlots.Count}).");
+                                $"Dead 属性 栏位 pool exhausted 当 allocating '{key}' 用于 模组 '{mod.ModId}' (最大 {Dat64SchemaRegistry.DeadStatSlots.Count})。");
                         }
 
                         slot = Dat64SchemaRegistry.DeadStatSlots[poolCursor++];
@@ -376,7 +376,7 @@ public static class DatPatchMerger
                     if (slot < 0 || slot >= statsState.StockTable.RowCount)
                     {
                         throw new InvalidOperationException(
-                            $"Allocated dead Stats row {slot} exceeds stock Stats.datc64 row count ({statsState.StockTable.RowCount}).");
+                            $"分配 死亡 属性 行 {slot} 超过 现有 Stats.datc64 行 数量 ({statsState.StockTable.RowCount})。");
                     }
 
                     string stockId = statsState.StockTable.ReadString(slot, statsState.Schema.PrimaryIdColumn!.Offset);
@@ -407,7 +407,7 @@ public static class DatPatchMerger
                     if (state.NextReservedRowIndex > Dat64SchemaRegistry.MaxTotalRows)
                     {
                         throw new InvalidOperationException(
-                            $"Table '{schema.Name}' exceeds PoE 3.29's u16 index ceiling of {Dat64SchemaRegistry.MaxTotalRows} total rows while appending '{entry.Key}' for mod '{mod.ModId}'.");
+                            $"表 '{schema.Name}' 超过 PoE 3.29's u16 index ceiling of {Dat64SchemaRegistry.MaxTotalRows} total rows while appending '{entry.Key}' for mod '{mod.ModId}'。");
                     }
 
                     string key = entry.Key.Trim();
@@ -469,7 +469,7 @@ public static class DatPatchMerger
                         targetRow == Dat64SchemaRegistry.ForbiddenDummyStatRow)
                     {
                         throw new InvalidOperationException(
-                            $"Mod '{mod.ModId}' attempted to modify forbidden Stats row {Dat64SchemaRegistry.ForbiddenDummyStatRow} ('dummy_stat_display_nothing').");
+                            $"模组 '{mod.ModId}' attempted 到 modify 禁止 属性 行 {Dat64SchemaRegistry.ForbiddenDummyStatRow} ('dummy_stat_display_nothing')。");
                     }
 
                     byte[] rowBytes = state.Patcher.CloneRow(targetRow);
@@ -537,7 +537,7 @@ public static class DatPatchMerger
                 if (UniqueHash32Tables.Contains(state.Schema.Name) && !state.UsedHash32s.Add(hash32))
                 {
                     throw new InvalidOperationException(
-                        $"{state.Schema.Name}.HASH32 collision (0x{hash32:X8}) while appending '{entry.Key}' for mod '{mod.ModId}'.");
+                        $"{state.Schema.Name}.HASH32 碰撞 (0x{hash32:X8}) 当 追加 '{entry.Key}' 用于 模组 '{mod.ModId}'。");
                 }
 
                 computedHash32 = hash32;
@@ -554,13 +554,13 @@ public static class DatPatchMerger
                     if (hash16 == 0)
                     {
                         throw new InvalidOperationException(
-                            $"{state.Schema.Name}.HASH16 cannot be 0 for '{entry.Key}' in mod '{mod.ModId}'.");
+                            $"{state.Schema.Name}.HASH16 不能为 0 用于 '{entry.Key}' 在 模组 '{mod.ModId}'。");
                     }
 
                     if (!state.UsedHash16s.Add(hash16))
                     {
                         throw new InvalidOperationException(
-                            $"{state.Schema.Name}.HASH16 collision (0x{hash16:X4}) for '{entry.Key}' in mod '{mod.ModId}'.");
+                            $"{state.Schema.Name}.HASH16 碰撞 (0x{hash16:X4}) 用于 '{entry.Key}' 在 模组 '{mod.ModId}'。");
                     }
                 }
                 else
@@ -582,8 +582,8 @@ public static class DatPatchMerger
                 if (!string.IsNullOrEmpty(shortId) && !state.UsedMtxShortIds.Add(shortId))
                 {
                     throw new InvalidOperationException(
-                        $"MtxTypes.__col18 ('{shortId}') collides with an existing row while appending '{entry.Key}' for mod '{mod.ModId}'. " +
-                        "Provide a unique '__col18' string when appending to MtxTypes.");
+                        $"MtxTypes.__col18 ('{shortId}') collides 带有 existing 行 当 追加 '{entry.Key}' 用于 模组 '{mod.ModId}'." +
+                        "Provide 传奇 '__col18' 字符串 当 追加 到 MtxTypes。");
                 }
             }
 
@@ -594,7 +594,7 @@ public static class DatPatchMerger
             if (actualRowIndex != reservedRowIndex)
             {
                 throw new InvalidOperationException(
-                    $"Internal row-reservation mismatch on '{state.Schema.Name}' for '{entry.Key}': reserved {reservedRowIndex}, appended {actualRowIndex}.");
+                    $"Internal 行-reservation 不匹配 在 '{state.Schema.Name}' 用于 '{entry.Key}': reserved {reservedRowIndex}, 已追加 {actualRowIndex}。");
             }
 
             state.RowMapEntries[entry.Key.Trim()] = new ContentRowMapEntry
@@ -620,13 +620,13 @@ public static class DatPatchMerger
                 finalTable.RowCount != state.StockTable.RowCount)
             {
                 throw new InvalidOperationException(
-                    $"Closed table invariant violation: Stats.datc64 row count changed from {state.StockTable.RowCount} to {finalTable.RowCount}.");
+                    $"已关闭的表 invariant violation: Stats.datc64 行 数量 已更改 来自 {state.StockTable.RowCount} 到 {finalTable.RowCount}。");
             }
 
             if (finalTable.RowCount > Dat64SchemaRegistry.MaxTotalRows)
             {
                 throw new InvalidOperationException(
-                    $"Table '{state.Schema.Name}' row count ({finalTable.RowCount}) exceeds u16 ceiling ({Dat64SchemaRegistry.MaxTotalRows}).");
+                    $"表 '{state.Schema.Name}' 行 数量 ({finalTable.RowCount}) 超过 u16 ceiling ({Dat64SchemaRegistry.MaxTotalRows})。");
             }
 
             VerifyNoPointerArrayAliasing(state.Schema, finalTable, state.StockTable.RowCount, state.ModifiedRows);
@@ -789,8 +789,8 @@ public static class DatPatchMerger
                     if (rowsToCheck.Contains(r) || rowsToCheck.Contains(priorRow))
                     {
                         throw new InvalidDataException(
-                            $"{schema.Name}[{r}].{col.Name} (offset {col.Offset}) aliases row {priorRow} variable offset 0x{varOffset:X}; " +
-                            "in-place pointer array resolution would crash PoE 3.29.");
+                            $"{schema.Name}[{r}].{col.Name} (偏移 {col.Offset}) aliases 行 {priorRow} variable 偏移 0x{varOffset:X};" +
+                            "在-place pointer 数组 resolution 将 crash PoE 3.29。");
                     }
                 }
                 else
@@ -809,12 +809,12 @@ public static class DatPatchMerger
             ArgumentNullException.ThrowIfNull(patch);
             if (string.IsNullOrWhiteSpace(patch.ModId))
             {
-                throw new InvalidOperationException("Every DatPatchDocument must declare a non-empty ModId.");
+                throw new InvalidOperationException("每个 DatPatchDocument 必须声明 非空 ModId。");
             }
 
             if (!byId.TryAdd(patch.ModId, patch))
             {
-                throw new InvalidOperationException($"Duplicate DatPatchDocument ModId '{patch.ModId}'.");
+                throw new InvalidOperationException($"重复的 DatPatchDocument ModId '{patch.ModId}'。");
             }
         }
 
@@ -838,7 +838,7 @@ public static class DatPatchMerger
 
                 if (dep.Equals(mod.ModId, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException($"Mod '{mod.ModId}' cannot depend on itself.");
+                    throw new InvalidOperationException($"模组 '{mod.ModId}' 无法 depend 在 itself。");
                 }
 
                 if (byId.ContainsKey(dep) && seenDeps.Add(dep))
@@ -878,7 +878,7 @@ public static class DatPatchMerger
         if (ordered.Count != byId.Count)
         {
             string remaining = string.Join(", ", inDegree.Where(kv => kv.Value > 0).Select(kv => kv.Key).OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
-            throw new InvalidOperationException($"Dependency cycle detected among .datpatch.json mods: [{remaining}].");
+            throw new InvalidOperationException($"依赖 循环 detected 在…中 .datpatch.json 模组: [{remaining}]。");
         }
 
         return ordered;
@@ -892,14 +892,14 @@ public static class DatPatchMerger
                 ? "Stats.datc64 is strictly closed at 23,362 (0x5b42) rows in PoE 3.29 (0x5b43 is compiled StatId::INVALID). " +
                   "Use 'allocateDeadStat' (30 verified dead stock rows + Route A StatDescriptions overlay), in-place non-ID 'modify', or high-ID StatsComponent (>= 0x10000) instead."
                 : $"Table '{tableName}' is bound to a compiled enum in PoE 3.29 and cannot accept appended rows.";
-            throw new InvalidOperationException($"Mod '{modId}' attempted to append to closed table '{tableName}'. {guidance}");
+            throw new InvalidOperationException($"模组 '{modId}' 尝试追加到已关闭的表（closed table '{tableName}'）。{guidance}");
         }
 
         if (!Dat64SchemaRegistry.AppendableRegistryTables.Contains(tableName))
         {
             throw new InvalidOperationException(
-                $"Mod '{modId}' attempted to append to non-appendable table '{tableName}'. " +
-                $"Only the {Dat64SchemaRegistry.AppendableRegistryTables.Count} live-verified appendable registry tables accept 'append' entries.");
+                $"模组 '{modId}' 尝试追加到 不可追加的表 '{tableName}'." +
+                $"仅 {Dat64SchemaRegistry.AppendableRegistryTables.Count} live-已验证 appendable registry 表 accept 'append' 条目。");
         }
     }
 
@@ -918,15 +918,15 @@ public static class DatPatchMerger
         if (!source.TryReadTable(schema.Name, out byte[] rawBytes))
         {
             throw new FileNotFoundException(
-                $"Stock .datc64 table 'Data/{schema.Name}.datc64' was not found in the supplied stock source.",
-                $"Data/{schema.Name}.datc64");
+                $"未找到 Stock .datc64 表 'Data/{schema.Name}.datc64'。",
+                $"数据/{schema.Name}.datc64");
         }
 
         Dat64Table stock = Dat64Table.Parse(rawBytes);
         if (stock.RowStride != schema.RowStride)
         {
             throw new InvalidDataException(
-                $"Stock '{schema.Name}.datc64' stride mismatch: schema expects {schema.RowStride} bytes, binary has {stock.RowStride} bytes.");
+                $"Stock '{schema.Name}.datc64' stride 不匹配: 架构 预期 {schema.RowStride} 字节, 二进制 有 {stock.RowStride} 字节。");
         }
 
         states[schema.Name] = new TableMergeState(schema, stock);
@@ -945,7 +945,7 @@ public static class DatPatchMerger
         if (rowIndex.HasValue && !string.IsNullOrWhiteSpace(primaryId))
         {
             throw new InvalidOperationException(
-                $"Mod '{modId}' on table '{state.Schema.Name}' specified both rowIndex ({rowIndex.Value}) and id ('{primaryId}'); specify only one.");
+                $"模组 '{modId}' 在 表 '{state.Schema.Name}' specified 两者 rowIndex ({rowIndex.Value}) 和 id ('{primaryId}'); specify 仅 一个。");
         }
 
         if (rowIndex.HasValue)
@@ -954,7 +954,7 @@ public static class DatPatchMerger
             if (idx < 0 || idx >= state.StockTable.RowCount)
             {
                 throw new InvalidOperationException(
-                    $"Mod '{modId}' referenced stock row {idx} on '{state.Schema.Name}', which is out of range (stock rows: {state.StockTable.RowCount}).");
+                    $"模组 '{modId}' 引用 现有 行 {idx} 在 '{state.Schema.Name}', 该 是 超出范围 (现有 行: {state.StockTable.RowCount})。");
             }
 
             return idx;
@@ -963,7 +963,7 @@ public static class DatPatchMerger
         if (string.IsNullOrWhiteSpace(primaryId))
         {
             throw new InvalidOperationException(
-                $"Mod '{modId}' on table '{state.Schema.Name}' must specify either 'rowIndex' or 'id'.");
+                $"模组 '{modId}' 在 表 '{state.Schema.Name}' 必须 specify 任一 'rowIndex' 或 'id'。");
         }
 
         if (state.StockRowByPrimaryId.TryGetValue(primaryId, out int directRow))
@@ -996,7 +996,7 @@ public static class DatPatchMerger
         }
 
         throw new InvalidOperationException(
-            $"Mod '{modId}' could not find stock row with id '{primaryId}' in '{state.Schema.Name}'.");
+            $"模组 '{modId}' 无法 find 现有 行 带有 id '{primaryId}' 在 '{state.Schema.Name}'。");
     }
 
     private static Dat64Table? TryGetReadOnlyStockTable(
@@ -1097,14 +1097,14 @@ public static class DatPatchMerger
             if (!state.Schema.TryResolveColumn(fieldKey, out Dat64ColumnSchema? col) || col is null)
             {
                 throw new InvalidOperationException(
-                    $"Unknown column '{fieldKey}' on table '{state.Schema.Name}' in mod '{modId}' ({entryContext}).");
+                    $"未知的 列 '{fieldKey}' 在 表 '{state.Schema.Name}' 在 模组 '{modId}' ({entryContext})。");
             }
 
             if (forbidStatsId && (ForbiddenStatsModifyColumns.Contains(col.Name) || col.Offset == 0))
             {
                 throw new InvalidOperationException(
-                    $"Mod '{modId}' attempted to modify protected Stats.{col.Name} ({entryContext}). " +
-                    "Stock Stats[row].Id and HASH32 MUST remain intact to preserve LocalExile's Stat.Checksum.");
+                    $"模组 '{modId}' attempted 到 modify protected 属性.{col.Name} ({entryContext})." +
+                    "Stock 属性[行].Id 和 HASH32 必须 remain intact 到 preserve LocalExile's 属性.Checksum。");
             }
 
             WriteFieldValue(state, rowBytes, col, value, modId, entryContext, reservedSymbols);
@@ -1132,7 +1132,7 @@ public static class DatPatchMerger
             }
 
             throw new InvalidOperationException(
-                $"Opaque array column '{state.Schema.Name}.{col.Name}' in mod '{modId}' ({entryContext}) only accepts null or an empty array [].");
+                $"Opaque 数组 列 '{state.Schema.Name}.{col.Name}' 在 模组 '{modId}' ({entryContext}) 仅 accepts 空 或 空 数组 []。");
         }
 
         if (col.IsArray)
@@ -1146,7 +1146,7 @@ public static class DatPatchMerger
             if (value.ValueKind != JsonValueKind.Array)
             {
                 throw new InvalidOperationException(
-                    $"Column '{state.Schema.Name}.{col.Name}' expects a JSON array in mod '{modId}' ({entryContext}), got {value.ValueKind}.");
+                    $"列 '{state.Schema.Name}.{col.Name}' 预期为 JSON 数组 在 模组 '{modId}' ({entryContext})，实际为 {value.ValueKind}。");
             }
 
             switch (col.Type)
@@ -1221,7 +1221,7 @@ public static class DatPatchMerger
                 }
                 default:
                     throw new InvalidOperationException(
-                        $"Unsupported array element type '{col.Type}' for '{state.Schema.Name}.{col.Name}'.");
+                        $"不支持的 数组 element 类型 '{col.Type}' 用于 '{state.Schema.Name}.{col.Name}'。");
             }
         }
 
@@ -1274,7 +1274,7 @@ public static class DatPatchMerger
                 break;
             }
             default:
-                throw new InvalidOperationException($"Unsupported scalar type '{col.Type}' for '{state.Schema.Name}.{col.Name}'.");
+                throw new InvalidOperationException($"不支持的 scalar 类型 '{col.Type}' 用于 '{state.Schema.Name}.{col.Name}'。");
         }
     }
 
@@ -1305,7 +1305,7 @@ public static class DatPatchMerger
                     !col.ReferenceTable.Equals(resolved.Table, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException(
-                        $"Cross-table reference type mismatch in mod '{modId}' ({entryContext}): column '{col.Name}' references table '{col.ReferenceTable}', but '{s}' targets '{resolved.Table}'.");
+                        $"Cross-表 引用 类型 不匹配 在 模组 '{modId}' ({entryContext}): 列 '{col.Name}' 引用 表 '{col.ReferenceTable}', 但是 '{s}' targets '{resolved.Table}'。");
                 }
 
                 return (ulong)resolved.RowIndex;
@@ -1313,7 +1313,7 @@ public static class DatPatchMerger
         }
 
         throw new InvalidOperationException(
-            $"Column '{col.Name}' expects null, a non-negative integer row index, or a '$ref:TableName:EntryKey' reference in mod '{modId}' ({entryContext}), got '{element}'.");
+            $"列 '{col.Name}' 预期为 空, 非负 整数 行 索引, 或 '$ref:TableName:EntryKey' 引用 在 模组 '{modId}' ({entryContext})，实际为 '{element}'。");
     }
 
     private static bool TryResolveSymbolicRef(
@@ -1334,7 +1334,7 @@ public static class DatPatchMerger
         if (sep <= 0 || sep + 1 >= remainder.Length)
         {
             throw new InvalidOperationException(
-                $"Malformed symbolic reference '{raw}' in mod '{modId}' ({context}). Expected '$ref:TableName:EntryKey'.");
+                $"格式错误 symbolic 引用 '{raw}' 在 模组 '{modId}' ({context}). 预期 '$ref:TableName:EntryKey'。");
         }
 
         string targetTable = remainder[..sep].Trim();
@@ -1343,7 +1343,7 @@ public static class DatPatchMerger
         if (!reservedSymbols.TryGetValue((targetTable, targetKey), out resolved!))
         {
             throw new InvalidOperationException(
-                $"Unresolved symbolic reference '{raw}' in mod '{modId}' ({context}): no entry '{targetKey}' exists on table '{targetTable}'.");
+                $"Unresolved symbolic 引用 '{raw}' 在 模组 '{modId}' ({context}): 无 条目 '{targetKey}' 存在 在 表 '{targetTable}'。");
         }
 
         return true;
@@ -1377,7 +1377,7 @@ public static class DatPatchMerger
         }
 
         throw new InvalidOperationException(
-            $"Column '{tableName}.{colName}' expects an integer in mod '{modId}' ({ctx}), got '{el}'.");
+            $"列 '{tableName}.{colName}' 预期为 整数 在 模组 '{modId}' ({ctx})，实际为 '{el}'。");
     }
 
     private static ulong ResolveUInt64(
@@ -1408,7 +1408,7 @@ public static class DatPatchMerger
         }
 
         throw new InvalidOperationException(
-            $"Column '{tableName}.{colName}' expects an unsigned integer in mod '{modId}' ({ctx}), got '{el}'.");
+            $"列 '{tableName}.{colName}' 预期为 unsigned 整数 在 模组 '{modId}' ({ctx})，实际为 '{el}'。");
     }
 
     private static bool TryParseHexOrInt64(string text, out long value)
@@ -1438,19 +1438,19 @@ public static class DatPatchMerger
         if (el.ValueKind == JsonValueKind.True) return true;
         if (el.ValueKind == JsonValueKind.False) return false;
         if (el.ValueKind == JsonValueKind.Number) return el.GetInt32() != 0;
-        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a boolean in mod '{modId}' ({ctx}), got '{el}'.");
+        throw new InvalidOperationException($"列 '{tableName}.{colName}' 预期为 布尔值 在 模组 '{modId}' ({ctx})，实际为 '{el}'。");
     }
 
     private static float RequireSingle(JsonElement el, string tableName, string colName, string modId, string ctx)
     {
         if (el.ValueKind == JsonValueKind.Number) return el.GetSingle();
-        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a float in mod '{modId}' ({ctx}), got '{el}'.");
+        throw new InvalidOperationException($"列 '{tableName}.{colName}' 预期为 浮点数 在 模组 '{modId}' ({ctx})，实际为 '{el}'。");
     }
 
     private static string RequireString(JsonElement el, string tableName, string colName, string modId, string ctx)
     {
         if (el.ValueKind == JsonValueKind.String) return el.GetString() ?? string.Empty;
-        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a string in mod '{modId}' ({ctx}), got '{el}'.");
+        throw new InvalidOperationException($"列 '{tableName}.{colName}' 预期为 字符串 在 模组 '{modId}' ({ctx})，实际为 '{el}'。");
     }
 
     private static uint ComputeAutoHash32(
@@ -1515,7 +1515,7 @@ public static class DatPatchMerger
             }
         }
 
-        throw new InvalidOperationException($"Exhausted all 16-bit HASH16 values on table '{tableName}'.");
+        throw new InvalidOperationException($"Exhausted 全部 16-位 HASH16 值 在 表 '{tableName}'。");
     }
 
     private static void EnforceUniqueColumnsOnAppend(
@@ -1531,7 +1531,7 @@ public static class DatPatchMerger
             if (!string.IsNullOrEmpty(id) && !state.UsedPrimaryIds.Add(id))
             {
                 throw new InvalidOperationException(
-                    $"Duplicate {state.Schema.Name}.{idCol.Name} '{id}' while appending '{entryKey}' for mod '{modId}'.");
+                    $"重复的 {state.Schema.Name}.{idCol.Name} '{id}' 当 追加 '{entryKey}' 用于 模组 '{modId}'。");
             }
         }
 
@@ -1554,7 +1554,7 @@ public static class DatPatchMerger
                 if (!set.Add(fk))
                 {
                     throw new InvalidOperationException(
-                        $"Duplicate unique foreign key {state.Schema.Name}.{uniqCol.Name} = {fk} while appending '{entryKey}' for mod '{modId}'.");
+                        $"重复的 传奇 foreign 键 {state.Schema.Name}.{uniqCol.Name} = {fk} 当 追加 '{entryKey}' 用于 模组 '{modId}'。");
                 }
             }
         }
@@ -1590,7 +1590,7 @@ public static class DatPatchMerger
             string normalized = explicitPath.Replace('\\', '/').Trim().TrimStart('/');
             if (normalized.Contains("..", StringComparison.Ordinal) || normalized.Contains(':', StringComparison.Ordinal))
             {
-                throw new InvalidOperationException($"Unsafe StatDescriptions outputPath '{explicitPath}' in mod '{modId}'.");
+                throw new InvalidOperationException($"Unsafe StatDescriptions outputPath '{explicitPath}' 在 模组 '{modId}'。");
             }
 
             return normalized;

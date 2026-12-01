@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Text;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
@@ -25,7 +25,7 @@ public sealed class Dat64TablePatcher
         ArgumentNullException.ThrowIfNull(source);
         if (source.RowStride <= 0)
         {
-            throw new InvalidOperationException("Cannot append rows to a .datc64 table with RowStride == 0.");
+            throw new InvalidOperationException("无法追加 行 到 .datc64 表 带有 RowStride == 0。");
         }
 
         _originalRowCount = source.RowCount;
@@ -46,7 +46,7 @@ public sealed class Dat64TablePatcher
     {
         if ((uint)templateRowIndex >= (uint)_rowCount)
         {
-            throw new ArgumentOutOfRangeException(nameof(templateRowIndex), $"Template row {templateRowIndex} out of range (RowCount={_rowCount}).");
+            throw new ArgumentOutOfRangeException(nameof(templateRowIndex), $"Template 行 {templateRowIndex} 超出范围 (RowCount={_rowCount})。");
         }
 
         byte[] copy = new byte[_rowStride];
@@ -66,7 +66,7 @@ public sealed class Dat64TablePatcher
         if (schema.RowStride != _rowStride)
         {
             throw new InvalidOperationException(
-                $"Schema stride {schema.RowStride} for '{schema.Name}' does not match table stride {_rowStride}.");
+                $"架构 stride {schema.RowStride} 用于 '{schema.Name}' 与 表 stride {_rowStride} 不一致。");
         }
 
         byte[] copy = CloneRow(templateRowIndex);
@@ -118,7 +118,7 @@ public sealed class Dat64TablePatcher
     {
         if (varOffset > (ulong)_variableSection.Count)
         {
-            throw new InvalidDataException($"String variable offset {varOffset} exceeds variable section length {_variableSection.Count}.");
+            throw new InvalidDataException($"字符串 variable 偏移 {varOffset} 超过 variable 节 长度 {_variableSection.Count}。");
         }
 
         ReadOnlySpan<byte> varSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_variableSection);
@@ -147,7 +147,7 @@ public sealed class Dat64TablePatcher
     {
         if ((uint)rowIndex >= (uint)_rowCount)
         {
-            throw new ArgumentOutOfRangeException(nameof(rowIndex), $"Row index {rowIndex} out of range (RowCount={_rowCount}).");
+            throw new ArgumentOutOfRangeException(nameof(rowIndex), $"行 索引 {rowIndex} 超出范围 (RowCount={_rowCount})。");
         }
 
         return System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_fixedRows).Slice(rowIndex * _rowStride, _rowStride);
@@ -283,7 +283,7 @@ public sealed class Dat64TablePatcher
         if (schema.RowStride != _rowStride)
         {
             throw new InvalidOperationException(
-                $"Schema stride {schema.RowStride} for '{schema.Name}' does not match table stride {_rowStride}.");
+                $"架构 stride {schema.RowStride} 用于 '{schema.Name}' 与 表 stride {_rowStride} 不一致。");
         }
 
         byte[] row = new byte[_rowStride];
@@ -322,12 +322,12 @@ public sealed class Dat64TablePatcher
     {
         if ((uint)rowIndex >= (uint)_rowCount)
         {
-            throw new ArgumentOutOfRangeException(nameof(rowIndex), $"Row index {rowIndex} out of range (RowCount={_rowCount}).");
+            throw new ArgumentOutOfRangeException(nameof(rowIndex), $"行 索引 {rowIndex} 超出范围 (RowCount={_rowCount})。");
         }
 
         if (rowBytes.Length != _rowStride)
         {
-            throw new ArgumentException($"Row length {rowBytes.Length} does not match table RowStride {_rowStride}.", nameof(rowBytes));
+            throw new ArgumentException($"行 长度 {rowBytes.Length} 与 表 RowStride {_rowStride} 不一致。", nameof(rowBytes));
         }
 
         int baseOffset = rowIndex * _rowStride;
@@ -518,7 +518,7 @@ public sealed class Dat64TablePatcher
     {
         if (rowBytes.Length != _rowStride)
         {
-            throw new ArgumentException($"Row length {rowBytes.Length} does not match table RowStride {_rowStride}.", nameof(rowBytes));
+            throw new ArgumentException($"行 长度 {rowBytes.Length} 与 表 RowStride {_rowStride} 不一致。", nameof(rowBytes));
         }
 
         int newIndex = _rowCount;
@@ -631,13 +631,13 @@ public sealed class Dat64TablePatcher
         if (roundTripped.RowCount != _rowCount || roundTripped.RowStride != _rowStride)
         {
             throw new InvalidOperationException(
-                $"Dat64 round-trip mismatch: expected ({_rowCount} rows, stride {_rowStride}), got ({roundTripped.RowCount} rows, stride {roundTripped.RowStride}).");
+                $"Dat64 round-trip 不匹配: 预期为 ({_rowCount} 行, stride {_rowStride})，实际为 ({roundTripped.RowCount} 行, stride {roundTripped.RowStride})。");
         }
 
         if (!roundTripped.FixedRows.Span.SequenceEqual(candidate.FixedRows.Span) ||
             !roundTripped.VariableSection.Span.SequenceEqual(candidate.VariableSection.Span))
         {
-            throw new InvalidOperationException("Dat64 round-trip byte comparison failed.");
+            throw new InvalidOperationException("Dat64 round-trip 字节 comparison 失败。");
         }
 
         return roundTripped;

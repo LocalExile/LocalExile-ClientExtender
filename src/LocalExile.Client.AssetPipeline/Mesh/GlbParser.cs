@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -95,7 +95,7 @@ public static class GlbParser
     {
         if (glbBytes.Length < 20)
         {
-            throw new InvalidDataException($"GLB file too short ({glbBytes.Length} bytes).");
+            throw new InvalidDataException($"GLB 文件 过短 ({glbBytes.Length} 字节)。");
         }
 
         uint magic = BinaryPrimitives.ReadUInt32LittleEndian(glbBytes[..4]);
@@ -104,17 +104,17 @@ public static class GlbParser
 
         if (magic != GlbMagic)
         {
-            throw new InvalidDataException($"Invalid GLB magic 0x{magic:X8} (expected 'glTF').");
+            throw new InvalidDataException($"无效的 GLB 魔法 0x{magic:X8} (预期 'glTF')。");
         }
 
         if (version != 2)
         {
-            throw new InvalidDataException($"Unsupported glTF version {version} (expected 2).");
+            throw new InvalidDataException($"不支持的 glTF 版本 {version} (预期 2)。");
         }
 
         if (declaredLength > (uint)glbBytes.Length)
         {
-            throw new InvalidDataException($"GLB declared length ({declaredLength}) exceeds actual length ({glbBytes.Length}).");
+            throw new InvalidDataException($"GLB 声明 长度 ({declaredLength}) 超过 实际 长度 ({glbBytes.Length})。");
         }
 
         ReadOnlySpan<byte> jsonChunk = default;
@@ -127,7 +127,7 @@ public static class GlbParser
             pos += 8;
             if (pos + chunkLen > declaredLength)
             {
-                throw new InvalidDataException($"GLB chunk (0x{chunkType:X8}, {chunkLen} bytes) exceeds file bounds.");
+                throw new InvalidDataException($"GLB chunk (0x{chunkType:X8}, {chunkLen} 字节) 超过 文件 bounds。");
             }
 
             if (chunkType == JsonChunkType)
@@ -144,7 +144,7 @@ public static class GlbParser
 
         if (jsonChunk.IsEmpty)
         {
-            throw new InvalidDataException("GLB is missing the required JSON chunk.");
+            throw new InvalidDataException("GLB 缺失 必需 JSON chunk。");
         }
 
         using JsonDocument doc = JsonDocument.Parse(Encoding.UTF8.GetString(jsonChunk));
@@ -275,7 +275,7 @@ public static class GlbParser
 
         if (primitives.Count == 0)
         {
-            throw new InvalidDataException("GLB contains no mesh primitives.");
+            throw new InvalidDataException("GLB 包含 无 网格 图元。");
         }
 
         return new GlbScene(primitives, materials, images, nodes, skins, animations);
@@ -715,7 +715,7 @@ public static class GlbParser
             5126 => 8, // FLOAT
             5123 => 4, // UNSIGNED_SHORT
             5121 => 2, // UNSIGNED_BYTE
-            _ => throw new InvalidDataException($"Unsupported TEXCOORD_0 componentType {acc.ComponentType}."),
+            _ => throw new InvalidDataException($"不支持的 TEXCOORD_0 componentType {acc.ComponentType}。"),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
         int start = bv.ByteOffset + acc.ByteOffset;
@@ -747,7 +747,7 @@ public static class GlbParser
         {
             5121 => 4, // UNSIGNED_BYTE
             5123 => 8, // UNSIGNED_SHORT
-            _ => throw new InvalidDataException($"Unsupported JOINTS_0 componentType {acc.ComponentType}."),
+            _ => throw new InvalidDataException($"不支持的 JOINTS_0 componentType {acc.ComponentType}。"),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
         int start = bv.ByteOffset + acc.ByteOffset;
@@ -779,7 +779,7 @@ public static class GlbParser
             5126 => 16, // FLOAT
             5123 => 8,  // UNSIGNED_SHORT
             5121 => 4,  // UNSIGNED_BYTE
-            _ => throw new InvalidDataException($"Unsupported WEIGHTS_0 componentType {acc.ComponentType}."),
+            _ => throw new InvalidDataException($"不支持的 WEIGHTS_0 componentType {acc.ComponentType}。"),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
         int start = bv.ByteOffset + acc.ByteOffset;
@@ -848,7 +848,7 @@ public static class GlbParser
             "VEC3" => 3,
             "VEC4" => 4,
             "MAT4" => 16,
-            _ => throw new InvalidDataException($"Unsupported animation accessor type '{acc.Type}'."),
+            _ => throw new InvalidDataException($"不支持的 动画 accessor 类型 '{acc.Type}'。"),
         };
 
         int compBytes = acc.ComponentType switch
@@ -858,7 +858,7 @@ public static class GlbParser
             5121 => 1, // UNSIGNED_BYTE
             5122 => 2, // SHORT
             5123 => 2, // UNSIGNED_SHORT
-            _ => throw new InvalidDataException($"Unsupported animation componentType {acc.ComponentType}."),
+            _ => throw new InvalidDataException($"不支持的 动画 componentType {acc.ComponentType}。"),
         };
 
         BufferViewInfo bv = bvs[acc.BufferView];
@@ -895,7 +895,7 @@ public static class GlbParser
             5121 => 1, // UNSIGNED_BYTE
             5123 => 2, // UNSIGNED_SHORT
             5125 => 4, // UNSIGNED_INT
-            _ => throw new InvalidDataException($"Unsupported index componentType {acc.ComponentType}."),
+            _ => throw new InvalidDataException($"不支持的 索引 componentType {acc.ComponentType}。"),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
         int start = bv.ByteOffset + acc.ByteOffset;

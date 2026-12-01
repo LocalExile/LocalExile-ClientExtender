@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Collections;
 using System.Globalization;
 using System.Linq.Expressions;
@@ -224,7 +224,7 @@ public static class LocalExileGatewayTransactions
                         if (invItem is not null && GetItemId(invItem) == itemId)
                         {
                             object item = GetProp<object>(invItem, "Item")
-                                ?? throw new InvalidOperationException("InventoryItem.Item was null.");
+                                ?? throw new InvalidOperationException("InventoryItem.物品 已 空。");
                             return new GatewayItemLocation(tab, StashInventoryRow, inventoryId, itemId, invItem, item, IsWorn: false);
                         }
                     }
@@ -252,7 +252,7 @@ public static class LocalExileGatewayTransactions
                     if (invItem is not null && GetItemId(invItem) == itemId)
                     {
                         object item = GetProp<object>(invItem, "Item")
-                            ?? throw new InvalidOperationException("InventoryItem.Item was null.");
+                            ?? throw new InvalidOperationException("InventoryItem.物品 已 空。");
                         bool isWorn = IsWornRow(row);
                         return new GatewayItemLocation(null, row, resolvedInvId, itemId, invItem, item, isWorn);
                     }
@@ -384,7 +384,7 @@ public static class LocalExileGatewayTransactions
         Delegate shapeDelegate = BuildShapeDelegate(playerInventories, itemCatalog, itemClrType, shapeOf);
         Type invType = playerInventories.GetType();
         MethodInfo addStackedMethod = invType.GetMethod("AddStacked", BindingFlags.Public | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("PlayerInventories.AddStacked not found.");
+            ?? throw new InvalidOperationException("未找到 PlayerInventories.AddStacked。");
         MethodInfo? fitsMethod = invType.GetMethod("Fits", BindingFlags.Public | BindingFlags.Instance);
         MethodInfo? stackAcrossMethod = invType.GetMethod("StackAcross", BindingFlags.Public | BindingFlags.Instance);
 
@@ -698,7 +698,7 @@ public static class LocalExileGatewayTransactions
         }
 
         object chargedOrbItem = LocalExileCurrencyRegistrar.CreateLiveItem(itemCatalog, chargedCurrencyDef, stackSize: 1)
-            ?? throw new InvalidOperationException($"Failed to create live item for {chargedCurrencyDef.DisplayName}.");
+            ?? throw new InvalidOperationException($"无法创建 live 物品 用于 {chargedCurrencyDef.DisplayName}。");
 
         object enchantMod = CreateGatewayItemMod(chargedOrbItem.GetType(), ItemModSectionKind.Enchant, stolenHash, stolenValues);
         SetTypedModsList(chargedOrbItem, [enchantMod]);
@@ -734,7 +734,7 @@ public static class LocalExileGatewayTransactions
             (byte X, byte Y)? freeCell = CallFreeCell(playerInventories, MainInventoryRow, 1, 1, shapeDelegate);
             if (freeCell is null)
             {
-                throw new InvalidOperationException($"No free cell for {chargedCurrencyDef.DisplayName}.");
+                throw new InvalidOperationException($"无 free 单元格 用于 {chargedCurrencyDef.DisplayName}。");
             }
 
             object addedInv = AddItemToInventory(playerInventories, MainInventoryRow, freeCell.Value.X, freeCell.Value.Y, chargedOrbItem);
@@ -1059,7 +1059,7 @@ public static class LocalExileGatewayTransactions
             {
                 if (accountStash is null)
                 {
-                    throw new InvalidOperationException($"Cannot emit stash diff for tab {tab} because accountStash is null.");
+                    throw new InvalidOperationException($"无法emit 仓库 diff 用于 tab {tab} 因为 ac数量Stash 为空。");
                 }
 
                 string tabLabel = $"0x00bf stash tab {tab}: {label}";
@@ -1071,7 +1071,7 @@ public static class LocalExileGatewayTransactions
                 {
                     if (invChangeMethod is null)
                     {
-                        throw new InvalidOperationException("InstanceItems.InventoryChange could not be resolved.");
+                        throw new InvalidOperationException("InstanceItems.InventoryChange 无法 是 已解析。");
                     }
 
                     Type stashType = accountStash.GetType();
@@ -1088,7 +1088,7 @@ public static class LocalExileGatewayTransactions
             {
                 if (invChangeMethod is null)
                 {
-                    throw new InvalidOperationException("InstanceItems.InventoryChange could not be resolved.");
+                    throw new InvalidOperationException("InstanceItems.InventoryChange 无法 是 已解析。");
                 }
 
                 uint invId = invIdMethod is not null
@@ -1269,7 +1269,7 @@ public static class LocalExileGatewayTransactions
     {
         Type invType = playerInventories.GetType();
         Type shapeType = invType.GetNestedType("Shape", BindingFlags.Public)
-            ?? throw new InvalidOperationException("PlayerInventories.Shape type not found.");
+            ?? throw new InvalidOperationException("未找到 PlayerInventories.形状 类型。");
         Type nullableShapeType = typeof(Nullable<>).MakeGenericType(shapeType);
         Type delegateType = typeof(Func<,>).MakeGenericType(itemClrType, nullableShapeType);
 
@@ -1463,7 +1463,7 @@ public static class LocalExileGatewayTransactions
         Type? modSectionType = FindCoreType(itemClrType.Assembly, "GameServer.Core.Protocol.Instance.ModSection");
         if (itemModType is null || modSectionType is null)
         {
-            throw new InvalidOperationException("GameServer.Core.Protocol.Instance.ItemMod/ModSection types not found.");
+            throw new InvalidOperationException("未找到 GameServer.Core.Protocol.实例.ItemMod/ModSection 类型。");
         }
 
         object sectionEnum = Enum.ToObject(modSectionType, (byte)section);
@@ -1475,14 +1475,14 @@ public static class LocalExileGatewayTransactions
     {
         Type itemType = item.GetType();
         PropertyInfo modsProp = itemType.GetProperty("Mods", BindingFlags.Public | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("Item.Mods property not found.");
+            ?? throw new InvalidOperationException("未找到 物品.模组 属性。");
 
         Type? itemModType = FindCoreType(itemType.Assembly, "GameServer.Core.Protocol.Instance.ItemMod")
             ?? modsProp.PropertyType.GetGenericArguments()[0];
         IList typedList = CreateTypedList(itemModType, mods);
 
         MethodInfo setter = modsProp.GetSetMethod(nonPublic: true)
-            ?? throw new InvalidOperationException("Item.Mods setter not found.");
+            ?? throw new InvalidOperationException("未找到 物品.模组 setter。");
         setter.Invoke(item, [typedList]);
     }
 
@@ -1501,7 +1501,7 @@ public static class LocalExileGatewayTransactions
     private static object CloneRecord(object record)
     {
         MethodInfo cloneMethod = record.GetType().GetMethod("<Clone>$", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new InvalidOperationException($"Type '{record.GetType().FullName}' does not expose <Clone>$.");
+            ?? throw new InvalidOperationException($"类型 '{record.GetType().FullName}' 未暴露 <Clone>$。");
         return cloneMethod.Invoke(record, null)!;
     }
 
@@ -1520,7 +1520,7 @@ public static class LocalExileGatewayTransactions
         Type catalogType = itemCatalog.GetType();
         MethodInfo createMethod = catalogType.GetMethods(BindingFlags.Public | BindingFlags.Static)
             .FirstOrDefault(m => m.Name == "Create" && m.GetParameters().Length >= 1 && m.GetParameters()[0].ParameterType == baseType.GetType())
-            ?? throw new InvalidOperationException("ItemCatalog.Create(BaseType) not found.");
+            ?? throw new InvalidOperationException("未找到 ItemCatalog.创建(BaseType)。");
 
         ParameterInfo[] ps = createMethod.GetParameters();
         object?[] args = new object?[ps.Length];

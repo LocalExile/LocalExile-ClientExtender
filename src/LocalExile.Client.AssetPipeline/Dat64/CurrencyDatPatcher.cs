@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Text;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
@@ -343,7 +343,7 @@ public static class CurrencyDatPatcher
         ArgumentNullException.ThrowIfNull(specs);
         if (specs.Count == 0)
         {
-            throw new ArgumentException("At least one CurrencyItemPatchSpec is required.", nameof(specs));
+            throw new ArgumentException("需要 至少一个 CurrencyItemPatchSpec。", nameof(specs));
         }
 
         Dat64Table baseItemTypes = Dat64Table.Parse(stockBaseItemTypes);
@@ -401,18 +401,18 @@ public static class CurrencyDatPatcher
 
             if (!usedBitIds.Add(spec.BaseItemTypeId))
             {
-                throw new InvalidOperationException($"BaseItemTypes.datc64 already contains Id '{spec.BaseItemTypeId}'.");
+                throw new InvalidOperationException($"BaseItemTypes.datc64 已 包含 Id '{spec.BaseItemTypeId}'。");
             }
 
             uint hash32 = spec.BaseItemHash32;
             if (!usedBitHash32s.Add(hash32))
             {
-                throw new InvalidOperationException($"BaseItemTypes.datc64 HASH32 collision (0x{hash32:X8}) for '{spec.BaseItemTypeId}'.");
+                throw new InvalidOperationException($"BaseItemTypes.datc64 HASH32 碰撞 (0x{hash32:X8}) 用于 '{spec.BaseItemTypeId}'。");
             }
 
             if (!usedIviIds.Add(spec.VisualIdentityId))
             {
-                throw new InvalidOperationException($"ItemVisualIdentity.datc64 already contains Id '{spec.VisualIdentityId}'.");
+                throw new InvalidOperationException($"ItemVisualIdentity.datc64 已 包含 Id '{spec.VisualIdentityId}'。");
             }
 
             ushort hash16;
@@ -421,13 +421,13 @@ public static class CurrencyDatPatcher
                 hash16 = spec.VisualIdentityHash16.Value;
                 if (hash16 == 0)
                 {
-                    throw new ArgumentException($"ItemVisualIdentity.HASH16 cannot be 0 for '{spec.VisualIdentityId}'.");
+                    throw new ArgumentException($"ItemVisualIdentity.HASH16 不能为 0 用于 '{spec.VisualIdentityId}'。");
                 }
 
                 if (!usedIviHash16s.Add(hash16))
                 {
                     throw new InvalidOperationException(
-                        $"ItemVisualIdentity.datc64 HASH16 collision (0x{hash16:X4}) for '{spec.VisualIdentityId}'.");
+                        $"ItemVisualIdentity.datc64 HASH16 碰撞 (0x{hash16:X4}) 用于 '{spec.VisualIdentityId}'。");
                 }
             }
             else
@@ -514,7 +514,7 @@ public static class CurrencyDatPatcher
         {
             if (!usedCurBitKeys.Add((ulong)newBitRowIndex))
             {
-                throw new InvalidOperationException($"CurrencyItems.datc64 already references BaseItemTypes row {newBitRowIndex}.");
+                throw new InvalidOperationException($"CurrencyItems.datc64 已 引用 BaseItemTypes 行 {newBitRowIndex}。");
             }
 
             int templateBitRow = bitRowById.TryGetValue(spec.TemplateBaseItemTypeId, out int foundBit) && foundBit < baseItemTypes.RowCount
@@ -532,7 +532,7 @@ public static class CurrencyDatPatcher
                 if (!bitRowById.TryGetValue(spec.FullStackBaseItemTypeId, out int fsRow))
                 {
                     throw new InvalidOperationException(
-                        $"FullStackBaseItemTypeId '{spec.FullStackBaseItemTypeId}' not found in BaseItemTypes.");
+                        $"FullStackBaseItemTypeId '{spec.FullStackBaseItemTypeId}' 未找到 在 BaseItemTypes。");
                 }
 
                 fullStackRow = (ulong)fsRow;
@@ -656,43 +656,43 @@ public static class CurrencyDatPatcher
             // 1. BaseItemTypes field checks
             if (!string.Equals(baseItemTypes.ReadString(bitRow, BitIdOffset), spec.BaseItemTypeId, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}].Id mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}].Id 不匹配。");
             }
 
             if (baseItemTypes.ReadForeignRow(bitRow, BitItemClassOffset) != spec.ItemClassRow)
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}].ItemClassesKey mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}].ItemClassesKey 不匹配。");
             }
 
             if (baseItemTypes.ReadInt32(bitRow, BitWidthOffset) != spec.Width ||
                 baseItemTypes.ReadInt32(bitRow, BitHeightOffset) != spec.Height)
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}] Width/Height mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}] 宽度/高度 不匹配。");
             }
 
             if (!string.Equals(baseItemTypes.ReadString(bitRow, BitNameOffset), spec.DisplayName, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}].Name mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}].名称 不匹配。");
             }
 
             if (!string.Equals(baseItemTypes.ReadString(bitRow, BitInheritsFromOffset), spec.InheritsFrom, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}].InheritsFrom mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}].InheritsFrom 不匹配。");
             }
 
             if (baseItemTypes.ReadForeignRow(bitRow, BitItemVisualIdentityOffset) != (ulong)iviRow)
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}].ItemVisualIdentity mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}].ItemVisualIdentity 不匹配。");
             }
 
             if (baseItemTypes.ReadUInt32(bitRow, BitHash32Offset) != entry.BaseItemHash32)
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}].HASH32 mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}].HASH32 不匹配。");
             }
 
             if (!baseItemTypes.ReadForeignRowArray(bitRow, BitTagsKeysOffset).SequenceEqual(spec.TagsKeys))
             {
-                throw new InvalidDataException($"BaseItemTypes[{bitRow}].TagsKeys mismatch.");
+                throw new InvalidDataException($"BaseItemTypes[{bitRow}].TagsKeys 不匹配。");
             }
 
             // Global BaseItemTypes Id & HASH32 uniqueness
@@ -701,12 +701,12 @@ public static class CurrencyDatPatcher
                 if (r == bitRow) continue;
                 if (string.Equals(baseItemTypes.ReadString(r, BitIdOffset), spec.BaseItemTypeId, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidDataException($"Duplicate BaseItemTypes.Id '{spec.BaseItemTypeId}' at row {r}.");
+                    throw new InvalidDataException($"重复的 BaseItemTypes.Id '{spec.BaseItemTypeId}' 在 行 {r}。");
                 }
 
                 if (baseItemTypes.ReadUInt32(r, BitHash32Offset) == entry.BaseItemHash32)
                 {
-                    throw new InvalidDataException($"Duplicate BaseItemTypes.HASH32 0x{entry.BaseItemHash32:X8} at row {r}.");
+                    throw new InvalidDataException($"重复的 BaseItemTypes.HASH32 0x{entry.BaseItemHash32:X8} 在 行 {r}。");
                 }
             }
 
@@ -715,23 +715,23 @@ public static class CurrencyDatPatcher
             // 2. ItemVisualIdentity field checks
             if (!string.Equals(itemVisualIdentity.ReadString(iviRow, IviIdOffset), spec.VisualIdentityId, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].Id mismatch.");
+                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].Id 不匹配。");
             }
 
             if (!string.Equals(itemVisualIdentity.ReadString(iviRow, IviDdsFileOffset), spec.IconDdsPath, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].DDSFile mismatch.");
+                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].DDSFile 不匹配。");
             }
 
             if (!string.Equals(itemVisualIdentity.ReadString(iviRow, IviAoFileOffset), spec.AoFile, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].AOFile mismatch.");
+                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].AOFile 不匹配。");
             }
 
             ushort actualHash16 = itemVisualIdentity.ReadUInt16(iviRow, IviHash16Offset);
             if (actualHash16 == 0 || actualHash16 != entry.VisualIdentityHash16)
             {
-                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].HASH16 mismatch (expected 0x{entry.VisualIdentityHash16:X4}, got 0x{actualHash16:X4}).");
+                throw new InvalidDataException($"ItemVisualIdentity[{iviRow}].HASH16 不匹配 (预期 0x{entry.VisualIdentityHash16:X4}, 实际为 0x{actualHash16:X4})。");
             }
 
             // Global ItemVisualIdentity Id & HASH16 uniqueness
@@ -740,12 +740,12 @@ public static class CurrencyDatPatcher
                 if (r == iviRow) continue;
                 if (string.Equals(itemVisualIdentity.ReadString(r, IviIdOffset), spec.VisualIdentityId, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidDataException($"Duplicate ItemVisualIdentity.Id '{spec.VisualIdentityId}' at row {r}.");
+                    throw new InvalidDataException($"重复的 ItemVisualIdentity.Id '{spec.VisualIdentityId}' 在 行 {r}。");
                 }
 
                 if (itemVisualIdentity.ReadUInt16(r, IviHash16Offset) == entry.VisualIdentityHash16)
                 {
-                    throw new InvalidDataException($"Duplicate ItemVisualIdentity.HASH16 0x{entry.VisualIdentityHash16:X4} at row {r}.");
+                    throw new InvalidDataException($"重复的 ItemVisualIdentity.HASH16 0x{entry.VisualIdentityHash16:X4} 在 行 {r}。");
                 }
             }
 
@@ -754,37 +754,37 @@ public static class CurrencyDatPatcher
             // 3. CurrencyItems field checks
             if (currencyItems.ReadForeignRow(curRow, CurBaseItemTypesKeyOffset) != (ulong)bitRow)
             {
-                throw new InvalidDataException($"CurrencyItems[{curRow}].BaseItemTypesKey mismatch.");
+                throw new InvalidDataException($"CurrencyItems[{curRow}].BaseItemTypesKey 不匹配。");
             }
 
             if (currencyItems.ReadInt32(curRow, CurStackSizeOffset) != spec.StackSize)
             {
-                throw new InvalidDataException($"CurrencyItems[{curRow}].StackSize mismatch.");
+                throw new InvalidDataException($"CurrencyItems[{curRow}].StackSize 不匹配。");
             }
 
             if (currencyItems.ReadInt32(curRow, CurCurrencyUseTypeOffset) != spec.CurrencyUseType)
             {
-                throw new InvalidDataException($"CurrencyItems[{curRow}].CurrencyUseType mismatch.");
+                throw new InvalidDataException($"CurrencyItems[{curRow}].CurrencyUseType 不匹配。");
             }
 
             if (!string.Equals(currencyItems.ReadString(curRow, CurActionOffset), spec.Action, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"CurrencyItems[{curRow}].Action mismatch.");
+                throw new InvalidDataException($"CurrencyItems[{curRow}].Action 不匹配。");
             }
 
             if (!string.Equals(currencyItems.ReadString(curRow, CurDirectionsOffset), spec.Directions, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"CurrencyItems[{curRow}].Directions mismatch.");
+                throw new InvalidDataException($"CurrencyItems[{curRow}].Directions 不匹配。");
             }
 
             if (!string.Equals(currencyItems.ReadString(curRow, CurDescriptionOffset), spec.Description, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"CurrencyItems[{curRow}].Description mismatch.");
+                throw new InvalidDataException($"CurrencyItems[{curRow}].Description 不匹配。");
             }
 
             if (currencyItems.ReadInt32(curRow, CurCurrencyTabStackSizeOffset) != spec.CurrencyTabStackSize)
             {
-                throw new InvalidDataException($"CurrencyItems[{curRow}].CurrencyTab_StackSize mismatch.");
+                throw new InvalidDataException($"CurrencyItems[{curRow}].CurrencyTab_StackSize 不匹配。");
             }
 
             ulong? actualFullStack = currencyItems.ReadForeignRow(curRow, CurFullStackBaseItemOffset);
@@ -792,7 +792,7 @@ public static class CurrencyDatPatcher
             {
                 if (actualFullStack.HasValue)
                 {
-                    throw new InvalidDataException($"CurrencyItems[{curRow}].FullStack_BaseItemTypesKey expected NULL, got {actualFullStack.Value}.");
+                    throw new InvalidDataException($"CurrencyItems[{curRow}].FullStack_BaseItemTypesKey 预期为 空，实际为 {actualFullStack.Value}。");
                 }
             }
             else
@@ -800,7 +800,7 @@ public static class CurrencyDatPatcher
                 int expectedFullStackRow = baseItemTypes.FindRowByString(BitIdOffset, spec.FullStackBaseItemTypeId, StringComparison.OrdinalIgnoreCase);
                 if (expectedFullStackRow < 0 || actualFullStack != (ulong)expectedFullStackRow)
                 {
-                    throw new InvalidDataException($"CurrencyItems[{curRow}].FullStack_BaseItemTypesKey mismatch.");
+                    throw new InvalidDataException($"CurrencyItems[{curRow}].FullStack_BaseItemTypesKey 不匹配。");
                 }
             }
 
@@ -810,7 +810,7 @@ public static class CurrencyDatPatcher
                 if (r == curRow) continue;
                 if (currencyItems.ReadForeignRow(r, CurBaseItemTypesKeyOffset) == (ulong)bitRow)
                 {
-                    throw new InvalidDataException($"Duplicate CurrencyItems.BaseItemTypesKey {bitRow} at row {r}.");
+                    throw new InvalidDataException($"重复的 CurrencyItems.BaseItemTypesKey {bitRow} 在 行 {r}。");
                 }
             }
 
@@ -839,7 +839,7 @@ public static class CurrencyDatPatcher
                 if (table.ReadUInt64(r, colOffset) > 0 && table.ReadUInt64(r, colOffset + 8) == varOffset)
                 {
                     throw new InvalidDataException(
-                        $"{tableName}[{appendedRow}] foreignrow[] at offset {colOffset} aliases row {r} variable offset 0x{varOffset:X}; in-place foreignrow[] resolution would crash PoE 3.29.");
+                        $"{tableName}[{appendedRow}] foreignrow[] 在 偏移 {colOffset} aliases 行 {r} variable 偏移 0x{varOffset:X}; 在-place foreignrow[] resolution 将 crash PoE 3.29。");
                 }
             }
         }
@@ -850,32 +850,32 @@ public static class CurrencyDatPatcher
         ArgumentNullException.ThrowIfNull(spec);
         if (string.IsNullOrWhiteSpace(spec.BaseItemTypeId))
         {
-            throw new ArgumentException("BaseItemTypeId is required.", nameof(spec));
+            throw new ArgumentException("需要 BaseItemTypeId。", nameof(spec));
         }
 
         if (string.IsNullOrWhiteSpace(spec.DisplayName))
         {
-            throw new ArgumentException("DisplayName is required.", nameof(spec));
+            throw new ArgumentException("需要 DisplayName。", nameof(spec));
         }
 
         if (string.IsNullOrWhiteSpace(spec.VisualIdentityId))
         {
-            throw new ArgumentException("VisualIdentityId is required.", nameof(spec));
+            throw new ArgumentException("需要 VisualIdentityId。", nameof(spec));
         }
 
         if (string.IsNullOrWhiteSpace(spec.IconDdsPath))
         {
-            throw new ArgumentException("IconDdsPath is required.", nameof(spec));
+            throw new ArgumentException("需要 IconDdsPath。", nameof(spec));
         }
 
         if (spec.Width <= 0 || spec.Height <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(spec), "Width and Height must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(spec), "宽度 和 高度 必须为 正数。");
         }
 
         if (spec.StackSize <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(spec), "StackSize must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(spec), "StackSize 必须为 正数。");
         }
     }
 
@@ -891,7 +891,7 @@ public static class CurrencyDatPatcher
             }
         }
 
-        throw new InvalidOperationException("Exhausted all 16-bit ItemVisualIdentity.HASH16 values.");
+        throw new InvalidOperationException("Exhausted 全部 16-位 ItemVisualIdentity.HASH16 值。");
     }
 
     private static int FindCurrencyRowByBaseItemRow(Dat64Table currencyItems, ulong baseItemRow)
@@ -912,7 +912,7 @@ public static class CurrencyDatPatcher
         if (table.RowStride != expectedStride)
         {
             throw new InvalidDataException(
-                $"{tableName} stride mismatch: expected {expectedStride} bytes (3.29.3d), got {table.RowStride} bytes.");
+                $"{tableName} stride 不匹配: 预期为 {expectedStride} 字节 (3.29.3d)，实际为 {table.RowStride} 字节。");
         }
     }
 }

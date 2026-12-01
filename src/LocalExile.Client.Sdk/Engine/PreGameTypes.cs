@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Text;
 
 namespace LocalExile.Client.Sdk.Engine;
@@ -71,7 +71,7 @@ public sealed class CharacterCreateContext
         bool isNew = !_options.ContainsKey(trimmedKey);
         if (isNew && _options.Count >= MaxOptionCount)
         {
-            throw new InvalidOperationException($"Cannot add option '{trimmedKey}': exceeds maximum of {MaxOptionCount} character creation options.");
+            throw new InvalidOperationException($"无法add 选项 '{trimmedKey}': 超过 最大 的 {MaxOptionCount} 字符 creation 选项。");
         }
 
         bool hadPrev = _options.TryGetValue(trimmedKey, out string? prevValue);
@@ -90,7 +90,7 @@ public sealed class CharacterCreateContext
             }
 
             throw new InvalidOperationException(
-                $"Setting option '{trimmedKey}' would exceed the {MaxOptionChars}-character start-state option limit ({tail.Length} chars).");
+                $"Setting 选项 '{trimmedKey}' 将 超过 {MaxOptionChars}-字符 启动-状态 选项 限制 ({tail.Length} chars)。");
         }
     }
 
@@ -123,7 +123,7 @@ public sealed class CharacterCreateContext
         string tail = FormatOptionsTail(_options);
         if (tail.Length > MaxOptionChars)
         {
-            throw new InvalidOperationException($"Formatted character creation options exceed {MaxOptionChars} characters.");
+            throw new InvalidOperationException($"Formatted 字符 creation 选项 超过 {MaxOptionChars} 字符。");
         }
 
         return string.Concat(BaseStartState, OptionDelimiter, tail);
@@ -221,7 +221,7 @@ public sealed class CharacterCreateContext
     {
         if (key.Length is 0 or > 64)
         {
-            throw new ArgumentException("Option key must be between 1 and 64 characters.", nameof(key));
+            throw new ArgumentException("选项 键 必须为 在…之间 1 和 64 字符。", nameof(key));
         }
 
         foreach (char c in key)
@@ -232,7 +232,7 @@ public sealed class CharacterCreateContext
                 || c is '_' or '-' or '.';
             if (!valid)
             {
-                throw new ArgumentException($"Option key '{key}' contains invalid character '{c}'. Use ASCII letters, digits, '_', '-', or '.'.", nameof(key));
+                throw new ArgumentException($"选项 键 '{key}' 包含 无效的 字符 '{c}'. Use ASCII letters, digits, '_', '-', 或 '.'。", nameof(key));
             }
         }
     }
@@ -243,7 +243,7 @@ public sealed class CharacterCreateContext
         {
             if (char.IsControl(c))
             {
-                throw new ArgumentException("Option value must not contain control characters.", nameof(value));
+                throw new ArgumentException("选项 值 必须 不 包含 控件 字符。", nameof(value));
             }
         }
     }

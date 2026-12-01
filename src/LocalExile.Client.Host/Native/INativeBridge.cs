@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -49,15 +49,15 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Installs a pre/post inline hook chain callback on a named verified symbol.</summary>
     ulong InstallInlineHookChain(string symbolName, HookPhase phase, int priority, Action<HookContext> callback) =>
-        throw new NotSupportedException("Hook chains are not supported by this bridge.");
+        throw new NotSupportedException("钩子 链s 不受支持 由 此 桥接。");
 
     /// <summary>Installs a pre/post inline hook chain callback at an explicit address.</summary>
     ulong InstallInlineHookChainAt(nint address, string? expectedBytesHex, HookPhase phase, int priority, Action<HookContext> callback) =>
-        throw new NotSupportedException("Hook chains are not supported by this bridge.");
+        throw new NotSupportedException("钩子 链s 不受支持 由 此 桥接。");
 
     /// <summary>Installs a pre/post vtable hook chain callback on a vtable slot.</summary>
     ulong InstallVtableHookChain(nint vtableAddress, uint slotIndex, HookPhase phase, int priority, Action<HookContext> callback) =>
-        throw new NotSupportedException("Hook chains are not supported by this bridge.");
+        throw new NotSupportedException("钩子 链s 不受支持 由 此 桥接。");
 
     /// <summary>Removes an installed hook by handle.</summary>
     bool RemoveHook(ulong hookHandle);
@@ -73,7 +73,7 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Invokes a native address with up to 8 mixed integer/float arguments inside the SEH/C++ exception wall.</summary>
     NativeCallResult InvokeNativeEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false) =>
-        throw new NotSupportedException("Extended native calls are not supported by this bridge.");
+        throw new NotSupportedException("Extended 原生 调用s 不受支持 由 此 桥接。");
 
     /// <summary>Registers a per-frame callback executed on the game thread.</summary>
     IDisposable RegisterFrameCallback(Action<float> onFrame);
@@ -699,7 +699,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             byte[] buf = new byte[count];
             if (!TryRead(buf))
             {
-                throw new EndOfStreamException($"Failed to read {count} byte(s) from native packet stream.");
+                throw new EndOfStreamException($"无法读取 {count} 字节(s) 来自 原生 数据包 流。");
             }
 
             return buf;
@@ -710,7 +710,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             Span<byte> buf = stackalloc byte[Unsafe.SizeOf<T>()];
             if (!TryRead(buf))
             {
-                throw new EndOfStreamException($"Failed to read {typeof(T).Name} ({buf.Length} bytes) from native packet stream.");
+                throw new EndOfStreamException($"无法读取 {typeof(T).Name} ({buf.Length} 字节) 来自 原生 数据包 流。");
             }
 
             return MemoryMarshal.Read<T>(buf);
@@ -793,7 +793,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         _table = (NmAbiTable*)abiTablePtr;
         if (_table->StructSize < (uint)sizeof(NmAbiTable) || _table->AbiVersion != NativeShimConstants.AbiVersion)
         {
-            throw new InvalidOperationException($"Unsupported native shim ABI version 0x{_table->AbiVersion:X8} (expected 0x{NativeShimConstants.AbiVersion:X8}).");
+            throw new InvalidOperationException($"不支持的 原生 shim ABI 版本 0x{_table->AbiVersion:X8} (预期 0x{NativeShimConstants.AbiVersion:X8})。");
         }
 
         NmHostInfo info = default;
@@ -901,7 +901,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         trampoline = nint.Zero;
         if (_table->InstallInlineHook is null)
         {
-            throw new NotSupportedException("Native shim does not expose install_inline_hook.");
+            throw new NotSupportedException("原生 shim 未暴露 install_inline_hook。");
         }
 
         byte[] utf8 = ToNullTerminatedUtf8(symbolName);
@@ -922,7 +922,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         originalSlot = nint.Zero;
         if (_table->InstallVtableHook is null)
         {
-            throw new NotSupportedException("Native shim does not expose install_vtable_hook.");
+            throw new NotSupportedException("原生 shim 未暴露 install_vtable_hook。");
         }
 
         void* orig = null;
@@ -940,7 +940,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(callback);
         if (_table->InstallInlineChainHookSym is null)
         {
-            throw new NotSupportedException("Native shim does not expose install_inline_chain_hook_sym.");
+            throw new NotSupportedException("原生 shim 未暴露 install_inline_链_hook_sym。");
         }
 
         var wrapper = new HookChainWrapper(callback);
@@ -973,12 +973,12 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(callback);
         if (address == nint.Zero)
         {
-            throw new ArgumentException("Cannot install hook chain at null address.", nameof(address));
+            throw new ArgumentException("无法安装 钩子 链 在 空 地址。", nameof(address));
         }
 
         if (_table->InstallInlineChainHook is null)
         {
-            throw new NotSupportedException("Native shim does not expose install_inline_chain_hook.");
+            throw new NotSupportedException("原生 shim 未暴露 install_inline_链_hook。");
         }
 
         var wrapper = new HookChainWrapper(callback);
@@ -1012,12 +1012,12 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(callback);
         if (vtableAddress == nint.Zero)
         {
-            throw new ArgumentException("Cannot install vtable hook chain at null vtable.", nameof(vtableAddress));
+            throw new ArgumentException("无法安装 虚表 钩子 链 在 空 虚表。", nameof(vtableAddress));
         }
 
         if (_table->InstallVtableChainHook is null)
         {
-            throw new NotSupportedException("Native shim does not expose install_vtable_chain_hook.");
+            throw new NotSupportedException("原生 shim 未暴露 install_vtable_链_hook。");
         }
 
         var wrapper = new HookChainWrapper(callback);
@@ -1063,7 +1063,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (address == nint.Zero)
         {
-            throw new ArgumentException("Cannot read from null address.", nameof(address));
+            throw new ArgumentException("无法读取 来自 空 地址。", nameof(address));
         }
 
         new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
@@ -1074,7 +1074,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (address == nint.Zero)
         {
-            throw new ArgumentException("Cannot write to null address.", nameof(address));
+            throw new ArgumentException("无法写入 到 空 地址。", nameof(address));
         }
 
         data.CopyTo(new Span<byte>((void*)address, data.Length));
@@ -1085,19 +1085,19 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (!ResolveSymbol(symbolName, out _, out nint address))
         {
-            throw new KeyNotFoundException($"Verified symbol '{symbolName}' was not found in the native shim.");
+            throw new KeyNotFoundException($"未找到 已验证 符号 '{symbolName}'。");
         }
 
         if (args.Length > 8)
         {
-            throw new ArgumentOutOfRangeException(nameof(args), "Native calls support at most 8 arguments.");
+            throw new ArgumentOutOfRangeException(nameof(args), "原生 调用s 辅助 至多 8 参数。");
         }
 
         if (args.Length > 4 || _table->CallGuarded is null)
         {
             if (_table->CallNativeGuarded is null)
             {
-                throw new NotSupportedException("Native shim does not expose call_native_guarded.");
+                throw new NotSupportedException("原生 shim 未暴露 调用_native_guarded。");
             }
 
             Span<NativeCallArgument> callArgs = stackalloc NativeCallArgument[args.Length];
@@ -1125,7 +1125,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         if (status == NmStatus.ErrGameException)
         {
             throw new InvalidOperationException(
-                $"Native call '{symbolName}' threw native exception 0x{exInfo.ExceptionCode:X8} at 0x{exInfo.ExceptionAddress:X}: {exInfo.GetMessage()}");
+                $"原生 调用 '{symbolName}' 抛出 原生 异常 0x{exInfo.ExceptionCode:X8} 在 0x{exInfo.ExceptionAddress:X}: {exInfo.GetMessage()}");
         }
 
         EnsureOk(status, $"InvokeNative({symbolName})");
@@ -1137,17 +1137,17 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (targetAddress == nint.Zero)
         {
-            throw new ArgumentException("Cannot invoke null target address.", nameof(targetAddress));
+            throw new ArgumentException("无法invoke 空 目标 地址。", nameof(targetAddress));
         }
 
         if (args.Length > 8)
         {
-            throw new ArgumentOutOfRangeException(nameof(args), "Win64 guarded native calls support at most 8 arguments.");
+            throw new ArgumentOutOfRangeException(nameof(args), "Win64 guarded 原生 调用s 辅助 至多 8 参数。");
         }
 
         if (_table->CallNativeGuarded is null)
         {
-            throw new NotSupportedException("Native shim does not expose call_native_guarded.");
+            throw new NotSupportedException("原生 shim 未暴露 调用_native_guarded。");
         }
 
         NmNativeCallDesc desc = default;
@@ -1172,7 +1172,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         if (status == NmStatus.ErrGameException)
         {
             throw new InvalidOperationException(
-                $"Native call 0x{(ulong)targetAddress:X} threw native exception 0x{exInfo.ExceptionCode:X8} at 0x{exInfo.ExceptionAddress:X}: {exInfo.GetMessage()}");
+                $"原生 调用 0x{(ulong)targetAddress:X} 抛出 原生 异常 0x{exInfo.ExceptionCode:X8} 在 0x{exInfo.ExceptionAddress:X}: {exInfo.GetMessage()}");
         }
 
         EnsureOk(status, $"InvokeNativeEx(0x{(ulong)targetAddress:X})");
@@ -1495,7 +1495,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (_table->SendRulesetPacket is null)
         {
-            throw new NotSupportedException("Native shim does not expose send_ruleset_packet.");
+            throw new NotSupportedException("原生 shim 未暴露 send_规则集_packet。");
         }
 
         fixed (byte* pData = payload)
@@ -1544,7 +1544,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (_table->SendChatLine is null)
         {
-            throw new NotSupportedException("Native shim does not expose send_chat_line.");
+            throw new NotSupportedException("原生 shim 未暴露 send_chat_line。");
         }
 
         byte[] utf8 = ToNullTerminatedUtf8(text);
@@ -1671,7 +1671,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (payload.Length > 65536)
         {
-            throw new ArgumentOutOfRangeException(nameof(payload), payload.Length, "Raw packet payload exceeds 65536 bytes.");
+            throw new ArgumentOutOfRangeException(nameof(payload), payload.Length, "Raw 数据包 载荷 超过 65536 字节。");
         }
 
         if (_table->SendRawPacket is null)
@@ -5672,7 +5672,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         {
             if (seg == "..")
             {
-                throw new ArgumentException($"Virtual path '{virtualPath}' contains forbidden '..' traversal segment.", nameof(virtualPath));
+                throw new ArgumentException($"Virtual 路径 '{virtualPath}' 包含 禁止 '..' traversal segment。", nameof(virtualPath));
             }
         }
 
@@ -5698,14 +5698,14 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         if (status == NmStatus.ErrInvalidArg)
         {
             throw new ArgumentException(
-                $"Native shim call {operation} rejected invalid metadata path '{metadataPath}': expected an extensionless .ot metadata path (optional .ot suffix) or bare GEAL function name; non-.ot asset extensions (such as .ao or .epk) are not valid object types.",
+                $"原生 shim 调用 {operation} rejected 无效的 metadata 路径 '{metadataPath}': 预期 extensionless .ot metadata 路径 (可选 .ot suffix) 或 bare GEAL 函数 名称; non-.ot asset 扩展 (例如 .ao 或 .epk) 不是 有效 对象 类型。",
                 paramName);
         }
 
         if (status == NmStatus.ErrNotFound)
         {
             throw new FileNotFoundException(
-                $"Native shim call {operation} could not locate object type metadata '{metadataPath}' (or target entity) in the active file overlay or game bundles.",
+                $"原生 shim 调用 {operation} 无法 locate 对象 类型 metadata '{metadataPath}' (或 目标 entity) 在 活动 文件 overlay 或 游戏 bundles。",
                 metadataPath);
         }
 
@@ -5716,7 +5716,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     {
         if (status != NmStatus.Ok)
         {
-            throw new InvalidOperationException($"Native shim call {operation} failed with status {status} ({(int)status}).");
+            throw new InvalidOperationException($"原生 shim 调用 {operation} 失败 带有 status {status} ({(int)status})。");
         }
     }
 }

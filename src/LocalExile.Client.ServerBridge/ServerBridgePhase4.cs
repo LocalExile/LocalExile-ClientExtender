@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Protocol;
 
@@ -878,12 +878,12 @@ internal sealed class ClientPhase4Session(ClientSession session, ClientBridgeHos
         ArgumentException.ThrowIfNullOrWhiteSpace(pathOrEvent);
         if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
         {
-            throw new ArgumentOutOfRangeException(nameof(x), "Spatial audio coordinates must be finite numbers.");
+            throw new ArgumentOutOfRangeException(nameof(x), "Spatial 音频 coordinates 必须为 有限 数量s。");
         }
 
         if (!float.IsFinite(maxDistance) || maxDistance <= 0f)
         {
-            throw new ArgumentOutOfRangeException(nameof(maxDistance), "Spatial audio maxDistance must be a finite positive number.");
+            throw new ArgumentOutOfRangeException(nameof(maxDistance), "Spatial 音频 maxDistance 必须为 有限 正数 数量。");
         }
 
         float clampedVol = Math.Clamp(float.IsNaN(volume) ? 0f : volume, 0f, 1f);
@@ -907,12 +907,12 @@ internal sealed class ClientPhase4Session(ClientSession session, ClientBridgeHos
     {
         if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
         {
-            throw new ArgumentOutOfRangeException(nameof(x), "Spatial audio coordinates must be finite numbers.");
+            throw new ArgumentOutOfRangeException(nameof(x), "Spatial 音频 coordinates 必须为 有限 数量s。");
         }
 
         if (!float.IsFinite(maxDistance) || maxDistance <= 0f)
         {
-            throw new ArgumentOutOfRangeException(nameof(maxDistance), "Spatial audio maxDistance must be a finite positive number.");
+            throw new ArgumentOutOfRangeException(nameof(maxDistance), "Spatial 音频 maxDistance 必须为 有限 正数 数量。");
         }
 
         return session.QueueOrSendSystemMessageAsync(
@@ -934,12 +934,12 @@ internal sealed class ClientPhase4Session(ClientSession session, ClientBridgeHos
         ArgumentException.ThrowIfNullOrWhiteSpace(metadataPath);
         if (!float.IsFinite(rotationRadians))
         {
-            throw new ArgumentOutOfRangeException(nameof(rotationRadians), "Rotation must be a finite number.");
+            throw new ArgumentOutOfRangeException(nameof(rotationRadians), "旋转 必须为 有限 数量。");
         }
 
         if (!float.IsFinite(scale) || scale <= 0f)
         {
-            throw new ArgumentOutOfRangeException(nameof(scale), "Scale must be a finite positive number.");
+            throw new ArgumentOutOfRangeException(nameof(scale), "缩放 必须为 有限 正数 数量。");
         }
 
         return ExecuteQueryAsync(
@@ -1078,7 +1078,7 @@ internal sealed class ClientPhase4Session(ClientSession session, ClientBridgeHos
     {
         if (_closed || session.IsClosed)
         {
-            throw new OperationCanceledException($"Client session '{session.ConnectionId}' is closed.");
+            throw new OperationCanceledException($"客户端 会话 '{session.ConnectionId}' 已关闭。");
         }
 
         string requestId = $"{prefix}-{_sessionNonce}-{Interlocked.Increment(ref _nextRequestSeq)}";
@@ -1118,7 +1118,7 @@ internal sealed class ClientPhase4Session(ClientSession session, ClientBridgeHos
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        throw new TimeoutException($"Timed out waiting for client response to {operationName} after {timeout.TotalMilliseconds:F0} ms.");
+        throw new TimeoutException($"超时 waiting 用于 客户端 response 到 {operationName} 之后 {timeout.TotalMilliseconds:F0} ms。");
     }
 
     private static void CancelPending<T>(ConcurrentDictionary<string, TaskCompletionSource<T>> map)

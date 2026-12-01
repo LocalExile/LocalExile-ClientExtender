@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
 using OozSharp;
@@ -39,7 +39,7 @@ public sealed class Bundles2Reader : IDisposable
         string indexPath = Path.Combine(clientDirectory, "Bundles2", "_.index.bin");
         if (!File.Exists(indexPath))
         {
-            throw new FileNotFoundException($"PoE Bundles2 index not found at '{indexPath}'.", indexPath);
+            throw new FileNotFoundException($"PoE Bundles2 索引 未找到 在 '{indexPath}'。", indexPath);
         }
 
         string? resolvedWorker = oozWorkerScript ?? DiscoverOozWorker(clientDirectory);
@@ -123,7 +123,7 @@ public sealed class Bundles2Reader : IDisposable
     {
         if (!TryReadFile(virtualPath, out byte[] data))
         {
-            throw new FileNotFoundException($"File '{virtualPath}' not found in PoE Bundles2 index.", virtualPath);
+            throw new FileNotFoundException($"文件 '{virtualPath}' 未找到 在 PoE Bundles2 索引。", virtualPath);
         }
 
         return data;
@@ -190,7 +190,7 @@ public sealed class Bundles2Reader : IDisposable
 
         if (destOffset != sliceSize)
         {
-            throw new InvalidDataException($"Bundle slice incomplete: wrote {destOffset} of {sliceSize} bytes.");
+            throw new InvalidDataException($"Bundle 切片 不完整: wrote {destOffset} 的 {sliceSize} 字节。");
         }
 
         return result;
@@ -241,7 +241,7 @@ public sealed class Bundles2Reader : IDisposable
             ReadExactly(_fromWorker!, payload);
             if (status != 0)
             {
-                throw new InvalidDataException($"ooz_worker error: {Encoding.UTF8.GetString(payload)}");
+                throw new InvalidDataException($"ooz_worker 错误: {Encoding.UTF8.GetString(payload)}");
             }
 
             return payload;
@@ -257,7 +257,7 @@ public sealed class Bundles2Reader : IDisposable
             if (string.IsNullOrEmpty(oozWorkerScript) || !File.Exists(oozWorkerScript))
             {
                 throw new InvalidOperationException(
-                    "Oodle chunk requires Selkie/Leviathan support; supply pre-extracted Data/*.datc64 or LocalExile Tools/ooz/ooz_worker.mjs.");
+                    "Oodle chunk 需要 Selkie/Leviathan 辅助; supply pre-extracted 数据/*.datc64 或 LocalExile Tools/ooz/ooz_worker.mjs。");
             }
 
             var psi = new ProcessStartInfo
@@ -271,7 +271,7 @@ public sealed class Bundles2Reader : IDisposable
             };
             psi.ArgumentList.Add(oozWorkerScript);
 
-            _nodeProcess = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start node ooz_worker.");
+            _nodeProcess = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 node ooz_worker。");
             _toWorker = _nodeProcess.StandardInput.BaseStream;
             _fromWorker = _nodeProcess.StandardOutput.BaseStream;
         }
@@ -284,7 +284,7 @@ public sealed class Bundles2Reader : IDisposable
                 int n = stream.Read(buffer[offset..]);
                 if (n == 0)
                 {
-                    throw new EndOfStreamException("ooz_worker closed stdout unexpectedly.");
+                    throw new EndOfStreamException("ooz_worker 关闭 stdout unexpectedly。");
                 }
 
                 offset += n;

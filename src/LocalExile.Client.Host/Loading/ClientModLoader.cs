@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
@@ -434,7 +434,7 @@ public sealed class ClientModLoader : IDisposable
         string manifestPath = Path.Combine(fullDir, "mod.json");
         if (!File.Exists(manifestPath))
         {
-            throw new FileNotFoundException($"Client mod manifest not found at '{manifestPath}'.", manifestPath);
+            throw new FileNotFoundException($"客户端 模组 清单 未找到 在 '{manifestPath}'。", manifestPath);
         }
 
         ClientModManifest manifest = ClientModManifest.LoadFromFile(manifestPath);
@@ -463,13 +463,13 @@ public sealed class ClientModLoader : IDisposable
 
         if (!manifest.Enabled)
         {
-            throw new InvalidOperationException($"Client mod '{manifest.Id}' is disabled in its manifest.");
+            throw new InvalidOperationException($"客户端 模组 '{manifest.Id}' 是 已禁用 在 它的 清单。");
         }
 
         if (!SdkVersion.IsCompatible(manifest.SdkVersionRange))
         {
             throw new InvalidOperationException(
-                $"Client mod '{manifest.Id}' requires SDK version '{manifest.SdkVersionRange}', but active SDK is '{SdkVersion.Current}'.");
+                $"客户端 模组 '{manifest.Id}' 需要 SDK 版本 '{manifest.SdkVersionRange}', 但是 活动 SDK 是 '{SdkVersion.Current}'。");
         }
 
         string fullDir = Path.GetFullPath(modDirectory);
@@ -478,7 +478,7 @@ public sealed class ClientModLoader : IDisposable
         {
             if (_mods.ContainsKey(manifest.Id))
             {
-                throw new InvalidOperationException($"Client mod '{manifest.Id}' is already loaded. Use ReloadModAsync to reload it.");
+                throw new InvalidOperationException($"客户端 模组 '{manifest.Id}' 已 已加载. Use ReloadModAsync 到 重载 它。");
             }
 
             generation = _generations.TryGetValue(manifest.Id, out int prev) ? prev + 1 : 1;
@@ -520,7 +520,7 @@ public sealed class ClientModLoader : IDisposable
             if (!File.Exists(assemblyPath))
             {
                 DisposeTracked(loaded);
-                throw new FileNotFoundException($"Client mod assembly '{assemblyPath}' was not found.", assemblyPath);
+                throw new FileNotFoundException($"未找到 客户端 模组 程序集 '{assemblyPath}' 曾是。", assemblyPath);
             }
 
             if (!string.IsNullOrWhiteSpace(manifest.PayloadHash))
@@ -546,11 +546,11 @@ public sealed class ClientModLoader : IDisposable
                 if (modType is null)
                 {
                     throw new InvalidOperationException(
-                        $"Assembly '{Path.GetFileName(assemblyPath)}' for mod '{manifest.Id}' contains no public non-abstract IClientMod implementation.");
+                        $"程序集 '{Path.GetFileName(assemblyPath)}' 用于 模组 '{manifest.Id}' 包含 无 公共 非抽象 IClientMod 实现。");
                 }
 
                 var instance = (IClientMod)(Activator.CreateInstance(modType)
-                    ?? throw new InvalidOperationException($"Failed to instantiate '{modType.FullName}'."));
+                    ?? throw new InvalidOperationException($"无法实例化 '{modType.FullName}'。"));
 
                 loaded.LoadContext = alc;
                 loaded.Instance = instance;
@@ -584,7 +584,7 @@ public sealed class ClientModLoader : IDisposable
         if (expected.Length != 64 || !expected.All(char.IsAsciiHexDigit))
         {
             throw new InvalidDataException(
-                $"Client mod '{modId}' has malformed payloadHash '{payloadHash}' (expected 64 hex characters for SHA-256).");
+                $"客户端 模组 '{modId}' 有 格式错误 payloadHash '{payloadHash}' (预期 64 hex 字符 用于 SHA-256)。");
         }
 
         using FileStream fs = File.OpenRead(assemblyPath);
@@ -593,7 +593,7 @@ public sealed class ClientModLoader : IDisposable
         if (!string.Equals(actualHex, expected, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException(
-                $"PayloadHash verification failed for client mod '{modId}' ('{Path.GetFileName(assemblyPath)}'): expected {expected}, actual {actualHex}.");
+                $"PayloadHash 校验失败 用于 客户端 模组 '{modId}' ('{Path.GetFileName(assemblyPath)}'): 预期 {expected}, 实际 {actualHex}。");
         }
     }
 
@@ -608,13 +608,13 @@ public sealed class ClientModLoader : IDisposable
 
         if (!manifest.Enabled)
         {
-            throw new InvalidOperationException($"Client mod '{manifest.Id}' is disabled in its manifest.");
+            throw new InvalidOperationException($"客户端 模组 '{manifest.Id}' 是 已禁用 在 它的 清单。");
         }
 
         if (!SdkVersion.IsCompatible(manifest.SdkVersionRange))
         {
             throw new InvalidOperationException(
-                $"Client mod '{manifest.Id}' requires SDK version '{manifest.SdkVersionRange}', but active SDK is '{SdkVersion.Current}'.");
+                $"客户端 模组 '{manifest.Id}' 需要 SDK 版本 '{manifest.SdkVersionRange}', 但是 活动 SDK 是 '{SdkVersion.Current}'。");
         }
 
         int generation;
@@ -622,7 +622,7 @@ public sealed class ClientModLoader : IDisposable
         {
             if (_mods.ContainsKey(manifest.Id))
             {
-                throw new InvalidOperationException($"Client mod '{manifest.Id}' is already loaded.");
+                throw new InvalidOperationException($"客户端 模组 '{manifest.Id}' 已 已加载。");
             }
 
             generation = _generations.TryGetValue(manifest.Id, out int prev) ? prev + 1 : 1;
@@ -769,7 +769,7 @@ public sealed class ClientModLoader : IDisposable
     public async Task<(ModUnloadResult Unload, LoadedClientMod Reloaded)> ReloadModAsync(string modId)
     {
         LoadedClientMod? existing = GetMod(modId)
-            ?? throw new KeyNotFoundException($"Client mod '{modId}' is not currently loaded.");
+            ?? throw new KeyNotFoundException($"客户端 模组 '{modId}' 不是 当前 已加载。");
 
         string dir = existing.ModDirectory;
         string? asmPath = existing.AssemblyPath;

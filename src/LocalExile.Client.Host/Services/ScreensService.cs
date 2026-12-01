@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Engine;
 
@@ -457,7 +457,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             if (_slotAttachments.Any(a => !a.IsRawAttachment && a.Slot == slot && string.Equals(a.Id, attachment.Id, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new InvalidOperationException($"Slot attachment '{attachment.Id}' is already registered in slot '{slot}'.");
+                throw new InvalidOperationException($"栏位 attachment '{attachment.Id}' 已注册 在 栏位 '{slot}'。");
             }
 
             _slotAttachments.Add(attachment);
@@ -508,7 +508,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             if (_slotAttachments.Any(a => !a.IsRawAttachment && a.Slot == slot && string.Equals(a.Id, attachment.Id, StringComparison.OrdinalIgnoreCase)))
             {
                 overlaySub.Dispose();
-                throw new InvalidOperationException($"Slot attachment '{attachment.Id}' is already registered in slot '{slot}'.");
+                throw new InvalidOperationException($"栏位 attachment '{attachment.Id}' 已注册 在 栏位 '{slot}'。");
             }
 
             _slotAttachments.Add(attachment);
@@ -536,7 +536,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             if (_leagueModes.Any(m => string.Equals(m.Id, options.Id, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new InvalidOperationException($"League card mode checkbox '{options.Id}' is already registered.");
+                throw new InvalidOperationException($"赛季 card mode checkbox '{options.Id}' 已注册。");
             }
 
             _leagueModes.Add(reg);
@@ -556,7 +556,7 @@ public sealed class ScreensService : IScreensService, IDisposable
     {
         if (parentHandle == nint.Zero)
         {
-            throw new ArgumentException("Parent native control handle cannot be zero.", nameof(parentHandle));
+            throw new ArgumentException("父级 原生 控件 handle 不能为 零。", nameof(parentHandle));
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(virtualUiPath);

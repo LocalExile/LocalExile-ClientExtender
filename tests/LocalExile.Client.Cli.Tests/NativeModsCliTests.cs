@@ -374,11 +374,11 @@ public sealed class NativeModsCliTests
 
         var (unknownExit, _, unknownErr) = RunCli("unknown-cmd");
         Assert.Equal(NativeModsCliApp.ExitUsageError, unknownExit);
-        Assert.Contains("Unknown command", unknownErr, StringComparison.Ordinal);
+        Assert.Contains("未知命令", unknownErr, StringComparison.Ordinal);
 
         var (badTemplateExit, _, badTemplateErr) = RunCli("new", "tier99", "foo");
         Assert.Equal(NativeModsCliApp.ExitUsageError, badTemplateExit);
-        Assert.Contains("Unknown template", badTemplateErr, StringComparison.Ordinal);
+        Assert.Contains("template", badTemplateErr, StringComparison.Ordinal);
 
         var (missingStockExit, _, missingStockErr) = RunCli("merge", "--out", "/tmp/x", "foo");
         Assert.Equal(NativeModsCliApp.ExitUsageError, missingStockExit);

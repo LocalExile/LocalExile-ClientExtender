@@ -689,7 +689,7 @@ public sealed class DatPatchMergerTests
         DatPatchDocument cycA = DatPatchDocument.Parse("""{ "schemaVersion": 1, "modId": "cyc-a", "depends": ["cyc-b"] }""");
         DatPatchDocument cycB = DatPatchDocument.Parse("""{ "schemaVersion": 1, "modId": "cyc-b", "depends": ["cyc-a"] }""");
         InvalidOperationException cycEx = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [cycA, cycB]));
-        Assert.Contains("cycle", cycEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("循环", cycEx.Message, StringComparison.OrdinalIgnoreCase);
 
         // 8. Hard-reject unresolved $ref and cross-table $ref type mismatch
         DatPatchDocument badRef = DatPatchDocument.Parse("""
@@ -722,7 +722,7 @@ public sealed class DatPatchMergerTests
         }
         """);
         InvalidOperationException typeEx = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [wrongTableRef]));
-        Assert.Contains("mismatch", typeEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("不匹配", typeEx.Message, StringComparison.OrdinalIgnoreCase);
 
         // 9. Hard-reject explicit HASH16 collision against stock (32037) and HASH16 == 0
         DatPatchDocument dupHash16 = DatPatchDocument.Parse("""

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -206,10 +206,10 @@ public sealed partial record DualModManifest
     public static DualModManifest Parse(string json, string? fallbackFolderId = null)
     {
         if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxManifestBytes)
-            throw new InvalidDataException($"mod.json exceeds the {MaxManifestBytes / 1024} KB Waypoint limit.");
+            throw new InvalidDataException($"mod.json 超过 {MaxManifestBytes / 1024} KB Waypoint 限制。");
 
         var parsed = JsonSerializer.Deserialize<DualModManifest>(json, SerializerOptions)
-            ?? throw new InvalidDataException("mod.json did not deserialize to a JSON object.");
+            ?? throw new InvalidDataException("mod.json 未 反序列化 到 JSON 对象。");
 
         if (string.IsNullOrWhiteSpace(parsed.Id) && !string.IsNullOrWhiteSpace(fallbackFolderId))
             parsed = parsed with { Id = fallbackFolderId };
@@ -221,9 +221,9 @@ public sealed partial record DualModManifest
     {
         var info = new FileInfo(path);
         if (!info.Exists)
-            throw new FileNotFoundException("mod.json not found.", path);
+            throw new FileNotFoundException("未找到 mod.json。", path);
         if (info.Length > MaxManifestBytes)
-            throw new InvalidDataException($"mod.json exceeds the {MaxManifestBytes / 1024} KB Waypoint limit.");
+            throw new InvalidDataException($"mod.json 超过 {MaxManifestBytes / 1024} KB Waypoint 限制。");
 
         string? folderName = Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(path)));
         return Parse(File.ReadAllText(path), folderName);
@@ -326,9 +326,9 @@ public sealed record WaypointCatalogIndex
     public static WaypointCatalogIndex Parse(string json)
     {
         var index = JsonSerializer.Deserialize<WaypointCatalogIndex>(json, DualModManifest.SerializerOptions)
-            ?? throw new InvalidDataException("mods.json did not deserialize to an object.");
+            ?? throw new InvalidDataException("mods.json 未 反序列化 到 对象。");
         if (index.Version != 1)
-            throw new InvalidDataException($"Unsupported mods.json version {index.Version}; expected 1.");
+            throw new InvalidDataException($"不支持的 mods.json 版本 {index.Version}; 预期 1。");
         return index;
     }
 

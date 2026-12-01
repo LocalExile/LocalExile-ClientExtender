@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Dat64;
@@ -57,12 +57,12 @@ public static class NativeModsCliApp
         }
         catch (CliUsageException ex)
         {
-            stderr.WriteLine($"Error: {ex.Message}");
+            stderr.WriteLine($"错误：{ex.Message}");
             return ExitUsageError;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or JsonException)
         {
-            stderr.WriteLine($"Error: {ex.Message}");
+            stderr.WriteLine($"错误：{ex.Message}");
             return ExitFailure;
         }
     }
@@ -77,7 +77,7 @@ public static class NativeModsCliApp
 
         if (args.Length < 2)
         {
-            throw new CliUsageException("Usage: nativemods new <tier1|dual|content> <ModId> [--out <dir>] [--name <displayName>] [--author <author>] [--force]");
+            throw new CliUsageException("用法：nativemods new <tier1|dual|content> <ModId> [--out <dir>] [--name <displayName>] [--author <author>] [--force]");
         }
 
         ModTemplateKind template = args[0].ToLowerInvariant() switch
@@ -85,7 +85,7 @@ public static class NativeModsCliApp
             "tier1" => ModTemplateKind.Tier1,
             "dual" => ModTemplateKind.Dual,
             "content" => ModTemplateKind.Content,
-            _ => throw new CliUsageException($"Unknown template '{args[0]}'. Expected one of: tier1, dual, content."),
+            _ => throw new CliUsageException($"未知的 template '{args[0]}'. 预期 一个 的: tier1, dual, 内容。"),
         };
 
         string rawModId = args[1];
@@ -113,7 +113,7 @@ public static class NativeModsCliApp
                     force = true;
                     break;
                 default:
-                    throw new CliUsageException($"Unrecognized option '{args[i]}' for 'nativemods new'.");
+                    throw new CliUsageException($"“nativemods new”无法识别选项“{args[i]}”。");
             }
         }
 
@@ -124,7 +124,7 @@ public static class NativeModsCliApp
 
         ScaffoldResult result = ModScaffolder.Scaffold(template, rawModId, targetDir, displayName, author, force);
 
-        stdout.WriteLine($"Scaffolded {result.Template.ToString().ToLowerInvariant()} mod '{result.ModId}' in '{result.OutputDirectory}':");
+        stdout.WriteLine($"已在“{result.OutputDirectory}”生成 {result.Template.ToString().ToLowerInvariant()} 模组“{result.ModId}”：");
         foreach (string file in result.CreatedFiles)
         {
             stdout.WriteLine($"  + {file}");
@@ -172,7 +172,7 @@ public static class NativeModsCliApp
             }
             else if (arg.StartsWith('-'))
             {
-                throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods validate'.");
+                throw new CliUsageException($"“nativemods validate”无法识别选项“{arg}”。");
             }
             else if (modDir is null)
             {
@@ -180,13 +180,13 @@ public static class NativeModsCliApp
             }
             else
             {
-                throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods validate'.");
+                throw new CliUsageException($"“nativemods validate”收到意外的位置参数“{arg}”。");
             }
         }
 
         if (string.IsNullOrWhiteSpace(modDir))
         {
-            throw new CliUsageException("Usage: nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+            throw new CliUsageException("用法：nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         }
 
         SemVer currentSdk = SemVer.Parse(SdkVersion.Current);
@@ -194,7 +194,7 @@ public static class NativeModsCliApp
         {
             if (!SemVer.TryParse(sdkVersionArg, out currentSdk))
             {
-                throw new CliUsageException($"Invalid --sdk-version '{sdkVersionArg}'. Expected SemVer such as '0.4.0' or '1.0.0'.");
+                throw new CliUsageException($"无效的 --sdk-version“{sdkVersionArg}”；应为类似“0.4.0”或“1.0.0”的 SemVer。");
             }
         }
 
@@ -308,7 +308,7 @@ public static class NativeModsCliApp
 
             foreach (CrossModConflict conflict in allConflicts)
             {
-                stderr.WriteLine($"[CONFLICT] {conflict.Code} ({conflict.Kind} '{conflict.Resource}', {conflict.ModA} vs {conflict.ModB}): {conflict.Message}");
+                stderr.WriteLine($"[冲突] {conflict.Code}（{conflict.Kind}“{conflict.Resource}”，{conflict.ModA} 与 {conflict.ModB}）：{conflict.Message}");
             }
 
             string status = isValid ? "VALID" : "FAILED";
@@ -363,7 +363,7 @@ public static class NativeModsCliApp
             }
             else if (arg.StartsWith('-'))
             {
-                throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods merge'.");
+                throw new CliUsageException($"“nativemods merge”无法识别选项“{arg}”。");
             }
             else
             {
@@ -373,23 +373,23 @@ public static class NativeModsCliApp
 
         if (string.IsNullOrWhiteSpace(stockDir))
         {
-            throw new CliUsageException("Missing required '--stock <stockDir>' option.");
+            throw new CliUsageException("缺少必需的“--stock <stockDir>”选项。");
         }
 
         if (string.IsNullOrWhiteSpace(outDir))
         {
-            throw new CliUsageException("Missing required '--out <mergedCacheDir>' option.");
+            throw new CliUsageException("缺少必需的“--out <mergedCacheDir>”选项。");
         }
 
         if (inputs.Count == 0)
         {
-            throw new CliUsageException("At least one <patchOrModDir> argument is required.");
+            throw new CliUsageException("需要 至少一个 <patchOrModDir> 参数。");
         }
 
         List<string> patchFiles = ResolvePatchInputPaths(inputs);
         if (patchFiles.Count == 0)
         {
-            throw new InvalidOperationException("No *.datpatch.json files were found in the supplied input path(s).");
+            throw new InvalidOperationException("无 *.datpatch.json 文件 曾是 找到 在 supplied 输入 路径(s)。");
         }
 
         List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadFromFile).ToList();
@@ -423,7 +423,7 @@ public static class NativeModsCliApp
         }
         else
         {
-            stdout.WriteLine($"Merged {docs.Count} mod patch(es) into '{Path.GetFullPath(outDir)}':");
+            stdout.WriteLine($"已将 {docs.Count} 个模组补丁合并到“{Path.GetFullPath(outDir)}”：");
             stdout.WriteLine($"  Mods:   {string.Join(", ", result.RowMap.Mods)}");
             stdout.WriteLine($"  Digest: {result.RowMap.Digest}");
             foreach (var (tableName, tbl) in result.RowMap.Tables)
@@ -454,7 +454,7 @@ public static class NativeModsCliApp
         string full = Path.GetFullPath(stockDir);
         if (!Directory.Exists(full))
         {
-            throw new DirectoryNotFoundException($"Stock directory not found: '{stockDir}'.");
+            throw new DirectoryNotFoundException($"Stock 目录 未找到: '{stockDir}'。");
         }
 
         if (File.Exists(Path.Combine(full, "_.index.bin")) &&
@@ -498,7 +498,7 @@ public static class NativeModsCliApp
             }
             else
             {
-                throw new FileNotFoundException($"Patch file or mod directory not found: '{input}'.", input);
+                throw new FileNotFoundException($"补丁 文件 或 模组目录 未找到: '{input}'。", input);
             }
         }
 
@@ -546,7 +546,7 @@ public static class NativeModsCliApp
     {
         if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]))
         {
-            throw new CliUsageException($"Option '{flagName}' requires a value.");
+            throw new CliUsageException($"选项 '{flagName}' 需要 值。");
         }
 
         index++;
@@ -555,7 +555,7 @@ public static class NativeModsCliApp
 
     private static int UnknownCommand(string cmd, TextWriter stderr)
     {
-        stderr.WriteLine($"Unknown command '{cmd}'. Run 'nativemods --help' for usage.");
+        stderr.WriteLine($"未知命令“{cmd}”。运行“nativemods --help”查看用法。");
         return ExitUsageError;
     }
 
@@ -578,7 +578,7 @@ public static class NativeModsCliApp
 
     private static void PrintValidateUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+        writer.WriteLine("用法：nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
     }
 
     private static void PrintMergeUsage(TextWriter writer)

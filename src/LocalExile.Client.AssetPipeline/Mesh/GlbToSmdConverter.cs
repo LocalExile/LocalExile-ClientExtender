@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Numerics;
 using System.Text;
 
@@ -56,7 +56,7 @@ public static class GlbToSmdConverter
 
         if (scene.Primitives.Count == 0)
         {
-            throw new InvalidDataException("GLB scene contains no primitives.");
+            throw new InvalidDataException("GLB 场景 包含 无 图元。");
         }
 
         string artBase = options.ArtBasePath.TrimEnd('/');

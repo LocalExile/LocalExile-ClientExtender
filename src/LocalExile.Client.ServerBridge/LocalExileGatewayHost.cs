@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Globalization;
@@ -599,7 +599,7 @@ public sealed class LocalExileGatewayHost : IDisposable
             : _adapter.TryGetOwnerId(modContext);
         OwnerId = !string.IsNullOrWhiteSpace(resolvedOwner)
             ? resolvedOwner
-            : throw new ArgumentException("OwnerId could not be resolved from modContext or options.", nameof(options));
+            : throw new ArgumentException("OwnerId 无法 是 已解析 来自 modContext 或 选项。", nameof(options));
 
         Action<string>? logger = _options.Log ?? _adapter.TryGetLogger(modContext);
 
@@ -672,7 +672,7 @@ public sealed class LocalExileGatewayHost : IDisposable
         effective.AttachToBus = true;
         var host = new LocalExileGatewayHost(modContext, bridge, effective);
         busRegistration = host.BusRegistration
-            ?? throw new InvalidOperationException("GatewayBridgeBus registration was not created.");
+            ?? throw new InvalidOperationException("GatewayBridgeBus 注册 已 尚未创建。");
         return host;
     }
 
@@ -1193,7 +1193,7 @@ internal sealed class ReflectionGatewayAdapter(Assembly? defaultHintAssembly = n
         GatewayTypes types = RequireTypes(player.GetType().Assembly);
         if (types.ProgramSend is null)
         {
-            throw new InvalidOperationException("Could not resolve global::Client.SendPacket or Program.Send.");
+            throw new InvalidOperationException("无法解析 global::客户端.SendPacket 或 Program.Send。");
         }
 
         byte[] frame = new byte[2 + payload.Length];
@@ -1228,14 +1228,14 @@ internal sealed class ReflectionGatewayAdapter(Assembly? defaultHintAssembly = n
             }
         }
 
-        throw new InvalidOperationException("Could not resolve global::Client.SendChat or Program.PlayerOf(player).Tell.");
+        throw new InvalidOperationException("无法解析 global::客户端.SendChat 或 Program.PlayerOf(玩家).Tell。");
     }
 
     public IDisposable SubscribeRuleset(string ownerId, byte rulesetId, Func<object, string, ReadOnlyMemory<byte>, Task<bool>> onInnerPayload)
     {
         GatewayTypes types = RequireTypes();
         MethodInfo method = types.ClientOnRuleset
-            ?? throw new InvalidOperationException("global::Client.OnRuleset is not available.");
+            ?? throw new InvalidOperationException("global::客户端.On规则集 不可用。");
 
         Type delegateType = method.GetParameters()[2].ParameterType;
         ParameterExpression chParam = Expression.Parameter(delegateType.GetGenericArguments()[0], "channel");
@@ -1244,7 +1244,7 @@ internal sealed class ReflectionGatewayAdapter(Assembly? defaultHintAssembly = n
         Func<object, ReadOnlyMemory<byte>, Task<bool>> bridge = (channelObj, payload) =>
         {
             object player = channelObj.GetType().GetProperty("Player", BindingFlags.Public | BindingFlags.Instance)?.GetValue(channelObj)
-                ?? throw new InvalidOperationException("IClientChannel.Player returned null.");
+                ?? throw new InvalidOperationException("IClientChannel.玩家 returned 空。");
             string connId = channelObj.GetType().GetProperty("ConnectionId", BindingFlags.Public | BindingFlags.Instance)?.GetValue(channelObj) as string
                 ?? GetConnectionId(player);
             return onInnerPayload(player, connId, payload);
@@ -1263,7 +1263,7 @@ internal sealed class ReflectionGatewayAdapter(Assembly? defaultHintAssembly = n
     {
         GatewayTypes types = RequireTypes();
         MethodInfo method = types.ClientOnCommand
-            ?? throw new InvalidOperationException("global::Client.OnCommand is not available.");
+            ?? throw new InvalidOperationException("global::客户端.OnCommand 不可用。");
 
         Type delegateType = method.GetParameters()[1].ParameterType;
         ParameterExpression chParam = Expression.Parameter(delegateType.GetGenericArguments()[0], "channel");
@@ -1272,7 +1272,7 @@ internal sealed class ReflectionGatewayAdapter(Assembly? defaultHintAssembly = n
         Func<object, string, Task<bool>> bridge = (channelObj, line) =>
         {
             object player = channelObj.GetType().GetProperty("Player", BindingFlags.Public | BindingFlags.Instance)?.GetValue(channelObj)
-                ?? throw new InvalidOperationException("IClientChannel.Player returned null.");
+                ?? throw new InvalidOperationException("IClientChannel.玩家 returned 空。");
             string connId = channelObj.GetType().GetProperty("ConnectionId", BindingFlags.Public | BindingFlags.Instance)?.GetValue(channelObj) as string
                 ?? GetConnectionId(player);
             return onCommand(player, connId, line);
@@ -1945,7 +1945,7 @@ internal sealed class ReflectionGatewayAdapter(Assembly? defaultHintAssembly = n
     {
         Type eventType = gameEvent.GetType();
         MethodInfo addMethod = eventType.GetMethod("Add", BindingFlags.Public | BindingFlags.Instance)
-            ?? throw new InvalidOperationException($"GameEvent '{eventType.Name}' does not expose Add.");
+            ?? throw new InvalidOperationException($"GameEvent '{eventType.Name}' 未暴露 Add。");
         ParameterInfo[] addParams = addMethod.GetParameters();
         Type delegateType = addParams[1].ParameterType;
 
@@ -2003,7 +2003,7 @@ internal sealed class ReflectionGatewayAdapter(Assembly? defaultHintAssembly = n
     }
 
     private GatewayTypes RequireTypes(Assembly? hintAssembly = null) =>
-        ResolveTypes(hintAssembly ?? _defaultHintAssembly) ?? throw new InvalidOperationException("GameServer.Gateway runtime types (GameEvents/Program) are not loaded in the current AppDomain.");
+        ResolveTypes(hintAssembly ?? _defaultHintAssembly) ?? throw new InvalidOperationException("GameServer.Gateway 运行时 类型 (GameEvents/Program) 是 未加载 在 当前 AppDomain。");
 
     private GatewayTypes? ResolveTypes(Assembly? hintAssembly = null)
     {

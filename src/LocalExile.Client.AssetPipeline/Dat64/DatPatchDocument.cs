@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
@@ -49,7 +49,7 @@ public sealed record DatPatchDocument
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
         DatPatchDocument doc = JsonSerializer.Deserialize<DatPatchDocument>(json, ReadOptions)
-            ?? throw new InvalidDataException("Failed to deserialize .datpatch.json: root JSON evaluated to null.");
+            ?? throw new InvalidDataException("无法反序列化 .datpatch.json: 根 JSON evaluated 到 空。");
         ValidateStructure(doc);
         return doc;
     }
@@ -67,12 +67,12 @@ public sealed record DatPatchDocument
         if (doc.SchemaVersion != CurrentSchemaVersion)
         {
             throw new InvalidDataException(
-                $"Unsupported .datpatch.json schemaVersion {doc.SchemaVersion} in mod '{doc.ModId}' (expected {CurrentSchemaVersion}).");
+                $"不支持的 .datpatch.json schemaVersion {doc.SchemaVersion} 在 模组 '{doc.ModId}' (预期 {CurrentSchemaVersion})。");
         }
 
         if (string.IsNullOrWhiteSpace(doc.ModId))
         {
-            throw new InvalidDataException(".datpatch.json must declare a non-empty 'modId'.");
+            throw new InvalidDataException(".datpatch.json 必须声明 非空 'modId'。");
         }
     }
 }

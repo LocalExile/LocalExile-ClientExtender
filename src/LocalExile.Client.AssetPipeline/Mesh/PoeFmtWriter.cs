@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 
@@ -68,22 +68,22 @@ public static class PoeFmtWriter
 
         if (vertices.Count == 0)
         {
-            throw new ArgumentException("FMT must contain at least one vertex.", nameof(vertices));
+            throw new ArgumentException("FMT 必须包含 至少一个 顶点。", nameof(vertices));
         }
 
         if (indices.Count == 0 || indices.Count % 3 != 0)
         {
-            throw new ArgumentException("FMT index count must be a positive multiple of 3.", nameof(indices));
+            throw new ArgumentException("FMT 索引 数量 必须为 正数 multiple 的 3。", nameof(indices));
         }
 
         if (shapes.Count == 0)
         {
-            throw new ArgumentException("FMT must contain at least one shape.", nameof(shapes));
+            throw new ArgumentException("FMT 必须包含 至少一个 形状。", nameof(shapes));
         }
 
         if (shapes.Count > ushort.MaxValue)
         {
-            throw new ArgumentOutOfRangeException(nameof(shapes), $"FMT shape count {shapes.Count} exceeds ushort.MaxValue.");
+            throw new ArgumentOutOfRangeException(nameof(shapes), $"FMT 形状 数量 {shapes.Count} 超过 ushort.MaxValue。");
         }
 
         IReadOnlyList<PoeFmtAttachment> actualAttachments = attachments ?? [];
@@ -92,7 +92,7 @@ public static class PoeFmtWriter
         {
             if (att.Points.Count > byte.MaxValue)
             {
-                throw new ArgumentOutOfRangeException(nameof(attachments), $"Attachment '{att.Name}' point count {att.Points.Count} exceeds 255.");
+                throw new ArgumentOutOfRangeException(nameof(attachments), $"Attachment '{att.Name}' point 数量 {att.Points.Count} 超过 255。");
             }
 
             totalAttachmentPoints += att.Points.Count;
@@ -100,7 +100,7 @@ public static class PoeFmtWriter
 
         if (actualAttachments.Count > byte.MaxValue || totalAttachmentPoints > byte.MaxValue)
         {
-            throw new ArgumentOutOfRangeException(nameof(attachments), "FMT attachment count and total point count must each fit in a byte.");
+            throw new ArgumentOutOfRangeException(nameof(attachments), "FMT attachment 数量 和 总计 point 数量 必须 每个 fit 在 字节。");
         }
 
         PoeFmtVertex[] vertexArr = vertices is PoeFmtVertex[] arr ? arr : [.. vertices];
@@ -111,7 +111,7 @@ public static class PoeFmtWriter
         {
             if ((ulong)s.FirstIndex + s.IndexCount > (ulong)indices.Count)
             {
-                throw new ArgumentException($"Shape '{s.Name}' range [{s.FirstIndex}..{s.FirstIndex + s.IndexCount}) exceeds index count {indices.Count}.", nameof(shapes));
+                throw new ArgumentException($"形状 '{s.Name}' 范围 [{s.FirstIndex}..{s.FirstIndex + s.IndexCount}) 超过 索引 数量 {indices.Count}。", nameof(shapes));
             }
 
             totalShapeIndices += s.IndexCount;
@@ -119,7 +119,7 @@ public static class PoeFmtWriter
 
         if (totalShapeIndices != (uint)indices.Count)
         {
-            throw new ArgumentException($"Shape index counts sum to {totalShapeIndices}, expected {indices.Count}.", nameof(shapes));
+            throw new ArgumentException($"形状 索引 数量s 总和 到 {totalShapeIndices}, 预期 {indices.Count}。", nameof(shapes));
         }
 
         byte[] fmtBytes = BuildFmtV9(vertexArr, indices, shapes, actualBounds, actualAttachments, (byte)totalAttachmentPoints);
@@ -159,13 +159,13 @@ public static class PoeFmtWriter
     {
         if (fmtBytes.Length < 44)
         {
-            throw new InvalidDataException($"FMT file too short ({fmtBytes.Length} bytes).");
+            throw new InvalidDataException($"FMT 文件 过短 ({fmtBytes.Length} 字节)。");
         }
 
         byte version = fmtBytes[0];
         if (version != FmtVersion)
         {
-            throw new InvalidDataException($"PoeFmtWriter.Read supports FMT v{FmtVersion} (DOLm); got v{version}. Use Inspect() for legacy v6-v8 headers.");
+            throw new InvalidDataException($"PoeFmtWriter.读取 supports FMT v{FmtVersion} (DOLm); 实际为 v{version}. Use Inspect() 用于 legacy v6-v8 文件头。");
         }
 
         ushort shapeCount = BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(1, 2));
@@ -183,7 +183,7 @@ public static class PoeFmtWriter
         uint magic = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(31, 4));
         if (magic != DolmMagic)
         {
-            throw new InvalidDataException($"Missing 'DOLm' magic in FMT v9 (got 0x{magic:X8}).");
+            throw new InvalidDataException($"缺失 'DOLm' 魔法 在 FMT v9 (实际为 0x{magic:X8})。");
         }
 
         ushort lodVer = BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(35, 2));
@@ -193,7 +193,7 @@ public static class PoeFmtWriter
 
         if (lodShapes != shapeCount)
         {
-            throw new InvalidDataException($"FMT DOLm shape count ({lodShapes}) does not match header shape count ({shapeCount}).");
+            throw new InvalidDataException($"FMT DOLm 形状 数量 ({lodShapes}) 与 文件头 形状 数量 ({shapeCount}) 不一致。");
         }
 
         int pos = 44;
@@ -233,7 +233,7 @@ public static class PoeFmtWriter
             uint expectedIndices = checked(tris * 3u);
             if (rangeSum != expectedIndices)
             {
-                throw new InvalidDataException($"FMT level {lv} shape index sum ({rangeSum}) != 3 * triangles ({expectedIndices}).");
+                throw new InvalidDataException($"FMT level {lv} 形状 索引和 ({rangeSum}) != 3 * 三角形 ({expectedIndices})。");
             }
 
             int idxWidth = verts > 0xFFFFu ? 4 : 2;
@@ -250,7 +250,7 @@ public static class PoeFmtWriter
                         : BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos + (i * 4), 4));
                     if (idx >= verts)
                     {
-                        throw new InvalidDataException($"FMT index {idx} out of range for {verts} vertices.");
+                        throw new InvalidDataException($"FMT 索引 {idx} 超出范围 用于 {verts} 顶点。");
                     }
 
                     lod0Indices[i] = idx;
@@ -307,7 +307,7 @@ public static class PoeFmtWriter
 
         if (countedPoints != d0TotalPoints)
         {
-            throw new InvalidDataException($"FMT attachment point sum ({countedPoints}) != header d0 point count ({d0TotalPoints}).");
+            throw new InvalidDataException($"FMT attachment point 总和 ({countedPoints}) != 文件头 d0 point 数量 ({d0TotalPoints})。");
         }
 
         EnsureAvailable(fmtBytes, pos, d0TotalPoints * 12, "FMT attachment points");
@@ -339,7 +339,7 @@ public static class PoeFmtWriter
 
         if (pos != fmtBytes.Length)
         {
-            throw new InvalidDataException($"FMT trailing bytes mismatch: consumed {pos} of {fmtBytes.Length} bytes.");
+            throw new InvalidDataException($"FMT 尾部字节 不匹配: 已消耗 {pos} 的 {fmtBytes.Length} 字节。");
         }
 
         var shapes = new List<PoeFmtShape>(shapeCount);
@@ -376,7 +376,7 @@ public static class PoeFmtWriter
     {
         if (fmtBytes.Length < 39)
         {
-            throw new InvalidDataException($"FMT file too short ({fmtBytes.Length} bytes).");
+            throw new InvalidDataException($"FMT 文件 过短 ({fmtBytes.Length} 字节)。");
         }
 
         byte version = fmtBytes[0];
@@ -417,7 +417,7 @@ public static class PoeFmtWriter
             return new FmtValidationInfo(version, 0, DefaultVertexFlags, verts, tris, shapes, bounds, d0Count);
         }
 
-        throw new InvalidDataException($"Unsupported FMT version {version}.");
+        throw new InvalidDataException($"不支持的 FMT 版本 {version}。");
     }
 
     /// <summary>
@@ -443,7 +443,7 @@ public static class PoeFmtWriter
     {
         if (headerBytes.Length < 77)
         {
-            throw new InvalidDataException($".fmt.header too short ({headerBytes.Length} bytes).");
+            throw new InvalidDataException($".fmt.文件头 过短 ({headerBytes.Length} 字节)。");
         }
 
         uint hdrVerts = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes[0..4]);
@@ -463,8 +463,8 @@ public static class PoeFmtWriter
             hdrD0Count != (ulong)mesh.Attachments.Count)
         {
             throw new InvalidDataException(
-                $".fmt.header mismatch: verts={hdrVerts}/{mesh.Vertices.Count}, idxs={hdrIdxs}/{mesh.Indices.Count}, " +
-                $"flags=0x{hdrFlags:X}/0x{expectedFlags:X}, idxStride={hdrIdxStride}/{expectedIdxStride}, d0={hdrD0Count}/{mesh.Attachments.Count}.");
+                $".fmt.文件头 不匹配: verts={hdrVerts}/{mesh.Vertices.Count}, idxs={hdrIdxs}/{mesh.Indices.Count}," +
+                $"标志=0x{hdrFlags:X}/0x{expectedFlags:X}, idxStride={hdrIdxStride}/{expectedIdxStride}, d0={hdrD0Count}/{mesh.Attachments.Count}。");
         }
 
         int pos = 61;
@@ -496,7 +496,7 @@ public static class PoeFmtWriter
             uint firstIdx = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(pos + 4, 4));
             if ((ulong)firstIdx + idxCount > hdrIdxs)
             {
-                throw new InvalidDataException($".fmt.header draw entry {i} range [{firstIdx}..{firstIdx + idxCount}) exceeds {hdrIdxs}.");
+                throw new InvalidDataException($".fmt.文件头 绘制条目 {i} 范围 [{firstIdx}..{firstIdx + idxCount}) 超过 {hdrIdxs}。");
             }
 
             drawIndexSum += idxCount;
@@ -515,12 +515,12 @@ public static class PoeFmtWriter
 
         if (drawEntries > 0 && drawIndexSum != hdrIdxs)
         {
-            throw new InvalidDataException($".fmt.header draw entry index sum ({drawIndexSum}) != total indices ({hdrIdxs}).");
+            throw new InvalidDataException($".fmt.文件头 绘制条目 索引和 ({drawIndexSum}) != 总索引 ({hdrIdxs})。");
         }
 
         if (pos != headerBytes.Length)
         {
-            throw new InvalidDataException($".fmt.header trailing bytes mismatch: consumed {pos} of {headerBytes.Length} bytes.");
+            throw new InvalidDataException($".fmt.文件头 尾部字节 不匹配: 已消耗 {pos} 的 {headerBytes.Length} 字节。");
         }
     }
 
@@ -604,7 +604,7 @@ public static class PoeFmtWriter
         {
             if (idx >= (uint)vertices.Length)
             {
-                throw new InvalidDataException($"Index {idx} out of bounds for {vertices.Length} vertices.");
+                throw new InvalidDataException($"索引 {idx} 越界 用于 {vertices.Length} 顶点。");
             }
 
             if (wide)
@@ -823,7 +823,7 @@ public static class PoeFmtWriter
     {
         if ((uint)charOffset >= (uint)table.Length)
         {
-            throw new InvalidDataException($"FMT string table offset {charOffset} out of bounds (len={table.Length}).");
+            throw new InvalidDataException($"FMT 字符串 表 偏移 {charOffset} 越界 (len={table.Length})。");
         }
 
         int nul = table.IndexOf('\0', charOffset);
@@ -834,7 +834,7 @@ public static class PoeFmtWriter
     {
         if (offset < 0 || needed < 0 || offset + needed > data.Length)
         {
-            throw new InvalidDataException($"Truncated data in {context} (need {needed} bytes at {offset}, length={data.Length}).");
+            throw new InvalidDataException($"被截断 数据 在 {context} (need {needed} 字节 在 {offset}, 长度={data.Length})。");
         }
     }
 

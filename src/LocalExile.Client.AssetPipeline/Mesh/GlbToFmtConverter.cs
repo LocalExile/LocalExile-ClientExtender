@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 using System.Text;
 using System.Text.Json;
 
@@ -50,7 +50,7 @@ public static class GlbToFmtConverter
 
         if (scene.Primitives.Count == 0)
         {
-            throw new InvalidDataException("GLB scene contains no primitives.");
+            throw new InvalidDataException("GLB 场景 包含 无 图元。");
         }
 
         string artBase = options.ArtBasePath.TrimEnd('/');

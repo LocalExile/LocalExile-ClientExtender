@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text;
@@ -221,7 +221,7 @@ public static class MessageCodec
             : JsonSerializer.Deserialize<T>(envelope.PayloadJson, JsonOptions);
         return value is not null
             ? value
-            : throw new InvalidDataException($"Failed to deserialize envelope payload for '{envelope.Channel}/{envelope.MessageType}' into {typeof(T).Name}.");
+            : throw new InvalidDataException($"无法反序列化 信封 载荷 用于 '{envelope.Channel}/{envelope.MessageType}' 到 {typeof(T).Name}。");
     }
 
     /// <summary>
@@ -237,12 +237,12 @@ public static class MessageCodec
 
         if (channelBytes.Length > ushort.MaxValue)
         {
-            throw new ArgumentException("Channel name exceeds maximum UTF-8 byte length of 65535.", nameof(envelope));
+            throw new ArgumentException("Channel 名称 超过 最大 UTF-8 字节长度 的 65535。", nameof(envelope));
         }
 
         if (typeBytes.Length > ushort.MaxValue)
         {
-            throw new ArgumentException("Message type exceeds maximum UTF-8 byte length of 65535.", nameof(envelope));
+            throw new ArgumentException("消息 类型 超过 最大 UTF-8 字节长度 的 65535。", nameof(envelope));
         }
 
         int totalLength = 4 + 2 + 2 + channelBytes.Length + 2 + typeBytes.Length + 4 + payloadBytes.Length + 8;
@@ -276,7 +276,7 @@ public static class MessageCodec
     {
         if (frame.Length < 4 + 2 + 2 + 2 + 4 + 8)
         {
-            throw new InvalidDataException("Envelope frame is too short.");
+            throw new InvalidDataException("Envelope 帧 是 过短。");
         }
 
         int offset = 0;
@@ -284,7 +284,7 @@ public static class MessageCodec
         offset += 4;
         if (magic != EnvelopeMagic)
         {
-            throw new InvalidDataException($"Invalid envelope magic 0x{magic:X8}; expected 0x{EnvelopeMagic:X8}.");
+            throw new InvalidDataException($"无效的 信封 魔法 0x{magic:X8}; 预期 0x{EnvelopeMagic:X8}。");
         }
 
         ushort protocolVersion = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(offset, 2));
@@ -294,7 +294,7 @@ public static class MessageCodec
         offset += 2;
         if (offset + channelLen + 2 > frame.Length)
         {
-            throw new InvalidDataException("Envelope frame truncated in channel field.");
+            throw new InvalidDataException("Envelope 帧 被截断 在 channel 字段。");
         }
 
         string channel = Encoding.UTF8.GetString(frame.Slice(offset, channelLen));
@@ -304,7 +304,7 @@ public static class MessageCodec
         offset += 2;
         if (offset + typeLen + 4 > frame.Length)
         {
-            throw new InvalidDataException("Envelope frame truncated in message type field.");
+            throw new InvalidDataException("Envelope 帧 被截断 在 消息 类型 字段。");
         }
 
         string messageType = Encoding.UTF8.GetString(frame.Slice(offset, typeLen));
@@ -314,7 +314,7 @@ public static class MessageCodec
         offset += 4;
         if (payloadLen > int.MaxValue || offset + (int)payloadLen + 8 > frame.Length)
         {
-            throw new InvalidDataException("Envelope frame truncated in payload field.");
+            throw new InvalidDataException("Envelope 帧 被截断 在 载荷 字段。");
         }
 
         string payloadJson = Encoding.UTF8.GetString(frame.Slice(offset, (int)payloadLen));
@@ -334,12 +334,12 @@ public static class MessageCodec
     {
         if (rulesetId > IRulesetRegistry.MaxRulesetId)
         {
-            throw new ArgumentOutOfRangeException(nameof(rulesetId), $"Ruleset id 0x{rulesetId:X2} exceeds maximum 0x{IRulesetRegistry.MaxRulesetId:X2}.");
+            throw new ArgumentOutOfRangeException(nameof(rulesetId), $"规则集 id 0x{rulesetId:X2} 超过 最大 0x{IRulesetRegistry.MaxRulesetId:X2}。");
         }
 
         if (innerPayload.Length > MaxRulesetPayloadBytes)
         {
-            throw new ArgumentException($"Ruleset payload length {innerPayload.Length} exceeds 3.29 client limit of {MaxRulesetPayloadBytes} bytes.", nameof(innerPayload));
+            throw new ArgumentException($"规则集 载荷 长度 {innerPayload.Length} 超过 3.29 客户端 限制 的 {MaxRulesetPayloadBytes} 字节。", nameof(innerPayload));
         }
 
         uint length = (uint)innerPayload.Length;

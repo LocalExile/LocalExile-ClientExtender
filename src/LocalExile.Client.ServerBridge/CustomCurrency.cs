@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Reflection;
@@ -130,27 +130,27 @@ public sealed record CustomCurrencyItemDefinition
     public void Validate()
     {
         if (BaseItemTypesRowIndex < Stock3293dBaseItemTypesCount)
-            throw new ArgumentOutOfRangeException(nameof(BaseItemTypesRowIndex), $"BaseItemTypesRowIndex ({BaseItemTypesRowIndex}) must be >= {Stock3293dBaseItemTypesCount} so stock items are never overwritten.");
+            throw new ArgumentOutOfRangeException(nameof(BaseItemTypesRowIndex), $"BaseItemTypesRowIndex ({BaseItemTypesRowIndex}) 必须为 >= {Stock3293dBaseItemTypesCount} so 现有 物品 是 从不 覆盖。");
         if (ItemVisualIdentityRowIndex < Stock3293dItemVisualIdentityCount)
-            throw new ArgumentOutOfRangeException(nameof(ItemVisualIdentityRowIndex), $"ItemVisualIdentityRowIndex ({ItemVisualIdentityRowIndex}) must be >= {Stock3293dItemVisualIdentityCount} so stock visuals are never overwritten.");
+            throw new ArgumentOutOfRangeException(nameof(ItemVisualIdentityRowIndex), $"ItemVisualIdentityRowIndex ({ItemVisualIdentityRowIndex}) 必须为 >= {Stock3293dItemVisualIdentityCount} so 现有 visuals 是 从不 覆盖。");
         if (CurrencyItemsRowIndex < Stock3293dCurrencyItemsCount)
-            throw new ArgumentOutOfRangeException(nameof(CurrencyItemsRowIndex), $"CurrencyItemsRowIndex ({CurrencyItemsRowIndex}) must be >= {Stock3293dCurrencyItemsCount} so stock currencies are never overwritten.");
+            throw new ArgumentOutOfRangeException(nameof(CurrencyItemsRowIndex), $"CurrencyItemsRowIndex ({CurrencyItemsRowIndex}) 必须为 >= {Stock3293dCurrencyItemsCount} so 现有 通货 是 从不 覆盖。");
         if (string.IsNullOrWhiteSpace(BaseItemTypeId) || !BaseItemTypeId.StartsWith("Metadata/Items/", StringComparison.Ordinal))
-            throw new ArgumentException("BaseItemTypeId must start with 'Metadata/Items/'.", nameof(BaseItemTypeId));
+            throw new ArgumentException("BaseItemTypeId 必须以 'Metadata/Items/' 开头。", nameof(BaseItemTypeId));
         if (BaseItemTypeId.EndsWith(".it", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("BaseItemTypeId must omit the '.it' file extension.", nameof(BaseItemTypeId));
+            throw new ArgumentException("BaseItemTypeId 必须省略 '.it' 文件 扩展。", nameof(BaseItemTypeId));
         if (string.IsNullOrWhiteSpace(DisplayName))
-            throw new ArgumentException("DisplayName is required.", nameof(DisplayName));
+            throw new ArgumentException("需要 DisplayName。", nameof(DisplayName));
         if (string.IsNullOrWhiteSpace(VisualIdentityId))
-            throw new ArgumentException("VisualIdentityId is required.", nameof(VisualIdentityId));
+            throw new ArgumentException("需要 VisualIdentityId。", nameof(VisualIdentityId));
         if (VisualIdentityHash16 == 0)
-            throw new ArgumentOutOfRangeException(nameof(VisualIdentityHash16), "VisualIdentityHash16 must be non-zero.");
+            throw new ArgumentOutOfRangeException(nameof(VisualIdentityHash16), "VisualIdentityHash16 必须为 non-零。");
         if (Width == 0 || Height == 0)
-            throw new ArgumentOutOfRangeException(nameof(Width), "Width and Height must be at least 1.");
+            throw new ArgumentOutOfRangeException(nameof(Width), "宽度 和 高度 必须为 至少 1。");
         if (MaxStackSize == 0)
-            throw new ArgumentOutOfRangeException(nameof(MaxStackSize), "MaxStackSize must be at least 1.");
+            throw new ArgumentOutOfRangeException(nameof(MaxStackSize), "MaxStackSize 必须为 至少 1。");
         if (SupportsStoredMods && MaxStackSize > 1)
-            throw new InvalidOperationException("Mod-bearing currency items must have MaxStackSize == 1 so distinct stored mods never merge.");
+            throw new InvalidOperationException("模组-bearing 通货 物品 必须具有 MaxStackSize == 1 so distinct 存储的 模组 从不 merge。");
     }
 }
 
@@ -236,7 +236,7 @@ public sealed class LocalExileCurrencyRegistrar : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_definitions.Any(d => d.TypeHash == definition.TypeHash))
-                throw new InvalidOperationException($"A custom currency with TypeHash 0x{definition.TypeHash:X8} ({definition.BaseItemTypeId}) is already registered.");
+                throw new InvalidOperationException($"自定义 通货 带有 类型哈希 0x{definition.TypeHash:X8} ({definition.BaseItemTypeId}) 已注册。");
 
             _definitions.Add(definition);
             _definitions.Sort((a, b) => a.BaseItemTypesRowIndex.CompareTo(b.BaseItemTypesRowIndex));

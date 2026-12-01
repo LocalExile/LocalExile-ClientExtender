@@ -1,4 +1,4 @@
-using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using LocalExile.Client.Sdk.Addresses;
 using LocalExile.Client.Sdk.Engine;
@@ -257,7 +257,7 @@ public sealed record ClientModManifest(
         JsonElement clientSection = hasNativeClient ? nc : root;
 
         string id = GetString(root, "id") ?? GetString(clientSection, "id")
-            ?? throw new FormatException("Client mod manifest is missing required property 'id'.");
+            ?? throw new FormatException("客户端 模组 清单 缺失 必需 属性 'id'。");
         string name = GetString(root, "name") ?? id;
         string version = GetString(root, "version") ?? "0.0.0";
         string author = GetString(root, "author") ?? string.Empty;

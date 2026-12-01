@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -54,7 +54,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
             byte[] buf = new byte[count];
             if (!TryRead(buf))
             {
-                throw new EndOfStreamException($"Failed to read {count} byte(s) from simulated packet stream.");
+                throw new EndOfStreamException($"无法读取 {count} 字节(s) 来自 simulated 数据包 流。");
             }
 
             return buf;
@@ -65,7 +65,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
             Span<byte> buf = stackalloc byte[Unsafe.SizeOf<T>()];
             if (!TryRead(buf))
             {
-                throw new EndOfStreamException($"Failed to read {typeof(T).Name} from simulated packet stream.");
+                throw new EndOfStreamException($"无法读取 {typeof(T).Name} 来自 simulated 数据包 流。");
             }
 
             return MemoryMarshal.Read<T>(buf);
@@ -657,7 +657,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     {
         if (!ResolveSymbol(symbolName, out _, out nint addr))
         {
-            throw new KeyNotFoundException($"Cannot install hook: symbol '{symbolName}' is missing or unverified.");
+            throw new KeyNotFoundException($"无法安装 钩子: 符号 '{symbolName}' 缺失 或 未验证。");
         }
 
         lock (_gate)
@@ -687,7 +687,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(callback);
         if (!ResolveSymbol(symbolName, out _, out nint addr))
         {
-            throw new KeyNotFoundException($"Cannot install hook chain: symbol '{symbolName}' is missing or unverified.");
+            throw new KeyNotFoundException($"无法安装 钩子 链: 符号 '{symbolName}' 缺失 或 未验证。");
         }
 
         lock (_gate)
@@ -706,12 +706,12 @@ public sealed class SimulatedNativeBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(callback);
         if (address == nint.Zero)
         {
-            throw new ArgumentException("Cannot install hook chain at null address.", nameof(address));
+            throw new ArgumentException("无法安装 钩子 链 在 空 地址。", nameof(address));
         }
 
         if (!string.IsNullOrWhiteSpace(expectedBytesHex) && !VerifyExpectedBytes(address, expectedBytesHex))
         {
-            throw new InvalidOperationException($"Byte verification failed at 0x{(ulong)address:X}.");
+            throw new InvalidOperationException($"字节 校验失败 在 0x{(ulong)address:X}。");
         }
 
         lock (_gate)
@@ -730,7 +730,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(callback);
         if (vtableAddress == nint.Zero)
         {
-            throw new ArgumentException("Cannot install vtable hook chain at null vtable.", nameof(vtableAddress));
+            throw new ArgumentException("无法安装 虚表 钩子 链 在 空 虚表。", nameof(vtableAddress));
         }
 
         lock (_gate)
@@ -817,7 +817,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     {
         if (address == nint.Zero)
         {
-            throw new ArgumentException("Cannot read from null address.", nameof(address));
+            throw new ArgumentException("无法读取 来自 空 地址。", nameof(address));
         }
 
         new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
@@ -828,7 +828,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     {
         if (address == nint.Zero)
         {
-            throw new ArgumentException("Cannot write to null address.", nameof(address));
+            throw new ArgumentException("无法写入 到 空 地址。", nameof(address));
         }
 
         data.CopyTo(new Span<byte>((void*)address, data.Length));
@@ -850,7 +850,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
 
         if (!ResolveSymbol(symbolName, out _, out _))
         {
-            throw new KeyNotFoundException($"Verified symbol '{symbolName}' not found.");
+            throw new KeyNotFoundException($"未找到 已验证 符号 '{symbolName}'。");
         }
 
         return nint.Zero;
@@ -861,12 +861,12 @@ public sealed class SimulatedNativeBridge : INativeBridge
     {
         if (targetAddress == nint.Zero)
         {
-            throw new ArgumentException("Cannot invoke null target address.", nameof(targetAddress));
+            throw new ArgumentException("无法invoke 空 目标 地址。", nameof(targetAddress));
         }
 
         if (args.Length > 8)
         {
-            throw new ArgumentOutOfRangeException(nameof(args), "Win64 guarded native calls support at most 8 arguments.");
+            throw new ArgumentOutOfRangeException(nameof(args), "Win64 guarded 原生 调用s 辅助 至多 8 参数。");
         }
 
         Func<ReadOnlySpan<NativeCallArgument>, bool, NativeCallResult>? stub;
@@ -1118,7 +1118,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     {
         if (payload.Length > 65536)
         {
-            throw new ArgumentOutOfRangeException(nameof(payload), payload.Length, "Raw packet payload exceeds 65536 bytes.");
+            throw new ArgumentOutOfRangeException(nameof(payload), payload.Length, "Raw 数据包 载荷 超过 65536 字节。");
         }
 
         OnOutgoingRawPacket?.Invoke(opcode, payload.ToArray());
@@ -3852,14 +3852,14 @@ public sealed class SimulatedNativeBridge : INativeBridge
     {
         if (!IRulesetRegistry.IsNativeSlotFree(rulesetId))
         {
-            throw new InvalidOperationException($"Simulated native ruleset slot 0x{rulesetId:X2} is occupied by a stock 3.29.3d ruleset.");
+            throw new InvalidOperationException($"Simulated 原生 规则集 栏位 0x{rulesetId:X2} 是 occupied 由 现有 3.29.3d 规则集。");
         }
 
         lock (_gate)
         {
             if (_nativeRulesets.ContainsKey(rulesetId))
             {
-                throw new InvalidOperationException($"Simulated native ruleset slot 0x{rulesetId:X2} is already registered.");
+                throw new InvalidOperationException($"Simulated 原生 规则集 栏位 0x{rulesetId:X2} 已注册。");
             }
 
             _nativeRulesets[rulesetId] = (onAreaEntered, onRulesetUpdate, onFrame, onAreaLeft);

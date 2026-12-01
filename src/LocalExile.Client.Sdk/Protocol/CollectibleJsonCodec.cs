@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
@@ -386,7 +386,7 @@ internal static class CollectibleJsonCodec
             return ReadComplexObject(element, targetType);
         }
 
-        throw new InvalidDataException($"Cannot deserialize JSON token '{element.ValueKind}' into type '{targetType.FullName}'.");
+        throw new InvalidDataException($"无法反序列化 JSON token '{element.ValueKind}' 到 类型 '{targetType.FullName}'。");
     }
 
     private static object ReadComplexObject(JsonElement element, Type targetType)
@@ -441,7 +441,7 @@ internal static class CollectibleJsonCodec
         }
         else
         {
-            throw new InvalidDataException($"Type '{targetType.FullName}' has no public constructor usable for JSON deserialization.");
+            throw new InvalidDataException($"类型 '{targetType.FullName}' 有 无 公共 constructor usable 用于 JSON deserialization。");
         }
 
         foreach (PropertyInfo prop in targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance))

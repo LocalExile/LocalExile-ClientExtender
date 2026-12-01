@@ -1,4 +1,4 @@
-using LocalExile.Client.Host.Native;
+﻿using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Extend;
 using LocalExile.Client.Sdk.Protocol;
@@ -66,7 +66,7 @@ public sealed class HostRulesetTransport : IClientTransport
         if (encoded.Length > MessageCodec.MaxRulesetPayloadBytes)
         {
             throw new InvalidOperationException(
-                $"Encoded envelope ({encoded.Length} bytes) exceeds 3.29 ruleset payload limit ({MessageCodec.MaxRulesetPayloadBytes} bytes).");
+                $"Encoded 信封 ({encoded.Length} 字节) 超过 3.29 规则集 载荷 限制 ({MessageCodec.MaxRulesetPayloadBytes} 字节)。");
         }
 
         _bridge.SendRulesetPacket(_rulesetId, encoded);

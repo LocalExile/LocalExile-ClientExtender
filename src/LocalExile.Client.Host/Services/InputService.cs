@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Engine;
 
@@ -113,7 +113,7 @@ public sealed class KeybindRegistry : IKeybindRegistry
         {
             if (_bindings.ContainsKey(trimmedId))
             {
-                throw new InvalidOperationException($"Keybind '{trimmedId}' is already registered.");
+                throw new InvalidOperationException($"Keybind '{trimmedId}' 已注册。");
             }
 
             KeyChord activeChord = _persistedOverrides.TryGetValue(trimmedId, out KeyChord overridden)

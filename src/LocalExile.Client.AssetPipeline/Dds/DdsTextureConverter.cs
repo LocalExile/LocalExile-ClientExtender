@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 
 namespace LocalExile.Client.AssetPipeline.Dds;
 
@@ -137,17 +137,17 @@ public static class DdsTextureConverter
     {
         if (ddsBytes.Length < Dx10HeaderSize)
         {
-            throw new InvalidDataException($"DDS file too short ({ddsBytes.Length} bytes).");
+            throw new InvalidDataException($"DDS 文件 过短 ({ddsBytes.Length} 字节)。");
         }
 
         if (BinaryPrimitives.ReadUInt32LittleEndian(ddsBytes[..4]) != DdsMagic)
         {
-            throw new InvalidDataException("Invalid DDS magic.");
+            throw new InvalidDataException("无效的 DDS 魔法。");
         }
 
         if (BinaryPrimitives.ReadUInt32LittleEndian(ddsBytes.Slice(4, 4)) != 124)
         {
-            throw new InvalidDataException("Invalid DDS_HEADER dwSize (expected 124).");
+            throw new InvalidDataException("无效的 DDS_HEADER dwSize (预期 124)。");
         }
 
         int height = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(ddsBytes.Slice(12, 4)));
@@ -156,7 +156,7 @@ public static class DdsTextureConverter
         uint fourCc = BinaryPrimitives.ReadUInt32LittleEndian(ddsBytes.Slice(84, 4));
         if (fourCc != Dx10FourCc)
         {
-            throw new InvalidDataException($"Expected DX10 FourCC in PoE 3.29 DDS, got 0x{fourCc:X8}.");
+            throw new InvalidDataException($"在 PoE 3.29 DDS, 实际为 0x{fourCc:X8} 中预期 DX10 FourCC。");
         }
 
         uint dxgi = BinaryPrimitives.ReadUInt32LittleEndian(ddsBytes.Slice(128, 4));
@@ -164,12 +164,12 @@ public static class DdsTextureConverter
         if (ddsBytes.Length != Dx10HeaderSize + expectedPayload)
         {
             throw new InvalidDataException(
-                $"DDS payload size mismatch: expected {Dx10HeaderSize + expectedPayload} bytes for {width}x{height} ({mips} mips, DXGI {dxgi}), got {ddsBytes.Length}.");
+                $"DDS 载荷 大小 不匹配: 预期为 {Dx10HeaderSize + expectedPayload} 字节 用于 {width}x{height} ({mips} mip 层, DXGI {dxgi})，实际为 {ddsBytes.Length}。");
         }
 
         if (headerBytes.Length < PoeHeaderPrefixSize + LegacyHeaderSize)
         {
-            throw new InvalidDataException($".dds.header too short ({headerBytes.Length} bytes).");
+            throw new InvalidDataException($".dds.文件头 过短 ({headerBytes.Length} 字节)。");
         }
 
         uint ver = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes[..4]);
@@ -182,29 +182,29 @@ public static class DdsTextureConverter
 
         if (ver != PoeHeaderVersion)
         {
-            throw new InvalidDataException($"Unexpected .dds.header version {ver} (expected {PoeHeaderVersion}).");
+            throw new InvalidDataException($"意外的 .dds.文件头 版本 {ver} (预期 {PoeHeaderVersion})。");
         }
 
         if (hw != (uint)width || hh != (uint)height || hmips != (uint)mips)
         {
             throw new InvalidDataException(
-                $".dds.header dimensions ({hw}x{hh}, {hmips} mips) disagree with .dds ({width}x{height}, {mips} mips).");
+                $".dds.文件头 尺寸 ({hw}x{hh}, {hmips} mip 层) 与…不一致 .dds ({width}x{height}, {mips} mip 层)。");
         }
 
         if (fullLen != (uint)ddsBytes.Length)
         {
-            throw new InvalidDataException($".dds.header fullLen ({fullLen}) disagrees with .dds byte length ({ddsBytes.Length}).");
+            throw new InvalidDataException($".dds.文件头 fullLen ({fullLen}) 与 .dds 字节长度 ({ddsBytes.Length}) 不一致。");
         }
 
         if (headerBytes.Length != PoeHeaderPrefixSize + (int)embLen)
         {
-            throw new InvalidDataException($".dds.header embedded length ({embLen}) disagrees with file size ({headerBytes.Length}).");
+            throw new InvalidDataException($".dds.文件头 embedded 长度 ({embLen}) 与 文件 大小 ({headerBytes.Length}) 不一致。");
         }
 
         ReadOnlySpan<byte> embedded = headerBytes[PoeHeaderPrefixSize..];
         if (BinaryPrimitives.ReadUInt32LittleEndian(embedded[..4]) != DdsMagic)
         {
-            throw new InvalidDataException("Embedded DDS in .dds.header missing 'DDS ' magic.");
+            throw new InvalidDataException("Embedded DDS 在 .dds.文件头 缺失 'DDS ' 魔法。");
         }
 
         int embH = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(embedded.Slice(12, 4)));
@@ -213,14 +213,14 @@ public static class DdsTextureConverter
         int embMips = Math.Max(1, checked((int)BinaryPrimitives.ReadUInt32LittleEndian(embedded.Slice(28, 4))));
         if (embDepth != 1u)
         {
-            throw new InvalidDataException($"Embedded DDS dwDepth mismatch: expected 1 (stock 3.29.3d), got {embDepth}.");
+            throw new InvalidDataException($"Embedded DDS dwDepth 不匹配: 预期为 1 (现有 3.29.3d)，实际为 {embDepth}。");
         }
 
         int expectedEmbPayload = ComputeExpectedPayloadBytes(embW, embH, embMips, dxgiFormat: 28);
         if (embedded.Length != LegacyHeaderSize + expectedEmbPayload)
         {
             throw new InvalidDataException(
-                $"Embedded DDS payload mismatch: expected {LegacyHeaderSize + expectedEmbPayload} bytes, got {embedded.Length}.");
+                $"Embedded DDS 载荷 不匹配: 预期为 {LegacyHeaderSize + expectedEmbPayload} 字节，实际为 {embedded.Length}。");
         }
 
         return new DdsValidationInfo(width, height, mips, dxgi, poeFmt, embW, embH, embMips);
@@ -367,7 +367,7 @@ public static class DdsTextureConverter
                 28u => mw * mh * 4,
                 71u or 72u => ((mw + 3) / 4) * ((mh + 3) / 4) * 8,
                 77u or 78u or 98u or 99u => ((mw + 3) / 4) * ((mh + 3) / 4) * 16,
-                _ => throw new InvalidDataException($"Unsupported DXGI format {dxgiFormat}."),
+                _ => throw new InvalidDataException($"不支持的 DXGI 格式 {dxgiFormat}。"),
             };
             total += levelBytes;
         }

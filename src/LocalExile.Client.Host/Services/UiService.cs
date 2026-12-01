@@ -52,7 +52,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
         {
             if (_factories.ContainsKey(trimmedName))
             {
-                throw new InvalidOperationException($"Custom UI control type '{trimmedName}' is already registered.");
+                throw new InvalidOperationException($"自定义 UI 控件 类型 '{trimmedName}' 已注册。");
             }
 
             if (_bridge is not null)
@@ -733,7 +733,7 @@ public class UiControlNode : IUiControl
         ThrowIfDestroyed();
         if (child is not UiControlNode node)
         {
-            throw new ArgumentException("Child control must be created by UiService.", nameof(child));
+            throw new ArgumentException("子级 控件 必须为 已创建 由 UiService。", nameof(child));
         }
 
         node.ThrowIfDestroyed();
@@ -952,7 +952,7 @@ public class UiControlNode : IUiControl
 
     /// <inheritdoc/>
     public T Require<T>(string idPath) where T : class, IUiControl =>
-        Find<T>(idPath) ?? throw new KeyNotFoundException($"UI control '{idPath}' of type {typeof(T).Name} was not found under '{Id}'.");
+        Find<T>(idPath) ?? throw new KeyNotFoundException($"未找到 UI 控件 '{idPath}'（类型 {typeof(T).Name}，位于 '{Id}'）。");
 }
 
 /// <summary>Managed <see cref="IButton"/> implementation.</summary>
@@ -1272,7 +1272,7 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
         ThrowIfDestroyed();
         if (!IsOpen)
         {
-            throw new InvalidOperationException($"Cannot reload closed UI window '{Id}'.");
+            throw new InvalidOperationException($"无法重载 关闭 UI 窗口 '{Id}'。");
         }
 
         _reloadAction(this);
@@ -1400,7 +1400,7 @@ public sealed class UiService : IUiService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
         string source = _files.ReadAllText(virtualPath)
-            ?? throw new FileNotFoundException($"UI layout '{virtualPath}' was not found in any overlay or stock archive.", virtualPath);
+            ?? throw new FileNotFoundException($"未找到 UI 布局 '{virtualPath}'。", virtualPath);
 
         UiControlNode parsedRoot = ParseUiDocument(source, virtualPath);
         string resolvedId = !string.IsNullOrWhiteSpace(windowId)
@@ -1448,13 +1448,13 @@ public sealed class UiService : IUiService
         ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
         if (parent is not UiControlNode parentNode)
         {
-            throw new ArgumentException("Parent control must be created by UiService.", nameof(parent));
+            throw new ArgumentException("父级 控件 必须为 已创建 由 UiService。", nameof(parent));
         }
 
         ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
 
         string source = _files.ReadAllText(virtualPath)
-            ?? throw new FileNotFoundException($"UI layout '{virtualPath}' was not found in any overlay or stock archive.", virtualPath);
+            ?? throw new FileNotFoundException($"未找到 UI 布局 '{virtualPath}'。", virtualPath);
 
         UiControlNode parsedRoot = ParseUiDocument(source, virtualPath);
         string resolvedId = !string.IsNullOrWhiteSpace(windowId)
@@ -1546,7 +1546,7 @@ public sealed class UiService : IUiService
     public void ReloadWindow(string windowId)
     {
         UiWindowNode? window = GetWindow(windowId) as UiWindowNode
-            ?? throw new KeyNotFoundException($"UI window '{windowId}' is not open.");
+            ?? throw new KeyNotFoundException($"UI 窗口 '{windowId}' 不是 打开。");
         window.Reload();
     }
 
@@ -1564,7 +1564,7 @@ public sealed class UiService : IUiService
         ArgumentNullException.ThrowIfNull(parent);
         if (parent is not UiControlNode parentNode)
         {
-            throw new ArgumentException("Parent control must be created by UiService.", nameof(parent));
+            throw new ArgumentException("父级 控件 必须为 已创建 由 UiService。", nameof(parent));
         }
 
         ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
@@ -1585,7 +1585,7 @@ public sealed class UiService : IUiService
             UiControlKind.TabContainer => new UiTabContainerNode(resolvedId, parentNode),
             UiControlKind.ComboBox => new UiComboBoxNode(resolvedId, parentNode),
             UiControlKind.ListBox => new UiListBoxNode(resolvedId, parentNode),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind), $"Unsupported UiControlKind '{kind}'."),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), $"不支持的 UiControlKind '{kind}'。"),
         };
 
         node.OwningUiService = this;
@@ -1668,7 +1668,7 @@ public sealed class UiService : IUiService
         ArgumentNullException.ThrowIfNull(options);
         if (parent is not UiControlNode parentNode)
         {
-            throw new ArgumentException("Parent control must be created by UiService.", nameof(parent));
+            throw new ArgumentException("父级 控件 必须为 已创建 由 UiService。", nameof(parent));
         }
 
         ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
@@ -1855,7 +1855,7 @@ public sealed class UiService : IUiService
     private void ReloadInternal(UiWindowNode window)
     {
         string source = _files.ReadAllText(window.SourcePath)
-            ?? throw new FileNotFoundException($"UI layout '{window.SourcePath}' could not be reloaded.", window.SourcePath);
+            ?? throw new FileNotFoundException($"UI 布局 '{window.SourcePath}' 无法 是 reloaded。", window.SourcePath);
 
         WindowTreeInvalidated?.Invoke(window.Id);
         window.ReleaseNativeSubscriptions();
@@ -2149,7 +2149,7 @@ public sealed class UiService : IUiService
             {
                 if (stack.Count == 0)
                 {
-                    throw new FormatException($"{virtualPath}({lineIdx + 1}): unexpected 'end' with no matching 'begin'.");
+                    throw new FormatException($"{virtualPath}({lineIdx + 1}): 意外的 'end' 带有 无 匹配 'begin'。");
                 }
 
                 UiControlNode completed = stack.Pop();
@@ -2161,7 +2161,7 @@ public sealed class UiService : IUiService
                         int dupCount = completed.Parent.MutableChildren.Count(c => string.Equals(c.Id, completed.Id, StringComparison.OrdinalIgnoreCase));
                         if (dupCount > 1)
                         {
-                            throw new FormatException($"{virtualPath}({lineIdx + 1}): duplicate sibling control id '{completed.Id}'.");
+                            throw new FormatException($"{virtualPath}({lineIdx + 1}): 重复的 sibling 控件 id '{completed.Id}'。");
                         }
                     }
 
@@ -2193,10 +2193,10 @@ public sealed class UiService : IUiService
 
         if (stack.Count > 0)
         {
-            throw new FormatException($"{virtualPath}: unclosed 'begin {stack.Peek().ControlType}' block.");
+            throw new FormatException($"{virtualPath}: 未闭合 'begin {stack.Peek().ControlType}' 块。");
         }
 
-        return root ?? throw new FormatException($"{virtualPath}: no root control definition found.");
+        return root ?? throw new FormatException($"{virtualPath}: 无 根 控件 definition 找到。");
     }
 
     private UiControlNode InstantiateControl(string typeName, UiControlNode? parent)

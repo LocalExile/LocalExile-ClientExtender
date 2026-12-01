@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -154,9 +154,9 @@ public static class ModBundlePacker
         bool encodeTextAsUtf16Le = true)
     {
         if (!DualModManifest.IsValidId(modId))
-            throw new ArgumentException($"Invalid mod id '{modId}'.", nameof(modId));
+            throw new ArgumentException($"无效的 模组 id '{modId}'。", nameof(modId));
         if (!Directory.Exists(sourceClientDir))
-            throw new DirectoryNotFoundException($"Source client directory not found: '{sourceClientDir}'.");
+            throw new DirectoryNotFoundException($"源 客户端 目录 未找到: '{sourceClientDir}'。");
 
         Directory.CreateDirectory(outputDir);
 
@@ -171,7 +171,7 @@ public static class ModBundlePacker
         foreach (var (_, vpath) in sourceFiles)
         {
             if (!DualModPackageValidator.IsSafeRelativeVirtualPath(vpath))
-                throw new InvalidDataException($"Unsafe virtual path '{vpath}'.");
+                throw new InvalidDataException($"Unsafe virtual 路径 '{vpath}'。");
         }
 
         // Build bundle bytes in memory (bounded by Waypoint's 64 MB mod limit) for deterministic content hash naming
@@ -242,7 +242,7 @@ public static class ModBundlePacker
     {
         string json = File.ReadAllText(manifestPath);
         return JsonSerializer.Deserialize<ModBundleManifest>(json, DualModManifest.SerializerOptions)
-            ?? throw new InvalidDataException("Bundle manifest is empty or invalid.");
+            ?? throw new InvalidDataException("Bundle 清单 为空 或 无效的。");
     }
 
     /// <summary>
@@ -324,13 +324,13 @@ public static class ModBundlePacker
         string normalized = DualModPackageValidator.NormalizeVirtualPath(virtualPath).ToLowerInvariant();
         var manifest = LoadManifest(manifestPath);
         var entry = manifest.Files.FirstOrDefault(f => f.VirtualPath.Equals(normalized, StringComparison.OrdinalIgnoreCase))
-            ?? throw new FileNotFoundException($"Virtual path '{virtualPath}' not found in bundle '{manifest.BundleFile}'.");
+            ?? throw new FileNotFoundException($"Virtual 路径 '{virtualPath}' 未找到 在 bundle '{manifest.BundleFile}'。");
 
         byte[] bundleBytes = File.ReadAllBytes(bundlePath);
         byte[] decoded = ReadEntryBytes(bundleBytes, entry);
         string actualSha = Convert.ToHexStringLower(SHA256.HashData(decoded));
         if (!actualSha.Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Entry '{entry.VirtualPath}' failed SHA-256 verification.");
+            throw new InvalidDataException($"条目 '{entry.VirtualPath}' 失败 SHA-256 verification。");
 
         return decoded;
     }
@@ -342,7 +342,7 @@ public static class ModBundlePacker
     {
         var verification = Verify(bundlePath, manifestPath);
         if (!verification.IsValid)
-            throw new InvalidDataException("Bundle verification failed: " + string.Join("; ", verification.Errors));
+            throw new InvalidDataException("Bundle 校验失败:" + string.Join("; ", verification.Errors));
 
         var manifest = LoadManifest(manifestPath);
         byte[] bundleBytes = File.ReadAllBytes(bundlePath);
@@ -355,7 +355,7 @@ public static class ModBundlePacker
         {
             string dest = Path.GetFullPath(Path.Combine(fullRoot, Path.Combine(entry.VirtualPath.Split('/'))));
             if (!dest.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Bundle entry '{entry.VirtualPath}' escapes target directory.");
+                throw new InvalidDataException($"Bundle 条目 '{entry.VirtualPath}' escapes 目标 目录。");
 
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             byte[] data = ReadEntryBytes(bundleBytes, entry);
@@ -409,10 +409,10 @@ public static class ModBundlePacker
     private static byte[] ReadEntryBytes(byte[] bundleBytes, BundleFileEntry entry)
     {
         if (entry.Offset < 16 || entry.StoredSize < 0 || entry.Offset > bundleBytes.Length - entry.StoredSize)
-            throw new InvalidDataException("Entry offset/size falls outside bundle bounds.");
+            throw new InvalidDataException("条目 偏移/大小 超出 bundle 边界。");
 
         if (entry.UncompressedSize < 0 || entry.UncompressedSize > entry.StoredSize)
-            throw new InvalidDataException($"Invalid NMB1 uncompressedSize {entry.UncompressedSize} for stored size {entry.StoredSize}.");
+            throw new InvalidDataException($"无效的 NMB1 uncompressedSize {entry.UncompressedSize} 用于 存储的 大小 {entry.StoredSize}。");
 
         using var output = new MemoryStream(entry.UncompressedSize);
         long pos = entry.Offset;
@@ -422,18 +422,18 @@ public static class ModBundlePacker
         while (pos < end)
         {
             if (pos + 6 > end)
-                throw new InvalidDataException("Truncated stored block header.");
+                throw new InvalidDataException("被截断 存储的 块 文件头。");
 
             int chunkLen = BinaryPrimitives.ReadInt32LittleEndian(bundleBytes.AsSpan((int)pos, 4));
             if (chunkLen < 0 || chunkLen > StoredBlockSize)
-                throw new InvalidDataException($"Invalid stored block length {chunkLen}.");
+                throw new InvalidDataException($"无效的 存储的 块 长度 {chunkLen}。");
 
             if (bundleBytes[pos + 4] != OodleStoredBlockHeader[0] || bundleBytes[pos + 5] != OodleStoredBlockHeader[1])
-                throw new InvalidDataException("Invalid Oodle stored block marker (expected 0xCC 0x06).");
+                throw new InvalidDataException("无效的 Oodle 存储的 块 marker (预期 0xCC 0x06)。");
 
             pos += 6;
             if (chunkLen > end - pos)
-                throw new InvalidDataException("Truncated stored block payload.");
+                throw new InvalidDataException("被截断 存储的 块 载荷。");
 
             output.Write(bundleBytes, (int)pos, chunkLen);
             pos += chunkLen;
@@ -441,14 +441,14 @@ public static class ModBundlePacker
         }
 
         if (blocksRead == 0)
-            throw new InvalidDataException("NMB1 entry contains no stored blocks.");
+            throw new InvalidDataException("NMB1 条目 包含 无 存储的 块s。");
 
         if (blocksRead != entry.BlockCount)
-            throw new InvalidDataException($"Block count mismatch: expected {entry.BlockCount}, read {blocksRead}.");
+            throw new InvalidDataException($"Block 数量 不匹配: 预期 {entry.BlockCount}, 读取 {blocksRead}。");
 
         byte[] result = output.ToArray();
         if (result.Length != entry.UncompressedSize)
-            throw new InvalidDataException($"Uncompressed size mismatch: expected {entry.UncompressedSize}, got {result.Length}.");
+            throw new InvalidDataException($"Uncompressed 大小 不匹配: 预期为 {entry.UncompressedSize}，实际为 {result.Length}。");
 
         return result;
     }

@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -197,7 +197,7 @@ public sealed class WaypointExtenderManager
         CancellationToken cancellationToken = default)
     {
         if (!DualModPackageValidator.IsPhysicalPath(localExileRoot))
-            throw new IOException("Redirected LocalExile root paths are not supported.");
+            throw new IOException("重定向后的 LocalExile 根 路径 不受支持。");
 
         if (!File.Exists(options.NativeShimDllSourcePath))
         {

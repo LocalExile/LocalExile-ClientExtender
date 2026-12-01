@@ -1,4 +1,4 @@
-namespace LocalExile.Client.AssetPipeline.Dat64;
+﻿namespace LocalExile.Client.AssetPipeline.Dat64;
 
 /// <summary>
 /// Spec for appending a brand-new Pet MTX entry across the three 3.29.3d tables:
@@ -85,17 +85,17 @@ public static class MaxwellDatPatcher
 
         if (mtxTypes.FindRowByString(MtxTypesIdOffset, spec.MtxTypeId) >= 0)
         {
-            throw new InvalidOperationException($"MtxTypes.datc64 already contains Id '{spec.MtxTypeId}'.");
+            throw new InvalidOperationException($"MtxTypes.datc64 已 包含 Id '{spec.MtxTypeId}'。");
         }
 
         if (!string.IsNullOrEmpty(spec.ShortId) && mtxTypes.FindRowByString(MtxTypesShortIdOffset, spec.ShortId) >= 0)
         {
-            throw new InvalidOperationException($"MtxTypes.datc64 already contains ShortId (__col18) '{spec.ShortId}'.");
+            throw new InvalidOperationException($"MtxTypes.datc64 已 包含 ShortId (__col18) '{spec.ShortId}'。");
         }
 
         if (pet.FindRowByString(PetIdOffset, spec.PetId) >= 0)
         {
-            throw new InvalidOperationException($"Pet.datc64 already contains Id '{spec.PetId}'.");
+            throw new InvalidOperationException($"Pet.datc64 已 包含 Id '{spec.PetId}'。");
         }
 
         // 1. Append MtxTypes row (cloning scalar flags/ShopTag from stock Kiwi1 template row, replacing unique Id & __col18 ShortId).
@@ -192,22 +192,22 @@ public static class MaxwellDatPatcher
 
         if (!string.Equals(mtxTypes.ReadString(expectedMtxRow, MtxTypesIdOffset), spec.MtxTypeId, StringComparison.Ordinal))
         {
-            throw new InvalidDataException("Patched MtxTypes.Id verification failed.");
+            throw new InvalidDataException("Patched MtxTypes.Id 校验失败。");
         }
 
         if (mtxTypes.ReadUInt32(expectedMtxRow, MtxTypesHash32Offset) != spec.MtxHash32)
         {
-            throw new InvalidDataException("Patched MtxTypes.HASH32 verification failed.");
+            throw new InvalidDataException("Patched MtxTypes.HASH32 校验失败。");
         }
 
         if (!string.Equals(mtxTypes.ReadString(expectedMtxRow, MtxTypesNameOffset), spec.DisplayName, StringComparison.Ordinal))
         {
-            throw new InvalidDataException("Patched MtxTypes.Name verification failed.");
+            throw new InvalidDataException("Patched MtxTypes.名称 校验失败。");
         }
 
         if (!string.Equals(mtxTypes.ReadString(expectedMtxRow, MtxTypesShortIdOffset), spec.ShortId, StringComparison.Ordinal))
         {
-            throw new InvalidDataException("Patched MtxTypes.ShortId (__col18) verification failed.");
+            throw new InvalidDataException("Patched MtxTypes.ShortId (__col18) 校验失败。");
         }
 
         // Verify ShortId uniqueness across all rows (PoE 3.29 indexes MtxTypes.__col18 as a unique key).
@@ -217,49 +217,49 @@ public static class MaxwellDatPatcher
                 !string.IsNullOrEmpty(spec.ShortId) &&
                 string.Equals(mtxTypes.ReadString(r, MtxTypesShortIdOffset), spec.ShortId, StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"Duplicate MtxTypes.ShortId (__col18) '{spec.ShortId}' found at row {r}.");
+                throw new InvalidDataException($"重复的 MtxTypes.ShortId (__col18) '{spec.ShortId}' 找到 在 行 {r}。");
             }
         }
 
         if (mtxGs.ReadForeignRow(expectedGsRow, MtxGsTypeOffset) != (ulong)expectedMtxRow)
         {
-            throw new InvalidDataException("Patched MtxTypeGameSpecific.Type foreign row verification failed.");
+            throw new InvalidDataException("Patched MtxTypeGameSpecific.类型 foreign 行 校验失败。");
         }
 
         if (mtxGs.ReadUInt32(expectedGsRow, MtxGsHash32Offset) != spec.MtxHash32)
         {
-            throw new InvalidDataException("Patched MtxTypeGameSpecific.HASH32 verification failed.");
+            throw new InvalidDataException("Patched MtxTypeGameSpecific.HASH32 校验失败。");
         }
 
         if (!string.Equals(mtxGs.ReadString(expectedGsRow, MtxGsDdsFileOffset), spec.IconDdsPath, StringComparison.Ordinal))
         {
-            throw new InvalidDataException("Patched MtxTypeGameSpecific.DDSFile verification failed.");
+            throw new InvalidDataException("Patched MtxTypeGameSpecific.DDSFile 校验失败。");
         }
 
         if (mtxGs.ReadInt32(expectedGsRow, MtxGsCategoryOffset) != spec.MtxCategory)
         {
-            throw new InvalidDataException("Patched MtxTypeGameSpecific.Category verification failed.");
+            throw new InvalidDataException("Patched MtxTypeGameSpecific.Category 校验失败。");
         }
 
         if (!mtxGs.ReadInt32Array(expectedGsRow, MtxGsCol6Offset).SequenceEqual(spec.PetSlots))
         {
-            throw new InvalidDataException("Patched MtxTypeGameSpecific pet slot array verification failed.");
+            throw new InvalidDataException("Patched MtxTypeGameSpecific pet 栏位 数组 校验失败。");
         }
 
         if (!string.Equals(pet.ReadString(expectedPetRow, PetIdOffset), spec.PetId, StringComparison.Ordinal))
         {
-            throw new InvalidDataException("Patched Pet.Id verification failed.");
+            throw new InvalidDataException("Patched Pet.Id 校验失败。");
         }
 
         if (pet.ReadForeignRow(expectedPetRow, PetMtxGsKeyOffset) != (ulong)expectedGsRow)
         {
-            throw new InvalidDataException("Patched Pet.MtxTypeGameSpecificKey verification failed.");
+            throw new InvalidDataException("Patched Pet.MtxTypeGameSpecificKey 校验失败。");
         }
 
         if (pet.ReadUInt32(expectedPetRow, PetHash32Offset) != spec.PetHash32 ||
             pet.ReadUInt16(expectedPetRow, PetHash16Offset) != spec.PetHash16)
         {
-            throw new InvalidDataException("Patched Pet.HASH32/HASH16 verification failed.");
+            throw new InvalidDataException("Patched Pet.HASH32/HASH16 校验失败。");
         }
 
         // Verify Pet.__col7 foreignrow[] has a non-aliased variable-section offset (PoE resolves foreignrow[] in-place).
@@ -274,7 +274,7 @@ public static class MaxwellDatPatcher
                     pet.ReadUInt64(r, PetCol7Offset + 8) == appendedCol7Offset)
                 {
                     throw new InvalidDataException(
-                        $"Pet[{expectedPetRow}].__col7 aliases Pet[{r}] variable offset 0x{appendedCol7Offset:X}; in-place foreignrow[] resolution would crash PoE 3.29.");
+                        $"Pet[{expectedPetRow}].__col7 aliases Pet[{r}] variable 偏移 0x{appendedCol7Offset:X}; 在-place foreignrow[] resolution 将 crash PoE 3.29。");
                 }
             }
         }
@@ -298,7 +298,7 @@ public static class MaxwellDatPatcher
         if (table.RowStride != expectedStride)
         {
             throw new InvalidDataException(
-                $"{tableName} stride mismatch: expected {expectedStride} bytes (3.29.3d), got {table.RowStride} bytes.");
+                $"{tableName} stride 不匹配: 预期为 {expectedStride} 字节 (3.29.3d)，实际为 {table.RowStride} 字节。");
         }
     }
 }

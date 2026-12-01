@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using LocalExile.Client.Sdk.Addresses;
 using LocalExile.Client.Sdk.Engine;
@@ -86,7 +86,7 @@ public sealed class ClientBridgeHost : IDisposable
         _expectedContentRowMapDigest = configuredDigest;
         if (_options.HostRulesetId > IRulesetRegistry.MaxRulesetId)
         {
-            throw new ArgumentOutOfRangeException(nameof(options), $"HostRulesetId 0x{_options.HostRulesetId:X2} exceeds maximum 0x{IRulesetRegistry.MaxRulesetId:X2}.");
+            throw new ArgumentOutOfRangeException(nameof(options), $"Host规则集Id 0x{_options.HostRulesetId:X2} 超过 最大 0x{IRulesetRegistry.MaxRulesetId:X2}。");
         }
     }
 
@@ -1321,7 +1321,7 @@ public static class Client
     public static IClientSession For(string connectionId)
     {
         ClientBridgeHost host = _defaultHost
-            ?? throw new InvalidOperationException("Client bridge has not been initialized. Call Client.Initialize(host) first.");
+            ?? throw new InvalidOperationException("客户端 桥接 有 不 已 已初始化. Call 客户端.Initialize(主机) 第一个。");
         return host.For(connectionId);
     }
 }

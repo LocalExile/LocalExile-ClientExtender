@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -196,7 +196,7 @@ public sealed class AddressLibraryCatalog
     public static AddressLibraryCatalog LoadFromDirectory(string directoryPath)
     {
         if (!Directory.Exists(directoryPath))
-            throw new DirectoryNotFoundException($"Address library directory not found: {directoryPath}");
+            throw new DirectoryNotFoundException($"地址库 目录 未找到: {directoryPath}");
 
         var catalog = new AddressLibraryCatalog();
         foreach (var file in Directory.EnumerateFiles(directoryPath, "*.json", SearchOption.TopDirectoryOnly))
@@ -206,16 +206,16 @@ public sealed class AddressLibraryCatalog
 
             var json = File.ReadAllText(file);
             var doc = JsonSerializer.Deserialize<AddressLibraryDocument>(json, JsonOptions)
-                ?? throw new InvalidDataException($"Failed to parse address library file: {file}");
+                ?? throw new InvalidDataException($"解析 地址库 文件: {file}");
 
             if (doc.SchemaVersion != 1)
-                throw new InvalidDataException($"Unsupported address library schemaVersion {doc.SchemaVersion} in {file}");
+                throw new InvalidDataException($"不支持的 地址库 schemaVersion {doc.SchemaVersion} 在 {file}");
 
             catalog._byVersion[doc.GameVersion] = doc;
         }
 
         if (catalog._byVersion.Count == 0)
-            throw new InvalidDataException($"No address library JSON files found in: {directoryPath}");
+            throw new InvalidDataException($"无 地址库 JSON 文件 找到 在: {directoryPath}");
 
         return catalog;
     }

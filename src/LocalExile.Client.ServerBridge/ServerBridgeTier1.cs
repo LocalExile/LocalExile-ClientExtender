@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Protocol;
 
@@ -919,7 +919,7 @@ internal sealed class ClientPhase1Session(ClientSession session, ClientBridgeHos
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         if (slot == ScreenSlot.LeagueCardModes)
         {
-            throw new ArgumentException("ScreenSlot.LeagueCardModes is reserved for pre-game league mode checkboxes, not toolbar buttons.", nameof(slot));
+            throw new ArgumentException("ScreenSlot.LeagueCardModes 是 reserved 用于 pre-游戏 赛季 mode checkboxes, 不 toolbar 按钮。", nameof(slot));
         }
 
         string trimmedId = id.Trim();
@@ -1144,7 +1144,7 @@ internal sealed class ClientPhase1Session(ClientSession session, ClientBridgeHos
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
         if (defaultChord.IsEmpty)
         {
-            throw new ArgumentException("Default keybind chord must not be empty.", nameof(defaultChord));
+            throw new ArgumentException("默认 keybind chord 不能为 空。", nameof(defaultChord));
         }
 
         string trimmedId = id.Trim();
@@ -1192,7 +1192,7 @@ internal sealed class ClientPhase1Session(ClientSession session, ClientBridgeHos
         ArgumentException.ThrowIfNullOrWhiteSpace(defaultChord);
         if (!KeyChord.TryParse(defaultChord, out KeyChord parsed) || parsed.IsEmpty)
         {
-            throw new ArgumentException($"Invalid keybind chord '{defaultChord}'.", nameof(defaultChord));
+            throw new ArgumentException($"无效的 keybind chord '{defaultChord}'。", nameof(defaultChord));
         }
 
         return RegisterHotkeyAsync(id, displayName, parsed, allowWhenTextInputFocused, suppressGameInput, cancellationToken);
@@ -1237,7 +1237,7 @@ internal sealed class ClientPhase1Session(ClientSession session, ClientBridgeHos
         ArgumentException.ThrowIfNullOrWhiteSpace(defaultChord);
         if (!KeyChord.TryParse(defaultChord, out KeyChord parsed) || parsed.IsEmpty)
         {
-            throw new ArgumentException($"Invalid keybind chord '{defaultChord}'.", nameof(defaultChord));
+            throw new ArgumentException($"无效的 keybind chord '{defaultChord}'。", nameof(defaultChord));
         }
 
         return RegisterHotkeyAsync(id, displayName, parsed, onTriggered, allowWhenTextInputFocused, suppressGameInput, cancellationToken);
@@ -1340,13 +1340,13 @@ internal sealed class ClientPhase1Session(ClientSession session, ClientBridgeHos
     {
         if (session.IsClosed)
         {
-            throw new InvalidOperationException($"Cannot query screen state on closed client session '{session.ConnectionId}'.");
+            throw new InvalidOperationException($"无法query screen 状态 在 关闭 客户端 会话 '{session.ConnectionId}'。");
         }
 
         TimeSpan effectiveTimeout = timeout ?? DefaultQueryTimeout;
         if (effectiveTimeout <= TimeSpan.Zero)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeout), "Query timeout must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(timeout), "查询 超时 必须为 正数。");
         }
 
         string requestId = NextRequestId("scr");
@@ -1376,13 +1376,13 @@ internal sealed class ClientPhase1Session(ClientSession session, ClientBridgeHos
     {
         if (session.IsClosed)
         {
-            throw new InvalidOperationException($"Cannot query hover state on closed client session '{session.ConnectionId}'.");
+            throw new InvalidOperationException($"无法query hover 状态 在 关闭 客户端 会话 '{session.ConnectionId}'。");
         }
 
         TimeSpan effectiveTimeout = timeout ?? DefaultQueryTimeout;
         if (effectiveTimeout <= TimeSpan.Zero)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeout), "Query timeout must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(timeout), "查询 超时 必须为 正数。");
         }
 
         string requestId = NextRequestId("hov");
@@ -1728,7 +1728,7 @@ internal sealed class ClientPhase1Session(ClientSession session, ClientBridgeHos
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
-            throw new TimeoutException($"{operationName} timed out after {timeout.TotalMilliseconds:F0} ms.");
+            throw new TimeoutException($"{operationName} 超时 之后 {timeout.TotalMilliseconds:F0} ms。");
         }
     }
 

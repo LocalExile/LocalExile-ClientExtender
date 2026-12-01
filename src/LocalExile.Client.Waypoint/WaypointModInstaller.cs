@@ -1,4 +1,4 @@
-using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -362,11 +362,11 @@ public sealed class WaypointModInstaller
         InstallOptions? options = null)
     {
         if (!File.Exists(zipPath))
-            throw new FileNotFoundException("Mod archive not found.", zipPath);
+            throw new FileNotFoundException("未找到 模组 archive。", zipPath);
 
         long zipLen = new FileInfo(zipPath).Length;
         if (zipLen > DualModManifest.MaxPackageBytes)
-            throw new InvalidDataException("Mod zip exceeds Waypoint's 64 MB limit.");
+            throw new InvalidDataException("模组 zip 超过 Waypoint's 64 MB 限制。");
 
         string tempStage = Path.Combine(Path.GetTempPath(), "waypoint-nativemods-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempStage);
@@ -380,9 +380,9 @@ public sealed class WaypointModInstaller
                     .ToList();
 
                 if (entries.Count == 0)
-                    throw new InvalidDataException("Zip archive contains no files.");
+                    throw new InvalidDataException("Zip archive 包含 无 文件。");
                 if (entries.Count > DualModManifest.MaxPackageFiles)
-                    throw new InvalidDataException($"Zip archive exceeds {DualModManifest.MaxPackageFiles} files.");
+                    throw new InvalidDataException($"Zip archive 超过 {DualModManifest.MaxPackageFiles} 文件。");
 
                 // Strip single top-level wrapper directory if present (matching Waypoint ModRepository.Extract)
                 string? singlePrefix = null;
@@ -398,11 +398,11 @@ public sealed class WaypointModInstaller
                 {
                     string rel = singlePrefix is not null ? rawName[singlePrefix.Length..] : rawName;
                     if (!DualModPackageValidator.IsSafeRelativeVirtualPath(rel))
-                        throw new InvalidDataException($"Zip contains unsafe entry path '{rawName}'.");
+                        throw new InvalidDataException($"Zip 包含 unsafe 条目 路径 '{rawName}'。");
 
                     totalUncompressed += entry.Length;
                     if (totalUncompressed > DualModManifest.MaxPackageBytes)
-                        throw new InvalidDataException("Extracted mod size exceeds Waypoint's 64 MB limit.");
+                        throw new InvalidDataException("Extracted 模组 大小 超过 Waypoint's 64 MB 限制。");
 
                     string dest = Path.Combine(tempStage, Path.Combine(rel.Split('/')));
                     Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
@@ -429,7 +429,7 @@ public sealed class WaypointModInstaller
     {
         options ??= new InstallOptions();
         if (!DualModPackageValidator.IsPhysicalPath(localExileRoot))
-            throw new IOException("Redirected LocalExile root paths are not supported.");
+            throw new IOException("重定向后的 LocalExile 根 路径 不受支持。");
 
         var audit = AuditPackageCore(packageDir, localExileRoot, options, allowAutoNormalizedEncErrors: true);
         if (!audit.Succeeded)
@@ -1157,6 +1157,6 @@ public sealed class WaypointModInstaller
         string rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
         string fullCandidate = Path.GetFullPath(candidatePath);
         if (!fullCandidate.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Target path '{candidatePath}' escapes '{rootDir}'.");
+            throw new InvalidDataException($"目标 路径 '{candidatePath}' escapes '{rootDir}'。");
     }
 }

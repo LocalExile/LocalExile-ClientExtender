@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Protocol;
 
@@ -450,7 +450,7 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
     {
         if (maxDistance is float md && (float.IsNaN(md) || float.IsInfinity(md) || md < 0f))
         {
-            throw new ArgumentOutOfRangeException(nameof(maxDistance), "maxDistance must be a finite non-negative number.");
+            throw new ArgumentOutOfRangeException(nameof(maxDistance), "maxDistance 必须为 有限 非负 数量。");
         }
 
         return QueryWorldEntitiesAsync(
@@ -469,12 +469,12 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
     {
         if (query is { MaxDistance: float md } && (float.IsNaN(md) || float.IsInfinity(md) || md < 0f))
         {
-            throw new ArgumentOutOfRangeException(nameof(query), "Query MaxDistance must be a finite non-negative number.");
+            throw new ArgumentOutOfRangeException(nameof(query), "查询 MaxDistance 必须为 有限 非负 数量。");
         }
 
         if (query is { MaxResults: < 0 })
         {
-            throw new ArgumentOutOfRangeException(nameof(query), "Query MaxResults must be non-negative.");
+            throw new ArgumentOutOfRangeException(nameof(query), "查询 MaxResults 必须为 非负。");
         }
 
         return ExecuteQueryAsync(
@@ -748,7 +748,7 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
     {
         if (zoomOverride is float z && (float.IsNaN(z) || float.IsInfinity(z)))
         {
-            throw new ArgumentOutOfRangeException(nameof(zoomOverride), "Camera zoom override must be a finite number.");
+            throw new ArgumentOutOfRangeException(nameof(zoomOverride), "相机 zoom override 必须为 有限 数量。");
         }
 
         float? normalized = zoomOverride is float val && val >= 0f ? val : null;
@@ -1042,13 +1042,13 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
     {
         if (session.IsClosed || _closed)
         {
-            throw new InvalidOperationException($"Cannot execute {operationName} on closed client session '{session.ConnectionId}'.");
+            throw new InvalidOperationException($"无法execute {operationName} 在 关闭 客户端 会话 '{session.ConnectionId}'。");
         }
 
         TimeSpan effectiveTimeout = timeout ?? DefaultQueryTimeout;
         if (effectiveTimeout <= TimeSpan.Zero)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeout), "Query timeout must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(timeout), "查询 超时 必须为 正数。");
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -1109,7 +1109,7 @@ internal sealed class ClientPhase2Session(ClientSession session, ClientBridgeHos
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
-            throw new TimeoutException($"{operationName} timed out after {timeout.TotalMilliseconds:F0} ms.");
+            throw new TimeoutException($"{operationName} 超时 之后 {timeout.TotalMilliseconds:F0} ms。");
         }
     }
 

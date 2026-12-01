@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using LocalExile.Client.Sdk.Engine;
 
@@ -101,7 +101,7 @@ public sealed class ToastService : IToastService, IDisposable
         {
             if (value <= TimeSpan.Zero)
             {
-                throw new ArgumentOutOfRangeException(nameof(value), "Default toast duration must be positive.");
+                throw new ArgumentOutOfRangeException(nameof(value), "默认 通知 持续时间 必须为 正数。");
             }
 
             lock (_gate)

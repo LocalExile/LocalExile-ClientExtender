@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -428,7 +428,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     {
         if (slice.FormatVersion is int fv && fv != 1)
         {
-            throw new InvalidDataException($"Unsupported bundle format version {fv}.");
+            throw new InvalidDataException($"不支持的 bundle 格式 版本 {fv}。");
         }
 
         using var fs = new FileStream(bundlePath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -445,7 +445,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         {
             if (!hasNmb1Magic)
             {
-                throw new InvalidDataException("Invalid NMB1 bundle header.");
+                throw new InvalidDataException("无效的 NMB1 bundle 文件头。");
             }
 
             int headerVersion = BinaryPrimitives.ReadInt32LittleEndian(hdr.AsSpan(4, 4));
@@ -453,32 +453,32 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             int headerBlockSize = BinaryPrimitives.ReadInt32LittleEndian(hdr.AsSpan(12, 4));
             if (headerVersion != 1)
             {
-                throw new InvalidDataException($"Unsupported NMB1 header version {headerVersion}.");
+                throw new InvalidDataException($"不支持的 NMB1 文件头 版本 {headerVersion}。");
             }
 
             if (headerEntryCount < 0)
             {
-                throw new InvalidDataException($"Invalid NMB1 entry count {headerEntryCount}.");
+                throw new InvalidDataException($"无效的 NMB1 条目 数量 {headerEntryCount}。");
             }
 
             if (headerBlockSize <= 0)
             {
-                throw new InvalidDataException($"Invalid NMB1 block size {headerBlockSize}.");
+                throw new InvalidDataException($"无效的 NMB1 块 大小 {headerBlockSize}。");
             }
 
             if (slice.BlockSize <= 0)
             {
-                throw new InvalidDataException($"Invalid NMB1 manifest block size {slice.BlockSize}.");
+                throw new InvalidDataException($"无效的 NMB1 清单 块 大小 {slice.BlockSize}。");
             }
 
             if (slice.BlockSize != headerBlockSize)
             {
-                throw new InvalidDataException($"NMB1 block size mismatch: manifest {slice.BlockSize}, header {headerBlockSize}.");
+                throw new InvalidDataException($"NMB1 块 大小 不匹配: 清单 {slice.BlockSize}, 文件头 {headerBlockSize}。");
             }
 
             if (slice.Offset < 16 || slice.Size < 0 || slice.Offset > fs.Length - slice.Size)
             {
-                throw new InvalidDataException("NMB1 entry offset/size falls outside bundle bounds.");
+                throw new InvalidDataException("NMB1 条目 偏移/大小 超出 bundle 边界。");
             }
 
             fs.Seek(slice.Offset, SeekOrigin.Begin);
@@ -487,7 +487,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
             if (slice.UncompressedSize is int expectedUncompressed && (expectedUncompressed < 0 || expectedUncompressed > raw.Length))
             {
-                throw new InvalidDataException($"Invalid NMB1 uncompressedSize {expectedUncompressed} for stored size {raw.Length}.");
+                throw new InvalidDataException($"无效的 NMB1 uncompressedSize {expectedUncompressed} 用于 存储的 大小 {raw.Length}。");
             }
 
             using var output = slice.UncompressedSize is int cap ? new MemoryStream(cap) : new MemoryStream();
@@ -497,24 +497,24 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             {
                 if (pos + 6 > raw.Length)
                 {
-                    throw new InvalidDataException("Truncated NMB1 stored block header.");
+                    throw new InvalidDataException("被截断 NMB1 存储的 块 文件头。");
                 }
 
                 int chunkLen = BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(pos, 4));
                 if (chunkLen < 0 || chunkLen > headerBlockSize)
                 {
-                    throw new InvalidDataException($"Invalid NMB1 stored block length {chunkLen}.");
+                    throw new InvalidDataException($"无效的 NMB1 存储的 块 长度 {chunkLen}。");
                 }
 
                 if (raw[pos + 4] != 0xCC || raw[pos + 5] != 0x06)
                 {
-                    throw new InvalidDataException("Invalid NMB1 stored block marker (expected 0xCC 0x06).");
+                    throw new InvalidDataException("无效的 NMB1 存储的 块 marker (预期 0xCC 0x06)。");
                 }
 
                 pos += 6;
                 if (chunkLen > raw.Length - pos)
                 {
-                    throw new InvalidDataException("Truncated NMB1 stored block payload.");
+                    throw new InvalidDataException("被截断 NMB1 存储的 块 载荷。");
                 }
 
                 output.Write(raw, pos, chunkLen);
@@ -524,24 +524,24 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
             if (blocksRead == 0)
             {
-                throw new InvalidDataException("NMB1 entry contains no stored blocks.");
+                throw new InvalidDataException("NMB1 条目 包含 无 存储的 块s。");
             }
 
             if (slice.BlockCount is int expectedBlocks && blocksRead != expectedBlocks)
             {
-                throw new InvalidDataException($"NMB1 block count mismatch: expected {expectedBlocks}, read {blocksRead}.");
+                throw new InvalidDataException($"NMB1 块 数量 不匹配: 预期 {expectedBlocks}, 读取 {blocksRead}。");
             }
 
             byte[] result = output.ToArray();
             if (slice.UncompressedSize is int expectedSize && result.Length != expectedSize)
             {
-                throw new InvalidDataException($"NMB1 uncompressed size mismatch: expected {expectedSize}, got {result.Length}.");
+                throw new InvalidDataException($"NMB1 uncompressed 大小 不匹配: 预期为 {expectedSize}，实际为 {result.Length}。");
             }
 
             if (!string.IsNullOrWhiteSpace(slice.Sha256) &&
                 !Convert.ToHexStringLower(SHA256.HashData(result)).Equals(slice.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidDataException($"NMB1 entry '{slice.NormalizedPath}' failed SHA-256 verification.");
+                throw new InvalidDataException($"NMB1 条目 '{slice.NormalizedPath}' 失败 SHA-256 verification。");
             }
 
             return result;
@@ -549,7 +549,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
         if (slice.Offset < 0 || slice.Size < 0 || slice.Offset > fs.Length - slice.Size)
         {
-            throw new InvalidDataException("Bundle entry offset/size falls outside bundle bounds.");
+            throw new InvalidDataException("Bundle 条目 偏移/大小 超出 bundle 边界。");
         }
 
         fs.Seek(slice.Offset, SeekOrigin.Begin);
@@ -657,7 +657,7 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
         {
             if (_builtins.ContainsKey(trimmedName))
             {
-                throw new InvalidOperationException($"GEAL built-in '{trimmedName}' is already registered.");
+                throw new InvalidOperationException($"GEAL built-在 '{trimmedName}' 已注册。");
             }
 
             if (_bridge is not null)
@@ -1139,12 +1139,12 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     {
         if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
         {
-            throw new ArgumentOutOfRangeException(nameof(x), "Spatial audio coordinates must be finite numbers.");
+            throw new ArgumentOutOfRangeException(nameof(x), "Spatial 音频 coordinates 必须为 有限 数量s。");
         }
 
         if (!float.IsFinite(maxDistance) || maxDistance <= 0f)
         {
-            throw new ArgumentOutOfRangeException(nameof(maxDistance), "Spatial audio maxDistance must be a finite positive value.");
+            throw new ArgumentOutOfRangeException(nameof(maxDistance), "Spatial 音频 maxDistance 必须为 有限 正数 值。");
         }
     }
 }
@@ -1262,12 +1262,12 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
         ArgumentException.ThrowIfNullOrWhiteSpace(metadataPath);
         if (!float.IsFinite(rotationRadians))
         {
-            throw new ArgumentOutOfRangeException(nameof(rotationRadians), "Rotation must be a finite number.");
+            throw new ArgumentOutOfRangeException(nameof(rotationRadians), "旋转 必须为 有限 数量。");
         }
 
         if (!float.IsFinite(scale) || scale <= 0f)
         {
-            throw new ArgumentOutOfRangeException(nameof(scale), "Scale must be a finite positive number.");
+            throw new ArgumentOutOfRangeException(nameof(scale), "缩放 必须为 有限 正数 数量。");
         }
 
         return bridge.SpawnClientObject(metadataPath, x, y, z, rotationRadians, scale);
@@ -1628,16 +1628,16 @@ public sealed class RulesetRegistry : IRulesetRegistry
         ArgumentNullException.ThrowIfNull(factory);
         if (rulesetId > IRulesetRegistry.MaxRulesetId)
         {
-            throw new ArgumentOutOfRangeException(nameof(rulesetId), $"Ruleset id 0x{rulesetId:X2} exceeds 3.29 creator table max 0x{IRulesetRegistry.MaxRulesetId:X2}.");
+            throw new ArgumentOutOfRangeException(nameof(rulesetId), $"规则集 id 0x{rulesetId:X2} 超过 3.29 creator 表 最大 0x{IRulesetRegistry.MaxRulesetId:X2}。");
         }
 
         bool isFreeNativeSlot = IRulesetRegistry.IsNativeSlotFree(rulesetId);
         if (rulesetId == IRulesetRegistry.DefaultHostChannelRulesetId || (requireNativeCreatorTableSlot && !isFreeNativeSlot))
         {
             throw new InvalidOperationException(
-                $"Ruleset slot 0x{rulesetId:X2} is occupied by a stock 3.29.3d ruleset in rulesets.creator_table " +
-                $"(0xA0 is reserved only for the 0x02C9 filter-hook host transport). " +
-                $"Use IRulesetRegistry.FirstFreeNativeRulesetId (0x{IRulesetRegistry.FirstFreeNativeRulesetId:X2}) or another verified free slot (0xAE, 0xAA, 0xA9, 0xA3, 0x9C, 0x90).");
+                $"规则集 栏位 0x{rulesetId:X2} 是 occupied 由 现有 3.29.3d 规则集 在 规则集s.creator_table" +
+                $"(0xA0 是 reserved 仅 用于 0x02C9 filter-钩子 主机 transport)." +
+                $"Use I规则集Registry.FirstFreeNative规则集Id (0x{IRulesetRegistry.FirstFreeNativeRulesetId:X2}) 或 另一个 已验证 free 栏位 (0xAE, 0xAA, 0xA9, 0xA3, 0x9C, 0x90)。");
         }
 
         IClientRuleset instance = factory();
@@ -1645,7 +1645,7 @@ public sealed class RulesetRegistry : IRulesetRegistry
         {
             if (_rulesets.ContainsKey(rulesetId))
             {
-                throw new InvalidOperationException($"Ruleset slot 0x{rulesetId:X2} is already registered.");
+                throw new InvalidOperationException($"规则集 栏位 0x{rulesetId:X2} 已注册。");
             }
 
             IDisposable sub = isFreeNativeSlot
@@ -1938,7 +1938,7 @@ public sealed class OpcodeRegistry(INativeBridge bridge) : IOpcodeRegistry
         {
             throw new ArgumentOutOfRangeException(
                 nameof(opcode),
-                $"Custom opcode 0x{opcode:X4} is below reserved minimum 0x{IOpcodeRegistry.FirstReservedOpcode:X4}.");
+                $"自定义 opcode 0x{opcode:X4} 低于 reserved 最小 0x{IOpcodeRegistry.FirstReservedOpcode:X4}。");
         }
     }
 
@@ -1949,7 +1949,7 @@ public sealed class OpcodeRegistry(INativeBridge bridge) : IOpcodeRegistry
         {
             throw new ArgumentOutOfRangeException(
                 nameof(maxOpcode),
-                $"maxOpcode (0x{maxOpcode:X4}) must be >= minOpcode (0x{minOpcode:X4}).");
+                $"maxOpcode (0x{maxOpcode:X4}) 必须为 >= minOpcode (0x{minOpcode:X4})。");
         }
     }
 }
@@ -2043,7 +2043,7 @@ public sealed class ContentRegistry(FileOverlayService files) : IContentRegistry
                 string.Equals(d.EntryKey, row.EntryKey, StringComparison.OrdinalIgnoreCase)))
             {
                 throw new InvalidOperationException(
-                    $"Duplicate DatRow declaration for table '{row.TableName}', key '{row.EntryKey}'.");
+                    $"重复的 DatRow declaration 用于 表 '{row.TableName}', 键 '{row.EntryKey}'。");
             }
             _datRows.Add(row);
         }
@@ -2059,7 +2059,7 @@ public sealed class ContentRegistry(FileOverlayService files) : IContentRegistry
             if (_itemBases.Any(b => string.Equals(b.MetadataPath, itemBase.MetadataPath, StringComparison.OrdinalIgnoreCase)))
             {
                 throw new InvalidOperationException(
-                    $"Duplicate ItemBase declaration for metadata path '{itemBase.MetadataPath}'.");
+                    $"重复的 ItemBase declaration 用于 metadata 路径 '{itemBase.MetadataPath}'。");
             }
             _itemBases.Add(itemBase);
         }
@@ -2075,7 +2075,7 @@ public sealed class ContentRegistry(FileOverlayService files) : IContentRegistry
             if (_worldObjects.Any(w => string.Equals(w.MetadataPath, worldObject.MetadataPath, StringComparison.OrdinalIgnoreCase)))
             {
                 throw new InvalidOperationException(
-                    $"Duplicate WorldObject declaration for metadata path '{worldObject.MetadataPath}'.");
+                    $"重复的 WorldObject declaration 用于 metadata 路径 '{worldObject.MetadataPath}'。");
             }
             _worldObjects.Add(worldObject);
         }
@@ -2261,7 +2261,7 @@ public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
 
         if (!bridge.EnqueueGameThread(action))
         {
-            throw new InvalidOperationException("Failed to enqueue callback onto the game thread because the queue is full or disposed.");
+            throw new InvalidOperationException("无法enqueue 回调 onto 游戏 线程 因为 队列 是 满 或 disposed。");
         }
     }
 

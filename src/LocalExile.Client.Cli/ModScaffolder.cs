@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using LocalExile.Client.Waypoint;
 
@@ -49,7 +49,7 @@ public static class ModScaffolder
         if (!DualModManifest.IsCanonicalCatalogId(canonicalId))
         {
             throw new ArgumentException(
-                $"Invalid mod id '{rawModId}'. Mod IDs must start with a letter or digit and contain only letters, digits, '_', '.', or '-'.",
+                $"无效的 模组 id '{rawModId}'. 模组 IDs 必须以 letter 或 digit 和 包含 仅 letters, digits, '_', '.', 或 '-' 开头。",
                 nameof(rawModId));
         }
 
@@ -57,7 +57,7 @@ public static class ModScaffolder
         if (Directory.Exists(fullOutDir) && !force && Directory.EnumerateFileSystemEntries(fullOutDir).Any())
         {
             throw new InvalidOperationException(
-                $"Output directory '{fullOutDir}' already exists and is not empty. Pass --force to overwrite.");
+                $"输出目录“{fullOutDir}”已存在且非空；传入 --force 覆盖。");
         }
 
         Directory.CreateDirectory(fullOutDir);
@@ -79,7 +79,7 @@ public static class ModScaffolder
                 ScaffoldContent(fullOutDir, canonicalId, pascal, resolvedDisplayName, resolvedAuthor, created);
                 break;
             default:
-                throw new ArgumentOutOfRangeException(nameof(template), template, "Unknown template kind.");
+                throw new ArgumentOutOfRangeException(nameof(template), template, "未知的 template kind。");
         }
 
         return new ScaffoldResult(template, canonicalId, fullOutDir, created);

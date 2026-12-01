@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -90,33 +90,33 @@ public sealed class Pe32PlusImage
         ArgumentNullException.ThrowIfNull(bytes);
 
         if (bytes.Length < 0x40)
-            throw new InvalidDataException("File is too small to be a PE32+ executable.");
+            throw new InvalidDataException("文件 是 过小 到 是 PE32+ executable。");
 
         if (BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(0, 2)) != DosMagic)
-            throw new InvalidDataException("Missing DOS 'MZ' signature.");
+            throw new InvalidDataException("缺失 DOS 'MZ' signature。");
 
         int peOffset = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0x3C, 4));
         if (peOffset < 0x40 || peOffset + 24 + 112 > bytes.Length)
-            throw new InvalidDataException($"Invalid e_lfanew PE header offset: 0x{peOffset:X}.");
+            throw new InvalidDataException($"无效的 e_lfanew PE 文件头 偏移：0x{peOffset:X}。");
 
         if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(peOffset, 4)) != PeSignature)
-            throw new InvalidDataException("Missing 'PE\\0\\0' signature.");
+            throw new InvalidDataException("缺失 'PE\\0\\0' signature。");
 
         int fileHdr = peOffset + 4;
         ushort machine = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fileHdr + 0, 2));
         if (machine != MachineAmd64)
-            throw new InvalidDataException($"Unsupported PE machine 0x{machine:X4}; expected AMD64 (0x8664).");
+            throw new InvalidDataException($"不支持的 PE 机器类型 0x{machine:X4}; 预期 AMD64 (0x8664)。");
 
         ushort numberOfSections = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fileHdr + 2, 2));
         ushort sizeOfOptionalHeader = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(fileHdr + 16, 2));
 
         int optHdr = peOffset + 24;
         if (sizeOfOptionalHeader < 112 || optHdr + sizeOfOptionalHeader > bytes.Length)
-            throw new InvalidDataException($"Invalid OptionalHeader size: {sizeOfOptionalHeader}.");
+            throw new InvalidDataException($"无效的 OptionalHeader 大小：{sizeOfOptionalHeader}。");
 
         ushort magic = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(optHdr, 2));
         if (magic != Pe32PlusMagic)
-            throw new InvalidDataException($"Unsupported PE optional header magic 0x{magic:X4}; expected PE32+ (0x020B).");
+            throw new InvalidDataException($"不支持的 PE 可选 文件头 魔法 0x{magic:X4}; 预期 PE32+ (0x020B)。");
 
         ulong imageBase = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(optHdr + 24, 8));
         uint sectionAlignment = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(optHdr + 32, 4));
@@ -129,10 +129,10 @@ public sealed class Pe32PlusImage
 
         if (sectionAlignment == 0 || (sectionAlignment & (sectionAlignment - 1)) != 0 ||
             fileAlignment == 0 || (fileAlignment & (fileAlignment - 1)) != 0)
-            throw new InvalidDataException($"Invalid PE alignments: SectionAlignment=0x{sectionAlignment:X}, FileAlignment=0x{fileAlignment:X}.");
+            throw new InvalidDataException($"无效的 PE alignments：SectionAlignment=0x{sectionAlignment:X}, FileAlignment=0x{fileAlignment:X}。");
 
         if (numberOfRvaAndSizes > 32 || optHdr + 112 + numberOfRvaAndSizes * 8 > optHdr + sizeOfOptionalHeader)
-            throw new InvalidDataException($"Invalid NumberOfRvaAndSizes: {numberOfRvaAndSizes}.");
+            throw new InvalidDataException($"无效的 NumberOfRvaAndSizes：{numberOfRvaAndSizes}。");
 
         var dirs = new List<PeDataDirectory>((int)numberOfRvaAndSizes);
         for (int i = 0; i < numberOfRvaAndSizes; i++)
@@ -145,7 +145,7 @@ public sealed class Pe32PlusImage
 
         int secTable = optHdr + sizeOfOptionalHeader;
         if (secTable + numberOfSections * SectionHeaderSize > bytes.Length)
-            throw new InvalidDataException("Section table extends beyond end of file.");
+            throw new InvalidDataException("Section 表 extends beyond end 的 文件。");
 
         var sections = new List<PeSectionHeader>(numberOfSections);
         for (int i = 0; i < numberOfSections; i++)
@@ -210,7 +210,7 @@ public sealed class Pe32PlusImage
     public int RvaToFileOffset(uint rva, int length = 1)
     {
         if (!TryRvaToFileOffset(rva, length, out int offset))
-            throw new InvalidDataException($"RVA 0x{rva:X} (len {length}) does not map into any PE section raw data.");
+            throw new InvalidDataException($"RVA 0x{rva:X} (len {length}) 不 地图 到 任何 PE 节 原始 数据。");
         return offset;
     }
 

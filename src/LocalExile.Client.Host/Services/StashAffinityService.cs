@@ -1,4 +1,4 @@
-using LocalExile.Client.Host.Native;
+﻿using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Engine;
 
 namespace LocalExile.Client.Host.Services;
@@ -55,7 +55,7 @@ public sealed class StashAffinityService : IStashAffinityService, IDisposable
         {
             if (_routes.Any(r => string.Equals(r.Id, trimmedId, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new InvalidOperationException($"Stash affinity route '{trimmedId}' is already registered.");
+                throw new InvalidOperationException($"仓库 affinity route '{trimmedId}' 已注册。");
             }
 
             _routes.Add(entry);
@@ -84,7 +84,7 @@ public sealed class StashAffinityService : IStashAffinityService, IDisposable
         {
             if (_stockRules.Any(r => string.Equals(r.Id, trimmedId, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new InvalidOperationException($"Stock stash affinity rule '{trimmedId}' is already registered.");
+                throw new InvalidOperationException($"Stock 仓库 affinity rule '{trimmedId}' 已注册。");
             }
 
             _stockRules.Add(entry);

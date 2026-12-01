@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
@@ -144,8 +144,8 @@ public sealed class ClientPatcher
         if (matchKind == BuildMatchKind.Unknown)
         {
             throw new InvalidOperationException(
-                $"Refusing to patch unsupported build (SHA-256 {image.Sha256Hex}). " +
-                "Only verified 3.29.3c / 3.29.3d clients are allowed without --allow-synthetic.");
+                $"Refusing 到 补丁 不支持的 构建 (SHA-256 {image.Sha256Hex})." +
+                "只有已验证的 3.29.3c / 3.29.3d 客户端才允许不使用 --allow-synthetic。");
         }
 
         var existingImports = image.ReadImportDescriptors();
@@ -171,11 +171,11 @@ public sealed class ClientPatcher
         if (image.HeaderSlackBytes < Pe32PlusImage.SectionHeaderSize)
         {
             throw new InvalidOperationException(
-                $"Insufficient PE header slack: need {Pe32PlusImage.SectionHeaderSize} bytes, have {image.HeaderSlackBytes} bytes.");
+                $"PE 文件头余量（header slack）不足：需要 {Pe32PlusImage.SectionHeaderSize} 字节，实际有 {image.HeaderSlackBytes} 字节。");
         }
 
         if (image.NumberOfSections == 0)
-            throw new InvalidOperationException("PE image contains zero sections.");
+            throw new InvalidOperationException("PE 图像 包含 零 节s。");
 
         uint maxVirtualEnd = image.SizeOfImage;
         uint maxRawEnd = 0;
@@ -188,7 +188,7 @@ public sealed class ClientPatcher
         }
 
         if (maxRawEnd > (uint)inputBytes.Length)
-            throw new InvalidDataException($"Last section raw end 0x{maxRawEnd:X} exceeds file length 0x{inputBytes.Length:X}.");
+            throw new InvalidDataException($"最后一个 节 原始 end 0x{maxRawEnd:X} 超过 文件 长度 0x{inputBytes.Length:X}。");
 
         // Any trailing bytes beyond maxRawEnd (such as the EOF Authenticode SecurityDir on Game.exe)
         // are captured verbatim into the reversible NMUNPAT1 metadata record inside .nmimp so unpatch
@@ -264,7 +264,7 @@ public sealed class ClientPatcher
         // Sanity re-parse the patched image before returning!
         var verified = VerifyBytes(output, options.DllName);
         if (!verified.IsValid)
-            throw new InvalidOperationException($"Internal error: patched PE failed self-verification: {verified.Message}");
+            throw new InvalidOperationException($"Internal 错误: patched PE 失败 self-verification: {verified.Message}");
 
         return (output, new PatchResult(
             Patched: true,
@@ -353,20 +353,20 @@ public sealed class ClientPatcher
         if (!TryReadUnpatchRecord(image, out var rec) || rec is null)
         {
             throw new InvalidOperationException(
-                $"No reversible NativeMods unpatch metadata ({PatchSectionName} / NMUNPAT1) found in executable.");
+                $"无 reversible NativeMods 解除补丁 metadata ({PatchSectionName} / NMUNPAT1) 找到 在 executable。");
         }
 
         if (image.NumberOfSections != rec.OriginalSectionCount + 1)
         {
             throw new InvalidOperationException(
-                $"Section count mismatch during unpatch: expected {rec.OriginalSectionCount + 1}, found {image.NumberOfSections}.");
+                $"节数量 不匹配 在…期间 解除补丁: 预期 {rec.OriginalSectionCount + 1}, 找到 {image.NumberOfSections}。");
         }
 
         var lastSection = image.Sections[^1];
         if (!string.Equals(lastSection.Name, PatchSectionName, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
-                $"Expected final section to be '{PatchSectionName}', found '{lastSection.Name}'.");
+                $"预期 最终节 到 是 '{PatchSectionName}', 找到 '{lastSection.Name}'。");
         }
 
         uint origRawEnd = (uint)(rec.OriginalFileLength - (ulong)rec.TrailingData.Length);
@@ -409,7 +409,7 @@ public sealed class ClientPatcher
         if (!exactMatch)
         {
             throw new InvalidDataException(
-                $"Unpatch integrity check failed: restored SHA-256 {restoredSha} != expected original {expectedSha}.");
+                $"Unpatch integrity check 失败: re存储的 SHA-256 {restoredSha} != 预期 原始 {expectedSha}。");
         }
 
         return (restored, new UnpatchResult(

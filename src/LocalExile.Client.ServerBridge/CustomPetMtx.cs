@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Reflection;
@@ -82,19 +82,19 @@ public sealed record CustomPetMtxDefinition
     public void Validate()
     {
         if (MtxTypesRowIndex < Stock3293dMtxTypesCount)
-            throw new ArgumentOutOfRangeException(nameof(MtxTypesRowIndex), $"MtxTypesRowIndex ({MtxTypesRowIndex}) must be >= {Stock3293dMtxTypesCount} so stock MTX rows are never overwritten.");
+            throw new ArgumentOutOfRangeException(nameof(MtxTypesRowIndex), $"MtxTypesRowIndex ({MtxTypesRowIndex}) 必须为 >= {Stock3293dMtxTypesCount} so 现有 MTX 行 是 从不 覆盖。");
         if (MtxTypeGameSpecificRowIndex < Stock3293dMtxTypeGameSpecificCount)
-            throw new ArgumentOutOfRangeException(nameof(MtxTypeGameSpecificRowIndex), $"MtxTypeGameSpecificRowIndex ({MtxTypeGameSpecificRowIndex}) must be >= {Stock3293dMtxTypeGameSpecificCount} so stock rows are never overwritten.");
+            throw new ArgumentOutOfRangeException(nameof(MtxTypeGameSpecificRowIndex), $"MtxTypeGameSpecificRowIndex ({MtxTypeGameSpecificRowIndex}) 必须为 >= {Stock3293dMtxTypeGameSpecificCount} so 现有 行 是 从不 覆盖。");
         if (PetRowIndex < Stock3293dPetCount)
-            throw new ArgumentOutOfRangeException(nameof(PetRowIndex), $"PetRowIndex ({PetRowIndex}) must be >= {Stock3293dPetCount} so stock pets are never overwritten.");
+            throw new ArgumentOutOfRangeException(nameof(PetRowIndex), $"PetRowIndex ({PetRowIndex}) 必须为 >= {Stock3293dPetCount} so 现有 pets 是 从不 覆盖。");
         if (string.IsNullOrWhiteSpace(MtxTypeId))
-            throw new ArgumentException("MtxTypeId is required.", nameof(MtxTypeId));
+            throw new ArgumentException("需要 MtxTypeId。", nameof(MtxTypeId));
         if (string.IsNullOrWhiteSpace(DisplayName))
-            throw new ArgumentException("DisplayName is required.", nameof(DisplayName));
+            throw new ArgumentException("需要 DisplayName。", nameof(DisplayName));
         if (string.IsNullOrWhiteSpace(PetMetadataPath) || !PetMetadataPath.StartsWith("Metadata/Pet/", StringComparison.Ordinal))
-            throw new ArgumentException("PetMetadataPath must start with singular 'Metadata/Pet/' to match PoE 3.29 Pet.dat and LocalExile CosmeticEffects.", nameof(PetMetadataPath));
+            throw new ArgumentException("PetMetadataPath 必须以 singular 'Metadata/Pet/' 到 匹配 PoE 3.29 Pet.dat 和 LocalExile CosmeticEffects 开头。", nameof(PetMetadataPath));
         if (PetMetadataPath.EndsWith(".ot", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("PetMetadataPath must omit the '.ot' file extension (the client appends '.ot' automatically).", nameof(PetMetadataPath));
+            throw new ArgumentException("PetMetadataPath 必须省略 '.ot' 文件 扩展 ( 客户端 appends '.ot' automati调用y)。", nameof(PetMetadataPath));
     }
 }
 

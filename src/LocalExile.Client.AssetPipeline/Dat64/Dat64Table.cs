@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Text;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
@@ -31,22 +31,22 @@ public sealed class Dat64Table
 
         if (rowCount < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(rowCount), "Row count cannot be negative.");
+            throw new ArgumentOutOfRangeException(nameof(rowCount), "行 数量 不能为 负数。");
         }
 
         if (rowStride < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(rowStride), "Row stride cannot be negative.");
+            throw new ArgumentOutOfRangeException(nameof(rowStride), "行 stride 不能为 负数。");
         }
 
         if (rowCount * rowStride != fixedRows.Length)
         {
-            throw new ArgumentException($"Fixed section length ({fixedRows.Length}) does not equal RowCount ({rowCount}) * RowStride ({rowStride}).", nameof(fixedRows));
+            throw new ArgumentException($"Fixed 节 长度 ({fixedRows.Length}) 不等于 RowCount ({rowCount}) * RowStride ({rowStride})。", nameof(fixedRows));
         }
 
         if (variableSection.Length < SentinelLength || BinaryPrimitives.ReadUInt64LittleEndian(variableSection) != Sentinel)
         {
-            throw new ArgumentException("Variable section must begin with the 8-byte 0xBBBBBBBBBBBBBBBB sentinel.", nameof(variableSection));
+            throw new ArgumentException("Variable 节 必须 begin 带有 8-字节 0xBBBBBBBBBBBBBBBB sentinel。", nameof(variableSection));
         }
 
         RowCount = rowCount;
@@ -62,20 +62,20 @@ public sealed class Dat64Table
     {
         if (data.Length < 4 + SentinelLength)
         {
-            throw new InvalidDataException($"Invalid .datc64 payload: length {data.Length} is smaller than minimum 12 bytes.");
+            throw new InvalidDataException($"无效的 .datc64 载荷：长度 {data.Length} 是 更小 比 最小 12 字节。");
         }
 
         uint rawRowCount = BinaryPrimitives.ReadUInt32LittleEndian(data[..4]);
         if (rawRowCount > int.MaxValue)
         {
-            throw new InvalidDataException($"Invalid .datc64 row count: {rawRowCount}.");
+            throw new InvalidDataException($"无效的 .datc64 行 数量：{rawRowCount}。");
         }
 
         int rowCount = (int)rawRowCount;
         int fixedLength = FindAlignedSentinel(data, rowCount);
         if (fixedLength < 0)
         {
-            throw new InvalidDataException($"Invalid .datc64 payload: aligned 0xBBBBBBBBBBBBBBBB sentinel not found for {rowCount} rows.");
+            throw new InvalidDataException($"无效的 .datc64 载荷：aligned 0xBBBBBBBBBBBBBBBB sentinel 未找到 用于 {rowCount} 行。");
         }
 
         int rowStride = rowCount == 0 ? 0 : fixedLength / rowCount;
@@ -103,7 +103,7 @@ public sealed class Dat64Table
     {
         if ((uint)rowIndex >= (uint)RowCount)
         {
-            throw new ArgumentOutOfRangeException(nameof(rowIndex), $"Row index {rowIndex} out of range (RowCount={RowCount}).");
+            throw new ArgumentOutOfRangeException(nameof(rowIndex), $"行 索引 {rowIndex} 超出范围 (RowCount={RowCount})。");
         }
 
         return _fixedRows.AsSpan(rowIndex * RowStride, RowStride);
@@ -163,7 +163,7 @@ public sealed class Dat64Table
     {
         if (varOffset > (ulong)_variableSection.Length)
         {
-            throw new InvalidDataException($"String variable offset {varOffset} exceeds variable section length {_variableSection.Length}.");
+            throw new InvalidDataException($"字符串 variable 偏移 {varOffset} 超过 variable 节 长度 {_variableSection.Length}。");
         }
 
         int start = (int)varOffset;
@@ -195,7 +195,7 @@ public sealed class Dat64Table
         int start = checked((int)varOffset);
         if (start < 0 || start + checked(n * 4) > _variableSection.Length)
         {
-            throw new InvalidDataException($"Int32 array (count={n}, offset={start}) exceeds variable section length {_variableSection.Length}.");
+            throw new InvalidDataException($"Int32 数组 (数量={n}, 偏移={start}) 超过 variable 节 长度 {_variableSection.Length}。");
         }
 
         int[] result = new int[n];
@@ -220,7 +220,7 @@ public sealed class Dat64Table
         int start = checked((int)varOffset);
         if (start < 0 || start + checked(n * 4) > _variableSection.Length)
         {
-            throw new InvalidDataException($"Float array (count={n}, offset={start}) exceeds variable section length {_variableSection.Length}.");
+            throw new InvalidDataException($"浮点数 数组 (数量={n}, 偏移={start}) 超过 variable 节 长度 {_variableSection.Length}。");
         }
 
         float[] result = new float[n];
@@ -246,7 +246,7 @@ public sealed class Dat64Table
         int start = checked((int)varOffset);
         if (start < 0 || start + checked(n * 4) > _variableSection.Length)
         {
-            throw new InvalidDataException($"EnumRow array (count={n}, offset={start}) exceeds variable section length {_variableSection.Length}.");
+            throw new InvalidDataException($"EnumRow 数组 (数量={n}, 偏移={start}) 超过 variable 节 长度 {_variableSection.Length}。");
         }
 
         uint[] result = new uint[n];
@@ -271,7 +271,7 @@ public sealed class Dat64Table
         int start = checked((int)varOffset);
         if (start < 0 || start + checked(n * 8) > _variableSection.Length)
         {
-            throw new InvalidDataException($"Row array (count={n}, offset={start}) exceeds variable section length {_variableSection.Length}.");
+            throw new InvalidDataException($"行 数组 (数量={n}, 偏移={start}) 超过 variable 节 长度 {_variableSection.Length}。");
         }
 
         ulong[] result = new ulong[n];
@@ -296,7 +296,7 @@ public sealed class Dat64Table
         int start = checked((int)varOffset);
         if (start < 0 || start + checked(n * 8) > _variableSection.Length)
         {
-            throw new InvalidDataException($"String array (count={n}, offset={start}) exceeds variable section length {_variableSection.Length}.");
+            throw new InvalidDataException($"字符串 数组 (数量={n}, 偏移={start}) 超过 variable 节 长度 {_variableSection.Length}。");
         }
 
         string[] result = new string[n];
@@ -322,7 +322,7 @@ public sealed class Dat64Table
         int start = checked((int)varOffset);
         if (start < 0 || start + checked(n * 16) > _variableSection.Length)
         {
-            throw new InvalidDataException($"ForeignRow array (count={n}, offset={start}) exceeds variable section length {_variableSection.Length}.");
+            throw new InvalidDataException($"ForeignRow 数组 (数量={n}, 偏移={start}) 超过 variable 节 长度 {_variableSection.Length}。");
         }
 
         ulong[] result = new ulong[n];

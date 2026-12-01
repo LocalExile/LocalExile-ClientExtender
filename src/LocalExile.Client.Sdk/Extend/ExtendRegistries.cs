@@ -1,4 +1,4 @@
-using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalExile.Client.Sdk.Engine;
@@ -443,15 +443,15 @@ public sealed record ContentRowMap
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
         ContentRowMap map = JsonSerializer.Deserialize<ContentRowMap>(json, ReadOptions)
-            ?? throw new InvalidDataException("Failed to deserialize content-row-map.json: root evaluated to null.");
+            ?? throw new InvalidDataException("无法反序列化 content-row-map.json: 根 evaluated 到 空。");
         if (map.SchemaVersion != CurrentSchemaVersion)
         {
-            throw new InvalidDataException($"Unsupported content-row-map.json schemaVersion {map.SchemaVersion} (expected {CurrentSchemaVersion}).");
+            throw new InvalidDataException($"不支持的 content-row-map.json schemaVersion {map.SchemaVersion} (预期 {CurrentSchemaVersion})。");
         }
 
         if (string.IsNullOrWhiteSpace(map.Digest))
         {
-            throw new InvalidDataException("content-row-map.json is missing required 'digest'.");
+            throw new InvalidDataException("content-row-map.json 缺失 必需 'digest'。");
         }
 
         return map;

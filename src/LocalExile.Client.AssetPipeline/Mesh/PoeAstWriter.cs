@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
@@ -90,13 +90,13 @@ public static class PoeAstWriter
         clips ??= DefaultSpinFloatClips;
         if (clips.Count == 0)
         {
-            throw new ArgumentException("AST must contain at least one animation clip.", nameof(clips));
+            throw new ArgumentException("AST 必须包含 至少一个 动画 剪辑。", nameof(clips));
         }
 
         byte[] boneNameBytes = Encoding.ASCII.GetBytes(rootBoneName);
         if (boneNameBytes.Length is 0 or > 255)
         {
-            throw new ArgumentException("Root bone name must be 1..255 ASCII bytes.", nameof(rootBoneName));
+            throw new ArgumentException("根骨骼 名称 必须为 1..255 ASCII 字节。", nameof(rootBoneName));
         }
 
         AstBone[] bones = [new AstBone(rootBoneName, ParentIndex: -1, Matrix4x4.Identity)];
@@ -162,12 +162,12 @@ public static class PoeAstWriter
 
         if (bones.Count is 0 or > 254)
         {
-            throw new ArgumentException($"AST bone count must be 1..254 (got {bones.Count}).", nameof(bones));
+            throw new ArgumentException($"AST 骨骼 数量 必须为 1..254 (实际为 {bones.Count})。", nameof(bones));
         }
 
         if (animations.Count == 0)
         {
-            throw new ArgumentException("AST must contain at least one animation clip.", nameof(animations));
+            throw new ArgumentException("AST 必须包含 至少一个 动画 剪辑。", nameof(animations));
         }
 
         // Convert ParentIndex forest into PoE's Left-Child Right-Sibling (LCRS) byte pointers (0xFF = none).
@@ -190,7 +190,7 @@ public static class PoeAstWriter
             byte[] boneNameBytes = Encoding.ASCII.GetBytes(bone.Name);
             if (boneNameBytes.Length is 0 or > 255)
             {
-                throw new ArgumentException($"Bone[{b}] name '{bone.Name}' must be 1..255 ASCII bytes.", nameof(bones));
+                throw new ArgumentException($"骨骼[{b}] 名称 '{bone.Name}' 必须为 1..255 ASCII 字节。", nameof(bones));
             }
 
             bw.Write(siblings[b]);
@@ -206,22 +206,22 @@ public static class PoeAstWriter
             byte[] animNameBytes = Encoding.ASCII.GetBytes(clip.Name);
             if (animNameBytes.Length is 0 or > 255)
             {
-                throw new ArgumentException($"Animation name '{clip.Name}' must be 1..255 ASCII bytes.", nameof(animations));
+                throw new ArgumentException($"动画 名称 '{clip.Name}' 必须为 1..255 ASCII 字节。", nameof(animations));
             }
 
             if (clip.Fps == 0)
             {
-                throw new ArgumentException($"Animation '{clip.Name}' FPS must be > 0.", nameof(animations));
+                throw new ArgumentException($"动画 '{clip.Name}' FPS 必须为 > 0。", nameof(animations));
             }
 
             if (clip.Playback is not ((byte)'l' or (byte)'n' or (byte)'o'))
             {
-                throw new ArgumentException($"Animation '{clip.Name}' playback must be 'l', 'o', or 'n' (got 0x{clip.Playback:X2}).", nameof(animations));
+                throw new ArgumentException($"动画 '{clip.Name}' playback 必须为 'l', 'o', 或 'n' (实际为 0x{clip.Playback:X2})。", nameof(animations));
             }
 
             if (clip.Tracks.Count > byte.MaxValue)
             {
-                throw new ArgumentOutOfRangeException(nameof(animations), $"Animation '{clip.Name}' track count {clip.Tracks.Count} exceeds 255.");
+                throw new ArgumentOutOfRangeException(nameof(animations), $"动画 '{clip.Name}' 轨道 数量 {clip.Tracks.Count} 超过 255。");
             }
 
             // 5-byte anim header (0x142bf7ac7): trackCount(1), unk(1), fps(1), playback(1), nameLen(1)
@@ -238,7 +238,7 @@ public static class PoeAstWriter
                 {
                     throw new ArgumentOutOfRangeException(
                         nameof(animations),
-                        $"Animation '{clip.Name}' track bone index {track.BoneIndex} out of range [0..{bones.Count - 1}].");
+                        $"动画 '{clip.Name}' 轨道 骨骼 索引 {track.BoneIndex} 超出范围 [0..{bones.Count - 1}]。");
                 }
 
                 // Track header (version <= 9: 29 bytes, 0x142bf73d3):
@@ -286,7 +286,7 @@ public static class PoeAstWriter
         {
             if (depth > bones.Count)
             {
-                throw new InvalidDataException($"Cycle detected in AST bone hierarchy at bone {index}.");
+                throw new InvalidDataException($"循环 detected 在 AST 骨骼 层级 在 骨骼 {index}。");
             }
 
             if (computed[index])
@@ -340,7 +340,7 @@ public static class PoeAstWriter
         ArgumentNullException.ThrowIfNull(inverseBindMatrices);
         if (names.Count != parentIndices.Count || names.Count != inverseBindMatrices.Count)
         {
-            throw new ArgumentException("Bone names, parent indices, and inverse bind matrices must have equal length.");
+            throw new ArgumentException("骨骼 名称, 父级 索引, 和 inverse bind matrices 必须具有 等于 长度。");
         }
 
         var worldBind = new Matrix4x4[names.Count];
@@ -414,12 +414,12 @@ public static class PoeAstWriter
     {
         if (astBytes.Length < 8)
         {
-            throw new InvalidDataException($"AST file too short ({astBytes.Length} bytes).");
+            throw new InvalidDataException($"AST 文件 过短 ({astBytes.Length} 字节)。");
         }
 
         if (astBytes[0] != AstVersion)
         {
-            throw new InvalidDataException($"Expected AST v{AstVersion}, got v{astBytes[0]}.");
+            throw new InvalidDataException($"预期为 AST v{AstVersion}，实际为 v{astBytes[0]}。");
         }
 
         AstSkeleton skeleton = Read(astBytes);
@@ -441,20 +441,20 @@ public static class PoeAstWriter
     {
         if (astBytes.Length < 8)
         {
-            throw new InvalidDataException($"AST file too short ({astBytes.Length} bytes).");
+            throw new InvalidDataException($"AST 文件 过短 ({astBytes.Length} 字节)。");
         }
 
         byte version = astBytes[0];
         if (version is < 7 or > 12)
         {
-            throw new InvalidDataException($"Unsupported AST version v{version} (supported: v7..v12).");
+            throw new InvalidDataException($"不支持的 AST 版本 v{version} (支持：v7..v12)。");
         }
 
         int boneCount = astBytes[1];
         byte headerUnk = astBytes[2];
         if (boneCount < 1)
         {
-            throw new InvalidDataException("AST must have at least 1 bone.");
+            throw new InvalidDataException("AST 必须具有 至少 1 骨骼。");
         }
 
         int animCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(astBytes.Slice(3, 4)));
@@ -472,7 +472,7 @@ public static class PoeAstWriter
         {
             if (pos + boneHeaderSize > astBytes.Length)
             {
-                throw new InvalidDataException($"AST truncated in bone {b}.");
+                throw new InvalidDataException($"AST 被截断 在 骨骼 {b}。");
             }
 
             siblings[b] = astBytes[pos];
@@ -487,7 +487,7 @@ public static class PoeAstWriter
             pos += boneHeaderSize;
             if (pos + nameLen > astBytes.Length)
             {
-                throw new InvalidDataException($"AST truncated in bone {b} name.");
+                throw new InvalidDataException($"AST 被截断 在 骨骼 {b} 名称。");
             }
 
             boneNames[b] = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
@@ -505,14 +505,14 @@ public static class PoeAstWriter
         {
             if (pos >= astBytes.Length)
             {
-                throw new InvalidDataException($"AST truncated in light {l}.");
+                throw new InvalidDataException($"AST 被截断 在 光照 {l}。");
             }
 
             byte nameLen = astBytes[pos];
             pos += 0x38 + nameLen;
             if (pos > astBytes.Length)
             {
-                throw new InvalidDataException($"AST truncated in light {l} payload.");
+                throw new InvalidDataException($"AST 被截断 在 光照 {l} 载荷。");
             }
         }
 
@@ -523,7 +523,7 @@ public static class PoeAstWriter
             {
                 if (pos + 5 > astBytes.Length)
                 {
-                    throw new InvalidDataException($"AST truncated in animation {a} header.");
+                    throw new InvalidDataException($"AST 被截断 在 动画 {a} 文件头。");
                 }
 
                 int trackCount = astBytes[pos];
@@ -534,12 +534,12 @@ public static class PoeAstWriter
 
                 if (fps == 0 || (playback != (byte)'l' && playback != (byte)'n' && playback != (byte)'o'))
                 {
-                    throw new InvalidDataException($"Invalid animation {a} header (fps={fps}, playback=0x{playback:X2}).");
+                    throw new InvalidDataException($"无效的 动画 {a} 文件头 (fps={fps}, playback=0x{playback:X2})。");
                 }
 
                 if (pos + nameLen > astBytes.Length)
                 {
-                    throw new InvalidDataException($"AST truncated in animation {a} name.");
+                    throw new InvalidDataException($"AST 被截断 在 动画 {a} 名称。");
                 }
 
                 string name = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
@@ -551,7 +551,7 @@ public static class PoeAstWriter
 
             if (pos != astBytes.Length)
             {
-                throw new InvalidDataException($"AST trailing bytes mismatch: consumed {pos} of {astBytes.Length} bytes.");
+                throw new InvalidDataException($"AST 尾部字节 不匹配: 已消耗 {pos} 的 {astBytes.Length} 字节。");
             }
         }
         else
@@ -571,7 +571,7 @@ public static class PoeAstWriter
                 {
                     if (pos + 13 > astBytes.Length)
                     {
-                        throw new InvalidDataException($"AST v{version} truncated in animation {a} header.");
+                        throw new InvalidDataException($"AST v{version} 被截断 在 动画 {a} 文件头。");
                     }
 
                     trackCount = astBytes[pos];
@@ -586,7 +586,7 @@ public static class PoeAstWriter
                 {
                     if (pos + 15 > astBytes.Length)
                     {
-                        throw new InvalidDataException($"AST v{version} truncated in animation {a} header.");
+                        throw new InvalidDataException($"AST v{version} 被截断 在 动画 {a} 文件头。");
                     }
 
                     trackCount = astBytes[pos];
@@ -600,7 +600,7 @@ public static class PoeAstWriter
 
                 if (pos + nameLen > astBytes.Length)
                 {
-                    throw new InvalidDataException($"AST v{version} truncated in animation {a} name.");
+                    throw new InvalidDataException($"AST v{version} 被截断 在 动画 {a} 名称。");
                 }
 
                 string name = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
@@ -664,14 +664,14 @@ public static class PoeAstWriter
         {
             if (pos + headerBytes > data.Length)
             {
-                throw new InvalidDataException($"AST truncated in animation '{animName}' track {t} header.");
+                throw new InvalidDataException($"AST 被截断 在 动画 '{animName}' 轨道 {t} 文件头。");
             }
 
             byte kind = data[pos];
             uint boneIdx = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 1, 4));
             if (boneIdx >= (uint)boneCount)
             {
-                throw new InvalidDataException($"Track bone index {boneIdx} out of range (boneCount={boneCount}).");
+                throw new InvalidDataException($"轨道 骨骼 索引 {boneIdx} 超出范围 (boneCount={boneCount})。");
             }
 
             uint c0 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 5, 4));
@@ -686,7 +686,7 @@ public static class PoeAstWriter
             int trackDataBytes = checked((int)((c0 * 16u) + (c1 * 20u) + (c2 * 16u) + (c3 * 16u) + (c4 * 20u) + (c5 * 16u)));
             if (pos + trackDataBytes > data.Length)
             {
-                throw new InvalidDataException($"AST truncated in animation '{animName}' track {t} keyframes.");
+                throw new InvalidDataException($"AST 被截断 在 动画 '{animName}' 轨道 {t} 关键帧。");
             }
 
             var scaleKeys = new AstVec3Keyframe[c0];
@@ -802,7 +802,7 @@ public static class PoeAstWriter
             }
             else if (parent >= n || parent == i)
             {
-                throw new ArgumentException($"Bone[{i}] '{bones[i].Name}' has invalid parent index {parent}.", nameof(bones));
+                throw new ArgumentException($"骨骼[{i}] '{bones[i].Name}' 有 无效的 父级 索引 {parent}。", nameof(bones));
             }
             else
             {
@@ -812,12 +812,12 @@ public static class PoeAstWriter
 
         if (roots.Count == 0)
         {
-            throw new ArgumentException("AST skeleton must have at least one root bone (ParentIndex == -1).", nameof(bones));
+            throw new ArgumentException("AST 骨架 必须具有 至少一个 根骨骼 (ParentIndex == -1)。", nameof(bones));
         }
 
         if (roots[0] != 0)
         {
-            throw new ArgumentException("AST bone 0 must be a root bone (ParentIndex == -1).", nameof(bones));
+            throw new ArgumentException("AST 骨骼 0 必须为 根骨骼 (ParentIndex == -1)。", nameof(bones));
         }
 
         for (int i = 0; i + 1 < roots.Count; i++)
@@ -846,7 +846,7 @@ public static class PoeAstWriter
         {
             if (verifiedParents[i] != bones[i].ParentIndex)
             {
-                throw new ArgumentException($"AST bone hierarchy contains a cycle or unreachable bone at index {i}.", nameof(bones));
+                throw new ArgumentException($"AST 骨骼 层级 包含 循环 或 不可达 骨骼 在 索引 {i}。", nameof(bones));
             }
         }
 

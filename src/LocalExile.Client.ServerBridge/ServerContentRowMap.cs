@@ -104,7 +104,7 @@ public sealed class ServerContentRowMap
         }
 
         throw new KeyNotFoundException(
-            $"Entry ('{tableName}', '{entryKey}') was not found in content-row-map.json (digest {Digest}).");
+            $"未找到条目 ('{tableName}', '{entryKey}')（摘要 {Digest}）。");
     }
 
     /// <summary>Resolves the merged row index for <c>(tableName, entryKey)</c>.</summary>
@@ -116,7 +116,7 @@ public sealed class ServerContentRowMap
     {
         ContentRowEntry entry = RequireRow(tableName, entryKey);
         return entry.Hash32
-            ?? throw new InvalidOperationException($"Entry ('{tableName}', '{entryKey}') does not record a HASH32 value.");
+            ?? throw new InvalidOperationException($"条目 ('{tableName}', '{entryKey}') 不 记录 HASH32 值。");
     }
 
     /// <summary>Resolves the allocated <c>HASH16</c> for <c>(tableName, entryKey)</c>.</summary>
@@ -124,7 +124,7 @@ public sealed class ServerContentRowMap
     {
         ContentRowEntry entry = RequireRow(tableName, entryKey);
         return entry.Hash16
-            ?? throw new InvalidOperationException($"Entry ('{tableName}', '{entryKey}') does not record a HASH16 value.");
+            ?? throw new InvalidOperationException($"条目 ('{tableName}', '{entryKey}') 不 记录 HASH16 值。");
     }
 
     /// <summary>Resolves the preserved stock <c>Stats[row].Id</c> for a dead-stat allocation.</summary>
@@ -133,6 +133,6 @@ public sealed class ServerContentRowMap
         ContentRowEntry entry = RequireRow(tableName, entryKey);
         return !string.IsNullOrWhiteSpace(entry.StockId)
             ? entry.StockId
-            : throw new InvalidOperationException($"Entry ('{tableName}', '{entryKey}') does not record a stockId value.");
+            : throw new InvalidOperationException($"条目 ('{tableName}', '{entryKey}') 不 记录 现有Id 值。");
     }
 }

@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
@@ -291,7 +291,7 @@ public sealed class Dat64SchemaRegistry
 
         if (!root.TryGetProperty("tables", out JsonElement tablesEl) || tablesEl.ValueKind != JsonValueKind.Array)
         {
-            throw new InvalidDataException("Invalid poe-dat-schema JSON: missing 'tables' array.");
+            throw new InvalidDataException("无效的 poe-dat-架构 JSON：缺失 'tables' 数组。");
         }
 
         foreach (JsonElement t in tablesEl.EnumerateArray())
@@ -358,7 +358,7 @@ public sealed class Dat64SchemaRegistry
         if (!TryGetTable(tableName, out Dat64TableSchema? schema) || schema is null)
         {
             throw new InvalidOperationException(
-                $"No schema definition found for .datc64 table '{tableName}'. Supply a full poe-dat-schema JSON via --schema if targeting a custom table.");
+                $"未找到 .datc64 表“{tableName}”的架构定义；若目标是自定义表，请通过 --schema 提供完整的 poe-dat-schema JSON。");
         }
 
         return schema;
@@ -377,7 +377,7 @@ public sealed class Dat64SchemaRegistry
         Dat64ColumnType.Row => 8,
         Dat64ColumnType.ForeignRow => 16,
         Dat64ColumnType.Array => 16,
-        _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unsupported Dat64ColumnType."),
+        _ => throw new ArgumentOutOfRangeException(nameof(type), type, "不支持的 Dat64ColumnType。"),
     };
 
     private static Dat64ColumnSchema ParseColumn(JsonElement c, int index, int offset)
@@ -461,7 +461,7 @@ public sealed class Dat64SchemaRegistry
         if (stream is null)
         {
             throw new InvalidOperationException(
-                $"Embedded 3.29 .datc64 schema resource '{EmbeddedSchemaResourceName}' was not found in assembly '{asm.FullName}'.");
+                $"未找到 Embedded 3.29 .datc64 架构资源 '{EmbeddedSchemaResourceName}'（程序集 '{asm.FullName}'）。");
         }
 
         using var reader = new StreamReader(stream);

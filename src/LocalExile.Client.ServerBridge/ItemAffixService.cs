@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -1119,8 +1119,8 @@ public sealed class LocalExileItemAffixService
         Type itemType = gatewayItem.GetType();
         MethodInfo? cloneMethod = itemType.GetMethod("<Clone>$", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
         object cloned = cloneMethod is not null
-            ? cloneMethod.Invoke(gatewayItem, null) ?? throw new InvalidOperationException($"Failed to clone {itemType.Name}.")
-            : throw new InvalidOperationException($"Type '{itemType.FullName}' does not expose record <Clone>$ method.");
+            ? cloneMethod.Invoke(gatewayItem, null) ?? throw new InvalidOperationException($"无法克隆 {itemType.Name}。")
+            : throw new InvalidOperationException($"类型 '{itemType.FullName}' 未暴露 记录 <Clone>$ 方法。");
 
         string? normalized = string.IsNullOrWhiteSpace(customName) ? null : customName;
         PropertyInfo? prop = itemType.GetProperty("CustomName", BindingFlags.Public | BindingFlags.Instance);
@@ -1134,7 +1134,7 @@ public sealed class LocalExileItemAffixService
             FieldInfo? backing = itemType.GetField("<CustomName>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
             if (backing is null)
             {
-                throw new InvalidOperationException($"Type '{itemType.FullName}' does not expose CustomName property setter.");
+                throw new InvalidOperationException($"类型 '{itemType.FullName}' 未暴露 CustomName 属性 setter。");
             }
 
             backing.SetValue(cloned, normalized);

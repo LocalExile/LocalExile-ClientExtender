@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text.Json;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Addresses;
@@ -167,7 +167,7 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         JsonElement root = doc.RootElement;
         if (root.TryGetProperty("schemaVersion", out JsonElement sv) && sv.ValueKind == JsonValueKind.Number && sv.GetInt32() != 1)
         {
-            throw new FormatException($"Unsupported address library schemaVersion {sv.GetInt32()}; expected 1.");
+            throw new FormatException($"不支持的 地址库 schemaVersion {sv.GetInt32()}; 预期 1。");
         }
 
         string gameVersion = root.TryGetProperty("gameVersion", out JsonElement gv) && gv.ValueKind == JsonValueKind.String
@@ -210,7 +210,7 @@ public sealed class JsonAddressLibrary : IAddressLibrary
             foreach (JsonElement s in symsElem.EnumerateArray())
             {
                 string name = GetOptString(s, "name")
-                    ?? throw new FormatException("Address library symbol is missing required 'name'.");
+                    ?? throw new FormatException("地址库 符号 缺失 必需 'name'。");
                 string category = GetOptString(s, "category") ?? "unknown";
                 string kind = GetOptString(s, "kind") ?? "code";
                 string status = GetOptString(s, "status") ?? "unverified";
@@ -319,13 +319,13 @@ public sealed class JsonAddressLibrary : IAddressLibrary
     {
         if (!_entries.TryGetValue(symbolName, out AddressEntry? entry))
         {
-            throw new KeyNotFoundException($"Address library symbol '{symbolName}' does not exist for build {BuildVersion}.");
+            throw new KeyNotFoundException($"地址库 符号 '{symbolName}' 不存在 用于 构建 {BuildVersion}。");
         }
 
         if (!entry.IsVerified || !entry.Rva.HasValue)
         {
             throw new InvalidOperationException(
-                $"Address library symbol '{symbolName}' is not verified on build {BuildVersion} (status='{entry.Status}').");
+                $"地址库 符号 '{symbolName}' 不是 已验证 在 构建 {BuildVersion} (status='{entry.Status}')。");
         }
 
         return unchecked((nint)((ulong)ImageBase + entry.Rva.Value));

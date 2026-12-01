@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 
@@ -149,17 +149,17 @@ public static class PoeSmdWriter
 
         if (vertices.Count == 0)
         {
-            throw new ArgumentException("SMD must contain at least one vertex.", nameof(vertices));
+            throw new ArgumentException("SMD 必须包含 至少一个 顶点。", nameof(vertices));
         }
 
         if (indices.Count == 0 || indices.Count % 3 != 0)
         {
-            throw new ArgumentException("SMD index count must be a positive multiple of 3.", nameof(indices));
+            throw new ArgumentException("SMD 索引 数量 必须为 正数 multiple 的 3。", nameof(indices));
         }
 
         if (shapes.Count == 0)
         {
-            throw new ArgumentException("SMD must contain at least one shape.", nameof(shapes));
+            throw new ArgumentException("SMD 必须包含 至少一个 形状。", nameof(shapes));
         }
 
         PoeVertex[] vertexArr = vertices is PoeVertex[] arr ? arr : [.. vertices];
@@ -178,13 +178,13 @@ public static class PoeSmdWriter
     {
         if (smdBytes.Length < 45)
         {
-            throw new InvalidDataException($"SMD too short ({smdBytes.Length} bytes).");
+            throw new InvalidDataException($"SMD 过短 ({smdBytes.Length} 字节)。");
         }
 
         byte version = smdBytes[0];
         if (version != 3)
         {
-            throw new InvalidDataException($"PoeSmdWriter.Read supports SMD v3 (DOLm); got v{version}. Use Inspect() for legacy v1-v2 headers.");
+            throw new InvalidDataException($"PoeSmdWriter.读取 supports SMD v3 (DOLm); 实际为 v{version}. Use Inspect() 用于 legacy v1-v2 文件头。");
         }
 
         int shapeCount = BinaryPrimitives.ReadUInt16LittleEndian(smdBytes.Slice(2, 2));
@@ -198,7 +198,7 @@ public static class PoeSmdWriter
 
         if (BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(32, 4)) != DolmMagic)
         {
-            throw new InvalidDataException("Missing 'DOLm' magic in SMD v3.");
+            throw new InvalidDataException("缺失 'DOLm' 魔法 在 SMD v3。");
         }
 
         ushort lodVer = BinaryPrimitives.ReadUInt16LittleEndian(smdBytes.Slice(36, 2));
@@ -207,7 +207,7 @@ public static class PoeSmdWriter
         uint flags = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(41, 4));
         if (lodShapes != shapeCount)
         {
-            throw new InvalidDataException($"Unexpected DOLm header (lodShapes={lodShapes}, shapeCount={shapeCount}).");
+            throw new InvalidDataException($"意外的 DOLm 文件头 (lodShapes={lodShapes}, shapeCount={shapeCount})。");
         }
 
         int pos = 45;
@@ -247,7 +247,7 @@ public static class PoeSmdWriter
             uint expectedIndices = checked((uint)(triCount * 3));
             if (totalShapeIndices != expectedIndices)
             {
-                throw new InvalidDataException($"Shape index counts sum to {totalShapeIndices}, expected {expectedIndices}.");
+                throw new InvalidDataException($"形状 索引 数量s 总和 到 {totalShapeIndices}, 预期 {expectedIndices}。");
             }
 
             int idxWidth = vertCount > 0xFFFF ? 4 : 2;
@@ -264,7 +264,7 @@ public static class PoeSmdWriter
                         : BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(pos + (i * 4), 4));
                     if (idx >= (uint)vertCount)
                     {
-                        throw new InvalidDataException($"SMD index {idx} out of range for {vertCount} vertices.");
+                        throw new InvalidDataException($"SMD 索引 {idx} 超出范围 用于 {vertCount} 顶点。");
                     }
 
                     lod0Indices[i] = idx;
@@ -313,7 +313,7 @@ public static class PoeSmdWriter
 
         if (smdBytes.Length - pos < 32)
         {
-            throw new InvalidDataException($"SMD missing 32-byte trailer (only {smdBytes.Length - pos} trailing bytes).");
+            throw new InvalidDataException($"SMD 缺失 32-字节 trailer (仅 {smdBytes.Length - pos} 尾部字节)。");
         }
 
         return new PoeSmdMesh(version, lodVer, flags, bounds, lod0Vertices, lod0Indices, shapes);
@@ -326,7 +326,7 @@ public static class PoeSmdWriter
     {
         if (smdBytes.Length < 40)
         {
-            throw new InvalidDataException($"SMD too short ({smdBytes.Length} bytes).");
+            throw new InvalidDataException($"SMD 过短 ({smdBytes.Length} 字节)。");
         }
 
         byte version = smdBytes[0];
@@ -357,7 +357,7 @@ public static class PoeSmdWriter
             return new SmdValidationInfo(version, vertCount, triCount, shapes, bounds);
         }
 
-        throw new InvalidDataException($"Unsupported SMD version {version}.");
+        throw new InvalidDataException($"不支持的 SMD 版本 {version}。");
     }
 
     private static byte[] BuildSmdV3(
@@ -413,7 +413,7 @@ public static class PoeSmdWriter
         {
             if (idx >= (uint)vertices.Length)
             {
-                throw new InvalidDataException($"Index {idx} out of bounds for {vertices.Length} vertices.");
+                throw new InvalidDataException($"索引 {idx} 越界 用于 {vertices.Length} 顶点。");
             }
 
             if (wide)
@@ -548,7 +548,7 @@ public static class PoeSmdWriter
         // Cross-check .smd.header
         if (headerBytes.Length < 61)
         {
-            throw new InvalidDataException($".smd.header too short ({headerBytes.Length} bytes).");
+            throw new InvalidDataException($".smd.文件头 过短 ({headerBytes.Length} 字节)。");
         }
 
         uint hdrVerts = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes[0..4]);
@@ -559,7 +559,7 @@ public static class PoeSmdWriter
         if (hdrVerts != (uint)vertCount || hdrIdxs != (uint)(triCount * 3) || hdrFlags != expectedFlags || hdrShapes != (ulong)shapeCount)
         {
             throw new InvalidDataException(
-                $".smd.header mismatch: verts={hdrVerts}/{vertCount}, idxs={hdrIdxs}/{triCount * 3}, flags=0x{hdrFlags:X}/0x{expectedFlags:X}, shapes={hdrShapes}/{shapeCount}.");
+                $".smd.文件头 不匹配: verts={hdrVerts}/{vertCount}, idxs={hdrIdxs}/{triCount * 3}, 标志=0x{hdrFlags:X}/0x{expectedFlags:X}, 形状={hdrShapes}/{shapeCount}。");
         }
 
         return new SmdValidationInfo(mesh.Version, vertCount, triCount, mesh.Shapes, mesh.Bounds);
@@ -642,7 +642,7 @@ public static class PoeSmdWriter
     {
         if (offset < 0 || needed < 0 || offset + needed > data.Length)
         {
-            throw new InvalidDataException($"Truncated data in {context} (need {needed} bytes at {offset}, length={data.Length}).");
+            throw new InvalidDataException($"被截断 数据 在 {context} (need {needed} 字节 在 {offset}, 长度={data.Length})。");
         }
     }
 

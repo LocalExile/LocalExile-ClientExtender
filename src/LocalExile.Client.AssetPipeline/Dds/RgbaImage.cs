@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 
 namespace LocalExile.Client.AssetPipeline.Dds;
 
@@ -18,7 +18,7 @@ public sealed class RgbaImage
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
         if (pixels.Length != checked(width * height * 4))
         {
-            throw new ArgumentException($"Expected {width * height * 4} RGBA bytes for {width}x{height}, got {pixels.Length}.", nameof(pixels));
+            throw new ArgumentException($"预期为 {width * height * 4} RGBA 字节 用于 {width}x{height}，实际为 {pixels.Length}。", nameof(pixels));
         }
 
         Width = width;
@@ -137,12 +137,12 @@ public sealed class RgbaImage
     {
         if (softThreshold < hardThreshold)
         {
-            throw new ArgumentException("softThreshold must be >= hardThreshold.", nameof(softThreshold));
+            throw new ArgumentException("softThreshold 必须为 >= hardThreshold。", nameof(softThreshold));
         }
 
         if (featherRadius < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(featherRadius), "featherRadius cannot be negative.");
+            throw new ArgumentOutOfRangeException(nameof(featherRadius), "featherRadius 不能为 负数。");
         }
 
         int total = Width * Height;
@@ -422,14 +422,14 @@ public sealed class RgbaImage
         ArgumentException.ThrowIfNullOrEmpty(imagePath);
         if (!File.Exists(imagePath))
         {
-            throw new FileNotFoundException($"Source image not found: '{imagePath}'.", imagePath);
+            throw new FileNotFoundException($"源 图像 未找到: '{imagePath}'。", imagePath);
         }
 
         string dimsOutput = RunProcessCaptureStdout("magick", ["identify", "-format", "%w %h", imagePath]).Trim();
         string[] parts = dimsOutput.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2 || !int.TryParse(parts[0], out int srcW) || !int.TryParse(parts[1], out int srcH))
         {
-            throw new InvalidDataException($"Failed to read image dimensions via ImageMagick for '{imagePath}': '{dimsOutput}'.");
+            throw new InvalidDataException($"无法读取 图像 尺寸 通过 ImageMagick 用于 '{imagePath}': '{dimsOutput}'。");
         }
 
         int width = resizeWidth ?? srcW;
@@ -475,7 +475,7 @@ public sealed class RgbaImage
         process.WaitForExit();
         if (process.ExitCode != 0)
         {
-            throw new InvalidOperationException($"{fileName} exited with code {process.ExitCode}: {stderr}");
+            throw new InvalidOperationException($"{fileName} exited 带有 代码 {process.ExitCode}: {stderr}");
         }
 
         return stdout;
@@ -490,7 +490,7 @@ public sealed class RgbaImage
         process.WaitForExit();
         if (process.ExitCode != 0)
         {
-            throw new InvalidOperationException($"{fileName} exited with code {process.ExitCode}: {stderr}");
+            throw new InvalidOperationException($"{fileName} exited 带有 代码 {process.ExitCode}: {stderr}");
         }
 
         return ms.ToArray();
@@ -511,6 +511,6 @@ public sealed class RgbaImage
             psi.ArgumentList.Add(arg);
         }
 
-        return Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{fileName}'.");
+        return Process.Start(psi) ?? throw new InvalidOperationException($"无法启动 '{fileName}'。");
     }
 }

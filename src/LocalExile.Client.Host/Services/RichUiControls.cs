@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Engine;
 
@@ -184,7 +184,7 @@ public sealed class UiTabContainerNode(string id, UiControlNode? parent) : UiCon
         int count = TabCount;
         if (index < 0 || index >= count)
         {
-            throw new ArgumentOutOfRangeException(nameof(index), $"Tab index {index} is out of range [0, {count}).");
+            throw new ArgumentOutOfRangeException(nameof(index), $"Tab 索引 {index} 是 超出范围 [0, {count})。");
         }
 
         if (_activeTabIndex == index)
@@ -346,7 +346,7 @@ public sealed class UiComboBoxNode(string id, UiControlNode? parent) : UiControl
             int count = ItemCount;
             if (value < -1 || value >= count)
             {
-                throw new ArgumentOutOfRangeException(nameof(value), $"ComboBox selection index {value} is out of range [-1, {count}).");
+                throw new ArgumentOutOfRangeException(nameof(value), $"ComboBox selection 索引 {value} 是 超出范围 [-1, {count})。");
             }
 
             if (_selectedIndex == value)
@@ -527,7 +527,7 @@ public sealed class UiListBoxNode(string id, UiControlNode? parent) : UiControlN
             int count = ItemCount;
             if (value < 0 || value >= count)
             {
-                throw new ArgumentOutOfRangeException(nameof(value), $"ListBox selection index {value} is out of range [-1, {count}).");
+                throw new ArgumentOutOfRangeException(nameof(value), $"ListBox selection 索引 {value} 是 超出范围 [-1, {count})。");
             }
 
             if (_selectedIndex == value)
@@ -583,7 +583,7 @@ public sealed class UiListBoxNode(string id, UiControlNode? parent) : UiControlN
         ArgumentNullException.ThrowIfNull(child);
         if (child is not UiControlNode childNode)
         {
-            throw new ArgumentException("ListBox child control must be created by UiService.", nameof(child));
+            throw new ArgumentException("ListBox 子级 控件 必须为 已创建 由 UiService。", nameof(child));
         }
 
         ObjectDisposedException.ThrowIf(childNode.IsDestroyed, childNode);
@@ -726,22 +726,22 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
     {
         if (options.Columns <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "Grid columns must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(options), "Grid 列 必须为 正数。");
         }
 
         if (options.Rows <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "Grid rows must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(options), "Grid 行 必须为 正数。");
         }
 
         if (options.CellSize <= 0f || float.IsNaN(options.CellSize))
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "Grid cell size must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(options), "Grid 单元格 大小 必须为 正数。");
         }
 
         if (options.CellPadding < 0f || float.IsNaN(options.CellPadding))
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "Grid cell padding must be non-negative.");
+            throw new ArgumentOutOfRangeException(nameof(options), "Grid 单元格 padding 必须为 非负。");
         }
 
         _ui = ui;
@@ -864,7 +864,7 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
         ArgumentNullException.ThrowIfNull(item);
         if (string.IsNullOrWhiteSpace(item.ItemId))
         {
-            throw new ArgumentException("Grid item ItemId cannot be null or whitespace.", nameof(item));
+            throw new ArgumentException("Grid 物品 ItemId 不能为 空或空白。", nameof(item));
         }
 
         lock (_gate)
@@ -1116,7 +1116,7 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
         ThrowIfDestroyed();
         if (col < 0 || row < 0 || col >= _options.Columns || row >= _options.Rows)
         {
-            throw new ArgumentOutOfRangeException(nameof(col), $"Grid cell ({col}, {row}) is outside ({_options.Columns}x{_options.Rows}).");
+            throw new ArgumentOutOfRangeException(nameof(col), $"Grid 单元格 ({col}, {row}) 超出 ({_options.Columns}x{_options.Rows})。");
         }
 
         UiGridItem? item = GetItemAt(col, row);
@@ -1141,7 +1141,7 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
         ThrowIfDestroyed();
         if (col < 0 || row < 0 || col >= _options.Columns || row >= _options.Rows)
         {
-            throw new ArgumentOutOfRangeException(nameof(col), $"Grid cell ({col}, {row}) is outside ({_options.Columns}x{_options.Rows}).");
+            throw new ArgumentOutOfRangeException(nameof(col), $"Grid 单元格 ({col}, {row}) 超出 ({_options.Columns}x{_options.Rows})。");
         }
 
         UiGridItem? item = GetItemAt(col, row);

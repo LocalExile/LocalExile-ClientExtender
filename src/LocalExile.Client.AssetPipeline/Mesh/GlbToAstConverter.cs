@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 
 namespace LocalExile.Client.AssetPipeline.Mesh;
 
@@ -92,7 +92,7 @@ public static class GlbToAstConverter
         int jointCount = skin.JointNodeIndices.Count;
         if (jointCount > 254)
         {
-            throw new InvalidDataException($"GLB skin '{skin.Name}' has {jointCount} joints (PoE .ast maximum is 254).");
+            throw new InvalidDataException($"GLB skin '{skin.Name}' 有 {jointCount} 关节 (PoE .ast 最大 是 254)。");
         }
 
         // Map glTF node index -> glTF joint index
