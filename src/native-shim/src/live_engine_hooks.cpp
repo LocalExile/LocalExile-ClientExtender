@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include "readable_cache.hpp"
 #include <cstring>
 #include <cwchar>
 #include <mutex>
@@ -255,7 +256,7 @@ nm_status_t verify_control_vtable_guarded(void* control, uint64_t expected_vt) {
     struct VtCtx { void* ctrl; uint64_t expected_vt; } ctx{control, expected_vt};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<VtCtx*>(raw);
-        if (!is_ptr_readable(c->ctrl, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->ctrl, sizeof(void*))) return -1;
         const uint64_t actual = reinterpret_cast<uint64_t>(*reinterpret_cast<void* const*>(c->ctrl));
         return (actual == c->expected_vt) ? 0 : -10;
     };
@@ -529,22 +530,31 @@ FsReadResult* NM_CALL detour_fs_read_v5(void* fs, FsReadResult* out, const uint6
 
 void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
     if (control) {
-        const size_t parent_off = resolve_offset_or(
-            g_live_build_id.load(std::memory_order_acquire), "ui.control.parent", 0x1E0u);
-        void* cur = control;
-        for (int hops = 0; hops < 64; ++hops) {
-            if (!is_ptr_readable(static_cast<const uint8_t*>(cur) + parent_off, sizeof(void*))) {
-                break;
-            }
-            void* parent = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(cur) + parent_off);
-            if (!parent) {
-                void* prev = g_captured_ui_root.exchange(cur, std::memory_order_acq_rel);
-                if (prev != cur) {
-                    logger_logf("INFO", "[UI] Captured native UI root %p", cur);
+        // Runs for every Control::Load (hundreds per area load): an uncached VirtualQuery per hop
+        // cost 0.3-0.6 ms each, so walk with the cached check inside the exception wall instead.
+        struct WalkCtx { void* cur; size_t parent_off; void* root; } ctx{control,
+            resolve_offset_or(g_live_build_id.load(std::memory_order_acquire), "ui.control.parent", 0x1E0u), nullptr};
+        auto walk = [](void* raw) -> int64_t {
+            auto* c = static_cast<WalkCtx*>(raw);
+            for (int hops = 0; hops < 64; ++hops) {
+                const uint8_t* slot = static_cast<const uint8_t*>(c->cur) + c->parent_off;
+                if (!ptr_readable_cached(slot, sizeof(void*))) return -1;
+                void* parent = *reinterpret_cast<void* const*>(slot);
+                if (!parent) {
+                    c->root = c->cur;
+                    return 0;
                 }
-                break;
+                c->cur = parent;
             }
-            cur = parent;
+            return -2;
+        };
+        int64_t rc = 0;
+        nm_exception_info_t ex{};
+        if (invoke_guarded(walk, &ctx, &rc, &ex) == NM_OK && rc == 0 && ctx.root) {
+            void* prev = g_captured_ui_root.exchange(ctx.root, std::memory_order_acq_rel);
+            if (prev != ctx.root) {
+                logger_logf("INFO", "[UI] Captured native UI root %p", ctx.root);
+            }
         }
     }
     auto orig = g_orig_ui_control_load.load(std::memory_order_acquire);
@@ -631,9 +641,11 @@ void NM_CALL detour_network_message_pump(void* pump, void* stream) {
 
 uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
-    if (ov && msg_ptr_ptr && is_ptr_readable(msg_ptr_ptr, sizeof(void*))) {
+    // Runs for every server message. The game hands the message in and keeps it alive for the call, so the cached
+    // readable check is enough here.
+    if (ov && msg_ptr_ptr && ptr_readable_cached(msg_ptr_ptr, sizeof(void*))) {
         const auto* msg = static_cast<const uint8_t*>(*msg_ptr_ptr);
-        if (msg && is_ptr_readable(msg, 0x98)) {
+        if (msg && ptr_readable_cached(msg, 0x98)) {
             const uint16_t opcode = *reinterpret_cast<const uint16_t*>(msg + 0x08);
             if (opcode == NM_OPCODE_RULESET_S2C) {
                 const uint32_t ruleset_id = *reinterpret_cast<const uint32_t*>(msg + 0x90);
@@ -831,7 +843,7 @@ bool ui_event_list_holds(void* event_key, const UiClickHandlerRecord* rec, uint6
     struct Ctx { void* key; const UiClickHandlerRecord* rec; uint64_t get; } ctx{event_key, rec, get_addr};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<Ctx*>(raw);
-        if (!is_ptr_readable(c->key, sizeof(void*))) return 0;
+        if (!ptr_readable_cached(c->key, sizeof(void*))) return 0;
         using EventGetFn = void*(NM_CALL*)(void*, void*, uint8_t);
         using StepFn     = uint64_t(NM_CALL*)(void*);
         using ReleaseFn  = void(NM_CALL*)(void*);
@@ -902,11 +914,11 @@ bool control_id_equals(nm_build_id_t build_id, const void* control, const wchar_
     if (!control || !target || target_len == 0) return false;
     const size_t id_off = resolve_offset_or(build_id, "ui.control.id", 0x1B8u);
     const auto* ws_addr = static_cast<const uint8_t*>(control) + id_off;
-    if (!is_ptr_readable(ws_addr, sizeof(MsvcWString))) return false;
+    if (!ptr_readable_cached(ws_addr, sizeof(MsvcWString))) return false;
     const auto* ws = reinterpret_cast<const MsvcWString*>(ws_addr);
     if (ws->size != target_len || ws->size > 4096) return false;
     const wchar_t* chars = (ws->cap >= 8) ? ws->ptr : ws->buf;
-    if (!chars || !is_ptr_readable(chars, target_len * sizeof(wchar_t))) return false;
+    if (!chars || !ptr_readable_cached(chars, target_len * sizeof(wchar_t))) return false;
     return std::wmemcmp(chars, target, target_len) == 0;
 }
 
@@ -915,15 +927,15 @@ void* find_child_recursive_by_segment(nm_build_id_t build_id, void* parent, cons
     const size_t begin_off = resolve_offset_or(build_id, "ui.control.children_begin", 0xC0u);
     const size_t end_off = resolve_offset_or(build_id, "ui.control.children_end", 0xC8u);
     const auto* parent_bytes = static_cast<const uint8_t*>(parent);
-    if (!is_ptr_readable(parent_bytes + begin_off, sizeof(void*)) ||
-        !is_ptr_readable(parent_bytes + end_off, sizeof(void*))) {
+    if (!ptr_readable_cached(parent_bytes + begin_off, sizeof(void*)) ||
+        !ptr_readable_cached(parent_bytes + end_off, sizeof(void*))) {
         return nullptr;
     }
     auto* begin = *reinterpret_cast<void* const* const*>(parent_bytes + begin_off);
     auto* end   = *reinterpret_cast<void* const* const*>(parent_bytes + end_off);
     if (!begin || !end || end < begin) return nullptr;
     const size_t count = static_cast<size_t>(end - begin);
-    if (count == 0 || count > 512 || !is_ptr_readable(begin, count * sizeof(void*))) return nullptr;
+    if (count == 0 || count > 512 || !ptr_readable_cached(begin, count * sizeof(void*))) return nullptr;
 
     // Pass 1: direct children first (matches native Control::Find priority).
     for (size_t i = 0; i < count; ++i) {
@@ -985,24 +997,26 @@ uint64_t resolve_app_global_addr(nm_build_id_t build_id, uint64_t image_base) {
 }
 
 // Resolves the live game InstanceClient & SocketStream pointers via network.app_global_ref (0x00f3b30).
-bool resolve_live_connection_ptrs(nm_build_id_t build_id, uint64_t image_base, void** out_instance, void** out_sock) {
+// `readable` lets a caller that reads inside invoke_guarded use the cached check.
+bool resolve_live_connection_ptrs(nm_build_id_t build_id, uint64_t image_base, void** out_instance, void** out_sock,
+                                  bool (*readable)(const void*, size_t) = is_ptr_readable) {
     if (out_instance) *out_instance = nullptr;
     if (out_sock) *out_sock = nullptr;
 
     const uint64_t app_global_addr = resolve_app_global_addr(build_id, image_base);
     if (app_global_addr == 0) return false;
-    if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(app_global_addr)), sizeof(void*))) return false;
+    if (!readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(app_global_addr)), sizeof(void*))) return false;
 
     const size_t instance_off = resolve_offset_or(build_id, "network.app.instance_client", 0x348u);
     const size_t sock_off = resolve_offset_or(build_id, "network.instance_client.socket", 0xC288u);
     void* app = *reinterpret_cast<void* const*>(static_cast<uintptr_t>(app_global_addr));
-    if (!app || !is_ptr_readable(static_cast<const uint8_t*>(app) + instance_off, sizeof(void*))) return false;
+    if (!app || !readable(static_cast<const uint8_t*>(app) + instance_off, sizeof(void*))) return false;
 
     void* instance = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(app) + instance_off);
-    if (!instance || !is_ptr_readable(static_cast<const uint8_t*>(instance) + sock_off, sizeof(void*))) return false;
+    if (!instance || !readable(static_cast<const uint8_t*>(instance) + sock_off, sizeof(void*))) return false;
 
     void* sock = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(instance) + sock_off);
-    if (!sock || !is_ptr_readable(static_cast<const uint8_t*>(sock) + 0x250, 8)) return false;
+    if (!sock || !readable(static_cast<const uint8_t*>(sock) + 0x250, 8)) return false;
 
     if (out_instance) *out_instance = instance;
     if (out_sock) *out_sock = sock;
@@ -1486,7 +1500,7 @@ nm_status_t LiveEngineHooks::stream_read(void* stream_handle, void* dst, uint64_
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<StreamCtx*>(raw);
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->stream) + 0x252, 1)) return -1;
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->stream) + 0x252, 1)) return -1;
         using StreamReadFn = void*(NM_CALL*)(void*, void*, uint64_t);
         reinterpret_cast<StreamReadFn>(static_cast<uintptr_t>(c->fn_addr))(c->stream, c->dst, c->len);
         const uint8_t err = *reinterpret_cast<const uint8_t*>(static_cast<const uint8_t*>(c->stream) + 0x252);
@@ -1578,7 +1592,7 @@ nm_status_t LiveEngineHooks::files_read_stock(
         if (path_hash == 0) return -1;
 
         void* holder = holder_get();
-        if (!holder || !is_ptr_readable(static_cast<const uint8_t*>(holder) + 0x08, sizeof(void*))) return -2;
+        if (!holder || !ptr_readable_cached(static_cast<const uint8_t*>(holder) + 0x08, sizeof(void*))) return -2;
         void* fs = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(holder) + 0x08);
         if (!fs) return -3;
 
@@ -1593,7 +1607,7 @@ nm_status_t LiveEngineHooks::files_read_stock(
             c->out_len = len;
 
             size_t align = 16;
-            if (is_ptr_readable(res.begin - sizeof(nm_game_alloc_header_t), sizeof(nm_game_alloc_header_t))) {
+            if (ptr_readable_cached(res.begin - sizeof(nm_game_alloc_header_t), sizeof(nm_game_alloc_header_t))) {
                 const auto* hdr = reinterpret_cast<const nm_game_alloc_header_t*>(
                     res.begin - sizeof(nm_game_alloc_header_t));
                 if (hdr->log2_align >= 4 && hdr->log2_align <= 12) {
@@ -1675,19 +1689,38 @@ nm_status_t LiveEngineHooks::get_active_connection_token(uint64_t* out_token) co
     if (!out_token) return NM_ERR_INVALID_ARG;
     *out_token = 0;
 #if defined(_WIN32)
-    void* instance = nullptr;
-    void* sock = nullptr;
-    if (!resolve_live_connection_ptrs(build_id_, image_base_, &instance, &sock) || !instance || !sock) {
+    // Polled every frame: read inside invoke_guarded with the cached readable check, since an uncached VirtualQuery
+    // costs 0.3-0.6 ms in the game (several per poll).
+    struct TokenCtx {
+        nm_build_id_t build_id;
+        uint64_t      image_base;
+        void*         instance;
+        void*         sock;
+        uint64_t      connect_stamp;
+    } ctx{build_id_, image_base_, nullptr, nullptr, 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<TokenCtx*>(raw);
+        if (!resolve_live_connection_ptrs(c->build_id, c->image_base, &c->instance, &c->sock, ptr_readable_cached) ||
+            !c->instance || !c->sock) {
+            return -1;
+        }
+        // The per-connect deadline timestamp at instance+0xC400 (set at Game.exe 0x14214ebf4 on every instance
+        // server connect) makes every zone transition / reconnect produce a unique token even if addresses are reused.
+        if (ptr_readable_cached(static_cast<const uint8_t*>(c->instance) + 0xC400, sizeof(uint64_t))) {
+            c->connect_stamp = *reinterpret_cast<const uint64_t*>(static_cast<const uint8_t*>(c->instance) + 0xC400);
+        }
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    if (invoke_guarded(fn, &ctx, &rc, &ex) != NM_OK || rc != 0) {
         return NM_OK;
     }
+    void* instance = ctx.instance;
+    void* sock = ctx.sock;
+    const uint64_t connect_stamp = ctx.connect_stamp;
 
-    // Mix InstanceClient pointer, SocketStream pointer, and the per-connect deadline timestamp
-    // at instance+0xC400 (set at Game.exe 0x14214ebf4 on every instance server connect) so every
-    // zone transition / reconnect produces a unique non-zero token even if heap addresses are reused.
-    uint64_t connect_stamp = 0;
-    if (is_ptr_readable(static_cast<const uint8_t*>(instance) + 0xC400, sizeof(uint64_t))) {
-        connect_stamp = *reinterpret_cast<const uint64_t*>(static_cast<const uint8_t*>(instance) + 0xC400);
-    }
+    // Mix InstanceClient pointer, SocketStream pointer, and the connect stamp.
     uint64_t tok = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sock));
     tok ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(instance)) * 0x9E3779B97F4A7C15ULL;
     tok ^= connect_stamp * 0xBF58476D1CE4E5B9ULL;
@@ -1789,8 +1822,8 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<CreateWinCtx*>(raw);
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->parent) + c->children_begin_off, sizeof(void*)) ||
-            !is_ptr_readable(static_cast<const uint8_t*>(c->parent) + c->children_end_off, sizeof(void*))) {
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->parent) + c->children_begin_off, sizeof(void*)) ||
+            !ptr_readable_cached(static_cast<const uint8_t*>(c->parent) + c->children_end_off, sizeof(void*))) {
             return -1;
         }
         using LoadFn    = void(NM_CALL*)(void*, const void*);
@@ -1895,7 +1928,7 @@ nm_status_t LiveEngineHooks::ui_find_child(void* parent_control, const char* dot
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<FindCtx*>(raw);
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->parent) + c->children_off, 0x18)) return -1;
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->parent) + c->children_off, 0x18)) return -1;
         using FindFn = void*(NM_CALL*)(void*, const WStringView*);
         auto find_fn = reinterpret_cast<FindFn>(static_cast<uintptr_t>(c->find_addr));
         WStringView wv{c->wide_path.c_str(), static_cast<uint64_t>(c->wide_path.size())};
@@ -1931,7 +1964,7 @@ nm_status_t LiveEngineHooks::ui_set_visible(void* control, int32_t visible) {
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<VisCtx*>(raw);
-        if (!is_ptr_readable(c->control, 0x1F0)) return -1;
+        if (!ptr_readable_cached(c->control, 0x1F0)) return -1;
         using SetVisFn = void(NM_CALL*)(void*, uint8_t);
         reinterpret_cast<SetVisFn>(static_cast<uintptr_t>(c->fn_addr))(c->control, c->vis);
         return 0;
@@ -1982,7 +2015,7 @@ nm_status_t LiveEngineHooks::ui_set_text(void* control, const char* text_utf8, i
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<TextCtx*>(raw);
-        if (!is_ptr_readable(c->control, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->control, sizeof(void*))) return -1;
 
         // Auto-verify Button (+0x3F8, internal child Label at +0x408) vs Label (+0x298)
         // against the real 3.29.3d primary vtable so callers can never hit a wrong subobject offset.
@@ -1998,15 +2031,15 @@ nm_status_t LiveEngineHooks::ui_set_text(void* control, const char* text_utf8, i
         }
 
         if (target_is_button) {
-            if (!is_ptr_readable(static_cast<const uint8_t*>(c->control) + c->btn_iface_off + 0x10, sizeof(void*))) return -2;
+            if (!ptr_readable_cached(static_cast<const uint8_t*>(c->control) + c->btn_iface_off + 0x10, sizeof(void*))) return -2;
             void* inner_label = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(c->control) + c->btn_iface_off + 0x10);
             if (!inner_label) return -3;
         }
 
         void* sub = static_cast<uint8_t*>(c->control) + offset;
-        if (!is_ptr_readable(sub, sizeof(void*))) return -4;
+        if (!ptr_readable_cached(sub, sizeof(void*))) return -4;
         void** vtbl = *reinterpret_cast<void***>(sub);
-        if (!vtbl || !is_ptr_readable(vtbl, 3 * sizeof(void*)) || !vtbl[2]) return -5;
+        if (!vtbl || !ptr_readable_cached(vtbl, 3 * sizeof(void*)) || !vtbl[2]) return -5;
 
         using AssignFn  = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
         using SetTextFn = void(NM_CALL*)(void*, const void*);
@@ -2101,7 +2134,7 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<SubCtx*>(raw);
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->button) + c->clicked_event_off, sizeof(void*))) return -2;
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->button) + c->clicked_event_off, sizeof(void*))) return -2;
         using EventGetFn  = void*(NM_CALL*)(void*, void*, uint8_t);
         using EventGrowFn = void(NM_CALL*)(void*);
         using StepFn      = uint64_t(NM_CALL*)(void*);
@@ -2187,7 +2220,7 @@ nm_status_t LiveEngineHooks::ui_get_rect(void* control, float* out_x, float* out
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<RectCtx*>(raw);
         const size_t min_bytes = (c->h_off > c->w_off ? c->h_off : c->w_off) + sizeof(float);
-        if (!is_ptr_readable(c->control, min_bytes)) return -1;
+        if (!ptr_readable_cached(c->control, min_bytes)) return -1;
         using GetAbsPosFn = float*(NM_CALL*)(void*, float*);
         float xy[2] = {0.0f, 0.0f};
         reinterpret_cast<GetAbsPosFn>(static_cast<uintptr_t>(c->pos_addr))(c->control, xy);
@@ -2222,7 +2255,7 @@ nm_status_t LiveEngineHooks::ui_set_position(void* control, float x, float y) {
     struct PosCtx { void* control; uint64_t addr; float x; float y; } ctx{control, image_base_ + sym->rva, x, y};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<PosCtx*>(raw);
-        if (!is_ptr_readable(c->control, 0x1E8)) return -1;
+        if (!ptr_readable_cached(c->control, 0x1E8)) return -1;
         using SetPosFn = void(NM_CALL*)(void*, float, float);
         reinterpret_cast<SetPosFn>(static_cast<uintptr_t>(c->addr))(c->control, c->x, c->y);
         return 0;
@@ -2248,7 +2281,7 @@ nm_status_t LiveEngineHooks::ui_set_size(void* control, float w, float h) {
     struct SizeCtx { void* control; uint64_t addr; float w; float h; } ctx{control, image_base_ + sym->rva, w, h};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<SizeCtx*>(raw);
-        if (!is_ptr_readable(c->control, 0x280)) return -1;
+        if (!ptr_readable_cached(c->control, 0x280)) return -1;
         using SetSizeFn = void(NM_CALL*)(void*, float, float);
         reinterpret_cast<SetSizeFn>(static_cast<uintptr_t>(c->addr))(c->control, c->w, c->h);
         return 0;
@@ -2272,9 +2305,9 @@ nm_status_t LiveEngineHooks::ui_set_enabled(void* control, int32_t enabled) {
     struct EnableCtx { void* control; uint8_t en; } ctx{control, static_cast<uint8_t>(enabled ? 1 : 0)};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<EnableCtx*>(raw);
-        if (!is_ptr_readable(c->control, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->control, sizeof(void*))) return -1;
         void** vtbl = *reinterpret_cast<void***>(c->control);
-        if (!vtbl || !is_ptr_readable(vtbl, 11 * sizeof(void*)) || !vtbl[10]) return -2;
+        if (!vtbl || !ptr_readable_cached(vtbl, 11 * sizeof(void*)) || !vtbl[10]) return -2;
         using SetEnabledFn = void(NM_CALL*)(void*, uint8_t);
         reinterpret_cast<SetEnabledFn>(vtbl[10])(c->control, c->en);
         return 0;
@@ -2306,7 +2339,7 @@ nm_status_t LiveEngineHooks::ui_get_enabled(void* control, int32_t* out_enabled)
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<GetEnabledCtx*>(raw);
         const uint8_t* ptr = static_cast<const uint8_t*>(c->control) + c->flags_offset;
-        if (!is_ptr_readable(ptr, sizeof(uint32_t))) return -1;
+        if (!ptr_readable_cached(ptr, sizeof(uint32_t))) return -1;
         uint32_t flags = 0;
         std::memcpy(&flags, ptr, sizeof(uint32_t));
         c->enabled = ((flags & 0x2000u) != 0u) ? 1 : 0;
@@ -2338,7 +2371,7 @@ nm_status_t LiveEngineHooks::ui_remove_child(void* parent_control, void* child_c
         parent_control, child_control, image_base_ + sym->rva, parent_off};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<DetachCtx*>(raw);
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->child) + c->parent_off, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->child) + c->parent_off, sizeof(void*))) return -1;
         void* cur_parent = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(c->child) + c->parent_off);
         if (cur_parent != c->parent) return -2;
         using DetachFn = void(NM_CALL*)(void*);
@@ -2392,7 +2425,7 @@ nm_status_t LiveEngineHooks::ui_destroy_control(void* control) {
         control, detach_addr, release_or_destroy_addr, parent_off};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<DestroyCtx*>(raw);
-        if (!is_ptr_readable(c->control, c->parent_off + sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->control, c->parent_off + sizeof(void*))) return -1;
         void* parent = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(c->control) + c->parent_off);
         if (parent != nullptr && c->detach_addr != 0) {
             using DetachFn = void(NM_CALL*)(void*);
@@ -2408,7 +2441,7 @@ nm_status_t LiveEngineHooks::ui_destroy_control(void* control) {
         const uint64_t pool_size = *reinterpret_cast<const uint64_t*>(static_cast<const uint8_t*>(c->control) + 0x08);
         if (pool_size != 0) return -3;
         void** vtbl = *reinterpret_cast<void***>(c->control);
-        if (!vtbl || !is_ptr_readable(vtbl, 9 * sizeof(void*)) || !vtbl[8]) return -2;
+        if (!vtbl || !ptr_readable_cached(vtbl, 9 * sizeof(void*)) || !vtbl[8]) return -2;
         using DeletingDtorFn = void*(NM_CALL*)(void*, uint32_t);
         reinterpret_cast<DeletingDtorFn>(vtbl[8])(c->control, 1u);
         return 0;
@@ -2439,12 +2472,12 @@ nm_status_t LiveEngineHooks::ui_textbox_get_text(void* textbox_control, char* ou
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<GetTextCtx*>(raw);
-        if (!is_ptr_readable(c->ctrl, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->ctrl, sizeof(void*))) return -1;
         if (c->expected_vt != 0) {
             const uint64_t actual_vt = reinterpret_cast<uint64_t>(*reinterpret_cast<void* const*>(c->ctrl));
             if (actual_vt != c->expected_vt) return -10;
         }
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->ctrl) + c->content_off, sizeof(MsvcWString))) return -1;
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->ctrl) + c->content_off, sizeof(MsvcWString))) return -1;
         c->text = read_msvc_wstring_utf8(static_cast<const uint8_t*>(c->ctrl) + c->content_off);
         return 0;
     };
@@ -2487,15 +2520,15 @@ nm_status_t LiveEngineHooks::ui_textbox_set_text(void* textbox_control, const ch
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<SetTextCtx*>(raw);
-        if (!is_ptr_readable(c->ctrl, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->ctrl, sizeof(void*))) return -1;
         if (c->expected_vt != 0) {
             const uint64_t actual_vt = reinterpret_cast<uint64_t>(*reinterpret_cast<void* const*>(c->ctrl));
             if (actual_vt != c->expected_vt) return -10;
         }
         void* sub = static_cast<uint8_t*>(c->ctrl) + c->ti_off;
-        if (!is_ptr_readable(sub, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(sub, sizeof(void*))) return -1;
         void** vtbl = *reinterpret_cast<void***>(sub);
-        if (!vtbl || !is_ptr_readable(vtbl, 3 * sizeof(void*)) || !vtbl[2]) return -2;
+        if (!vtbl || !ptr_readable_cached(vtbl, 3 * sizeof(void*)) || !vtbl[2]) return -2;
 
         using AssignFn  = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
         using SetTextFn = void(NM_CALL*)(void*, void*);
@@ -2635,12 +2668,12 @@ nm_status_t LiveEngineHooks::ui_checkbox_get_checked(void* checkbox_control, int
         checkbox_control, expected_vt, checked_off, 0};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<GetCtx*>(raw);
-        if (!is_ptr_readable(c->ctrl, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->ctrl, sizeof(void*))) return -1;
         if (c->expected_vt != 0) {
             const uint64_t actual_vt = reinterpret_cast<uint64_t>(*reinterpret_cast<void* const*>(c->ctrl));
             if (actual_vt != c->expected_vt) return -10;
         }
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->ctrl) + c->checked_off, 1)) return -1;
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->ctrl) + c->checked_off, 1)) return -1;
         c->checked = (*reinterpret_cast<const uint8_t*>(static_cast<const uint8_t*>(c->ctrl) + c->checked_off) != 0) ? 1 : 0;
         return 0;
     };
@@ -2666,10 +2699,10 @@ nm_status_t LiveEngineHooks::ui_checkbox_set_checked(void* checkbox_control, int
         checkbox_control, expected_vt, static_cast<uint8_t>(checked ? 1 : 0)};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<SetCtx*>(raw);
-        if (!is_ptr_readable(c->ctrl, sizeof(void*))) return -1;
+        if (!ptr_readable_cached(c->ctrl, sizeof(void*))) return -1;
         void** vtbl = *reinterpret_cast<void***>(c->ctrl);
         if (c->expected_vt != 0 && reinterpret_cast<uint64_t>(vtbl) != c->expected_vt) return -10;
-        if (!vtbl || !is_ptr_readable(vtbl, 116 * sizeof(void*)) || !vtbl[115]) return -2;
+        if (!vtbl || !ptr_readable_cached(vtbl, 116 * sizeof(void*)) || !vtbl[115]) return -2;
         using SetCheckedFn = void(NM_CALL*)(void*, uint8_t, uint8_t);
         reinterpret_cast<SetCheckedFn>(vtbl[115])(c->ctrl, c->val, 1);
         return 0;
@@ -2744,7 +2777,7 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<SubCtx*>(raw);
-        if (!is_ptr_readable(static_cast<const uint8_t*>(c->checkbox) + c->event_key_off, sizeof(void*))) return -2;
+        if (!ptr_readable_cached(static_cast<const uint8_t*>(c->checkbox) + c->event_key_off, sizeof(void*))) return -2;
         using EventGetFn  = void*(NM_CALL*)(void*, void*, uint8_t);
         using EventGrowFn = void(NM_CALL*)(void*);
         using StepFn      = uint64_t(NM_CALL*)(void*);

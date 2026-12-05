@@ -3,6 +3,8 @@
     <RootNamespace>LocalExile.Client.Host</RootNamespace>
     <AssemblyName>LocalExile.Client.Host</AssemblyName>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <!-- Precompiled code: avoids hundreds of ms of JIT on the game thread at login and the first area. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <Description>Managed client host runtime for LocalExile NativeMods.</Description>

@@ -77,18 +77,25 @@ nm_status_t FrameQueue::enqueue(nm_work_callback_t cb, void* user_data) {
 }
 
 nm_status_t FrameQueue::drain(float delta_seconds, uint32_t max_items) {
-    std::vector<WorkItem> batch;
-    std::vector<FrameEntry> frame_snapshot;
+    // Runs every frame on the game thread: reuse member buffers instead of allocating two vectors.
+    // A callback that drains again (re-entry) would clobber them, so nested calls do nothing.
+    if (draining_) {
+        return NM_OK;
+    }
+    draining_ = true;
+    std::vector<WorkItem>& batch = drain_batch_;
+    std::vector<FrameEntry>& frame_snapshot = drain_frames_;
+    batch.clear();
+    frame_snapshot.clear();
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const size_t limit = (max_items == 0) ? pending_.size() : std::min<size_t>(max_items, pending_.size());
-        batch.reserve(limit);
         for (size_t i = 0; i < limit; ++i) {
             batch.push_back(pending_.front());
             pending_.pop_front();
         }
-        frame_snapshot = frame_callbacks_;
+        frame_snapshot.assign(frame_callbacks_.begin(), frame_callbacks_.end());
     }
 
     for (const auto& item : batch) {
@@ -103,6 +110,7 @@ nm_status_t FrameQueue::drain(float delta_seconds, uint32_t max_items) {
         log_if_abandoned("frame callback", invoke_guarded(&run_frame_trampoline, &ctx, nullptr, &ex), ex);
     }
 
+    draining_ = false;
     return NM_OK;
 }
 

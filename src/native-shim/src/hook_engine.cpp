@@ -1089,16 +1089,28 @@ uint64_t HookEngine::make_chain_key(nm_hook_kind_t kind, uint64_t target_address
     return target_address ^ ((kind == NM_HOOK_VTABLE_SLOT) ? 0x9E3779B97F4A7C15ull : 0ull);
 }
 
+void HookEngine::publish_views_locked(TargetChain* chain) {
+    auto publish = [chain](const std::vector<ChainNode>& hooks, std::atomic<const std::vector<ChainNode>*>& slot) {
+        const std::vector<ChainNode>* current = slot.load(std::memory_order_relaxed);
+        if (current && *current == hooks) return;
+        if (hooks.empty()) {
+            slot.store(nullptr, std::memory_order_release);
+            return;
+        }
+        chain->views.push_back(std::make_unique<const std::vector<ChainNode>>(hooks));
+        slot.store(chain->views.back().get(), std::memory_order_release);
+    };
+    publish(chain->pre_hooks, chain->pre_view);
+    publish(chain->post_hooks, chain->post_view);
+}
+
 void HookEngine::dispatch_pre(TargetChain* chain, nm_hook_context_t* ctx) {
     if (!chain || !ctx) return;
 
-    std::vector<ChainNode> snapshot;
-    {
-        std::lock_guard<std::mutex> lock(chain->chain_mutex);
-        snapshot = chain->pre_hooks;
-    }
+    const std::vector<ChainNode>* view = chain->pre_view.load(std::memory_order_acquire);
+    if (!view) return;
 
-    for (const auto& node : snapshot) {
+    for (const auto& node : *view) {
         if (!node.cb) continue;
         node.cb(ctx, node.user_data);
     }
@@ -1107,13 +1119,10 @@ void HookEngine::dispatch_pre(TargetChain* chain, nm_hook_context_t* ctx) {
 void HookEngine::dispatch_post(TargetChain* chain, nm_hook_context_t* ctx) {
     if (!chain || !ctx) return;
 
-    std::vector<ChainNode> snapshot;
-    {
-        std::lock_guard<std::mutex> lock(chain->chain_mutex);
-        snapshot = chain->post_hooks;
-    }
+    const std::vector<ChainNode>* view = chain->post_view.load(std::memory_order_acquire);
+    if (!view) return;
 
-    for (const auto& node : snapshot) {
+    for (const auto& node : *view) {
         if (!node.cb) continue;
         node.cb(ctx, node.user_data);
     }
@@ -1785,6 +1794,7 @@ nm_status_t HookEngine::install_inline_chain(
             if (a.priority != b.priority) return a.priority < b.priority;
             return a.handle < b.handle;
         });
+        publish_views_locked(chain);
     }
 
     relink_chain_locked(chain);
@@ -1796,6 +1806,7 @@ nm_status_t HookEngine::install_inline_chain(
             vec.erase(std::remove_if(vec.begin(), vec.end(),
                                      [handle](const ChainNode& n) { return n.handle == handle; }),
                       vec.end());
+            publish_views_locked(chain);
         }
         if (chain->raw_detours.empty() && chain->pre_hooks.empty() && chain->post_hooks.empty()) {
             auto* target_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(chain->target_address));
@@ -1853,6 +1864,7 @@ nm_status_t HookEngine::install_vtable_chain(
             if (a.priority != b.priority) return a.priority < b.priority;
             return a.handle < b.handle;
         });
+        publish_views_locked(chain);
     }
 
     relink_chain_locked(chain);
@@ -1863,6 +1875,7 @@ nm_status_t HookEngine::install_vtable_chain(
             vec.erase(std::remove_if(vec.begin(), vec.end(),
                                      [handle](const ChainNode& n) { return n.handle == handle; }),
                       vec.end());
+            publish_views_locked(chain);
         }
         if (chain->raw_detours.empty() && chain->pre_hooks.empty() && chain->post_hooks.empty()) {
             auto* slot_ptr = reinterpret_cast<void**>(static_cast<uintptr_t>(chain->target_address));
@@ -1927,6 +1940,7 @@ nm_status_t HookEngine::remove(nm_hook_handle_t handle) {
         vec.erase(std::remove_if(vec.begin(), vec.end(),
                                  [handle](const ChainNode& n) { return n.handle == handle; }),
                   vec.end());
+        publish_views_locked(chain);
     }
 
     bool completely_empty = chain->raw_detours.empty();

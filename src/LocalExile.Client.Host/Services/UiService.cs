@@ -1835,17 +1835,24 @@ public sealed class UiService : IUiService
     /// <summary>Advances per-frame callbacks on all custom UI controls in open windows and native parser instances.</summary>
     public void TickCustomControls(float deltaSeconds)
     {
-        UiWindowNode[] snapshot;
+        UiWindowNode[]? snapshot = null;
         lock (_gate)
         {
-            snapshot = [.. _windows.Values];
+            // Every frame: no copy when no window is open (the usual case).
+            if (_windows.Count > 0)
+            {
+                snapshot = [.. _windows.Values];
+            }
         }
 
-        foreach (UiWindowNode win in snapshot)
+        if (snapshot is not null)
         {
-            if (win.IsOpen)
+            foreach (UiWindowNode win in snapshot)
             {
-                win.TickCustomRecursive(deltaSeconds);
+                if (win.IsOpen)
+                {
+                    win.TickCustomRecursive(deltaSeconds);
+                }
             }
         }
 

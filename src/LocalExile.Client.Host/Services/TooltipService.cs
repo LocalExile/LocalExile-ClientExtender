@@ -35,6 +35,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
     private long _activeAttachedEntryId;
     private long _nextId;
     private bool _disposed;
+    private bool _hoverSubscribed;
 
     /// <summary>Creates a new <see cref="TooltipService"/>.</summary>
     public TooltipService(INativeBridge bridge, UiService ui, FileOverlayService files, HoverService hover)
@@ -46,7 +47,6 @@ public sealed class TooltipService : ITooltipService, IDisposable
 
         _overlayRegistration = _files.RegisterVirtualTextFileForMod("nativemods.tooltips", OverlayVirtualPath, BuildTooltipOverlayUi(), priority: 100);
         _nativeTooltipSub = _bridge.RegisterItemTooltipBuildCallback(EvaluateItemTooltipAugmenters);
-        _hover.HoverChanged += HandleHoverChanged;
     }
 
     /// <inheritdoc/>
@@ -225,6 +225,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
             _attachedTooltips.Add(entry);
         }
 
+        UpdateHoverSubscription();
         return new ActionDisposable(() =>
         {
             bool hideActive;
@@ -238,7 +239,33 @@ public sealed class TooltipService : ITooltipService, IDisposable
             {
                 HideTooltip();
             }
+
+            UpdateHoverSubscription();
         });
+    }
+
+    // Hover polling reads native hover state every frame while anyone listens, so only
+    // listen while an attached tooltip exists.
+    private void UpdateHoverSubscription()
+    {
+        lock (_gate)
+        {
+            bool want = !_disposed && (_attachedTooltips.Count > 0 || _activeAttachedEntryId != 0);
+            if (want == _hoverSubscribed)
+            {
+                return;
+            }
+
+            _hoverSubscribed = want;
+            if (want)
+            {
+                _hover.HoverChanged += HandleHoverChanged;
+            }
+            else
+            {
+                _hover.HoverChanged -= HandleHoverChanged;
+            }
+        }
     }
 
     /// <summary>

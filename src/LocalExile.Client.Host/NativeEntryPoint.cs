@@ -128,6 +128,8 @@ public static class NativeEntryPoint
         string logPath = ResolveLogPath(hostDir);
         bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
 
+        FileStream? logStream = null;
+
         void WriteLog(string level, string source, string message)
         {
             string line = string.Format(
@@ -142,14 +144,16 @@ public static class NativeEntryPoint
             {
                 try
                 {
-                    using var stream = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                    // One open stream: opening and closing the file per line (and the virus scan on close) cost ms on the game thread.
+                    logStream ??= new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1);
                     byte[] utf8 = Encoding.UTF8.GetBytes(line);
-                    stream.Write(utf8, 0, utf8.Length);
-                    stream.Flush();
+                    logStream.Write(utf8, 0, utf8.Length);
                 }
                 catch
                 {
                     // Logging must never break native host bootstrap.
+                    logStream?.Dispose();
+                    logStream = null;
                 }
 
                 if (logToConsole)
