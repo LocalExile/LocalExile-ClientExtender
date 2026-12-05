@@ -222,7 +222,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 447u);
+    CHECK(host.symbol_count == 455u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a_hook", &sym) == NM_OK);
@@ -385,7 +385,7 @@ int test_address_table_3293d_and_3293c() {
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
 
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 447u);
+    CHECK(host.symbol_count == 455u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
     CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
@@ -3567,7 +3567,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 447u);
+    CHECK(host.symbol_count == 455u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -3592,7 +3592,7 @@ int test_phase5_prologues_and_address_table() {
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.socket_overlay.sockets_comp")->offset == 0x438u);
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.socket_element.cell_side")->offset == 0x280u);
 
-    // Every vtable and data symbol across all 447 symbols MUST have expected_bytes_hex == nullptr.
+    // Every vtable and data symbol across all 455 symbols MUST have expected_bytes_hex == nullptr.
     for (uint32_t i = 0; i < host.symbol_count; ++i) {
         nm_symbol_info_t s{};
         CHECK(nm_get_symbol_at(i, &s) == NM_OK);
@@ -3660,14 +3660,14 @@ int test_phase5_prologues_and_address_table() {
         CHECK(stolen == expected_stolen);
     }
 
-    // Also confirm 3.29.3c mirrors all 447 symbols & 373 offsets with Phase 5 marked unverified_3_29_3c.
+    // Also confirm 3.29.3c mirrors all 455 symbols & 373 offsets with Phase 5 marked unverified_3_29_3c.
     CHECK(nm_initialize_for_build(
               NM_BUILD_3_29_3C_328126,
               kRebased,
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 447u);
+    CHECK(host.symbol_count == 455u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_ERR_SYMBOL_UNVERIFIED);
     CHECK(sym3c.rva == 0ull && sym3c.status == NM_SYM_STATUS_UNVERIFIED);

@@ -2,7 +2,7 @@
 """
 Automated Address Library Cross-Porting & Verification CLI for LocalExile NativeMods.
 
-Ports data/addresses/3.29.3d.json (447 symbols) to 3.29.3c or any future 3.29.x
+Ports data/addresses/3.29.3d.json (455 symbols) to 3.29.3c or any future 3.29.x
 Win64 Path of Exile executable using four deterministic strategies:
 
   1. Code & global_ref symbols (342): .pdata RUNTIME_FUNCTION boundary + masked-RIP
@@ -14,7 +14,7 @@ Win64 Path of Exile executable using four deterministic strategies:
   4. Constant .rdata data (geal.precedence_table, 1): unique 32-byte constant scan.
 
 Usage:
-    # Self-verify 447/447 (100%) exact resolution on 3.29.3d Game.exe:
+    # Self-verify 455/455 (100%) exact resolution on 3.29.3d Game.exe:
     python3 scripts/port-address-library.py \\
         --source-json data/addresses/3.29.3d.json \\
         --source-exe /home/nam/Git/LocalExile/Client/Game.exe \\
@@ -1184,7 +1184,7 @@ def main() -> int:
     src_img = Pe64Image(args.source_exe)
     dst_img = src_img if args.verify_self else Pe64Image(args.target_exe)
 
-    # In --verify-self mode, disable exact-RVA shortcut so we genuinely prove all 4 strategies resolve 447/447!
+    # In --verify-self mode, disable exact-RVA shortcut so we genuinely prove all 4 strategies resolve 455/455!
     use_shortcut = (not args.verify_self) and (not args.no_exact_rva_shortcut)
     results, counts = port_address_library(
         source_doc,
