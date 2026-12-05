@@ -9,6 +9,8 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 namespace nativemods {
 
@@ -1756,6 +1758,23 @@ const char* build_version_string(nm_build_id_t build_id) {
     }
 }
 
+// Name lookups run hundreds of times per frame (screens state alone does ~45), so each table gets a
+// name index built on first use instead of a linear strcmp scan over 400+ entries.
+template <typename T>
+const T* find_by_name(const T* table, uint32_t count, std::string_view name) {
+    static std::mutex mutex;
+    static std::unordered_map<const T*, std::unordered_map<std::string_view, const T*>> indexes;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto [it, added] = indexes.try_emplace(table);
+    if (added) {
+        for (uint32_t i = 0; i < count; ++i) {
+            it->second.try_emplace(std::string_view(table[i].name), &table[i]);
+        }
+    }
+    auto hit = it->second.find(name);
+    return hit == it->second.end() ? nullptr : hit->second;
+}
+
 const EmbeddedSymbol* get_symbol_table(nm_build_id_t build_id, uint32_t& out_count) {
     switch (build_id) {
         case NM_BUILD_3_29_3D_328228:
@@ -1778,12 +1797,7 @@ const EmbeddedSymbol* find_symbol(nm_build_id_t build_id, std::string_view name)
     if (!table) {
         return nullptr;
     }
-    for (uint32_t i = 0; i < count; ++i) {
-        if (name == table[i].name) {
-            return &table[i];
-        }
-    }
-    return nullptr;
+    return find_by_name(table, count, name);
 }
 
 const EmbeddedOffset* get_offset_table(nm_build_id_t build_id, uint32_t& out_count) {
@@ -1808,12 +1822,7 @@ const EmbeddedOffset* find_offset(nm_build_id_t build_id, std::string_view name)
     if (!table) {
         return nullptr;
     }
-    for (uint32_t i = 0; i < count; ++i) {
-        if (name == table[i].name) {
-            return &table[i];
-        }
-    }
-    return nullptr;
+    return find_by_name(table, count, name);
 }
 
 nm_status_t verify_memory_bytes(uint64_t address, const char* expected_bytes_hex) {

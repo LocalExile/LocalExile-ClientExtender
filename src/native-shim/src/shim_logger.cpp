@@ -286,8 +286,9 @@ void logger_logf(const char* level, const char* fmt, ...) {
     if (st.file_handle != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
         const DWORD len = static_cast<DWORD>((static_cast<size_t>(n) < sizeof(line)) ? static_cast<size_t>(n) : (sizeof(line) - 1));
+        // No FlushFileBuffers here: the OS cache keeps the line if the game crashes, and a disk flush on the
+        // game thread cost tens of ms (a hitch every time a line was logged).
         WriteFile(st.file_handle, line, len, &written, nullptr);
-        FlushFileBuffers(st.file_handle);
     }
 #else
     if (st.file_ptr != nullptr) {

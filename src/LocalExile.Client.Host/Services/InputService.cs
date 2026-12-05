@@ -467,6 +467,7 @@ public sealed class InputService : IInputService, IDisposable
         lock (_gate)
         {
             _keyHandlers.Add(entry);
+            _keySnapshot = [.. _keyHandlers.OrderBy(h => h.Priority).ThenBy(h => h.Id)];
         }
 
         return new ActionDisposable(() =>
@@ -474,6 +475,7 @@ public sealed class InputService : IInputService, IDisposable
             lock (_gate)
             {
                 _keyHandlers.RemoveAll(e => e.Id == id);
+                _keySnapshot = [.. _keyHandlers.OrderBy(h => h.Priority).ThenBy(h => h.Id)];
             }
         });
     }
@@ -487,6 +489,7 @@ public sealed class InputService : IInputService, IDisposable
         lock (_gate)
         {
             _mouseHandlers.Add(entry);
+            _mouseSnapshot = [.. _mouseHandlers.OrderBy(h => h.Priority).ThenBy(h => h.Id)];
         }
 
         return new ActionDisposable(() =>
@@ -494,9 +497,14 @@ public sealed class InputService : IInputService, IDisposable
             lock (_gate)
             {
                 _mouseHandlers.RemoveAll(e => e.Id == id);
+                _mouseSnapshot = [.. _mouseHandlers.OrderBy(h => h.Priority).ThenBy(h => h.Id)];
             }
         });
     }
+
+    // Sorted copies rebuilt on subscribe/unsubscribe so input events (every mouse move) neither sort nor allocate.
+    private KeyHandlerEntry[] _keySnapshot = [];
+    private MouseHandlerEntry[] _mouseSnapshot = [];
 
     private bool HandleNativeKey(KeyEventArgs args)
     {
@@ -508,11 +516,7 @@ public sealed class InputService : IInputService, IDisposable
         _activeModifiers = args.Modifiers;
         bool textFocused = args.IsTextInputFocused || _bridge.IsTextInputFocused();
 
-        KeyHandlerEntry[] snapshot;
-        lock (_gate)
-        {
-            snapshot = [.. _keyHandlers.OrderBy(h => h.Priority).ThenBy(h => h.Id)];
-        }
+        KeyHandlerEntry[] snapshot = Volatile.Read(ref _keySnapshot);
 
         foreach (KeyHandlerEntry entry in snapshot)
         {
@@ -570,11 +574,7 @@ public sealed class InputService : IInputService, IDisposable
             }
         }
 
-        MouseHandlerEntry[] snapshot;
-        lock (_gate)
-        {
-            snapshot = [.. _mouseHandlers.OrderBy(h => h.Priority).ThenBy(h => h.Id)];
-        }
+        MouseHandlerEntry[] snapshot = Volatile.Read(ref _mouseSnapshot);
 
         foreach (MouseHandlerEntry entry in snapshot)
         {
@@ -627,6 +627,8 @@ public sealed class InputService : IInputService, IDisposable
         {
             _keyHandlers.Clear();
             _mouseHandlers.Clear();
+            _keySnapshot = [];
+            _mouseSnapshot = [];
             _suppressedMouseButtons.Clear();
         }
     }

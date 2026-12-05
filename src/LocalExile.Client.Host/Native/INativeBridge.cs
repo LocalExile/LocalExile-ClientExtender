@@ -258,6 +258,12 @@ public interface INativeBridge : IDisposable
     /// <summary>Returns the current <see cref="PreGameScreen"/> derived from <c>StateStack</c>.</summary>
     PreGameScreen GetPreGameScreen() => PreGameScreen.Unknown;
 
+    /// <summary>
+    /// Reads the native screen state once and serves every screen query from that copy until the
+    /// returned scope is disposed. Use it around code that asks many screen questions in one frame.
+    /// </summary>
+    IDisposable? BeginScreensSnapshot() => null;
+
     /// <summary>Returns the active <c>InGameUI*</c> pointer (changes across every zone transition).</summary>
     nint GetInGameUiHandle() => nint.Zero;
 
@@ -910,7 +916,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             void* tramp = null;
             ulong handle = 0;
             NmStatus status = _table->InstallInlineHook(pName, (void*)detourTarget, &tramp, &handle);
-            EnsureOk(status, $"InstallInlineHook({symbolName})");
+            if (status != NmStatus.Ok) EnsureOk(status, $"InstallInlineHook({symbolName})");
             trampoline = (nint)tramp;
             return handle;
         }
@@ -928,7 +934,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         void* orig = null;
         ulong handle = 0;
         NmStatus status = _table->InstallVtableHook((void*)vtableAddress, slotIndex, (void*)detourTarget, &orig, &handle);
-        EnsureOk(status, $"InstallVtableHook(slot={slotIndex})");
+        if (status != NmStatus.Ok) EnsureOk(status, $"InstallVtableHook(slot={slotIndex})");
         originalSlot = (nint)orig;
         return handle;
     }
@@ -1128,7 +1134,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
                 $"Native call '{symbolName}' threw native exception 0x{exInfo.ExceptionCode:X8} at 0x{exInfo.ExceptionAddress:X}: {exInfo.GetMessage()}");
         }
 
-        EnsureOk(status, $"InvokeNative({symbolName})");
+        if (status != NmStatus.Ok) EnsureOk(status, $"InvokeNative({symbolName})");
         return (nint)result;
     }
 
@@ -1175,7 +1181,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
                 $"Native call 0x{(ulong)targetAddress:X} threw native exception 0x{exInfo.ExceptionCode:X8} at 0x{exInfo.ExceptionAddress:X}: {exInfo.GetMessage()}");
         }
 
-        EnsureOk(status, $"InvokeNativeEx(0x{(ulong)targetAddress:X})");
+        if (status != NmStatus.Ok) EnsureOk(status, $"InvokeNativeEx(0x{(ulong)targetAddress:X})");
         return new NativeCallResult(desc.OutInt, desc.OutFloatBits);
     }
 
@@ -1682,7 +1688,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         fixed (byte* pPayload = payload)
         {
             NmStatus status = _table->SendRawPacket(opcode, pPayload, (uint)payload.Length);
-            EnsureOk(status, $"SendRawPacket(0x{opcode:X4})");
+            if (status != NmStatus.Ok) EnsureOk(status, $"SendRawPacket(0x{opcode:X4})");
         }
     }
 
@@ -2282,23 +2288,65 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
     }
 
+    // Screen snapshot: ScreensService.Tick asks ~12 screen questions per frame; each native read walks
+    // ~30 game pointers, so one read per tick is served to all of them. Game thread only.
+    private bool _screensSnapshotActive;
+    private bool _screensSnapshotRead;
+    private bool _screensSnapshotOk;
+    private NmScreensState _screensSnapshot;
+    private ScreensSnapshotScope? _screensSnapshotScope;
+
+    /// <inheritdoc/>
+    public IDisposable? BeginScreensSnapshot()
+    {
+        if (_screensSnapshotActive)
+        {
+            return null;
+        }
+
+        _screensSnapshotActive = true;
+        _screensSnapshotRead = false;
+        return _screensSnapshotScope ??= new ScreensSnapshotScope(this);
+    }
+
+    private sealed class ScreensSnapshotScope(NativeShimBridge owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            owner._screensSnapshotActive = false;
+            owner._screensSnapshotRead = false;
+        }
+    }
+
     private bool TryGetNativeScreensState(out NmScreensState state)
     {
+        if (_screensSnapshotActive && _screensSnapshotRead)
+        {
+            state = _screensSnapshot;
+            return _screensSnapshotOk;
+        }
+
         state = default;
-        if (_table->ScreensGetState is null)
+        bool ok = false;
+        if (_table->ScreensGetState is not null)
         {
-            return false;
+            NmScreensState local = default;
+            local.StructSize = (uint)sizeof(NmScreensState);
+            if (_table->ScreensGetState(&local) == NmStatus.Ok)
+            {
+                state = local;
+                ok = true;
+            }
         }
 
-        NmScreensState local = default;
-        local.StructSize = (uint)sizeof(NmScreensState);
-        if (_table->ScreensGetState(&local) != NmStatus.Ok)
+        if (_screensSnapshotActive)
         {
-            return false;
+            _screensSnapshot = state;
+            _screensSnapshotOk = ok;
+            _screensSnapshotRead = true;
         }
 
-        state = local;
-        return true;
+        return ok;
     }
 
     /// <inheritdoc/>
@@ -3067,7 +3115,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
 
         NmStatus status = _table->StackSetU32WireEnabled(enabled ? 1 : 0);
-        EnsureOk(status, $"StackSetU32WireEnabled({enabled})");
+        if (status != NmStatus.Ok) EnsureOk(status, $"StackSetU32WireEnabled({enabled})");
     }
 
     /// <inheritdoc/>
@@ -3079,7 +3127,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
 
         NmStatus status = _table->StackSetFormatMillionsEnabled(enabled ? 1 : 0);
-        EnsureOk(status, $"StackSetFormatMillionsEnabled({enabled})");
+        if (status != NmStatus.Ok) EnsureOk(status, $"StackSetFormatMillionsEnabled({enabled})");
     }
 
     /// <inheritdoc/>
@@ -3102,7 +3150,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
 
         NmStatus status = _table->UiSetCompactSocketsEnabled(enabled ? 1 : 0);
-        EnsureOk(status, $"UiSetCompactSocketsEnabled({enabled})");
+        if (status != NmStatus.Ok) EnsureOk(status, $"UiSetCompactSocketsEnabled({enabled})");
     }
 
     // --- Phase 2 (ABI 0.4.0, Slots 89..106) ---

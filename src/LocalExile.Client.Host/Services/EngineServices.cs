@@ -1746,6 +1746,12 @@ public sealed class RulesetRegistry : IRulesetRegistry
         bool nativeDrives = _bridge.DrivesNativeRulesetLifecycle;
         lock (_gate)
         {
+            // Every frame: skip the LINQ copy when nothing is registered (the usual case).
+            if (_rulesets.Count == 0)
+            {
+                return;
+            }
+
             instances = [.. _rulesets.Values.Where(v => !(nativeDrives && v.IsNativeCreatorTable)).Select(v => v.Instance)];
         }
 

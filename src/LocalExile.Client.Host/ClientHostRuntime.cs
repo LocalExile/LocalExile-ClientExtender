@@ -534,7 +534,7 @@ public sealed class ClientHostRuntime : IDisposable
     private void OnFrame(float deltaSeconds)
     {
         long frame = Interlocked.Increment(ref _frameCount);
-        if (frame is 1 or 5 or 60 or 120 || frame % 300 == 0)
+        if (frame is 1 or 5 or 60 or 120)
         {
             Log("INFO", "host", $"Managed frame tick #{frame} (dt={deltaSeconds:F4}s, loadedMods={Loader.LoadedMods.Count}).");
         }

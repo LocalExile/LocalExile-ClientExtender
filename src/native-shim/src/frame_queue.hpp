@@ -40,6 +40,10 @@ private:
     uint64_t                next_token_ = 1;
     std::vector<FrameEntry> frame_callbacks_;
     std::deque<WorkItem>    pending_;
+    // Only touched by drain() (game thread).
+    std::vector<WorkItem>   drain_batch_;
+    std::vector<FrameEntry> drain_frames_;
+    bool                    draining_ = false;
 };
 
 } // namespace nativemods
