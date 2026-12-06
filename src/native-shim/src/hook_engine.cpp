@@ -21,10 +21,12 @@ extern "C" void __register_frame(const void* begin);
 extern "C" void __deregister_frame(const void* begin);
 #endif
 
-#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
+// clang-cl defines _MSC_VER but takes this GNU-style thunk too: the plain C call below drops float args/return.
+#if defined(_WIN32) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 extern "C" {
 void nm_hook_invoke_original(void* orig_fn, nm_hook_context_t* ctx);
 __asm__(
+    ".att_syntax\n"
     ".text\n"
     ".globl nm_hook_invoke_original\n"
     ".def nm_hook_invoke_original; .scl 2; .type 32; .endef\n"
@@ -1144,7 +1146,7 @@ void HookEngine::dispatch_chain_body(TargetChain* chain, nm_hook_context_t* ctx)
 
     dispatch_pre(chain, ctx);
     if (!ctx->skip_original && chain->original_callable != nullptr) {
-#if (defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)) || (!defined(_WIN32) && defined(__x86_64__))
+#if (defined(_WIN32) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))) || (!defined(_WIN32) && defined(__x86_64__))
         nm_hook_invoke_original(chain->original_callable, ctx);
 #elif defined(_WIN32) && defined(_MSC_VER)
         using OrigFn = uint64_t(NM_CALL*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
