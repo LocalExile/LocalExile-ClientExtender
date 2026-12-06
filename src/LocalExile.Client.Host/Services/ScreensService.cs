@@ -610,6 +610,8 @@ public sealed class ScreensService : IScreensService, IDisposable
             return;
         }
 
+        using IDisposable? snapshot = _bridge.BeginScreensSnapshot();
+
         PreGameScreen nextScreen = _bridge.GetPreGameScreen();
         if (nextScreen != _currentPreGameScreen)
         {
@@ -830,6 +832,22 @@ public sealed class ScreensService : IScreensService, IDisposable
         ManagedSlotAttachment[] items;
         lock (_gate)
         {
+            // Runs for every slot each frame: skip the sort/allocation when nothing uses this slot.
+            bool any = false;
+            foreach (ManagedSlotAttachment a in _slotAttachments)
+            {
+                if (!a.IsRawAttachment && a.Slot == slot)
+                {
+                    any = true;
+                    break;
+                }
+            }
+
+            if (!any)
+            {
+                return;
+            }
+
             items = [.. _slotAttachments
                 .Where(a => !a.IsRawAttachment && a.Slot == slot)
                 .OrderBy(a => a.Order)

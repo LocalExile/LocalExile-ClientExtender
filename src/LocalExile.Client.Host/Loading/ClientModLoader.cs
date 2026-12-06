@@ -853,6 +853,11 @@ public sealed class ClientModLoader : IDisposable
             Action<float>[] callbacks;
             lock (_gate)
             {
+                if (mod.FrameCallbacks.Count == 0)
+                {
+                    continue; // most mods have no frame callback; don't allocate for them every frame
+                }
+
                 callbacks = [.. mod.FrameCallbacks];
             }
 

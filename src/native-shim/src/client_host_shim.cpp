@@ -315,7 +315,7 @@ extern "C" void* NM_CALL on_live_game_frame_tick() {
         logger_logf("INFO", "First frame hook hit on game thread (tid=%lu)",
                     static_cast<unsigned long>(GetCurrentThreadId()));
         trigger_auto_coreclr_bootstrap("first-frame");
-    } else if (frame_num == 10 || frame_num == 60 || frame_num == 120 || (frame_num % 300) == 0) {
+    } else if (frame_num == 10 || frame_num == 60 || frame_num == 120) {
         auto& s = state();
         logger_logf("INFO", "Frame heartbeat: frames=%llu tid=%lu coreclr_booted=%d coreclr_booting=%d msvc_cxx_passthrough=%llu foreign_cxx_passthrough=%llu frame_overlaps=%llu",
                     static_cast<unsigned long long>(frame_num),

@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -102,6 +103,8 @@ private:
         int32_t                  priority = 0;
         nm_hook_chain_callback_t cb = nullptr;
         void*                    user_data = nullptr;
+
+        bool operator==(const ChainNode&) const = default;
     };
 
     struct RawDetourNode {
@@ -142,7 +145,17 @@ private:
 
         std::mutex                 chain_mutex;
         std::atomic<uint32_t>      active_calls{0};
+
+        // Read-only copies of pre_hooks/post_hooks that dispatch reads without locking
+        // or allocating. Republished under chain_mutex after every change; old copies
+        // are kept until the chain itself is freed, so an in-flight call never sees a
+        // freed list (installs and removals are rare, so this stays small).
+        std::atomic<const std::vector<ChainNode>*>            pre_view{nullptr};
+        std::atomic<const std::vector<ChainNode>*>            post_view{nullptr};
+        std::vector<std::unique_ptr<const std::vector<ChainNode>>> views;
     };
+
+    static void publish_views_locked(TargetChain* chain);
 
     struct HandleLocation {
         nm_hook_kind_t kind = NM_HOOK_INLINE_DETOUR;
