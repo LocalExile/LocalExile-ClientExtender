@@ -4,6 +4,17 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-06
+
+### Added
+- **Options > Input Mod Keybind Rows ([#7](https://github.com/LocalExile/LocalExile-ClientExtender/pull/7)):**
+  - Automatically renders every mod keybind registered through `IKeybindRegistry` as a native rebindable row in the game's **Options → Input** panel, allowing players to inspect and rebind mod hotkeys in-game with persisted overrides.
+  - Added 8 verified `3.29.3d` / `3.29.3c` symbols to the Address Library (`455` symbols total, verified via `generate-address-table.py --check`).
+
+### Performance
+- **Cut per-frame and per-hook overhead ([#6](https://github.com/LocalExile/LocalExile-ClientExtender/pull/6)):**
+  - Eliminated unnecessary per-frame managed/native crossings, lock contention, and hot-path allocations across the native shim and managed `ClientRuntime` frame tick and hook dispatch pipeline.
+
 ## [1.3.0] - 2026-11-29
 
 ### Added

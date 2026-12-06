@@ -11,7 +11,7 @@ Build, test, and package **Path of Exile 3.29** mods for [LocalExile](https://gi
 Scaffold, validate, and merge multi-mod content packs directly from the `nativemods` CLI (`src/LocalExile.Client.Cli/`):
 
 ```bash
-# 1. Pack versioned 1.3.0 local NuGet packages (LocalExile.Client.Sdk & LocalExile.Client.ServerBridge + .snupkg)
+# 1. Pack versioned 1.4.0 local NuGet packages (LocalExile.Client.Sdk & LocalExile.Client.ServerBridge + .snupkg)
 ./scripts/pack-sdk-nuget.sh -o dist/nuget
 
 # 2. Scaffold a new mod (tier1 | dual | content)
@@ -29,7 +29,7 @@ dotnet run --project src/LocalExile.Client.Cli -- merge \
   ./my-relics ./other-mod
 ```
 
-> **NuGet Consumption:** External mod repos can point a `nuget.config` source at `dist/nuget` and reference `<PackageReference Include="LocalExile.Client.Sdk" Version="1.3.0" />` (client half) or `<PackageReference Include="LocalExile.Client.ServerBridge" Version="1.3.0" />` (server half) instead of `<ProjectReference>`. SDK `1.3.0` stays backward-compatible with `>=0.2.0`..`>=1.3.0 <2.0.0` manifests.
+> **NuGet Consumption:** External mod repos can point a `nuget.config` source at `dist/nuget` and reference `<PackageReference Include="LocalExile.Client.Sdk" Version="1.4.0" />` (client half) or `<PackageReference Include="LocalExile.Client.ServerBridge" Version="1.4.0" />` (server half) instead of `<ProjectReference>`. SDK `1.4.0` stays backward-compatible with `>=0.2.0`..`>=1.3.0 <2.0.0` manifests.
 
 ---
 
