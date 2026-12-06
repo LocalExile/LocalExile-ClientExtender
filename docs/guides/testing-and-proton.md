@@ -78,7 +78,7 @@ ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build/native-shim-asan --output-on-
 **Verified Phase 5 (`1.2.0`) Baselines:**
 - **.NET 10 xUnit:** **`434/434`** passing across all `13` test suites (`44` projects, `0` warnings, `0` errors).
 - **C++20 Native Shim:** **`35/35`** passing under `-Wall -Wextra -Wpedantic -Werror` (C ABI `0.6.0`, `1168 B` / `145` slots / `162` exports).
-- **Address Library Port Self-Verify:** **`447/447` (100%)** exact RVA & byte parity via `scripts/port-address-library.py --verify-self`.
+- **Address Library Port Self-Verify:** **`455/455` (100%)** exact RVA & byte parity via `scripts/port-address-library.py --verify-self`.
 - **LocalExile Part 2b + 2c (`c0392f414` atop `origin/main` `affb3b104`):** `43/43` `GameServer.Data.Tests`, `552/553` `GameServer.Core.Tests` (1 skip), `1,608/1,608` `GameServer.Gateway.Tests`, plus `76/76` NativeMods live Roslyn compile checks (`0` warnings/errors).
 
 ---

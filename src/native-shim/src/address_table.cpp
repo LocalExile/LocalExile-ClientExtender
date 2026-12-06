@@ -22,7 +22,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228},
 }};
 
-constexpr std::array<EmbeddedSymbol, 447> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 455> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -264,6 +264,14 @@ constexpr std::array<EmbeddedSymbol, 447> kSymbols3293d = {{
     {"ui.vtable_side_panel_base",          "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x3147fc8ull,  nullptr},
     {"ui.vtable_floating_window_base",     "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x3468178ull,  nullptr},
     {"items.options_singleton_get",        "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x190abe0ull,  "40534883ec2065488b042558000000b9"},
+    {"items.input_actions_table",          "items",        NM_SYM_DATA,         NM_SYM_STATUS_STATIC_VERIFIED,  0x45b35c0ull,  nullptr},
+    {"items.input_action_label",           "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x190aaa0ull,  "4c8bdc534881ec90"},
+    {"ui.input_panel_build_rows",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ba50ull,  "488bc44889501055"},
+    {"patch.input_panel_row_bounds_check", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c1bfull,  "0f8321010000"},
+    {"ui.input_panel_capture_key",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c3c0ull,  "48895c241048896c"},
+    {"ui.input_panel_reset_defaults",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x096d2d0ull,  "4883ec28e807d9f9"},
+    {"ui.input_panel_refresh_rows",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ac40ull,  "48895c2408574883"},
+    {"ui.vtable_input_binding_row",        "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x317d2e0ull,  nullptr},
     {"items.options_singleton_global",     "items",        NM_SYM_DATA,         NM_SYM_STATUS_STATIC_VERIFIED,  0x475e9f0ull,  nullptr},
     {"items.vtable_options_singleton",     "items",        NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x34b50f8ull,  nullptr},
     {"items.vtable_filter_ctrl_block",     "items",        NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x34b50d0ull,  nullptr},
@@ -472,7 +480,7 @@ constexpr std::array<EmbeddedSymbol, 447> kSymbols3293d = {{
     {"ui.vtable_item_view",                "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x3485388ull,  nullptr},
 }};
 
-constexpr std::array<EmbeddedSymbol, 447> kSymbols3293c = {{
+constexpr std::array<EmbeddedSymbol, 455> kSymbols3293c = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x1528f40ull,  nullptr},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x0d54a00ull,  nullptr},
@@ -714,6 +722,14 @@ constexpr std::array<EmbeddedSymbol, 447> kSymbols3293c = {{
     {"ui.vtable_side_panel_base",          "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"ui.vtable_floating_window_base",     "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"items.options_singleton_get",        "items",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"items.input_actions_table",          "items",        NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"items.input_action_label",           "items",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"ui.input_panel_build_rows",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"patch.input_panel_row_bounds_check", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"ui.input_panel_capture_key",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"ui.input_panel_reset_defaults",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"ui.input_panel_refresh_rows",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"ui.vtable_input_binding_row",        "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"items.options_singleton_global",     "items",        NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"items.vtable_options_singleton",     "items",        NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"items.vtable_filter_ctrl_block",     "items",        NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},

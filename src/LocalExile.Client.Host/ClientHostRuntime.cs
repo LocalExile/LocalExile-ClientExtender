@@ -82,6 +82,7 @@ public sealed class ClientHostRuntime : IDisposable
     private readonly INativeBridge _bridge;
     private readonly ClientHostOptions _options;
     private readonly IDisposable _frameSub;
+    private readonly InputOptionsKeybindRows? _inputOptionsRows;
     private readonly INetChannel _systemChannel;
     private readonly List<IDisposable> _systemSubs = [];
     private readonly Dictionary<(string WindowId, string ControlPath, string EventName), Action> _subscribedUiEvents = new(UiEventKeyComparer.Instance);
@@ -236,6 +237,7 @@ public sealed class ClientHostRuntime : IDisposable
                 : null;
         Keybinds = new KeybindRegistry(resolvedKeybindsPath, Log);
         Input = new InputService(_bridge, Keybinds);
+        _inputOptionsRows = InputOptionsKeybindRows.TryInstall(_bridge, Addresses, Keybinds, Log);
         Hover = new HoverService(_bridge, Ui);
         Tooltips = new TooltipService(_bridge, Ui, FileOverlayService, Hover);
         Ui.AttachPhase4Services(Tooltips, Input);
@@ -896,6 +898,7 @@ public sealed class ClientHostRuntime : IDisposable
         ItemFilter.Dispose();
         Toasts.Dispose();
         Screens.Dispose();
+        _inputOptionsRows?.Dispose();
         Input.Dispose();
         PreGame.Dispose();
         Router.Dispose();
