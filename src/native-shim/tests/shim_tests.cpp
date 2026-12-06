@@ -4508,6 +4508,107 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     return 0;
 }
 
+struct FloatChainCapture {
+    void*  self  = nullptr;
+    float  f1    = 0.0f;
+    double d2    = 0.0;
+    float  f3    = 0.0f;
+    int    calls = 0;
+};
+
+volatile double g_xmm_clobber_sink = 0.0;
+
+NM_NOINLINE double NM_CALL clobber_xmm_regs(float a, double b, float c, double d) {
+    const double sum = static_cast<double>(a) * 3.125 + b * -1.75 + static_cast<double>(c) * 0.5 + d * 2.25;
+    g_xmm_clobber_sink = sum;
+    return sum;
+}
+
+NM_NOINLINE float NM_CALL chain_inline_float_target(void* self, float f1, double d2, float f3) {
+    if (auto* cap = static_cast<FloatChainCapture*>(self)) {
+        cap->self = self;
+        cap->f1 = f1;
+        cap->d2 = d2;
+        cap->f3 = f3;
+        ++cap->calls;
+    }
+    return f1 * 2.0f + static_cast<float>(d2) + f3;
+}
+
+int test_hook_chain_preserves_float_args_and_return() {
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+
+    using FloatTargetFn = float(NM_CALL*)(void*, float, double, float);
+    volatile FloatTargetFn call_target = &chain_inline_float_target;
+    const uint64_t target_addr = reinterpret_cast<uint64_t>(&chain_inline_float_target);
+
+    // 1. Pre-hook that clobbers xmm0..xmm3 without touching ctx->float_args (mirrors SocketOverlay::SetCellSide):
+    //    all float/double register arguments and the float return value must survive intact.
+    nm_hook_handle_t h_clobber = NM_HOOK_INVALID;
+    auto pre_clobber = [](nm_hook_context_t*, void*) {
+        (void)clobber_xmm_regs(0.0f, -999.5, 12345.0f, -77.25);
+    };
+    CHECK(nm_install_inline_chain_hook(target_addr, nullptr, NM_HOOK_PHASE_PRE, 0, pre_clobber, nullptr, &h_clobber) == NM_OK);
+
+    FloatChainCapture cap{};
+    const float r1 = call_target(&cap, 47.0f, 12.25, 3.5f);
+    CHECK(cap.calls == 1);
+    CHECK(cap.self == &cap);
+    CHECK(std::fabs(cap.f1 - 47.0f) < 1e-6f);
+    CHECK(std::fabs(cap.d2 - 12.25) < 1e-12);
+    CHECK(std::fabs(cap.f3 - 3.5f) < 1e-6f);
+    CHECK(std::fabs(r1 - 109.75f) < 1e-5f);
+
+    // 2. Pre-hook rewriting a float argument + post-hook rewriting the float return value while clobbering XMM regs.
+    nm_hook_handle_t h_rewrite_pre = NM_HOOK_INVALID;
+    nm_hook_handle_t h_rewrite_post = NM_HOOK_INVALID;
+    auto pre_rewrite = [](nm_hook_context_t* ctx, void*) {
+#if defined(_WIN32)
+        constexpr size_t kF1Slot = 1u; // Win64: arg0=rcx, arg1=xmm1, arg2=xmm2, arg3=xmm3
+#else
+        constexpr size_t kF1Slot = 0u; // SysV: arg0=rdi, float args packed into xmm0..xmm2
+#endif
+        const float replacement = 30.5f;
+        uint32_t bits = 0;
+        std::memcpy(&bits, &replacement, sizeof(bits));
+        ctx->float_args[kF1Slot] = static_cast<uint64_t>(bits);
+        (void)clobber_xmm_regs(0.0f, 0.0, 0.0f, 0.0);
+    };
+    auto post_rewrite = [](nm_hook_context_t* ctx, void*) {
+        float ret = 0.0f;
+        const uint32_t low = static_cast<uint32_t>(ctx->return_float & 0xFFFFFFFFull);
+        std::memcpy(&ret, &low, sizeof(ret));
+        ret += 1.25f;
+        uint32_t out_bits = 0;
+        std::memcpy(&out_bits, &ret, sizeof(out_bits));
+        ctx->return_float = static_cast<uint64_t>(out_bits);
+    };
+    CHECK(nm_install_inline_chain_hook(target_addr, nullptr, NM_HOOK_PHASE_PRE, 10, pre_rewrite, nullptr, &h_rewrite_pre) == NM_OK);
+    CHECK(nm_install_inline_chain_hook(target_addr, nullptr, NM_HOOK_PHASE_POST, 0, post_rewrite, nullptr, &h_rewrite_post) == NM_OK);
+
+    cap = FloatChainCapture{};
+    const float r2 = call_target(&cap, 47.0f, 12.25, 3.5f);
+    CHECK(cap.calls == 1);
+    CHECK(cap.self == &cap);
+    CHECK(std::fabs(cap.f1 - 30.5f) < 1e-6f);
+    CHECK(std::fabs(cap.d2 - 12.25) < 1e-12);
+    CHECK(std::fabs(cap.f3 - 3.5f) < 1e-6f);
+    CHECK(std::fabs(r2 - 78.0f) < 1e-5f); // (30.5 * 2 + 12.25 + 3.5) + 1.25 = 78.0
+
+    CHECK(nm_remove_hook(h_clobber) == NM_OK);
+    CHECK(nm_remove_hook(h_rewrite_pre) == NM_OK);
+    CHECK(nm_remove_hook(h_rewrite_post) == NM_OK);
+
+    cap = FloatChainCapture{};
+    const float r3 = call_target(&cap, 47.0f, 12.25, 3.5f);
+    CHECK(cap.calls == 1);
+    CHECK(std::fabs(r3 - 109.75f) < 1e-5f);
+
+    CHECK(nm_shutdown() == NM_OK);
+    ++g_tests_passed;
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -4548,6 +4649,7 @@ int main() {
     if (test_phase5_compact_sockets_and_world_vfx() != 0) return 1;
     if (test_object_type_path_and_slot_guards() != 0) return 1;
     if (test_abi_070_area_transition_alloc_life_and_quest_flags() != 0) return 1;
+    if (test_hook_chain_preserves_float_args_and_return() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

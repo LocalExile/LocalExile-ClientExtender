@@ -80,6 +80,7 @@ target_include_directories(LocalExile.ClientHost
 target_compile_definitions(LocalExile.ClientHost PRIVATE NATIVEMODS_SHIM_EXPORTS)
 
 if(WIN32)
+    target_compile_definitions(LocalExile.ClientHost PRIVATE NOMINMAX)
     set_target_properties(LocalExile.ClientHost PROPERTIES
         PREFIX ""
         OUTPUT_NAME "LocalExile.ClientHost"
@@ -138,7 +139,7 @@ if(BUILD_TESTING)
         )
         add_executable(nativemods_shim_tests tests/shim_tests.cpp ${SHIM_CORE_SOURCES})
         add_dependencies(nativemods_shim_tests generate_address_table)
-        target_compile_definitions(nativemods_shim_tests PRIVATE NATIVEMODS_SHIM_STATIC)
+        target_compile_definitions(nativemods_shim_tests PRIVATE NATIVEMODS_SHIM_STATIC NOMINMAX)
     else()
         add_executable(nativemods_shim_tests tests/shim_tests.cpp)
         add_dependencies(nativemods_shim_tests generate_address_table)

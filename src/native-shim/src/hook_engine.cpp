@@ -21,48 +21,7 @@ extern "C" void __register_frame(const void* begin);
 extern "C" void __deregister_frame(const void* begin);
 #endif
 
-#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
-extern "C" {
-void nm_hook_invoke_original(void* orig_fn, nm_hook_context_t* ctx);
-__asm__(
-    ".text\n"
-    ".globl nm_hook_invoke_original\n"
-    ".def nm_hook_invoke_original; .scl 2; .type 32; .endef\n"
-    ".seh_proc nm_hook_invoke_original\n"
-    "nm_hook_invoke_original:\n"
-    "    pushq %rbx\n"
-    "    .seh_pushreg %rbx\n"
-    "    subq $0x40, %rsp\n"
-    "    .seh_stackalloc 0x40\n"
-    "    .seh_endprologue\n"
-    "    movq %rdx, %rbx\n"
-    "    movq %rcx, %r10\n"
-    "    movq 0x20(%rbx), %rax\n"
-    "    movq %rax, 0x20(%rsp)\n"
-    "    movq 0x28(%rbx), %rax\n"
-    "    movq %rax, 0x28(%rsp)\n"
-    "    movq 0x30(%rbx), %rax\n"
-    "    movq %rax, 0x30(%rsp)\n"
-    "    movq 0x38(%rbx), %rax\n"
-    "    movq %rax, 0x38(%rsp)\n"
-    "    movq 0x40(%rbx), %xmm0\n"
-    "    movq 0x48(%rbx), %xmm1\n"
-    "    movq 0x50(%rbx), %xmm2\n"
-    "    movq 0x58(%rbx), %xmm3\n"
-    "    movq 0x00(%rbx), %rcx\n"
-    "    movq 0x08(%rbx), %rdx\n"
-    "    movq 0x10(%rbx), %r8\n"
-    "    movq 0x18(%rbx), %r9\n"
-    "    callq *%r10\n"
-    "    movq %rax, 0x60(%rbx)\n"
-    "    movq %xmm0, 0x68(%rbx)\n"
-    "    addq $0x40, %rsp\n"
-    "    popq %rbx\n"
-    "    retq\n"
-    ".seh_endproc\n"
-);
-} // extern "C"
-#elif !defined(_WIN32) && defined(__x86_64__)
+#if !defined(_WIN32) && defined(__x86_64__)
 extern "C" {
 void nm_hook_invoke_original(void* orig_fn, nm_hook_context_t* ctx);
 __asm__(
@@ -121,6 +80,92 @@ static_assert(offsetof(nm_hook_context_t, skip_original) == 0x78, "nm_hook_conte
 static_assert(sizeof(nm_hook_context_t) == 0x80, "nm_hook_context_t size");
 
 constexpr uint64_t kMaxNearDelta = 0x7FFF0000ull;
+
+void atomic_store_u64_release(void* dst, uint64_t value) noexcept {
+#if defined(_WIN32)
+    InterlockedExchange64(reinterpret_cast<volatile LONG64*>(dst), static_cast<LONG64>(value));
+#else
+    __atomic_store_n(static_cast<uint64_t*>(dst), value, __ATOMIC_RELEASE);
+#endif
+}
+
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+using Win64InvokeOriginalFn = void(NM_CALL*)(void* orig_fn, nm_hook_context_t* ctx);
+
+// Single process-wide Win64 x64 trampoline that forwards integer args (rcx..r9 + stack 4..7),
+// floating-point args (xmm0..xmm3 from ctx->float_args), and captures both rax and xmm0 returns.
+// Emitted once with Win64 UNWIND_INFO + RtlAddFunctionTable so MinGW, clang-cl, and MSVC share
+// the exact same ABI-accurate invoke path.
+Win64InvokeOriginalFn get_win64_invoke_original_stub() noexcept {
+    static const Win64InvokeOriginalFn kStub = []() noexcept -> Win64InvokeOriginalFn {
+        constexpr size_t kPageSize = 4096u;
+        void* page = VirtualAlloc(nullptr, kPageSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!page) {
+            return nullptr;
+        }
+
+        // Win64 ABI (Prolog = 5 bytes: push rbx ; sub rsp, 0x40; 16-byte aligned before call r10):
+        //   rcx = orig_fn, rdx = nm_hook_context_t* ctx
+        static constexpr uint8_t kCode[] = {
+            0x53u,                                                 // push rbx
+            0x48u, 0x83u, 0xECu, 0x40u,                            // sub rsp, 0x40
+            0x48u, 0x89u, 0xD3u,                                   // mov rbx, rdx
+            0x49u, 0x89u, 0xCAu,                                   // mov r10, rcx
+            0x48u, 0x8Bu, 0x43u, 0x20u,                            // mov rax, [rbx+0x20]
+            0x48u, 0x89u, 0x44u, 0x24u, 0x20u,                     // mov [rsp+0x20], rax
+            0x48u, 0x8Bu, 0x43u, 0x28u,                            // mov rax, [rbx+0x28]
+            0x48u, 0x89u, 0x44u, 0x24u, 0x28u,                     // mov [rsp+0x28], rax
+            0x48u, 0x8Bu, 0x43u, 0x30u,                            // mov rax, [rbx+0x30]
+            0x48u, 0x89u, 0x44u, 0x24u, 0x30u,                     // mov [rsp+0x30], rax
+            0x48u, 0x8Bu, 0x43u, 0x38u,                            // mov rax, [rbx+0x38]
+            0x48u, 0x89u, 0x44u, 0x24u, 0x38u,                     // mov [rsp+0x38], rax
+            0xF3u, 0x0Fu, 0x7Eu, 0x43u, 0x40u,                     // movq xmm0, [rbx+0x40]
+            0xF3u, 0x0Fu, 0x7Eu, 0x4Bu, 0x48u,                     // movq xmm1, [rbx+0x48]
+            0xF3u, 0x0Fu, 0x7Eu, 0x53u, 0x50u,                     // movq xmm2, [rbx+0x50]
+            0xF3u, 0x0Fu, 0x7Eu, 0x5Bu, 0x58u,                     // movq xmm3, [rbx+0x58]
+            0x48u, 0x8Bu, 0x0Bu,                                   // mov rcx, [rbx+0x00]
+            0x48u, 0x8Bu, 0x53u, 0x08u,                            // mov rdx, [rbx+0x08]
+            0x4Cu, 0x8Bu, 0x43u, 0x10u,                            // mov r8,  [rbx+0x10]
+            0x4Cu, 0x8Bu, 0x4Bu, 0x18u,                            // mov r9,  [rbx+0x18]
+            0x41u, 0xFFu, 0xD2u,                                   // call r10
+            0x48u, 0x89u, 0x43u, 0x60u,                            // mov [rbx+0x60], rax
+            0x66u, 0x0Fu, 0xD6u, 0x43u, 0x68u,                     // movq [rbx+0x68], xmm0
+            0x48u, 0x83u, 0xC4u, 0x40u,                            // add rsp, 0x40
+            0x5Bu,                                                 // pop rbx
+            0xC3u,                                                 // ret
+        };
+
+        auto* base = static_cast<uint8_t*>(page);
+        std::memcpy(base, kCode, sizeof(kCode));
+
+        // Emit Win64 UNWIND_INFO at +0x100 and RUNTIME_FUNCTION at +0x120 on the same page.
+        constexpr uint32_t kUnwindOff = 0x100u;
+        constexpr uint32_t kRtFnOff = 0x120u;
+        uint8_t* uw = base + kUnwindOff;
+        uw[0] = 0x01u; // Version 1, Flags 0
+        uw[1] = 0x05u; // SizeOfProlog = 5 (1B push rbx + 4B sub rsp, 0x40)
+        uw[2] = 0x02u; // CountOfCodes = 2
+        uw[3] = 0x00u; // FrameRegister = 0, FrameOffset = 0
+        const uint16_t codes[2] = {
+            0x7205u, // offset 5: UWOP_ALLOC_SMALL (op=2, info=7 -> (7+1)*8 = 0x40)
+            0x3001u, // offset 1: UWOP_PUSH_NONVOL (op=0, reg=3 RBX)
+        };
+        std::memcpy(uw + 4, codes, sizeof(codes));
+
+        auto* rt_fn = reinterpret_cast<RUNTIME_FUNCTION*>(base + kRtFnOff);
+        rt_fn->BeginAddress = 0u;
+        rt_fn->EndAddress = static_cast<DWORD>(sizeof(kCode));
+        rt_fn->UnwindData = kUnwindOff;
+        (void)RtlAddFunctionTable(rt_fn, 1u, reinterpret_cast<DWORD64>(page));
+
+        FlushInstructionCache(GetCurrentProcess(), page, sizeof(kCode));
+        DWORD ignored = 0;
+        (void)VirtualProtect(page, kPageSize, PAGE_EXECUTE_READ, &ignored);
+        return reinterpret_cast<Win64InvokeOriginalFn>(page);
+    }();
+    return kStub;
+}
+#endif
 
 bool is_legacy_prefix(uint8_t b) noexcept {
     switch (b) {
@@ -1027,7 +1072,7 @@ bool HookEngine::write_protected_memory(void* dst, const void* src, size_t len) 
     if (len == sizeof(uint64_t) && (reinterpret_cast<uintptr_t>(dst) & 7u) == 0u) {
         uint64_t v = 0;
         std::memcpy(&v, src, sizeof(v));
-        __atomic_store_n(static_cast<uint64_t*>(dst), v, __ATOMIC_RELEASE);
+        atomic_store_u64_release(dst, v);
     } else {
         std::memcpy(dst, src, len);
     }
@@ -1082,7 +1127,7 @@ void HookEngine::emit_aligned_indirect_jmp_x64(uint8_t* dst, uint64_t target) {
 void HookEngine::update_indirect_slot(void* stub16, uint64_t target) {
     if (!stub16) return;
     auto* bytes = static_cast<uint8_t*>(stub16);
-    __atomic_store_n(reinterpret_cast<uint64_t*>(bytes + 8), target, __ATOMIC_RELEASE);
+    atomic_store_u64_release(bytes + 8, target);
 }
 
 uint64_t HookEngine::make_chain_key(nm_hook_kind_t kind, uint64_t target_address) {
@@ -1144,14 +1189,12 @@ void HookEngine::dispatch_chain_body(TargetChain* chain, nm_hook_context_t* ctx)
 
     dispatch_pre(chain, ctx);
     if (!ctx->skip_original && chain->original_callable != nullptr) {
-#if (defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)) || (!defined(_WIN32) && defined(__x86_64__))
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+        if (const auto invoke = get_win64_invoke_original_stub()) {
+            invoke(chain->original_callable, ctx);
+        }
+#elif !defined(_WIN32) && defined(__x86_64__)
         nm_hook_invoke_original(chain->original_callable, ctx);
-#elif defined(_WIN32) && defined(_MSC_VER)
-        using OrigFn = uint64_t(NM_CALL*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-        auto fn = reinterpret_cast<OrigFn>(chain->original_callable);
-        ctx->return_value = fn(
-            ctx->args[0], ctx->args[1], ctx->args[2], ctx->args[3],
-            ctx->args[4], ctx->args[5], ctx->args[6], ctx->args[7]);
 #endif
     }
     dispatch_post(chain, ctx);
