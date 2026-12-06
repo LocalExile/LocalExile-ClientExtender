@@ -75,6 +75,18 @@ public interface INativeBridge : IDisposable
     NativeCallResult InvokeNativeEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false) =>
         throw new NotSupportedException("Extended native calls are not supported by this bridge.");
 
+    /// <summary>Installs a byte-verified raw inline detour at an explicit address.</summary>
+    ulong InstallInlineHookAt(nint address, string expectedBytesHex, nint detourTarget, out nint trampoline) =>
+        throw new NotSupportedException("Address hooks are not supported by this bridge.");
+
+    /// <summary>Allocates from the game allocator (<c>game_alloc</c>).</summary>
+    nint GameAlloc(nuint size, nuint alignment) =>
+        throw new NotSupportedException("The game allocator is not supported by this bridge.");
+
+    /// <summary>Frees a game-allocator block (<c>game_free</c>).</summary>
+    void GameFree(nint pointer, nuint alignment) =>
+        throw new NotSupportedException("The game allocator is not supported by this bridge.");
+
     /// <summary>Registers a per-frame callback executed on the game thread.</summary>
     IDisposable RegisterFrameCallback(Action<float> onFrame);
 
@@ -968,6 +980,59 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             trampoline = (nint)tramp;
             return handle;
         }
+    }
+
+    /// <inheritdoc/>
+    public ulong InstallInlineHookAt(nint address, string expectedBytesHex, nint detourTarget, out nint trampoline)
+    {
+        trampoline = nint.Zero;
+        if (address == nint.Zero)
+        {
+            throw new ArgumentException("Cannot install hook at null address.", nameof(address));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedBytesHex);
+        if (_table->InstallInlineHookAt is null)
+        {
+            throw new NotSupportedException("Native shim does not expose install_inline_hook_at.");
+        }
+
+        byte[] utf8 = ToNullTerminatedUtf8(expectedBytesHex);
+        fixed (byte* pHex = utf8)
+        {
+            void* tramp = null;
+            ulong handle = 0;
+            NmStatus status = _table->InstallInlineHookAt(unchecked((ulong)address), pHex, (void*)detourTarget, &tramp, &handle);
+            if (status != NmStatus.Ok) EnsureOk(status, $"InstallInlineHookAt(0x{(ulong)address:X})");
+            trampoline = (nint)tramp;
+            return handle;
+        }
+    }
+
+    /// <inheritdoc/>
+    public nint GameAlloc(nuint size, nuint alignment)
+    {
+        if (_table->GameAlloc is null)
+        {
+            throw new NotSupportedException("Native shim does not expose game_alloc.");
+        }
+
+        void* ptr = null;
+        NmStatus status = _table->GameAlloc(size, alignment, 0, &ptr);
+        if (status != NmStatus.Ok) EnsureOk(status, $"GameAlloc({size}, {alignment})");
+        return (nint)ptr;
+    }
+
+    /// <inheritdoc/>
+    public void GameFree(nint pointer, nuint alignment)
+    {
+        if (_table->GameFree is null)
+        {
+            throw new NotSupportedException("Native shim does not expose game_free.");
+        }
+
+        NmStatus status = _table->GameFree((void*)pointer, alignment);
+        if (status != NmStatus.Ok) EnsureOk(status, $"GameFree(0x{(ulong)pointer:X})");
     }
 
     /// <inheritdoc/>

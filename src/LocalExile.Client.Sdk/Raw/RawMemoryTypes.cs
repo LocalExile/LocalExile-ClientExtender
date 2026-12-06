@@ -216,4 +216,55 @@ public interface IRawMemory
     /// Invokes a native Win64 function at <paramref name="targetAddress"/> with up to 8 mixed integer/float arguments inside the SEH/C++ exception wall.
     /// </summary>
     NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false);
+
+    /// <summary>
+    /// Installs a raw inline detour at any <paramref name="address"/> after checking the bytes there against
+    /// <paramref name="expectedBytesHex"/> (hex pairs, <c>??</c> wildcards), so code outside the Address Library can be hooked.
+    /// </summary>
+    /// <param name="address">Start of the function (or instruction) to detour.</param>
+    /// <param name="expectedBytesHex">Bytes that must be at <paramref name="address"/>, e.g. <c>"48 89 5C 24 ?? 57"</c>.</param>
+    /// <param name="detourTarget">Function pointer to the detour callback.</param>
+    /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function.</param>
+    IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, out nint originalTrampoline);
+
+    /// <summary>
+    /// Finds byte <paramref name="pattern"/> (hex pairs, <c>??</c> wildcards, spaces optional) in the game executable's code sections.
+    /// Bytes already overwritten by an installed hook no longer match.
+    /// </summary>
+    /// <param name="pattern">The pattern, e.g. <c>"48 8B 05 ?? ?? ?? ?? 48 85 C0"</c>.</param>
+    /// <param name="maxResults">Stop after this many matches.</param>
+    /// <returns>Matching addresses in ascending order.</returns>
+    IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16);
+
+    /// <summary>
+    /// Declares a mod-owned symbol at executable-relative <paramref name="rva"/> after checking its bytes, so it can be used by name with
+    /// <see cref="GetAddress"/>, <c>InstallHook</c>, <c>InstallHookChain</c>, <see cref="Call"/> and <c>CallEx</c> like an Address Library symbol.
+    /// Declared symbols are private to the declaring mod and cannot shadow Address Library names.
+    /// </summary>
+    /// <param name="name">Symbol name, unique within the mod.</param>
+    /// <param name="rva">Offset from the executable's image base.</param>
+    /// <param name="expectedBytesHex">Bytes that must be at the address (hex pairs, <c>??</c> wildcards).</param>
+    /// <returns>The resolved runtime address.</returns>
+    nint DeclareSymbol(string name, ulong rva, string expectedBytesHex);
+
+    /// <summary>
+    /// Declares a mod-owned symbol found by a byte <paramref name="pattern"/> that must match exactly once in the executable's code;
+    /// the symbol is the match plus <paramref name="offset"/>. Survives client builds that move code without changing it.
+    /// </summary>
+    /// <param name="name">Symbol name, unique within the mod.</param>
+    /// <param name="pattern">Byte pattern (hex pairs, <c>??</c> wildcards).</param>
+    /// <param name="offset">Bytes from the start of the match to the symbol.</param>
+    /// <returns>The resolved runtime address.</returns>
+    nint DeclareSymbolByPattern(string name, string pattern, int offset = 0);
+
+    /// <summary>
+    /// Allocates <paramref name="size"/> bytes from the game's own allocator, so the game can later free or resize the block itself.
+    /// Blocks are not freed when the mod unloads.
+    /// </summary>
+    /// <param name="size">Size in bytes.</param>
+    /// <param name="alignment">Power-of-two alignment (at least 16).</param>
+    nint GameAlloc(nuint size, nuint alignment = 16);
+
+    /// <summary>Frees a block from <see cref="GameAlloc"/> (or one the game allocated) with the alignment it was allocated with.</summary>
+    void GameFree(nint pointer, nuint alignment = 16);
 }

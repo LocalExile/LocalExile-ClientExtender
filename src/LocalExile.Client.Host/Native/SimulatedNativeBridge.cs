@@ -107,6 +107,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private bool _simulatedCompactSocketsEnabled;
     private readonly Dictionary<(uint ObjectId, string EntryName, bool IsEvent), Func<GealArguments, GealValue>> _gealObjectHandlers = [];
     private readonly List<nint> _allocatedBuffers = [];
+    private readonly HashSet<nint> _gameAllocBlocks = [];
     private readonly Dictionary<string, nint> _nativeUiWindowsByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<(nint Parent, string Key), nint> _nativeUiChildren = [];
     private readonly Dictionary<nint, SimulatedNativeUiControl> _nativeUiControls = [];
@@ -649,7 +650,73 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
         }
 
+        // Inside a test-provided image buffer the real bytes are readable.
+        int length = cleaned.Length / 2;
+        if ((ulong)address >= (ulong)ImageBase && (ulong)address + (ulong)length <= (ulong)ImageBase + (ulong)SimulatedImageSize)
+        {
+            byte[] actual = new byte[length];
+            ReadMemory(address, actual);
+            return MatchesWildcardHex(Convert.ToHexString(actual), cleaned);
+        }
+
         return false;
+    }
+
+    /// <summary>Bytes of real memory at <see cref="ImageBase"/> (a test-owned buffer) that byte verification may read; <c>0</c> = none.</summary>
+    public int SimulatedImageSize { get; set; }
+
+    /// <inheritdoc/>
+    public ulong InstallInlineHookAt(nint address, string expectedBytesHex, nint detourTarget, out nint trampoline)
+    {
+        if (address == nint.Zero)
+        {
+            throw new ArgumentException("Cannot install hook at null address.", nameof(address));
+        }
+
+        if (!VerifyExpectedBytes(address, expectedBytesHex))
+        {
+            throw new InvalidOperationException($"Byte verification failed at 0x{(ulong)address:X}.");
+        }
+
+        lock (_gate)
+        {
+            ulong handle = _nextHookHandle++;
+            _activeHooks[handle] = ($"addr:0x{(ulong)address:X}", detourTarget);
+            trampoline = address;
+            return handle;
+        }
+    }
+
+    /// <inheritdoc/>
+    public unsafe nint GameAlloc(nuint size, nuint alignment)
+    {
+        nint ptr = (nint)NativeMemory.AlignedAlloc(size, alignment);
+        lock (_gate)
+        {
+            _gameAllocBlocks.Add(ptr);
+        }
+
+        return ptr;
+    }
+
+    /// <inheritdoc/>
+    public unsafe void GameFree(nint pointer, nuint alignment)
+    {
+        lock (_gate)
+        {
+            if (!_gameAllocBlocks.Remove(pointer))
+            {
+                throw new InvalidOperationException($"0x{(ulong)pointer:X} is not a live simulated game allocation.");
+            }
+        }
+
+        NativeMemory.AlignedFree((void*)pointer);
+    }
+
+    /// <summary>Number of live blocks from <see cref="GameAlloc"/>.</summary>
+    public int LiveGameAllocCount
+    {
+        get { lock (_gate) { return _gameAllocBlocks.Count; } }
     }
 
     /// <inheritdoc/>
@@ -3997,6 +4064,12 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
 
             _allocatedBuffers.Clear();
+            foreach (nint ptr in _gameAllocBlocks)
+            {
+                NativeMemory.AlignedFree((void*)ptr);
+            }
+
+            _gameAllocBlocks.Clear();
         }
     }
 

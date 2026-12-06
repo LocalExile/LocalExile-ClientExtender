@@ -154,3 +154,22 @@ Before installing any inline detour, the native shim calls `nm_verify_bytes(runt
    dotnet test tests/LocalExile.Client.Tests
    ```
 6. **Never commit any game binary or extracted GGG asset** to the repository.
+
+---
+
+## 7. Symbols Outside the Library
+
+A mod with `rawAccess: true` can use code the library does not cover by declaring its own symbols at runtime through `IRawMemory`:
+
+- **`DeclareSymbol(name, rva, expectedBytesHex)`** — checks the bytes at `imageBase + rva` (`??` wildcards) and throws `InvalidOperationException` with the found bytes on mismatch.
+- **`DeclareSymbolByPattern(name, pattern, offset = 0)`** — the pattern must match exactly once in `Game.exe`'s executable sections; survives builds that move code without changing it. `FindPattern` exposes the same scan directly.
+
+Declared symbols are private to the declaring mod, cannot shadow library names, and work by name in `GetAddress`, `InstallHook`, `InstallHookChain`, `Call` and `CallEx`:
+
+```csharp
+context.Raw.DeclareSymbolByPattern("mymod.update_widget", "48 89 5C 24 ?? 57 48 83 EC 20 8B FA");
+context.TrackDisposable(context.Raw.InstallHookChain("mymod.update_widget", HookPhase.Pre,
+    ctx => { if (ctx.Args[1] == 0) ctx.SkipOriginal = true; }));
+```
+
+This is the mod-side path. A symbol several mods need, or one the extender itself uses, still belongs in the library via the §6 workflow (a PR), so it is verified once per build and ported by `scripts/port-address-library.py`.

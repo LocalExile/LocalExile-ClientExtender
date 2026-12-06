@@ -2143,8 +2143,131 @@ public sealed class ContentRegistry(FileOverlayService files) : IContentRegistry
 /// <summary>Backing <see cref="IRawMemory"/> service delegating to <see cref="IAddressLibrary"/> and <see cref="INativeBridge"/>.</summary>
 public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge bridge) : IRawMemory
 {
+    private const int ScanChunk = 1 << 20;
+    private readonly Dictionary<string, (nint Address, string ExpectedBytes)> _declared = new(StringComparer.Ordinal);
+
+    /// <summary>A service sharing this one's library and bridge with its own (mod-private) declared symbols.</summary>
+    public RawMemoryService ForMod() => new(addresses, bridge);
+
     /// <inheritdoc/>
-    public nint GetAddress(string symbolName) => addresses.ResolveAddress(symbolName);
+    public nint GetAddress(string symbolName) =>
+        Declared(symbolName) is { } d ? d.Address : addresses.ResolveAddress(symbolName);
+
+    private (nint Address, string ExpectedBytes)? Declared(string symbolName)
+    {
+        lock (_declared)
+        {
+            return _declared.TryGetValue(symbolName, out var d) ? d : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    public nint DeclareSymbol(string name, ulong rva, string expectedBytesHex)
+    {
+        nint address = unchecked((nint)((ulong)addresses.ImageBase + rva));
+        byte?[] expected = PatternScanner.Parse(expectedBytesHex);
+        if (!PatternScanner.Matches(ReadBytes(address, expected.Length), expected))
+        {
+            throw new InvalidOperationException(
+                $"Symbol '{name}': bytes at RVA 0x{rva:X} do not match '{expectedBytesHex}' (found {Convert.ToHexString(ReadBytes(address, expected.Length))}).");
+        }
+
+        return Declare(name, address, expectedBytesHex);
+    }
+
+    /// <inheritdoc/>
+    public nint DeclareSymbolByPattern(string name, string pattern, int offset = 0)
+    {
+        IReadOnlyList<nint> hits = FindPattern(pattern, maxResults: 2);
+        if (hits.Count != 1)
+        {
+            throw new InvalidOperationException(
+                $"Symbol '{name}': pattern '{pattern}' must match exactly once in the executable's code but matched {(hits.Count == 0 ? "nowhere" : "more than once")}.");
+        }
+
+        nint address = hits[0] + offset;
+        // The check bytes are the pattern itself when the symbol is the match start; otherwise whatever is there now.
+        string expected = offset == 0 ? pattern : Convert.ToHexString(ReadBytes(address, 8));
+        return Declare(name, address, expected);
+    }
+
+    private nint Declare(string name, nint address, string expectedBytesHex)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (addresses.TryGetEntry(name, out _))
+        {
+            throw new InvalidOperationException($"Symbol '{name}' is an Address Library symbol; declare it under another name.");
+        }
+
+        lock (_declared)
+        {
+            if (_declared.TryGetValue(name, out var existing) && existing.Address != address)
+            {
+                throw new InvalidOperationException($"Symbol '{name}' is already declared at 0x{(ulong)existing.Address:X}.");
+            }
+
+            _declared[name] = (address, PatternScanner.Compact(expectedBytesHex));
+        }
+
+        return address;
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxResults, 1);
+        byte?[] parsed = PatternScanner.Parse(pattern);
+        nint imageBase = addresses.ImageBase;
+        var hits = new List<nint>();
+        foreach ((uint rva, uint size) in PatternScanner.CodeSections((offset, count) => ReadBytes(imageBase + (nint)offset, count)))
+        {
+            // Chunks overlap by pattern length - 1 so a match straddling two chunks is still seen once.
+            for (long start = 0; start < size && hits.Count < maxResults; start += ScanChunk)
+            {
+                int length = (int)Math.Min(ScanChunk + parsed.Length - 1, size - start);
+                byte[] chunk = ReadBytes(imageBase + (nint)(rva + start), length);
+                foreach (int hit in PatternScanner.Find(chunk, parsed, maxResults - hits.Count))
+                {
+                    if (hit < ScanChunk)
+                    {
+                        hits.Add(imageBase + (nint)(rva + start + hit));
+                    }
+                }
+            }
+        }
+
+        return hits;
+    }
+
+    /// <inheritdoc/>
+    public IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, out nint originalTrampoline)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedBytesHex);
+        // The native byte check rejects whitespace, but the documented form is "48 89 5C 24 ?? 57".
+        ulong handle = bridge.InstallInlineHookAt(address, PatternScanner.Compact(expectedBytesHex), detourTarget, out originalTrampoline);
+        return new ActionDisposable(() => bridge.RemoveHook(handle));
+    }
+
+    /// <inheritdoc/>
+    public nint GameAlloc(nuint size, nuint alignment = 16)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(size);
+        if (alignment < 16 || !nuint.IsPow2(alignment))
+        {
+            throw new ArgumentOutOfRangeException(nameof(alignment), "Alignment must be a power of two of at least 16.");
+        }
+
+        return bridge.GameAlloc(size, alignment);
+    }
+
+    /// <inheritdoc/>
+    public void GameFree(nint pointer, nuint alignment = 16)
+    {
+        if (pointer != nint.Zero)
+        {
+            bridge.GameFree(pointer, alignment);
+        }
+    }
 
     /// <inheritdoc/>
     public T Read<T>(nint address) where T : unmanaged
@@ -2196,10 +2319,12 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
         HookType hookType,
         uint vtableSlotIndex)
     {
+        var declared = Declared(symbolName);
         ulong handle = hookType switch
         {
+            HookType.InlineDetour when declared is { } d => bridge.InstallInlineHookAt(d.Address, d.ExpectedBytes, detourTarget, out originalTrampoline),
             HookType.InlineDetour => bridge.InstallInlineHook(symbolName, detourTarget, out originalTrampoline),
-            HookType.VtableSlot => bridge.InstallVtableHook(addresses.ResolveAddress(symbolName), vtableSlotIndex, detourTarget, out originalTrampoline),
+            HookType.VtableSlot => bridge.InstallVtableHook(GetAddress(symbolName), vtableSlotIndex, detourTarget, out originalTrampoline),
             _ => throw new ArgumentOutOfRangeException(nameof(hookType)),
         };
 
@@ -2216,14 +2341,17 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
     /// <inheritdoc/>
     public IDisposable InstallHookChain(string symbolName, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
-        ulong handle = bridge.InstallInlineHookChain(symbolName, phase, priority, callback);
+        ulong handle = Declared(symbolName) is { } d
+            ? bridge.InstallInlineHookChainAt(d.Address, d.ExpectedBytes, phase, priority, callback)
+            : bridge.InstallInlineHookChain(symbolName, phase, priority, callback);
         return new ActionDisposable(() => bridge.RemoveHook(handle));
     }
 
     /// <inheritdoc/>
     public IDisposable InstallHookChain(nint address, string? expectedBytesHex, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
-        ulong handle = bridge.InstallInlineHookChainAt(address, expectedBytesHex, phase, priority, callback);
+        string? expected = expectedBytesHex is null ? null : PatternScanner.Compact(expectedBytesHex);
+        ulong handle = bridge.InstallInlineHookChainAt(address, expected, phase, priority, callback);
         return new ActionDisposable(() => bridge.RemoveHook(handle));
     }
 
@@ -2235,12 +2363,26 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
     }
 
     /// <inheritdoc/>
-    public nint Call(string symbolName, params nint[] args) => bridge.InvokeNative(symbolName, args);
+    public nint Call(string symbolName, params nint[] args)
+    {
+        if (Declared(symbolName) is not { } d)
+        {
+            return bridge.InvokeNative(symbolName, args);
+        }
+
+        var ex = new NativeCallArgument[args.Length];
+        for (int i = 0; i < args.Length; i++)
+        {
+            ex[i] = args[i];
+        }
+
+        return bridge.InvokeNativeEx(d.Address, ex).AsIntPtr;
+    }
 
     /// <inheritdoc/>
     public NativeCallResult CallEx(string symbolName, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false)
     {
-        nint address = addresses.ResolveAddress(symbolName);
+        nint address = GetAddress(symbolName);
         return bridge.InvokeNativeEx(address, args, returnIsFloat);
     }
 

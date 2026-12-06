@@ -4,6 +4,15 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Raw access beyond the Address Library (`IRawMemory`, still gated by `rawAccess: true`):**
+  - `InstallHook(address, expectedBytesHex, detourTarget, out trampoline)` installs a byte-verified inline detour at any address (`??` wildcards); removed when the mod unloads.
+  - `DeclareSymbol(name, rva, expectedBytesHex)` and `DeclareSymbolByPattern(name, pattern, offset)` declare mod-private symbols usable by name in `GetAddress`, `InstallHook`, `InstallHookChain`, `Call` and `CallEx`; they cannot shadow Address Library names, and pattern symbols must match exactly once.
+  - `FindPattern(pattern, maxResults)` scans `Game.exe`'s executable sections (bytes overwritten by installed hooks don't match).
+  - `GameAlloc` / `GameFree` use the game's own allocator (power-of-two alignment `>= 16`; blocks are not freed on mod unload).
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

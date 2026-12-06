@@ -1097,7 +1097,7 @@ internal sealed class ScopedClientContext : IClientContext
         INetChannel innerNet = runtime.Router.CreateChannel(mod.Manifest.Id, (id, action) => loader.ExecuteFaultIsolated(id, action));
         Net = new TrackedNetChannel(innerNet, TrackDisposable);
         Game = new ScopedGameServices(runtime, loader, mod, TrackDisposable);
-        _scopedRaw = new ScopedRawMemory(runtime.RawMemory, TrackDisposable);
+        _scopedRaw = new ScopedRawMemory(runtime.RawMemory.ForMod(), TrackDisposable);
     }
 
     public ClientModManifest Manifest => _mod.Manifest;
@@ -1202,6 +1202,19 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
         track(sub);
         return sub;
     }
+
+    public IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, out nint originalTrampoline)
+    {
+        IDisposable sub = inner.InstallHook(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        track(sub);
+        return sub;
+    }
+
+    public IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16) => inner.FindPattern(pattern, maxResults);
+    public nint DeclareSymbol(string name, ulong rva, string expectedBytesHex) => inner.DeclareSymbol(name, rva, expectedBytesHex);
+    public nint DeclareSymbolByPattern(string name, string pattern, int offset = 0) => inner.DeclareSymbolByPattern(name, pattern, offset);
+    public nint GameAlloc(nuint size, nuint alignment = 16) => inner.GameAlloc(size, alignment);
+    public void GameFree(nint pointer, nuint alignment = 16) => inner.GameFree(pointer, alignment);
 }
 
 internal sealed class ScopedGameServices : IGameServices

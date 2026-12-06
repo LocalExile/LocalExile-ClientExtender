@@ -337,7 +337,7 @@ context.TrackDisposable(context.Game.Opcodes.RegisterStreamHandler(
 
 Most mods never need `IRawMemory`. If you do:
 1. Declare `"rawAccess": true` and a non-empty `"rawAccessJustification"` in `mod.json` (otherwise `context.Raw` throws `RawAccessDeniedException` and Waypoint rejects with `NC008`).
-2. Always resolve via `context.Addresses` (`IAddressLibrary`) — never hardcode absolute addresses.
+2. Always resolve via `context.Addresses` (`IAddressLibrary`) — never hardcode absolute addresses. For code outside the Address Library, declare a mod-private symbol with `DeclareSymbol` (RVA + expected bytes) or `DeclareSymbolByPattern` (unique byte pattern) and use it by name like a library symbol.
 3. Respect the **`HookEngine` `<= 8`-arg chain vs. `> 8`-arg raw detour** rule (see [Capabilities & Limits](capabilities-and-limits.md#8-hookengine-8-arg-chain-limit-vs-raw-detours)).
 
 ```csharp
@@ -348,16 +348,49 @@ if (context.Addresses.TryResolveAddress("frame.state_stack_pass_a", out nint add
 
 // Native calls run inside nm_call_guarded (0xE06D7363 SEH/C++ exception wall):
 nint result = context.Raw.Call("audio.get_holder");
-NativeCallResult callEx = context.Raw.CallEx(addr, [NativeCallArgument.FromPointer(ptr), NativeCallArgument.FromFloat(1.5f)]);
+NativeCallResult callEx = context.Raw.CallEx(addr, [NativeCallArgument.FromInt(ptr), NativeCallArgument.FromFloat(1.5f)]);
 
 // Shared multi-mod Pre/Post hook chain (<= 8 Win64 args) & vtable hook:
 context.TrackDisposable(context.Raw.InstallHookChain(
     symbolName: "some.verified_symbol",
     phase: HookPhase.Pre,
-    callback: ctx => { /* inspect ctx.GetArg(0); optionally ctx.SkipOriginal = true */ },
+    callback: ctx => { /* inspect ctx.Args[0]; optionally ctx.SkipOriginal = true */ },
     priority: 0));
-context.TrackDisposable(context.Raw.InstallVtableHook(vtableAddr, vtableSlotIndex: 8, detourTarget: myFnPtr, out nint origSlot));
+context.TrackDisposable(context.Raw.InstallVtableHook(vtableAddr, slotIndex: 8, detourTarget: myFnPtr, out nint origSlot));
 ```
+
+#### Hooking code outside the Address Library
+
+A pattern-declared symbol is private to your mod and works with `GetAddress`, `InstallHook`, `InstallHookChain`, `Call` and `CallEx`. `DeclareSymbolByPattern` throws unless the pattern matches exactly once in `Game.exe`'s code sections.
+
+```csharp
+// Shared Pre chain on a mod-declared symbol (<= 8 args):
+context.Raw.DeclareSymbolByPattern("mymod.update_widget", "48 89 5C 24 ?? 57 48 83 EC 20 8B FA");
+context.TrackDisposable(context.Raw.InstallHookChain("mymod.update_widget", HookPhase.Pre,
+    ctx => { if (ctx.Args[1] == 0) ctx.SkipOriginal = true; }));
+```
+
+Or, instead of a chain on the same function, a typed raw detour at an address (any argument count; needs `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`). The expected bytes are checked before anything is written:
+
+```csharp
+static unsafe delegate* unmanaged<nint, int, void> s_original;
+
+[UnmanagedCallersOnly]
+static unsafe void UpdateWidgetDetour(nint self, int value) => s_original(self, value + 1);
+
+unsafe void InstallDetour(IClientContext context)
+{
+    nint target = context.Raw.GetAddress("mymod.update_widget");
+    context.TrackDisposable(context.Raw.InstallHook(
+        target, "48 89 5C 24 ?? 57",
+        (nint)(delegate* unmanaged<nint, int, void>)&UpdateWidgetDetour,
+        out nint trampoline));
+    // Install on the game thread before the target can run elsewhere: s_original is only set once InstallHook returns.
+    s_original = (delegate* unmanaged<nint, int, void>)trampoline;
+}
+```
+
+Hooks installed by address are removed when the mod unloads. `GameAlloc` / `GameFree` allocate from the game's own allocator for memory the game will free or resize itself; those blocks are **not** freed on unload.
 
 ---
 
