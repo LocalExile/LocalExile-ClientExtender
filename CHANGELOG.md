@@ -4,6 +4,12 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-07
+
+### Fixed
+- **Item sockets disappearing under clang-cl builds ([#10](https://github.com/LocalExile/LocalExile-ClientExtender/pull/10), fixes [#8](https://github.com/LocalExile/LocalExile-ClientExtender/issues/8), [#9](https://github.com/LocalExile/LocalExile-ClientExtender/issues/9)):**
+  - Enabled the Win64 `nm_hook_invoke_original` XMM-preserving thunk for `__clang__` (including `clang-cl`, which defines `_MSC_VER`) with `.att_syntax`, restoring `xmm0`–`xmm3` floating-point arguments and float return values in hooked functions such as `SocketOverlay::SetCellSide`.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added
