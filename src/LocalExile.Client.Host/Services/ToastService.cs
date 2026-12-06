@@ -14,6 +14,9 @@ public sealed class ToastService : IToastService, IDisposable
     public const string OverlayVirtualPath = "Metadata/UI/Mods/NativeMods/ToastOverlay.ui";
 
     private const int MaxSupportedSlots = 8;
+    private const float OverlayHeight = 440f;
+    private const float CardHeight = 88f; // title line + two body lines; a wrapped body overlapped the title at 62
+    private const float CardStride = 94f;
 
     private sealed class ActiveToastState
     {
@@ -310,7 +313,7 @@ public sealed class ToastService : IToastService, IDisposable
                 ScreenSlot.HudTopRight,
                 "nativemods_toasts",
                 OverlayVirtualPath,
-                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: 440f, Spacing: 8f));
+                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: OverlayHeight, Spacing: 8f));
         }
 
         if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))
@@ -352,7 +355,8 @@ public sealed class ToastService : IToastService, IDisposable
             {
                 ToastMessage toast = snapshot[i];
                 card.Visible = true;
-                card.SetPosition(0f, i * 68f);
+                // The game positions a child by its offset from the parent's centre, not by its top-left corner.
+                card.SetPosition(0f, (i * CardStride) - ((OverlayHeight - CardHeight) / 2f));
                 if (card.Find<ILabel>("title") is { } titleLabel)
                 {
                     titleLabel.Text = toast.Title;
@@ -407,19 +411,22 @@ public sealed class ToastService : IToastService, IDisposable
         {
             sb.AppendLine("  begin Frame");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    id = toast_{i};"));
-            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 0, {i * 68};"));
-            sb.AppendLine("    size = 360, 62;");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 0, {i * CardStride};"));
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    size = 360, {CardHeight};"));
+            sb.AppendLine("    background_colour = argb( 210, 20, 14, 10 );");
             sb.AppendLine("    visible = false;");
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = title;");
+            AppendLabelLook(sb);
             sb.AppendLine("      location = 10, 6;");
             sb.AppendLine("      size = 340, 22;");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = body;");
-            sb.AppendLine("      location = 10, 30;");
-            sb.AppendLine("      size = 340, 26;");
+            AppendLabelLook(sb);
+            sb.AppendLine("      location = 10, 34;");
+            sb.AppendLine("      size = 340, 48;");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
             sb.AppendLine("  end");
@@ -427,6 +434,15 @@ public sealed class ToastService : IToastService, IDisposable
 
         sb.AppendLine("end");
         return sb.ToString();
+    }
+
+    // Without a fixed size and a font the game sizes a label to 0x0 and it draws nothing.
+    private static void AppendLabelLook(StringBuilder sb)
+    {
+        sb.AppendLine("      auto_size = false;");
+        sb.AppendLine("      text_align = MiddleLeft;");
+        sb.AppendLine("      font = Fonts.Normal;");
+        sb.AppendLine("      foreground_colour = Colours.White;");
     }
 
     /// <inheritdoc/>

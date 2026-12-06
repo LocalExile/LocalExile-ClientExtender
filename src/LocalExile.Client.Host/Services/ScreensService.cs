@@ -139,6 +139,22 @@ public static class SlotFlowLayoutEngine
         _ => new SlotLayoutSpec(OriginX: 0f, OriginY: 0f, MaxSpan: 426f, DefaultItemWidth: 220f, DefaultItemHeight: 48f, IsVertical: true),
     };
 
+    /// <summary>Width of the HUD the <see cref="ScreenSlot.HudTopRight"/> spec is laid out on.</summary>
+    public const float HudLayoutWidth = 2560f;
+
+    /// <summary>
+    /// Returns the <c>SetPosition</c> offset that puts a HUD control's top-left corner at <paramref name="rect"/>.
+    /// The game positions a control by its offset from where its layout centres it, and the live HUD is as wide as
+    /// the window's aspect (2844 at 16:9), so the rect keeps its distance from the right edge.
+    /// </summary>
+    /// <param name="rect">Target rect on the <see cref="HudLayoutWidth"/>-wide HUD.</param>
+    /// <param name="centred">The control's live rect at offset (0, 0).</param>
+    public static (float X, float Y) HudOffset(UiRect rect, UiRect centred)
+    {
+        float liveWidth = 2f * (centred.X + (centred.Width / 2f));
+        return (rect.X + (liveWidth - HudLayoutWidth) - centred.X, rect.Y - centred.Y);
+    }
+
     /// <summary>Computes non-overlapping rectangles for all ordered items in a slot.</summary>
     public static UiRect[] ComputeRects(SlotLayoutSpec spec, ReadOnlySpan<SlotFlowItem> items)
     {
@@ -905,11 +921,12 @@ public sealed class ScreensService : IScreensService, IDisposable
                 item.ComputedRect = rect;
                 if (item.Control is not null)
                 {
-                    item.Control.SetPosition(rect.X, rect.Y);
                     if (rect.Width > 0f && rect.Height > 0f)
                     {
                         item.Control.SetSize(rect.Width, rect.Height);
                     }
+
+                    Place(item.Control, slot, rect);
                 }
             }
         }
@@ -946,11 +963,12 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         string winId = $"__slot_{attachment.Slot}_{SanitizeControlId(attachment.Id)}_{attachment.Sequence}";
         IUiWindow win = _ui.CreateWindowInto(parent, attachment.VirtualUiPath, winId);
-        win.SetPosition(rect.X, rect.Y);
         if (rect.Width > 0f && rect.Height > 0f)
         {
             win.SetSize(rect.Width, rect.Height);
         }
+
+        Place(win, attachment.Slot, rect);
 
         if (attachment.ButtonClickCallback is not null && win.Find<IButton>("btn") is { } button)
         {
@@ -962,6 +980,23 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.MountedParentHandle = parentHandle;
         attachment.MountedWindowId = winId;
         attachment.IsAttached = true;
+    }
+
+    private void Place(IUiControl control, ScreenSlot slot, UiRect rect)
+    {
+        // shortcut: only the HUD slot is measured; the panel slots keep their old placement until checked in game.
+        if (slot == ScreenSlot.HudTopRight && control is UiControlNode { NativeControlHandle: not 0 } node)
+        {
+            control.SetPosition(0f, 0f);
+            if (_bridge.TryGetNativeUiRect(node.NativeControlHandle, out UiRect centred) && centred.Width > 0f)
+            {
+                (float x, float y) = SlotFlowLayoutEngine.HudOffset(rect, centred);
+                control.SetPosition(x, y);
+                return;
+            }
+        }
+
+        control.SetPosition(rect.X, rect.Y);
     }
 
     private static void UnmountAttachment(ManagedSlotAttachment attachment, bool destroyNative)
