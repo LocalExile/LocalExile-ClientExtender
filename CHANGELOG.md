@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Raw access beyond the Address Library (`IRawMemory`, still gated by `rawAccess: true`):**
   - `InstallHook(address, expectedBytesHex, detourTarget, out trampoline)` installs a byte-verified inline detour at any address (`??` wildcards); removed when the mod unloads.
   - `DeclareSymbol(name, rva, expectedBytesHex)` and `DeclareSymbolByPattern(name, pattern, offset)` declare mod-private symbols usable by name in `GetAddress`, `InstallHook`, `InstallHookChain`, `Call` and `CallEx`; they cannot shadow Address Library names, and pattern symbols must match exactly once.
-  - `FindPattern(pattern, maxResults)` scans `Game.exe`'s executable sections (bytes overwritten by installed hooks don't match).
+  - `FindPattern(pattern, maxResults)` scans `Game.exe`'s executable sections. `FindPattern` and both `DeclareSymbol` forms see code under installed inline hooks as its original bytes (new shim export `nm_read_original_code`, not an ABI table slot; with an older shim they read live bytes), so a function another mod already hooked can still be declared and hooked.
   - `GameAlloc` / `GameFree` use the game's own allocator (power-of-two alignment `>= 16`; blocks are not freed on mod unload).
 
 ## [1.5.0] - 2026-12-07

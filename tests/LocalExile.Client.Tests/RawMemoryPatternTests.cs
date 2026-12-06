@@ -173,6 +173,89 @@ public sealed class RawMemoryPatternTests
         Assert.Equal(fx.Raw.GetAddress(LibrarySymbol), modA.GetAddress(LibrarySymbol));
     }
 
+    // A 16-byte prologue at 0x1100 (longer than the 14-byte hook patch), with distinct bytes either side.
+    private static readonly byte[] HookedPrologue = [0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0xE8, 0x11, 0x22];
+    private const string HookedPrologueHex = "48 89 5C 24 08 57 48 83 EC 20 48 8B D9 E8 11 22";
+
+    private static Fixture HookedImageFixture()
+    {
+        byte[] image = BuildImage(codeSize: 0x400, dataSize: 0x100);
+        new byte[] { 0xCC, 0xCC, 0xCC, 0xCC }.CopyTo(image, 0x10FC);
+        HookedPrologue.CopyTo(image, 0x1100);
+        new byte[] { 0x33, 0x44, 0xC3 }.CopyTo(image, 0x1110);
+        return new Fixture(image);
+    }
+
+    [Fact]
+    public void DeclareSymbol_AfterAnotherModHookedIt_ChecksTheOriginalBytes()
+    {
+        using var fx = HookedImageFixture();
+        nint address = fx.Base + 0x1100;
+        using IDisposable otherMod = fx.Raw.ForMod().InstallHook(address, "48 89 5C 24 08 57", detourTarget: 0x1234, out _);
+        Assert.Equal(new byte[] { 0xFF, 0x25 }, fx.Raw.ReadBytes(address, 2)); // ReadBytes stays live
+
+        RawMemoryService mod = fx.Raw.ForMod();
+        Assert.Equal(address, mod.DeclareSymbol("my.upload", 0x1100, HookedPrologueHex + " 33 44 C3"));
+
+        var mismatch = Assert.Throws<InvalidOperationException>(() => mod.DeclareSymbol("bad.upload", 0x1100, "48 89 5C 24 08 58"));
+        Assert.Contains("found 48895C240857", mismatch.Message); // reports the original code, not the jump
+
+        // The second hook on the shared target is checked against the original bytes too.
+        using (mod.InstallHook("my.upload", detourTarget: 0x5678, out _))
+        {
+            Assert.Equal(new byte[] { 0xFF, 0x25 }, fx.Raw.ReadBytes(address, 2));
+        }
+
+        Assert.Equal(new byte[] { 0xFF, 0x25 }, fx.Raw.ReadBytes(address, 2)); // the other mod's hook is still in
+    }
+
+    [Fact]
+    public void FindPattern_SeesOriginalCodeUnderAHook_IncludingAcrossItsEdges()
+    {
+        using var fx = HookedImageFixture();
+        nint address = fx.Base + 0x1100;
+        using IDisposable otherMod = fx.Raw.ForMod().InstallHook(address, "48 89 5C 24", detourTarget: 0x1234, out _);
+
+        Assert.Equal([address], fx.Raw.FindPattern("48 89 5C 24 08 57 48 83"));
+        Assert.Equal([address - 4], fx.Raw.FindPattern("CC CC CC CC 48 89 ?? 24")); // straddles the hook start
+        Assert.Equal([address + 12], fx.Raw.FindPattern("D9 E8 11 22 33 44 C3")); // straddles the hook end
+        Assert.Empty(fx.Raw.FindPattern("FF 25 00 00 00 00"));
+    }
+
+    [Fact]
+    public void DeclareSymbolByPattern_UnderAHook_RecordsTheOriginalBytes()
+    {
+        using var fx = HookedImageFixture();
+        nint address = fx.Base + 0x1100;
+        RawMemoryService mod = fx.Raw.ForMod();
+        IDisposable otherMod = fx.Raw.ForMod().InstallHook(address, "48 89 5C 24", detourTarget: 0x1234, out _);
+
+        Assert.Equal(address, mod.DeclareSymbolByPattern("at.start", "48 89 5C 24 08 57"));
+        Assert.Equal(address + 6, mod.DeclareSymbolByPattern("inside", "48 89 5C 24 08 57", offset: 6));
+        Assert.Throws<InvalidOperationException>(() => mod.DeclareSymbolByPattern("gone", "48 89 5C 24 08 58"));
+
+        // Once unhooked the live bytes are the original ones; hooks on both symbols verify only if
+        // the recorded check bytes were the original code rather than the jump.
+        otherMod.Dispose();
+        Assert.Equal(HookedPrologue, fx.Raw.ReadBytes(address, HookedPrologue.Length));
+        mod.InstallHook("at.start", detourTarget: 0x5678, out _).Dispose();
+        mod.InstallHook("inside", detourTarget: 0x5678, out _).Dispose();
+    }
+
+    [Fact]
+    public void AfterUnhook_ScansAndDeclarationsReadLiveBytes()
+    {
+        using var fx = HookedImageFixture();
+        nint address = fx.Base + 0x1100;
+        fx.Raw.ForMod().InstallHook(address, "48 89 5C 24", detourTarget: 0x1234, out _).Dispose();
+        Assert.Equal(HookedPrologue, fx.Raw.ReadBytes(address, HookedPrologue.Length)); // original restored
+
+        fx.Raw.WriteBytes(address, [0x90]);
+        Assert.Empty(fx.Raw.FindPattern("48 89 5C 24 08 57"));
+        Assert.Equal([address], fx.Raw.FindPattern("90 89 5C 24 08 57"));
+        Assert.Throws<InvalidOperationException>(() => fx.Raw.ForMod().DeclareSymbol("x", 0x1100, "48 89"));
+    }
+
     [Theory]
     [InlineData(0u)]
     [InlineData(8u)]

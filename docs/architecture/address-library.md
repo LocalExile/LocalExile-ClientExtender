@@ -163,6 +163,7 @@ A mod with `rawAccess: true` can use code the library does not cover by declarin
 
 - **`DeclareSymbol(name, rva, expectedBytesHex)`** — checks the bytes at `imageBase + rva` (`??` wildcards) and throws `InvalidOperationException` with the found bytes on mismatch.
 - **`DeclareSymbolByPattern(name, pattern, offset = 0)`** — the pattern must match exactly once in `Game.exe`'s executable sections; survives builds that move code without changing it. `FindPattern` exposes the same scan directly.
+- Both checks and the scan read code under installed inline hooks (any mod's) as its original bytes (`nm_read_original_code` overlays each hook chain's saved prologue), so declaring a function another mod already hooked works; `ReadBytes` stays live.
 
 Declared symbols are private to the declaring mod, cannot shadow library names, and work by name in `GetAddress`, `InstallHook`, `InstallHookChain`, `Call` and `CallEx`:
 

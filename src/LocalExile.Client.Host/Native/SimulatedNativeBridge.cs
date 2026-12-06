@@ -84,6 +84,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private readonly Dictionary<string, Func<ReadOnlySpan<nint>, nint>> _nativeCallStubs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, Func<ReadOnlySpan<NativeCallArgument>, bool, NativeCallResult>> _nativeExCallStubs = [];
     private readonly Dictionary<ulong, (string Symbol, nint Detour)> _activeHooks = [];
+    // Address hooks inside the simulated image patch it like the shim does; the saved bytes back ReadOriginalCode.
+    private readonly Dictionary<nint, byte[]> _imagePatches = [];
+    private readonly Dictionary<ulong, nint> _imagePatchByHandle = [];
     private readonly List<SimulatedChainHookEntry> _chainHooks = [];
     private readonly List<Action<float>> _frameCallbacks = [];
     private readonly ConcurrentQueue<Action> _mainThreadQueue = new();
@@ -654,8 +657,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
         int length = cleaned.Length / 2;
         if ((ulong)address >= (ulong)ImageBase && (ulong)address + (ulong)length <= (ulong)ImageBase + (ulong)SimulatedImageSize)
         {
+            // Like the shim, a second hook on a patched target is checked against the saved original bytes.
             byte[] actual = new byte[length];
-            ReadMemory(address, actual);
+            ReadOriginalCode(address, actual);
             return MatchesWildcardHex(Convert.ToHexString(actual), cleaned);
         }
 
@@ -682,8 +686,63 @@ public sealed class SimulatedNativeBridge : INativeBridge
         {
             ulong handle = _nextHookHandle++;
             _activeHooks[handle] = ($"addr:0x{(ulong)address:X}", detourTarget);
+            PatchSimulatedImage(address, handle);
             trampoline = address;
             return handle;
+        }
+    }
+
+    private const int SimulatedPatchSize = 14; // FF 25 00 00 00 00 <u64 target>, as the shim writes
+
+    // Caller holds _gate.
+    private void PatchSimulatedImage(nint address, ulong handle)
+    {
+        if ((ulong)address < (ulong)ImageBase || (ulong)address + SimulatedPatchSize > (ulong)ImageBase + (ulong)SimulatedImageSize)
+        {
+            return;
+        }
+
+        if (!_imagePatches.ContainsKey(address))
+        {
+            byte[] original = new byte[SimulatedPatchSize];
+            ReadMemory(address, original);
+            _imagePatches[address] = original;
+            byte[] jump = new byte[SimulatedPatchSize];
+            jump[0] = 0xFF;
+            jump[1] = 0x25;
+            BitConverter.TryWriteBytes(jump.AsSpan(6), 0x00007FF0_DEAD0000UL + handle);
+            WriteMemory(address, jump);
+        }
+
+        _imagePatchByHandle[handle] = address;
+    }
+
+    // Caller holds _gate. Restores the original bytes when the last hook on a patched address goes.
+    private void UnpatchSimulatedImage(ulong handle)
+    {
+        if (_imagePatchByHandle.Remove(handle, out nint address) &&
+            !_imagePatchByHandle.ContainsValue(address) &&
+            _imagePatches.Remove(address, out byte[]? original))
+        {
+            WriteMemory(address, original);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void ReadOriginalCode(nint address, Span<byte> destination)
+    {
+        ReadMemory(address, destination);
+        lock (_gate)
+        {
+            foreach ((nint start, byte[] original) in _imagePatches)
+            {
+                long from = Math.Max((long)address, (long)start);
+                long to = Math.Min((long)address + destination.Length, (long)start + original.Length);
+                if (from < to)
+                {
+                    original.AsSpan((int)(from - start), (int)(to - from)).CopyTo(destination[(int)(from - address)..]);
+                }
+            }
         }
     }
 
@@ -787,6 +846,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
             string targetKey = $"addr:0x{(ulong)address:X}";
             _activeHooks[handle] = ($"chain:{targetKey}", address);
             _chainHooks.Add(new SimulatedChainHookEntry(handle, targetKey, phase, priority, callback));
+            PatchSimulatedImage(address, handle);
             return handle;
         }
     }
@@ -869,6 +929,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
         lock (_gate)
         {
             _chainHooks.RemoveAll(h => h.Handle == hookHandle);
+            UnpatchSimulatedImage(hookHandle);
             return _activeHooks.Remove(hookHandle);
         }
     }

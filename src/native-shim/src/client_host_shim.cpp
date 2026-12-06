@@ -640,6 +640,15 @@ NM_API nm_status_t NM_CALL nm_verify_bytes(uint64_t address, const char* expecte
     return verify_memory_bytes(address, expected_bytes_hex);
 }
 
+NM_API nm_status_t NM_CALL nm_read_original_code(uint64_t address, void* buffer, size_t length) {
+    if (address == 0 || buffer == nullptr) return NM_ERR_INVALID_ARG;
+    if (length == 0) return NM_OK;
+    auto* out = static_cast<uint8_t*>(buffer);
+    std::memcpy(out, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)), length);
+    state().hooks.overlay_original_bytes(address, out, length);
+    return NM_OK;
+}
+
 NM_API nm_status_t NM_CALL nm_install_inline_hook(
     const char*       symbol_name,
     void*             detour_fn,

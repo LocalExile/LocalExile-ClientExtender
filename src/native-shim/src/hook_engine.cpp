@@ -2007,6 +2007,22 @@ void HookEngine::remove_all() {
     sweep_retired_stubs_locked(true);
 }
 
+void HookEngine::overlay_original_bytes(uint64_t address, uint8_t* buf, size_t len) const {
+    if (buf == nullptr || len == 0) return;
+    const uint64_t end = address + len;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& entry : chains_) {
+        const TargetChain* chain = entry.second;
+        if (chain == nullptr || chain->kind != NM_HOOK_INLINE_DETOUR) continue;
+        const uint64_t hook_start = chain->target_address;
+        const uint64_t hook_end = hook_start + chain->original_bytes.size();
+        const uint64_t from = std::max(address, hook_start);
+        const uint64_t to = std::min(end, hook_end);
+        if (from >= to) continue;
+        std::memcpy(buf + (from - address), chain->original_bytes.data() + (from - hook_start), static_cast<size_t>(to - from));
+    }
+}
+
 uint32_t HookEngine::chain_active_calls(nm_hook_kind_t kind, uint64_t target_address) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const uint64_t key = make_chain_key(kind, target_address);

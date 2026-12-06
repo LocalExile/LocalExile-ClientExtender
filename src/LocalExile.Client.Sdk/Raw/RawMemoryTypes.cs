@@ -229,7 +229,7 @@ public interface IRawMemory
 
     /// <summary>
     /// Finds byte <paramref name="pattern"/> (hex pairs, <c>??</c> wildcards, spaces optional) in the game executable's code sections.
-    /// Bytes already overwritten by an installed hook no longer match.
+    /// Code under an installed inline hook (from any mod) is matched as it was before the hook patched it.
     /// </summary>
     /// <param name="pattern">The pattern, e.g. <c>"48 8B 05 ?? ?? ?? ?? 48 85 C0"</c>.</param>
     /// <param name="maxResults">Stop after this many matches.</param>

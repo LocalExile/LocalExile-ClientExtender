@@ -65,6 +65,12 @@ public interface INativeBridge : IDisposable
     /// <summary>Reads raw bytes from process (or simulated) memory.</summary>
     void ReadMemory(nint address, Span<byte> destination);
 
+    /// <summary>
+    /// Reads code bytes as they were before any installed inline hook patched them; bytes no hook covers are read live.
+    /// Bridges that cannot tell fall back to <see cref="ReadMemory"/>.
+    /// </summary>
+    void ReadOriginalCode(nint address, Span<byte> destination) => ReadMemory(address, destination);
+
     /// <summary>Writes raw bytes to process (or simulated) memory.</summary>
     void WriteMemory(nint address, ReadOnlySpan<byte> data);
 
@@ -1186,6 +1192,36 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
 
         new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
+    }
+
+    // nm_read_original_code is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<ulong, void*, nuint, NmStatus> s_readOriginalCode = ResolveReadOriginalCode();
+
+    private static delegate* unmanaged[Cdecl]<ulong, void*, nuint, NmStatus> ResolveReadOriginalCode() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_read_original_code", out nint export)
+            ? (delegate* unmanaged[Cdecl]<ulong, void*, nuint, NmStatus>)export
+            : null;
+
+    /// <inheritdoc/>
+    public void ReadOriginalCode(nint address, Span<byte> destination)
+    {
+        if (s_readOriginalCode is null)
+        {
+            ReadMemory(address, destination);
+            return;
+        }
+
+        if (address == nint.Zero)
+        {
+            throw new ArgumentException("Cannot read from null address.", nameof(address));
+        }
+
+        fixed (byte* pDest = destination)
+        {
+            NmStatus status = s_readOriginalCode(unchecked((ulong)address), pDest, (nuint)destination.Length);
+            if (status != NmStatus.Ok) EnsureOk(status, $"ReadOriginalCode(0x{(ulong)address:X})");
+        }
     }
 
     /// <inheritdoc/>

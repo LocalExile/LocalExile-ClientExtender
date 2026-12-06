@@ -6,6 +6,7 @@ EXPORTS
     nm_lookup_symbol
     nm_get_symbol_at
     nm_verify_bytes
+    nm_read_original_code
     nm_install_inline_hook
     nm_install_inline_hook_at
     nm_install_vtable_hook

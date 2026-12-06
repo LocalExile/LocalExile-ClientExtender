@@ -2166,10 +2166,11 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
     {
         nint address = unchecked((nint)((ulong)addresses.ImageBase + rva));
         byte?[] expected = PatternScanner.Parse(expectedBytesHex);
-        if (!PatternScanner.Matches(ReadBytes(address, expected.Length), expected))
+        byte[] actual = ReadOriginalCode(address, expected.Length);
+        if (!PatternScanner.Matches(actual, expected))
         {
             throw new InvalidOperationException(
-                $"Symbol '{name}': bytes at RVA 0x{rva:X} do not match '{expectedBytesHex}' (found {Convert.ToHexString(ReadBytes(address, expected.Length))}).");
+                $"Symbol '{name}': bytes at RVA 0x{rva:X} do not match '{expectedBytesHex}' (found {Convert.ToHexString(actual)}).");
         }
 
         return Declare(name, address, expectedBytesHex);
@@ -2186,8 +2187,8 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
         }
 
         nint address = hits[0] + offset;
-        // The check bytes are the pattern itself when the symbol is the match start; otherwise whatever is there now.
-        string expected = offset == 0 ? pattern : Convert.ToHexString(ReadBytes(address, 8));
+        // The check bytes are the pattern itself when the symbol is the match start; otherwise the original code there.
+        string expected = offset == 0 ? pattern : Convert.ToHexString(ReadOriginalCode(address, 8));
         return Declare(name, address, expected);
     }
 
@@ -2225,7 +2226,7 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
             for (long start = 0; start < size && hits.Count < maxResults; start += ScanChunk)
             {
                 int length = (int)Math.Min(ScanChunk + parsed.Length - 1, size - start);
-                byte[] chunk = ReadBytes(imageBase + (nint)(rva + start), length);
+                byte[] chunk = ReadOriginalCode(imageBase + (nint)(rva + start), length);
                 foreach (int hit in PatternScanner.Find(chunk, parsed, maxResults - hits.Count))
                 {
                     if (hit < ScanChunk)
@@ -2293,6 +2294,18 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
         if (count > 0)
         {
             bridge.ReadMemory(address, buf);
+        }
+
+        return buf;
+    }
+
+    // Code as it was before any installed hook patched it, so declarations and scans see through other mods' hooks.
+    private byte[] ReadOriginalCode(nint address, int count)
+    {
+        byte[] buf = new byte[count];
+        if (count > 0)
+        {
+            bridge.ReadOriginalCode(address, buf);
         }
 
         return buf;

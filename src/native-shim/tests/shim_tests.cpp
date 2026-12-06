@@ -4848,6 +4848,70 @@ int test_abi_080_overlay_runtime() {
 
 } // namespace
 
+// nm_read_original_code: hooked prologues read as their pre-patch bytes, everything else live.
+int test_read_original_code_under_hooks() {
+    using nativemods::HookEngine;
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+
+    void* code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(code_page != nullptr);
+    auto* code = static_cast<uint8_t*>(code_page);
+    std::memset(code, 0x90, 12);
+    code[12] = 0x48u; code[13] = 0x89u; code[14] = 0xC0u; // mov rax, rax (stolen_len == 15)
+#if defined(_WIN32)
+    code[15] = 0x8Du; code[16] = 0x41u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rcx + 7] ; ret
+    FlushInstructionCache(GetCurrentProcess(), code_page, 4096);
+#else
+    code[15] = 0x8Du; code[16] = 0x47u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rdi + 7] ; ret
+    __builtin___clear_cache(static_cast<char*>(code_page), static_cast<char*>(code_page) + 4096);
+#endif
+    uint8_t pristine[24];
+    std::memcpy(pristine, code, sizeof(pristine));
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code_page));
+
+    uint8_t buf[24] = {};
+    CHECK(nm_read_original_code(0, buf, sizeof(buf)) == NM_ERR_INVALID_ARG);
+    CHECK(nm_read_original_code(addr, nullptr, 4) == NM_ERR_INVALID_ARG);
+    CHECK(nm_read_original_code(addr, buf, sizeof(buf)) == NM_OK);
+    CHECK(std::memcmp(buf, pristine, sizeof(buf)) == 0);
+
+    auto pre_cb = [](nm_hook_context_t*, void*) {};
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    CHECK(nm_install_inline_chain_hook(addr, "90909090", NM_HOOK_PHASE_PRE, 0, pre_cb, nullptr, &h) == NM_OK);
+    CHECK(code[0] == 0xFFu && code[1] == 0x25u); // live prologue is now the jump
+
+    // Whole range: prologue from the saved copy, tail live.
+    std::memset(buf, 0, sizeof(buf));
+    CHECK(nm_read_original_code(addr, buf, sizeof(buf)) == NM_OK);
+    CHECK(std::memcmp(buf, pristine, sizeof(buf)) == 0);
+    // Starts inside the patch and runs past it.
+    std::memset(buf, 0, sizeof(buf));
+    CHECK(nm_read_original_code(addr + 10, buf, 8) == NM_OK);
+    CHECK(std::memcmp(buf, pristine + 10, 8) == 0);
+    // Strictly inside the patch.
+    std::memset(buf, 0, sizeof(buf));
+    CHECK(nm_read_original_code(addr + 5, buf, 4) == NM_OK);
+    CHECK(std::memcmp(buf, pristine + 5, 4) == 0);
+    // Entirely after the patch: plain live read.
+    CHECK(nm_read_original_code(addr + 15, buf, 4) == NM_OK);
+    CHECK(std::memcmp(buf, pristine + 15, 4) == 0);
+
+    CHECK(nm_remove_hook(h) == NM_OK);
+    std::memset(buf, 0, sizeof(buf));
+    CHECK(nm_read_original_code(addr, buf, sizeof(buf)) == NM_OK);
+    CHECK(std::memcmp(buf, pristine, sizeof(buf)) == 0);
+    // After removal there is no stale overlay: a live change reads back as-is.
+    code[0] = 0xCCu;
+    CHECK(nm_read_original_code(addr, buf, 1) == NM_OK);
+    CHECK(buf[0] == 0xCCu);
+    code[0] = 0x90u;
+
+    CHECK(nm_shutdown() == NM_OK);
+    HookEngine::free_exec_page(code_page, 4096);
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {
         if (test_abi_080_overlay_runtime() != 0) return 1;
@@ -4898,6 +4962,7 @@ int main(int argc, char** argv) {
     if (test_object_type_path_and_slot_guards() != 0) return 1;
     if (test_abi_070_area_transition_alloc_life_and_quest_flags() != 0) return 1;
     if (test_abi_080_overlay_runtime() != 0) return 1;
+    if (test_read_original_code_under_hooks() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

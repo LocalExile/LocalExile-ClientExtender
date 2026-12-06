@@ -1403,6 +1403,10 @@ NM_API nm_status_t NM_CALL nm_get_host_info(nm_host_info_t* out_info);
 NM_API nm_status_t NM_CALL nm_lookup_symbol(const char* name, nm_symbol_info_t* out_symbol);
 NM_API nm_status_t NM_CALL nm_get_symbol_at(uint32_t index, nm_symbol_info_t* out_symbol);
 NM_API nm_status_t NM_CALL nm_verify_bytes(uint64_t address, const char* expected_bytes_hex);
+/* Reads length bytes at address as they were before any installed inline hook patched them
+ * (live bytes elsewhere). Export only, not an ABI table slot: hosts resolve it by name and fall
+ * back to a live read when it is missing. */
+NM_API nm_status_t NM_CALL nm_read_original_code(uint64_t address, void* buffer, size_t length);
 
 NM_API nm_status_t NM_CALL nm_install_inline_hook(
     const char*       symbol_name,
