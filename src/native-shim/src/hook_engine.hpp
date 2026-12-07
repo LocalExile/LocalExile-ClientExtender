@@ -49,6 +49,8 @@ inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends wit
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
 inline std::atomic<int>      fail_move_after{-1};    // moving a thread fails once this many were moved (-1: never)
 inline std::atomic<uint32_t> hidden_tid{0};          // the thread walk skips this thread, as if created after it
+inline std::atomic<bool>     assume_shadow_stack{false}; // treat the process as enforcing CET shadow stacks
+inline std::atomic<bool>     assume_far_trampoline{false}; // treat the trampoline as out of reach of a 5-byte jump
 inline std::atomic<uint64_t> threads_relocated{0};   // threads moved out of / back into the rewritten bytes
 inline std::atomic<uint64_t> last_freeze_ns{0};      // end of freeze (all suspended) to resume, last rewrite
 inline std::atomic<uint32_t> last_frozen_threads{0}; // threads suspended, last rewrite
@@ -67,6 +69,10 @@ public:
     // detour the moment the jump is linked, so pass the storage the detour reads (e.g. a HookOriginal slot).
     // None of the install/remove functions throw; allocation failures return NM_ERR_ALLOC_FAILED with nothing live.
     // The first inline hook on a target rewrites its prologue with the other threads frozen (see patch_prologue).
+    // When the 14-byte jump would overwrite a call, a 5-byte jump to a hop next to the trampoline is used so that the
+    // call's return address stays outside the overwritten bytes (see classify_prologue_calls). If that is not possible
+    // (an indirect call, a call followed by other overwritten instructions, a call into the overwritten bytes, CET
+    // shadow stacks, no trampoline within a 5-byte jump) the 14-byte jump is used with the call relocated as a real call, and a warning is logged.
     // NM_ERR_INVALID_ARG when the prologue cannot be relocated;
     // NM_ERR_ALLOC_FAILED when the rewrite fails (out of memory, VirtualProtect, a thread that cannot be frozen).
     nm_status_t install_inline(
@@ -111,6 +117,7 @@ public:
     void     sweep_retired_now(bool force_quiescent = true);
 
     static constexpr size_t kAbsJumpSize = 14; // FF 25 00 00 00 00 <u64 target>
+    static constexpr size_t kRelJumpSize = 5;  // E9 <rel32>, used when the 14-byte jump would overwrite a call
 
     // Full C++20 x86-64 instruction decoder & length calculator (returns length=0 on invalid/truncated).
     static DecodedX64Insn decode_x64_insn(const uint8_t* code, size_t max_len);
@@ -118,14 +125,30 @@ public:
     // Computes whole-instruction stolen length >= min_len. Returns 0 if an invalid instruction is hit!
     static size_t compute_stolen_length(const uint8_t* code, size_t min_len = kAbsJumpSize);
 
+    // Calls among the whole instructions in code[0..len). A thread inside a callee has a return address just past the
+    // call: an inline hook must not overwrite that address, and no stack is ever scanned to move it.
+    enum class PrologueCalls {
+        None,
+        FinalRelCall, // a single E8 call, the last instruction: its return address is code + len, not overwritten
+        Unsafe,       // an indirect call (FF /2, FF /3), an E8 before the last instruction, an E8 that calls back into code[0..len), or undecodable bytes
+    };
+    static PrologueCalls classify_prologue_calls(const uint8_t* code, size_t len);
+
+    // Whether this process enforces hardware (CET) user shadow stacks, under which a return to an address that no call
+    // pushed faults (GetProcessMitigationPolicy). False before Windows 10 2004 and off Windows.
+    static bool user_shadow_stack_enabled();
+
     // Relocates stolen x64 instructions from `orig_base` to `tramp_base` + appends tail jump back.
+    // With final_call_returns_to_original, a final E8 call is emitted as push(original return address) + jmp, so the
+    // callee returns into the original code after the stolen bytes and the trampoline is never on a call stack.
     static bool relocate_instructions(
         uint64_t              orig_base,
         const uint8_t*        orig_code,
         size_t                stolen_len,
         uint64_t              tramp_base,
         std::vector<uint8_t>& out_bytes,
-        std::vector<std::pair<uint16_t, uint16_t>>* out_insn_map = nullptr); // (orig offset, trampoline offset) per insn
+        std::vector<std::pair<uint16_t, uint16_t>>* out_insn_map = nullptr, // (orig offset, trampoline offset) per insn
+        bool                  final_call_returns_to_original = false);
 
     static void* alloc_exec_page(size_t size);
     static void* alloc_exec_near(uint64_t target_address, size_t size);
@@ -228,11 +251,12 @@ private:
     // (access denied), suspended (unless it is terminating) or inspected; the reason is logged. A thread created while
     // the others are being frozen is frozen too if it is in the kernel's last thread list; one created after that
     // (from another process, or finished by a thread caught inside NtCreateThreadEx) is not, but it starts far from
-    // the target. Only instruction pointers are relocated, never return addresses: a thread
-    // that is inside a call made from the overwritten bytes (a call in the first 14 bytes of the target) at the
-    // moment of the rewrite returns into the new jump (install) or into the retired trampoline, which is freed after
-    // its grace period (removal). Pre-existing limit, shared with MinHook. It also cannot rule out a deadlock with
-    // another in-process hooking library (e.g. MinHook in an overlay) freezing threads at the same moment.
+    // the target. Only instruction pointers are relocated, never return addresses; the install avoids overwriting a
+    // call's return address where it can (see install_inline). Where it cannot, a thread that is inside a call made
+    // from the overwritten bytes at the moment of the rewrite returns into the new jump (install) or into the retired
+    // trampoline, which is freed after its grace period (removal), as before; MinHook shares that limit. It also cannot
+    // rule out a deadlock with another in-process hooking library (e.g. MinHook in an overlay) freezing threads at the
+    // same moment.
     static bool     patch_prologue(const TargetChain* chain, const uint8_t* bytes, bool installing) noexcept;
     static void*    build_dispatcher_stub(TargetChain* chain, size_t& out_size);
     static void     dispatch_chain_body(TargetChain* chain, nm_hook_context_t* ctx);

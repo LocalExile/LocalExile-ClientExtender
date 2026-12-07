@@ -3138,19 +3138,39 @@ int test_inline_hook_prologue_rewrite_under_load() {
     return 0;
 }
 
-#if defined(_WIN32)
 namespace {
-std::atomic<uintptr_t> g_callee_ret{0};
-void*                  g_call_slot = nullptr;
+std::atomic<int>  g_callee_block{0};
+std::atomic<int>  g_callee_entered{0};
+void*             g_call_slot = nullptr;
 
-NM_NOINLINE int NM_CALL record_ret_add7(int x) {
-    g_callee_ret.store(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+NM_NOINLINE int NM_CALL blocking_add7(int x) {
+    g_callee_entered.fetch_add(1);
+    while (g_callee_block.load() != 0) std::this_thread::yield();
     return x + 7;
 }
 
 int NM_CALL call_prologue_detour(int x) {
     const auto tramp = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_call_slot).load(std::memory_order_acquire));
     return tramp ? tramp(x) + 1000 : -1;
+}
+
+// Runs target(10) on a new thread and waits until it is blocked inside blocking_add7.
+std::thread call_and_block(TailCheckFn target, int& result) {
+    const int entered = g_callee_entered.load();
+    g_callee_block.store(1);
+    std::thread t([target, &result] { result = target(10); });
+    while (g_callee_entered.load() == entered) std::this_thread::yield();
+    return t;
+}
+} // namespace
+
+#if defined(_WIN32)
+namespace {
+std::atomic<uintptr_t> g_callee_ret{0};
+
+NM_NOINLINE int NM_CALL record_ret_add7(int x) {
+    g_callee_ret.store(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+    return x + 7;
 }
 
 DWORD WINAPI never_run_thread(void*) {
@@ -3184,11 +3204,11 @@ DWORD64 rip_of(HANDLE t) {
 } // namespace
 #endif
 
-// A target whose first 14 bytes contain a call is hooked as on main: the 14-byte jump overwrites the call, which is
-// relocated into the trampoline. A thread suspended on that call must be moved into the trampoline on install and
+// When the 5-byte jump cannot be used (here: CET shadow stacks assumed) a target whose first 14 bytes contain a call is
+// hooked as on main: the 14-byte jump overwrites the call, which is relocated into the trampoline. A thread suspended on that call must be moved into the trampoline on install and
 // back onto the original call on removal, and then run correctly. (A thread already *inside* the callee cannot be
 // moved: known limit, see patch_prologue.)
-int test_inline_hook_call_in_prologue_relocates_threads() {
+int test_inline_hook_call_in_prologue_fallback_relocates_threads() {
 #if defined(_WIN32)
     using nativemods::HookEngine;
     auto* code = static_cast<uint8_t*>(
@@ -3219,8 +3239,11 @@ int test_inline_hook_call_in_prologue_relocates_threads() {
 
     HookEngine engine;
     nm_hook_handle_t h = NM_HOOK_INVALID;
-    CHECK(engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&call_prologue_detour), &g_call_slot, &h) ==
-          NM_OK);
+    nativemods::hook_test::assume_shadow_stack.store(true);
+    const nm_status_t st = engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&call_prologue_detour),
+                                                 &g_call_slot, &h);
+    nativemods::hook_test::assume_shadow_stack.store(false);
+    CHECK(st == NM_OK);
     CHECK(code[0] == 0xFFu && code[1] == 0x25u); // the 14-byte jump, as on main
     const DWORD64 a_rip = rip_of(a);
     CHECK(a_rip != on_call && a_rip != 0);
@@ -3246,6 +3269,153 @@ int test_inline_hook_call_in_prologue_relocates_threads() {
     CHECK(target(10) == 17);
     HookEngine::free_exec_page(code, 4096);
 #endif
+    ++g_tests_passed;
+    return 0;
+}
+
+// A thread inside a call made from the bytes a hook overwrites returns just past that call. The hook then overwrites
+// only up to the end of the call (5-byte jump to a hop) so that return address keeps its original instruction, and the
+// trampoline's copy of the call returns to the original code too. A thread is held inside the callee across install
+// and across removal; both must return the right value.
+int test_inline_hook_call_in_prologue_keeps_return_addresses() {
+    using nativemods::HookEngine;
+    using Calls = HookEngine::PrologueCalls;
+    const uint8_t call_rel[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0};
+    const uint8_t call_rel_mid[] = {0xE8, 0, 0, 0, 0, 0x90};
+    const uint8_t call_rip[] = {0xFF, 0x15, 0, 0, 0, 0};
+    const uint8_t call_reg[] = {0xFF, 0xD0};
+    const uint8_t call_far[] = {0xFF, 0x1D, 0, 0, 0, 0};
+    const uint8_t jmp_rip[] = {0xFF, 0x25, 0, 0, 0, 0};
+    const uint8_t push_rbx_sub[] = {0x53, 0x48, 0x83, 0xEC, 0x20, 0xFF, 0xC0}; // push rbx; sub rsp, 32; inc eax
+    CHECK(HookEngine::classify_prologue_calls(call_rel, sizeof(call_rel)) == Calls::FinalRelCall);
+    CHECK(HookEngine::classify_prologue_calls(call_rel_mid, sizeof(call_rel_mid)) == Calls::Unsafe);
+    CHECK(HookEngine::classify_prologue_calls(call_rip, sizeof(call_rip)) == Calls::Unsafe);
+    CHECK(HookEngine::classify_prologue_calls(call_reg, sizeof(call_reg)) == Calls::Unsafe);
+    CHECK(HookEngine::classify_prologue_calls(call_far, sizeof(call_far)) == Calls::Unsafe);
+    CHECK(HookEngine::classify_prologue_calls(jmp_rip, sizeof(jmp_rip)) == Calls::None);
+    CHECK(HookEngine::classify_prologue_calls(push_rbx_sub, sizeof(push_rbx_sub)) == Calls::None);
+    const uint8_t call_into_stolen[] = {0x90, 0xE8, 0xFA, 0xFF, 0xFF, 0xFF};  // nop ; call <the nop>
+    const uint8_t call_just_before[] = {0x90, 0xE8, 0xF9, 0xFF, 0xFF, 0xFF};  // nop ; call <target - 1>
+    CHECK(HookEngine::classify_prologue_calls(call_into_stolen, sizeof(call_into_stolen)) == Calls::Unsafe);
+    CHECK(HookEngine::classify_prologue_calls(call_just_before, sizeof(call_just_before)) == Calls::FinalRelCall);
+
+    if (HookEngine::user_shadow_stack_enabled()) {
+        // Every call-in-prologue install falls back to the 14-byte jump when shadow stacks are enforced.
+        std::printf("  SKIP emulated call: user shadow stacks enforced for this process\n");
+        ++g_tests_passed;
+        return 0;
+    }
+    // target: sub rsp, 0x28 ; call blocking_add7 ; add rsp, 0x28 ; ret  (the first argument passes through)
+    // The 14-byte jump would overwrite the call and its return address (offset 9); the 5-byte one stops at 9.
+    auto* code = static_cast<uint8_t*>(
+        HookEngine::alloc_exec_near(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&blocking_add7)), 4096));
+    CHECK(code != nullptr);
+    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(&blocking_add7)) -
+                        static_cast<int64_t>(reinterpret_cast<uintptr_t>(code + 9));
+    CHECK(rel >= INT32_MIN && rel <= INT32_MAX);
+    std::memset(code, 0xCC, 64);
+    const uint8_t body[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+    std::memcpy(code, body, sizeof(body));
+    const int32_t rel32 = static_cast<int32_t>(rel);
+    std::memcpy(code + 5, &rel32, 4);
+#if defined(_WIN32)
+    FlushInstructionCache(GetCurrentProcess(), code, 4096);
+#else
+    __builtin___clear_cache(reinterpret_cast<char*>(code), reinterpret_cast<char*>(code) + 4096);
+#endif
+    const auto target = reinterpret_cast<TailCheckFn>(code);
+    const uint64_t target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code));
+    CHECK(target(10) == 17);
+
+    HookEngine engine;
+    int held_result = 0;
+    std::thread held = call_and_block(target, held_result);
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    const nm_status_t st = engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&call_prologue_detour),
+                                                 &g_call_slot, &h);
+    const bool near_patch = code[0] == 0xE9u && std::memcmp(code + 9, body + 9, sizeof(body) - 9) == 0;
+    g_callee_block.store(0);
+    held.join();
+    CHECK(st == NM_OK);
+    CHECK(near_patch);
+    CHECK(held_result == 17); // returned into the original "add rsp, 0x28 ; ret", not into the new jump
+    CHECK(target(10) == 1017); // detour -> trampoline -> emulated call -> original code after the call
+
+    held = call_and_block(target, held_result); // now inside blocking_add7, called from the trampoline
+    CHECK(engine.remove(h) == NM_OK);
+    CHECK(std::memcmp(code, body, 5) == 0 && code[5] == static_cast<uint8_t>(rel32 & 0xFF));
+    // Free the trampoline now: the held thread's return address must be in the original code, not in the trampoline.
+    engine.sweep_retired_now();
+    g_callee_block.store(0);
+    held.join();
+    CHECK(held_result == 1017);
+    CHECK(target(10) == 17);
+
+    // An indirect call cannot be emulated: hooked as on main (14-byte jump), and restored on removal. (CET: see
+    // test_inline_hook_call_in_prologue_fallback_relocates_threads.)
+    uint8_t before[14];
+    std::memcpy(before, code, sizeof(before));
+    code[4] = 0xFF; code[5] = 0x15; // call [rip + rel32] (never executed)
+    uint8_t indirect[14];
+    std::memcpy(indirect, code, sizeof(indirect));
+    CHECK(engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&call_prologue_detour), &g_call_slot, &h) ==
+          NM_OK);
+    CHECK(code[0] == 0xFFu && code[1] == 0x25u);
+    CHECK(engine.remove(h) == NM_OK);
+    CHECK(std::memcmp(code, indirect, sizeof(indirect)) == 0);
+    code[4] = before[4]; code[5] = before[5];
+
+    // No trampoline within reach of the 5-byte jump: hooked as on main, the call relocated as a real call.
+    nativemods::hook_test::assume_far_trampoline.store(true);
+    const nm_status_t st_far = engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&call_prologue_detour),
+                                                     &g_call_slot, &h);
+    nativemods::hook_test::assume_far_trampoline.store(false);
+    CHECK(st_far == NM_OK);
+    CHECK(code[0] == 0xFFu && code[1] == 0x25u);
+    CHECK(target(10) == 1017);
+    CHECK(engine.remove(h) == NM_OK);
+    CHECK(std::memcmp(code, before, sizeof(before)) == 0);
+    CHECK(target(10) == 17);
+
+    // The call starts at byte 5: the 5-byte jump stops before it, no copy of the call is made, and the trampoline jumps
+    // back onto the original call. target: push rbx ; sub rsp, 0x20 ; call blocking_add7 ; add rsp, 0x20 ; pop rbx ; ret
+    const uint8_t late_body[] = {0x53, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3};
+    const int64_t late_rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(&blocking_add7)) -
+                             static_cast<int64_t>(reinterpret_cast<uintptr_t>(code + 10));
+    CHECK(late_rel >= INT32_MIN && late_rel <= INT32_MAX);
+    std::memset(code, 0xCC, 64);
+    std::memcpy(code, late_body, sizeof(late_body));
+    const int32_t late_rel32 = static_cast<int32_t>(late_rel);
+    std::memcpy(code + 6, &late_rel32, 4);
+    uint8_t late_original[sizeof(late_body)];
+    std::memcpy(late_original, code, sizeof(late_original));
+#if defined(_WIN32)
+    FlushInstructionCache(GetCurrentProcess(), code, 4096);
+#else
+    __builtin___clear_cache(reinterpret_cast<char*>(code), reinterpret_cast<char*>(code) + 4096);
+#endif
+    CHECK(target(10) == 17);
+    held = call_and_block(target, held_result);
+    const nm_status_t st_late = engine.install_inline(target_addr, nullptr,
+                                                      reinterpret_cast<void*>(&call_prologue_detour), &g_call_slot, &h);
+    const bool late_patch = code[0] == 0xE9u && std::memcmp(code + 5, late_original + 5, sizeof(late_original) - 5) == 0;
+    g_callee_block.store(0);
+    held.join();
+    CHECK(st_late == NM_OK);
+    CHECK(late_patch);
+    CHECK(held_result == 17);
+    CHECK(target(10) == 1017); // detour -> trampoline (push, sub) -> jump back onto the original call
+    held = call_and_block(target, held_result);
+    CHECK(engine.remove(h) == NM_OK);
+    CHECK(std::memcmp(code, late_original, sizeof(late_original)) == 0);
+    engine.sweep_retired_now();
+    g_callee_block.store(0);
+    held.join();
+    CHECK(held_result == 1017);
+    CHECK(target(10) == 17);
+
+    engine.sweep_retired_now();
+    HookEngine::free_exec_page(code, 4096);
     ++g_tests_passed;
     return 0;
 }
@@ -5741,9 +5911,67 @@ int test_abi_080_overlay_runtime() {
     return 0;
 }
 
+#if defined(_WIN32)
+// Child mode of test_user_shadow_stack_lookup: 10 + 2 if a shadow stack is active (RDSSP, a no-op reading 0 without
+// CET) + 1 if HookEngine::user_shadow_stack_enabled() reports it.
+int shadow_stack_probe() {
+    uint64_t ssp = 0;
+    __asm__ volatile("rdsspq %0" : "+r"(ssp));
+    return 10 + (ssp != 0 ? 2 : 0) + (nativemods::HookEngine::user_shadow_stack_enabled() ? 1 : 0);
+}
+
+// The real policy lookup, not the test override: off in this process, on in a copy of this exe started with user
+// shadow stacks forced on (skipped where the CPU or Windows has none).
+int test_user_shadow_stack_lookup() {
+    uint64_t ssp = 0;
+    __asm__ volatile("rdsspq %0" : "+r"(ssp));
+    CHECK(nativemods::HookEngine::user_shadow_stack_enabled() == (ssp != 0));
+
+    wchar_t exe[MAX_PATH];
+    CHECK(GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0);
+    std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --shadow-stack-probe";
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+    std::vector<uint8_t> attr_buf(attr_size);
+    auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+    CHECK(InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size));
+    // PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_ALWAYS_ON (second DWORD64)
+    DWORD64 policy[2] = {0, DWORD64{1} << 28};
+    CHECK(UpdateProcThreadAttribute(attrs, 0, 0x20007 /* PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY */, policy,
+                                    sizeof(policy), nullptr, nullptr));
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.lpAttributeList = attrs;
+    PROCESS_INFORMATION pi{};
+    const BOOL created = CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                                        nullptr, &si.StartupInfo, &pi);
+    DeleteProcThreadAttributeList(attrs);
+    if (!created) {
+        std::printf("  SKIP shadow stack child: CreateProcess failed (%lu)\n", GetLastError());
+        ++g_tests_passed;
+        return 0;
+    }
+    WaitForSingleObject(pi.hProcess, 30000);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (code == 10) {
+        std::printf("  SKIP shadow stack child: no user shadow stack support\n");
+    } else {
+        CHECK(code == 13); // shadow stack active and reported
+    }
+    ++g_tests_passed;
+    return 0;
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
+#endif
     if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {
         if (test_abi_080_overlay_runtime() != 0) return 1;
         std::printf("OVERLAY C++20 SHIM TEST PASSED!\n");
@@ -5785,7 +6013,11 @@ int main(int argc, char** argv) {
     if (test_hook_publish_before_live() != 0) return 1;
     if (test_inline_hook_trampoline_published_before_live() != 0) return 1;
     if (test_inline_hook_prologue_rewrite_under_load() != 0) return 1;
-    if (test_inline_hook_call_in_prologue_relocates_threads() != 0) return 1;
+    if (test_inline_hook_call_in_prologue_keeps_return_addresses() != 0) return 1;
+    if (test_inline_hook_call_in_prologue_fallback_relocates_threads() != 0) return 1;
+#if defined(_WIN32)
+    if (test_user_shadow_stack_lookup() != 0) return 1;
+#endif
     if (test_prologue_rewrite_failures_leave_target_untouched() != 0) return 1;
     if (test_prologue_rewrite_late_and_unsuspendable_threads() != 0) return 1;
     if (test_prologue_rewrite_freeze_time_with_many_threads() != 0) return 1;

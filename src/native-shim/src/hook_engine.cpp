@@ -669,13 +669,38 @@ size_t HookEngine::compute_stolen_length(const uint8_t* code, size_t min_len) {
     return (offset >= min_len && offset <= kMaxScan) ? offset : 0;
 }
 
+HookEngine::PrologueCalls HookEngine::classify_prologue_calls(const uint8_t* code, size_t len) {
+    PrologueCalls result = PrologueCalls::None;
+    for (size_t off = 0; off < len;) {
+        const DecodedX64Insn insn = decode_x64_insn(code + off, len - off);
+        if (insn.length == 0) return PrologueCalls::Unsafe;
+        if (!insn.is_0f) {
+            const uint8_t op = insn.opcode_byte1;
+            const uint8_t reg = insn.has_modrm ? static_cast<uint8_t>((code[off + insn.modrm_offset] >> 3) & 7u) : 0u;
+            if (op == 0xFFu && insn.has_modrm && (reg == 2u || reg == 3u)) return PrologueCalls::Unsafe;
+            if (op == 0xE8u) {
+                if (off + insn.length != len) return PrologueCalls::Unsafe;
+                int32_t rel = 0;
+                std::memcpy(&rel, code + len - 4, sizeof(rel));
+                if (rel < 0 && static_cast<uint64_t>(-static_cast<int64_t>(rel)) <= len) {
+                    return PrologueCalls::Unsafe; // calls back into the overwritten bytes
+                }
+                result = PrologueCalls::FinalRelCall;
+            }
+        }
+        off += insn.length;
+    }
+    return result;
+}
+
 bool HookEngine::relocate_instructions(
     uint64_t              orig_base,
     const uint8_t*        orig_code,
     size_t                stolen_len,
     uint64_t              tramp_base,
     std::vector<uint8_t>& out_bytes,
-    std::vector<std::pair<uint16_t, uint16_t>>* out_insn_map) {
+    std::vector<std::pair<uint16_t, uint16_t>>* out_insn_map,
+    bool                  final_call_returns_to_original) {
     out_bytes.clear();
     if (out_insn_map) out_insn_map->clear();
     if (!orig_code || stolen_len == 0) return false;
@@ -783,7 +808,28 @@ bool HookEngine::relocate_instructions(
                 : si.abs_target;
             const uint8_t op = si.dec.opcode_byte1;
 
-            if (op == 0xE8u) {
+            if (op == 0xE8u && final_call_returns_to_original && idx + 1 == insns.size()) {
+                // lea rsp, [rsp-8] ; mov dword [rsp], lo ; mov dword [rsp+4], hi ; jmp target. The callee returns to
+                // the original instruction after the call, which the hook does not overwrite; leaves flags alone.
+                if (internal_insn) return false;
+                const uint64_t ret_addr = orig_ip + si.dec.length;
+                const int64_t rel32 = static_cast<int64_t>(target) - static_cast<int64_t>(tramp_ip + 20 + 5);
+                if (write_output) {
+                    const uint8_t push_ret[] = {0x48, 0x8D, 0x64, 0x24, 0xF8, 0xC7, 0x04, 0x24};
+                    out_bytes.insert(out_bytes.end(), push_ret, push_ret + sizeof(push_ret));
+                    emit_u32(out_bytes, static_cast<uint32_t>(ret_addr));
+                    const uint8_t hi_prefix[] = {0xC7, 0x44, 0x24, 0x04};
+                    out_bytes.insert(out_bytes.end(), hi_prefix, hi_prefix + sizeof(hi_prefix));
+                    emit_u32(out_bytes, static_cast<uint32_t>(ret_addr >> 32));
+                    if (fits_i32(rel32)) {
+                        out_bytes.push_back(0xE9u);
+                        emit_u32(out_bytes, static_cast<uint32_t>(static_cast<int32_t>(rel32)));
+                    } else {
+                        emit_jmp_abs64(out_bytes, target);
+                    }
+                }
+                cursor += 20 + (fits_i32(rel32) ? 5 : 14);
+            } else if (op == 0xE8u) {
                 const int64_t rel32 = static_cast<int64_t>(target) - static_cast<int64_t>(tramp_ip + 5);
                 if (force_near || fits_i32(rel32)) {
                     if (write_output) {
@@ -1892,6 +1938,21 @@ void HookEngine::free_chain_pages(TargetChain* chain) {
     }
 }
 
+bool HookEngine::user_shadow_stack_enabled() {
+#if defined(_WIN32)
+    // Resolved at run time: Windows 8+ only, and MinGW's default _WIN32_WINNT does not declare it.
+    using GetPolicyFn = BOOL(WINAPI*)(HANDLE, int, PVOID, SIZE_T);
+    constexpr int kProcessUserShadowStackPolicy = 15; // PROCESS_MITIGATION_POLICY::ProcessUserShadowStackPolicy
+    const auto get_policy = reinterpret_cast<GetPolicyFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcessMitigationPolicy")));
+    DWORD flags = 0; // bit 0: EnableUserShadowStack
+    if (get_policy && get_policy(GetCurrentProcess(), kProcessUserShadowStackPolicy, &flags, sizeof(flags))) {
+        return (flags & 1u) != 0;
+    }
+#endif
+    return false; // older Windows has no user shadow stacks
+}
+
 HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
     uint64_t    target_address,
     const char* expected_bytes_hex,
@@ -1951,15 +2012,55 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
     }
 
     auto* target_ptr = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(target_address));
-    const size_t stolen_len = compute_stolen_length(target_ptr, kAbsJumpSize);
+    size_t stolen_len = compute_stolen_length(target_ptr, kAbsJumpSize);
     if (stolen_len < kAbsJumpSize) {
         out_status = NM_ERR_INVALID_ARG;
         return nullptr;
     }
-
+    // A thread inside a call made from the overwritten bytes returns just past that call; if the hook overwrote that
+    // address the thread would resume in the middle of the new jump. Return addresses on other stacks cannot be found
+    // reliably, so instead the hook overwrites fewer bytes (5-byte jump) and the relocated call returns to the
+    // original code (see relocate_instructions), leaving every return address valid. When that is not possible
+    // (indirect or non-final call, CET shadow stacks under which the emulated call's return faults, no trampoline
+    // within rel32 reach) the hook is installed as before this change: 14-byte jump, call relocated as a real call.
     constexpr size_t kTrampPageSize = 4096;
     constexpr size_t kHeadStubSize = 4096;
+    bool near_jump = false;
+    const char* fallback = nullptr;
+    if (classify_prologue_calls(target_ptr, stolen_len) != PrologueCalls::None) {
+        const size_t near_len = compute_stolen_length(target_ptr, kRelJumpSize);
+        const PrologueCalls calls = near_len >= kRelJumpSize ? classify_prologue_calls(target_ptr, near_len)
+                                                             : PrologueCalls::Unsafe;
+        if (calls == PrologueCalls::Unsafe) {
+            fallback = "an indirect call, a call before other instructions or a call into the overwritten bytes";
+        } else if (calls == PrologueCalls::FinalRelCall &&
+                   (hook_test::assume_shadow_stack.load(std::memory_order_relaxed) || user_shadow_stack_enabled())) {
+            fallback = "a call and the process enforces CET shadow stacks";
+        } else {
+            near_jump = true;
+            stolen_len = near_len;
+        }
+    }
+
     void* tramp = alloc_exec_near(target_address, kTrampPageSize);
+    if (tramp && near_jump &&
+        (hook_test::assume_far_trampoline.load(std::memory_order_relaxed) ||
+         !fits_i32(static_cast<int64_t>(reinterpret_cast<uintptr_t>(tramp)) - static_cast<int64_t>(target_address + kRelJumpSize)) ||
+        !fits_i32(static_cast<int64_t>(reinterpret_cast<uintptr_t>(tramp) + kTrampPageSize) -
+                  static_cast<int64_t>(target_address + kRelJumpSize)))) {
+        near_jump = false;
+        stolen_len = compute_stolen_length(target_ptr, kAbsJumpSize);
+        fallback = "a call and no trampoline is within reach of a 5-byte jump";
+    }
+    if (fallback && tramp) {
+        try {
+            logger_logf("WARN",
+                        "[HOOK] Inline hook at 0x%llX overwrites %s; a thread inside that call while the hook is "
+                        "installed or removed may crash",
+                        static_cast<unsigned long long>(target_address), fallback);
+        } catch (...) {
+        }
+    }
     if (!tramp) {
         out_status = NM_ERR_ALLOC_FAILED;
         return nullptr;
@@ -1967,6 +2068,7 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
 
     // Everything that can fail or throw happens before the target is patched, and is undone here.
     void*        head_stub = nullptr;
+    uint8_t*     hop = nullptr;
     TargetChain* chain = nullptr;
     bool         mapped = false;
     auto fail = [&]() -> TargetChain* {
@@ -1988,8 +2090,9 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
                 stolen_len,
                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tramp)),
                 relocated,
-                &insn_map) ||
-            relocated.size() > kTrampPageSize) {
+                &insn_map,
+                near_jump) ||
+            relocated.size() > kTrampPageSize - 16 - kAbsJumpSize) {
             return fail();
         }
         // The trailing jump back maps to the first byte after the stolen prologue.
@@ -2009,6 +2112,16 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
         emit_aligned_indirect_jmp_x64(
             static_cast<uint8_t*>(head_stub),
             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tramp)));
+        if (near_jump) {
+            // The 5-byte jump at the target reaches this hop after the relocated code, which jumps to head_stub.
+            hop = static_cast<uint8_t*>(tramp) + ((relocated.size() + 15u) & ~size_t{15});
+            emit_abs_jmp_x64(hop, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
+#if defined(_WIN32)
+            FlushInstructionCache(GetCurrentProcess(), hop, kAbsJumpSize);
+#else
+            __builtin___clear_cache(reinterpret_cast<char*>(hop), reinterpret_cast<char*>(hop) + kAbsJumpSize);
+#endif
+        }
 
         chain = new TargetChain();
         chain->kind = NM_HOOK_INLINE_DETOUR;
@@ -2028,14 +2141,22 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
         return fail();
     }
 
-    // Patch target: 14-byte abs jump to head_stub + NOP padding. head_stub leads to the trampoline, so the
-    // target behaves as before until a hook is linked.
+    // Patch target: a jump to head_stub (14-byte abs, or 5-byte rel32 via the hop) + NOP padding. head_stub leads to
+    // the trampoline, so the target behaves as before until a hook is linked.
     uint8_t patch[64];
     if (stolen_len > sizeof(patch)) {
         return fail(); // unreachable: compute_stolen_length returns at most 64
     }
     std::memset(patch, 0x90, sizeof(patch));
-    emit_abs_jmp_x64(patch, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
+    if (near_jump) {
+        const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(hop)) -
+                            static_cast<int64_t>(target_address + kRelJumpSize);
+        patch[0] = 0xE9u;
+        const int32_t rel32 = static_cast<int32_t>(rel); // in range: checked against the whole page above
+        std::memcpy(patch + 1, &rel32, sizeof(rel32));
+    } else {
+        emit_abs_jmp_x64(patch, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
+    }
     if (!patch_prologue(chain, patch, true)) {
         return fail();
     }
