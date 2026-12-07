@@ -203,7 +203,7 @@ await session.Phase4.RegisterStashAffinityRouteAsync(new ServerStashAffinityRout
 await session.Phase4.CreateItemGridAsync("my_win", "body", "relic_grid", new UiItemGridOptions(6, 6, 48f, 2f), ct);
 await session.Phase4.SetGridItemAsync("my_win", "relic_grid", new ServerGridItem("relic-1", Col: 0, Row: 0, Width: 2, Height: 2, Title: "Aether Relic"), ct);
 
-// 3. 3D world-positioned audio, live entity VFX (.ot metadata path) & opt-in u32 stack extension (> 65,535 stacks):
+// 3. 3D world-positioned audio, live entity VFX (.ot metadata path; in 1.6.0 PlayEffect also supports .ao/.epk via world.effect_task_vtable while SpawnClientObject remains .ot-only) & opt-in u32 stack extension (> 65,535 stacks):
 AudioChannelHandle hum = await session.Phase4.PlaySoundAtPositionAsync(
     "Audio/Mods/MyLeague/hum.ogg", x: 100f, y: 200f, z: 0f, volume: 0.85f, maxDistance: 900f, loop: true, cancellationToken: ct);
 await session.Ui.PlayEffectAsync(entityId, "Metadata/Effects/Mods/MyLeague/Burst.ot", ct);
