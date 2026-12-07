@@ -14,7 +14,7 @@ public sealed class ToastService : IToastService, IDisposable
     public const string OverlayVirtualPath = "Metadata/UI/Mods/NativeMods/ToastOverlay.ui";
 
     private const int MaxSupportedSlots = 8;
-    private const float OverlayHeight = 440f;
+    private const int DefaultMaxVisibleToasts = 5;
     private const float CardHeight = 88f; // title line + two body lines; a wrapped body overlapped the title at 62
     private const float CardStride = 94f;
 
@@ -42,7 +42,7 @@ public sealed class ToastService : IToastService, IDisposable
     private ISlotAttachment? _slotAttachment;
     private IUiWindow? _fallbackWindow;
     private long _nextToastId;
-    private int _maxVisibleToasts = 5;
+    private int _maxVisibleToasts = DefaultMaxVisibleToasts;
     private TimeSpan _defaultDuration = TimeSpan.FromSeconds(4);
     private bool _disposed;
 
@@ -86,10 +86,17 @@ public sealed class ToastService : IToastService, IDisposable
         set
         {
             int clamped = Math.Clamp(value, 1, MaxSupportedSlots);
-            Volatile.Write(ref _maxVisibleToasts, clamped);
+            int previous = Interlocked.Exchange(ref _maxVisibleToasts, clamped);
             lock (_gate)
             {
                 PromoteQueuedLocked();
+            }
+
+            if (previous != clamped && (_slotAttachment is not null || _fallbackWindow is not null))
+            {
+                // Remount so the slot reserves the new overlay height.
+                TeardownOverlay();
+                EnsureOverlayMounted();
             }
 
             SyncOverlayVisuals();
@@ -313,12 +320,13 @@ public sealed class ToastService : IToastService, IDisposable
                 ScreenSlot.HudTopRight,
                 "nativemods_toasts",
                 OverlayVirtualPath,
-                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: OverlayHeight, Spacing: 8f));
+                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: OverlayHeight(MaxVisibleToasts), Spacing: 8f));
         }
 
         if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))
         {
             _fallbackWindow = _ui.Load(OverlayVirtualPath, "nativemods_toasts_overlay");
+            _fallbackWindow.SetSize(360f, OverlayHeight(MaxVisibleToasts));
         }
         else if (_slotAttachment.Control is not null && _fallbackWindow is { IsOpen: true })
         {
@@ -342,6 +350,8 @@ public sealed class ToastService : IToastService, IDisposable
 
         ToastMessage[] snapshot = ActiveToasts.ToArray();
         root.Visible = snapshot.Length > 0;
+        int maxVisible = MaxVisibleToasts;
+        float overlayHeight = OverlayHeight(maxVisible);
 
         for (int i = 0; i < MaxSupportedSlots; i++)
         {
@@ -351,12 +361,13 @@ public sealed class ToastService : IToastService, IDisposable
                 continue;
             }
 
-            if (i < snapshot.Length)
+            // Toasts left active after MaxVisibleToasts was lowered stay hidden so no card hangs below the overlay.
+            if (i < snapshot.Length && i < maxVisible)
             {
                 ToastMessage toast = snapshot[i];
                 card.Visible = true;
                 // The game positions a child by its offset from the parent's centre, not by its top-left corner.
-                card.SetPosition(0f, (i * CardStride) - ((OverlayHeight - CardHeight) / 2f));
+                card.SetPosition(0f, (i * CardStride) - ((overlayHeight - CardHeight) / 2f));
                 if (card.Find<ILabel>("title") is { } titleLabel)
                 {
                     titleLabel.Text = toast.Title;
@@ -387,6 +398,9 @@ public sealed class ToastService : IToastService, IDisposable
         _fallbackWindow = null;
     }
 
+    /// <summary>Height of an overlay that fits <paramref name="cards"/> cards, with no gap below the last one.</summary>
+    internal static float OverlayHeight(int cards) => (cards * CardStride) - (CardStride - CardHeight);
+
     private static string GetSeverityColor(ToastSeverity severity) => severity switch
     {
         ToastSeverity.Success => "rgb(130, 230, 140)",
@@ -405,7 +419,7 @@ public sealed class ToastService : IToastService, IDisposable
         sb.AppendLine();
         sb.AppendLine("begin Frame");
         sb.AppendLine("  id = nativemods_toasts_root;");
-        sb.AppendLine("  size = 360, 544;");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  size = 360, {OverlayHeight(DefaultMaxVisibleToasts)};"));
         sb.AppendLine("  visible = false;");
         for (int i = 0; i < MaxSupportedSlots; i++)
         {

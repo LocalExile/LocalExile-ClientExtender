@@ -381,6 +381,7 @@ public sealed class ScreensService : IScreensService, IDisposable
     private readonly INativeBridge _bridge;
     private readonly UiService _ui;
     private readonly FileOverlayService _files;
+    private readonly Action<string, string, string>? _log;
     private readonly Lock _gate = new();
     private readonly List<ManagedSlotAttachment> _slotAttachments = [];
     private readonly List<ManagedLeagueModeRegistration> _leagueModes = [];
@@ -398,11 +399,12 @@ public sealed class ScreensService : IScreensService, IDisposable
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="ScreensService"/>.</summary>
-    public ScreensService(INativeBridge bridge, UiService ui, FileOverlayService files)
+    public ScreensService(INativeBridge bridge, UiService ui, FileOverlayService files, Action<string, string, string>? log = null)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _files = files ?? throw new ArgumentNullException(nameof(files));
+        _log = log;
         _leagueFillSub = _bridge.RegisterLeagueOverlayFilledCallback(HandleLeagueOverlayFilled);
     }
 
@@ -926,7 +928,7 @@ public sealed class ScreensService : IScreensService, IDisposable
                         item.Control.SetSize(rect.Width, rect.Height);
                     }
 
-                    Place(item.Control, slot, rect);
+                    Place(item.Control, item, rect);
                 }
             }
         }
@@ -968,7 +970,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             win.SetSize(rect.Width, rect.Height);
         }
 
-        Place(win, attachment.Slot, rect);
+        Place(win, attachment, rect);
 
         if (attachment.ButtonClickCallback is not null && win.Find<IButton>("btn") is { } button)
         {
@@ -982,18 +984,23 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.IsAttached = true;
     }
 
-    private void Place(IUiControl control, ScreenSlot slot, UiRect rect)
+    private void Place(IUiControl control, ManagedSlotAttachment attachment, UiRect rect)
     {
         // shortcut: only the HUD slot is measured; the panel slots keep their old placement until checked in game.
-        if (slot == ScreenSlot.HudTopRight && control is UiControlNode { NativeControlHandle: not 0 } node)
+        // Raw AttachToControl attachments also use HudTopRight but keep the caller's x, y.
+        if (attachment.Slot == ScreenSlot.HudTopRight && !attachment.IsRawAttachment
+            && control is UiControlNode { NativeControlHandle: not 0 } node)
         {
             control.SetPosition(0f, 0f);
+            _bridge.UpdateNativeUiLayout(node.NativeControlHandle);
             if (_bridge.TryGetNativeUiRect(node.NativeControlHandle, out UiRect centred) && centred.Width > 0f)
             {
                 (float x, float y) = SlotFlowLayoutEngine.HudOffset(rect, centred);
                 control.SetPosition(x, y);
                 return;
             }
+
+            _log?.Invoke("WARN", "screens", $"Could not measure HUD attachment '{attachment.Id}'; placing it at ({rect.X}, {rect.Y}), which may be off-screen.");
         }
 
         control.SetPosition(rect.X, rect.Y);

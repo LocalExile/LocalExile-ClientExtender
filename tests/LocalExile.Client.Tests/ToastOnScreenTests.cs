@@ -1,5 +1,5 @@
-using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host;
+using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk.Engine;
 using Xunit;
@@ -40,8 +40,89 @@ public sealed class ToastOnScreenTests
             Assert.Equal("Fonts.Normal", node.GetProperty("font"));
         }
 
-        // Offsets from the 440-high overlay's centre: card 0 at its top, card 1 one 94 px stride below.
-        Assert.Equal("0, -176", ((UiControlNode)overlay.Find("toast_0")!).GetProperty("location"));
-        Assert.Equal("0, -82", ((UiControlNode)overlay.Find("toast_1")!).GetProperty("location"));
+        // Offsets from the centre of the overlay, which is 464 high for the default 5 cards: card 0 at its top,
+        // card 1 one 94 px stride below.
+        Assert.Equal("360, 464", ((UiControlNode)overlay).GetProperty("size"));
+        Assert.Equal("0, -188", ((UiControlNode)overlay.Find("toast_0")!).GetProperty("location"));
+        Assert.Equal("0, -94", ((UiControlNode)overlay.Find("toast_1")!).GetProperty("location"));
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(8)]
+    public void Every_visible_toast_card_fits_inside_the_hud_overlay(int maxVisible)
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        EnterInGame(bridge, host);
+
+        host.Toasts.MaxVisibleToasts = maxVisible;
+        for (int i = 0; i < maxVisible; i++)
+        {
+            host.Toasts.Show($"Toast {i}", "body");
+        }
+
+        host.TickFrame();
+
+        ISlotAttachment slot = Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight));
+        Assert.Same(slot.Control, host.Toasts.OverlayControl);
+        float overlayHeight = slot.ComputedRect.Height;
+        var last = (UiControlNode)host.Toasts.OverlayControl!.Find($"toast_{maxVisible - 1}")!;
+        Assert.True(last.Visible);
+        float centreOffsetY = ParsePair(last.GetProperty("location")!).Y;
+        float cardHeight = ParsePair(last.GetProperty("size")!).Y;
+        float bottom = centreOffsetY + (overlayHeight / 2f) + (cardHeight / 2f);
+        Assert.True(bottom <= overlayHeight, $"card {maxVisible - 1} ends at {bottom}, overlay is {overlayHeight} high");
+    }
+
+    [Fact]
+    public void Raw_attachments_and_panel_slots_keep_their_xy_while_the_hud_slot_gets_the_offset()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        var (_, inv) = EnterInGame(bridge, host);
+
+        using var rawUi = host.FileOverlayService.RegisterVirtualTextFile(
+            "Metadata/UI/Mods/Test/RawBadge.ui",
+            "begin Frame\n  id = \"badge\"\n  size = 120, 40\nend\n");
+        using ISlotAttachment raw = host.Screens.AttachToControl(inv.Handle, "Metadata/UI/Mods/Test/RawBadge.ui", "raw_badge", 15f, 25f);
+        using ISlotAttachment panel = host.Screens.RegisterSlotButton(
+            ScreenSlot.InventoryToolbar, "deposit_all", "Deposit All", () => { }, new SlotAttachmentOptions(Width: 110f, Height: 34f));
+        using ISlotAttachment hud = host.Screens.RegisterSlotButton(
+            ScreenSlot.HudTopRight, "hud_btn", "Hud", () => { }, new SlotAttachmentOptions(Width: 100f, Height: 30f));
+        host.TickFrame();
+
+        // The simulated window reports width 0, so "15, 25" alone can't tell the paths apart: also check it was never measured.
+        var rawNode = (UiControlNode)raw.Control!;
+        Assert.Equal("15, 25", rawNode.GetProperty("location"));
+        Assert.Equal(0, bridge.GetSimulatedNativeUiControlByHandle(rawNode.NativeControlHandle)!.LayoutUpdateCount);
+        Assert.Equal(
+            $"{panel.ComputedRect.X:0.###}, {panel.ComputedRect.Y:0.###}",
+            ((UiControlNode)panel.Control!).GetProperty("location"));
+
+        // The simulated control reports (0, 0, 100, 30) at offset (0, 0), i.e. a 100-wide live HUD.
+        var hudNode = (UiControlNode)hud.Control!;
+        (float x, float y) = SlotFlowLayoutEngine.HudOffset(hud.ComputedRect, new UiRect(0f, 0f, 100f, 30f));
+        Assert.Equal($"{x:0.###}, {y:0.###}", hudNode.GetProperty("location"));
+        Assert.True(bridge.GetSimulatedNativeUiControlByHandle(hudNode.NativeControlHandle)!.LayoutUpdateCount > 0);
+    }
+
+    private static (SimulatedNativeBridge.SimulatedNativeUiControl Hud, SimulatedNativeBridge.SimulatedNativeUiControl Inventory) EnterInGame(SimulatedNativeBridge bridge, ClientHostRuntime host)
+    {
+        var hud = bridge.RegisterSimulatedStockControl("InGameUI_1");
+        var inv = bridge.RegisterSimulatedStockControl("InventoryPanel_1", parentHandle: hud.Handle);
+        bridge.SimulatedPreGameScreen = PreGameScreen.InGame;
+        bridge.SimulatedInGameUiHandle = hud.Handle;
+        bridge.SimulatedActivePanels = GamePanel.Hud | GamePanel.Inventory;
+        bridge.SetSimulatedPanelHandle(GamePanel.Hud, hud.Handle);
+        bridge.SetSimulatedPanelHandle(GamePanel.Inventory, inv.Handle);
+        host.TickFrame();
+        return (hud, inv);
+    }
+
+    private static (float X, float Y) ParsePair(string value)
+    {
+        string[] parts = value.Split(',');
+        return (float.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture), float.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture));
     }
 }
