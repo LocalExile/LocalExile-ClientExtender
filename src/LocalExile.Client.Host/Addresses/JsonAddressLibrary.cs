@@ -317,9 +317,9 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         return _builds.Any(b => string.Equals(b.ExecutableSha256, sha256.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Attempts to retrieve a struct field offset entry by canonical name.</summary>
+    /// <summary>Attempts to retrieve a struct field offset entry by canonical name; same as <see cref="TryGetOffsetEntry"/>.</summary>
     public bool TryGetOffset(string offsetName, out StructOffsetEntry? offset) =>
-        _offsets.TryGetValue(offsetName, out offset);
+        TryGetOffsetEntry(offsetName, out offset);
 
     /// <inheritdoc/>
     public bool TryGetOffsetEntry(string offsetName, out StructOffsetEntry? entry)

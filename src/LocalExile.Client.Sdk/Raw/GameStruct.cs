@@ -41,7 +41,10 @@ public readonly struct GameStruct
     /// <summary>The address of the struct in process memory (<c>0</c> for a null view).</summary>
     public nint Address { get; }
 
-    /// <summary>Gets whether <see cref="Address"/> is null; every read on a null view returns <c>false</c>.</summary>
+    /// <summary>
+    /// Gets whether <see cref="Address"/> is null; every read on a null view returns <c>false</c>. A <c>default</c>
+    /// (uninitialized) <see cref="GameStruct"/> is also null, but its reads throw <see cref="InvalidOperationException"/>.
+    /// </summary>
     public bool IsNull => Address == nint.Zero;
 
     /// <summary>Creates a view of struct <paramref name="structName"/> at <paramref name="address"/>.</summary>
@@ -103,7 +106,8 @@ public readonly struct GameStruct
     /// <param name="structName">Optional struct name for the target, for alias types (for example <c>ClientEntity</c> for an <c>Entity*</c> field).</param>
     /// <returns><c>true</c> if a non-null pointer was read; <c>false</c> on a null view, unreadable memory or a null pointer.</returns>
     /// <exception cref="KeyNotFoundException">Thrown when the field is unknown or ambiguous in <see cref="StructName"/>.</exception>
-    /// <exception cref="ArgumentException">Thrown when the field is not a pointer type, or is a pointer to a pointer (read those with <see cref="TryRead{T}(string, out T)"/> as <see cref="nint"/>).</exception>
+    /// <exception cref="ArgumentException">Thrown when the field is not a pointer to a struct in the address library (for example <c>void*</c> or a pointer to a pointer; read those with <see cref="TryRead{T}(string, out T)"/> as <see cref="nint"/>).</exception>
+    /// <exception cref="KeyNotFoundException">Thrown when <paramref name="structName"/> is not a struct in the address library.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the field is not verified on the active build.</exception>
     public bool Follow(string fieldName, out GameStruct target, string? structName = null)
     {
@@ -123,6 +127,15 @@ public readonly struct GameStruct
         }
 
         string targetName = structName ?? pointee;
+        if (!GetIndex().ContainsKey(targetName))
+        {
+            // Checked before the read, so a wrong target throws whatever the pointer holds.
+            throw structName is null
+                ? new ArgumentException(
+                    $"Field '{field.Name}' has type '{field.TypeName}', which does not point to a struct in the address library; pass structName for an alias type, or read it with TryRead<nint> instead.",
+                    nameof(fieldName))
+                : new KeyNotFoundException($"Unknown struct '{structName}': the address library has no fields for it.");
+        }
 
         // On failure the target is a null view of the target struct, so chained reads return false instead of throwing.
         target = new GameStruct(_raw!, _addresses!, targetName, nint.Zero);
@@ -135,20 +148,32 @@ public readonly struct GameStruct
         return true;
     }
 
-    private StructOffsetEntry GetField(string fieldName)
+    private Dictionary<string, StructIndex> GetIndex()
     {
         if (_addresses is null)
         {
             throw new InvalidOperationException("This GameStruct is uninitialized; create it with GameStruct.At or GameStruct.Global.");
         }
 
-        ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
         Dictionary<string, StructIndex> index = s_fieldsByStruct.GetValue(_addresses, static lib =>
             lib.Offsets.Keys
                 .Select(name => lib.TryGetOffsetEntry(name, out StructOffsetEntry? entry) ? entry : null)
                 .OfType<StructOffsetEntry>()
                 .GroupBy(f => f.StructName, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => new StructIndex([.. g]), StringComparer.OrdinalIgnoreCase));
+        if (index.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"The active address library (build {_addresses.BuildVersion}) exposes no struct offsets through TryGetOffsetEntry.");
+        }
+
+        return index;
+    }
+
+    private StructOffsetEntry GetField(string fieldName)
+    {
+        Dictionary<string, StructIndex> index = GetIndex();
+        ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
         if (!index.TryGetValue(StructName, out StructIndex? fields))
         {
             throw new KeyNotFoundException($"Unknown struct '{StructName}': the address library has no fields for it.");
@@ -173,7 +198,7 @@ public readonly struct GameStruct
         {
             // Same policy as IAddressLibrary.ResolveAddress for unverified symbols.
             throw new InvalidOperationException(
-                $"Struct field '{field.Name}' is not verified on build {_addresses.BuildVersion} (status='{field.Status}').");
+                $"Struct field '{field.Name}' is not verified on build {_addresses!.BuildVersion} (status='{field.Status}').");
         }
 
         return field;

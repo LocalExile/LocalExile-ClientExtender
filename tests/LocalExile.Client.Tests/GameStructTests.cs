@@ -24,6 +24,8 @@ public sealed class GameStructTests : IDisposable
         new("world.client_world.area_level", "ClientWorld", 0x4, "uint8_t", "static_verified"),
         new("world.client_world.local_player", "ClientWorld", 0x20, "Entity*", "static_verified"),
         new("world.client_world.position", "ClientWorld", 0x30, "float[3]", "static_verified"),
+        new("world.client_world.user_data", "ClientWorld", 0x38, "void*", "static_verified"),
+        new("entity.client_entity.id", "ClientEntity", 0x0, "uint32_t", "static_verified"),
         new("components.life.cur_hp", "Life", 0x8, "int32_t", "live_verified"),
         new("components.life.hp_pool", "Life", 0x10, "LifePool", "static_verified"),
         new("components.life.reserved", "Life", 0x20, "size_t", "static_verified"),
@@ -188,10 +190,118 @@ public sealed class GameStructTests : IDisposable
         Assert.True(w.TryRead("area_level", out byte level));
         Assert.Equal(68, level);
 
-        Assert.True(w.Follow("local_player", out GameStruct entity));
-        Assert.Equal(("Entity", player), (entity.StructName, entity.Address));
         Assert.True(w.Follow("local_player", out GameStruct aliased, "ClientEntity"));
         Assert.Equal(("ClientEntity", player), (aliased.StructName, aliased.Address));
+    }
+
+    [Fact]
+    public void Follow_RejectsTargetsWithoutFieldsBeforeReadingThePointer()
+    {
+        (RawMemoryService raw, JsonAddressLibrary lib, _) = CreateSynthetic();
+        nint world = _bridge.AllocateSimulatedMemory(0x40);
+        raw.Write(world + 0x20, world);
+        raw.Write(world + 0x38, world);
+        GameStruct w = GameStruct.At(raw, lib, "ClientWorld", world);
+        GameStruct nullWorld = GameStruct.At(raw, lib, "ClientWorld", nint.Zero);
+
+        foreach (GameStruct view in new[] { w, nullWorld })
+        {
+            // void* and an alias type with no fields of its own (Entity) are not followable without an override.
+            ArgumentException voidPtr = Assert.Throws<ArgumentException>(() => view.Follow("user_data", out _));
+            Assert.Contains("void*", voidPtr.Message);
+            Assert.Throws<ArgumentException>(() => view.Follow("local_player", out _));
+
+            KeyNotFoundException typo = Assert.Throws<KeyNotFoundException>(() => view.Follow("local_player", out _, "ClientEntty"));
+            Assert.Contains("Unknown struct 'ClientEntty'", typo.Message);
+        }
+
+        Assert.True(w.TryRead("user_data", out nint userData));
+        Assert.Equal(world, userData);
+    }
+
+    [Fact]
+    public void Global_ReadsFromTheSimulatedImage()
+    {
+        // A test-owned image buffer, not one from AllocateSimulatedMemory.
+        nint image = Marshal.AllocHGlobal(0x100);
+        try
+        {
+            using var bridge = new SimulatedNativeBridge(imageBase: image) { SimulatedImageSize = 0x100 };
+            var lib = new JsonAddressLibrary(
+                ClientBuildId.Build3293d,
+                "3.29.3d",
+                image,
+                [new AddressEntry("network.app_global", 0x40, "network", "static_verified", Kind: "data")],
+                offsets: SyntheticOffsets);
+            var raw = new RawMemoryService(lib, bridge);
+            nint app = bridge.AllocateSimulatedMemory(0x20);
+            raw.Write(image + 0x40, app);
+
+            GameStruct a = GameStruct.Global(raw, lib, "network.app_global", "App");
+            Assert.Equal(app, a.Address);
+            Assert.True(raw.TryRead(image + 0xf8, out long _));
+            Assert.False(raw.TryRead(image + 0xfc, out long _)); // straddles the image end
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(image);
+        }
+    }
+
+    [Fact]
+    public void Default_AndLibraryWithoutStructEntries_ThrowWithTheRealCause()
+    {
+        (RawMemoryService raw, _, _) = CreateSynthetic();
+
+        GameStruct uninitialized = default;
+        Assert.True(uninitialized.IsNull);
+        Assert.Throws<InvalidOperationException>(() => uninitialized.TryRead("cur_hp", out int _));
+        Assert.Throws<InvalidOperationException>(() => uninitialized.Follow("world", out _));
+
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(
+            () => GameStruct.At(raw, new OffsetsOnlyLibrary(), "Life", 0x1000).TryRead("cur_hp", out int _));
+        Assert.Contains("exposes no struct offsets", ex.Message);
+    }
+
+    [Fact]
+    public void SimulatedGameAllocation_IsReadable()
+    {
+        (RawMemoryService raw, _, _) = CreateSynthetic();
+        nint alloc = _bridge.GameAlloc(0x10);
+        raw.Write(alloc + 8, 99L);
+
+        Assert.True(raw.TryRead(alloc + 8, out long value));
+        Assert.Equal(99L, value);
+        Assert.False(raw.TryRead(alloc + 0xc, out long _));
+    }
+
+    // Keeps every IAddressLibrary default, like a third-party library without struct metadata.
+    private sealed class OffsetsOnlyLibrary : IAddressLibrary
+    {
+        public ClientBuildId Build => ClientBuildId.Unknown;
+        public string BuildVersion => "test";
+        public string? ExecutableSha256 => null;
+        public nint ImageBase => 0;
+        public IReadOnlyCollection<AddressEntry> Entries => [];
+        public IReadOnlyDictionary<string, uint> Offsets { get; } = new Dictionary<string, uint> { ["components.life.cur_hp"] = 8 };
+        public bool TryGetEntry(string symbolName, out AddressEntry? entry)
+        {
+            entry = null;
+            return false;
+        }
+
+        public bool TryResolveRva(string symbolName, out ulong rva)
+        {
+            rva = 0;
+            return false;
+        }
+
+        public bool TryResolveAddress(string symbolName, out nint address)
+        {
+            address = 0;
+            return false;
+        }
+        public nint ResolveAddress(string symbolName) => throw new KeyNotFoundException(symbolName);
     }
 
     [Fact]
