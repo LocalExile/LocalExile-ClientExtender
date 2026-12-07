@@ -14,12 +14,47 @@
 struct ImGuiContext;
 struct ImPlotContext;
 struct ImDrawData;
+struct ImFont;
 
 namespace nativemods {
 
 class HookEngine;
 
 namespace overlay {
+
+// Stateful UTF-16 surrogate pair decoder for Win32 WM_CHAR messages.
+// Decodes high+low surrogate pairs into U+10000..U+10FFFF Unicode scalar values
+// and rejects orphaned low surrogates without forwarding raw surrogate code units.
+struct Utf16SurrogateDecoder {
+    uint16_t pending_high = 0;
+
+    uint32_t feed(uint16_t unit) noexcept {
+        if (unit >= 0xD800u && unit <= 0xDBFFu) {
+            pending_high = unit;
+            return 0u;
+        }
+        if (unit >= 0xDC00u && unit <= 0xDFFFu) {
+            if (pending_high != 0u) {
+                const uint32_t hi = static_cast<uint32_t>(pending_high - 0xD800u);
+                const uint32_t lo = static_cast<uint32_t>(unit - 0xDC00u);
+                pending_high = 0u;
+                return 0x10000u + ((hi << 10) | lo);
+            }
+            return 0u;
+        }
+        pending_high = 0u;
+        return static_cast<uint32_t>(unit);
+    }
+
+    void reset() noexcept { pending_high = 0u; }
+};
+
+// Cross-platform Win32 VK -> ImGuiKey mapping (includes F13-F24, VK_APPS, browser/OEM102, numpad Enter).
+int32_t map_win32_vk_to_imgui_key(uint32_t vk, bool is_extended = false) noexcept;
+
+// Runs comprehensive C++20 LOV1 1.6.0 protocol, replay, bounds, LIFO unwind, HUD input, and UTF-16 tests.
+// Returns 0 on success, non-zero on failure.
+int run_overlay_160_selftests();
 
 struct PendingTextureOp {
     uint32_t texture_id = 0;
@@ -120,9 +155,12 @@ public:
     bool should_stop_hook_thread() const noexcept { return stop_hook_thread_.load(std::memory_order_acquire); }
     int32_t mouse_cursor() const noexcept { return mouse_cursor_.load(std::memory_order_relaxed); }
     bool is_visible() const noexcept { return visible_.load(std::memory_order_acquire); }
+    bool has_interactive_windows() const noexcept { return has_interactive_windows_.load(std::memory_order_acquire); }
     bool is_input_active() const noexcept {
         return enabled_.load(std::memory_order_acquire) &&
-               (visible_.load(std::memory_order_acquire) || has_modal_alerts_.load(std::memory_order_acquire));
+               (visible_.load(std::memory_order_acquire) ||
+                has_modal_alerts_.load(std::memory_order_acquire) ||
+                has_interactive_windows_.load(std::memory_order_acquire));
     }
     bool want_mouse() const noexcept { return want_mouse_.load(std::memory_order_acquire); }
     bool want_keyboard() const noexcept { return want_keyboard_.load(std::memory_order_acquire); }
@@ -150,7 +188,22 @@ private:
     OverlayRuntime() = default;
     ~OverlayRuntime();
 
+    struct RegisteredFont {
+        std::vector<uint8_t> ttf_bytes;
+        float                size_pixels = 16.0f;
+        uint8_t              glyph_range = 0;
+        bool                 merge_mode = false;
+        uint16_t             custom_ranges[3] = {0, 0, 0};
+        ImFont*              font_ptr = nullptr;
+        bool                 committed = false;
+    };
+
     void apply_theme_and_scale(float scale, bool opaque_bg);
+    bool materialize_font_in_atlas(RegisteredFont& rf);
+    void rebuild_registered_fonts();
+    void process_font_op_commit(uint32_t font_id, float size_px, uint8_t glyph_range, bool merge_mode, uint32_t custom_min, uint32_t custom_max);
+    void process_font_op_file(uint32_t font_id, float size_px, uint8_t glyph_range, bool merge_mode, uint32_t custom_min, uint32_t custom_max, const std::string& utf8_path);
+    void process_font_op_destroy(uint32_t font_id);
     uint32_t replay_command_buffer(
         const uint8_t* data,
         size_t         len,
@@ -165,6 +218,7 @@ private:
     std::atomic<bool>     visible_{false};
     std::atomic<bool>     opaque_bg_{true};
     std::atomic<bool>     has_modal_alerts_{false};
+    std::atomic<bool>     has_interactive_windows_{false};
     std::atomic<bool>     want_mouse_{false};
     std::atomic<bool>     want_keyboard_{false};
     std::atomic<bool>     want_text_input_{false};
@@ -234,17 +288,26 @@ private:
     std::string           render_ini_path_;
     std::unordered_map<uint32_t, std::string> input_text_buffers_;
     std::unordered_map<uint32_t, uint64_t>    canvas_sizes_;
+    std::unordered_map<uint32_t, uint64_t>    layout_cache_;
+    std::unordered_map<uint32_t, float>       clipper_heights_;
+    std::unordered_map<uint32_t, uint64_t>    clipper_ranges_;
+    std::unordered_map<uint32_t, std::vector<uint8_t>> staging_font_chunks_;
+    std::unordered_map<uint32_t, RegisteredFont>       registered_fonts_;
     uint32_t                                  active_input_widget_id_ = 0;
 
     // Reusable render-thread replay scratch buffers (avoid per-frame heap churn).
     std::string              replay_s1_;
     std::string              replay_s2_;
     std::string              replay_s3_;
+    std::string              replay_s4_;
     std::vector<uint16_t>    replay_vks_;
+    std::vector<uint16_t>    replay_frame_vks_;
     std::vector<std::string> replay_combo_items_;
     std::vector<const char*> replay_combo_ptrs_;
     std::vector<float>       replay_plot_xs_;
     std::vector<float>       replay_plot_ys_;
+    std::vector<float>       replay_plot_ys2_;
+    std::vector<uint8_t>     replay_dnd_payload_;
     std::vector<uint8_t>     replay_scopes_;
 
     // Background hook discovery thread handle (Win32)

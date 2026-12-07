@@ -320,6 +320,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/entities" => (200, "OK", await OnGameThreadAsync(BuildEntitiesJson, ct).ConfigureAwait(false)),
                 "/panels" => (200, "OK", await OnGameThreadAsync(BuildPanelsJson, ct).ConfigureAwait(false)),
                 "/tabs" => (200, "OK", BuildTabsJson()),
+                "/actions" => (200, "OK", BuildActionsJson()),
                 "/logs" => (200, "OK", BuildLogsJson(ParseIntQuery(query, "limit", 200))),
                 "/results" => await InvokeDelegatedAsync("results", null, ct).ConfigureAwait(false),
                 "/packets" => await InvokeDelegatedAsync("packets", null, ct).ConfigureAwait(false),
@@ -332,7 +333,13 @@ public sealed class OverlayControlServer : IDisposable
         {
             if (path.StartsWith("/action/", StringComparison.Ordinal) && path.Length > 8)
             {
-                return await InvokeDelegatedAsync(path[8..], req.Body, ct).ConfigureAwait(false);
+                string actionName = path[8..];
+                if (!IsValidActionRouteName(actionName))
+                {
+                    return (400, "Bad Request", """{"error":"invalid_action_name"}""");
+                }
+
+                return await InvokeDelegatedAsync(actionName, req.Body, ct).ConfigureAwait(false);
             }
 
             return path switch
@@ -565,6 +572,50 @@ public sealed class OverlayControlServer : IDisposable
                 w.WriteNumber("order", t.Descriptor.Order);
                 w.WriteString("ownerModId", t.Descriptor.OwnerModId ?? string.Empty);
                 w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private static bool IsValidActionRouteName(string actionName)
+    {
+        if (string.IsNullOrWhiteSpace(actionName) ||
+            actionName.Length > 128 ||
+            actionName.Contains("..", StringComparison.Ordinal) ||
+            actionName.Contains('\\', StringComparison.Ordinal) ||
+            actionName.StartsWith('/') ||
+            actionName.EndsWith('/'))
+        {
+            return false;
+        }
+
+        int slash = actionName.IndexOf('/');
+        if (slash >= 0)
+        {
+            // At most one namespace separator (<modId>/<actionName>) with non-empty segments.
+            if (slash == 0 || slash == actionName.Length - 1 || actionName.IndexOf('/', slash + 1) >= 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private string BuildActionsJson()
+    {
+        IReadOnlyList<string> actions = _runtime.Overlay.GetRegisteredControlActions();
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("count", actions.Count);
+            w.WritePropertyName("actions");
+            w.WriteStartArray();
+            foreach (string action in actions)
+            {
+                w.WriteStringValue(action);
             }
 
             w.WriteEndArray();

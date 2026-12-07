@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj" />
+    <ProjectReference Include="..\..\..\src\LocalExile.Client.Host\LocalExile.Client.Host.csproj" />
+    <ProjectReference Include="..\..\..\src\LocalExile.Client.ServerBridge\LocalExile.Client.ServerBridge.csproj" />
+    <ProjectReference Include="..\Shared\DualMod.OverlayWorkbench.Shared.csproj" />
+    <ProjectReference Include="..\Server\DualMod.OverlayWorkbench.Server.csproj" />
+    <!-- Built alongside tests without binding into the default ALC so ClientModLoader can prove
+         collectible AssemblyLoadContext loading & clean GC unloading. -->
+    <ProjectReference Include="..\Client\DualMod.OverlayWorkbench.Client.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

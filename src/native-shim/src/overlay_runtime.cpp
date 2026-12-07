@@ -10,7 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 
 #if defined(_WIN32)
@@ -115,12 +118,52 @@ enum class ScopeKind : uint8_t {
     Color,
     Var,
     Canvas,
+    ScreenDraw,
+    MenuBar,
+    MainMenuBar,
+    Menu,
+    TreeNode,
+    DragDropSource,
+    DragDropTarget,
+    Font,
+    ListClipper,
 };
 
 struct CanvasScope {
     ImDrawList* dl = nullptr;
     ImVec2      origin{0.0f, 0.0f};
+    bool        clipped = true;
 };
+
+struct ClipperScope {
+    uint32_t id = 0;
+    int32_t  item_count = 0;
+    int32_t  submitted_start = 0;
+    int32_t  submitted_end = 0;
+    float    item_height = 16.0f;
+    float    cursor_y_after_top = 0.0f;
+    bool     in_table = false;
+};
+
+bool is_valid_ttf_or_otf(const std::vector<uint8_t>& bytes) noexcept {
+    if (bytes.size() <= 100u || bytes.size() > kMaxFontBytes) return false;
+    const uint32_t tag =
+        (static_cast<uint32_t>(bytes[0]) << 24) |
+        (static_cast<uint32_t>(bytes[1]) << 16) |
+        (static_cast<uint32_t>(bytes[2]) << 8) |
+        static_cast<uint32_t>(bytes[3]);
+    return tag == 0x00010000u || // TrueType
+           tag == 0x4F54544Fu || // 'OTTO' OpenType CFF
+           tag == 0x74727565u || // 'true' Apple TrueType
+           tag == 0x74746366u;   // 'ttcf' TrueType Collection
+}
+
+uint64_t pack_vec2_key(float x, float y) noexcept {
+    uint32_t bx = 0, by = 0;
+    std::memcpy(&bx, &x, 4);
+    std::memcpy(&by, &y, 4);
+    return (static_cast<uint64_t>(bx) << 32) | static_cast<uint64_t>(by);
+}
 
 ImVec4 abgr_to_vec4(uint32_t abgr) noexcept {
     return ImVec4(
@@ -161,6 +204,7 @@ thread_local std::array<KeyPressState, 256> g_presses{};
 thread_local std::array<KeyRoute, 512>      g_char_routes{};
 thread_local bool                           g_tracking_raw = false;
 thread_local uint8_t                        g_captured_buttons = 0;
+thread_local Utf16SurrogateDecoder          g_surrogate_decoder{};
 
 bool is_bare_modifier_vk(uint16_t vk) noexcept {
     return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
@@ -183,71 +227,19 @@ LPCSTR imgui_cursor_to_idc(int32_t cursor) noexcept {
     }
 }
 
-ImGuiKey vk_to_imgui_key(WPARAM vk) noexcept {
-    switch (vk) {
-        case VK_TAB: return ImGuiKey_Tab;
-        case VK_LEFT: return ImGuiKey_LeftArrow;
-        case VK_RIGHT: return ImGuiKey_RightArrow;
-        case VK_UP: return ImGuiKey_UpArrow;
-        case VK_DOWN: return ImGuiKey_DownArrow;
-        case VK_PRIOR: return ImGuiKey_PageUp;
-        case VK_NEXT: return ImGuiKey_PageDown;
-        case VK_HOME: return ImGuiKey_Home;
-        case VK_END: return ImGuiKey_End;
-        case VK_INSERT: return ImGuiKey_Insert;
-        case VK_DELETE: return ImGuiKey_Delete;
-        case VK_BACK: return ImGuiKey_Backspace;
-        case VK_SPACE: return ImGuiKey_Space;
-        case VK_RETURN: return ImGuiKey_Enter;
-        case VK_ESCAPE: return ImGuiKey_Escape;
-        case VK_OEM_7: return ImGuiKey_Apostrophe;
-        case VK_OEM_COMMA: return ImGuiKey_Comma;
-        case VK_OEM_MINUS: return ImGuiKey_Minus;
-        case VK_OEM_PERIOD: return ImGuiKey_Period;
-        case VK_OEM_2: return ImGuiKey_Slash;
-        case VK_OEM_1: return ImGuiKey_Semicolon;
-        case VK_OEM_PLUS: return ImGuiKey_Equal;
-        case VK_OEM_4: return ImGuiKey_LeftBracket;
-        case VK_OEM_5: return ImGuiKey_Backslash;
-        case VK_OEM_6: return ImGuiKey_RightBracket;
-        case VK_OEM_3: return ImGuiKey_GraveAccent;
-        case VK_CAPITAL: return ImGuiKey_CapsLock;
-        case VK_SCROLL: return ImGuiKey_ScrollLock;
-        case VK_NUMLOCK: return ImGuiKey_NumLock;
-        case VK_SNAPSHOT: return ImGuiKey_PrintScreen;
-        case VK_PAUSE: return ImGuiKey_Pause;
-        case VK_SHIFT:
-        case VK_LSHIFT: return ImGuiKey_LeftShift;
-        case VK_RSHIFT: return ImGuiKey_RightShift;
-        case VK_CONTROL:
-        case VK_LCONTROL: return ImGuiKey_LeftCtrl;
-        case VK_RCONTROL: return ImGuiKey_RightCtrl;
-        case VK_MENU:
-        case VK_LMENU: return ImGuiKey_LeftAlt;
-        case VK_RMENU: return ImGuiKey_RightAlt;
-        case VK_LWIN: return ImGuiKey_LeftSuper;
-        case VK_RWIN: return ImGuiKey_RightSuper;
-        case VK_NUMPAD0: return ImGuiKey_Keypad0;
-        case VK_NUMPAD1: return ImGuiKey_Keypad1;
-        case VK_NUMPAD2: return ImGuiKey_Keypad2;
-        case VK_NUMPAD3: return ImGuiKey_Keypad3;
-        case VK_NUMPAD4: return ImGuiKey_Keypad4;
-        case VK_NUMPAD5: return ImGuiKey_Keypad5;
-        case VK_NUMPAD6: return ImGuiKey_Keypad6;
-        case VK_NUMPAD7: return ImGuiKey_Keypad7;
-        case VK_NUMPAD8: return ImGuiKey_Keypad8;
-        case VK_NUMPAD9: return ImGuiKey_Keypad9;
-        case VK_DECIMAL: return ImGuiKey_KeypadDecimal;
-        case VK_DIVIDE: return ImGuiKey_KeypadDivide;
-        case VK_MULTIPLY: return ImGuiKey_KeypadMultiply;
-        case VK_SUBTRACT: return ImGuiKey_KeypadSubtract;
-        case VK_ADD: return ImGuiKey_KeypadAdd;
-        default: break;
+ImGuiKey vk_to_imgui_key(WPARAM vk, LPARAM lparam) noexcept {
+    const bool is_ext = (lparam & (1LL << 24)) != 0;
+    uint32_t resolved_vk = static_cast<uint32_t>(vk & 0xFFFFu);
+    if (resolved_vk == VK_SHIFT) {
+        const UINT sc = static_cast<UINT>((lparam >> 16) & 0xFFu);
+        const UINT mapped = MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX);
+        if (mapped == VK_LSHIFT || mapped == VK_RSHIFT) resolved_vk = mapped;
+    } else if (resolved_vk == VK_CONTROL) {
+        resolved_vk = is_ext ? VK_RCONTROL : VK_LCONTROL;
+    } else if (resolved_vk == VK_MENU) {
+        resolved_vk = is_ext ? VK_RMENU : VK_LMENU;
     }
-    if (vk >= '0' && vk <= '9') return static_cast<ImGuiKey>(ImGuiKey_0 + (vk - '0'));
-    if (vk >= 'A' && vk <= 'Z') return static_cast<ImGuiKey>(ImGuiKey_A + (vk - 'A'));
-    if (vk >= VK_F1 && vk <= VK_F12) return static_cast<ImGuiKey>(ImGuiKey_F1 + (vk - VK_F1));
-    return ImGuiKey_None;
+    return static_cast<ImGuiKey>(map_win32_vk_to_imgui_key(resolved_vk, is_ext));
 }
 
 void push_modifier_keys(OverlayRuntime& rt) {
@@ -261,6 +253,11 @@ void push_modifier_keys(OverlayRuntime& rt) {
     send_mod(ImGuiMod_Ctrl, VK_CONTROL);
     send_mod(ImGuiMod_Shift, VK_SHIFT);
     send_mod(ImGuiMod_Alt, VK_MENU);
+    InputEvent sup{};
+    sup.kind = InputEvent::Kind::Key;
+    sup.code = static_cast<int32_t>(ImGuiMod_Super);
+    sup.down = ((GetKeyState(VK_LWIN) & 0x8000) != 0) || ((GetKeyState(VK_RWIN) & 0x8000) != 0);
+    rt.push_input_event(sup);
 }
 
 void client_to_swapchain(HWND hwnd, LPARAM lparam, OverlayRuntime& rt, float& ox, float& oy) noexcept {
@@ -312,6 +309,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     if (msg == WM_NCDESTROY) {
         g_captured_buttons = 0;
+        g_surrogate_decoder.reset();
         return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
     }
 
@@ -333,6 +331,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if (msg == WM_KILLFOCUS) {
         g_presses.fill(KeyPressState{});
         g_char_routes.fill(KeyRoute::Overlay);
+        g_surrogate_decoder.reset();
         if (g_captured_buttons != 0) {
             g_captured_buttons = 0;
             if (GetCapture() == hwnd) ReleaseCapture();
@@ -404,14 +403,16 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         }
 
         // In-overlay shortcuts (Ctrl+P palette, Ctrl+F filter, Ctrl+PgUp/PgDn cycle tabs, Esc).
+        // Only intercept global Ctrl+P/F/PgUp/PgDn when main shell is visible so always-on HUDs never steal game hotkeys.
         if (active && key_down && !repeat && !pass_passthrough_key) {
+            const bool shell_visible = rt.is_visible();
             const bool alt  = (GetKeyState(VK_MENU) & 0x8000) != 0;
             const bool ctrl = ((GetKeyState(VK_CONTROL) & 0x8000) != 0) && !alt;
             uint16_t sc = 0;
-            if (ctrl && vk == 'P') sc = static_cast<uint16_t>(ShortcutId::CommandPalette);
-            else if (ctrl && vk == 'F') sc = static_cast<uint16_t>(ShortcutId::FocusFilter);
-            else if (ctrl && vk == VK_PRIOR) sc = static_cast<uint16_t>(ShortcutId::PrevTab);
-            else if (ctrl && vk == VK_NEXT) sc = static_cast<uint16_t>(ShortcutId::NextTab);
+            if (shell_visible && ctrl && vk == 'P') sc = static_cast<uint16_t>(ShortcutId::CommandPalette);
+            else if (shell_visible && ctrl && vk == 'F') sc = static_cast<uint16_t>(ShortcutId::FocusFilter);
+            else if (shell_visible && ctrl && vk == VK_PRIOR) sc = static_cast<uint16_t>(ShortcutId::PrevTab);
+            else if (shell_visible && ctrl && vk == VK_NEXT) sc = static_cast<uint16_t>(ShortcutId::NextTab);
             else if (vk == VK_ESCAPE && rt.want_keyboard()) sc = static_cast<uint16_t>(ShortcutId::Escape);
             if (sc != 0) {
                 rt.push_event(EvtKind::Shortcut, 0, 0, &sc, sizeof(sc));
@@ -527,7 +528,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         case WM_KEYUP:
         case WM_SYSKEYUP: {
             push_modifier_keys(rt);
-            const ImGuiKey ik = vk_to_imgui_key(wparam);
+            const ImGuiKey ik = vk_to_imgui_key(wparam, lparam);
             if (ik != ImGuiKey_None) {
                 InputEvent ev{};
                 ev.kind = InputEvent::Kind::Key;
@@ -546,7 +547,28 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
                 return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
             }
             if (r == KeyRoute::Rebind) return 0;
-            if (wparam > 0 && wparam < 0x10000u) {
+            if (wparam > 0 && wparam <= 0xFFFFu) {
+                const uint32_t cp = g_surrogate_decoder.feed(static_cast<uint16_t>(wparam));
+                if (cp != 0u) {
+                    InputEvent ev{};
+                    ev.kind = InputEvent::Kind::Char;
+                    ev.ch = cp;
+                    rt.push_input_event(ev);
+                }
+            } else if (wparam >= 0x10000u && wparam <= 0x10FFFFu) {
+                g_surrogate_decoder.reset();
+                InputEvent ev{};
+                ev.kind = InputEvent::Kind::Char;
+                ev.ch = static_cast<uint32_t>(wparam);
+                rt.push_input_event(ev);
+            }
+            if (want_kbd || rt.want_text_input()) return 0;
+            return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+        }
+        case WM_UNICHAR: {
+            if (wparam == UNICODE_NOCHAR) return TRUE;
+            if (wparam > 0 && wparam <= 0x10FFFFu) {
+                g_surrogate_decoder.reset();
                 InputEvent ev{};
                 ev.kind = InputEvent::Kind::Char;
                 ev.ch = static_cast<uint32_t>(wparam);
@@ -633,6 +655,77 @@ DWORD WINAPI overlay_hook_discovery_thread(LPVOID param) {
 #endif // _WIN32
 
 } // namespace
+
+int32_t map_win32_vk_to_imgui_key(uint32_t vk, bool is_extended) noexcept {
+    switch (vk) {
+        case 0x09u: return ImGuiKey_Tab;
+        case 0x25u: return ImGuiKey_LeftArrow;
+        case 0x27u: return ImGuiKey_RightArrow;
+        case 0x26u: return ImGuiKey_UpArrow;
+        case 0x28u: return ImGuiKey_DownArrow;
+        case 0x21u: return ImGuiKey_PageUp;
+        case 0x22u: return ImGuiKey_PageDown;
+        case 0x24u: return ImGuiKey_Home;
+        case 0x23u: return ImGuiKey_End;
+        case 0x2Du: return ImGuiKey_Insert;
+        case 0x2Eu: return ImGuiKey_Delete;
+        case 0x08u: return ImGuiKey_Backspace;
+        case 0x20u: return ImGuiKey_Space;
+        case 0x0Du: return is_extended ? ImGuiKey_KeypadEnter : ImGuiKey_Enter;
+        case 0x1Bu: return ImGuiKey_Escape;
+        case 0xDEu: return ImGuiKey_Apostrophe;
+        case 0xBCu: return ImGuiKey_Comma;
+        case 0xBDu: return ImGuiKey_Minus;
+        case 0xBEu: return ImGuiKey_Period;
+        case 0xBFu: return ImGuiKey_Slash;
+        case 0xBAu: return ImGuiKey_Semicolon;
+        case 0xBBu: return ImGuiKey_Equal;
+        case 0xDBu: return ImGuiKey_LeftBracket;
+        case 0xDCu: return ImGuiKey_Backslash;
+        case 0xDDu: return ImGuiKey_RightBracket;
+        case 0xC0u: return ImGuiKey_GraveAccent;
+        case 0xE2u: return ImGuiKey_Oem102;
+        case 0x14u: return ImGuiKey_CapsLock;
+        case 0x91u: return ImGuiKey_ScrollLock;
+        case 0x90u: return ImGuiKey_NumLock;
+        case 0x2Cu: return ImGuiKey_PrintScreen;
+        case 0x13u: return ImGuiKey_Pause;
+        case 0x10u:
+        case 0xA0u: return ImGuiKey_LeftShift;
+        case 0xA1u: return ImGuiKey_RightShift;
+        case 0x11u:
+        case 0xA2u: return ImGuiKey_LeftCtrl;
+        case 0xA3u: return ImGuiKey_RightCtrl;
+        case 0x12u:
+        case 0xA4u: return ImGuiKey_LeftAlt;
+        case 0xA5u: return ImGuiKey_RightAlt;
+        case 0x5Bu: return ImGuiKey_LeftSuper;
+        case 0x5Cu: return ImGuiKey_RightSuper;
+        case 0x5Du: return ImGuiKey_Menu;        // VK_APPS
+        case 0xA6u: return ImGuiKey_AppBack;     // VK_BROWSER_BACK
+        case 0xA7u: return ImGuiKey_AppForward;  // VK_BROWSER_FORWARD
+        case 0x60u: return ImGuiKey_Keypad0;
+        case 0x61u: return ImGuiKey_Keypad1;
+        case 0x62u: return ImGuiKey_Keypad2;
+        case 0x63u: return ImGuiKey_Keypad3;
+        case 0x64u: return ImGuiKey_Keypad4;
+        case 0x65u: return ImGuiKey_Keypad5;
+        case 0x66u: return ImGuiKey_Keypad6;
+        case 0x67u: return ImGuiKey_Keypad7;
+        case 0x68u: return ImGuiKey_Keypad8;
+        case 0x69u: return ImGuiKey_Keypad9;
+        case 0x6Eu: return ImGuiKey_KeypadDecimal;
+        case 0x6Fu: return ImGuiKey_KeypadDivide;
+        case 0x6Au: return ImGuiKey_KeypadMultiply;
+        case 0x6Du: return ImGuiKey_KeypadSubtract;
+        case 0x6Bu: return ImGuiKey_KeypadAdd;
+        default: break;
+    }
+    if (vk >= '0' && vk <= '9') return static_cast<int32_t>(ImGuiKey_0 + (vk - '0'));
+    if (vk >= 'A' && vk <= 'Z') return static_cast<int32_t>(ImGuiKey_A + (vk - 'A'));
+    if (vk >= 0x70u && vk <= 0x87u) return static_cast<int32_t>(ImGuiKey_F1 + (vk - 0x70u)); // VK_F1..VK_F24
+    return ImGuiKey_None;
+}
 
 OverlayRuntime& OverlayRuntime::instance() {
     static OverlayRuntime inst;
@@ -863,7 +956,15 @@ nm_status_t OverlayRuntime::send_input(uint32_t kind, uint32_t code, int32_t x, 
             PostMessageW(hwnd, WM_KEYUP, code, key_up_lp);
             return NM_OK;
         case InputSendKind::Char:
-            PostMessageW(hwnd, WM_CHAR, code, 1);
+            if (code >= 0x10000u && code <= 0x10FFFFu) {
+                const uint32_t adj = code - 0x10000u;
+                const WPARAM hi = static_cast<WPARAM>(0xD800u + (adj >> 10));
+                const WPARAM lo = static_cast<WPARAM>(0xDC00u + (adj & 0x3FFu));
+                PostMessageW(hwnd, WM_CHAR, hi, 1);
+                PostMessageW(hwnd, WM_CHAR, lo, 1);
+            } else {
+                PostMessageW(hwnd, WM_CHAR, code, 1);
+            }
             return NM_OK;
         case InputSendKind::MouseMove:
             PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp);
@@ -959,6 +1060,7 @@ void OverlayRuntime::reset_for_tests() {
     visible_.store(false, std::memory_order_release);
     opaque_bg_.store(true, std::memory_order_release);
     has_modal_alerts_.store(false, std::memory_order_release);
+    has_interactive_windows_.store(false, std::memory_order_release);
     want_mouse_.store(false, std::memory_order_release);
     want_keyboard_.store(false, std::memory_order_release);
     want_text_input_.store(false, std::memory_order_release);
@@ -1005,10 +1107,151 @@ void OverlayRuntime::reset_for_tests() {
         completed_shot_ok_ = false;
         completed_shot_rgba_.clear();
     }
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        ini_path_.clear();
+        ini_path_dirty_ = false;
+    }
     input_text_buffers_.clear();
     canvas_sizes_.clear();
+    layout_cache_.clear();
+    clipper_heights_.clear();
+    clipper_ranges_.clear();
+    staging_font_chunks_.clear();
+    registered_fonts_.clear();
     active_input_widget_id_ = 0;
     mouse_cursor_.store(0, std::memory_order_relaxed);
+}
+
+bool OverlayRuntime::materialize_font_in_atlas(RegisteredFont& rf) {
+    if (!imgui_ctx_ || !rf.committed || rf.font_ptr != nullptr) return rf.font_ptr != nullptr;
+    if (!is_valid_ttf_or_otf(rf.ttf_bytes)) return false;
+
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts->Locked) return false;
+
+    ImFontConfig cfg{};
+    cfg.FontDataOwnedByAtlas = false;
+    cfg.PixelSnapH = true;
+    cfg.MergeMode = rf.merge_mode && (io.Fonts->Fonts.Size > 0);
+
+    static const ImWchar kIconRanges[] = {0xE000u, 0xF8FFu, 0u};
+    const ImWchar* ranges = nullptr;
+    if (rf.custom_ranges[0] != 0 && rf.custom_ranges[1] >= rf.custom_ranges[0]) {
+        ranges = reinterpret_cast<const ImWchar*>(rf.custom_ranges);
+    } else {
+        switch (static_cast<FontGlyphRange>(rf.glyph_range)) {
+            case FontGlyphRange::Latin:             ranges = io.Fonts->GetGlyphRangesDefault(); break;
+            case FontGlyphRange::Cyrillic:          ranges = io.Fonts->GetGlyphRangesCyrillic(); break;
+            case FontGlyphRange::Greek:             ranges = io.Fonts->GetGlyphRangesGreek(); break;
+            case FontGlyphRange::Japanese:          ranges = io.Fonts->GetGlyphRangesJapanese(); break;
+            case FontGlyphRange::Korean:            ranges = io.Fonts->GetGlyphRangesKorean(); break;
+            case FontGlyphRange::ChineseSimplified: ranges = io.Fonts->GetGlyphRangesChineseSimplifiedCommon(); break;
+            case FontGlyphRange::ChineseFull:       ranges = io.Fonts->GetGlyphRangesChineseFull(); break;
+            case FontGlyphRange::Thai:              ranges = io.Fonts->GetGlyphRangesThai(); break;
+            case FontGlyphRange::Vietnamese:        ranges = io.Fonts->GetGlyphRangesVietnamese(); break;
+            case FontGlyphRange::Icons:             ranges = kIconRanges; break;
+            case FontGlyphRange::Default:
+            default:                                ranges = nullptr; break;
+        }
+    }
+
+    const float sz = std::clamp(rf.size_pixels > 0.0f ? rf.size_pixels : 16.0f, 6.0f, 128.0f);
+    rf.font_ptr = io.Fonts->AddFontFromMemoryTTF(
+        rf.ttf_bytes.data(),
+        static_cast<int>(rf.ttf_bytes.size()),
+        sz,
+        &cfg,
+        ranges);
+    return rf.font_ptr != nullptr;
+}
+
+void OverlayRuntime::rebuild_registered_fonts() {
+    if (!imgui_ctx_) return;
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts->Locked) return;
+    // Materialize in deterministic font_id order so MergeMode fonts attach predictably.
+    std::vector<uint32_t> ids;
+    ids.reserve(registered_fonts_.size());
+    for (const auto& kv : registered_fonts_) {
+        if (kv.second.committed && kv.second.font_ptr == nullptr) ids.push_back(kv.first);
+    }
+    std::sort(ids.begin(), ids.end());
+    for (uint32_t id : ids) {
+        auto it = registered_fonts_.find(id);
+        if (it != registered_fonts_.end()) materialize_font_in_atlas(it->second);
+    }
+}
+
+void OverlayRuntime::process_font_op_commit(
+    uint32_t font_id,
+    float size_px,
+    uint8_t glyph_range,
+    bool merge_mode,
+    uint32_t custom_min,
+    uint32_t custom_max) {
+    if (font_id == 0) return;
+    auto sit = staging_font_chunks_.find(font_id);
+    if (sit == staging_font_chunks_.end()) return;
+    std::vector<uint8_t> bytes = std::move(sit->second);
+    staging_font_chunks_.erase(sit);
+    if (!is_valid_ttf_or_otf(bytes)) return;
+    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) return;
+
+    auto& existing = registered_fonts_[font_id];
+    if (existing.font_ptr != nullptr && imgui_ctx_ && !ImGui::GetIO().Fonts->Locked) {
+        ImGui::GetIO().Fonts->RemoveFont(existing.font_ptr);
+        existing.font_ptr = nullptr;
+    }
+    existing.ttf_bytes = std::move(bytes);
+    existing.size_pixels = std::clamp(size_px > 0.0f ? size_px : 16.0f, 6.0f, 128.0f);
+    existing.glyph_range = glyph_range;
+    existing.merge_mode = merge_mode;
+    if (custom_min > 0u && custom_max >= custom_min && custom_max <= 0xFFFFu) {
+        existing.custom_ranges[0] = static_cast<uint16_t>(custom_min);
+        existing.custom_ranges[1] = static_cast<uint16_t>(custom_max);
+        existing.custom_ranges[2] = 0u;
+    } else {
+        existing.custom_ranges[0] = existing.custom_ranges[1] = existing.custom_ranges[2] = 0u;
+    }
+    existing.committed = true;
+    materialize_font_in_atlas(existing);
+}
+
+void OverlayRuntime::process_font_op_file(
+    uint32_t font_id,
+    float size_px,
+    uint8_t glyph_range,
+    bool merge_mode,
+    uint32_t custom_min,
+    uint32_t custom_max,
+    const std::string& utf8_path) {
+    if (font_id == 0 || utf8_path.empty()) return;
+    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) return;
+
+    std::error_code ec;
+    const std::filesystem::path fpath(std::u8string_view(
+        reinterpret_cast<const char8_t*>(utf8_path.data()), utf8_path.size()));
+    const auto fsize = std::filesystem::file_size(fpath, ec);
+    if (ec || fsize <= 100u || fsize > kMaxFontBytes) return;
+
+    std::ifstream ifs(fpath, std::ios::binary);
+    if (!ifs) return;
+    std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
+    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) return;
+
+    staging_font_chunks_[font_id] = std::move(bytes);
+    process_font_op_commit(font_id, size_px, glyph_range, merge_mode, custom_min, custom_max);
+}
+
+void OverlayRuntime::process_font_op_destroy(uint32_t font_id) {
+    staging_font_chunks_.erase(font_id);
+    auto it = registered_fonts_.find(font_id);
+    if (it == registered_fonts_.end()) return;
+    if (it->second.font_ptr != nullptr && imgui_ctx_ && !ImGui::GetIO().Fonts->Locked) {
+        ImGui::GetIO().Fonts->RemoveFont(it->second.font_ptr);
+    }
+    registered_fonts_.erase(it);
 }
 
 void OverlayRuntime::ensure_imgui_context() {
@@ -1035,6 +1278,7 @@ void OverlayRuntime::ensure_imgui_context() {
 
     applied_scale_ = 0.0f;
     apply_theme_and_scale(1.0f, opaque_bg_.load(std::memory_order_acquire));
+    rebuild_registered_fonts();
 }
 
 void OverlayRuntime::destroy_imgui_context() {
@@ -1046,6 +1290,9 @@ void OverlayRuntime::destroy_imgui_context() {
         ImGui::DestroyContext(imgui_ctx_);
         imgui_ctx_ = nullptr;
     }
+    for (auto& kv : registered_fonts_) {
+        kv.second.font_ptr = nullptr;
+    }
     applied_scale_ = 0.0f;
     render_ini_path_.clear();
     {
@@ -1054,6 +1301,8 @@ void OverlayRuntime::destroy_imgui_context() {
     }
     input_text_buffers_.clear();
     canvas_sizes_.clear();
+    layout_cache_.clear();
+    clipper_ranges_.clear();
     active_input_widget_id_ = 0;
     last_replayed_seq_ = UINT64_MAX;
 }
@@ -1277,15 +1526,21 @@ ImDrawData* OverlayRuntime::build_frame(
     }
 
     if (render_cmds_.size() < 8) {
+        has_interactive_windows_.store(false, std::memory_order_release);
         want_mouse_.store(false, std::memory_order_release);
         want_keyboard_.store(false, std::memory_order_release);
         want_text_input_.store(false, std::memory_order_release);
         mouse_cursor_.store(static_cast<int32_t>(ImGuiMouseCursor_Arrow), std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(hotkey_mutex_);
+            passthrough_vks_.clear();
+        }
         return nullptr;
     }
 
     const bool fresh_frame = (snap_seq != last_replayed_seq_);
     last_replayed_seq_ = snap_seq;
+    rebuild_registered_fonts();
 
     ImGui::NewFrame();
     replay_command_buffer(render_cmds_.data(), render_cmds_.size(), fresh_frame, resolve_texture);
@@ -1322,11 +1577,16 @@ bool OverlayRuntime::execute_commands_headless(
     const float override_s = scale_override_.load(std::memory_order_acquire);
     const float target_s = (override_s > 0.0f) ? override_s : compute_auto_scale(display_height);
     apply_theme_and_scale(target_s, opaque_bg_.load(std::memory_order_acquire));
+    rebuild_registered_fonts();
 
     ImGui::NewFrame();
     const uint32_t ops = replay_command_buffer(cmd_bytes, cmd_len, true, [](uint32_t id) -> uint64_t {
         return static_cast<uint64_t>(id);
     });
+    const bool active = is_input_active();
+    want_mouse_.store(active && io.WantCaptureMouse, std::memory_order_release);
+    want_keyboard_.store(active && io.WantCaptureKeyboard, std::memory_order_release);
+    want_text_input_.store(active && io.WantTextInput, std::memory_order_release);
     ImGui::Render();
     if (out_executed_ops) *out_executed_ops = ops;
     return true;
@@ -1345,45 +1605,94 @@ uint32_t OverlayRuntime::replay_command_buffer(
     std::string& s1 = replay_s1_;
     std::string& s2 = replay_s2_;
     std::string& s3 = replay_s3_;
+    std::string& s4 = replay_s4_;
     std::vector<std::string>& combo_items = replay_combo_items_;
     std::vector<const char*>& combo_ptrs = replay_combo_ptrs_;
     std::vector<float>& plot_xs = replay_plot_xs_;
     std::vector<float>& plot_ys = replay_plot_ys_;
+    std::vector<float>& plot_ys2 = replay_plot_ys2_;
+    std::vector<uint8_t>& dnd_buf = replay_dnd_payload_;
     std::vector<CanvasScope> canvas_stack;
+    std::vector<ClipperScope> clipper_stack;
+    std::vector<bool> tree_pushed_stack;
+    std::vector<ImVec2> poly_pts;
 
     // LIFO scope stack so truncated or unbalanced streams always unwind in reverse push order.
     std::vector<uint8_t>& scopes = replay_scopes_;
     scopes.clear();
+    replay_frame_vks_.clear();
+    bool saw_passthrough_cmd = false;
+    bool frame_has_interactive_win = false;
+    int open_windows = 0;
     int open_tables = 0;
     int open_popups = 0;
     int open_plots = 0;
+    int open_dnd_sources = 0;
+    int open_dnd_targets = 0;
     bool active_input_seen = false;
 
     auto push_scope = [&](ScopeKind k) {
         scopes.push_back(static_cast<uint8_t>(k));
+        if (k == ScopeKind::Window || k == ScopeKind::Child || k == ScopeKind::Popup) ++open_windows;
         if (k == ScopeKind::Table) ++open_tables;
         else if (k == ScopeKind::Popup) ++open_popups;
         else if (k == ScopeKind::Plot) ++open_plots;
+        else if (k == ScopeKind::DragDropSource) ++open_dnd_sources;
+        else if (k == ScopeKind::DragDropTarget) ++open_dnd_targets;
     };
     auto close_scope = [&](ScopeKind k) {
         switch (k) {
-            case ScopeKind::Window:   ImGui::End(); break;
-            case ScopeKind::Child:    ImGui::EndChild(); break;
-            case ScopeKind::TabBar:   ImGui::EndTabBar(); break;
-            case ScopeKind::TabItem:  ImGui::EndTabItem(); break;
-            case ScopeKind::Table:    ImGui::EndTable(); --open_tables; break;
-            case ScopeKind::Group:    ImGui::EndGroup(); break;
-            case ScopeKind::Popup:    ImGui::EndPopup(); --open_popups; break;
-            case ScopeKind::Tooltip:  ImGui::EndTooltip(); break;
-            case ScopeKind::Disabled: ImGui::EndDisabled(); break;
-            case ScopeKind::Plot:     ImPlot::EndPlot(); --open_plots; break;
-            case ScopeKind::Id:       ImGui::PopID(); break;
-            case ScopeKind::Color:    ImGui::PopStyleColor(); break;
-            case ScopeKind::Var:      ImGui::PopStyleVar(); break;
+            case ScopeKind::Window:         ImGui::End(); --open_windows; break;
+            case ScopeKind::Child:          ImGui::EndChild(); --open_windows; break;
+            case ScopeKind::TabBar:         ImGui::EndTabBar(); break;
+            case ScopeKind::TabItem:        ImGui::EndTabItem(); break;
+            case ScopeKind::Table:          ImGui::EndTable(); --open_tables; break;
+            case ScopeKind::Group:          ImGui::EndGroup(); break;
+            case ScopeKind::Popup:          ImGui::EndPopup(); --open_popups; --open_windows; break;
+            case ScopeKind::Tooltip:        ImGui::EndTooltip(); break;
+            case ScopeKind::Disabled:       ImGui::EndDisabled(); break;
+            case ScopeKind::Plot:           ImPlot::EndPlot(); --open_plots; break;
+            case ScopeKind::Id:             ImGui::PopID(); break;
+            case ScopeKind::Color:          ImGui::PopStyleColor(); break;
+            case ScopeKind::Var:            ImGui::PopStyleVar(); break;
+            case ScopeKind::Font:           ImGui::PopFont(); break;
+            case ScopeKind::MenuBar:        ImGui::EndMenuBar(); break;
+            case ScopeKind::MainMenuBar:    ImGui::EndMainMenuBar(); break;
+            case ScopeKind::Menu:           ImGui::EndMenu(); break;
+            case ScopeKind::TreeNode:
+                if (!tree_pushed_stack.empty()) {
+                    if (tree_pushed_stack.back()) ImGui::TreePop();
+                    tree_pushed_stack.pop_back();
+                }
+                break;
+            case ScopeKind::DragDropSource: ImGui::EndDragDropSource(); --open_dnd_sources; break;
+            case ScopeKind::DragDropTarget: ImGui::EndDragDropTarget(); --open_dnd_targets; break;
             case ScopeKind::Canvas:
                 if (!canvas_stack.empty()) {
-                    if (canvas_stack.back().dl) canvas_stack.back().dl->PopClipRect();
+                    if (canvas_stack.back().dl && canvas_stack.back().clipped) canvas_stack.back().dl->PopClipRect();
                     canvas_stack.pop_back();
+                }
+                break;
+            case ScopeKind::ScreenDraw:
+                if (!canvas_stack.empty()) {
+                    canvas_stack.pop_back();
+                }
+                break;
+            case ScopeKind::ListClipper:
+                if (!clipper_stack.empty()) {
+                    const ClipperScope cs = clipper_stack.back();
+                    clipper_stack.pop_back();
+                    if (cs.submitted_end > cs.submitted_start) {
+                        const float dy = ImGui::GetCursorScreenPos().y - cs.cursor_y_after_top;
+                        if (dy > 1.0f) {
+                            clipper_heights_[cs.id] = dy / static_cast<float>(cs.submitted_end - cs.submitted_start);
+                        }
+                    }
+                    if (cs.submitted_end < cs.item_count) {
+                        const float bot_h = static_cast<float>(cs.item_count - cs.submitted_end) * cs.item_height;
+                        if (cs.in_table && open_tables > 0) ImGui::TableNextRow(0, bot_h);
+                        else ImGui::Dummy(ImVec2(0.0f, bot_h));
+                    }
                 }
                 break;
         }
@@ -1398,7 +1707,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
         }
         auto it = std::find(scopes.rbegin(), scopes.rend(), raw);
         if (it == scopes.rend()) return;
-        if (expected == ScopeKind::Color || expected == ScopeKind::Var) {
+        if (expected == ScopeKind::Color || expected == ScopeKind::Var || expected == ScopeKind::Font) {
             scopes.erase(std::next(it).base());
             close_scope(expected);
             return;
@@ -1428,9 +1737,12 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 for (uint8_t i = 0; i < count; ++i) {
                     if (!r.read(replay_vks_[i])) goto done;
                 }
-                std::lock_guard<std::mutex> lock(hotkey_mutex_);
-                if (passthrough_vks_ != replay_vks_) {
-                    passthrough_vks_ = replay_vks_;
+                saw_passthrough_cmd = true;
+                for (uint16_t vk : replay_vks_) {
+                    if (replay_frame_vks_.size() < 255u &&
+                        std::find(replay_frame_vks_.begin(), replay_frame_vks_.end(), vk) == replay_frame_vks_.end()) {
+                        replay_frame_vks_.push_back(vk);
+                    }
                 }
                 break;
             }
@@ -1489,6 +1801,9 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint32_t skip_to = 0, id = 0, wflags = 0;
                 uint8_t closable = 0;
                 if (!r.read(skip_to) || !r.read(id) || !r.read(wflags) || !r.read(closable) || !r.read_str(s1)) goto done;
+                if ((wflags & ImGuiWindowFlags_NoMouseInputs) == 0u) {
+                    frame_has_interactive_win = true;
+                }
                 bool open = true;
                 const bool visible_body = ImGui::Begin(
                     s1.c_str(),
@@ -1650,6 +1965,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (open_now && fresh_frame) ImGui::OpenPopup(s1.c_str());
                 bool open = true;
                 if (ImGui::BeginPopupModal(s1.c_str(), &open, static_cast<ImGuiWindowFlags>(pflags))) {
+                    frame_has_interactive_win = true;
                     push_scope(ScopeKind::Popup);
                     if (!open) {
                         ImGui::CloseCurrentPopup();
@@ -2040,20 +2356,32 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 dl->AddRectFilled(origin, p1, bg);
                 dl->PushClipRect(origin, p1, true);
-                canvas_stack.push_back(CanvasScope{dl, origin});
+                canvas_stack.push_back(CanvasScope{dl, origin, true});
                 push_scope(ScopeKind::Canvas);
 
                 char cid[32];
                 std::snprintf(cid, sizeof(cid), "##cv_%u", id);
                 ImGui::InvisibleButton(cid, ImVec2(w, h),
                     ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
-                const bool hovered  = ImGui::IsItemHovered();
-                const bool dragging = ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 1.0f);
-                const bool lclick   = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-                const bool rclick   = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+                const bool hovered   = ImGui::IsItemHovered();
+                const bool active_cv = ImGui::IsItemActive();
+                const bool dragging  = active_cv && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 1.0f);
+                const bool rdragging = active_cv && ImGui::IsMouseDragging(ImGuiMouseButton_Right, 1.0f);
+                const bool mdragging = active_cv && ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 1.0f);
+                const bool lclick    = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                const bool rclick    = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+                const bool mclick    = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+                const bool dclick    = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                 const ImGuiIO& io = ImGui::GetIO();
                 const float wheel = hovered ? io.MouseWheel : 0.0f;
-                const ImVec2 delta = dragging ? io.MouseDelta : ImVec2(0.0f, 0.0f);
+                const ImVec2 delta  = dragging  ? io.MouseDelta : ImVec2(0.0f, 0.0f);
+                const ImVec2 rdelta = rdragging ? io.MouseDelta : ImVec2(0.0f, 0.0f);
+                const ImVec2 mdelta = mdragging ? io.MouseDelta : ImVec2(0.0f, 0.0f);
+                const uint8_t mods  = static_cast<uint8_t>(
+                    (io.KeyCtrl  ? 1u : 0u) |
+                    (io.KeyShift ? 2u : 0u) |
+                    (io.KeyAlt   ? 4u : 0u) |
+                    (io.KeySuper ? 8u : 0u));
                 const uint64_t size_key =
                     (static_cast<uint64_t>(static_cast<uint32_t>(std::max(1L, std::lround(w)))) << 32) |
                     static_cast<uint64_t>(static_cast<uint32_t>(std::max(1L, std::lround(h))));
@@ -2061,24 +2389,32 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 const bool size_changed = (cs_it == canvas_sizes_.end() || cs_it->second != size_key);
                 if (size_changed) canvas_sizes_[id] = size_key;
 
-                if (size_changed || hovered || dragging || lclick || rclick || std::fabs(wheel) > 0.001f) {
-                    struct CanvasEvt {
-                        float mx, my, dx, dy, wheel, cw, ch;
-                        uint8_t hovered, lclick, rclick, dragging;
-                    } ce{
-                        io.MousePos.x - origin.x,
-                        io.MousePos.y - origin.y,
-                        delta.x,
-                        delta.y,
-                        wheel,
-                        w,
-                        h,
-                        static_cast<uint8_t>(hovered ? 1 : 0),
-                        static_cast<uint8_t>(lclick ? 1 : 0),
-                        static_cast<uint8_t>(rclick ? 1 : 0),
-                        static_cast<uint8_t>(dragging ? 1 : 0),
-                    };
-                    push_event(EvtKind::CanvasInput, 0, id, &ce, static_cast<uint16_t>(sizeof(ce)));
+                if (size_changed || hovered || dragging || rdragging || mdragging ||
+                    lclick || rclick || mclick || dclick || std::fabs(wheel) > 0.001f) {
+                    uint8_t ce[53]{};
+                    const float mx = io.MousePos.x - origin.x;
+                    const float my = io.MousePos.y - origin.y;
+                    std::memcpy(ce + 0,  &mx,       4);
+                    std::memcpy(ce + 4,  &my,       4);
+                    std::memcpy(ce + 8,  &delta.x,  4);
+                    std::memcpy(ce + 12, &delta.y,  4);
+                    std::memcpy(ce + 16, &wheel,    4);
+                    std::memcpy(ce + 20, &w,        4);
+                    std::memcpy(ce + 24, &h,        4);
+                    ce[28] = static_cast<uint8_t>(hovered ? 1u : 0u);
+                    ce[29] = static_cast<uint8_t>(lclick ? 1u : 0u);
+                    ce[30] = static_cast<uint8_t>(rclick ? 1u : 0u);
+                    ce[31] = static_cast<uint8_t>(dragging ? 1u : 0u);
+                    std::memcpy(ce + 32, &rdelta.x, 4);
+                    std::memcpy(ce + 36, &rdelta.y, 4);
+                    std::memcpy(ce + 40, &mdelta.x, 4);
+                    std::memcpy(ce + 44, &mdelta.y, 4);
+                    ce[48] = static_cast<uint8_t>(mclick ? 1u : 0u);
+                    ce[49] = static_cast<uint8_t>(dclick ? 1u : 0u);
+                    ce[50] = static_cast<uint8_t>(rdragging ? 1u : 0u);
+                    ce[51] = static_cast<uint8_t>(mdragging ? 1u : 0u);
+                    ce[52] = mods;
+                    push_event(EvtKind::CanvasInput, 0, id, ce, static_cast<uint16_t>(sizeof(ce)));
                 }
                 (void)skip_to;
                 break;
@@ -2253,12 +2589,1167 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 pop_scope(ScopeKind::Plot);
                 break;
 
+            // ── LECE 1.6.0: Menus, Trees, Popups, Tooltips, DragDrop, Clipper & Tables ──
+            case CmdOp::BeginMenuBar: {
+                uint32_t skip_to = 0;
+                if (!r.read(skip_to)) goto done;
+                if (ImGui::BeginMenuBar()) {
+                    push_scope(ScopeKind::MenuBar);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::EndMenuBar:
+                pop_scope(ScopeKind::MenuBar);
+                break;
+            case CmdOp::BeginMainMenuBar: {
+                uint32_t skip_to = 0;
+                if (!r.read(skip_to)) goto done;
+                if (ImGui::BeginMainMenuBar()) {
+                    frame_has_interactive_win = true;
+                    push_scope(ScopeKind::MainMenuBar);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::EndMainMenuBar:
+                pop_scope(ScopeKind::MainMenuBar);
+                break;
+            case CmdOp::BeginMenu: {
+                uint32_t skip_to = 0;
+                uint8_t en = 1;
+                if (!r.read(skip_to) || !r.read(en) || !r.read_str(s1)) goto done;
+                if (ImGui::BeginMenu(s1.c_str(), en != 0)) {
+                    push_scope(ScopeKind::Menu);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::EndMenu:
+                pop_scope(ScopeKind::Menu);
+                break;
+            case CmdOp::MenuItem: {
+                uint32_t id = 0;
+                uint8_t sel = 0, en = 1;
+                if (!r.read(id) || !r.read(sel) || !r.read(en) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::MenuItem(s1.c_str(), s2.empty() ? nullptr : s2.c_str(), sel != 0, en != 0)) {
+                    push_event(EvtKind::Click, 1u, id);
+                }
+                break;
+            }
+            case CmdOp::BeginTreeNode: {
+                uint32_t skip_to = 0, id = 0, tflags = 0;
+                int8_t force_open = -1;
+                if (!r.read(skip_to) || !r.read(id) || !r.read(tflags) || !r.read(force_open) || !r.read_str(s1)) goto done;
+                if (force_open >= 0) {
+                    ImGui::SetNextItemOpen(force_open != 0, ImGuiCond_Always);
+                }
+                const bool is_open = ImGui::TreeNodeEx(s1.c_str(), static_cast<ImGuiTreeNodeFlags>(tflags));
+                if (ImGui::IsItemToggledOpen()) {
+                    const uint8_t v = is_open ? 1u : 0u;
+                    push_event(EvtKind::CollapsingState, 0, id, &v, 1);
+                }
+                if (is_open) {
+                    const bool pushed = (tflags & ImGuiTreeNodeFlags_NoTreePushOnOpen) == 0u;
+                    tree_pushed_stack.push_back(pushed);
+                    push_scope(ScopeKind::TreeNode);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::EndTreeNode:
+                pop_scope(ScopeKind::TreeNode);
+                break;
+            case CmdOp::OpenPopup: {
+                uint32_t pflags = 0;
+                if (!r.read(pflags) || !r.read_str(s1)) goto done;
+                if (fresh_frame && !s1.empty()) {
+                    ImGui::OpenPopup(s1.c_str(), static_cast<ImGuiPopupFlags>(pflags));
+                }
+                break;
+            }
+            case CmdOp::BeginPopup: {
+                uint32_t skip_to = 0, id = 0, wflags = 0;
+                if (!r.read(skip_to) || !r.read(id) || !r.read(wflags) || !r.read_str(s1)) goto done;
+                (void)id;
+                if (ImGui::BeginPopup(s1.c_str(), static_cast<ImGuiWindowFlags>(wflags))) {
+                    frame_has_interactive_win = true;
+                    push_scope(ScopeKind::Popup);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::BeginPopupContextItem: {
+                uint32_t skip_to = 0, id = 0, pflags = 0;
+                if (!r.read(skip_to) || !r.read(id) || !r.read(pflags) || !r.read_str(s1)) goto done;
+                (void)id;
+                if (ImGui::BeginPopupContextItem(s1.empty() ? nullptr : s1.c_str(), static_cast<ImGuiPopupFlags>(pflags))) {
+                    frame_has_interactive_win = true;
+                    push_scope(ScopeKind::Popup);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::BeginPopupContextWindow: {
+                uint32_t skip_to = 0, id = 0, pflags = 0;
+                if (!r.read(skip_to) || !r.read(id) || !r.read(pflags) || !r.read_str(s1)) goto done;
+                (void)id;
+                if (ImGui::BeginPopupContextWindow(s1.empty() ? nullptr : s1.c_str(), static_cast<ImGuiPopupFlags>(pflags))) {
+                    frame_has_interactive_win = true;
+                    push_scope(ScopeKind::Popup);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::BeginTooltip: {
+                uint32_t skip_to = 0;
+                if (!r.read(skip_to)) goto done;
+                if (ImGui::BeginTooltip()) {
+                    push_scope(ScopeKind::Tooltip);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::BeginDragDropSource: {
+                uint32_t skip_to = 0, dflags = 0;
+                if (!r.read(skip_to) || !r.read(dflags)) goto done;
+                if (ImGui::BeginDragDropSource(static_cast<ImGuiDragDropFlags>(dflags))) {
+                    push_scope(ScopeKind::DragDropSource);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::SetDragDropPayload: {
+                uint16_t plen = 0;
+                if (!r.read_str(s1) || !r.read(plen)) goto done;
+                if (plen > kMaxDndPayloadBytes || !r.has(plen)) goto done;
+                dnd_buf.resize(plen);
+                if (plen > 0) {
+                    std::memcpy(dnd_buf.data(), r.data + r.pos, plen);
+                    r.pos += plen;
+                }
+                if (open_dnd_sources > 0 && !s1.empty()) {
+                    ImGui::SetDragDropPayload(s1.c_str(), plen > 0 ? dnd_buf.data() : nullptr, plen);
+                }
+                break;
+            }
+            case CmdOp::EndDragDropSource:
+                pop_scope(ScopeKind::DragDropSource);
+                break;
+            case CmdOp::BeginDragDropTarget: {
+                uint32_t skip_to = 0;
+                if (!r.read(skip_to)) goto done;
+                if (ImGui::BeginDragDropTarget()) {
+                    push_scope(ScopeKind::DragDropTarget);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::AcceptDragDropPayload: {
+                uint32_t id = 0, dflags = 0;
+                if (!r.read(id) || !r.read(dflags) || !r.read_str(s1)) goto done;
+                if (open_dnd_targets > 0 && !s1.empty()) {
+                    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(s1.c_str(), static_cast<ImGuiDragDropFlags>(dflags))) {
+                        const uint8_t pf = static_cast<uint8_t>((payload->IsDelivery() ? 1u : 0u) | (payload->IsPreview() ? 2u : 0u));
+                        const uint16_t sz = static_cast<uint16_t>(std::min<int>(std::max(0, payload->DataSize), static_cast<int>(kMaxDndPayloadBytes)));
+                        push_event(EvtKind::DragDropPayload, pf, id, payload->Data, sz);
+                    }
+                }
+                break;
+            }
+            case CmdOp::EndDragDropTarget:
+                pop_scope(ScopeKind::DragDropTarget);
+                break;
+            case CmdOp::BeginListClipper: {
+                uint32_t id = 0;
+                int32_t item_count = 0, sub_start = 0, sub_end = 0;
+                float item_h = 0.0f;
+                if (!r.read(id) || !r.read(item_count) || !r.read(sub_start) || !r.read(sub_end) || !r.read(item_h)) goto done;
+                item_count = std::max<int32_t>(0, item_count);
+                sub_start = std::clamp<int32_t>(sub_start, 0, item_count);
+                sub_end = std::clamp<int32_t>(sub_end, sub_start, item_count);
+                float row_h = (item_h > 0.0f) ? item_h : 0.0f;
+                if (row_h <= 0.0f) {
+                    auto hit = clipper_heights_.find(id);
+                    row_h = (hit != clipper_heights_.end() && hit->second > 1.0f)
+                        ? hit->second
+                        : std::max(1.0f, ImGui::GetTextLineHeightWithSpacing());
+                }
+                const float start_y = ImGui::GetCursorScreenPos().y;
+                const ImVec2 wpos = ImGui::GetWindowPos();
+                const ImVec2 wsz = ImGui::GetWindowSize();
+                const float vis_min_y = wpos.y;
+                const float vis_max_y = wpos.y + std::max(wsz.y, row_h);
+                int32_t vis_start = static_cast<int32_t>(std::floor((vis_min_y - start_y) / row_h)) - 4;
+                int32_t vis_end   = static_cast<int32_t>(std::ceil((vis_max_y - start_y) / row_h)) + 4;
+                vis_start = std::clamp<int32_t>(vis_start, 0, item_count);
+                vis_end   = std::clamp<int32_t>(vis_end, vis_start, item_count);
+
+                const uint64_t rng_key =
+                    (static_cast<uint64_t>(static_cast<uint32_t>(vis_start)) << 32) |
+                    static_cast<uint64_t>(static_cast<uint32_t>(vis_end));
+                auto rit = clipper_ranges_.find(id);
+                if (rit == clipper_ranges_.end() || rit->second != rng_key) {
+                    clipper_ranges_[id] = rng_key;
+                    uint8_t ev[12]{};
+                    std::memcpy(ev + 0, &vis_start, 4);
+                    std::memcpy(ev + 4, &vis_end, 4);
+                    std::memcpy(ev + 8, &row_h, 4);
+                    push_event(EvtKind::ListClipperRange, 0, id, ev, 12);
+                }
+
+                const bool in_tbl = open_tables > 0;
+                if (sub_start > 0) {
+                    const float top_h = static_cast<float>(sub_start) * row_h;
+                    if (in_tbl) ImGui::TableNextRow(0, top_h);
+                    else ImGui::Dummy(ImVec2(0.0f, top_h));
+                }
+                clipper_stack.push_back(ClipperScope{
+                    id, item_count, sub_start, sub_end, row_h, ImGui::GetCursorScreenPos().y, in_tbl
+                });
+                push_scope(ScopeKind::ListClipper);
+                break;
+            }
+            case CmdOp::EndListClipper:
+                pop_scope(ScopeKind::ListClipper);
+                break;
+            case CmdOp::TableSetupColumnEx: {
+                uint32_t cflags = 0, user_id = 0;
+                float w = 0.0f;
+                if (!r.read(cflags) || !r.read(w) || !r.read(user_id) || !r.read_str(s1)) goto done;
+                if (open_tables > 0) {
+                    ImGui::TableSetupColumn(s1.c_str(), static_cast<ImGuiTableColumnFlags>(cflags), w, static_cast<ImGuiID>(user_id));
+                }
+                break;
+            }
+            case CmdOp::TableGetSortSpecs: {
+                uint32_t tid = 0;
+                if (!r.read(tid)) goto done;
+                if (open_tables > 0) {
+                    ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs();
+                    if (ss && ss->SpecsDirty) {
+                        const uint8_t cnt = static_cast<uint8_t>(std::min<int>(std::max(0, ss->SpecsCount), 16));
+                        uint8_t buf[1 + 16 * 9]{};
+                        buf[0] = cnt;
+                        for (uint8_t i = 0; i < cnt; ++i) {
+                            const auto& sp = ss->Specs[i];
+                            const size_t off = 1u + static_cast<size_t>(i) * 9u;
+                            const int16_t ci = sp.ColumnIndex;
+                            const int16_t so = sp.SortOrder;
+                            const uint8_t dir = static_cast<uint8_t>(sp.SortDirection);
+                            const uint32_t uid = static_cast<uint32_t>(sp.ColumnUserID);
+                            std::memcpy(buf + off + 0, &ci, 2);
+                            std::memcpy(buf + off + 2, &so, 2);
+                            buf[off + 4] = dir;
+                            std::memcpy(buf + off + 5, &uid, 4);
+                        }
+                        push_event(EvtKind::TableSortSpecs, 0, tid, buf, static_cast<uint16_t>(1u + static_cast<size_t>(cnt) * 9u));
+                        ss->SpecsDirty = false;
+                    }
+                }
+                break;
+            }
+            case CmdOp::TableSetBgColor: {
+                int32_t target = 0, col_idx = -1;
+                uint32_t abgr = 0;
+                if (!r.read(target) || !r.read(abgr) || !r.read(col_idx)) goto done;
+                if (open_tables > 0 && target >= ImGuiTableBgTarget_None && target <= ImGuiTableBgTarget_CellBg) {
+                    ImGui::TableSetBgColor(static_cast<ImGuiTableBgTarget>(target), abgr, col_idx);
+                }
+                break;
+            }
+
+            // ── LECE 1.6.0: Interactive Widgets & Queries ──
+            case CmdOp::RadioButton: {
+                uint32_t id = 0;
+                uint8_t act = 0;
+                if (!r.read(id) || !r.read(act) || !r.read_str(s1)) goto done;
+                if (ImGui::RadioButton(s1.c_str(), act != 0)) {
+                    push_event(EvtKind::Click, 1u, id);
+                }
+                break;
+            }
+            case CmdOp::InputFloat: {
+                uint32_t id = 0, iflags = 0;
+                float val = 0, step = 0, step_fast = 0;
+                if (!r.read(id) || !r.read(val) || !r.read(step) || !r.read(step_fast) ||
+                    !r.read(iflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::InputFloat(s1.c_str(), &val, step, step_fast, s2.empty() ? "%.3f" : s2.c_str(), static_cast<ImGuiInputTextFlags>(iflags))) {
+                    push_event(EvtKind::Float, 0, id, &val, sizeof(val));
+                }
+                break;
+            }
+            case CmdOp::InputDouble: {
+                uint32_t id = 0, iflags = 0;
+                double val = 0, step = 0, step_fast = 0;
+                if (!r.read(id) || !r.read(val) || !r.read(step) || !r.read(step_fast) ||
+                    !r.read(iflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::InputDouble(s1.c_str(), &val, step, step_fast, s2.empty() ? "%.6f" : s2.c_str(), static_cast<ImGuiInputTextFlags>(iflags))) {
+                    push_event(EvtKind::Double, 0, id, &val, sizeof(val));
+                }
+                break;
+            }
+            case CmdOp::InputTextMultiline: {
+                uint32_t id = 0, iflags = 0;
+                uint16_t max_len = 4096;
+                uint8_t force_set = 0;
+                float w = 0.0f, h = 0.0f;
+                if (!r.read(id) || !r.read(iflags) || !r.read(max_len) || !r.read(force_set) ||
+                    !r.read(w) || !r.read(h) || !r.read_str(s1) || !r.read_str(s3)) goto done;
+                if (max_len == 0) max_len = 1024;
+                if (max_len > 16384) max_len = 16384;
+
+                const size_t fixed_cap = static_cast<size_t>(max_len) + 1u;
+                auto& buf = input_text_buffers_[id];
+                const bool is_active = (active_input_widget_id_ == id);
+                const bool do_force = (force_set != 0 && fresh_frame);
+                const size_t copy_len = utf8_clamp_len(s3, max_len);
+                if (buf.empty() || !is_active) {
+                    if (buf.size() != fixed_cap) buf.assign(fixed_cap, '\0');
+                    if (copy_len > 0) std::memcpy(buf.data(), s3.data(), copy_len);
+                    buf[copy_len] = '\0';
+                } else if (buf.size() != fixed_cap) {
+                    const void* nul = std::memchr(buf.data(), '\0', buf.size());
+                    size_t existing = nul ? static_cast<size_t>(static_cast<const char*>(nul) - buf.data()) : buf.size();
+                    existing = std::min<size_t>(existing, max_len);
+                    buf.resize(fixed_cap, '\0');
+                    buf[existing] = '\0';
+                }
+
+                auto final_flags = static_cast<ImGuiInputTextFlags>(iflags) &
+                    ~(ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackAlways);
+                InputTextCbState cb_state{};
+                cb_state.runtime = this;
+                cb_state.widget_id = id;
+                if (do_force && is_active) {
+                    cb_state.force_text = s3.data();
+                    cb_state.force_text_len = static_cast<int>(copy_len);
+                    cb_state.apply_force = true;
+                    final_flags |= ImGuiInputTextFlags_CallbackAlways;
+                }
+                const bool has_enter = (final_flags & ImGuiInputTextFlags_EnterReturnsTrue) != 0;
+                const bool ret = ImGui::InputTextMultiline(
+                    s1.c_str(), buf.data(), buf.size(), ImVec2(w, h), final_flags, input_text_callback, &cb_state);
+
+                const bool now_active = ImGui::IsItemActive();
+                if (do_force && !cb_state.applied_force && !now_active) {
+                    if (copy_len > 0) std::memcpy(buf.data(), s3.data(), copy_len);
+                    buf[copy_len] = '\0';
+                }
+                if (now_active) {
+                    active_input_widget_id_ = id;
+                    active_input_seen = true;
+                } else if (active_input_widget_id_ == id) {
+                    active_input_widget_id_ = 0;
+                }
+                const void* nul = std::memchr(buf.data(), '\0', buf.size());
+                const size_t cur_len = nul ? static_cast<size_t>(static_cast<const char*>(nul) - buf.data()) : (buf.size() - 1u);
+                const uint16_t emit_len = static_cast<uint16_t>(std::min<size_t>(cur_len, 0xFFFFu));
+                if (has_enter && ret) {
+                    push_event(EvtKind::TextSubmit, 0, id, buf.data(), emit_len);
+                } else if (ImGui::IsItemEdited() && !cb_state.applied_force) {
+                    push_event(EvtKind::TextChanged, 0, id, buf.data(), emit_len);
+                }
+                break;
+            }
+            case CmdOp::DragFloat: {
+                uint32_t id = 0, sflags = 0;
+                float val = 0, speed = 1.0f, vmin = 0, vmax = 0;
+                if (!r.read(id) || !r.read(val) || !r.read(speed) || !r.read(vmin) || !r.read(vmax) ||
+                    !r.read(sflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::DragFloat(s1.c_str(), &val, speed, vmin, vmax, s2.empty() ? "%.3f" : s2.c_str(), static_cast<ImGuiSliderFlags>(sflags))) {
+                    push_event(EvtKind::Float, 0, id, &val, sizeof(val));
+                }
+                break;
+            }
+            case CmdOp::DragInt: {
+                uint32_t id = 0, sflags = 0;
+                int32_t val = 0, vmin = 0, vmax = 0;
+                float speed = 1.0f;
+                if (!r.read(id) || !r.read(val) || !r.read(speed) || !r.read(vmin) || !r.read(vmax) ||
+                    !r.read(sflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::DragInt(s1.c_str(), &val, speed, vmin, vmax, s2.empty() ? "%d" : s2.c_str(), static_cast<ImGuiSliderFlags>(sflags))) {
+                    push_event(EvtKind::Int, 0, id, &val, sizeof(val));
+                }
+                break;
+            }
+            case CmdOp::DragFloat2: {
+                uint32_t id = 0, sflags = 0;
+                float v[2]{}, speed = 1.0f, vmin = 0, vmax = 0;
+                if (!r.read(id) || !r.read(v[0]) || !r.read(v[1]) || !r.read(speed) || !r.read(vmin) || !r.read(vmax) ||
+                    !r.read(sflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::DragFloat2(s1.c_str(), v, speed, vmin, vmax, s2.empty() ? "%.3f" : s2.c_str(), static_cast<ImGuiSliderFlags>(sflags))) {
+                    push_event(EvtKind::Vec2, 0, id, v, sizeof(v));
+                }
+                break;
+            }
+            case CmdOp::DragFloat3: {
+                uint32_t id = 0, sflags = 0;
+                float v[3]{}, speed = 1.0f, vmin = 0, vmax = 0;
+                if (!r.read(id) || !r.read(v[0]) || !r.read(v[1]) || !r.read(v[2]) || !r.read(speed) || !r.read(vmin) || !r.read(vmax) ||
+                    !r.read(sflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::DragFloat3(s1.c_str(), v, speed, vmin, vmax, s2.empty() ? "%.3f" : s2.c_str(), static_cast<ImGuiSliderFlags>(sflags))) {
+                    push_event(EvtKind::Vec3, 0, id, v, sizeof(v));
+                }
+                break;
+            }
+            case CmdOp::SliderFloat2: {
+                uint32_t id = 0, sflags = 0;
+                float v[2]{}, vmin = 0, vmax = 1;
+                if (!r.read(id) || !r.read(v[0]) || !r.read(v[1]) || !r.read(vmin) || !r.read(vmax) ||
+                    !r.read(sflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::SliderFloat2(s1.c_str(), v, vmin, vmax, s2.empty() ? "%.2f" : s2.c_str(), static_cast<ImGuiSliderFlags>(sflags))) {
+                    push_event(EvtKind::Vec2, 0, id, v, sizeof(v));
+                }
+                break;
+            }
+            case CmdOp::SliderFloat3: {
+                uint32_t id = 0, sflags = 0;
+                float v[3]{}, vmin = 0, vmax = 1;
+                if (!r.read(id) || !r.read(v[0]) || !r.read(v[1]) || !r.read(v[2]) || !r.read(vmin) || !r.read(vmax) ||
+                    !r.read(sflags) || !r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (ImGui::SliderFloat3(s1.c_str(), v, vmin, vmax, s2.empty() ? "%.2f" : s2.c_str(), static_cast<ImGuiSliderFlags>(sflags))) {
+                    push_event(EvtKind::Vec3, 0, id, v, sizeof(v));
+                }
+                break;
+            }
+            case CmdOp::ColorEdit3: {
+                uint32_t id = 0, cflags = 0;
+                float c[3]{};
+                if (!r.read(id) || !r.read(c[0]) || !r.read(c[1]) || !r.read(c[2]) || !r.read(cflags) || !r.read_str(s1)) goto done;
+                if (ImGui::ColorEdit3(s1.c_str(), c, static_cast<ImGuiColorEditFlags>(cflags))) {
+                    push_event(EvtKind::Vec3, 0, id, c, sizeof(c));
+                }
+                break;
+            }
+            case CmdOp::ColorEdit4: {
+                uint32_t id = 0, cflags = 0;
+                float c[4]{};
+                if (!r.read(id) || !r.read(c[0]) || !r.read(c[1]) || !r.read(c[2]) || !r.read(c[3]) || !r.read(cflags) || !r.read_str(s1)) goto done;
+                if (ImGui::ColorEdit4(s1.c_str(), c, static_cast<ImGuiColorEditFlags>(cflags))) {
+                    push_event(EvtKind::Vec4, 0, id, c, sizeof(c));
+                }
+                break;
+            }
+            case CmdOp::ColorPicker4: {
+                uint32_t id = 0, cflags = 0;
+                float c[4]{};
+                if (!r.read(id) || !r.read(c[0]) || !r.read(c[1]) || !r.read(c[2]) || !r.read(c[3]) || !r.read(cflags) || !r.read_str(s1)) goto done;
+                if (ImGui::ColorPicker4(s1.c_str(), c, static_cast<ImGuiColorEditFlags>(cflags))) {
+                    push_event(EvtKind::Vec4, 0, id, c, sizeof(c));
+                }
+                break;
+            }
+            case CmdOp::ColorButton: {
+                uint32_t id = 0, cflags = 0;
+                float cr = 0, cg = 0, cb = 0, ca = 1, w = 0, h = 0;
+                if (!r.read(id) || !r.read(cr) || !r.read(cg) || !r.read(cb) || !r.read(ca) ||
+                    !r.read(cflags) || !r.read(w) || !r.read(h) || !r.read_str(s1)) goto done;
+                if (ImGui::ColorButton(s1.c_str(), ImVec4(cr, cg, cb, ca), static_cast<ImGuiColorEditFlags>(cflags), ImVec2(w, h))) {
+                    push_event(EvtKind::Click, 1u, id);
+                }
+                break;
+            }
+            case CmdOp::ImageButton: {
+                uint32_t id = 0, tid = 0, bg = 0, tint = 0xFFFFFFFFu;
+                float w = 0, h = 0, u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+                if (!r.read(id) || !r.read(tid) || !r.read(w) || !r.read(h) ||
+                    !r.read(u0) || !r.read(v0) || !r.read(u1) || !r.read(v1) ||
+                    !r.read(bg) || !r.read(tint) || !r.read_str(s1)) goto done;
+                const uint64_t handle = resolve_texture ? resolve_texture(tid) : 0ull;
+                if (handle != 0ull) {
+                    if (ImGui::ImageButton(
+                            s1.c_str(),
+                            ImTextureRef(static_cast<ImTextureID>(handle)),
+                            ImVec2(w, h),
+                            ImVec2(u0, v0),
+                            ImVec2(u1, v1),
+                            abgr_to_vec4(bg),
+                            abgr_to_vec4(tint))) {
+                        push_event(EvtKind::Click, 1u, id);
+                    }
+                } else if (ImGui::Button(s1.c_str(), ImVec2(w, h))) {
+                    push_event(EvtKind::Click, 1u, id);
+                }
+                break;
+            }
+            case CmdOp::ArrowButton: {
+                uint32_t id = 0;
+                int32_t dir = ImGuiDir_Right;
+                if (!r.read(id) || !r.read(dir) || !r.read_str(s1)) goto done;
+                if (dir < ImGuiDir_Left || dir > ImGuiDir_Down) dir = ImGuiDir_Right;
+                if (ImGui::ArrowButton(s1.c_str(), static_cast<ImGuiDir>(dir))) {
+                    push_event(EvtKind::Click, 1u, id);
+                }
+                break;
+            }
+            case CmdOp::ImageTinted: {
+                uint32_t tid = 0, bg = 0, tint = 0xFFFFFFFFu;
+                float w = 0, h = 0, u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+                if (!r.read(tid) || !r.read(w) || !r.read(h) ||
+                    !r.read(u0) || !r.read(v0) || !r.read(u1) || !r.read(v1) ||
+                    !r.read(bg) || !r.read(tint)) goto done;
+                const uint64_t handle = resolve_texture ? resolve_texture(tid) : 0ull;
+                if (handle != 0ull) {
+                    ImGui::ImageWithBg(
+                        ImTextureRef(static_cast<ImTextureID>(handle)),
+                        ImVec2(w, h),
+                        ImVec2(u0, v0),
+                        ImVec2(u1, v1),
+                        abgr_to_vec4(bg),
+                        abgr_to_vec4(tint));
+                } else {
+                    ImGui::Dummy(ImVec2(w, h));
+                }
+                break;
+            }
+            case CmdOp::ProbeItemState: {
+                uint32_t pid = 0, hflags = 0;
+                if (!r.read(pid) || !r.read(hflags)) goto done;
+                uint8_t bits = 0;
+                if (ImGui::IsItemHovered(static_cast<ImGuiHoveredFlags>(hflags))) bits |= 1u << 0;
+                if (ImGui::IsItemActive()) bits |= 1u << 1;
+                if (ImGui::IsItemEdited()) bits |= 1u << 2;
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) bits |= 1u << 3;
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) bits |= 1u << 4;
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Middle)) bits |= 1u << 5;
+                if (bits != 0u) {
+                    push_event(EvtKind::ItemState, 0, pid, &bits, 1);
+                }
+                break;
+            }
+            case CmdOp::QueryLayout: {
+                uint32_t qid = 0;
+                uint8_t kind = 0;
+                if (!r.read(qid) || !r.read(kind)) goto done;
+                ImVec2 v(0.0f, 0.0f);
+                if (kind == 0u) v = ImGui::GetContentRegionAvail();
+                else if (kind == 1u) v = ImGui::GetWindowPos();
+                else if (kind == 2u) v = ImGui::GetWindowSize();
+                const uint64_t key = pack_vec2_key(v.x, v.y);
+                auto lit = layout_cache_.find(qid);
+                if (lit == layout_cache_.end() || lit->second != key) {
+                    layout_cache_[qid] = key;
+                    float out[2]{v.x, v.y};
+                    push_event(EvtKind::LayoutVec2, 0, qid, out, sizeof(out));
+                }
+                break;
+            }
+            case CmdOp::QueryTextSize: {
+                uint32_t qid = 0;
+                float wrap_w = 0.0f;
+                if (!r.read(qid) || !r.read(wrap_w) || !r.read_str(s1)) goto done;
+                const ImVec2 sz = ImGui::CalcTextSize(s1.data(), s1.data() + s1.size(), false, wrap_w);
+                const uint64_t key = pack_vec2_key(sz.x, sz.y);
+                auto lit = layout_cache_.find(qid);
+                if (lit == layout_cache_.end() || lit->second != key) {
+                    layout_cache_[qid] = key;
+                    float out[2]{sz.x, sz.y};
+                    push_event(EvtKind::LayoutVec2, 0, qid, out, sizeof(out));
+                }
+                break;
+            }
+
+            // ── LECE 1.6.0: Screen DrawList & Shared Primitives ──
+            case CmdOp::BeginScreenDraw: {
+                uint32_t skip_to = 0;
+                uint8_t layer = 0;
+                if (!r.read(skip_to) || !r.read(layer)) goto done;
+                ImDrawList* dl = (layer == 1u) ? ImGui::GetForegroundDrawList() : ImGui::GetBackgroundDrawList();
+                if (dl) {
+                    canvas_stack.push_back(CanvasScope{dl, ImVec2(0.0f, 0.0f), false});
+                    push_scope(ScopeKind::ScreenDraw);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::EndScreenDraw:
+                pop_scope(ScopeKind::ScreenDraw);
+                break;
+            case CmdOp::DrawRectEx: {
+                float x0 = 0, y0 = 0, x1 = 0, y1 = 0, th = 1.0f, rounding = 0.0f;
+                uint32_t col = 0xFFFFFFFFu;
+                uint8_t filled = 0;
+                if (!r.read(x0) || !r.read(y0) || !r.read(x1) || !r.read(y1) ||
+                    !r.read(col) || !r.read(filled) || !r.read(th) || !r.read(rounding)) goto done;
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    const ImVec2 a(cv.origin.x + x0, cv.origin.y + y0);
+                    const ImVec2 b(cv.origin.x + x1, cv.origin.y + y1);
+                    if (filled) cv.dl->AddRectFilled(a, b, col, rounding);
+                    else cv.dl->AddRect(a, b, col, rounding, 0, th);
+                }
+                break;
+            }
+            case CmdOp::DrawCircleEx: {
+                float cx = 0, cy = 0, rad = 1.0f, th = 1.0f;
+                uint32_t col = 0xFFFFFFFFu;
+                uint8_t filled = 0;
+                int32_t segs = 0;
+                if (!r.read(cx) || !r.read(cy) || !r.read(rad) || !r.read(col) ||
+                    !r.read(filled) || !r.read(th) || !r.read(segs)) goto done;
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    const ImVec2 c(cv.origin.x + cx, cv.origin.y + cy);
+                    const int clamped_segs = std::clamp<int>(segs, 0, 256);
+                    if (filled) cv.dl->AddCircleFilled(c, rad, col, clamped_segs);
+                    else cv.dl->AddCircle(c, rad, col, clamped_segs, th);
+                }
+                break;
+            }
+            case CmdOp::DrawTriangleEx: {
+                float x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0, th = 1.5f;
+                uint32_t col = 0xFFFFFFFFu;
+                uint8_t filled = 1;
+                if (!r.read(x0) || !r.read(y0) || !r.read(x1) || !r.read(y1) || !r.read(x2) || !r.read(y2) ||
+                    !r.read(col) || !r.read(filled) || !r.read(th)) goto done;
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    const ImVec2 a(cv.origin.x + x0, cv.origin.y + y0);
+                    const ImVec2 b(cv.origin.x + x1, cv.origin.y + y1);
+                    const ImVec2 c(cv.origin.x + x2, cv.origin.y + y2);
+                    if (filled) cv.dl->AddTriangleFilled(a, b, c, col);
+                    else cv.dl->AddTriangle(a, b, c, col, th);
+                }
+                break;
+            }
+            case CmdOp::DrawPolyline: {
+                uint32_t count = 0, col = 0xFFFFFFFFu;
+                float th = 1.0f;
+                uint8_t closed = 0;
+                if (!r.read(count) || !r.read(col) || !r.read(th) || !r.read(closed)) goto done;
+                if (count > 16384u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                plot_xs.resize(count);
+                plot_ys.resize(count);
+                if (count > 0) {
+                    const size_t bytes = static_cast<size_t>(count) * sizeof(float);
+                    std::memcpy(plot_xs.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                    std::memcpy(plot_ys.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                }
+                if (count >= 2u && !canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    poly_pts.resize(count);
+                    for (uint32_t i = 0; i < count; ++i) {
+                        poly_pts[i] = ImVec2(cv.origin.x + plot_xs[i], cv.origin.y + plot_ys[i]);
+                    }
+                    cv.dl->AddPolyline(poly_pts.data(), static_cast<int>(count), col, th, closed ? ImDrawFlags_Closed : ImDrawFlags_None);
+                }
+                break;
+            }
+            case CmdOp::DrawConvexPolyFilled: {
+                uint32_t count = 0, col = 0xFFFFFFFFu;
+                if (!r.read(count) || !r.read(col)) goto done;
+                if (count > 16384u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                plot_xs.resize(count);
+                plot_ys.resize(count);
+                if (count > 0) {
+                    const size_t bytes = static_cast<size_t>(count) * sizeof(float);
+                    std::memcpy(plot_xs.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                    std::memcpy(plot_ys.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                }
+                if (count >= 3u && !canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    poly_pts.resize(count);
+                    for (uint32_t i = 0; i < count; ++i) {
+                        poly_pts[i] = ImVec2(cv.origin.x + plot_xs[i], cv.origin.y + plot_ys[i]);
+                    }
+                    cv.dl->AddConvexPolyFilled(poly_pts.data(), static_cast<int>(count), col);
+                }
+                break;
+            }
+            case CmdOp::DrawBezierCubic: {
+                float x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0, x3 = 0, y3 = 0, th = 1.0f;
+                uint32_t col = 0xFFFFFFFFu;
+                int32_t segs = 0;
+                if (!r.read(x0) || !r.read(y0) || !r.read(x1) || !r.read(y1) ||
+                    !r.read(x2) || !r.read(y2) || !r.read(x3) || !r.read(y3) ||
+                    !r.read(col) || !r.read(th) || !r.read(segs)) goto done;
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    cv.dl->AddBezierCubic(
+                        ImVec2(cv.origin.x + x0, cv.origin.y + y0),
+                        ImVec2(cv.origin.x + x1, cv.origin.y + y1),
+                        ImVec2(cv.origin.x + x2, cv.origin.y + y2),
+                        ImVec2(cv.origin.x + x3, cv.origin.y + y3),
+                        col, th, std::clamp<int>(segs, 0, 256));
+                }
+                break;
+            }
+            case CmdOp::DrawTextScaled: {
+                float x = 0, y = 0, fscale = 1.0f;
+                uint32_t col = 0xFFFFFFFFu;
+                if (!r.read(x) || !r.read(y) || !r.read(col) || !r.read(fscale) || !r.read_str(s1)) goto done;
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    const float sc = (fscale > 0.05f && fscale <= 8.0f) ? fscale : 1.0f;
+                    cv.dl->AddText(
+                        ImGui::GetFont(),
+                        ImGui::GetFontSize() * sc,
+                        ImVec2(cv.origin.x + x, cv.origin.y + y),
+                        col,
+                        s1.data(),
+                        s1.data() + s1.size());
+                }
+                break;
+            }
+
+            // ── LECE 1.6.0: Fonts ──
+            case CmdOp::RegisterFontChunk: {
+                uint32_t fid = 0, total = 0, off = 0, clen = 0;
+                if (!r.read(fid) || !r.read(total) || !r.read(off) || !r.read(clen)) goto done;
+                if (clen > kMaxFontChunkBytes || !r.has(clen)) goto done;
+                if (fid != 0 && total > 100u && total <= kMaxFontBytes &&
+                    static_cast<uint64_t>(off) + static_cast<uint64_t>(clen) <= static_cast<uint64_t>(total)) {
+                    auto& buf = staging_font_chunks_[fid];
+                    if (buf.size() != total) buf.assign(total, 0u);
+                    if (clen > 0) {
+                        std::memcpy(buf.data() + off, r.data + r.pos, clen);
+                    }
+                }
+                r.pos += clen;
+                break;
+            }
+            case CmdOp::CommitFont: {
+                uint32_t fid = 0, cmin = 0, cmax = 0;
+                float sz = 16.0f;
+                uint8_t range = 0, merge = 0;
+                if (!r.read(fid) || !r.read(sz) || !r.read(range) || !r.read(merge) || !r.read(cmin) || !r.read(cmax)) goto done;
+                process_font_op_commit(fid, sz, range, merge != 0, cmin, cmax);
+                break;
+            }
+            case CmdOp::RegisterFontFile: {
+                uint32_t fid = 0, cmin = 0, cmax = 0;
+                float sz = 16.0f;
+                uint8_t range = 0, merge = 0;
+                if (!r.read(fid) || !r.read(sz) || !r.read(range) || !r.read(merge) ||
+                    !r.read(cmin) || !r.read(cmax) || !r.read_str(s1)) goto done;
+                process_font_op_file(fid, sz, range, merge != 0, cmin, cmax, s1);
+                break;
+            }
+            case CmdOp::DestroyFont: {
+                uint32_t fid = 0;
+                if (!r.read(fid)) goto done;
+                process_font_op_destroy(fid);
+                break;
+            }
+            case CmdOp::PushFont: {
+                uint32_t fid = 0;
+                float sz = 0.0f;
+                if (!r.read(fid) || !r.read(sz)) goto done;
+                ImFont* fp = nullptr;
+                if (fid != 0u) {
+                    auto fit = registered_fonts_.find(fid);
+                    if (fit != registered_fonts_.end() && fit->second.font_ptr != nullptr) {
+                        fp = fit->second.font_ptr;
+                    }
+                }
+                const float use_sz = (sz > 0.0f) ? std::clamp(sz, 4.0f, 128.0f) : (fp ? fp->LegacySize : 0.0f);
+                ImGui::PushFont(fp, use_sz);
+                push_scope(ScopeKind::Font);
+                break;
+            }
+            case CmdOp::PopFont:
+                pop_scope(ScopeKind::Font);
+                break;
+            case CmdOp::SetWindowFontScale: {
+                float sc = 1.0f;
+                if (!r.read(sc)) goto done;
+                if (open_windows > 0) {
+                    ImGui::SetWindowFontScale(std::clamp(sc, 0.25f, 4.0f));
+                }
+                break;
+            }
+
+            // ── LECE 1.6.0: ImPlot Extensions ──
+            case CmdOp::BeginPlotEx: {
+                uint32_t skip_to = 0, id = 0, pflags = 0;
+                float w = -1.0f, h = 160.0f;
+                uint8_t auto_fit = 1, xscale = 0, yscale = 0, has_y2 = 0, y2scale = 0;
+                double xmin = 0, xmax = 0, ymin = 0, ymax = 0, y2min = 0, y2max = 0;
+                if (!r.read(skip_to) || !r.read(id) || !r.read(w) || !r.read(h) || !r.read(pflags) ||
+                    !r.read(auto_fit) || !r.read(xmin) || !r.read(xmax) || !r.read(ymin) || !r.read(ymax) ||
+                    !r.read(xscale) || !r.read(yscale) || !r.read(has_y2) ||
+                    !r.read(y2min) || !r.read(y2max) || !r.read(y2scale) ||
+                    !r.read_str(s1) || !r.read_str(s2) || !r.read_str(s3) || !r.read_str(s4)) goto done;
+                (void)id;
+                if (ImPlot::BeginPlot(s1.c_str(), ImVec2(w, h), static_cast<ImPlotFlags>(pflags))) {
+                    const ImPlotAxisFlags af = auto_fit ? ImPlotAxisFlags_AutoFit : ImPlotAxisFlags_None;
+                    ImPlot::SetupAxes(s2.empty() ? nullptr : s2.c_str(), s3.empty() ? nullptr : s3.c_str(), af, af);
+                    if (xscale <= 3u && xscale != 0u) ImPlot::SetupAxisScale(ImAxis_X1, static_cast<ImPlotScale>(xscale));
+                    if (yscale <= 3u && yscale != 0u) ImPlot::SetupAxisScale(ImAxis_Y1, static_cast<ImPlotScale>(yscale));
+                    const ImPlotCond cond = auto_fit ? ImPlotCond_Once : ImPlotCond_Always;
+                    if (xmax > xmin) ImPlot::SetupAxisLimits(ImAxis_X1, xmin, xmax, cond);
+                    if (ymax > ymin) ImPlot::SetupAxisLimits(ImAxis_Y1, ymin, ymax, cond);
+                    if (has_y2) {
+                        ImPlot::SetupAxis(ImAxis_Y2, s4.empty() ? nullptr : s4.c_str(), ImPlotAxisFlags_AuxDefault | af);
+                        if (y2scale <= 3u && y2scale != 0u) ImPlot::SetupAxisScale(ImAxis_Y2, static_cast<ImPlotScale>(y2scale));
+                        if (y2max > y2min) ImPlot::SetupAxisLimits(ImAxis_Y2, y2min, y2max, cond);
+                    }
+                    push_scope(ScopeKind::Plot);
+                } else if (!r.jump(skip_to)) {
+                    goto done;
+                }
+                break;
+            }
+            case CmdOp::PlotSetupAxis: {
+                uint8_t axis = 0, scale = 0;
+                uint32_t aflags = 0;
+                if (!r.read(axis) || !r.read(aflags) || !r.read(scale) || !r.read_str(s1)) goto done;
+                if (open_plots > 0 && axis < ImAxis_COUNT) {
+                    ImPlot::SetupAxis(static_cast<ImAxis>(axis), s1.empty() ? nullptr : s1.c_str(), static_cast<ImPlotAxisFlags>(aflags));
+                    if (scale <= 3u) ImPlot::SetupAxisScale(static_cast<ImAxis>(axis), static_cast<ImPlotScale>(scale));
+                }
+                break;
+            }
+            case CmdOp::PlotSetupAxisLimits: {
+                uint8_t axis = 0, cond = 0;
+                double vmin = 0.0, vmax = 0.0;
+                if (!r.read(axis) || !r.read(vmin) || !r.read(vmax) || !r.read(cond)) goto done;
+                if (open_plots > 0 && axis < ImAxis_COUNT && vmax > vmin) {
+                    const ImPlotCond pc = (cond == ImPlotCond_Always) ? ImPlotCond_Always : ImPlotCond_Once;
+                    ImPlot::SetupAxisLimits(static_cast<ImAxis>(axis), vmin, vmax, pc);
+                }
+                break;
+            }
+            case CmdOp::PlotSetAxis: {
+                uint8_t axis = 0;
+                if (!r.read(axis)) goto done;
+                if (open_plots > 0 && axis < ImAxis_COUNT) {
+                    ImPlot::SetAxis(static_cast<ImAxis>(axis));
+                }
+                break;
+            }
+            case CmdOp::PlotLineEx: {
+                uint32_t abgr = 0xFFFFFFFFu, count = 0;
+                uint8_t shaded = 0;
+                int8_t marker = ImPlotMarker_None;
+                float fill_alpha = 0.25f, weight = 1.0f, marker_sz = 4.0f, x_start = 0.0f, x_step = 1.0f;
+                if (!r.read(abgr) || !r.read(shaded) || !r.read(fill_alpha) || !r.read(weight) ||
+                    !r.read(marker) || !r.read(marker_sz) || !r.read(count) || !r.read(x_start) || !r.read(x_step)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                plot_ys.resize(count);
+                if (count > 0) {
+                    std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    const ImVec4 c = abgr_to_vec4(abgr);
+                    spec.LineColor = c;
+                    if (weight > 0.0f) spec.LineWeight = weight;
+                    if (marker >= ImPlotMarker_None && marker < ImPlotMarker_COUNT) {
+                        spec.Marker = marker;
+                        if (marker_sz > 0.0f) spec.MarkerSize = marker_sz;
+                        spec.MarkerFillColor = c;
+                        spec.MarkerLineColor = c;
+                    }
+                    if (shaded) {
+                        spec.FillColor = c;
+                        spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                        spec.Flags = ImPlotLineFlags_Shaded;
+                    }
+                    ImPlot::PlotLine(s1.c_str(), plot_ys.data(), static_cast<int>(count),
+                                     static_cast<double>(x_step), static_cast<double>(x_start), spec);
+                }
+                break;
+            }
+            case CmdOp::PlotBars: {
+                uint32_t abgr = 0xFFFFFFFFu, count = 0;
+                float fill_alpha = 0.85f;
+                uint8_t horiz = 0;
+                double bar_sz = 0.67, shift = 0.0;
+                if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(horiz) || !r.read(bar_sz) || !r.read(shift) || !r.read(count)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                plot_ys.resize(count);
+                if (count > 0) {
+                    std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    const ImVec4 c = abgr_to_vec4(abgr);
+                    spec.FillColor = c;
+                    spec.LineColor = c;
+                    spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                    if (horiz) spec.Flags = ImPlotBarsFlags_Horizontal;
+                    ImPlot::PlotBars(s1.c_str(), plot_ys.data(), static_cast<int>(count), bar_sz, shift, spec);
+                }
+                break;
+            }
+            case CmdOp::PlotBarsXY: {
+                uint32_t abgr = 0xFFFFFFFFu, count = 0;
+                float fill_alpha = 0.85f;
+                uint8_t horiz = 0;
+                double bar_sz = 0.67;
+                if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(horiz) || !r.read(bar_sz) || !r.read(count)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                plot_xs.resize(count);
+                plot_ys.resize(count);
+                if (count > 0) {
+                    const size_t bytes = static_cast<size_t>(count) * sizeof(float);
+                    std::memcpy(plot_xs.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                    std::memcpy(plot_ys.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    const ImVec4 c = abgr_to_vec4(abgr);
+                    spec.FillColor = c;
+                    spec.LineColor = c;
+                    spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                    if (horiz) spec.Flags = ImPlotBarsFlags_Horizontal;
+                    ImPlot::PlotBars(s1.c_str(), plot_xs.data(), plot_ys.data(), static_cast<int>(count), bar_sz, spec);
+                }
+                break;
+            }
+            case CmdOp::PlotScatter: {
+                uint32_t abgr = 0xFFFFFFFFu, count = 0;
+                float fill_alpha = 1.0f, marker_sz = 4.0f;
+                int8_t marker = ImPlotMarker_Circle;
+                if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(marker) || !r.read(marker_sz) || !r.read(count)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                plot_xs.resize(count);
+                plot_ys.resize(count);
+                if (count > 0) {
+                    const size_t bytes = static_cast<size_t>(count) * sizeof(float);
+                    std::memcpy(plot_xs.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                    std::memcpy(plot_ys.data(), r.data + r.pos, bytes);
+                    r.pos += bytes;
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    const ImVec4 c = abgr_to_vec4(abgr);
+                    spec.LineColor = c;
+                    spec.MarkerFillColor = c;
+                    spec.MarkerLineColor = c;
+                    spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                    spec.Marker = (marker >= ImPlotMarker_None && marker < ImPlotMarker_COUNT)
+                        ? static_cast<ImPlotMarker>(marker)
+                        : ImPlotMarker_Circle;
+                    if (marker_sz > 0.0f) spec.MarkerSize = marker_sz;
+                    ImPlot::PlotScatter(s1.c_str(), plot_xs.data(), plot_ys.data(), static_cast<int>(count), spec);
+                }
+                break;
+            }
+            case CmdOp::PlotHistogram: {
+                uint32_t abgr = 0xFFFFFFFFu, hflags = 0, count = 0;
+                float fill_alpha = 0.75f;
+                int32_t bins = ImPlotBin_Sturges;
+                double bar_scale = 1.0, rmin = 0.0, rmax = 0.0;
+                if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(bins) || !r.read(bar_scale) ||
+                    !r.read(rmin) || !r.read(rmax) || !r.read(hflags) || !r.read(count)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                plot_ys.resize(count);
+                if (count > 0) {
+                    std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    const ImVec4 c = abgr_to_vec4(abgr);
+                    spec.FillColor = c;
+                    spec.LineColor = c;
+                    spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                    spec.Flags = static_cast<ImPlotHistogramFlags>(hflags);
+                    const ImPlotRange pr = (rmax > rmin) ? ImPlotRange(rmin, rmax) : ImPlotRange();
+                    const int use_bins = (bins < -4 || bins == 0) ? ImPlotBin_Sturges : std::min<int>(bins, 4096);
+                    ImPlot::PlotHistogram(s1.c_str(), plot_ys.data(), static_cast<int>(count), use_bins, bar_scale, pr, spec);
+                }
+                break;
+            }
+            case CmdOp::PlotHeatmap: {
+                int32_t rows = 0, cols = 0, cmap = ImPlotColormap_Viridis;
+                double smin = 0, smax = 0, bminx = 0, bminy = 0, bmaxx = 1, bmaxy = 1;
+                uint32_t count = 0;
+                if (!r.read(rows) || !r.read(cols) || !r.read(smin) || !r.read(smax) ||
+                    !r.read(bminx) || !r.read(bminy) || !r.read(bmaxx) || !r.read(bmaxy) ||
+                    !r.read(cmap) || !r.read(count)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                plot_ys.resize(count);
+                if (count > 0) {
+                    std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                }
+                if (!r.read_str(s1) || !r.read_str(s2)) goto done;
+                if (open_plots > 0 && rows > 0 && cols > 0 &&
+                    static_cast<uint64_t>(rows) * static_cast<uint64_t>(cols) == static_cast<uint64_t>(count)) {
+                    const int clamped_cmap = std::clamp<int>(cmap, ImPlotColormap_Deep, ImPlotColormap_Greys);
+                    ImPlot::PushColormap(static_cast<ImPlotColormap>(clamped_cmap));
+                    ImPlot::PlotHeatmap(
+                        s1.c_str(), plot_ys.data(), rows, cols, smin, smax,
+                        s2.empty() ? nullptr : s2.c_str(),
+                        ImPlotPoint(bminx, bminy), ImPlotPoint(bmaxx, bmaxy));
+                    ImPlot::PopColormap();
+                }
+                break;
+            }
+            case CmdOp::PlotStairs: {
+                uint32_t abgr = 0xFFFFFFFFu, count = 0;
+                uint8_t shaded = 0, pre_step = 0;
+                float fill_alpha = 0.25f, x_start = 0.0f, x_step = 1.0f;
+                if (!r.read(abgr) || !r.read(shaded) || !r.read(pre_step) || !r.read(fill_alpha) ||
+                    !r.read(count) || !r.read(x_start) || !r.read(x_step)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                plot_ys.resize(count);
+                if (count > 0) {
+                    std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    const ImVec4 c = abgr_to_vec4(abgr);
+                    spec.LineColor = c;
+                    if (shaded) {
+                        spec.FillColor = c;
+                        spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                        spec.Flags |= ImPlotStairsFlags_Shaded;
+                    }
+                    if (pre_step) spec.Flags |= ImPlotStairsFlags_PreStep;
+                    ImPlot::PlotStairs(s1.c_str(), plot_ys.data(), static_cast<int>(count),
+                                       static_cast<double>(x_step), static_cast<double>(x_start), spec);
+                }
+                break;
+            }
+            case CmdOp::PlotShaded: {
+                uint32_t abgr = 0xFFFFFFFFu, count = 0;
+                float fill_alpha = 0.25f;
+                if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(count)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float) * 3u)) goto done;
+                plot_xs.resize(count);
+                plot_ys.resize(count);
+                plot_ys2.resize(count);
+                if (count > 0) {
+                    const size_t bytes = static_cast<size_t>(count) * sizeof(float);
+                    std::memcpy(plot_xs.data(), r.data + r.pos, bytes);  r.pos += bytes;
+                    std::memcpy(plot_ys.data(), r.data + r.pos, bytes);  r.pos += bytes;
+                    std::memcpy(plot_ys2.data(), r.data + r.pos, bytes); r.pos += bytes;
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    spec.FillColor = abgr_to_vec4(abgr);
+                    spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                    ImPlot::PlotShaded(s1.c_str(), plot_xs.data(), plot_ys.data(), plot_ys2.data(), static_cast<int>(count), spec);
+                }
+                break;
+            }
+            case CmdOp::PlotShadedRef: {
+                uint32_t abgr = 0xFFFFFFFFu, count = 0;
+                float fill_alpha = 0.25f, x_start = 0.0f, x_step = 1.0f;
+                double y_ref = 0.0;
+                if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(y_ref) || !r.read(x_start) || !r.read(x_step) || !r.read(count)) goto done;
+                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                plot_ys.resize(count);
+                if (count > 0) {
+                    std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                }
+                if (!r.read_str(s1)) goto done;
+                if (open_plots > 0 && count > 0) {
+                    ImPlotSpec spec{};
+                    spec.FillColor = abgr_to_vec4(abgr);
+                    spec.FillAlpha = std::clamp(fill_alpha, 0.0f, 1.0f);
+                    ImPlot::PlotShaded(s1.c_str(), plot_ys.data(), static_cast<int>(count),
+                                       y_ref, static_cast<double>(x_step), static_cast<double>(x_start), spec);
+                }
+                break;
+            }
+            case CmdOp::PlotVLine: {
+                uint32_t abgr = 0xFFFFFFFFu;
+                double xval = 0.0;
+                if (!r.read(abgr) || !r.read(xval) || !r.read_str(s1)) goto done;
+                if (open_plots > 0) {
+                    ImPlotSpec spec{};
+                    spec.LineColor = abgr_to_vec4(abgr);
+                    spec.Flags = ImPlotInfLinesFlags_None;
+                    ImPlot::PlotInfLines(s1.c_str(), &xval, 1, spec);
+                }
+                break;
+            }
+            case CmdOp::PlotText: {
+                double x = 0, y = 0;
+                float ox = 0, oy = 0;
+                uint8_t vert = 0, has_col = 0;
+                uint32_t abgr = 0xFFFFFFFFu;
+                if (!r.read(x) || !r.read(y) || !r.read(ox) || !r.read(oy) ||
+                    !r.read(vert) || !r.read(has_col) || !r.read(abgr) || !r.read_str(s1)) goto done;
+                if (open_plots > 0) {
+                    ImPlotSpec spec{};
+                    if (vert) spec.Flags = ImPlotTextFlags_Vertical;
+                    if (has_col) ImPlot::PushStyleColor(ImPlotCol_InlayText, abgr_to_vec4(abgr));
+                    ImPlot::PlotText(s1.c_str(), x, y, ImVec2(ox, oy), spec);
+                    if (has_col) ImPlot::PopStyleColor();
+                }
+                break;
+            }
+            case CmdOp::PlotAnnotation: {
+                double x = 0, y = 0;
+                uint32_t abgr = 0xFFFFFFFFu;
+                float ox = 0, oy = 0;
+                uint8_t clamp = 1;
+                if (!r.read(x) || !r.read(y) || !r.read(abgr) || !r.read(ox) || !r.read(oy) ||
+                    !r.read(clamp) || !r.read_str(s1)) goto done;
+                if (open_plots > 0) {
+                    ImPlot::Annotation(x, y, abgr_to_vec4(abgr), ImVec2(ox, oy), clamp != 0, "%s", s1.c_str());
+                }
+                break;
+            }
+            case CmdOp::QueryPlotState: {
+                uint32_t pid = 0;
+                uint8_t xa = ImAxis_X1, ya = ImAxis_Y1;
+                if (!r.read(pid) || !r.read(xa) || !r.read(ya)) goto done;
+                if (open_plots > 0) {
+                    const bool hovered = ImPlot::IsPlotHovered();
+                    if (hovered) {
+                        const ImAxis x_ax = (xa < ImAxis_Y1) ? static_cast<ImAxis>(xa) : ImAxis_X1;
+                        const ImAxis y_ax = (ya >= ImAxis_Y1 && ya < ImAxis_COUNT) ? static_cast<ImAxis>(ya) : ImAxis_Y1;
+                        const ImPlotPoint mp = ImPlot::GetPlotMousePos(x_ax, y_ax);
+                        uint8_t ev[17]{};
+                        ev[0] = 1u;
+                        std::memcpy(ev + 1, &mp.x, 8);
+                        std::memcpy(ev + 9, &mp.y, 8);
+                        push_event(EvtKind::PlotMouseState, 0, pid, ev, 17);
+                    }
+                }
+                break;
+            }
+
             default:
                 goto done;
         }
     }
 
 done:
+    has_interactive_windows_.store(frame_has_interactive_win, std::memory_order_release);
+    if (saw_passthrough_cmd) {
+        std::lock_guard<std::mutex> lock(hotkey_mutex_);
+        if (passthrough_vks_ != replay_frame_vks_) {
+            passthrough_vks_ = replay_frame_vks_;
+        }
+    }
     if (!active_input_seen) {
         active_input_widget_id_ = 0;
     }
@@ -2388,5 +3879,327 @@ void OverlayRuntime::handle_window_ctl_message(void* hwnd_ptr) {
 }
 
 #endif // _WIN32
+
+int run_overlay_160_selftests() {
+    auto fail = [](int line, const char* expr) -> int {
+        std::fprintf(stderr, "OVERLAY 1.6.0 SELFTEST FAILED at line %d: %s\n", line, expr);
+        return 1;
+    };
+#define OV_CHECK(cond) do { if (!(cond)) return fail(__LINE__, #cond); } while (0)
+
+    // 1. Texture cap upgraded to 512
+    OV_CHECK(kMaxTextureCount == 512u);
+
+    // 2. UTF-16 surrogate pair decoding (BMP, emoji U+1F600, CJK Ext B U+20000, U+10FFFF, orphaned surrogates)
+    {
+        Utf16SurrogateDecoder dec{};
+        OV_CHECK(dec.feed(static_cast<uint16_t>('A')) == static_cast<uint32_t>('A'));
+        OV_CHECK(dec.feed(0x4E2Du) == 0x4E2Du);          // BMP CJK '中'
+        OV_CHECK(dec.feed(0xD83Du) == 0u);               // High surrogate of U+1F600
+        OV_CHECK(dec.feed(0xDE00u) == 0x1F600u);         // Low surrogate -> U+1F600 😀
+        OV_CHECK(dec.feed(0xD840u) == 0u);               // High surrogate of U+20000 (CJK Ext B)
+        OV_CHECK(dec.feed(0xDC00u) == 0x20000u);
+        OV_CHECK(dec.feed(0xDBFFu) == 0u);               // High surrogate of U+10FFFF
+        OV_CHECK(dec.feed(0xDFFFu) == 0x10FFFFu);
+        OV_CHECK(dec.feed(0xDC00u) == 0u);               // Orphaned low surrogate ignored
+        OV_CHECK(dec.feed(0xD83Du) == 0u);               // Orphaned high surrogate...
+        OV_CHECK(dec.feed(static_cast<uint16_t>('Z')) == static_cast<uint32_t>('Z')); // ...reset cleanly on BMP
+        OV_CHECK(dec.feed(0xD83Du) == 0u);               // Consecutive high surrogates -> second pairs with low
+        OV_CHECK(dec.feed(0xD83Du) == 0u);
+        OV_CHECK(dec.feed(0xDE80u) == 0x1F680u);         // 🚀
+    }
+
+    // 3. Extended VK -> ImGuiKey mapping (F13-F24, VK_APPS, Browser Back/Fwd, OEM_102, Numpad Enter)
+    {
+        OV_CHECK(map_win32_vk_to_imgui_key(0x7Cu, false) == ImGuiKey_F13);
+        OV_CHECK(map_win32_vk_to_imgui_key(0x87u, false) == ImGuiKey_F24);
+        OV_CHECK(map_win32_vk_to_imgui_key(0x5Du, false) == ImGuiKey_Menu);        // VK_APPS
+        OV_CHECK(map_win32_vk_to_imgui_key(0xA6u, false) == ImGuiKey_AppBack);     // VK_BROWSER_BACK
+        OV_CHECK(map_win32_vk_to_imgui_key(0xA7u, false) == ImGuiKey_AppForward);  // VK_BROWSER_FORWARD
+        OV_CHECK(map_win32_vk_to_imgui_key(0xE2u, false) == ImGuiKey_Oem102);
+        OV_CHECK(map_win32_vk_to_imgui_key(0x0Du, false) == ImGuiKey_Enter);
+        OV_CHECK(map_win32_vk_to_imgui_key(0x0Du, true)  == ImGuiKey_KeypadEnter);
+        OV_CHECK(map_win32_vk_to_imgui_key(0xA1u, false) == ImGuiKey_RightShift);
+        OV_CHECK(map_win32_vk_to_imgui_key(0xA3u, true)  == ImGuiKey_RightCtrl);
+        OV_CHECK(map_win32_vk_to_imgui_key(0xA5u, true)  == ImGuiKey_RightAlt);
+    }
+
+    auto& rt = OverlayRuntime::instance();
+    rt.reset_for_tests();
+
+    struct Builder {
+        std::vector<uint8_t> buf;
+        uint32_t count = 0;
+        Builder() { u32(kCmdMagic); u32(0); }
+        void raw(const void* p, size_t n) {
+            const auto* b = static_cast<const uint8_t*>(p);
+            buf.insert(buf.end(), b, b + n);
+        }
+        void u8(uint8_t v) { raw(&v, sizeof(v)); }
+        void i8(int8_t v) { raw(&v, sizeof(v)); }
+        void u16(uint16_t v) { raw(&v, sizeof(v)); }
+        void u32(uint32_t v) { raw(&v, sizeof(v)); }
+        void i32(int32_t v) { raw(&v, sizeof(v)); }
+        void f32(float v) { raw(&v, sizeof(v)); }
+        void f64(double v) { raw(&v, sizeof(v)); }
+        void str(const char* s) {
+            const uint16_t n = static_cast<uint16_t>(std::strlen(s));
+            u16(n);
+            buf.insert(buf.end(), reinterpret_cast<const uint8_t*>(s), reinterpret_cast<const uint8_t*>(s) + n);
+        }
+        void hdr(CmdOp op) { u8(static_cast<uint8_t>(op)); u8(0); u16(0); ++count; }
+        size_t skip() { const size_t off = buf.size(); u32(0); return off; }
+        void patch(size_t off) {
+            const uint32_t target = static_cast<uint32_t>(buf.size());
+            std::memcpy(buf.data() + off, &target, 4);
+        }
+        void finalize() { std::memcpy(buf.data() + 4, &count, 4); }
+    };
+
+    // 4. Interactive always-on HUD vs click-through HUD while main overlay is hidden
+    {
+        OV_CHECK(!rt.is_visible());
+        // Click-through BackgroundDrawList + NoMouseInputs HUD -> is_input_active() MUST stay false
+        Builder ct;
+        ct.hdr(CmdOp::BeginScreenDraw); const size_t sd = ct.skip(); ct.u8(0);
+        ct.hdr(CmdOp::DrawRectEx); ct.f32(10); ct.f32(10); ct.f32(100); ct.f32(40); ct.u32(0xAA000000u); ct.u8(1); ct.f32(1.0f); ct.f32(6.0f);
+        ct.hdr(CmdOp::DrawTextScaled); ct.f32(16); ct.f32(16); ct.u32(0xFFFFFFFFu); ct.f32(1.25f); ct.str("Click-through");
+        ct.hdr(CmdOp::EndScreenDraw); ct.patch(sd);
+        ct.hdr(CmdOp::BeginWindow); const size_t ws = ct.skip(); ct.u32(1); ct.u32(ImGuiWindowFlags_NoInputs); ct.u8(0); ct.str("HudNoInput##1");
+        ct.hdr(CmdOp::Text); ct.str("Passive");
+        ct.hdr(CmdOp::EndWindow); ct.patch(ws);
+        ct.finalize();
+
+        uint32_t ops = 0;
+        OV_CHECK(rt.execute_commands_headless(1920, 1080, ct.buf.data(), static_cast<uint32_t>(ct.buf.size()), &ops));
+        OV_CHECK(ops == 7u);
+        OV_CHECK(!rt.has_interactive_windows());
+        OV_CHECK(!rt.is_input_active());
+
+        // Interactive always-on HUD (DrawWhenHidden without NoMouseInputs) -> is_input_active() MUST become true!
+        Builder ih;
+        ih.hdr(CmdOp::BeginWindow); const size_t iws = ih.skip(); ih.u32(2); ih.u32(ImGuiWindowFlags_NoTitleBar); ih.u8(0); ih.str("InteractiveHud##1");
+        ih.hdr(CmdOp::SmallButton); ih.u32(3); ih.str("Toggle");
+        ih.hdr(CmdOp::EndWindow); ih.patch(iws);
+        ih.finalize();
+        OV_CHECK(rt.execute_commands_headless(1920, 1080, ih.buf.data(), static_cast<uint32_t>(ih.buf.size()), &ops));
+        OV_CHECK(rt.has_interactive_windows());
+        OV_CHECK(rt.is_input_active());
+
+        // Empty submitted frame resets has_interactive_windows to false
+        OV_CHECK(rt.submit_frame(nullptr, 0, 99u) == NM_OK);
+        OV_CHECK(rt.build_frame(1920, 1080, 1.0f / 60.0f, nullptr) == nullptr);
+        OV_CHECK(!rt.has_interactive_windows());
+        OV_CHECK(!rt.is_input_active());
+    }
+
+    // 5. Multi-renderer SetPassthroughHotkeys aggregation (no clobbering!)
+    {
+        Builder hk;
+        hk.hdr(CmdOp::SetPassthroughHotkeys); hk.u8(2); hk.u16(0x75); hk.u16(0x76);
+        hk.hdr(CmdOp::SetPassthroughHotkeys); hk.u8(2); hk.u16(0x76); hk.u16(0x77);
+        hk.finalize();
+        uint32_t ops = 0;
+        OV_CHECK(rt.execute_commands_headless(1280, 720, hk.buf.data(), static_cast<uint32_t>(hk.buf.size()), &ops));
+        OV_CHECK(rt.is_passthrough_vk(0x75));
+        OV_CHECK(rt.is_passthrough_vk(0x76));
+        OV_CHECK(rt.is_passthrough_vk(0x77));
+        OV_CHECK(!rt.is_passthrough_vk(0x78));
+
+        // Explicit clear with count=0
+        Builder clr;
+        clr.hdr(CmdOp::SetPassthroughHotkeys); clr.u8(0);
+        clr.finalize();
+        OV_CHECK(rt.execute_commands_headless(1280, 720, clr.buf.data(), static_cast<uint32_t>(clr.buf.size()), &ops));
+        OV_CHECK(!rt.is_passthrough_vk(0x75));
+        OV_CHECK(!rt.is_passthrough_vk(0x77));
+    }
+
+    // 6. Full 1.6.0 opcode sweep: ScreenDraw primitives, menus, trees, all widgets, clipper, sortable table, queries, fonts, ImPlot
+    {
+        // Drain any prior events
+        uint8_t drain[4096];
+        uint32_t dlen = 0;
+        rt.poll_events(drain, sizeof(drain), &dlen);
+
+        Builder b;
+        // Screen draw (Foreground) with all new DrawList primitives
+        b.hdr(CmdOp::BeginScreenDraw); const size_t sfg = b.skip(); b.u8(1);
+        b.hdr(CmdOp::DrawRectEx); b.f32(5); b.f32(5); b.f32(80); b.f32(30); b.u32(0xFF00FF00u); b.u8(0); b.f32(2.0f); b.f32(4.0f);
+        b.hdr(CmdOp::DrawCircleEx); b.f32(50); b.f32(50); b.f32(12); b.u32(0xFFFF0000u); b.u8(1); b.f32(1.5f); b.i32(24);
+        b.hdr(CmdOp::DrawTriangleEx); b.f32(10); b.f32(10); b.f32(20); b.f32(30); b.f32(0); b.f32(30); b.u32(0xFF0000FFu); b.u8(0); b.f32(2.0f);
+        b.hdr(CmdOp::DrawPolyline); b.u32(3); b.u32(0xFFFFFFFFu); b.f32(2.0f); b.u8(1);
+        b.f32(0); b.f32(10); b.f32(20); b.f32(0); b.f32(15); b.f32(0);
+        b.hdr(CmdOp::DrawConvexPolyFilled); b.u32(3); b.u32(0x80FFFFFFu);
+        b.f32(100); b.f32(120); b.f32(110); b.f32(100); b.f32(100); b.f32(120);
+        b.hdr(CmdOp::DrawBezierCubic); b.f32(0); b.f32(0); b.f32(10); b.f32(40); b.f32(50); b.f32(40); b.f32(60); b.f32(0); b.u32(0xFFFFFF00u); b.f32(2.0f); b.i32(16);
+        b.hdr(CmdOp::DrawTextScaled); b.f32(12); b.f32(12); b.u32(0xFFFFFFFFu); b.f32(1.5f); b.str("Scaled");
+        b.hdr(CmdOp::EndScreenDraw); b.patch(sfg);
+
+        // Corrupt font chunk must be rejected cleanly without crashing
+        b.hdr(CmdOp::RegisterFontChunk); b.u32(99); b.u32(120); b.u32(0); b.u32(8);
+        for (int i = 0; i < 8; ++i) b.u8(0xAA);
+        b.hdr(CmdOp::CommitFont); b.u32(99); b.f32(16.0f); b.u8(0); b.u8(0); b.u32(0); b.u32(0);
+
+        // Window with MenuBar + all new widgets + queries + table + clipper + ImPlot
+        b.hdr(CmdOp::BeginWindow); const size_t ws = b.skip(); b.u32(100); b.u32(ImGuiWindowFlags_MenuBar); b.u8(0); b.str("Full160##w");
+        b.hdr(CmdOp::BeginMenuBar); const size_t mbs = b.skip();
+        b.hdr(CmdOp::BeginMenu); const size_t ms = b.skip(); b.u8(1); b.str("File");
+        b.hdr(CmdOp::MenuItem); b.u32(101); b.u8(0); b.u8(1); b.str("Reset"); b.str("Ctrl+R");
+        b.hdr(CmdOp::EndMenu); b.patch(ms);
+        b.hdr(CmdOp::EndMenuBar); b.patch(mbs);
+
+        b.hdr(CmdOp::PushFont); b.u32(0); b.f32(18.0f);
+        b.hdr(CmdOp::SetWindowFontScale); b.f32(1.1f);
+        b.hdr(CmdOp::SetWindowFontScale); b.f32(1.0f);
+        b.hdr(CmdOp::PopFont);
+
+        // Nested TreeNode (both pushed and NoTreePushOnOpen)
+        b.hdr(CmdOp::BeginTreeNode); const size_t tn1 = b.skip(); b.u32(110); b.u32(ImGuiTreeNodeFlags_DefaultOpen); b.i8(-1); b.str("RootTree");
+        b.hdr(CmdOp::BeginTreeNode); const size_t tn2 = b.skip(); b.u32(111); b.u32(ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_NoTreePushOnOpen); b.i8(-1); b.str("FlatLeaf");
+        b.hdr(CmdOp::Text); b.str("Inside flat");
+        b.hdr(CmdOp::EndTreeNode); b.patch(tn2);
+        b.hdr(CmdOp::EndTreeNode); b.patch(tn1);
+
+        // Widgets
+        b.hdr(CmdOp::RadioButton); b.u32(120); b.u8(1); b.str("OptA");
+        b.hdr(CmdOp::InputFloat); b.u32(121); b.f32(1.5f); b.f32(0.1f); b.f32(1.0f); b.u32(0); b.str("InF"); b.str("%.2f");
+        b.hdr(CmdOp::InputDouble); b.u32(122); b.f64(2.5); b.f64(0.1); b.f64(1.0); b.u32(0); b.str("InD"); b.str("%.4f");
+        b.hdr(CmdOp::InputTextMultiline); b.u32(123); b.u32(0); b.u16(256); b.u8(1); b.f32(200); b.f32(60); b.str("##ml"); b.str("Line1\nLine2");
+        b.hdr(CmdOp::DragFloat); b.u32(124); b.f32(1.0f); b.f32(0.1f); b.f32(0.0f); b.f32(10.0f); b.u32(0); b.str("DF"); b.str("%.2f");
+        b.hdr(CmdOp::DragInt); b.u32(125); b.i32(5); b.f32(1.0f); b.i32(0); b.i32(100); b.u32(0); b.str("DI"); b.str("%d");
+        b.hdr(CmdOp::DragFloat2); b.u32(126); b.f32(1); b.f32(2); b.f32(0.1f); b.f32(0); b.f32(10); b.u32(0); b.str("DF2"); b.str("%.1f");
+        b.hdr(CmdOp::DragFloat3); b.u32(127); b.f32(1); b.f32(2); b.f32(3); b.f32(0.1f); b.f32(0); b.f32(10); b.u32(0); b.str("DF3"); b.str("%.1f");
+        b.hdr(CmdOp::SliderFloat2); b.u32(128); b.f32(0.2f); b.f32(0.8f); b.f32(0); b.f32(1); b.u32(0); b.str("SF2"); b.str("%.2f");
+        b.hdr(CmdOp::SliderFloat3); b.u32(129); b.f32(0.1f); b.f32(0.5f); b.f32(0.9f); b.f32(0); b.f32(1); b.u32(0); b.str("SF3"); b.str("%.2f");
+        b.hdr(CmdOp::ColorEdit3); b.u32(130); b.f32(1); b.f32(0.5f); b.f32(0); b.u32(0); b.str("CE3");
+        b.hdr(CmdOp::ColorEdit4); b.u32(131); b.f32(1); b.f32(0.5f); b.f32(0); b.f32(1); b.u32(0); b.str("CE4");
+        b.hdr(CmdOp::ColorPicker4); b.u32(132); b.f32(0); b.f32(1); b.f32(0); b.f32(1); b.u32(0); b.str("CP4");
+        b.hdr(CmdOp::ColorButton); b.u32(133); b.f32(0.2f); b.f32(0.4f); b.f32(0.8f); b.f32(1); b.u32(0); b.f32(20); b.f32(20); b.str("CB");
+        b.hdr(CmdOp::ImageTinted); b.u32(1); b.f32(32); b.f32(32); b.f32(0); b.f32(0); b.f32(1); b.f32(1); b.u32(0); b.u32(0xFFFFAA88u);
+        b.hdr(CmdOp::ImageButton); b.u32(134); b.u32(1); b.f32(24); b.f32(24); b.f32(0); b.f32(0); b.f32(1); b.f32(1); b.u32(0); b.u32(0xFFFFFFFFu); b.str("ib1");
+        b.hdr(CmdOp::ArrowButton); b.u32(135); b.i32(ImGuiDir_Right); b.str("ab1");
+        b.hdr(CmdOp::ProbeItemState); b.u32(136); b.u32(0);
+
+        // Non-modal popups, context menus, DragDrop
+        b.hdr(CmdOp::OpenPopup); b.u32(0); b.str("mypop");
+        b.hdr(CmdOp::BeginPopup); const size_t ps = b.skip(); b.u32(140); b.u32(0); b.str("mypop");
+        b.hdr(CmdOp::Text); b.str("PopupBody");
+        b.hdr(CmdOp::EndPopup); b.patch(ps);
+        b.hdr(CmdOp::BeginPopupContextItem); const size_t pci = b.skip(); b.u32(141); b.u32(0); b.str("ctx_item");
+        b.hdr(CmdOp::EndPopup); b.patch(pci);
+        b.hdr(CmdOp::BeginPopupContextWindow); const size_t pcw = b.skip(); b.u32(142); b.u32(0); b.str("ctx_win");
+        b.hdr(CmdOp::EndPopup); b.patch(pcw);
+        b.hdr(CmdOp::BeginDragDropSource); const size_t dds = b.skip(); b.u32(0);
+        b.hdr(CmdOp::SetDragDropPayload); b.str("ITEM"); b.u16(4); b.u32(42);
+        b.hdr(CmdOp::EndDragDropSource); b.patch(dds);
+        b.hdr(CmdOp::BeginDragDropTarget); const size_t ddt = b.skip();
+        b.hdr(CmdOp::AcceptDragDropPayload); b.u32(143); b.u32(0); b.str("ITEM");
+        b.hdr(CmdOp::EndDragDropTarget); b.patch(ddt);
+
+        // Queries
+        b.hdr(CmdOp::QueryLayout); b.u32(150); b.u8(0); // ContentRegionAvail
+        b.hdr(CmdOp::QueryLayout); b.u32(151); b.u8(1); // WindowPos
+        b.hdr(CmdOp::QueryLayout); b.u32(152); b.u8(2); // WindowSize
+        b.hdr(CmdOp::QueryTextSize); b.u32(153); b.f32(0.0f); b.str("Hello World");
+
+        // Sortable table + TableSetBgColor + virtualized ListClipper (100,000 rows!)
+        b.hdr(CmdOp::BeginTable); const size_t tbs = b.skip(); b.u32(160); b.i32(2); b.u32(ImGuiTableFlags_Sortable | ImGuiTableFlags_RowBg); b.f32(300); b.f32(150); b.str("sort_tbl");
+        b.hdr(CmdOp::TableSetupColumnEx); b.u32(ImGuiTableColumnFlags_DefaultSort); b.f32(0); b.u32(10); b.str("Name");
+        b.hdr(CmdOp::TableSetupColumnEx); b.u32(0); b.f32(0); b.u32(20); b.str("DPS");
+        b.hdr(CmdOp::TableHeadersRow);
+        b.hdr(CmdOp::TableGetSortSpecs); b.u32(160);
+        b.hdr(CmdOp::BeginListClipper); b.u32(161); b.i32(100000); b.i32(0); b.i32(3); b.f32(0.0f);
+        for (int row = 0; row < 3; ++row) {
+            b.hdr(CmdOp::TableNextRow); b.u32(0); b.f32(0);
+            b.hdr(CmdOp::TableSetBgColor); b.i32(ImGuiTableBgTarget_RowBg1); b.u32(0x3000FF00u); b.i32(-1);
+            b.hdr(CmdOp::TableNextColumn); b.hdr(CmdOp::Text); b.str("Row");
+            b.hdr(CmdOp::TableNextColumn); b.hdr(CmdOp::Text); b.str("1234");
+        }
+        b.hdr(CmdOp::EndListClipper);
+        b.hdr(CmdOp::EndTable); b.patch(tbs);
+
+        // Full ImPlot 1.6.0 suite
+        b.hdr(CmdOp::BeginPlotEx); const size_t pl = b.skip(); b.u32(170); b.f32(400); b.f32(200); b.u32(ImPlotFlags_Crosshairs);
+        b.u8(1); b.f64(0); b.f64(10); b.f64(1); b.f64(1000); b.u8(0); b.u8(2); // Y1 Log10
+        b.u8(1); b.f64(0); b.f64(100); b.u8(0); // Y2 enabled
+        b.str("Plot160##p"); b.str("Time"); b.str("DPS"); b.str("FPS");
+        b.hdr(CmdOp::PlotLineEx); b.u32(0xFF66D966u); b.u8(1); b.f32(0.35f); b.f32(2.0f); b.i8(0); b.f32(3.0f); b.u32(3); b.f32(0); b.f32(1); b.f32(10); b.f32(50); b.f32(120); b.str("LineEx");
+        b.hdr(CmdOp::PlotSetAxis); b.u8(ImAxis_Y2);
+        b.hdr(CmdOp::PlotBars); b.u32(0xFFFFB86Au); b.f32(0.8f); b.u8(0); b.f64(0.5); b.f64(0); b.u32(3); b.f32(30); b.f32(60); b.f32(55); b.str("Bars");
+        b.hdr(CmdOp::PlotSetAxis); b.u8(ImAxis_Y1);
+        b.hdr(CmdOp::PlotBarsXY); b.u32(0xFFAA88FFu); b.f32(0.7f); b.u8(0); b.f64(0.4); b.u32(2); b.f32(1); b.f32(2); b.f32(15); b.f32(25); b.str("BarsXY");
+        b.hdr(CmdOp::PlotScatter); b.u32(0xFFFF6666u); b.f32(1.0f); b.i8(2); b.f32(5.0f); b.u32(2); b.f32(1); b.f32(3); b.f32(20); b.f32(80); b.str("Scat");
+        b.hdr(CmdOp::PlotHistogram); b.u32(0xFF44AAFFu); b.f32(0.6f); b.i32(-2); b.f64(1.0); b.f64(0); b.f64(0); b.u32(0); b.u32(4); b.f32(1); b.f32(2); b.f32(2); b.f32(5); b.str("Hist");
+        b.hdr(CmdOp::PlotHeatmap); b.i32(2); b.i32(2); b.f64(0); b.f64(1); b.f64(0); b.f64(0); b.f64(1); b.f64(1); b.i32(4); b.u32(4); b.f32(0.1f); b.f32(0.5f); b.f32(0.8f); b.f32(0.9f); b.str("Heat"); b.str("%.1f");
+        b.hdr(CmdOp::PlotStairs); b.u32(0xFF88FF88u); b.u8(1); b.u8(1); b.f32(0.25f); b.u32(3); b.f32(0); b.f32(1); b.f32(5); b.f32(10); b.f32(7); b.str("Stairs");
+        b.hdr(CmdOp::PlotShaded); b.u32(0xFF33AAFFu); b.f32(0.3f); b.u32(2); b.f32(0); b.f32(1); b.f32(1); b.f32(2); b.f32(5); b.f32(8); b.str("Band");
+        b.hdr(CmdOp::PlotShadedRef); b.u32(0xFFAAFF33u); b.f32(0.2f); b.f64(0.0); b.f32(0); b.f32(1); b.u32(2); b.f32(3); b.f32(6); b.str("BandRef");
+        b.hdr(CmdOp::PlotVLine); b.u32(0xFFFFFF00u); b.f64(2.5); b.str("Now");
+        b.hdr(CmdOp::PlotText); b.f64(1.0); b.f64(50.0); b.f32(0); b.f32(0); b.u8(0); b.u8(1); b.u32(0xFFFFFFFFu); b.str("Peak");
+        b.hdr(CmdOp::PlotAnnotation); b.f64(2.0); b.f64(80.0); b.u32(0xFFFFD940u); b.f32(10); b.f32(-10); b.u8(1); b.str("100% %s safe");
+        b.hdr(CmdOp::QueryPlotState); b.u32(170); b.u8(ImAxis_X1); b.u8(ImAxis_Y1);
+        b.hdr(CmdOp::EndPlot); b.patch(pl);
+
+        b.hdr(CmdOp::EndWindow); b.patch(ws);
+        b.finalize();
+
+        uint32_t ops = 0;
+        OV_CHECK(rt.execute_commands_headless(1920, 1080, b.buf.data(), static_cast<uint32_t>(b.buf.size()), &ops));
+        OV_CHECK(ops >= 55u);
+
+        // Verify LayoutVec2, TableSortSpecs, and ListClipperRange events were emitted!
+        uint8_t ev_buf[4096]{};
+        uint32_t ev_len = 0;
+        OV_CHECK(rt.poll_events(ev_buf, sizeof(ev_buf), &ev_len) == NM_OK && ev_len > 0u);
+        bool saw_layout = false, saw_sort = false, saw_clipper = false;
+        size_t pos = 0;
+        while (pos + 8u <= ev_len) {
+            const auto kind = static_cast<EvtKind>(ev_buf[pos]);
+            uint16_t plen = 0;
+            std::memcpy(&plen, ev_buf + pos + 2, 2);
+            pos += 8u;
+            if (pos + plen > ev_len) break;
+            if (kind == EvtKind::LayoutVec2) saw_layout = true;
+            if (kind == EvtKind::TableSortSpecs) saw_sort = true;
+            if (kind == EvtKind::ListClipperRange) saw_clipper = true;
+            pos += plen;
+        }
+        OV_CHECK(saw_layout);
+        OV_CHECK(saw_sort);
+        OV_CHECK(saw_clipper);
+    }
+
+    // 7. Strict bounds check & LIFO unwind across all new 1.6.0 scopes when truncated mid-stream!
+    {
+        Builder tr;
+        tr.hdr(CmdOp::BeginWindow); tr.u32(99999); tr.u32(200); tr.u32(ImGuiWindowFlags_MenuBar); tr.u8(0); tr.str("Unwind160##u");
+        tr.hdr(CmdOp::BeginMenuBar); tr.u32(99999);
+        tr.hdr(CmdOp::EndMenuBar); // close menubar before body
+        tr.hdr(CmdOp::PushFont); tr.u32(0); tr.f32(16.0f);
+        tr.hdr(CmdOp::BeginTreeNode); tr.u32(99999); tr.u32(201); tr.u32(ImGuiTreeNodeFlags_DefaultOpen); tr.i8(-1); tr.str("UnwindTree");
+        tr.hdr(CmdOp::BeginTable); tr.u32(99999); tr.u32(202); tr.i32(2); tr.u32(0); tr.f32(0); tr.f32(0); tr.str("utbl");
+        tr.hdr(CmdOp::BeginListClipper); tr.u32(203); tr.i32(500); tr.i32(0); tr.i32(1); tr.f32(18.0f);
+        tr.hdr(CmdOp::BeginScreenDraw); tr.u32(99999); tr.u8(0);
+        // Oversized polyline count -> must abort cleanly and unwind ALL 6 open scopes LIFO!
+        tr.hdr(CmdOp::DrawPolyline); tr.u32(0xFFFFFFFFu); tr.u32(0xFFFFFFFFu); tr.f32(1.0f); tr.u8(0);
+        tr.finalize();
+
+        uint32_t ops = 0;
+        OV_CHECK(rt.execute_commands_headless(1280, 720, tr.buf.data(), static_cast<uint32_t>(tr.buf.size()), &ops));
+        // Subsequent clean frame must succeed with zero ImGui assertion failures
+        Builder ok;
+        ok.hdr(CmdOp::BeginWindow); const size_t ow = ok.skip(); ok.u32(210); ok.u32(0); ok.u8(0); ok.str("AfterUnwind");
+        ok.hdr(CmdOp::Text); ok.str("Healthy");
+        ok.hdr(CmdOp::EndWindow); ok.patch(ow);
+        ok.finalize();
+        OV_CHECK(rt.execute_commands_headless(1280, 720, ok.buf.data(), static_cast<uint32_t>(ok.buf.size()), &ops));
+        OV_CHECK(ops == 3u);
+    }
+
+    rt.reset_for_tests();
+#undef OV_CHECK
+    return 0;
+}
 
 } // namespace nativemods::overlay
