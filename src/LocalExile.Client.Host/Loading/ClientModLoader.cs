@@ -1185,7 +1185,7 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
     private readonly HashSet<HookOriginal> _trackedSlots = new(ReferenceEqualityComparer.Instance);
 
     // Each slot is tracked once (re-installs must not grow the unload list), before its first hook so the LIFO unload
-    // removes hooks first; HookOriginal also defers its free until its hook is removed, whatever the order.
+    // removes hooks first; disposing only retires the slot (its memory is never freed), so the order is not load-bearing.
     private void TrackSlot(HookOriginal original)
     {
         lock (_trackedSlots)

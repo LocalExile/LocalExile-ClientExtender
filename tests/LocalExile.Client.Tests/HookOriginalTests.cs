@@ -26,16 +26,16 @@ public sealed class HookOriginalTests
     public void HookOriginal_StartsZeroed_IsPointerAligned_AndDisposeIsIdempotent()
     {
         var original = new HookOriginal();
+        nint slot = original.SlotAddress;
         Assert.Equal(nint.Zero, original.Value);
-        Assert.NotEqual(nint.Zero, original.SlotAddress);
-        Assert.Equal(0, original.SlotAddress % IntPtr.Size);
+        Assert.NotEqual(nint.Zero, slot);
+        Assert.Equal(0, slot % IntPtr.Size);
         Assert.False(original.IsDisposed);
 
         original.Dispose();
         original.Dispose();
         Assert.True(original.IsDisposed);
-        Assert.Equal(nint.Zero, original.Value);
-        Assert.Equal(nint.Zero, original.SlotAddress);
+        Assert.Equal(slot, original.SlotAddress);
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public sealed class HookOriginalTests
     }
 
     [Fact]
-    public async Task ModHook_SeesOriginalWhenLive_AndSlotIsFreedOnUnloadAfterTheHook()
+    public async Task ModHook_SeesOriginalWhenLive_AndSlotIsRetiredOnUnloadAfterTheHook()
     {
         using var bridge = new SimulatedNativeBridge();
         using var host = new ClientHostRuntime(bridge);
@@ -126,6 +126,7 @@ public sealed class HookOriginalTests
 
         Assert.Equal(0, bridge.ActiveHookCount);
         Assert.True(mod.Original.IsDisposed);
+        Assert.Equal(target, mod.Original.Value);
     }
 
     [Fact]
@@ -144,7 +145,7 @@ public sealed class HookOriginalTests
     }
 
     [Fact]
-    public void Dispose_WhileHookInstalled_KeepsSlotUntilTheHookIsRemoved()
+    public unsafe void Dispose_WhileHookInstalled_KeepsSlotReadable_AlsoAfterTheHookIsRemoved()
     {
         using var bridge = new SimulatedNativeBridge();
         IRawMemory raw = new RawMemoryService(null!, bridge);
@@ -152,12 +153,13 @@ public sealed class HookOriginalTests
         IDisposable hook = raw.InstallHook(Symbol, 0x9999, original);
         nint slot = original.SlotAddress;
         nint value = original.Value;
+        Assert.NotEqual(nint.Zero, value);
 
         original.Dispose();
 
-        // The detour is still live: its slot must stay allocated and keep the original.
+        // The detour is still live: its slot must keep the original.
         Assert.Equal(1, bridge.ActiveHookCount);
-        Assert.False(original.IsDisposed);
+        Assert.True(original.IsDisposed);
         Assert.Equal(slot, original.SlotAddress);
         Assert.Equal(value, original.Value);
         Assert.Throws<ObjectDisposedException>(() => raw.InstallVtableHook(0x10000, 3, 0x9999, original));
@@ -165,9 +167,55 @@ public sealed class HookOriginalTests
         hook.Dispose();
         hook.Dispose();
 
+        // A game thread that entered the detour just before the unlink reads the slot after RemoveHook returned.
         Assert.Equal(0, bridge.ActiveHookCount);
-        Assert.True(original.IsDisposed);
-        Assert.Equal(nint.Zero, original.SlotAddress);
+        Assert.Equal(slot, original.SlotAddress);
+        Assert.Equal(value, original.Value);
+        Assert.Equal(value, *(nint*)slot);
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_ReusedSlot_IsNeverZeroedUnderTheOldDetour_InlineOrVtable_AndFailedInstallLeavesIt()
+    {
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+        table.InstallInlineHook = &MockInstallInlineHookReadingFirst;
+        table.InstallVtableHook = &MockInstallVtableHookReadingFirst;
+        table.RemoveHook = &MockRemoveHook;
+        var bridge = new NativeShimBridge((nint)(&table));
+        IRawMemory raw = new RawMemoryService(null!, bridge);
+        using var original = new HookOriginal();
+        s_probeSlot = original.SlotAddress;
+
+        s_failInstall = false;
+        raw.InstallHook(Symbol, 0x9999, original).Dispose();
+        Assert.Equal(InlineTrampoline, original.Value);
+
+        // The previous hook's detour may still be running: neither a failed nor a successful re-install may clear it.
+        s_failInstall = true;
+        Assert.Throws<InvalidOperationException>(() => raw.InstallHook(Symbol, 0x9999, original));
+        Assert.Equal(InlineTrampoline, s_seenBeforeWrite);
+        Assert.Equal(InlineTrampoline, original.Value);
+
+        s_failInstall = false;
+        using (raw.InstallHook(Symbol, 0x9999, original))
+        {
+            Assert.Equal(InlineTrampoline, s_seenBeforeWrite);
+        }
+
+        // Same for a vtable hook reusing the slot.
+        s_failInstall = true;
+        Assert.Throws<InvalidOperationException>(() => raw.InstallVtableHook(0x10000, 3, 0x9999, original));
+        Assert.Equal(InlineTrampoline, s_seenBeforeWrite);
+        Assert.Equal(InlineTrampoline, original.Value);
+        s_failInstall = false;
+        using (raw.InstallVtableHook(0x10000, 3, 0x9999, original))
+        {
+            Assert.Equal(InlineTrampoline, s_seenBeforeWrite);
+        }
+
+        Assert.Equal(VtableOriginal, original.Value);
     }
 
     [Fact]
@@ -194,7 +242,7 @@ public sealed class HookOriginalTests
     }
 
     [Fact]
-    public async Task ModDisposingItsSlotInUnload_DoesNotFreeItBeforeTheLoaderRemovesTheHook()
+    public async Task ModDisposingItsSlotInUnload_KeepsItReadableWhileAndAfterTheLoaderRemovesTheHook()
     {
         using var bridge = new SimulatedNativeBridge();
         using var host = new ClientHostRuntime(bridge);
@@ -207,11 +255,12 @@ public sealed class HookOriginalTests
 
         await host.Loader.UnloadModAsync("hook-original-unload");
 
-        // Unload() runs before the loader removes tracked hooks; the slot must still be alive at that point.
-        Assert.False(mod.DisposedInUnload);
+        // Unload() runs before the loader removes tracked hooks; the slot must still hold the original then and after.
+        Assert.True(mod.DisposedInUnload);
         Assert.NotEqual(nint.Zero, mod.ValueAfterDisposeInUnload);
         Assert.Equal(0, bridge.ActiveHookCount);
         Assert.True(mod.Original.IsDisposed);
+        Assert.Equal(mod.ValueAfterDisposeInUnload, mod.Original.Value);
     }
 
     [Fact]
@@ -253,6 +302,38 @@ public sealed class HookOriginalTests
         *outOriginal = (void*)VtableOriginal;
         s_seenWhenLive = *(nint*)s_probeSlot;
         *outHandle = 8;
+        return NmStatus.Ok;
+    }
+
+    private static bool s_failInstall;
+    private static nint s_seenBeforeWrite;
+
+    // Models a detour of the slot's previous hook reading it during the next install; the shim writes only on success.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockInstallInlineHookReadingFirst(byte* symbolName, void* detourFn, void** outTrampoline, ulong* outHandle)
+    {
+        s_seenBeforeWrite = *(nint*)s_probeSlot;
+        if (s_failInstall)
+        {
+            return NmStatus.ErrInvalidArg;
+        }
+
+        *outTrampoline = (void*)InlineTrampoline;
+        *outHandle = 9;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockInstallVtableHookReadingFirst(void* vtable, uint slotIndex, void* detourFn, void** outOriginal, ulong* outHandle)
+    {
+        s_seenBeforeWrite = *(nint*)s_probeSlot;
+        if (s_failInstall)
+        {
+            return NmStatus.ErrInvalidArg;
+        }
+
+        *outOriginal = (void*)VtableOriginal;
+        *outHandle = 10;
         return NmStatus.Ok;
     }
 

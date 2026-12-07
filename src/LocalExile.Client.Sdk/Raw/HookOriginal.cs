@@ -15,17 +15,29 @@ namespace LocalExile.Client.Sdk.Raw;
 /// (<c>out var t; s_orig = t;</c>) leaves a window in which the detour calls a null or stale original.
 /// </para>
 /// <para>
-/// Create it before installing (typically a <c>static readonly</c> field) and use one instance per live hook.
-/// Hooks installed through a mod's <see cref="IRawMemory"/> free the slot when the mod unloads, after its hooks are
-/// removed. Disposing it while its hook is still installed is safe: the slot is freed once that hook is removed.
+/// Create it once before installing (typically a <c>static readonly</c> field) and use one instance per live hook.
+/// Reuse an instance only to hook the same target again: a detour of the old hook that runs late would otherwise read
+/// the new target's original.
+/// </para>
+/// <para>
+/// The native slot itself is never freed or cleared, so reading <see cref="Value"/> is always safe: after removal or
+/// <see cref="Dispose"/> it keeps returning the last original. Each instance therefore costs one pointer-sized native
+/// allocation for the life of the process; do not create them per call. The pointer it holds is the shim's per-hook
+/// stub, which stays callable while the hook is installed and for at least the shim's retire grace period (50 ms)
+/// after the hook is removed; after that the shim may free it. A detour entered just before the removal must
+/// therefore call the original within that period: do not block or wait in a detour before calling the original.
+/// (A thread preempted for longer than the grace period at that exact moment is not covered; the same retire policy
+/// applies to every hook the shim removes.)
 /// </para>
 /// </remarks>
 public sealed unsafe class HookOriginal : IDisposable
 {
     private readonly Lock _gate = new();
-    private nint _slot;
+
+    // Intentionally never freed (see remarks): a late-running detour may read it after its hook is removed.
+    private readonly nint _slot;
     private bool _bound;
-    private bool _disposeRequested;
+    private volatile bool _disposed;
 
     /// <summary>Allocates a zeroed, pointer-aligned native slot.</summary>
     public HookOriginal()
@@ -36,50 +48,33 @@ public sealed unsafe class HookOriginal : IDisposable
     }
 
     /// <summary>
-    /// The original-function pointer (acquire read), or <c>0</c> before a successful install or once the slot is freed.
+    /// The original-function pointer (acquire read), or <c>0</c> before the first successful install. It is never
+    /// reset: after the hook is removed or the slot disposed it still returns the last original.
     /// Read it on every detour call rather than caching it.
     /// </summary>
-    public nint Value
-    {
-        get
-        {
-            nint slot = Volatile.Read(ref _slot);
-            return slot == 0 ? 0 : Volatile.Read(ref *(nint*)slot);
-        }
-    }
+    public nint Value => Volatile.Read(ref *(nint*)_slot);
 
     /// <summary>
     /// Native address of the slot (a <c>void**</c>), for detours that read it through an unmanaged pointer.
-    /// Valid until the slot is freed; <c>0</c> afterwards.
+    /// Valid for the life of the process.
     /// </summary>
-    public nint SlotAddress => Volatile.Read(ref _slot);
+    public nint SlotAddress => _slot;
 
-    /// <summary>
-    /// Whether the native slot has been freed. A <see cref="Dispose"/> while a hook is installed only takes effect
-    /// once that hook is removed, so this stays <c>false</c> until then.
-    /// </summary>
-    public bool IsDisposed => Volatile.Read(ref _slot) == 0;
+    /// <summary>Whether <see cref="Dispose"/> was called. A disposed slot accepts no new installs.</summary>
+    public bool IsDisposed => _disposed;
 
     /// <summary>The slot as a writable reference: hook installs hand this storage itself to the native shim.</summary>
-    internal ref nint Slot
-    {
-        get
-        {
-            nint slot = Volatile.Read(ref _slot);
-            ObjectDisposedException.ThrowIf(slot == 0, this);
-            return ref *(nint*)slot;
-        }
-    }
+    internal ref nint Slot => ref *(nint*)_slot;
 
     /// <summary>
     /// Runs <paramref name="install"/> with this slot reserved for the resulting hook. The returned handle removes the
-    /// hook and then releases the slot. Throws if the slot already serves a live hook or has been disposed.
+    /// hook and then releases the reservation. Throws if the slot already serves a live hook or has been disposed.
     /// </summary>
     internal IDisposable Bind(Func<IDisposable> install)
     {
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposeRequested, this);
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_bound)
             {
                 throw new InvalidOperationException(
@@ -108,35 +103,20 @@ public sealed unsafe class HookOriginal : IDisposable
         lock (_gate)
         {
             _bound = false;
-            if (_disposeRequested)
-            {
-                Free();
-            }
         }
     }
 
     /// <summary>
-    /// Frees the native slot. If a hook installed with this slot is still live, the free is deferred until that hook is
-    /// removed, so its detour never reads freed memory. Repeated calls do nothing.
+    /// Retires the slot: no further installs are accepted. The native memory is not freed and <see cref="Value"/> keeps
+    /// its last original, so a detour still running reads a valid slot (see the remarks for how long the original it
+    /// points to stays callable after removal). It does not remove a hook installed with this slot. Repeated calls do
+    /// nothing.
     /// </summary>
     public void Dispose()
     {
         lock (_gate)
         {
-            _disposeRequested = true;
-            if (!_bound)
-            {
-                Free();
-            }
-        }
-    }
-
-    private void Free()
-    {
-        nint slot = Interlocked.Exchange(ref _slot, 0);
-        if (slot != 0)
-        {
-            NativeMemory.AlignedFree((void*)slot);
+            _disposed = true;
         }
     }
 
@@ -144,8 +124,8 @@ public sealed unsafe class HookOriginal : IDisposable
     {
         private int _released;
 
-        // The hook is removed first; the slot is released only once that succeeded, so a hook that failed to come off
-        // keeps a valid original.
+        // The hook is removed first; the reservation is released only once that succeeded, so a hook that failed to
+        // come off cannot have its original overwritten by a new install.
         public void Dispose()
         {
             hook.Dispose();

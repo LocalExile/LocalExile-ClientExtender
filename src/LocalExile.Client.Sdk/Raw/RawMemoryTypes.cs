@@ -191,7 +191,7 @@ public interface IRawMemory
     /// </summary>
     /// <param name="symbolName">Canonical symbol name to hook.</param>
     /// <param name="detourTarget">Function pointer to the detour callback.</param>
-    /// <param name="original">Slot that receives the trampoline (inline) or previous vtable entry. A slot serves one live hook at a time; it can be reused after that hook is removed.</param>
+    /// <param name="original">Slot that receives the trampoline (inline) or previous vtable entry. A slot serves one live hook at a time; it can be reused for the same target after that hook is removed.</param>
     /// <param name="hookType">Hook installation strategy.</param>
     IDisposable InstallHook(
         string symbolName,

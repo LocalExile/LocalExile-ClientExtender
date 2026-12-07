@@ -955,7 +955,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public ulong InstallInlineHook(string symbolName, nint detourTarget, out nint trampoline)
     {
-        trampoline = nint.Zero;
+        // No pre-zero: a reused slot may still be read by a detour of its previous hook. The shim writes only on success.
         if (_table->InstallInlineHook is null)
         {
             throw new NotSupportedException("Native shim does not expose install_inline_hook.");
@@ -978,7 +978,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public ulong InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)
     {
-        originalSlot = nint.Zero;
+        // No pre-zero, as in InstallInlineHook.
         if (_table->InstallVtableHook is null)
         {
             throw new NotSupportedException("Native shim does not expose install_vtable_hook.");
