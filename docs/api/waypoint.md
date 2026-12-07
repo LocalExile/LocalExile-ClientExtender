@@ -668,7 +668,7 @@ public static partial class UiLayoutLinter
 | Property | Summary |
 |---|---|
 | `public static readonly IReadOnlySet<string> KnownControlTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Verified 47 built-in control types registered in the 3.29.3d client (`samples/registered-controls.txt`). Both qualified names (`Standard::Button`) and short names (`Button`) are accepted by the parser. |
-| `public static readonly IReadOnlySet<string> KnownProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Known layout properties seen across stock 3.29 `.ui` files and spikes. Unknown properties cause the game's parser to throw `error: ":" expected` and exit the client. |
+| `public static readonly IReadOnlySet<string> KnownProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Property keywords recognised by the game's own `.ui` parser, taken from the keyword table in `Game.exe` 3.29.3d (IDA), plus `id`, which the grammar handles separately. Any other name logs "Unrecognised property", the load throws and the panel is left dead, so state such as checked or max length must be set from code (`ICheckBox.IsChecked`, `ITextBox.MaxLength`). |
 
 **Methods:**
 
