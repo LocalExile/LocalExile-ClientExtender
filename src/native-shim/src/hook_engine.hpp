@@ -47,9 +47,10 @@ namespace hook_test {
 inline std::atomic<int>      fail_protect{0};        // VirtualProtect(RWX) on the target
 inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
+inline std::atomic<int>      fail_move_after{-1};    // moving a thread fails once this many were moved (-1: never)
 inline std::atomic<uint32_t> hidden_tid{0};          // the thread walk skips this thread, as if created after it
 inline std::atomic<uint64_t> threads_relocated{0};   // threads moved out of / back into the rewritten bytes
-inline std::atomic<uint64_t> last_freeze_ns{0};      // duration other threads were suspended, last rewrite
+inline std::atomic<uint64_t> last_freeze_ns{0};      // end of freeze (all suspended) to resume, last rewrite
 inline std::atomic<uint32_t> last_frozen_threads{0}; // threads suspended, last rewrite
 } // namespace hook_test
 
@@ -225,7 +226,9 @@ private:
     // bytes (into the trampoline when installing, back to the original when restoring). Returns false, with no thread
     // moved and the bytes unchanged, if any step fails: VirtualProtect, allocation, a thread that cannot be opened
     // (access denied), suspended (unless it is terminating) or inspected; the reason is logged. A thread created while
-    // the others are being frozen is frozen too. Only instruction pointers are relocated, never return addresses: a thread
+    // the others are being frozen is frozen too if it is in the kernel's last thread list; one created after that
+    // (from another process, or finished by a thread caught inside NtCreateThreadEx) is not, but it starts far from
+    // the target. Only instruction pointers are relocated, never return addresses: a thread
     // that is inside a call made from the overwritten bytes (a call in the first 14 bytes of the target) at the
     // moment of the rewrite returns into the new jump (install) or into the retired trampoline, which is freed after
     // its grace period (removal). Pre-existing limit, shared with MinHook. It also cannot rule out a deadlock with

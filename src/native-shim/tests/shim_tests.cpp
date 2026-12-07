@@ -3286,8 +3286,8 @@ DWORD WINAPI wait_event_thread(void* ev) {
 #endif
 
 // Every step of the prologue rewrite that can fail (VirtualProtect, thread enumeration, reading a frozen thread's
-// context) is injected once while a spinner runs the target; each must fail the install with the bytes untouched and
-// every thread resumed (the spinner keeps making progress), and a later install must succeed.
+// context, moving a thread) is injected while a spinner runs the target or threads are parked in it; each must fail the
+// install with the bytes untouched, no thread moved and every thread resumed, and a later install must succeed.
 int test_prologue_rewrite_failures_leave_target_untouched() {
 #if defined(_WIN32)
     using nativemods::HookEngine;
@@ -3342,6 +3342,29 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
             fault->store(0);
             f.engine.sweep_retired_now();
         }
+        // Moving fails on the second of two parked threads: the first, already moved, must be put back.
+        HANDLE parked2 = CreateThread(nullptr, 0, &wait_event_thread, pev, CREATE_SUSPENDED, nullptr);
+        CHECK(parked2 != nullptr);
+        CONTEXT saved2{};
+        saved2.ContextFlags = CONTEXT_FULL;
+        CHECK(GetThreadContext(parked2, &saved2));
+        CONTEXT moved2 = saved2;
+        moved2.Rip = inside;
+        CHECK(SetThreadContext(parked2, &moved2));
+        auto rip_of_parked2 = [&] {
+            CONTEXT c{};
+            c.ContextFlags = CONTEXT_CONTROL;
+            return GetThreadContext(parked2, &c) ? c.Rip : DWORD64{0};
+        };
+        for (int after : {0, 1}) {
+            ht::fail_move_after.store(after);
+            stayed = stayed && install_fails_cleanly(f) && ht::fail_move_after.load() == -1 &&
+                     rip_of_parked() == inside && rip_of_parked2() == inside;
+            ht::fail_move_after.store(-1);
+            f.engine.sweep_retired_now();
+        }
+        CHECK(SetThreadContext(parked2, &saved2));
+        ResumeThread(parked2);
         const uint64_t relocated_before = ht::threads_relocated.load();
         nm_hook_handle_t h = NM_HOOK_INVALID; // a successful install does move it (proves the thread was a candidate)
         CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
@@ -3352,7 +3375,9 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
         SetEvent(pev);
         ResumeThread(parked);
         WaitForSingleObject(parked, INFINITE);
+        WaitForSingleObject(parked2, INFINITE);
         CloseHandle(parked);
+        CloseHandle(parked2);
         CloseHandle(pev);
         CHECK(stayed);
         CHECK(relocated);
@@ -3461,7 +3486,7 @@ int test_prologue_rewrite_late_and_unsuspendable_threads() {
     return 0;
 }
 
-// Finding 5 measurement: how long other threads stay suspended per prologue rewrite with many threads alive.
+// Finding 5 measurement: time from the end of the freeze (all threads suspended) to their resume, per prologue rewrite with many threads alive.
 int test_prologue_rewrite_freeze_time_with_many_threads() {
 #if defined(_WIN32)
     using nativemods::HookEngine;

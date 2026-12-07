@@ -1440,7 +1440,11 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
             std::memset(&ctx, 0, sizeof(ctx));
             ctx.ContextFlags = CONTEXT_CONTROL;
             bool ok = GetThreadContext(t.handle, &ctx) != FALSE;
-            if (ok) {
+            if (ok && static_cast<int64_t>(moved) == hook_test::fail_move_after.load(std::memory_order_relaxed)) {
+                hook_test::fail_move_after.store(-1, std::memory_order_relaxed);
+                SetLastError(ERROR_ACCESS_DENIED);
+                ok = false;
+            } else if (ok) {
                 ctx.Rip = static_cast<DWORD64>(t.new_rip);
                 ok = SetThreadContext(t.handle, &ctx) != FALSE;
             }
