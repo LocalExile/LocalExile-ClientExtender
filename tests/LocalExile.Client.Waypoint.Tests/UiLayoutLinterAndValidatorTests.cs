@@ -90,6 +90,8 @@ begin Frame
     [InlineData("TextBox", "multiline = true;")]
     [InlineData("ProgressBar", "progress = 0;")]
     [InlineData("Label", "Text = \"case matters\";")]
+    [InlineData("Picture", "file = \"x\";")]
+    [InlineData("TutorialArticle", "title = \"x\";")]
     public void UiLinter_ReportsPropertiesTheGameParserDoesNotKnow(string control, string line)
     {
         // The 3.29.3d parser logs "Unrecognised property" and the load throws, leaving the panel dead.
@@ -111,7 +113,6 @@ end
     [Theory]
     [InlineData("Button", "tip_text = \"hi\";")]
     [InlineData("ComboBox", "gamepad_highlight_border = true;")]
-    [InlineData("TutorialArticle", "title = { Key };")]
     public void UiLinter_AcceptsPropertiesUsedByStockLayouts(string control, string line)
     {
         string ui = $"""
@@ -187,7 +188,8 @@ end
         // Host overlays built with StringBuilder.
         foreach (var (type, method) in new[] { (typeof(LocalExile.Client.Host.Services.ToastService), "BuildToastOverlayUi"), (typeof(LocalExile.Client.Host.Services.TooltipService), "BuildTooltipOverlayUi") })
         {
-            var builder = type.GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var builder = type.GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static, Type.EmptyTypes);
+            Assert.True(builder is not null, $"{type.Name}.{method}() not found (renamed or signature changed?); update this test.");
             layouts.Add((method, (string)builder.Invoke(null, null)!));
         }
 

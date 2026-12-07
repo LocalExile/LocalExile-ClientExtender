@@ -150,7 +150,7 @@ public static partial class UiLayoutLinter
         "draw_mode", "normal_image", "hover_image", "pressed_image", "mode", "virtual_keyboard_title",
         "password", "list", "textfield_margin", "combo", "combo_mode", "tab_index", "propagate_properties",
         "vertical", "horizontal", "orb_mode", "shield_mode", "experience_bar_mode", "pbr_textures",
-        "video_path", "map_properties", "play_when_fully_visible", "loop", "interval", "file"
+        "video_path", "map_properties", "play_when_fully_visible", "loop"
     };
 
     [GeneratedRegex(@"\Abegin\s+(?<type>[A-Za-z0-9_:]+)(?:\s+based\s+on\s+(?<base>[A-Za-z0-9_.:-]+))?\s*\z", RegexOptions.CultureInvariant)]
@@ -356,7 +356,7 @@ public static partial class UiLayoutLinter
             string propVal = propMatch.Groups["val"].Value.Trim();
 
             string controlName = stack.Peek().TypeName;
-            if (!KnownProperties.Contains(propName) && !IsControlSpecificProperty(controlName, propName))
+            if (!KnownProperties.Contains(propName))
             {
                 // Custom controls receive their own properties through on_property, so only warn for them.
                 bool isCustomControl = !KnownControlTypes.Contains(controlName);
@@ -492,10 +492,6 @@ public static partial class UiLayoutLinter
             }
         }
     }
-
-    // Not a parser keyword, but the stock layouts use it: the control parses it itself (tutorials/longtext.ui, placeholder.ui).
-    private static bool IsControlSpecificProperty(string controlType, string propName) =>
-        propName == "title" && IsShortControlName(controlType, "TutorialArticle");
 
     private static bool IsShortControlName(string controlType, string expectedShort)
     {

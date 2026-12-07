@@ -33,7 +33,6 @@ public sealed class SkipCampaignClientMod : IClientMod
         		text = "Skip Campaign";
         		enabled = true;
         		visible = true;
-        		tip_text = "Skip Acts 1-10 and start directly in Karui Shores.";
         	end
 
         	begin Label
