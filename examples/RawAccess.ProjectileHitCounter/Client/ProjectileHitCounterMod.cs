@@ -66,13 +66,15 @@ public sealed unsafe class ProjectileHitCounterMod : IClientMod
     [UnmanagedCallersOnly]
     private static byte Detour(nint projectile, nint target)
     {
-        // Read once: with a single game thread s_original is always set here, but a null check is cheap.
+        // Read once: with a single game thread s_original is always set here. If it ever were not,
+        // returning 0 would skip the real call and report no collision, which beats crashing.
         delegate* unmanaged<nint, nint, byte> original = s_original;
         if (original == null) return 0;
         byte result = original(projectile, target);
         long* counts = s_counts;
         if (counts != null)
         {
+            // Defensive: one thread needs no Interlocked, but it stays correct if the game ever calls from another.
             Interlocked.Increment(ref counts[0]);
             if (result != 0) Interlocked.Increment(ref counts[1]);
         }
