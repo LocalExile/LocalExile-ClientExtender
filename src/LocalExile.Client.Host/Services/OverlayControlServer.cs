@@ -846,6 +846,11 @@ public sealed class OverlayControlServer : IDisposable
                 {
                     matched = false;
                 }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // stepCts hit the wait deadline; OnGameThreadAsync lets that cancel through because the token it was given is the one that fired.
+                    matched = false;
+                }
             }
             else
             {

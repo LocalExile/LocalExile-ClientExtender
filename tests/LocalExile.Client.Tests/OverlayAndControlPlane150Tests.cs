@@ -285,6 +285,66 @@ public sealed class OverlayAndControlPlane150Tests
     }
 
     [Fact]
+    public async Task ControlServerWaitOnGameThreadConditionRepliesTimeoutInsteadOfDroppingConnection()
+    {
+        var bridge = new SimulatedNativeBridge();
+        string tmpDir = Path.Combine(Path.GetTempPath(), "lece-ctl-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            using var runtime = new ClientHostRuntime(bridge);
+            runtime.Start();
+            using var ctl = OverlayControlServer.Start(runtime, port: 0, tokenDirectory: tmpDir);
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
+
+            async Task<string> WaitAsync(string json)
+            {
+                using HttpResponseMessage resp = await http.PostAsync("/wait", new StringContent(json, Encoding.UTF8, "application/json"));
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                return await resp.Content.ReadAsStringAsync();
+            }
+
+            const string timeoutJson = """{"ok":false,"matched":false,"error":"timeout"}""";
+
+            // No frame pump: the game-thread check never runs before the wait deadline cancels it.
+            Assert.Equal(timeoutJson, await WaitAsync("""{"condition":"area","value":"NoSuchArea","timeoutMs":300}"""));
+            Assert.Equal(timeoutJson, await WaitAsync("""{"condition":"mod_loaded","value":"no.such.mod","timeoutMs":300}"""));
+
+            using var pumpCts = new CancellationTokenSource();
+            Task pumpTask = Task.Run(async () =>
+            {
+                while (!pumpCts.IsCancellationRequested)
+                {
+                    runtime.TickFrame();
+                    await Task.Delay(5).ConfigureAwait(false);
+                }
+            });
+            try
+            {
+                // Pumped: a non-matching wait polls until its deadline and still gets the timeout reply.
+                Assert.Equal(timeoutJson, await WaitAsync("""{"condition":"area","value":"NoSuchArea","timeoutMs":300}"""));
+
+                // The area arrives while the wait is polling: a later poll matches.
+                Task<string> lateWait = WaitAsync("""{"condition":"area","value":"1_1_town","timeoutMs":2000}""");
+                await Task.Delay(200);
+                bridge.SimulatedArea = new AreaInfo("1_1_town", "Lioneye's Watch", 1, 1, 1, 0x1001, IsTown: true, IsHideout: false, IsGuildHideout: false, ActiveRulesetIds: []);
+                Assert.Equal("""{"ok":true,"matched":true}""", await lateWait);
+                Assert.Equal("""{"ok":true,"matched":true}""", await WaitAsync("""{"condition":"area","value":"1_1_town","timeoutMs":2000}"""));
+            }
+            finally
+            {
+                pumpCts.Cancel();
+                await pumpTask;
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void RendererRollbackGhostClearCanvasCoalesceHashIdAndOverflowGuard()
     {
         var bridge = new SimulatedNativeBridge();
