@@ -6,6 +6,7 @@ EXPORTS
     nm_lookup_symbol
     nm_get_symbol_at
     nm_verify_bytes
+    nm_read_original_code
     nm_install_inline_hook
     nm_install_inline_hook_at
     nm_install_vtable_hook
@@ -242,6 +243,7 @@ EXPORTS
     nm_dispatch_buff_event
     nm_dispatch_player_lifecycle
     nm_dispatch_packet_observed
+    nm_files_oodle_decompress
     nm_bootstrap_managed_host
     nm_initialize_for_build
     nm_shutdown

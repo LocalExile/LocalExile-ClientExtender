@@ -291,11 +291,13 @@ const nm_abi_table_t kAbiTable = {
     &nm_screens_get_p2_panels,
     &nm_net_register_packet_observer,
     &nm_net_unregister_packet_observer,
+    /* ABI 0.9.0: slot 223 */
+    &nm_files_oodle_decompress,
 };
 
 #if defined(_WIN32)
 wchar_t               g_dll_dir_w[MAX_PATH] = {};
-std::atomic<void*>    g_frame_trampoline{nullptr};
+HookOriginal<void*>   g_frame_trampoline;
 std::atomic<uint64_t> g_live_frame_count{0};
 std::atomic<bool>     g_auto_clr_triggered{false};
 LARGE_INTEGER         g_qpc_freq{};
@@ -430,12 +432,7 @@ extern "C" void* NM_CALL on_live_game_frame_tick() {
         g_frame_work_overlaps.fetch_add(1, std::memory_order_relaxed);
     }
 
-    void* tramp = g_frame_trampoline.load(std::memory_order_acquire);
-    while (!tramp) {
-        YieldProcessor();
-        tramp = g_frame_trampoline.load(std::memory_order_acquire);
-    }
-    return tramp;
+    return g_frame_trampoline.load();
 }
 
 // Builds a register-preserving x86-64 entry stub for frame.state_stack_pass_a.
@@ -533,7 +530,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
         s.frame_stub_page = nullptr;
     }
 #if defined(_WIN32)
-    g_frame_trampoline.store(nullptr, std::memory_order_release);
+    g_frame_trampoline.reset();
     g_live_frame_count.store(0, std::memory_order_relaxed);
     g_auto_clr_triggered.store(false, std::memory_order_release);
 #endif
@@ -618,7 +615,7 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
         s.frame_stub_page = nullptr;
     }
 #if defined(_WIN32)
-    g_frame_trampoline.store(nullptr, std::memory_order_release);
+    g_frame_trampoline.reset();
 #endif
     s.frame_queue.clear();
     s.audio.reset();
@@ -706,6 +703,14 @@ NM_API nm_status_t NM_CALL nm_get_symbol_at(uint32_t index, nm_symbol_info_t* ou
 
 NM_API nm_status_t NM_CALL nm_verify_bytes(uint64_t address, const char* expected_bytes_hex) {
     return verify_memory_bytes(address, expected_bytes_hex);
+}
+
+NM_API nm_status_t NM_CALL nm_read_original_code(uint64_t address, void* buffer, size_t length) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (address == 0 || buffer == nullptr || length > UINT64_MAX - address) return NM_ERR_INVALID_ARG;
+    if (length == 0) return NM_OK;
+    state().hooks.read_original_bytes(address, static_cast<uint8_t*>(buffer), length);
+    return NM_OK;
 }
 
 NM_API nm_status_t NM_CALL nm_install_inline_hook(
@@ -899,6 +904,15 @@ NM_API nm_status_t NM_CALL nm_files_read_stock(const char* virtual_path_utf8, ui
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     auto& s = state();
     return s.live_hooks.files_read_stock(virtual_path_utf8, s.channels, s.allocator, out_data, out_size);
+}
+
+NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().live_hooks.files_oodle_decompress(compressed, compressed_len, out_raw, raw_len);
 }
 
 NM_API nm_status_t NM_CALL nm_files_invalidate(const char* virtual_path_utf8) {
@@ -1766,7 +1780,7 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
 static_assert(sizeof(nm_overlay_state_t) == 64u, "nm_overlay_state_t must be 64 bytes");
 static_assert(sizeof(nm_overlay_config_t) == 32u, "nm_overlay_config_t must be 32 bytes");
 static_assert(NM_ABI_VERSION == 0x00000900u, "NM_ABI_VERSION must be 0.9.0");
-static_assert(sizeof(nm_abi_table_t) == 1792u, "nm_abi_table_t must be 1792 bytes (8 + 223*8)");
+static_assert(sizeof(nm_abi_table_t) == 1800u, "nm_abi_table_t must be 1800 bytes (8 + 224*8)");
 
 NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
@@ -2563,16 +2577,16 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         if (!stub) {
             logger_logf("ERROR", "Failed to allocate executable frame hook stub page");
         } else {
-            void* trampoline = nullptr;
             nm_hook_handle_t handle = NM_HOOK_INVALID;
             const uint64_t pass_a_addr = base + active_pass_a_sym->rva;
+            // The stub reads g_frame_trampoline; the engine release-stores the trampoline there before linking.
             const nm_status_t hook_st = nm_install_inline_hook(
                 "frame.state_stack_pass_a",
                 stub,
-                &trampoline,
+                g_frame_trampoline.slot(),
                 &handle);
+            void* trampoline = g_frame_trampoline.load();
             if (hook_st == NM_OK && trampoline != nullptr) {
-                g_frame_trampoline.store(trampoline, std::memory_order_release);
                 auto& s = state();
                 std::lock_guard<std::mutex> lock(s.init_mutex);
                 s.frame_hook_handle = handle;

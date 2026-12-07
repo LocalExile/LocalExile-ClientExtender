@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 namespace nativemods::overlay {
 
 // Installs PE export-table patches on vulkan-1.dll (vkGetInstanceProcAddr / vkGetDeviceProcAddr)
@@ -12,5 +14,8 @@ void vulkan_shutdown();
 
 // Returns true if a live Vulkan swapchain is currently hosted by the overlay.
 bool vulkan_is_active() noexcept;
+
+// Test seam: redirects export_name of the PE image at module to replacement, storing the original in real_out first.
+bool vulkan_patch_pe_export_for_test(void* module, const char* export_name, void* replacement, std::atomic<void*>& real_out);
 
 } // namespace nativemods::overlay

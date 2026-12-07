@@ -228,6 +228,44 @@ void fill_exception(nm_exception_info_t* out, uint32_t code, uint64_t addr, cons
     }
 }
 
+#if defined(_WIN32) && (defined(_MSC_VER) || defined(__x86_64__))
+struct GuardCallCtx {
+    nm_guarded_fn_t      fn;
+    void*                user_ctx;
+    int64_t*             out_result;
+    nm_exception_info_t* out_exception;
+};
+
+// C++ exceptions are caught here first so the report keeps what() (also a MSVC-ABI exception thrown by the game);
+// hardware faults and other SEH codes are left to the wall around this call. No catch(...) on MSVC: under /EHa (the
+// DLL's model) it would also catch SEH faults; unknown C++ types go to the __except in invoke_seh_wall instead.
+#if defined(_MSC_VER)
+__declspec(noinline) // keep the C++ try out of invoke_seh_wall's __try (C2712)
+#endif
+int32_t run_guarded_cpp_inner(void* raw) {
+    auto* c = static_cast<GuardCallCtx*>(raw);
+    try {
+        const int64_t res = c->fn(c->user_ctx);
+        if (c->out_result) {
+            *c->out_result = res;
+        }
+        return 0;
+    } catch (const SimulatedMsvcException& ex) {
+        fill_exception(c->out_exception, ex.code(), 0, ex.what());
+        return 2;
+    } catch (const std::exception& ex) {
+        fill_exception(c->out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, ex.what());
+        return 2;
+    }
+#if !defined(_MSC_VER)
+    catch (...) { // GCC throws of other types (0x20474343) never reach the VEH
+        fill_exception(c->out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, "Caught unknown C++ exception across native boundary");
+        return 2;
+    }
+#endif
+}
+#endif
+
 #if defined(_WIN32) && defined(_MSC_VER)
 nm_status_t invoke_seh_wall(
     nm_guarded_fn_t      fn,
@@ -236,12 +274,9 @@ nm_status_t invoke_seh_wall(
     nm_exception_info_t* out_exception) {
     DWORD captured_code = 0;
     uint64_t captured_addr = 0;
+    GuardCallCtx call_ctx{fn, context, out_result, out_exception};
     __try {
-        const int64_t res = fn(context);
-        if (out_result) {
-            *out_result = res;
-        }
-        return NM_OK;
+        return run_guarded_cpp_inner(&call_ctx) == 0 ? NM_OK : NM_ERR_GAME_EXCEPTION;
     } __except (
         captured_code = GetExceptionCode(),
         captured_addr = reinterpret_cast<uint64_t>(GetExceptionInformation()->ExceptionRecord->ExceptionAddress),
@@ -498,33 +533,6 @@ void install_veh_once() noexcept {
         if (handle) {
             RemoveVectoredExceptionHandler(handle);
         }
-    }
-}
-
-struct GuardCallCtx {
-    nm_guarded_fn_t      fn;
-    void*                user_ctx;
-    int64_t*             out_result;
-    nm_exception_info_t* out_exception;
-};
-
-int32_t run_guarded_cpp_inner(void* raw) {
-    auto* c = static_cast<GuardCallCtx*>(raw);
-    try {
-        const int64_t res = c->fn(c->user_ctx);
-        if (c->out_result) {
-            *c->out_result = res;
-        }
-        return 0;
-    } catch (const SimulatedMsvcException& ex) {
-        fill_exception(c->out_exception, ex.code(), 0, ex.what());
-        return 2;
-    } catch (const std::exception& ex) {
-        fill_exception(c->out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, ex.what());
-        return 2;
-    } catch (...) {
-        fill_exception(c->out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, "Caught unknown C++ exception across native boundary");
-        return 2;
     }
 }
 

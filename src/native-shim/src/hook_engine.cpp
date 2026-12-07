@@ -2,12 +2,15 @@
 
 #include "address_table.hpp"
 #include "exception_wall.hpp"
+#include "shim_logger.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <string>
 
 #if defined(_WIN32)
@@ -666,13 +669,40 @@ size_t HookEngine::compute_stolen_length(const uint8_t* code, size_t min_len) {
     return (offset >= min_len && offset <= kMaxScan) ? offset : 0;
 }
 
+HookEngine::PrologueCalls HookEngine::classify_prologue_calls(const uint8_t* code, size_t len) {
+    PrologueCalls result = PrologueCalls::None;
+    for (size_t off = 0; off < len;) {
+        const DecodedX64Insn insn = decode_x64_insn(code + off, len - off);
+        if (insn.length == 0) return PrologueCalls::Unsafe;
+        if (!insn.is_0f) {
+            const uint8_t op = insn.opcode_byte1;
+            const uint8_t reg = insn.has_modrm ? static_cast<uint8_t>((code[off + insn.modrm_offset] >> 3) & 7u) : 0u;
+            if (op == 0xFFu && insn.has_modrm && (reg == 2u || reg == 3u)) return PrologueCalls::Unsafe;
+            if (op == 0xE8u) {
+                if (off + insn.length != len) return PrologueCalls::Unsafe;
+                int32_t rel = 0;
+                std::memcpy(&rel, code + len - 4, sizeof(rel));
+                if (rel < 0 && static_cast<uint64_t>(-static_cast<int64_t>(rel)) <= len) {
+                    return PrologueCalls::Unsafe; // calls back into the overwritten bytes
+                }
+                result = PrologueCalls::FinalRelCall;
+            }
+        }
+        off += insn.length;
+    }
+    return result;
+}
+
 bool HookEngine::relocate_instructions(
     uint64_t              orig_base,
     const uint8_t*        orig_code,
     size_t                stolen_len,
     uint64_t              tramp_base,
-    std::vector<uint8_t>& out_bytes) {
+    std::vector<uint8_t>& out_bytes,
+    std::vector<std::pair<uint16_t, uint16_t>>* out_insn_map,
+    bool                  final_call_returns_to_original) {
     out_bytes.clear();
+    if (out_insn_map) out_insn_map->clear();
     if (!orig_code || stolen_len == 0) return false;
 
     struct StolenInsn {
@@ -778,7 +808,28 @@ bool HookEngine::relocate_instructions(
                 : si.abs_target;
             const uint8_t op = si.dec.opcode_byte1;
 
-            if (op == 0xE8u) {
+            if (op == 0xE8u && final_call_returns_to_original && idx + 1 == insns.size()) {
+                // lea rsp, [rsp-8] ; mov dword [rsp], lo ; mov dword [rsp+4], hi ; jmp target. The callee returns to
+                // the original instruction after the call, which the hook does not overwrite; leaves flags alone.
+                if (internal_insn) return false;
+                const uint64_t ret_addr = orig_ip + si.dec.length;
+                const int64_t rel32 = static_cast<int64_t>(target) - static_cast<int64_t>(tramp_ip + 20 + 5);
+                if (write_output) {
+                    const uint8_t push_ret[] = {0x48, 0x8D, 0x64, 0x24, 0xF8, 0xC7, 0x04, 0x24};
+                    out_bytes.insert(out_bytes.end(), push_ret, push_ret + sizeof(push_ret));
+                    emit_u32(out_bytes, static_cast<uint32_t>(ret_addr));
+                    const uint8_t hi_prefix[] = {0xC7, 0x44, 0x24, 0x04};
+                    out_bytes.insert(out_bytes.end(), hi_prefix, hi_prefix + sizeof(hi_prefix));
+                    emit_u32(out_bytes, static_cast<uint32_t>(ret_addr >> 32));
+                    if (fits_i32(rel32)) {
+                        out_bytes.push_back(0xE9u);
+                        emit_u32(out_bytes, static_cast<uint32_t>(static_cast<int32_t>(rel32)));
+                    } else {
+                        emit_jmp_abs64(out_bytes, target);
+                    }
+                }
+                cursor += 20 + (fits_i32(rel32) ? 5 : 14);
+            } else if (op == 0xE8u) {
                 const int64_t rel32 = static_cast<int64_t>(target) - static_cast<int64_t>(tramp_ip + 5);
                 if (force_near || fits_i32(rel32)) {
                     if (write_output) {
@@ -870,6 +921,11 @@ bool HookEngine::relocate_instructions(
 
     // Trailing jump back to orig_base + stolen_len
     emit_jmp_abs64(out_bytes, orig_base + stolen_len);
+    if (out_insn_map) {
+        for (const auto& si : insns) {
+            out_insn_map->emplace_back(static_cast<uint16_t>(si.orig_off), static_cast<uint16_t>(si.tramp_off));
+        }
+    }
     return true;
 }
 
@@ -1066,6 +1122,412 @@ bool HookEngine::write_protected_memory(void* dst, const void* src, size_t len) 
 #endif
 }
 
+#if defined(_WIN32)
+namespace {
+using NtGetNextThreadFn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+using NtQuerySystemInformationFn = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
+using NtQueryInformationThreadFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+
+constexpr ACCESS_MASK kFreezeAccess =
+    THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION;
+constexpr LONG kStatusNoMoreEntries = static_cast<LONG>(0x8000001AL);
+constexpr LONG kStatusAccessDenied = static_cast<LONG>(0xC0000022L);
+constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
+constexpr ULONG kSystemProcessInformation = 5;
+// x64 layouts of SYSTEM_PROCESS_INFORMATION and the SYSTEM_THREAD_INFORMATION array that follows it.
+constexpr size_t kSpiNextEntryOffset = 0x00;
+constexpr size_t kSpiNumberOfThreads = 0x04;
+constexpr size_t kSpiUniqueProcessId = 0x50;
+constexpr size_t kSpiSize = 0x100;
+constexpr size_t kStiUniqueThread = 0x30;
+constexpr size_t kStiThreadState = 0x44;
+constexpr size_t kStiSize = 0x50;
+constexpr ULONG  kThreadStateTerminated = 4;
+constexpr ULONG  kThreadIsTerminated = 20; // THREADINFOCLASS
+constexpr int    kMaxMissedThreadRounds = 8;
+
+struct NtApi {
+    NtGetNextThreadFn          next_thread = nullptr;
+    NtQuerySystemInformationFn query_system = nullptr;
+    NtQueryInformationThreadFn query_thread = nullptr;
+};
+
+const NtApi& nt_api() {
+    static const NtApi api = [] {
+        NtApi a;
+        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+            a.next_thread = reinterpret_cast<NtGetNextThreadFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtGetNextThread")));
+            a.query_system = reinterpret_cast<NtQuerySystemInformationFn>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
+            a.query_thread = reinterpret_cast<NtQueryInformationThreadFn>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationThread")));
+        }
+        return a;
+    }();
+    return api;
+}
+
+bool take_injected_failure(std::atomic<int>& counter) noexcept {
+    int n = counter.load(std::memory_order_relaxed);
+    while (n > 0) {
+        if (counter.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
+
+struct FrozenThread {
+    HANDLE    handle = nullptr;
+    DWORD     tid = 0;
+    bool      suspended = false; // false: the thread is terminating (SuspendThread failed, see freeze_one)
+    uintptr_t old_rip = 0;
+    uintptr_t new_rip = 0;       // 0: not moved
+};
+
+// Why the last freeze failed, for the log line patch_prologue writes after the threads are resumed (nothing may be
+// logged while they are suspended). Written under g_freeze_mutex.
+struct FreezeFailure {
+    const char* what = nullptr;
+    DWORD       tid = 0;
+    DWORD       code = 0; // Win32 error or NTSTATUS, per `what`
+};
+FreezeFailure g_freeze_failure;
+
+size_t count_other_threads(NtGetNextThreadFn next_thread) {
+    size_t n = 0;
+    HANDLE cur = nullptr;
+    HANDLE next = nullptr;
+    while (next_thread(GetCurrentProcess(), cur, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &next) == 0) {
+        if (cur) CloseHandle(cur);
+        cur = next;
+        ++n;
+    }
+    if (cur) CloseHandle(cur);
+    return n;
+}
+
+bool is_known(const FrozenThread* threads, size_t count, DWORD tid) noexcept {
+    for (size_t i = 0; i < count; ++i) {
+        if (threads[i].tid == tid) return true;
+    }
+    return false;
+}
+
+void thaw_threads(FrozenThread* threads, size_t count) noexcept {
+    for (size_t i = 0; i < count; ++i) {
+        if (threads[i].suspended) ResumeThread(threads[i].handle);
+        CloseHandle(threads[i].handle);
+    }
+}
+
+enum class FreezeResult { Ok, ThreadsTooSmall, InfoTooSmall, Failed };
+
+FreezeResult freeze_failed(const char* what, DWORD tid, DWORD code) noexcept {
+    g_freeze_failure = FreezeFailure{what, tid, code};
+    return FreezeResult::Failed;
+}
+
+// Suspends `h` into threads[count] (the caller checked capacity); on success the entry owns the handle. A failed
+// SuspendThread is accepted only for a thread that is terminating: it never runs user code again, so it is kept (to be
+// accounted for) but not inspected. Any other failure, such as a suspend count already at MAXIMUM_SUSPEND_COUNT, means
+// the thread may run on, so the freeze fails.
+FreezeResult freeze_one(const NtApi& nt, FrozenThread* threads, size_t& count, HANDLE h, DWORD tid) {
+    const bool suspended = SuspendThread(h) != static_cast<DWORD>(-1);
+    if (!suspended) {
+        const DWORD err = GetLastError();
+        ULONG terminating = 0;
+        if (!nt.query_thread || nt.query_thread(h, kThreadIsTerminated, &terminating, sizeof(terminating), nullptr) != 0 ||
+            terminating == 0) {
+            return freeze_failed("SuspendThread failed on a live thread", tid, err);
+        }
+    }
+    threads[count] = FrozenThread{h, tid, suspended, 0, 0};
+    ++count;
+    return FreezeResult::Ok;
+}
+
+// Freezes every thread of this process in the kernel's list (which ignores thread DACLs) that is not yet frozen: one
+// NtGetNextThread silently skipped because it could not open it with kFreezeAccess, or one created after the walk
+// passed it (CreateRemoteThread, a thread-pool worker). It is opened by id; only a thread that cannot be opened fails
+// the freeze. Sets `added` when it froze any (they may have created threads of their own before being suspended).
+FreezeResult freeze_missed_threads(const NtApi& nt, FrozenThread* threads, size_t capacity, size_t& count, uint8_t* info,
+                                   size_t info_size, bool& added) {
+    added = false;
+    ULONG needed = 0;
+    const LONG st = nt.query_system(kSystemProcessInformation, info, static_cast<ULONG>(info_size), &needed);
+    if (st == kStatusInfoLengthMismatch) return FreezeResult::InfoTooSmall;
+    if (st != 0) return freeze_failed("NtQuerySystemInformation failed", 0, static_cast<DWORD>(st));
+    const DWORD pid = GetCurrentProcessId();
+    const DWORD self = GetCurrentThreadId();
+    for (size_t off = 0;;) {
+        if (off + kSpiSize > info_size) return freeze_failed("malformed process list", 0, 0);
+        const uint8_t* p = info + off;
+        uintptr_t entry_pid = 0;
+        std::memcpy(&entry_pid, p + kSpiUniqueProcessId, sizeof(entry_pid));
+        if (entry_pid == pid) {
+            ULONG n = 0;
+            std::memcpy(&n, p + kSpiNumberOfThreads, sizeof(n));
+            if (off + kSpiSize + static_cast<size_t>(n) * kStiSize > info_size) {
+                return freeze_failed("malformed process list", 0, 0);
+            }
+            for (ULONG i = 0; i < n; ++i) {
+                const uint8_t* t = p + kSpiSize + static_cast<size_t>(i) * kStiSize;
+                uintptr_t tid64 = 0;
+                ULONG state = 0;
+                std::memcpy(&tid64, t + kStiUniqueThread, sizeof(tid64));
+                std::memcpy(&state, t + kStiThreadState, sizeof(state));
+                const auto tid = static_cast<DWORD>(tid64);
+                if (tid == self || state == kThreadStateTerminated || is_known(threads, count, tid)) continue;
+                HANDLE h = OpenThread(kFreezeAccess, FALSE, tid);
+                if (!h) {
+                    const DWORD err = GetLastError();
+                    if (err == ERROR_INVALID_PARAMETER) continue; // exited since the snapshot
+                    return freeze_failed("a thread cannot be opened for suspension", tid, err);
+                }
+                if (GetProcessIdOfThread(h) != pid) { // exited and its id was reused elsewhere
+                    CloseHandle(h);
+                    continue;
+                }
+                if (count == capacity) {
+                    CloseHandle(h);
+                    return FreezeResult::ThreadsTooSmall;
+                }
+                const FreezeResult r = freeze_one(nt, threads, count, h, tid);
+                if (r != FreezeResult::Ok) {
+                    CloseHandle(h);
+                    return r;
+                }
+                added = true;
+            }
+            return FreezeResult::Ok;
+        }
+        ULONG next = 0;
+        std::memcpy(&next, p + kSpiNextEntryOffset, sizeof(next));
+        if (next == 0) return freeze_failed("this process is missing from the process list", 0, 0);
+        off += next;
+    }
+}
+
+// Suspends every other thread of the process into threads[0..count). Anything but Ok leaves nothing suspended.
+// Makes no heap allocation and no logging: a suspended thread may hold the heap or logger lock.
+FreezeResult freeze_other_threads(const NtApi& nt, FrozenThread* threads, size_t capacity, size_t& count, uint8_t* info,
+                                  size_t info_size) {
+    const DWORD self = GetCurrentThreadId();
+    count = 0;
+    auto fail = [&](FreezeResult r) {
+        thaw_threads(threads, count);
+        count = 0;
+        return r;
+    };
+    // Threads that were running during a pass may have created new ones: repeat until a pass finds none.
+    for (bool found_new = true; found_new;) {
+        found_new = false;
+        HANDLE cur = nullptr;
+        bool cur_kept = false;
+        HANDLE next = nullptr;
+        LONG st = 0;
+        while ((st = nt.next_thread(GetCurrentProcess(), cur, kFreezeAccess, 0, 0, &next)) == 0) {
+            if (cur && !cur_kept) CloseHandle(cur);
+            cur = next;
+            cur_kept = false;
+            const DWORD tid = GetThreadId(next);
+            if (tid == self || (tid != 0 && tid == hook_test::hidden_tid.load(std::memory_order_relaxed))) continue;
+            if (tid == 0) {
+                const FreezeResult r = freeze_failed("GetThreadId failed", 0, GetLastError());
+                CloseHandle(cur);
+                return fail(r);
+            }
+            if (is_known(threads, count, tid)) continue;
+            if (count == capacity) {
+                CloseHandle(cur);
+                return fail(FreezeResult::ThreadsTooSmall);
+            }
+            const FreezeResult r = freeze_one(nt, threads, count, next, tid);
+            if (r != FreezeResult::Ok) {
+                CloseHandle(cur);
+                return fail(r);
+            }
+            cur_kept = true;
+            found_new = true;
+        }
+        if (cur && !cur_kept) CloseHandle(cur);
+        if (take_injected_failure(hook_test::fail_enumeration)) st = kStatusAccessDenied;
+        if (st != kStatusNoMoreEntries) return fail(freeze_failed("NtGetNextThread failed", 0, static_cast<DWORD>(st)));
+    }
+    // The walk can miss threads (see freeze_missed_threads). Each round freezes the ones it finds; a round that finds
+    // none proves every thread is frozen. Only threads started from outside the frozen set can keep appearing.
+    for (int round = 0;; ++round) {
+        bool added = false;
+        const FreezeResult r = freeze_missed_threads(nt, threads, capacity, count, info, info_size, added);
+        if (r != FreezeResult::Ok) return fail(r);
+        if (!added) return FreezeResult::Ok;
+        if (round + 1 == kMaxMissedThreadRounds) return fail(freeze_failed("new threads kept appearing", 0, 0));
+    }
+}
+
+// Serialises freezes across HookEngine instances (two threads suspending each other would both stay suspended),
+// and guards the reusable buffers below.
+std::mutex                g_freeze_mutex;
+std::vector<FrozenThread> g_freeze_threads;
+std::vector<uint64_t>     g_freeze_info; // SYSTEM_PROCESS_INFORMATION buffer, 8-byte aligned
+
+// Called with no thread suspended (the logger takes a lock and allocates).
+bool log_rewrite_failure(const void* target, bool installing, const FreezeFailure& f) noexcept {
+    try {
+        logger_logf("ERROR", "[HOOK] %s the prologue at 0x%llX failed, target left as it was: %s (thread %lu, code 0x%lX)",
+                    installing ? "Patching" : "Restoring",
+                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target)),
+                    f.what ? f.what : "unknown", static_cast<unsigned long>(f.tid), static_cast<unsigned long>(f.code));
+    } catch (...) {
+    }
+    return false;
+}
+} // namespace
+#endif
+
+bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, bool installing) noexcept {
+    auto* target = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(chain->target_address));
+    const size_t len = chain->original_bytes.size();
+#if defined(_WIN32)
+    const NtApi& nt = nt_api();
+    if (!nt.next_thread || !nt.query_system) {
+        return write_protected_memory(target, bytes, len); // pre-Vista ntdll only
+    }
+    try {
+        std::lock_guard<std::mutex> freeze_lock(g_freeze_mutex);
+        g_freeze_failure = FreezeFailure{};
+        auto failed = [&](const char* what, DWORD tid, DWORD code) {
+            return log_rewrite_failure(target, installing, FreezeFailure{what, tid, code});
+        };
+
+        // A thread executing the bytes being rewritten would run a torn mix of old and new instructions, so every
+        // other thread is suspended and any thread inside the rewritten range is moved to the matching instruction in
+        // the trampoline (install) or back in the target (remove). Everything that can fail (allocation,
+        // VirtualProtect) happens before the first thread is moved, so a failure never leaves a thread relocated.
+        const size_t want = count_other_threads(nt.next_thread) * 2 + 64;
+        if (g_freeze_threads.size() < want) g_freeze_threads.resize(want);
+        if (g_freeze_info.empty()) g_freeze_info.resize(64 * 1024); // 512 KiB, grows on demand
+
+        DWORD old_protect = 0;
+        if (take_injected_failure(hook_test::fail_protect) ||
+            !VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old_protect)) {
+            return failed("VirtualProtect failed", 0, GetLastError());
+        }
+        struct RestoreProtection {
+            void* at;
+            size_t len;
+            DWORD protect;
+            ~RestoreProtection() {
+                DWORD ignored = 0;
+                VirtualProtect(at, len, protect, &ignored);
+            }
+        } restore_protection{target, len, old_protect};
+
+        size_t count = 0;
+        for (;;) {
+            const FreezeResult r = freeze_other_threads(nt, g_freeze_threads.data(), g_freeze_threads.size(), count,
+                                                        reinterpret_cast<uint8_t*>(g_freeze_info.data()),
+                                                        g_freeze_info.size() * sizeof(uint64_t));
+            if (r == FreezeResult::Ok) break;
+            if (r == FreezeResult::Failed) return log_rewrite_failure(target, installing, g_freeze_failure);
+            if (r == FreezeResult::ThreadsTooSmall) g_freeze_threads.resize(g_freeze_threads.size() * 2);
+            if (r == FreezeResult::InfoTooSmall) g_freeze_info.resize(g_freeze_info.size() * 2);
+        }
+        // Other threads are suspended from here to thaw_threads: no allocation, no logging, no throwing call.
+        const auto frozen_at = std::chrono::steady_clock::now();
+        FrozenThread* threads = g_freeze_threads.data();
+        auto finish = [&](bool ok) {
+            thaw_threads(threads, count);
+            hook_test::last_freeze_ns.store(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - frozen_at).count()),
+                                            std::memory_order_relaxed);
+            hook_test::last_frozen_threads.store(static_cast<uint32_t>(count), std::memory_order_relaxed);
+            return ok;
+        };
+
+        // Pass 1: read every frozen thread's RIP and decide where it goes. Nothing is changed yet, so a thread whose
+        // context cannot be read fails the rewrite cleanly.
+        const auto target_addr = reinterpret_cast<uintptr_t>(target);
+        const auto tramp_addr = reinterpret_cast<uintptr_t>(chain->trampoline_page);
+        alignas(16) CONTEXT ctx;
+        for (size_t i = 0; i < count; ++i) {
+            FrozenThread& t = threads[i];
+            t.new_rip = 0;
+            if (!t.suspended) continue;
+            std::memset(&ctx, 0, sizeof(ctx));
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            if (take_injected_failure(hook_test::fail_thread_context) || !GetThreadContext(t.handle, &ctx)) {
+                const DWORD err = GetLastError();
+                finish(false);
+                return failed("GetThreadContext failed on a frozen thread", t.tid, err);
+            }
+            const uintptr_t rip = static_cast<uintptr_t>(ctx.Rip);
+            t.old_rip = rip;
+            if (installing) {
+                // RIP == target is fine: the thread will execute the new jump.
+                if (rip > target_addr && rip < target_addr + len) {
+                    for (const auto& m : chain->insn_map) {
+                        if (target_addr + m.first == rip) t.new_rip = tramp_addr + m.second;
+                    }
+                }
+            } else if (rip >= tramp_addr && rip < tramp_addr + chain->relocated_size) {
+                // shortcut: a RIP inside a multi-instruction expansion of a relocated branch has no 1:1 original
+                // instruction and is left in the (retired, still mapped) trampoline, which finishes it and jumps back.
+                for (const auto& m : chain->insn_map) {
+                    if (tramp_addr + m.second == rip) t.new_rip = target_addr + m.first;
+                }
+            }
+        }
+
+        // Pass 2: move the threads. If one cannot be moved, the ones already moved are put back.
+        uint64_t moved = 0;
+        for (size_t i = 0; i < count; ++i) {
+            FrozenThread& t = threads[i];
+            if (t.new_rip == 0) continue;
+            std::memset(&ctx, 0, sizeof(ctx));
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            bool ok = GetThreadContext(t.handle, &ctx) != FALSE;
+            if (ok && static_cast<int64_t>(moved) == hook_test::fail_move_after.load(std::memory_order_relaxed)) {
+                hook_test::fail_move_after.store(-1, std::memory_order_relaxed);
+                SetLastError(ERROR_ACCESS_DENIED);
+                ok = false;
+            } else if (ok) {
+                ctx.Rip = static_cast<DWORD64>(t.new_rip);
+                ok = SetThreadContext(t.handle, &ctx) != FALSE;
+            }
+            if (!ok) {
+                const DWORD err = GetLastError();
+                for (size_t j = 0; j < i; ++j) {
+                    if (threads[j].new_rip == 0) continue;
+                    std::memset(&ctx, 0, sizeof(ctx));
+                    ctx.ContextFlags = CONTEXT_CONTROL;
+                    if (GetThreadContext(threads[j].handle, &ctx)) {
+                        ctx.Rip = static_cast<DWORD64>(threads[j].old_rip);
+                        SetThreadContext(threads[j].handle, &ctx);
+                    }
+                }
+                finish(false);
+                return failed("moving a frozen thread failed", t.tid, err);
+            }
+            ++moved;
+        }
+
+        // Nothing below can fail: the page is already writable.
+        std::memcpy(target, bytes, len);
+        FlushInstructionCache(GetCurrentProcess(), target, len);
+        finish(true);
+        hook_test::threads_relocated.fetch_add(moved, std::memory_order_relaxed);
+        return true;
+    } catch (...) {
+        // The lock or a buffer allocation failed; nothing was suspended or changed.
+        return log_rewrite_failure(target, installing, FreezeFailure{"lock or allocation failed", 0, 0});
+    }
+#else
+    (void)installing;
+    // shortcut: no thread freeze off Windows (tests only; the shim ships on Windows).
+    return write_protected_memory(target, bytes, len);
+#endif
+}
+
 void HookEngine::emit_abs_jmp_x64(uint8_t* dst, uint64_t target) {
     dst[0] = 0xFF;
     dst[1] = 0x25;
@@ -1104,18 +1566,29 @@ uint64_t HookEngine::make_chain_key(nm_hook_kind_t kind, uint64_t target_address
 }
 
 void HookEngine::publish_views_locked(TargetChain* chain) {
-    auto publish = [chain](const std::vector<ChainNode>& hooks, std::atomic<const std::vector<ChainNode>*>& slot) {
+    // Strong guarantee: every allocation happens before the first store, so a throw leaves both views as they were.
+    using View = std::unique_ptr<const std::vector<ChainNode>>;
+    auto prepare = [](const std::vector<ChainNode>& hooks, const std::atomic<const std::vector<ChainNode>*>& slot,
+                      bool& changed) -> View {
         const std::vector<ChainNode>* current = slot.load(std::memory_order_relaxed);
-        if (current && *current == hooks) return;
-        if (hooks.empty()) {
-            slot.store(nullptr, std::memory_order_release);
-            return;
-        }
-        chain->views.push_back(std::make_unique<const std::vector<ChainNode>>(hooks));
-        slot.store(chain->views.back().get(), std::memory_order_release);
+        changed = !(current ? (*current == hooks) : hooks.empty());
+        if (!changed || hooks.empty()) return nullptr;
+        return std::make_unique<const std::vector<ChainNode>>(hooks);
     };
-    publish(chain->pre_hooks, chain->pre_view);
-    publish(chain->post_hooks, chain->post_view);
+    bool pre_changed = false;
+    bool post_changed = false;
+    View pre = prepare(chain->pre_hooks, chain->pre_view, pre_changed);
+    View post = prepare(chain->post_hooks, chain->post_view, post_changed);
+    chain->views.reserve(chain->views.size() + 2);
+
+    auto commit = [chain](View v, bool changed, std::atomic<const std::vector<ChainNode>*>& slot) {
+        if (!changed) return;
+        const std::vector<ChainNode>* raw = v.get();
+        if (v) chain->views.push_back(std::move(v)); // cannot throw: capacity reserved above
+        slot.store(raw, std::memory_order_release);
+    };
+    commit(std::move(pre), pre_changed, chain->pre_view);
+    commit(std::move(post), post_changed, chain->post_view);
 }
 
 void HookEngine::dispatch_pre(TargetChain* chain, nm_hook_context_t* ctx) {
@@ -1180,7 +1653,12 @@ void* HookEngine::build_dispatcher_stub(TargetChain* chain, size_t& out_size) {
     static_assert(std::atomic<uint32_t>::is_always_lock_free, "atomic<uint32_t> must be lock-free");
 
     std::vector<uint8_t> code;
-    code.reserve(512);
+    try {
+        code.reserve(512); // the stub is < 512 bytes, so the pushes below never reallocate
+    } catch (...) {
+        free_exec_page(page, out_size);
+        return nullptr;
+    }
 
     const uint64_t chain_ptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(chain));
     const ptrdiff_t active_calls_diff =
@@ -1460,6 +1938,21 @@ void HookEngine::free_chain_pages(TargetChain* chain) {
     }
 }
 
+bool HookEngine::user_shadow_stack_enabled() {
+#if defined(_WIN32)
+    // Resolved at run time: Windows 8+ only, and MinGW's default _WIN32_WINNT does not declare it.
+    using GetPolicyFn = BOOL(WINAPI*)(HANDLE, int, PVOID, SIZE_T);
+    constexpr int kProcessUserShadowStackPolicy = 15; // PROCESS_MITIGATION_POLICY::ProcessUserShadowStackPolicy
+    const auto get_policy = reinterpret_cast<GetPolicyFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcessMitigationPolicy")));
+    DWORD flags = 0; // bit 0: EnableUserShadowStack
+    if (get_policy && get_policy(GetCurrentProcess(), kProcessUserShadowStackPolicy, &flags, sizeof(flags))) {
+        return (flags & 1u) != 0;
+    }
+#endif
+    return false; // older Windows has no user shadow stacks
+}
+
 HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
     uint64_t    target_address,
     const char* expected_bytes_hex,
@@ -1519,75 +2012,154 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
     }
 
     auto* target_ptr = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(target_address));
-    const size_t stolen_len = compute_stolen_length(target_ptr, kAbsJumpSize);
+    size_t stolen_len = compute_stolen_length(target_ptr, kAbsJumpSize);
     if (stolen_len < kAbsJumpSize) {
         out_status = NM_ERR_INVALID_ARG;
         return nullptr;
     }
-
+    // A thread inside a call made from the overwritten bytes returns just past that call; if the hook overwrote that
+    // address the thread would resume in the middle of the new jump. Return addresses on other stacks cannot be found
+    // reliably, so instead the hook overwrites fewer bytes (5-byte jump) and the relocated call returns to the
+    // original code (see relocate_instructions), leaving every return address valid. When that is not possible
+    // (indirect or non-final call, CET shadow stacks under which the emulated call's return faults, no trampoline
+    // within rel32 reach) the hook is installed as before this change: 14-byte jump, call relocated as a real call.
     constexpr size_t kTrampPageSize = 4096;
+    constexpr size_t kHeadStubSize = 4096;
+    bool near_jump = false;
+    const char* fallback = nullptr;
+    if (classify_prologue_calls(target_ptr, stolen_len) != PrologueCalls::None) {
+        const size_t near_len = compute_stolen_length(target_ptr, kRelJumpSize);
+        const PrologueCalls calls = near_len >= kRelJumpSize ? classify_prologue_calls(target_ptr, near_len)
+                                                             : PrologueCalls::Unsafe;
+        if (calls == PrologueCalls::Unsafe) {
+            fallback = "an indirect call, a call before other instructions or a call into the overwritten bytes";
+        } else if (calls == PrologueCalls::FinalRelCall &&
+                   (hook_test::assume_shadow_stack.load(std::memory_order_relaxed) || user_shadow_stack_enabled())) {
+            fallback = "a call and the process enforces CET shadow stacks";
+        } else {
+            near_jump = true;
+            stolen_len = near_len;
+        }
+    }
+
     void* tramp = alloc_exec_near(target_address, kTrampPageSize);
+    if (tramp && near_jump &&
+        (hook_test::assume_far_trampoline.load(std::memory_order_relaxed) ||
+         !fits_i32(static_cast<int64_t>(reinterpret_cast<uintptr_t>(tramp)) - static_cast<int64_t>(target_address + kRelJumpSize)) ||
+        !fits_i32(static_cast<int64_t>(reinterpret_cast<uintptr_t>(tramp) + kTrampPageSize) -
+                  static_cast<int64_t>(target_address + kRelJumpSize)))) {
+        near_jump = false;
+        stolen_len = compute_stolen_length(target_ptr, kAbsJumpSize);
+        fallback = "a call and no trampoline is within reach of a 5-byte jump";
+    }
+    if (fallback && tramp) {
+        try {
+            logger_logf("WARN",
+                        "[HOOK] Inline hook at 0x%llX overwrites %s; a thread inside that call while the hook is "
+                        "installed or removed may crash",
+                        static_cast<unsigned long long>(target_address), fallback);
+        } catch (...) {
+        }
+    }
     if (!tramp) {
         out_status = NM_ERR_ALLOC_FAILED;
         return nullptr;
     }
 
-    std::vector<uint8_t> orig(stolen_len);
-    std::memcpy(orig.data(), target_ptr, stolen_len);
-
-    std::vector<uint8_t> relocated;
-    if (!relocate_instructions(
-            target_address,
-            orig.data(),
-            stolen_len,
-            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tramp)),
-            relocated) ||
-        relocated.size() > kTrampPageSize) {
+    // Everything that can fail or throw happens before the target is patched, and is undone here.
+    void*        head_stub = nullptr;
+    uint8_t*     hop = nullptr;
+    TargetChain* chain = nullptr;
+    bool         mapped = false;
+    auto fail = [&]() -> TargetChain* {
+        if (mapped) chains_.erase(key);
+        delete chain;
+        if (head_stub) free_exec_page(head_stub, kHeadStubSize);
         free_exec_page(tramp, kTrampPageSize);
         out_status = NM_ERR_ALLOC_FAILED;
         return nullptr;
-    }
+    };
 
-    std::memcpy(tramp, relocated.data(), relocated.size());
+    try {
+        std::vector<uint8_t> orig(target_ptr, target_ptr + stolen_len);
+        std::vector<uint8_t> relocated;
+        std::vector<std::pair<uint16_t, uint16_t>> insn_map;
+        if (!relocate_instructions(
+                target_address,
+                orig.data(),
+                stolen_len,
+                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tramp)),
+                relocated,
+                &insn_map,
+                near_jump) ||
+            relocated.size() > kTrampPageSize - 16 - kAbsJumpSize) {
+            return fail();
+        }
+        // The trailing jump back maps to the first byte after the stolen prologue.
+        insn_map.emplace_back(static_cast<uint16_t>(stolen_len), static_cast<uint16_t>(relocated.size() - kAbsJumpSize));
+
+        std::memcpy(tramp, relocated.data(), relocated.size());
 #if defined(_WIN32)
-    FlushInstructionCache(GetCurrentProcess(), tramp, relocated.size());
+        FlushInstructionCache(GetCurrentProcess(), tramp, relocated.size());
 #else
-    __builtin___clear_cache(static_cast<char*>(tramp), static_cast<char*>(tramp) + relocated.size());
+        __builtin___clear_cache(static_cast<char*>(tramp), static_cast<char*>(tramp) + relocated.size());
 #endif
 
-    constexpr size_t kHeadStubSize = 4096;
-    void* head_stub = alloc_exec_page(kHeadStubSize);
-    if (!head_stub) {
-        free_exec_page(tramp, kTrampPageSize);
-        out_status = NM_ERR_ALLOC_FAILED;
-        return nullptr;
+        head_stub = alloc_exec_page(kHeadStubSize);
+        if (!head_stub) {
+            return fail();
+        }
+        emit_aligned_indirect_jmp_x64(
+            static_cast<uint8_t*>(head_stub),
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tramp)));
+        if (near_jump) {
+            // The 5-byte jump at the target reaches this hop after the relocated code, which jumps to head_stub.
+            hop = static_cast<uint8_t*>(tramp) + ((relocated.size() + 15u) & ~size_t{15});
+            emit_abs_jmp_x64(hop, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
+#if defined(_WIN32)
+            FlushInstructionCache(GetCurrentProcess(), hop, kAbsJumpSize);
+#else
+            __builtin___clear_cache(reinterpret_cast<char*>(hop), reinterpret_cast<char*>(hop) + kAbsJumpSize);
+#endif
+        }
+
+        chain = new TargetChain();
+        chain->kind = NM_HOOK_INLINE_DETOUR;
+        chain->target_address = target_address;
+        chain->original_bytes = std::move(orig);
+        chain->insn_map = std::move(insn_map);
+        chain->relocated_size = relocated.size();
+        chain->trampoline_page = tramp;
+        chain->trampoline_page_size = kTrampPageSize;
+        chain->original_callable = tramp;
+        chain->head_stub_page = head_stub;
+        chain->head_stub_size = kHeadStubSize;
+
+        chains_.emplace(key, chain);
+        mapped = true;
+    } catch (...) {
+        return fail();
     }
-    emit_aligned_indirect_jmp_x64(
-        static_cast<uint8_t*>(head_stub),
-        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tramp)));
 
-    auto* chain = new TargetChain();
-    chain->kind = NM_HOOK_INLINE_DETOUR;
-    chain->target_address = target_address;
-    chain->original_bytes = std::move(orig);
-    chain->trampoline_page = tramp;
-    chain->trampoline_page_size = kTrampPageSize;
-    chain->original_callable = tramp;
-    chain->head_stub_page = head_stub;
-    chain->head_stub_size = kHeadStubSize;
-
-    // Patch target: 14-byte abs jump to head_stub + NOP padding
-    std::vector<uint8_t> patch(stolen_len, 0x90u);
-    emit_abs_jmp_x64(patch.data(), static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
-    if (!write_protected_memory(target_ptr, patch.data(), stolen_len)) {
-        free_exec_page(head_stub, kHeadStubSize);
-        free_exec_page(tramp, kTrampPageSize);
-        delete chain;
-        out_status = NM_ERR_ALLOC_FAILED;
-        return nullptr;
+    // Patch target: a jump to head_stub (14-byte abs, or 5-byte rel32 via the hop) + NOP padding. head_stub leads to
+    // the trampoline, so the target behaves as before until a hook is linked.
+    uint8_t patch[64];
+    if (stolen_len > sizeof(patch)) {
+        return fail(); // unreachable: compute_stolen_length returns at most 64
     }
-
-    chains_.emplace(key, chain);
+    std::memset(patch, 0x90, sizeof(patch));
+    if (near_jump) {
+        const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(hop)) -
+                            static_cast<int64_t>(target_address + kRelJumpSize);
+        patch[0] = 0xE9u;
+        const int32_t rel32 = static_cast<int32_t>(rel); // in range: checked against the whole page above
+        std::memcpy(patch + 1, &rel32, sizeof(rel32));
+    } else {
+        emit_abs_jmp_x64(patch, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
+    }
+    if (!patch_prologue(chain, patch, true)) {
+        return fail();
+    }
     return chain;
 }
 
@@ -1618,21 +2190,31 @@ HookEngine::TargetChain* HookEngine::get_or_create_vtable_chain_locked(
         static_cast<uint8_t*>(head_stub),
         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(orig_fn)));
 
-    if (!write_protected_memory(slot_ptr, &head_stub, sizeof(void*))) {
+    // Register the chain before the slot is redirected, so an allocation failure leaves the vtable untouched.
+    TargetChain* chain = nullptr;
+    try {
+        chain = new TargetChain();
+        chain->kind = NM_HOOK_VTABLE_SLOT;
+        chain->target_address = target_key;
+        chain->original_vtable_fn = orig_fn;
+        chain->original_callable = orig_fn;
+        chain->head_stub_page = head_stub;
+        chain->head_stub_size = kHeadStubSize;
+        chains_.emplace(key, chain);
+    } catch (...) {
+        delete chain;
         free_exec_page(head_stub, kHeadStubSize);
         out_status = NM_ERR_ALLOC_FAILED;
         return nullptr;
     }
 
-    auto* chain = new TargetChain();
-    chain->kind = NM_HOOK_VTABLE_SLOT;
-    chain->target_address = target_key;
-    chain->original_vtable_fn = orig_fn;
-    chain->original_callable = orig_fn;
-    chain->head_stub_page = head_stub;
-    chain->head_stub_size = kHeadStubSize;
-
-    chains_.emplace(key, chain);
+    if (!write_protected_memory(slot_ptr, &head_stub, sizeof(void*))) {
+        chains_.erase(key);
+        delete chain;
+        free_exec_page(head_stub, kHeadStubSize);
+        out_status = NM_ERR_ALLOC_FAILED;
+        return nullptr;
+    }
     return chain;
 }
 
@@ -1666,57 +2248,112 @@ void HookEngine::relink_chain_locked(TargetChain* chain) {
     update_indirect_slot(chain->head_stub_page, next_target);
 }
 
+namespace {
+// Release store into the caller's out slot, so a detour that acquire-loads it sees the trampoline it points to.
+void publish_out_slot(void** slot, void* value) noexcept {
+    if (!slot) return;
+    if ((reinterpret_cast<uintptr_t>(slot) % alignof(void*)) == 0) {
+        std::atomic_ref<void*>(*slot).store(value, std::memory_order_release);
+    } else {
+        // shortcut: a misaligned C-ABI slot cannot be stored atomically; callers must align it to read it race-free.
+        std::atomic_thread_fence(std::memory_order_release);
+        std::memcpy(static_cast<void*>(slot), &value, sizeof(value));
+    }
+}
+} // namespace
+
+void HookEngine::retire_empty_chain_locked(TargetChain* chain) {
+    if (!chain->raw_detours.empty()) return;
+    {
+        std::lock_guard<std::mutex> clock(chain->chain_mutex);
+        if (!chain->pre_hooks.empty() || !chain->post_hooks.empty()) return;
+    }
+    // The head stub must lead to the original before the target is unpatched.
+    relink_chain_locked(chain);
+
+    bool restored = false;
+    if (chain->kind == NM_HOOK_INLINE_DETOUR) {
+        restored = patch_prologue(chain, chain->original_bytes.data(), false);
+    } else {
+        auto* slot_ptr = reinterpret_cast<void**>(static_cast<uintptr_t>(chain->target_address));
+        restored = write_protected_memory(slot_ptr, &chain->original_vtable_fn, sizeof(void*));
+    }
+    if (!restored) {
+        // The target still jumps through the head stub to the original, so keeping the empty chain is correct;
+        // the next install reuses it.
+        return;
+    }
+
+    // Never immediately free_chain_pages/delete chain: an in-flight thread may have
+    // loaded head_stub or vtable[slot] right before entering dispatcher_page's lock add,
+    // or just exited lock sub before ret.
+    chains_.erase(make_chain_key(chain->kind, chain->target_address));
+    try {
+        retired_chains_.push_back(RetiredChain{chain, std::chrono::steady_clock::now()});
+    } catch (...) {
+        // shortcut: leaks the chain's pages if the retire list cannot grow (freeing now could hit an in-flight call).
+    }
+}
+
+nm_status_t HookEngine::install_raw_locked(
+    TargetChain*      chain,
+    nm_hook_kind_t    kind,
+    uint64_t          target_key,
+    void*             detour_fn,
+    void**            out_trampoline,
+    nm_hook_handle_t* out_handle) {
+    constexpr size_t kNextStubSize = 4096;
+    void* next_stub = alloc_exec_page(kNextStubSize);
+    const nm_hook_handle_t handle = next_handle_;
+    bool registered = false;
+    try {
+        if (!next_stub) throw std::bad_alloc();
+        // Register the handle and the node while the hook is not live, so a failure here leaves nothing behind.
+        handles_.emplace(handle, HandleLocation{kind, target_key, HandleLocation::RawDetour});
+        registered = true;
+        chain->raw_detours.push_back(RawDetourNode{handle, detour_fn, next_stub, kNextStubSize});
+    } catch (...) {
+        if (registered) handles_.erase(handle);
+        free_exec_page(next_stub, kNextStubSize);
+        retire_empty_chain_locked(chain);
+        return NM_ERR_ALLOC_FAILED;
+    }
+    ++next_handle_;
+    emit_aligned_indirect_jmp_x64(
+        static_cast<uint8_t*>(next_stub),
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(chain->original_callable)));
+
+    // Publish before relinking: from the relink on, the detour can run on a game thread and call its trampoline.
+    publish_out_slot(out_trampoline, next_stub);
+    relink_chain_locked(chain);
+
+    *out_handle = handle;
+    return NM_OK;
+}
+
 nm_status_t HookEngine::install_inline(
     uint64_t          target_address,
     const char*       expected_bytes_hex,
     void*             detour_fn,
     void**            out_trampoline,
-    nm_hook_handle_t* out_handle) {
+    nm_hook_handle_t* out_handle) noexcept {
     if (target_address == 0 || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sweep_retired_chains_locked(false);
+        sweep_retired_stubs_locked(false);
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    sweep_retired_chains_locked(false);
-    sweep_retired_stubs_locked(false);
-
-    nm_status_t st = NM_OK;
-    TargetChain* chain = get_or_create_inline_chain_locked(target_address, expected_bytes_hex, st);
-    if (!chain) {
-        return st;
-    }
-
-    constexpr size_t kNextStubSize = 4096;
-    void* next_stub = alloc_exec_page(kNextStubSize);
-    if (!next_stub) {
-        if (chain->raw_detours.empty() && chain->pre_hooks.empty() && chain->post_hooks.empty()) {
-            auto* target_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(chain->target_address));
-            write_protected_memory(target_ptr, chain->original_bytes.data(), chain->original_bytes.size());
-            chains_.erase(make_chain_key(NM_HOOK_INLINE_DETOUR, target_address));
-            retired_chains_.push_back(RetiredChain{chain, std::chrono::steady_clock::now()});
+        nm_status_t st = NM_OK;
+        TargetChain* chain = get_or_create_inline_chain_locked(target_address, expected_bytes_hex, st);
+        if (!chain) {
+            return st;
         }
+        return install_raw_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, detour_fn, out_trampoline, out_handle);
+    } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
-    emit_aligned_indirect_jmp_x64(
-        static_cast<uint8_t*>(next_stub),
-        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(chain->original_callable)));
-
-    const nm_hook_handle_t handle = next_handle_++;
-    RawDetourNode node;
-    node.handle = handle;
-    node.detour_fn = detour_fn;
-    node.next_stub = next_stub;
-    node.next_stub_size = kNextStubSize;
-    chain->raw_detours.push_back(node);
-
-    relink_chain_locked(chain);
-    handles_.emplace(handle, HandleLocation{NM_HOOK_INLINE_DETOUR, target_address, HandleLocation::RawDetour});
-
-    if (out_trampoline) {
-        *out_trampoline = next_stub;
-    }
-    *out_handle = handle;
-    return NM_OK;
 }
 
 nm_status_t HookEngine::install_vtable(
@@ -1724,7 +2361,7 @@ nm_status_t HookEngine::install_vtable(
     uint32_t          slot_index,
     void*             detour_fn,
     void**            out_original_fn,
-    nm_hook_handle_t* out_handle) {
+    nm_hook_handle_t* out_handle) noexcept {
     if (vtable_address == nullptr || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -1732,45 +2369,81 @@ nm_status_t HookEngine::install_vtable(
     auto** slots = static_cast<void**>(vtable_address);
     const uint64_t target_key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&slots[slot_index]));
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    sweep_retired_chains_locked(false);
-    sweep_retired_stubs_locked(false);
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sweep_retired_chains_locked(false);
+        sweep_retired_stubs_locked(false);
 
-    nm_status_t st = NM_OK;
-    TargetChain* chain = get_or_create_vtable_chain_locked(vtable_address, slot_index, st);
-    if (!chain) {
-        return st;
-    }
-
-    constexpr size_t kNextStubSize = 4096;
-    void* next_stub = alloc_exec_page(kNextStubSize);
-    if (!next_stub) {
-        if (chain->raw_detours.empty() && chain->pre_hooks.empty() && chain->post_hooks.empty()) {
-            auto* slot_ptr = reinterpret_cast<void**>(static_cast<uintptr_t>(chain->target_address));
-            write_protected_memory(slot_ptr, &chain->original_vtable_fn, sizeof(void*));
-            chains_.erase(make_chain_key(NM_HOOK_VTABLE_SLOT, target_key));
-            retired_chains_.push_back(RetiredChain{chain, std::chrono::steady_clock::now()});
+        nm_status_t st = NM_OK;
+        TargetChain* chain = get_or_create_vtable_chain_locked(vtable_address, slot_index, st);
+        if (!chain) {
+            return st;
         }
+        return install_raw_locked(chain, NM_HOOK_VTABLE_SLOT, target_key, detour_fn, out_original_fn, out_handle);
+    } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
-    emit_aligned_indirect_jmp_x64(
-        static_cast<uint8_t*>(next_stub),
-        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(chain->original_callable)));
+}
 
-    const nm_hook_handle_t handle = next_handle_++;
-    RawDetourNode node;
-    node.handle = handle;
-    node.detour_fn = detour_fn;
-    node.next_stub = next_stub;
-    node.next_stub_size = kNextStubSize;
-    chain->raw_detours.push_back(node);
+nm_status_t HookEngine::install_chain_locked(
+    TargetChain*             chain,
+    nm_hook_kind_t           kind,
+    uint64_t                 target_key,
+    nm_hook_phase_t          phase,
+    int32_t                  priority,
+    nm_hook_chain_callback_t cb,
+    void*                    user_data,
+    nm_hook_handle_t*        out_handle) {
+    const nm_hook_handle_t handle = next_handle_;
+    const ChainNode node{handle, priority, cb, user_data};
+    auto& vec = (phase == NM_HOOK_PHASE_PRE) ? chain->pre_hooks : chain->post_hooks;
+    auto drop_node = [&] {
+        std::lock_guard<std::mutex> clock(chain->chain_mutex);
+        vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                 [handle](const ChainNode& n) { return n.handle == handle; }),
+                  vec.end());
+    };
+    const std::vector<ChainNode>* const old_pre = chain->pre_view.load(std::memory_order_relaxed);
+    const std::vector<ChainNode>* const old_post = chain->post_view.load(std::memory_order_relaxed);
+
+    bool registered = false;
+    bool added = false;
+    try {
+        handles_.emplace(
+            handle,
+            HandleLocation{
+                kind,
+                target_key,
+                (phase == NM_HOOK_PHASE_PRE) ? HandleLocation::PreHook : HandleLocation::PostHook,
+            });
+        registered = true;
+        std::lock_guard<std::mutex> clock(chain->chain_mutex);
+        vec.push_back(node);
+        added = true;
+        std::sort(vec.begin(), vec.end(), [](const ChainNode& a, const ChainNode& b) {
+            if (a.priority != b.priority) return a.priority < b.priority;
+            return a.handle < b.handle;
+        });
+        publish_views_locked(chain); // strong guarantee: on throw the live views are unchanged
+    } catch (...) {
+        if (added) drop_node();
+        if (registered) handles_.erase(handle);
+        retire_empty_chain_locked(chain);
+        return NM_ERR_ALLOC_FAILED;
+    }
+    ++next_handle_;
 
     relink_chain_locked(chain);
-    handles_.emplace(handle, HandleLocation{NM_HOOK_VTABLE_SLOT, target_key, HandleLocation::RawDetour});
-
-    if (out_original_fn) {
-        *out_original_fn = next_stub;
+    if (!chain->dispatcher_page) {
+        // Dispatcher alloc failed: the node was never reachable; put the previous views back (still owned by chain->views).
+        drop_node();
+        chain->pre_view.store(old_pre, std::memory_order_release);
+        chain->post_view.store(old_post, std::memory_order_release);
+        handles_.erase(handle);
+        retire_empty_chain_locked(chain);
+        return NM_ERR_ALLOC_FAILED;
     }
+
     *out_handle = handle;
     return NM_OK;
 }
@@ -1782,64 +2455,26 @@ nm_status_t HookEngine::install_inline_chain(
     int32_t                  priority,
     nm_hook_chain_callback_t cb,
     void*                    user_data,
-    nm_hook_handle_t*        out_handle) {
+    nm_hook_handle_t*        out_handle) noexcept {
     if (target_address == 0 || cb == nullptr || out_handle == nullptr ||
         (phase != NM_HOOK_PHASE_PRE && phase != NM_HOOK_PHASE_POST)) {
         return NM_ERR_INVALID_ARG;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    sweep_retired_chains_locked(false);
-    sweep_retired_stubs_locked(false);
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sweep_retired_chains_locked(false);
+        sweep_retired_stubs_locked(false);
 
-    nm_status_t st = NM_OK;
-    TargetChain* chain = get_or_create_inline_chain_locked(target_address, expected_bytes_hex, st);
-    if (!chain) {
-        return st;
-    }
-
-    const nm_hook_handle_t handle = next_handle_++;
-    ChainNode node{handle, priority, cb, user_data};
-    {
-        std::lock_guard<std::mutex> clock(chain->chain_mutex);
-        auto& vec = (phase == NM_HOOK_PHASE_PRE) ? chain->pre_hooks : chain->post_hooks;
-        vec.push_back(node);
-        std::sort(vec.begin(), vec.end(), [](const ChainNode& a, const ChainNode& b) {
-            if (a.priority != b.priority) return a.priority < b.priority;
-            return a.handle < b.handle;
-        });
-        publish_views_locked(chain);
-    }
-
-    relink_chain_locked(chain);
-    if (!chain->dispatcher_page) {
-        // Dispatcher alloc failed; roll back node
-        {
-            std::lock_guard<std::mutex> clock(chain->chain_mutex);
-            auto& vec = (phase == NM_HOOK_PHASE_PRE) ? chain->pre_hooks : chain->post_hooks;
-            vec.erase(std::remove_if(vec.begin(), vec.end(),
-                                     [handle](const ChainNode& n) { return n.handle == handle; }),
-                      vec.end());
-            publish_views_locked(chain);
+        nm_status_t st = NM_OK;
+        TargetChain* chain = get_or_create_inline_chain_locked(target_address, expected_bytes_hex, st);
+        if (!chain) {
+            return st;
         }
-        if (chain->raw_detours.empty() && chain->pre_hooks.empty() && chain->post_hooks.empty()) {
-            auto* target_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(chain->target_address));
-            write_protected_memory(target_ptr, chain->original_bytes.data(), chain->original_bytes.size());
-            chains_.erase(make_chain_key(NM_HOOK_INLINE_DETOUR, target_address));
-            retired_chains_.push_back(RetiredChain{chain, std::chrono::steady_clock::now()});
-        }
+        return install_chain_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, phase, priority, cb, user_data, out_handle);
+    } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
-
-    handles_.emplace(
-        handle,
-        HandleLocation{
-            NM_HOOK_INLINE_DETOUR,
-            target_address,
-            (phase == NM_HOOK_PHASE_PRE) ? HandleLocation::PreHook : HandleLocation::PostHook,
-        });
-    *out_handle = handle;
-    return NM_OK;
 }
 
 nm_status_t HookEngine::install_vtable_chain(
@@ -1849,7 +2484,7 @@ nm_status_t HookEngine::install_vtable_chain(
     int32_t                  priority,
     nm_hook_chain_callback_t cb,
     void*                    user_data,
-    nm_hook_handle_t*        out_handle) {
+    nm_hook_handle_t*        out_handle) noexcept {
     if (vtable_address == nullptr || cb == nullptr || out_handle == nullptr ||
         (phase != NM_HOOK_PHASE_PRE && phase != NM_HOOK_PHASE_POST)) {
         return NM_ERR_INVALID_ARG;
@@ -1858,78 +2493,39 @@ nm_status_t HookEngine::install_vtable_chain(
     auto** slots = static_cast<void**>(vtable_address);
     const uint64_t target_key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&slots[slot_index]));
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    sweep_retired_chains_locked(false);
-    sweep_retired_stubs_locked(false);
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sweep_retired_chains_locked(false);
+        sweep_retired_stubs_locked(false);
 
-    nm_status_t st = NM_OK;
-    TargetChain* chain = get_or_create_vtable_chain_locked(vtable_address, slot_index, st);
-    if (!chain) {
-        return st;
-    }
-
-    const nm_hook_handle_t handle = next_handle_++;
-    ChainNode node{handle, priority, cb, user_data};
-    {
-        std::lock_guard<std::mutex> clock(chain->chain_mutex);
-        auto& vec = (phase == NM_HOOK_PHASE_PRE) ? chain->pre_hooks : chain->post_hooks;
-        vec.push_back(node);
-        std::sort(vec.begin(), vec.end(), [](const ChainNode& a, const ChainNode& b) {
-            if (a.priority != b.priority) return a.priority < b.priority;
-            return a.handle < b.handle;
-        });
-        publish_views_locked(chain);
-    }
-
-    relink_chain_locked(chain);
-    if (!chain->dispatcher_page) {
-        {
-            std::lock_guard<std::mutex> clock(chain->chain_mutex);
-            auto& vec = (phase == NM_HOOK_PHASE_PRE) ? chain->pre_hooks : chain->post_hooks;
-            vec.erase(std::remove_if(vec.begin(), vec.end(),
-                                     [handle](const ChainNode& n) { return n.handle == handle; }),
-                      vec.end());
-            publish_views_locked(chain);
+        nm_status_t st = NM_OK;
+        TargetChain* chain = get_or_create_vtable_chain_locked(vtable_address, slot_index, st);
+        if (!chain) {
+            return st;
         }
-        if (chain->raw_detours.empty() && chain->pre_hooks.empty() && chain->post_hooks.empty()) {
-            auto* slot_ptr = reinterpret_cast<void**>(static_cast<uintptr_t>(chain->target_address));
-            write_protected_memory(slot_ptr, &chain->original_vtable_fn, sizeof(void*));
-            chains_.erase(make_chain_key(NM_HOOK_VTABLE_SLOT, target_key));
-            retired_chains_.push_back(RetiredChain{chain, std::chrono::steady_clock::now()});
-        }
+        return install_chain_locked(chain, NM_HOOK_VTABLE_SLOT, target_key, phase, priority, cb, user_data, out_handle);
+    } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
-
-    handles_.emplace(
-        handle,
-        HandleLocation{
-            NM_HOOK_VTABLE_SLOT,
-            target_key,
-            (phase == NM_HOOK_PHASE_PRE) ? HandleLocation::PreHook : HandleLocation::PostHook,
-        });
-    *out_handle = handle;
-    return NM_OK;
 }
 
-nm_status_t HookEngine::remove(nm_hook_handle_t handle) {
-    if (handle == NM_HOOK_INVALID) {
-        return NM_ERR_INVALID_ARG;
-    }
-
-    std::lock_guard<std::mutex> lock(mutex_);
+nm_status_t HookEngine::remove_locked(nm_hook_handle_t handle) {
     auto hit = handles_.find(handle);
     if (hit == handles_.end()) {
         return NM_ERR_HOOK_NOT_FOUND;
     }
 
     const HandleLocation loc = hit->second;
-    handles_.erase(hit);
-
     const uint64_t key = make_chain_key(loc.kind, loc.target_address);
     auto cit = chains_.find(key);
     if (cit == chains_.end()) {
+        handles_.erase(hit);
         return NM_ERR_HOOK_NOT_FOUND;
     }
+
+    // Grow the retire lists up front: after the node is unlinked nothing below may fail.
+    retired_stubs_.reserve(retired_stubs_.size() + 1);
+    retired_chains_.reserve(retired_chains_.size() + 1);
 
     TargetChain* chain = cit->second;
     if (loc.sub_kind == HandleLocation::RawDetour) {
@@ -1951,60 +2547,82 @@ nm_status_t HookEngine::remove(nm_hook_handle_t handle) {
     } else {
         std::lock_guard<std::mutex> clock(chain->chain_mutex);
         auto& vec = (loc.sub_kind == HandleLocation::PreHook) ? chain->pre_hooks : chain->post_hooks;
-        vec.erase(std::remove_if(vec.begin(), vec.end(),
-                                 [handle](const ChainNode& n) { return n.handle == handle; }),
-                  vec.end());
-        publish_views_locked(chain);
+        const auto nit = std::find_if(vec.begin(), vec.end(), [handle](const ChainNode& n) { return n.handle == handle; });
+        if (nit != vec.end()) {
+            const ChainNode removed = *nit;
+            vec.erase(nit);
+            try {
+                publish_views_locked(chain);
+            } catch (...) {
+                // Put the node back (the erase left capacity for it): the hook stays installed and registered.
+                vec.push_back(removed);
+                std::sort(vec.begin(), vec.end(), [](const ChainNode& a, const ChainNode& b) {
+                    if (a.priority != b.priority) return a.priority < b.priority;
+                    return a.handle < b.handle;
+                });
+                return NM_ERR_ALLOC_FAILED;
+            }
+        }
     }
+    handles_.erase(hit);
 
-    bool completely_empty = chain->raw_detours.empty();
-    if (completely_empty) {
-        std::lock_guard<std::mutex> clock(chain->chain_mutex);
-        completely_empty = chain->pre_hooks.empty() && chain->post_hooks.empty();
-    }
-
-    if (!completely_empty) {
-        relink_chain_locked(chain);
-        sweep_retired_chains_locked(false);
-        sweep_retired_stubs_locked(false);
-        return NM_OK;
-    }
-
-    // Restore original target bytes / vtable slot
-    if (chain->kind == NM_HOOK_INLINE_DETOUR) {
-        auto* target_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(chain->target_address));
-        write_protected_memory(target_ptr, chain->original_bytes.data(), chain->original_bytes.size());
-    } else {
-        auto* slot_ptr = reinterpret_cast<void**>(static_cast<uintptr_t>(chain->target_address));
-        write_protected_memory(slot_ptr, &chain->original_vtable_fn, sizeof(void*));
-    }
-
-    // Never immediately free_chain_pages/delete chain: an in-flight thread may have
-    // loaded head_stub or vtable[slot] right before entering dispatcher_page's lock add,
-    // or just exited lock sub before ret.
-    chains_.erase(cit);
-    retired_chains_.push_back(RetiredChain{chain, std::chrono::steady_clock::now()});
+    relink_chain_locked(chain);
+    retire_empty_chain_locked(chain);
 
     sweep_retired_chains_locked(false);
     sweep_retired_stubs_locked(false);
     return NM_OK;
 }
 
-void HookEngine::remove_all() {
-    std::vector<nm_hook_handle_t> all;
-    {
+nm_status_t HookEngine::remove(nm_hook_handle_t handle) noexcept {
+    if (handle == NM_HOOK_INVALID) {
+        return NM_ERR_INVALID_ARG;
+    }
+    try {
         std::lock_guard<std::mutex> lock(mutex_);
-        all.reserve(handles_.size());
-        for (const auto& kv : handles_) {
-            all.push_back(kv.first);
+        return remove_locked(handle);
+    } catch (...) {
+        return NM_ERR_ALLOC_FAILED;
+    }
+}
+
+void HookEngine::remove_all() noexcept {
+    // One handle at a time, so this needs no allocation of its own.
+    for (;;) {
+        nm_hook_handle_t h = NM_HOOK_INVALID;
+        try {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (handles_.empty()) break;
+            h = handles_.begin()->first;
+        } catch (...) {
+            return;
         }
+        if (remove(h) == NM_ERR_ALLOC_FAILED) break; // the handle stays; retrying would spin
     }
-    for (nm_hook_handle_t h : all) {
-        (void)remove(h);
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sweep_retired_chains_locked(true);
+        sweep_retired_stubs_locked(true);
+    } catch (...) {
     }
+}
+
+void HookEngine::read_original_bytes(uint64_t address, uint8_t* buf, size_t len) const {
+    if (buf == nullptr || len == 0) return;
+    const uint64_t end = address + len;
+    // One critical section: a remove() between the live copy and the overlay would leave jump bytes in buf.
     std::lock_guard<std::mutex> lock(mutex_);
-    sweep_retired_chains_locked(true);
-    sweep_retired_stubs_locked(true);
+    std::memcpy(buf, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)), len);
+    for (const auto& entry : chains_) {
+        const TargetChain* chain = entry.second;
+        if (chain == nullptr || chain->kind != NM_HOOK_INLINE_DETOUR) continue;
+        const uint64_t hook_start = chain->target_address;
+        const uint64_t hook_end = hook_start + chain->original_bytes.size();
+        const uint64_t from = std::max(address, hook_start);
+        const uint64_t to = std::min(end, hook_end);
+        if (from >= to) continue;
+        std::memcpy(buf + (from - address), chain->original_bytes.data() + (from - hook_start), static_cast<size_t>(to - from));
+    }
 }
 
 uint32_t HookEngine::chain_active_calls(nm_hook_kind_t kind, uint64_t target_address) const {

@@ -1,5 +1,6 @@
 #include "game_allocator.hpp"
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
@@ -80,7 +81,7 @@ nm_status_t GameAllocator::alloc(size_t size, size_t alignment, uint16_t tag, vo
     *out_ptr = nullptr;
 
     uint8_t log2_align = 0;
-    if (!is_valid_alignment(alignment, log2_align)) {
+    if (!is_valid_alignment(alignment, log2_align) || size > SIZE_MAX - alignment) {
         return NM_ERR_INVALID_ARG;
     }
 
@@ -123,9 +124,14 @@ nm_status_t GameAllocator::free(void* ptr, size_t alignment) const {
         return NM_ERR_INVALID_ARG;
     }
 
+    const auto* header = reinterpret_cast<const nm_game_alloc_header_t*>(
+        static_cast<const uint8_t*>(ptr) - sizeof(nm_game_alloc_header_t));
+    // A wrong alignment would free a pointer that is not the block start and corrupt the heap.
+    if (header->log2_align != log2_align) {
+        return NM_ERR_INVALID_ARG;
+    }
+
     if (free_fn_ != nullptr && global_byte_counter_ != nullptr) {
-        const auto* header = reinterpret_cast<const nm_game_alloc_header_t*>(
-            static_cast<const uint8_t*>(ptr) - sizeof(nm_game_alloc_header_t));
         const int64_t total = static_cast<int64_t>(header->size + alignment);
         add_global_bytes(global_byte_counter_, -total);
     }
