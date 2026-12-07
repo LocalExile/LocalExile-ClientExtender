@@ -237,7 +237,11 @@ struct GuardCallCtx {
 };
 
 // C++ exceptions are caught here first so the report keeps what() (also a MSVC-ABI exception thrown by the game);
-// hardware faults and other SEH codes are left to the wall around this call.
+// hardware faults and other SEH codes are left to the wall around this call. No catch(...) on MSVC: under /EHa (the
+// DLL's model) it would also catch SEH faults; unknown C++ types go to the __except in invoke_seh_wall instead.
+#if defined(_MSC_VER)
+__declspec(noinline) // keep the C++ try out of invoke_seh_wall's __try (C2712)
+#endif
 int32_t run_guarded_cpp_inner(void* raw) {
     auto* c = static_cast<GuardCallCtx*>(raw);
     try {
@@ -252,10 +256,13 @@ int32_t run_guarded_cpp_inner(void* raw) {
     } catch (const std::exception& ex) {
         fill_exception(c->out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, ex.what());
         return 2;
-    } catch (...) {
+    }
+#if !defined(_MSC_VER)
+    catch (...) { // GCC throws of other types (0x20474343) never reach the VEH
         fill_exception(c->out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, "Caught unknown C++ exception across native boundary");
         return 2;
     }
+#endif
 }
 #endif
 

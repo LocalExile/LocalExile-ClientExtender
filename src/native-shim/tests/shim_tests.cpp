@@ -1473,8 +1473,68 @@ NM_NOINLINE int64_t NM_CALL raise_foreign_8args(int64_t, int64_t, int64_t, int64
     RaiseException(NM_MSVC_CXX_EXCEPTION_CODE, 0, 4, args);
     return 42;
 }
+
+#if defined(_MSC_VER) || defined(__x86_64__)
+volatile bool g_stop_recursion = false; // never set; keeps the compiler from seeing endless recursion
+
+NM_NOINLINE int64_t recurse_until_overflow(volatile uint8_t* prev) {
+    volatile uint8_t frame[512];
+    frame[0] = static_cast<uint8_t>(prev ? prev[0] + 1 : 0);
+    if (g_stop_recursion) return frame[0];
+    return recurse_until_overflow(frame) + frame[0];
+}
+
+struct OverflowRun {
+    nm_status_t         status = NM_OK;
+    nm_exception_info_t ex{};
+};
+
+// Own thread with a small stack: its guard page is spent by the overflow, and the thread ends right after.
+DWORD WINAPI overflow_thread(LPVOID raw) {
+    auto* run = static_cast<OverflowRun*>(raw);
+    auto overflow = [](void*) -> int64_t { return recurse_until_overflow(nullptr); };
+    run->status = nm_call_guarded(overflow, nullptr, nullptr, &run->ex);
+    return 0;
+}
+#endif
 #endif
 } // namespace
+
+// The wall must report SEH faults with their real code and address, and C++ exceptions with what(), under the
+// exception model the DLL ships with (/EHa on MSVC/clang-cl, where a catch(...) would also catch SEH).
+int test_exception_wall_seh_faults() {
+#if defined(_WIN32) && (defined(_MSC_VER) || defined(__x86_64__))
+    nm_exception_info_t ex{};
+    auto write_null = [](void*) -> int64_t {
+        *static_cast<volatile int*>(nullptr) = 1;
+        return 0;
+    };
+    CHECK(nm_call_guarded(write_null, nullptr, nullptr, &ex) == NM_ERR_GAME_EXCEPTION);
+    CHECK(ex.exception_code == EXCEPTION_ACCESS_VIOLATION);
+    CHECK(ex.exception_address != 0);
+
+    nm_native_call_desc_t nowhere{};
+    nowhere.target_address = 0x1234;
+    CHECK(nm_call_native_guarded(&nowhere, &ex) == NM_ERR_GAME_EXCEPTION);
+    CHECK(ex.exception_code == EXCEPTION_ACCESS_VIOLATION);
+    CHECK(ex.exception_address == 0x1234);
+
+    auto throw_std = [](void*) -> int64_t { throw std::runtime_error("boom after fault"); };
+    CHECK(nm_call_guarded(throw_std, nullptr, nullptr, &ex) == NM_ERR_GAME_EXCEPTION);
+    CHECK(ex.exception_code == NM_MSVC_CXX_EXCEPTION_CODE);
+    CHECK(std::strstr(ex.message, "boom after fault") != nullptr);
+
+    OverflowRun run{};
+    HANDLE th = CreateThread(nullptr, 256 * 1024, &overflow_thread, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    CHECK(th != nullptr);
+    CHECK(WaitForSingleObject(th, 30000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    CHECK(run.status == NM_ERR_GAME_EXCEPTION);
+    CHECK(run.ex.exception_code == EXCEPTION_STACK_OVERFLOW);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
 
 int test_guarded_8arg_int_float_calls() {
     nm_native_call_desc_t desc{};
@@ -4874,6 +4934,7 @@ int main(int argc, char** argv) {
     if (test_x64_decoder_and_rip_relocation() != 0) return 1;
     if (test_multimod_pre_post_hook_chains() != 0) return 1;
     if (test_guarded_8arg_int_float_calls() != 0) return 1;
+    if (test_exception_wall_seh_faults() != 0) return 1;
     if (test_utf16_extensions_nobom_and_overlay_reclaim() != 0) return 1;
     if (test_relocate_internal_jump_over_2gb() != 0) return 1;
     if (test_raw_detour_self_removal() != 0) return 1;
