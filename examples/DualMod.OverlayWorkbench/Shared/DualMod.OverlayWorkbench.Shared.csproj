@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>DualMod.OverlayWorkbench.Shared</RootNamespace>
+    <AssemblyName>DualMod.OverlayWorkbench.Shared</AssemblyName>
+  </PropertyGroup>
+</Project>

@@ -29,7 +29,7 @@ namespace nativemods::overlay {
 
 namespace {
 
-constexpr UINT kSrvHeapCapacity = 256;
+constexpr UINT kSrvHeapCapacity = 1024;
 
 using PresentFn            = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using Present1Fn           = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);

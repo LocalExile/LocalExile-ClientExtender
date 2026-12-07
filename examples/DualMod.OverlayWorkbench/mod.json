@@ -1,0 +1,38 @@
+{
+  "id": "overlayworkbench",
+  "name": "Overlay Workbench (LECE 1.6.0 Showcase)",
+  "description": "Official LECE 1.6.0 ImGui/ImPlot showcase demonstrating Mod-Tab Hub tabs, click-through BackgroundDrawList world markers, interactive DrawWhenHidden HUDs, multi-axis ImPlot charts, pure-C# game .dds icon loading, sortable virtualized tables, context menus, and mod-namespaced control actions.",
+  "author": "LocalExile Community",
+  "version": "1.6.0",
+  "compatibleClientVersions": [
+    "0.5.2-beta"
+  ],
+  "kind": "feature",
+  "depends": [
+    "Game"
+  ],
+  "assembly": "overlayworkbench.dll",
+  "enabled": true,
+  "nativeClient": {
+    "required": false,
+    "sdkVersionRange": ">=1.5.0 <2.0.0",
+    "supportedBuilds": [
+      "3.29.3d",
+      "3.29.3c"
+    ],
+    "assembly": "overlayworkbench.Client.dll",
+    "overlays": [],
+    "replaces": [],
+    "rawAccess": false,
+    "customOpcodes": [],
+    "gealBuiltins": [],
+    "customControls": [],
+    "contentRegistries": [],
+    "serverHalf": {
+      "id": "overlayworkbench",
+      "minVersion": "1.6.0",
+      "supportsGracefulFallback": true,
+      "channelName": "overlayworkbench"
+    }
+  }
+}

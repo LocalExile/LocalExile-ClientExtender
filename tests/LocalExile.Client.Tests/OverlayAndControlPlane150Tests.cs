@@ -19,7 +19,7 @@ public sealed class OverlayAndControlPlane150Tests
     [Fact]
     public unsafe void Abi080StructSizesAndOffsetsMatchNativeContract()
     {
-        Assert.Equal("1.5.0", SdkVersion.Current);
+        Assert.True(SdkVersion.IsCompatible(">=1.5.0 <2.0.0"));
         Assert.Equal(0x00000800u, NativeShimConstants.AbiVersion);
         Assert.Equal(64, sizeof(NmOverlayState));
         Assert.Equal(32, sizeof(NmOverlayConfig));
@@ -179,7 +179,7 @@ public sealed class OverlayAndControlPlane150Tests
             using (JsonDocument doc = JsonDocument.Parse(healthJson))
             {
                 Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
-                Assert.Equal("1.5.0", doc.RootElement.GetProperty("sdkVersion").GetString());
+                Assert.Equal(SdkVersion.Current, doc.RootElement.GetProperty("sdkVersion").GetString());
                 Assert.Equal("Dx12", doc.RootElement.GetProperty("backend").GetString());
             }
 

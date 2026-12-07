@@ -669,7 +669,7 @@ bool ensure_initialized_locked(VkQueue queue) {
     info.Device = g_vk.device;
     info.QueueFamily = g_vk.queue_family;
     info.Queue = queue;
-    info.DescriptorPoolSize = 144;
+    info.DescriptorPoolSize = 1024;
     info.MinImageCount = std::max<uint32_t>(2u, g_vk.min_image_count);
     info.ImageCount = std::max<uint32_t>(info.MinImageCount, static_cast<uint32_t>(g_vk.swap_images.size()));
     info.PipelineInfoMain.RenderPass = g_vk.render_pass;
