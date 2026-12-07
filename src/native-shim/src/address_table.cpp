@@ -596,7 +596,7 @@ constexpr std::array<EmbeddedSymbol, 455> kSymbols3293c = {{
     {"files.hash_and_register_path",       "files",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"files.filesystem_holder_get",        "files",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"files.hot_reload_singleton",         "files",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
-    {"runtime.wstring_destroy",            "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"runtime.wstring_destroy",            "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x0134500ull,  "40534883ec20488b5118488bd94883fa"},
     {"runtime.string_destroy",             "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"ui.control_set_position",            "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"ui.control_set_size",                "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},

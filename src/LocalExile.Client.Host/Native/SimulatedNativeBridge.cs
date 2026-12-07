@@ -4072,7 +4072,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
             new("allocator.alloc", 0x2C8CF60ul, "allocator", codeStatus, "48895c2408488974", SourceDoc: "08-deep-analysis.md §6"),
             new("allocator.free", 0x2C8CA30ul, "allocator", staticCodeStatus, "4c8bd14c8d49ff49", SourceDoc: "08-deep-analysis.md §6"),
             new("runtime.wstring_assign", 0x0144010ul, "runtime", codeStatus, "48895c241048896c", SourceDoc: "spikes/agent.js"),
-            new("runtime.wstring_destroy", is3c ? null : 0x0134500ul, "runtime", status3dOnly, "40534883ec20488b5118488bd94883fa", SourceDoc: "Game.exe 3.29.3d"),
+            new("runtime.wstring_destroy", 0x0134500ul, "runtime", staticCodeStatus, "40534883ec20488b5118488bd94883fa", SourceDoc: "Game.exe 3.29.3c and 3.29.3d"),
             new("runtime.string_destroy", is3c ? null : 0x0134810ul, "runtime", status3dOnly, "40534883ec20488b5118488bd94883fa", SourceDoc: "Game.exe 3.29.3d"),
             new("runtime.deadlock_detector", 0x0E3ED10ul, "runtime", staticCodeStatus, "4055535657415441", SourceDoc: "10-verification.md §6"),
             new("runtime.cxx_throw_exception", 0x2CE6A40ul, "runtime", codeStatus, "48895c2418488974", SourceDoc: "spikes/agent.js"),

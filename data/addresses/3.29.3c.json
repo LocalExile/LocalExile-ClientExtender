@@ -1512,14 +1512,14 @@
       "name": "runtime.wstring_destroy",
       "category": "runtime",
       "kind": "code",
-      "rva": null,
-      "va": null,
-      "expectedBytes": null,
-      "status": "unverified_3_29_3c",
+      "rva": "0x134500",
+      "va": "0x140134500",
+      "expectedBytes": "40534883ec20488b5118488bd94883fa",
+      "status": "code_shared_3_29_3c",
       "callingConvention": "win64",
       "signature": "void WStringDestroy(void* stdWString)",
-      "notes": "MSVC std::wstring::~wstring(); frees heap buffer when cap > 7 and resets SSO. (Unverified on 3.29.3c binary.)",
-      "source": "Game.exe 3.29.3d static disassembly (0x140134500)"
+      "notes": "Releases heap-backed game strings after native window loads and named audio requests.",
+      "source": "Game.exe builds 327984 and 328228 share the complete 96-byte function. The 328126 hotfix index records no instruction or reference changes for it."
     },
     {
       "name": "runtime.string_destroy",

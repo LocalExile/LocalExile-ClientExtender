@@ -451,9 +451,9 @@ int test_address_table_3293d_and_3293c() {
     CHECK(sym.rva == 0x0e40af0ull);
     CHECK(sym.status == NM_SYM_STATUS_CODE_SHARED);
 
-    CHECK(nm_lookup_symbol("runtime.wstring_destroy", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull);
-    CHECK(sym.status == NM_SYM_STATUS_UNVERIFIED);
+    CHECK(nm_lookup_symbol("runtime.wstring_destroy", &sym) == NM_OK);
+    CHECK(sym.rva == 0x134500ull && sym.status == NM_SYM_STATUS_CODE_SHARED);
+    CHECK(sym.expected_bytes_hex != nullptr && std::strcmp(sym.expected_bytes_hex, "40534883ec20488b5118488bd94883fa") == 0);
 
     CHECK(nm_lookup_symbol("network.hnc_mask", &sym) == NM_OK);
     CHECK(sym.rva == 0x2feaed0ull);
