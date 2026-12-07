@@ -155,9 +155,9 @@ DdsTextureConverter.WritePair(Path.Combine(outDir, "Art/2DItems/Currency/Mods/Si
 OggVorbisInfo oggInfo = AudioTranscoder.TranscodeToOggVorbis("theme.opus", Path.Combine(outDir, "Audio/Mods/MyMod/theme.ogg"));
 ```
 
-### Looping & 3D Spatial Custom `.ogg` Audio + FMOD 2.03 Events (`IAudioService`)
+### Looping & 3D World-Positioned Custom `.ogg` Audio + FMOD 2.03 Events (`IAudioService`)
 
-`IAudioService` dynamically loads PoE's `fmod.dll` **2.03** (automatically falling back to `FMOD_OUTPUTTYPE_NOSOUND` on headless machines; active channel limit `0x200` = `512`). As of **`1.2.0`**, it supports both 2D audio and **3D spatialized audio** (distance attenuation + stereo panning relative to the listener):
+`IAudioService` dynamically loads PoE's `fmod.dll` **2.03** (automatically falling back to `FMOD_OUTPUTTYPE_NOSOUND` on headless machines; active channel limit `0x200` = `512`). As of **`1.2.0`**, it supports both 2D audio and **3D world-positioned audio** (`PlaySoundAtPosition` / `SetChannelPosition`) with live per-frame camera-distance attenuation and automatic cleanup on mod unload:
 
 ```csharp
 IAudioService audio = context.Game.Audio;
@@ -168,13 +168,16 @@ audio.SetChannelVolume(handle, 0.40f);
 bool playing = audio.IsChannelPlaying(handle);
 audio.StopChannel(handle); // Always stop in IClientMod.Unload()!
 
-// 3D spatialized audio (1.2.0):
-audio.SetListener3D(new WorldPosition3D(playerX, playerY, playerZ));
-int spatial = audio.PlaySoundFile3D(
+// 3D world-positioned audio (1.2.0; automatically updated against the live camera/listener each frame):
+AudioChannelHandle spatial = audio.PlaySoundAtPosition(
     "Audio/Mods/MyLeague/altar_hum.ogg",
-    new WorldPosition3D(altarX, altarY, altarZ),
-    new AudioSpatialOptions(Volume: 0.85f, Loop: true, MinDistance: 50f, MaxDistance: 900f));
-audio.SetChannel3DPosition(spatial, new WorldPosition3D(newX, newY, newZ));
+    x: altarX,
+    y: altarY,
+    z: altarZ,
+    volume: 0.85f,
+    maxDistance: 900f,
+    loop: true);
+audio.SetChannelPosition(spatial, newX, newY, newZ, maxDistance: 900f);
 
 int sfx = audio.PlayEvent("event:/UI/ButtonClick", volume: 1.0f);
 ```

@@ -1,6 +1,6 @@
 # ServerBridge, Networking & Extender Registries
 
-Wire bidirectional typed networking between LocalExile Gateway server mods and 3.29 client mods using **`LocalExile.Client.ServerBridge` (`1.2.0`)**, drive native client features from single-`.cs` Roslyn server mods with Tier 1 `IClientPhase1Session` / `IClientPhase2Session` / `IClientPhase4Session` (tooltips, stash affinity, rich UI / `IUiItemGrid`, 3D spatial audio, world VFX, and opt-in `u32` stacks), verify multi-mod `content-row-map.json` digests at handshake, register custom items/uniques/drop-pool/monster/NPC/buff overlays via LocalExile Part 2b & 2c, perform atomic Gateway item/affix transactions, and register custom GEAL built-ins, rulesets, opcodes, and raw hooks.
+Wire bidirectional typed networking between LocalExile Gateway server mods and 3.29 client mods using **`LocalExile.Client.ServerBridge`**, drive native client features from single-`.cs` Roslyn server mods with Tier 1 `IClientPhase1Session` / `IClientPhase2Session` / `IClientPhase4Session` (tooltips, stash affinity, rich UI / `IUiItemGrid`, 3D world-positioned audio, world VFX, and opt-in `u32` stacks), verify multi-mod `content-row-map.json` digests at handshake, register custom items/uniques/drop-pool/monster/NPC/buff overlays via LocalExile Part 2b & 2c, perform atomic Gateway item/affix transactions, and register custom GEAL built-ins, rulesets, opcodes, and raw hooks.
 
 [← Documentation Home](../README.md) · [ServerBridge API Reference](../api/server-bridge.md) · [SDK Net, Protocol, Extend & Raw API Reference](../api/sdk-net-files-raw-extend.md)
 
@@ -153,21 +153,22 @@ Tier 1 server-only mods can push declarative stock tooltip rules (`tier1.tooltip
 
 ```csharp
 // 1. Declarative stock item tooltip augmentation rule & custom Ctrl+Click stash affinity route:
-await session.Phase4.RegisterTooltipRuleAsync(new ServerItemTooltipRule(
+await session.Phase4.RegisterItemTooltipRuleAsync(new ServerItemTooltipRule(
     Id: "league.alt_tag",
     Sections: [TooltipSection.SingleLine("[Custom League Relic]", rgbaColor: 0x88CCFFFFu)],
     RequireAltHeld: true), ct);
-await session.Phase4.RegisterAffinityRouteAsync(new ServerStashAffinityRouteRule(
+await session.Phase4.RegisterStashAffinityRouteAsync(new ServerStashAffinityRouteRule(
     Id: "league.fragments", TargetTabIndex: 12, MetadataPrefix: "Metadata/Items/Mods/MyLeague/", ReplaceStockTargets: true), ct);
 
 // 2. Dynamic IUiItemGrid & rich controls driven from the server:
 await session.Phase4.CreateItemGridAsync("my_win", "body", "relic_grid", new UiItemGridOptions(6, 6, 48f, 2f), ct);
-await session.Phase4.PlaceGridItemAsync("my_win", "relic_grid", new ServerGridItem("relic-1", Col: 0, Row: 0, Width: 2, Height: 2, Title: "Aether Relic"), ct);
+await session.Phase4.SetGridItemAsync("my_win", "relic_grid", new ServerGridItem("relic-1", Col: 0, Row: 0, Width: 2, Height: 2, Title: "Aether Relic"), ct);
 
-// 3. 3D spatial audio, live entity VFX & opt-in u32 stack extension (> 65,535 stacks):
-await session.Phase4.PlaySound3DAsync("Audio/Mods/MyLeague/hum.ogg", new WorldPosition3D(100f, 200f, 0f), cancellationToken: ct);
-await session.Phase4.PlayWorldEffectAsync(entityId, "Metadata/Effects/Mods/MyLeague/Burst.ao", ct);
-await session.Phase4.SetExtendedU32StacksEnabledAsync(enabled: true, formatMillions: true, cancellationToken: ct);
+// 3. 3D world-positioned audio, live entity VFX (.ot metadata path) & opt-in u32 stack extension (> 65,535 stacks):
+AudioChannelHandle hum = await session.Phase4.PlaySoundAtPositionAsync(
+    "Audio/Mods/MyLeague/hum.ogg", x: 100f, y: 200f, z: 0f, volume: 0.85f, maxDistance: 900f, loop: true, cancellationToken: ct);
+await session.Ui.PlayEffectAsync(entityId, "Metadata/Effects/Mods/MyLeague/Burst.ot", ct);
+await session.Phase4.SetExtendedU32StacksAsync(enabled: true, formatMillions: true, cancellationToken: ct);
 ```
 
 ---
@@ -305,7 +306,7 @@ All registries live on `context.Game` and return `IDisposable` handles that **mu
 context.TrackDisposable(context.Game.GealBuiltins.Register("IdolBoardCount", (uint objectId, GealArguments args) =>
 {
     int boost = args.Count > 0 ? Math.Clamp(args.Int(0), 1, 8) : 1;
-    context.Game.World.PlayEffect(objectId, "Metadata/Pet/Mods/Maxwell/MaxwellPet.ao");
+    context.Game.World.PlayEffect(objectId, "Metadata/Pet/Mods/Maxwell/MaxwellPet.ot");
     return GealValue.FromInt(boost);
 }));
 // Validate .ot GEAL scripts statically: context.Game.Scripts.ValidateScript(source)
