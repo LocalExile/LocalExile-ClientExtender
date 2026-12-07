@@ -7,7 +7,8 @@ namespace RawAccess.UiQuadCounter.Client;
 /// <summary>
 /// Example 2: FindPattern + DeclareSymbolByPattern + InstallHookChain.
 /// Finds the 2D textured-quad draw function by its prologue bytes instead of a fixed RVA,
-/// so the mod keeps working if the function moves but its code stays the same.
+/// so the lookup survives the function moving within a build family as long as its code stays the same
+/// (supportedBuilds still pins 3.29.3d; a new build has to be tested and added there).
 /// Alt+Q shows quads drawn in the last frame and the peak since load.
 /// </summary>
 public sealed class UiQuadCounterMod : IClientMod
@@ -24,7 +25,7 @@ public sealed class UiQuadCounterMod : IClientMod
     {
         _context = context;
         IRawMemory raw = context.Raw;
-        // FindPattern lets a mod check a pattern before relying on it.
+        // Check first so a missing or ambiguous pattern turns the counter off; DeclareSymbolByPattern would throw.
         int hits = raw.FindPattern(DrawQuadPattern, maxResults: 2).Count;
         if (hits != 1)
         {
@@ -32,7 +33,7 @@ public sealed class UiQuadCounterMod : IClientMod
             return;
         }
         raw.DeclareSymbolByPattern("uiquadcounter.draw_quad", DrawQuadPattern);
-        context.TrackDisposable(raw.InstallHookChain("uiquadcounter.draw_quad", HookPhase.Pre, _ => Interlocked.Increment(ref _thisFrame)));
+        raw.InstallHookChain("uiquadcounter.draw_quad", HookPhase.Pre, _ => Interlocked.Increment(ref _thisFrame)); // removed by the loader on unload
         context.TrackDisposable(context.Game.Input.Keybinds.Register(
             "uiquadcounter.show", "Show 2D quad count", KeyChord.FromKey('Q', KeyModifiers.Alt), Show));
         context.Game.Frame += OnFrame;

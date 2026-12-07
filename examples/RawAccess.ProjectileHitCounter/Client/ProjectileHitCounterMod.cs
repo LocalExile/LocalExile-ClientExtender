@@ -35,16 +35,25 @@ public sealed unsafe class ProjectileHitCounterMod : IClientMod
         }
         s_counts = (long*)raw.GameAlloc(16);
         s_counts[0] = s_counts[1] = 0;
-        // Load runs on the game thread, which is also where projectiles collide, so the detour cannot
-        // run before the trampoline below is stored.
-        _hook = raw.InstallHook(found[0], CollideWithPattern, (nint)(delegate* unmanaged<nint, nint, byte>)&Detour, out nint trampoline);
-        s_original = (delegate* unmanaged<nint, nint, byte>)trampoline;
-        context.TrackDisposable(context.Game.Input.Keybinds.Register(
-            "projectilehitcounter.show", "Show projectile collisions", KeyChord.FromKey('P', KeyModifiers.Alt), Show));
+        try
+        {
+            // CollideWith runs on the game thread, as do Load and Unload, so the detour cannot run
+            // before the trampoline below is stored or after Unload frees the counts.
+            _hook = raw.InstallHook(found[0], CollideWithPattern, (nint)(delegate* unmanaged<nint, nint, byte>)&Detour, out nint trampoline);
+            s_original = (delegate* unmanaged<nint, nint, byte>)trampoline;
+            context.TrackDisposable(context.Game.Input.Keybinds.Register(
+                "projectilehitcounter.show", "Show projectile collisions", KeyChord.FromKey('P', KeyModifiers.Alt), Show));
+        }
+        catch
+        {
+            Unload(); // the loader does not call Unload when Load throws, so free the block here
+            throw;
+        }
     }
 
     public void Unload()
     {
+        // Remove the detour before freeing the block it writes to.
         _hook?.Dispose();
         _hook = null;
         if (s_counts != null && _context is not null)
@@ -57,7 +66,10 @@ public sealed unsafe class ProjectileHitCounterMod : IClientMod
     [UnmanagedCallersOnly]
     private static byte Detour(nint projectile, nint target)
     {
-        byte result = s_original(projectile, target);
+        // Read once: with a single game thread s_original is always set here, but a null check is cheap.
+        delegate* unmanaged<nint, nint, byte> original = s_original;
+        if (original == null) return 0;
+        byte result = original(projectile, target);
         long* counts = s_counts;
         if (counts != null)
         {

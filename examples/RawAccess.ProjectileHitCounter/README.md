@@ -8,7 +8,7 @@ Detours `ActionProjectile::CollideWith` (RVA `0x1BAA5C0` in 3.29.3d) with an unm
 - `IRawMemory.InstallHook(address, expectedBytes, detour, out trampoline)`: a raw inline detour at an address, not a named symbol. The detour is an `[UnmanagedCallersOnly]` method passed as a function pointer, and it calls the original through the returned trampoline.
 - `IRawMemory.GameAlloc(16)` / `GameFree`: the two 64-bit counters live in a block from the game's allocator. The block is freed in `Unload`, after the hook is removed; `GameAlloc` blocks are not freed automatically when a mod unloads.
 
-The hook is installed from `Load`, which runs on the game thread where collisions are also processed, so the detour cannot run before the trampoline is stored.
+`CollideWith` runs on the game thread, as do `Load` and `Unload`, so the detour cannot run before the trampoline is stored or after the counters are freed. The detour still reads the trampoline once and skips the call if it is null. If `Load` fails after allocating, it frees the block itself.
 
 ## Hotkey
 
@@ -22,9 +22,11 @@ dotnet build examples/RawAccess.ProjectileHitCounter/Client/RawAccess.Projectile
 
 The output is `examples/RawAccess.ProjectileHitCounter/Client/bin/Release/net10.0/projectilehitcounter.Client.dll`. To install, copy it with this folder's `mod.json` into `<client>/Mods/projectilehitcounter/`.
 
+The manifest asks for SDK `>=1.6.0 <2.0.0`, the first release with these raw-access APIs. It has no `payloadDir` or `serverHalf` because the mod is client-only: no loose files and no server half.
+
 ## Limitations
 
 - The pattern was taken from client 3.29.3d and is only tested there. The manifest lists 3.29.3d as the only supported build.
-- If another mod has already inline-hooked the same function, its first bytes are now a jump (`FF 25 ...`), so the pattern no longer matches and the counter stays off.
-- A raw detour is not shared: unlike a hook chain, it takes over the function entry for this mod.
+- Pattern and byte checks read the function's original code, so they still match when another mod has already hooked it (with a shim that exports `nm_read_original_code`; older shims read the live, patched bytes).
+- The raw detour joins the function's shared hook chain, so other mods' hooks on `CollideWith` keep working: the trampoline calls the next hook or the original.
 - "Returned true" is the function's return value, counted as is; it is not checked against actual damage or hits shown in game.

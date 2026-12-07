@@ -24,9 +24,10 @@ public sealed class TextureUploadMeterMod : IClientMod
     public void Load(IClientContext context)
     {
         _context = context;
+        // Throws if the bytes differ, which fails the load on purpose: a fixed RVA is only right for the build it came from.
         context.Raw.DeclareSymbol("textureuploadmeter.upload", UploadRva, UploadBytes);
-        // The callback can run on the render thread: only count here.
-        context.TrackDisposable(context.Raw.InstallHookChain("textureuploadmeter.upload", HookPhase.Pre, _ => Interlocked.Increment(ref _total)));
+        // The callback can run on the render thread: only count here. The loader removes the hook on unload.
+        context.Raw.InstallHookChain("textureuploadmeter.upload", HookPhase.Pre, _ => Interlocked.Increment(ref _total));
         context.TrackDisposable(context.Game.Input.Keybinds.Register(
             "textureuploadmeter.show", "Show texture uploads", KeyChord.FromKey('T', KeyModifiers.Alt), Show));
         context.Game.Frame += OnFrame;

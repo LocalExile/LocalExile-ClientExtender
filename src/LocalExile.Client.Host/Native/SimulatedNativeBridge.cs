@@ -255,6 +255,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
     /// <summary>Callback invoked whenever the client sends a raw packet.</summary>
     public Action<ushort, ReadOnlyMemory<byte>>? OnOutgoingRawPacket { get; set; }
 
+    /// <summary>Callback invoked with the pointer at each non-null <see cref="GameFree"/>, before the block is released.</summary>
+    public Action<nint>? OnGameFree { get; set; }
+
     /// <summary>Recorded virtual paths passed to <see cref="InvalidateCachedAsset"/>.</summary>
     public IReadOnlyList<string> InvalidatedPaths
     {
@@ -782,6 +785,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
             return;
         }
 
+        OnGameFree?.Invoke(pointer);
         lock (_gate)
         {
             if (!_gameAllocBlocks.TryGetValue(pointer, out nuint allocated))
