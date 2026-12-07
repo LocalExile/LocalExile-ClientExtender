@@ -2581,9 +2581,13 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
                 129u,
                 reinterpret_cast<void*>(&detour_tb_text_changed),
                 &orig,
-                &g_tb_changed_vt_hook);
+                &g_tb_changed_vt_hook,
+                // The detour reads g_orig_tb_text_changed, so it is stored before the hook goes live.
+                [](void* t, void*) {
+                    g_orig_tb_text_changed.store(reinterpret_cast<TbTextChangedFn>(t), std::memory_order_release);
+                },
+                nullptr);
             if (hst != NM_OK) return hst;
-            g_orig_tb_text_changed.store(reinterpret_cast<TbTextChangedFn>(orig), std::memory_order_release);
         }
 
         auto it = g_ui_tb_changed_slots.find(textbox_control);
@@ -2632,9 +2636,13 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
                 72u,
                 reinterpret_cast<void*>(&detour_tb_key_down),
                 &orig,
-                &g_tb_submitted_vt_hook);
+                &g_tb_submitted_vt_hook,
+                // The detour reads g_orig_tb_key_down, so it is stored before the hook goes live.
+                [](void* t, void*) {
+                    g_orig_tb_key_down.store(reinterpret_cast<TbKeyDownFn>(t), std::memory_order_release);
+                },
+                nullptr);
             if (hst != NM_OK) return hst;
-            g_orig_tb_key_down.store(reinterpret_cast<TbKeyDownFn>(orig), std::memory_order_release);
         }
 
         auto it = g_ui_tb_submitted_slots.find(textbox_control);

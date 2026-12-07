@@ -1212,17 +1212,20 @@ bool install_com_hook(
     if (!hooks || !vtable || !vtable[slot]) return false;
     void* tramp = nullptr;
     const auto addr = reinterpret_cast<uint64_t>(vtable[slot]);
-    nm_status_t st = hooks->install_inline(addr, nullptr, detour, &tramp, &out_handle);
+    // The detours call out_orig unchecked and the game's render thread can enter them as soon as the hook is linked,
+    // so out_orig is set by the engine before the hook goes live.
+    const HookEngine::TrampolinePublishFn publish = [](void* t, void* ctx) {
+        *static_cast<FnPtr*>(ctx) = reinterpret_cast<FnPtr>(t);
+    };
+    nm_status_t st = hooks->install_inline(addr, nullptr, detour, &tramp, &out_handle, publish, &out_orig);
     if (st == NM_OK && tramp != nullptr) {
-        out_orig = reinterpret_cast<FnPtr>(tramp);
         logger_logf("INFO", "[OVERLAY] DX12 inline hook '%s' installed at 0x%llX", label, static_cast<unsigned long long>(addr));
         return true;
     }
     // Fallback to vtable slot patch when a Windows COM wrapper stub is <14 bytes.
     void* orig = nullptr;
-    st = hooks->install_vtable(vtable, slot, detour, &orig, &out_handle);
+    st = hooks->install_vtable(vtable, slot, detour, &orig, &out_handle, publish, &out_orig);
     if (st == NM_OK && orig != nullptr) {
-        out_orig = reinterpret_cast<FnPtr>(orig);
         logger_logf("INFO", "[OVERLAY] DX12 vtable hook '%s' slot=%u installed", label, slot);
         return true;
     }

@@ -50,12 +50,15 @@ public:
         TrampolinePublishFn publish = nullptr,
         void*               publish_ctx = nullptr);
 
+    // Same publish-before-live contract as install_inline.
     nm_status_t install_vtable(
-        void*             vtable_address,
-        uint32_t          slot_index,
-        void*             detour_fn,
-        void**            out_original_fn,
-        nm_hook_handle_t* out_handle);
+        void*               vtable_address,
+        uint32_t            slot_index,
+        void*               detour_fn,
+        void**              out_original_fn,
+        nm_hook_handle_t*   out_handle,
+        TrampolinePublishFn publish = nullptr,
+        void*               publish_ctx = nullptr);
 
     nm_status_t install_inline_chain(
         uint64_t                 target_address,

@@ -1728,11 +1728,13 @@ nm_status_t HookEngine::install_inline(
 }
 
 nm_status_t HookEngine::install_vtable(
-    void*             vtable_address,
-    uint32_t          slot_index,
-    void*             detour_fn,
-    void**            out_original_fn,
-    nm_hook_handle_t* out_handle) {
+    void*               vtable_address,
+    uint32_t            slot_index,
+    void*               detour_fn,
+    void**              out_original_fn,
+    nm_hook_handle_t*   out_handle,
+    TrampolinePublishFn publish,
+    void*               publish_ctx) {
     if (vtable_address == nullptr || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -1776,6 +1778,9 @@ nm_status_t HookEngine::install_vtable(
     // Publish before relinking, as in install_inline.
     if (out_original_fn) {
         *out_original_fn = next_stub;
+    }
+    if (publish) {
+        publish(next_stub, publish_ctx);
     }
     std::atomic_thread_fence(std::memory_order_release);
 

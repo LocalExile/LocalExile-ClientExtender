@@ -3025,6 +3025,95 @@ int test_inline_hook_trampoline_published_before_live() {
     return 0;
 }
 
+namespace {
+TestAddFn        g_pub_orig = nullptr;
+std::atomic<int> g_pub_detour_hits{0};
+int pub_detour(int x) {
+    g_pub_detour_hits.fetch_add(1);
+    return g_pub_orig ? g_pub_orig(x) + 7 : -1;
+}
+struct PubCtx {
+    TestAddFn target;      // calls the hooked function the way a game thread would
+    int       expected;    // target(10) while the hook is not live yet
+    void**    out_slot;    // out_trampoline / out_original_fn as passed to the engine
+    int       publishes;
+    int       detour_live_at_publish;
+    int       out_unset_at_publish;
+};
+
+void pub_check(void* t, void* raw) {
+    auto* c = static_cast<PubCtx*>(raw);
+    ++c->publishes;
+    if (*c->out_slot != t) ++c->out_unset_at_publish;
+    g_pub_orig = reinterpret_cast<TestAddFn>(t);
+    if (c->target(10) != c->expected || g_pub_detour_hits.load() != 0) ++c->detour_live_at_publish;
+}
+} // namespace
+
+// The engine writes out_trampoline, then runs the publish callback (used by live/phase2 hooks, the DX12 overlay and the
+// textbox hooks), and only then links the detour. Deterministic counterpart of the inline stress test above: when the
+// callback runs, out_trampoline must already be set and a call to the target must still reach the original.
+int test_hook_publish_before_live() {
+    using nativemods::HookEngine;
+    HookEngine engine;
+
+    // vtable slot
+    void* vt[2] = {nullptr, reinterpret_cast<void*>(&vtable_orig_fn)};
+    void* orig = nullptr;
+    g_pub_orig = nullptr;
+    g_pub_detour_hits.store(0);
+    struct VtCtx { PubCtx base; void** vt; } vt_ctx{{nullptr, 20, &orig, 0, 0, 0}, vt};
+    const HookEngine::TrampolinePublishFn vt_publish = [](void* t, void* raw) {
+        auto* c = static_cast<VtCtx*>(raw);
+        c->base.target = reinterpret_cast<TestAddFn>(c->vt[1]); // call through the slot as it is at publish time
+        pub_check(t, &c->base);
+    };
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    CHECK(engine.install_vtable(vt, 1u, reinterpret_cast<void*>(&pub_detour), &orig, &h, vt_publish, &vt_ctx) == NM_OK);
+    CHECK(vt_ctx.base.publishes == 1);
+    CHECK(vt_ctx.base.out_unset_at_publish == 0);
+    CHECK(vt_ctx.base.detour_live_at_publish == 0);
+    CHECK(orig != nullptr && reinterpret_cast<void*>(g_pub_orig) == orig);
+    CHECK(reinterpret_cast<TestAddFn>(vt[1])(10) == 27);
+    CHECK(g_pub_detour_hits.load() == 1);
+    CHECK(engine.remove(h) == NM_OK);
+    CHECK(vt[1] == reinterpret_cast<void*>(&vtable_orig_fn));
+
+    // inline: same 15-byte stolen prologue as the stress test, then lea eax, [arg + 7] ; ret
+    void* code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(code_page != nullptr);
+    auto* code = static_cast<uint8_t*>(code_page);
+    std::memset(code, 0x90, 12);
+    code[12] = 0x48u; code[13] = 0x89u; code[14] = 0xC0u;
+#if defined(_WIN32)
+    code[15] = 0x8Du; code[16] = 0x41u; code[17] = 0x07u; code[18] = 0xC3u;
+    FlushInstructionCache(GetCurrentProcess(), code_page, 4096);
+#else
+    code[15] = 0x8Du; code[16] = 0x47u; code[17] = 0x07u; code[18] = 0xC3u;
+    __builtin___clear_cache(static_cast<char*>(code_page), static_cast<char*>(code_page) + 4096);
+#endif
+    auto target_fn = reinterpret_cast<TestAddFn>(code_page);
+    CHECK(target_fn(10) == 17);
+    void* tramp = nullptr;
+    PubCtx ictx{target_fn, 17, &tramp, 0, 0, 0};
+    g_pub_orig = nullptr;
+    g_pub_detour_hits.store(0);
+    CHECK(engine.install_inline(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code_page)), nullptr,
+                                reinterpret_cast<void*>(&pub_detour), &tramp, &h, &pub_check, &ictx) == NM_OK);
+    CHECK(ictx.publishes == 1);
+    CHECK(ictx.out_unset_at_publish == 0);
+    CHECK(ictx.detour_live_at_publish == 0);
+    CHECK(tramp != nullptr && reinterpret_cast<void*>(g_pub_orig) == tramp);
+    CHECK(target_fn(10) == 24);
+    CHECK(g_pub_detour_hits.load() == 1);
+    CHECK(engine.remove(h) == NM_OK);
+    engine.sweep_retired_now();
+    CHECK(target_fn(10) == 17);
+    HookEngine::free_exec_page(code_page, 4096);
+    ++g_tests_passed;
+    return 0;
+}
+
 int test_multichain_expected_bytes_longer_than_stolen() {
     using nativemods::HookEngine;
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
@@ -4983,6 +5072,7 @@ int main(int argc, char** argv) {
     if (test_phase2_prologues_hookengine_safety() != 0) return 1;
     if (test_phase2_world_rbtree_stats_area_filter_camera() != 0) return 1;
     if (test_multichain_expected_bytes_longer_than_stolen() != 0) return 1;
+    if (test_hook_publish_before_live() != 0) return 1;
     if (test_inline_hook_trampoline_published_before_live() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
