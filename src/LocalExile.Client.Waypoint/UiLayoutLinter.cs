@@ -132,24 +132,27 @@ public static partial class UiLayoutLinter
     };
 
     /// <summary>
-    /// Known layout properties seen across stock 3.29 <c>.ui</c> files and spikes.
-    /// Unknown properties cause the game's parser to throw <c>error: ":" expected</c> and exit the client.
+    /// Property keywords recognised by the game's own <c>.ui</c> parser, taken from the scanner keyword table in
+    /// <c>Game.exe</c> 3.29.3d (IDA) and checked against all 124 stock <c>.ui</c> files.
+    /// Keywords are case-sensitive (<c>width</c> and <c>Width</c> are different tokens), so the match is ordinal.
+    /// Any other name logs "Unrecognised property", the load throws and the panel is left dead,
+    /// so state such as checked or max length must be set from code (<c>ICheckBox.IsChecked</c>, <c>ITextBox.MaxLength</c>).
     /// </summary>
-    public static readonly IReadOnlySet<string> KnownProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    public static readonly IReadOnlySet<string> KnownProperties = new HashSet<string>(StringComparer.Ordinal)
     {
-        "id", "aspect_mode", "size", "width", "height", "min_size", "max_size",
-        "x", "y", "location", "float", "vertical_float", "align", "vertical_align",
-        "visible", "enabled", "mouse_enabled", "keyboard_enabled", "propagate_properties",
-        "auto_size", "margin", "padding", "spacing", "orientation", "direction",
-        "border", "border_position", "pixel_border_colour", "background", "background_colour",
-        "foreground_colour", "colour", "color", "alpha", "opacity",
-        "font", "text", "text_align", "text_side", "word_wrap", "multiline", "max_length",
-        "caret_colour", "selection_colour", "placeholder", "password",
-        "source", "image", "hover_image", "pressed_image", "disabled_image", "checked_image",
-        "progress", "min", "max", "value", "fill_colour", "bar_colour",
-        "checked", "selected", "tooltip", "clip_children", "z_order", "layer",
-        "stretch", "tile", "scale", "icon", "scroll_vertical", "scroll_horizontal",
-        "highlight_colour", "disabled_colour", "shadow_colour", "outline_colour"
+        "id", "gamepad_highlight_border",
+        "clip", "tag", "visible", "priority_image_loading", "can_focus_with_controller", "accepts_focus",
+        "font", "font_size", "font_italic", "font_bold", "enabled", "text", "empty_text", "text_align",
+        "tip_text", "text_side", "location", "size", "x", "y", "width", "height", "max_size", "min_size",
+        "auto_span", "auto_size", "padding", "margin", "float", "horizontal_float", "vertical_float",
+        "aspect_mode", "background", "background_colour", "background_display_type", "source",
+        "source_texture", "border", "border_position", "border_offset", "pixel_border_colour", "glow",
+        "glow_colour", "foreground_colour", "outline_colour", "selection_box_colour", "caret_colour",
+        "brightness", "zoom", "circle_mouse_area", "mouse_enabled", "keyboard_enabled", "drop_height",
+        "draw_mode", "normal_image", "hover_image", "pressed_image", "mode", "virtual_keyboard_title",
+        "password", "list", "textfield_margin", "combo", "combo_mode", "tab_index", "propagate_properties",
+        "vertical", "horizontal", "orb_mode", "shield_mode", "experience_bar_mode", "pbr_textures",
+        "video_path", "map_properties", "play_when_fully_visible", "loop"
     };
 
     [GeneratedRegex(@"\Abegin\s+(?<type>[A-Za-z0-9_:]+)(?:\s+based\s+on\s+(?<base>[A-Za-z0-9_.:-]+))?\s*\z", RegexOptions.CultureInvariant)]
@@ -516,14 +519,17 @@ public static partial class UiLayoutLinter
             string propName = propMatch.Groups["prop"].Value;
             string propVal = propMatch.Groups["val"].Value.Trim();
 
+            string controlName = stack.Peek().TypeName;
             if (!KnownProperties.Contains(propName))
             {
-                // Custom controls may introduce custom properties; downgrade to Warning for custom controls, Error for stock controls
-                bool isCustomControl = !KnownControlTypes.Contains(stack.Peek().TypeName);
+                // Custom controls receive their own properties through on_property, so only warn for them.
+                bool isCustomControl = !KnownControlTypes.Contains(controlName);
                 diagnostics.Add(new(
                     isCustomControl ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
                     "UI013",
-                    $"Unknown property '{propName}' on control '{stack.Peek().TypeName}'. Unknown properties on stock controls throw 'error: \":\" expected' in 3.29.",
+                    isCustomControl
+                        ? $"Unknown property '{propName}' on custom control '{controlName}'. It is passed to the control's property handler; the stock parser does not know it."
+                        : $"Unknown property '{propName}' on stock control '{controlName}': the 3.29.3d parser logs \"Unrecognised property\" and the window load fails. Remove the line or set the state from code instead (e.g. ICheckBox.IsChecked, ITextBox.MaxLength).",
                     filePath,
                     lineNo));
             }

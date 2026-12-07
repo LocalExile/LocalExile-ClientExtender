@@ -83,6 +83,150 @@ begin Frame
         Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI007"); // unclosed Frame
     }
 
+    [Theory]
+    [InlineData("CheckBox", "checked = true;")]
+    [InlineData("TextBox", "max_length = 4;")]
+    [InlineData("Button", "tooltip = \"hi\";")]
+    [InlineData("TextBox", "multiline = true;")]
+    [InlineData("ProgressBar", "progress = 0;")]
+    [InlineData("Label", "Text = \"case matters\";")]
+    [InlineData("Picture", "file = \"x\";")]
+    [InlineData("TutorialArticle", "title = \"x\";")]
+    public void UiLinter_ReportsPropertiesTheGameParserDoesNotKnow(string control, string line)
+    {
+        // The 3.29.3d parser logs "Unrecognised property" and the load throws, leaving the panel dead.
+        string ui = $"""
+// Dead property
+<DEFINITIONS>
+begin Frame
+    id = win;
+    begin {control}
+        id = box;
+        {line}
+    end
+end
+""";
+        var diags = UiLayoutLinter.Lint(ui, "dead.ui");
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI013");
+    }
+
+    [Theory]
+    [InlineData("Button", "tip_text = \"hi\";")]
+    [InlineData("ComboBox", "gamepad_highlight_border = true;")]
+    public void UiLinter_AcceptsPropertiesUsedByStockLayouts(string control, string line)
+    {
+        string ui = $"""
+// Stock property
+<DEFINITIONS>
+begin Frame
+    id = win;
+    begin {control}
+        id = box;
+        {line}
+    end
+end
+""";
+        var diags = UiLayoutLinter.Lint(ui, "stock.ui");
+        Assert.DoesNotContain(diags, d => d.Code == "UI013");
+    }
+
+    [Fact]
+    public void UiLinter_UnknownPropertyOnCustomControlIsOnlyAWarning()
+    {
+        // Custom controls receive their own properties through on_property (e.g. HarvestGarden's GrowthGauge "progress").
+        const string ui = """
+// Custom property
+<DEFINITIONS>
+begin Frame
+    id = win;
+    begin GrowthGauge
+        id = gauge;
+        progress = 0;
+    end
+end
+""";
+        var diags = UiLayoutLinter.Lint(ui, "custom.ui", customControls: ["GrowthGauge"]);
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Warning && d.Code == "UI013");
+        Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void UiLinter_EveryExampleUiLayoutHasNoErrors()
+    {
+        string examplesDir = Path.Combine(FindRepoRoot(), "examples");
+        string[] uiFiles = Directory.GetFiles(examplesDir, "*.ui", SearchOption.AllDirectories);
+        Assert.NotEmpty(uiFiles);
+
+        foreach (string uiFile in uiFiles)
+        {
+            var diags = UiLayoutLinter.Lint(File.ReadAllText(uiFile), uiFile, customControls: ReadCustomControls(uiFile));
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+        }
+    }
+
+    [Fact]
+    public void UiLinter_BuiltInLayoutsHaveNoErrors()
+    {
+        string root = FindRepoRoot();
+        var layouts = new List<(string Name, string Ui)>();
+
+        // Example fallback layouts: raw-string consts (dedented like the compiler does).
+        foreach (string cs in Directory.GetFiles(Path.Combine(root, "examples"), "*ClientMod.cs", SearchOption.AllDirectories))
+        {
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                File.ReadAllText(cs), "const string (\\w+) = \"\"\"\\r?\\n(.*?)\\r?\\n([ \\t]*)\"\"\"",
+                System.Text.RegularExpressions.RegexOptions.Singleline))
+            {
+                string indent = m.Groups[3].Value;
+                string body = string.Join('\n', m.Groups[2].Value.Split('\n').Select(l => l.StartsWith(indent, StringComparison.Ordinal) ? l[indent.Length..] : l.TrimStart()));
+                if (body.Contains("<DEFINITIONS>", StringComparison.Ordinal))
+                    layouts.Add(($"{Path.GetFileName(cs)}:{m.Groups[1].Value}", body));
+            }
+        }
+        Assert.Equal(5, layouts.Count); // LootTools, StashQol x2, SkipCampaign, IdolsVault
+
+        // Host overlays built with StringBuilder / string literals (including 1.6.0 ModConfigMenu.ui & EscapeModsButton.ui).
+        foreach (var (type, method) in new[]
+        {
+            (typeof(LocalExile.Client.Host.Services.ToastService), "BuildToastOverlayUi"),
+            (typeof(LocalExile.Client.Host.Services.TooltipService), "BuildTooltipOverlayUi"),
+            (typeof(LocalExile.Client.Host.Services.ModConfigMenuService), "BuildNativeFallbackUi"),
+            (typeof(LocalExile.Client.Host.Services.ModConfigMenuService), "BuildFallbackModsButtonUi"),
+        })
+        {
+            var builder = type.GetMethod(method, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static, Type.EmptyTypes);
+            Assert.True(builder is not null, $"{type.Name}.{method}() not found (renamed or signature changed?); update this test.");
+            layouts.Add((method, (string)builder.Invoke(null, null)!));
+        }
+
+        // Screens slot button: a single interpolated literal; holes become 1.
+        string screens = File.ReadAllText(Path.Combine(root, "src", "LocalExile.Client.Host", "Services", "ScreensService.cs"));
+        var slot = System.Text.RegularExpressions.Regex.Match(screens, "\\$\"(// NativeMods slot button(?:[^\"\\\\]|\\\\.)*)\"");
+        Assert.True(slot.Success);
+        layouts.Add(("RegisterSlotButton", System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Unescape(slot.Groups[1].Value), "\\{\\w+\\}", "1")));
+
+        var errors = layouts
+            .SelectMany(l => UiLayoutLinter.Lint(l.Ui, l.Name).Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => $"{l.Name}: {d.Code} line {d.Line}: {d.Message}"))
+            .ToList();
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+    }
+
+    // customControls declared in the nearest ancestor mod.json.
+    private static List<string> ReadCustomControls(string uiFile)
+    {
+        for (string? dir = Path.GetDirectoryName(uiFile); dir is not null; dir = Path.GetDirectoryName(dir))
+        {
+            string manifest = Path.Combine(dir, "mod.json");
+            if (!File.Exists(manifest))
+                continue;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifest));
+            return doc.RootElement.TryGetProperty("nativeClient", out var nc) && nc.TryGetProperty("customControls", out var cc)
+                ? cc.EnumerateArray().Select(e => e.GetString()!).ToList()
+                : [];
+        }
+        return [];
+    }
+
     [Fact]
     public void UiLinter_AcceptsCustomDeclaredControlAndVerifiedSpikeLayout()
     {

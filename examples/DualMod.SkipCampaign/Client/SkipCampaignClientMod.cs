@@ -31,10 +31,8 @@ public sealed class SkipCampaignClientMod : IClientMod
         		location = 6, 4;
         		size = 180, 28;
         		text = "Skip Campaign";
-        		checked = false;
         		enabled = true;
         		visible = true;
-        		tooltip = "Skip Acts 1-10 and start directly in Karui Shores.";
         	end
 
         	begin Label

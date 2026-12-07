@@ -324,7 +324,7 @@ public sealed class ClientHostRuntime : IDisposable
         Audio = new AudioService(_bridge);
         Stats = new StatsService(_bridge);
         Lifecycle = new GameLifecycle(_bridge);
-        Screens = new ScreensService(_bridge, Ui, FileOverlayService);
+        Screens = new ScreensService(_bridge, Ui, FileOverlayService, Log);
         string? resolvedKeybindsPath = !string.IsNullOrWhiteSpace(_options.KeybindsPath)
             ? _options.KeybindsPath
             : !string.IsNullOrWhiteSpace(_options.ModsRootDirectory)
