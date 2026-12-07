@@ -5938,8 +5938,8 @@
       "struct": "UI::Control",
       "offset": "0xb8",
       "type": "ChildrenContainer",
-      "status": "live_verified",
-      "notes": "Passed to ui.add_child and ui.find_child.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Passed to ui.add_child and ui.find_child. (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L24,L82"
     },
     {
@@ -5947,8 +5947,8 @@
       "struct": "UI::Control",
       "offset": "0xc0",
       "type": "Control**",
-      "status": "live_verified",
-      "notes": "Start of contiguous child Control* pointer vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Start of contiguous child Control* pointer vector. (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L76"
     },
     {
@@ -5956,8 +5956,8 @@
       "struct": "UI::Control",
       "offset": "0xc8",
       "type": "Control**",
-      "status": "live_verified",
-      "notes": "End of contiguous child Control* pointer vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "End of contiguous child Control* pointer vector. (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L76"
     },
     {
@@ -5965,7 +5965,7 @@
       "struct": "UI::Control",
       "offset": "0x110",
       "type": "float[4]",
-      "status": "live_verified",
+      "status": "code_shared_3_29_3c",
       "notes": "HISTORICAL NOTE: +0x110 is inline vector storage in 3.29.3d, NOT (x, y, w, h). Use ui.control.rel_x/rel_y (+0x150/+0x154), ui.control_get_abs_pos (0x18b1250), and ui.control.width/height (+0x268/+0x26c) for true position and size.",
       "source": "07-spike-results.md; spikes/agent.js#L83"
     },
@@ -5974,8 +5974,8 @@
       "struct": "UI::Control",
       "offset": "0x1b8",
       "type": "std::wstring",
-      "status": "live_verified",
-      "notes": "Control identifier string.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control identifier string. (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L72"
     },
     {
@@ -5983,8 +5983,8 @@
       "struct": "UI::Control",
       "offset": "0x1e0",
       "type": "Control*",
-      "status": "live_verified",
-      "notes": "Parent control pointer (null for root).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Parent control pointer (null for root). (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L73"
     },
     {
@@ -5992,8 +5992,8 @@
       "struct": "UI::Control",
       "offset": "0x1e8",
       "type": "uint32_t",
-      "status": "live_verified",
-      "notes": "Control flags bitfield; bit 0x800 tracks visibility and bit 13 (0x2000) tracks enabled state (Control::SetEnabled 0x18b0c70).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control flags bitfield; bit 0x800 tracks visibility and bit 13 (0x2000) tracks enabled state (Control::SetEnabled 0x18b0c70). (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L74"
     },
     {
@@ -6001,8 +6001,8 @@
       "struct": "UI::Controls::Label",
       "offset": "0x298",
       "type": "ITextInterface",
-      "status": "live_verified",
-      "notes": "Sub-object vtable slot 2 (+0x10) is SetText(sub, const std::wstring&).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Sub-object vtable slot 2 (+0x10) is SetText(sub, const std::wstring&). (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L102"
     },
     {
@@ -6010,8 +6010,8 @@
       "struct": "UI::Controls::Button",
       "offset": "0x2a0",
       "type": "EventKey",
-      "status": "live_verified",
-      "notes": "Passed to ui.event_list_get to subscribe to click events.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Passed to ui.event_list_get to subscribe to click events. (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L108"
     },
     {
@@ -6019,8 +6019,8 @@
       "struct": "UI::Controls::TextBox",
       "offset": "0x338",
       "type": "std::wstring",
-      "status": "live_verified",
-      "notes": "Current text box string content.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current text box string content. (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md"
     },
     {
@@ -6028,8 +6028,8 @@
       "struct": "UI::Controls::Button",
       "offset": "0x3f8",
       "type": "ITextInterface",
-      "status": "live_verified",
-      "notes": "Sub-object vtable slot 2 (+0x10) is SetText(sub, const std::wstring&).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Sub-object vtable slot 2 (+0x10) is SetText(sub, const std::wstring&). (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L102"
     },
     {
@@ -6037,8 +6037,8 @@
       "struct": "FileSystem",
       "offset": "0xc900",
       "type": "BundleIndexTable*",
-      "status": "static_verified",
-      "notes": "Pointer to 0x130-byte parsed Bundles2/_.index.bin table; checked before GGPK and disk.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Pointer to 0x130-byte parsed Bundles2/_.index.bin table; checked before GGPK and disk. (Struct layout shared with 3.29.3d code.)",
       "source": "08-deep-analysis.md \u00a71; 10-verification.md \u00a72"
     },
     {
@@ -6046,8 +6046,8 @@
       "struct": "FileSystem",
       "offset": "0xc910",
       "type": "ReversePathMap",
-      "status": "static_verified",
-      "notes": "Insert-only hash->path reverse map; new overlay paths must be registered here.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Insert-only hash->path reverse map; new overlay paths must be registered here. (Struct layout shared with 3.29.3d code.)",
       "source": "08-deep-analysis.md \u00a71"
     },
     {
@@ -6055,8 +6055,8 @@
       "struct": "WideInputStreamBuf",
       "offset": "0x80",
       "type": "uint8_t",
-      "status": "live_verified",
-      "notes": "Non-zero when stream buffer owns a loaded buffer.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when stream buffer owns a loaded buffer. (Struct layout shared with 3.29.3d code.)",
       "source": "spikes/agent.js#L161"
     },
     {
@@ -6064,8 +6064,8 @@
       "struct": "WideInputStreamBuf",
       "offset": "0x88",
       "type": "uint8_t*",
-      "status": "live_verified",
-      "notes": "Game-allocated buffer pointer (must carry 16-byte allocator header at ptr-0x10).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Game-allocated buffer pointer (must carry 16-byte allocator header at ptr-0x10). (Struct layout shared with 3.29.3d code.)",
       "source": "07-spike-results.md; spikes/agent.js#L162"
     },
     {
@@ -6073,8 +6073,8 @@
       "struct": "WideInputStreamBuf",
       "offset": "0x90",
       "type": "uint8_t*",
-      "status": "live_verified",
-      "notes": "End of active data in stream buffer (+0x98 is capacity end).",
+      "status": "code_shared_3_29_3c",
+      "notes": "End of active data in stream buffer (+0x98 is capacity end). (Struct layout shared with 3.29.3d code.)",
       "source": "spikes/agent.js#L162"
     },
     {
@@ -6082,8 +6082,8 @@
       "struct": "App",
       "offset": "0x348",
       "type": "InstanceClient*",
-      "status": "live_verified",
-      "notes": "Current active InstanceClient* (null when not in an area).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current active InstanceClient* (null when not in an area). (Struct layout shared with 3.29.3d code.)",
       "source": "spikes/agent.js#L240"
     },
     {
@@ -6091,8 +6091,8 @@
       "struct": "InstanceClient",
       "offset": "0xc288",
       "type": "SocketStream*",
-      "status": "live_verified",
-      "notes": "Active network socket stream.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active network socket stream. (Struct layout shared with 3.29.3d code.)",
       "source": "spikes/agent.js#L242"
     },
     {
@@ -6100,8 +6100,8 @@
       "struct": "InstanceClient",
       "offset": "0xcfd8",
       "type": "std::vector<Ruleset*>",
-      "status": "static_verified",
-      "notes": "Vector of active per-area ruleset instances.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Vector of active per-area ruleset instances. (Struct layout shared with 3.29.3d code.)",
       "source": "10-verification.md \u00a73"
     },
     {
@@ -6109,8 +6109,8 @@
       "struct": "SocketStream",
       "offset": "0x240",
       "type": "uint8_t",
-      "status": "live_verified",
-      "notes": "Write-in-progress marker byte (set to 1 before Write, 0 after).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Write-in-progress marker byte (set to 1 before Write, 0 after). (Struct layout shared with 3.29.3d code.)",
       "source": "08-deep-analysis.md \u00a72; spikes/agent.js#L245"
     },
     {
@@ -6118,8 +6118,8 @@
       "struct": "SocketStream",
       "offset": "0x242",
       "type": "uint8_t",
-      "status": "live_verified",
-      "notes": "Non-zero when socket requires SRW lock acquisition around writes.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when socket requires SRW lock acquisition around writes. (Struct layout shared with 3.29.3d code.)",
       "source": "08-deep-analysis.md \u00a72; spikes/agent.js#L244"
     },
     {
@@ -6127,8 +6127,8 @@
       "struct": "SocketStream",
       "offset": "0x248",
       "type": "SRWLOCK",
-      "status": "live_verified",
-      "notes": "Socket exclusive SRW lock; acquire before socket_write, release before socket_flush.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Socket exclusive SRW lock; acquire before socket_write, release before socket_flush. (Struct layout shared with 3.29.3d code.)",
       "source": "08-deep-analysis.md \u00a72; spikes/agent.js#L244"
     },
     {
@@ -6136,8 +6136,8 @@
       "struct": "ChatMessage",
       "offset": "0x00",
       "type": "std::wstring",
-      "status": "live_verified",
-      "notes": "Sender name wide string in S->C 0x17 chat message.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Sender name wide string in S->C 0x17 chat message. (Struct layout shared with 3.29.3d code.)",
       "source": "spikes/agent.js#L201"
     },
     {
@@ -6145,8 +6145,8 @@
       "struct": "ChatMessage",
       "offset": "0x20",
       "type": "std::wstring",
-      "status": "live_verified",
-      "notes": "Message text wide string in S->C 0x17 chat message.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Message text wide string in S->C 0x17 chat message. (Struct layout shared with 3.29.3d code.)",
       "source": "01-findings.md \u00a74; spikes/agent.js#L202"
     },
     {
@@ -6154,8 +6154,8 @@
       "struct": "Game::Rulesets::Base",
       "offset": "0x08",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Ruleset numeric ID (e.g. Harvest = 0x69); client pointer sits at +0x10; base size 0x18.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Ruleset numeric ID (e.g. Harvest = 0x69); client pointer sits at +0x10; base size 0x18. (Struct layout shared with 3.29.3d code.)",
       "source": "10-verification.md \u00a73"
     },
     {
@@ -6163,8 +6163,8 @@
       "struct": "Game::Rulesets::Base",
       "offset": "0x10",
       "type": "InstanceClient*",
-      "status": "static_verified",
-      "notes": "Back-pointer to owning InstanceClient.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Back-pointer to owning InstanceClient. (Struct layout shared with 3.29.3d code.)",
       "source": "10-verification.md \u00a73"
     },
     {
@@ -6172,8 +6172,8 @@
       "struct": "AudioHolder",
       "offset": "0x08",
       "type": "AudioManager*",
-      "status": "static_verified",
-      "notes": "AudioManager pointer inside audio holder.",
+      "status": "code_shared_3_29_3c",
+      "notes": "AudioManager pointer inside audio holder. (Struct layout shared with 3.29.3d code.)",
       "source": "08-deep-analysis.md \u00a76"
     },
     {
@@ -6181,8 +6181,8 @@
       "struct": "AudioManager",
       "offset": "0xbb8",
       "type": "SRWLOCK",
-      "status": "static_verified",
-      "notes": "SRW lock guarding audio request submission.",
+      "status": "code_shared_3_29_3c",
+      "notes": "SRW lock guarding audio request submission. (Struct layout shared with 3.29.3d code.)",
       "source": "08-deep-analysis.md \u00a76"
     },
     {
@@ -6190,8 +6190,8 @@
       "struct": "ClientWorld",
       "offset": "0xa18",
       "type": "EntityManager",
-      "status": "static_verified",
-      "notes": "Embedded EntityManager at ClientWorld+0xa18 (vtable[49/50] = 0x1416502c0; corrected from stale 0x8d8).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Embedded EntityManager at ClientWorld+0xa18 (vtable[49/50] = 0x1416502c0; corrected from stale 0x8d8). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -6199,8 +6199,8 @@
       "struct": "UI::Control",
       "offset": "0x150",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Relative X coordinate scaled by +0x168 in Control::GetAbsPos (0x18b1250).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Relative X coordinate scaled by +0x168 in Control::GetAbsPos (0x18b1250). (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x1418b1250)"
     },
     {
@@ -6208,8 +6208,8 @@
       "struct": "UI::Control",
       "offset": "0x154",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Relative Y coordinate scaled by +0x168 in Control::GetAbsPos (0x18b1250).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Relative Y coordinate scaled by +0x168 in Control::GetAbsPos (0x18b1250). (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x1418b1250)"
     },
     {
@@ -6217,8 +6217,8 @@
       "struct": "UI::Control",
       "offset": "0x268",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Control width written by Control::SetSize (0x1906a30).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control width written by Control::SetSize (0x1906a30). (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x141906a30)"
     },
     {
@@ -6226,8 +6226,8 @@
       "struct": "UI::Control",
       "offset": "0x26c",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Control height written by Control::SetSize (0x1906a30).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control height written by Control::SetSize (0x1906a30). (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x141906a30)"
     },
     {
@@ -6235,8 +6235,8 @@
       "struct": "UI::Controls::TextBox",
       "offset": "0x298",
       "type": "ITextInterface",
-      "status": "static_verified",
-      "notes": "Text interface subobject whose vtable slot 2 (+0x10, 0x188f880) sets TextBox text and destroys the passed std::wstring.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Text interface subobject whose vtable slot 2 (+0x10, 0x188f880) sets TextBox text and destroys the passed std::wstring. (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x14188f880)"
     },
     {
@@ -6244,8 +6244,8 @@
       "struct": "UI::Controls::TextBox",
       "offset": "0x6c7",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "TextChanged event key fired by TextBox primary vtable slot 129 (+0x408, 0x141894e30).",
+      "status": "code_shared_3_29_3c",
+      "notes": "TextChanged event key fired by TextBox primary vtable slot 129 (+0x408, 0x141894e30). (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x141894e30)"
     },
     {
@@ -6253,8 +6253,8 @@
       "struct": "UI::Controls::CheckBox",
       "offset": "0x4e2",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Boolean checked state byte tested by CheckBox::SetChecked (vtable slot 115, 0x1418f5710).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Boolean checked state byte tested by CheckBox::SetChecked (vtable slot 115, 0x1418f5710). (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x1418f5710)"
     },
     {
@@ -6262,8 +6262,8 @@
       "struct": "UI::Controls::CheckBox",
       "offset": "0x418",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "CheckedChanged event key passed to ui.event_list_get (0x19b2b0) at 0x1418f5add.",
+      "status": "code_shared_3_29_3c",
+      "notes": "CheckedChanged event key passed to ui.event_list_get (0x19b2b0) at 0x1418f5add. (Struct layout shared with 3.29.3d code.)",
       "source": "Game.exe 3.29.3d static disassembly (0x1418f5add)"
     },
     {
@@ -6271,8 +6271,8 @@
       "struct": "StateStack",
       "offset": "0x08",
       "type": "std::shared_ptr<State>*",
-      "status": "static_verified",
-      "notes": "Authoritative active state stack vector begin (updated immediately by Push/Pop).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Authoritative active state stack vector begin (updated immediately by Push/Pop). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6280,8 +6280,8 @@
       "struct": "StateStack",
       "offset": "0x10",
       "type": "std::shared_ptr<State>*",
-      "status": "static_verified",
-      "notes": "Authoritative active state stack vector end (16B/entry; top = *(State**)(end - 0x10)).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Authoritative active state stack vector end (16B/entry; top = *(State**)(end - 0x10)). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6289,8 +6289,8 @@
       "struct": "StateStack",
       "offset": "0x20",
       "type": "std::shared_ptr<State>*",
-      "status": "static_verified",
-      "notes": "Deferred PassA snapshot vector begin.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Deferred PassA snapshot vector begin. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6298,8 +6298,8 @@
       "struct": "StateStack",
       "offset": "0x28",
       "type": "std::shared_ptr<State>*",
-      "status": "static_verified",
-      "notes": "Deferred PassA snapshot vector end.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Deferred PassA snapshot vector end. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6307,8 +6307,8 @@
       "struct": "StateStack",
       "offset": "0x48",
       "type": "std::shared_ptr<State>[12]",
-      "status": "static_verified",
-      "notes": "12-slot singleton state registry indexed by *(uint8_t*)(state + 0x209).",
+      "status": "code_shared_3_29_3c",
+      "notes": "12-slot singleton state registry indexed by *(uint8_t*)(state + 0x209). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6316,8 +6316,8 @@
       "struct": "StateStack",
       "offset": "0x88",
       "type": "InGameState*",
-      "status": "static_verified",
-      "notes": "Singleton slot 4 (0x48 + 4*0x10) for InGameState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Singleton slot 4 (0x48 + 4*0x10) for InGameState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#10/#11/#12"
     },
     {
@@ -6325,8 +6325,8 @@
       "struct": "StateStack",
       "offset": "0xa8",
       "type": "LoginState*",
-      "status": "static_verified",
-      "notes": "Singleton slot 6 (0x48 + 6*0x10) for LoginState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Singleton slot 6 (0x48 + 6*0x10) for LoginState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6334,8 +6334,8 @@
       "struct": "StateStack",
       "offset": "0xb8",
       "type": "PreGameState*",
-      "status": "static_verified",
-      "notes": "Singleton slot 7 (0x48 + 7*0x10) for PreGameState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Singleton slot 7 (0x48 + 7*0x10) for PreGameState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6343,8 +6343,8 @@
       "struct": "StateStack",
       "offset": "0xc8",
       "type": "CreateCharacterState*",
-      "status": "static_verified",
-      "notes": "Singleton slot 8 (0x48 + 8*0x10) for CreateCharacterState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Singleton slot 8 (0x48 + 8*0x10) for CreateCharacterState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6352,8 +6352,8 @@
       "struct": "StateStack",
       "offset": "0xd8",
       "type": "SelectCharacterState*",
-      "status": "static_verified",
-      "notes": "Singleton slot 9 (0x48 + 9*0x10) for SelectCharacterState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Singleton slot 9 (0x48 + 9*0x10) for SelectCharacterState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6361,8 +6361,8 @@
       "struct": "GameState",
       "offset": "0x209",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "State registry ID (0..11).",
+      "status": "code_shared_3_29_3c",
+      "notes": "State registry ID (0..11). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6370,8 +6370,8 @@
       "struct": "GameState",
       "offset": "0x218",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "UI root/container shared by child pre-game states (Login/SelectChar/CreateChar).",
+      "status": "code_shared_3_29_3c",
+      "notes": "UI root/container shared by child pre-game states (Login/SelectChar/CreateChar). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6379,8 +6379,8 @@
       "struct": "PreGameState",
       "offset": "0x240",
       "type": "UIManager",
-      "status": "static_verified",
-      "notes": "Embedded inline UIManager inside PreGameState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Embedded inline UIManager inside PreGameState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#11/#12"
     },
     {
@@ -6388,8 +6388,8 @@
       "struct": "PreGameState",
       "offset": "0x438",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "PreGameState UIManager::root (0x240 + 0x1f8).",
+      "status": "code_shared_3_29_3c",
+      "notes": "PreGameState UIManager::root (0x240 + 0x1f8). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6397,8 +6397,8 @@
       "struct": "InGameState",
       "offset": "0x3a8",
       "type": "UIManager",
-      "status": "static_verified",
-      "notes": "Embedded inline UIManager inside InGameState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Embedded inline UIManager inside InGameState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#11/#12"
     },
     {
@@ -6406,8 +6406,8 @@
       "struct": "InGameState",
       "offset": "0x5a0",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "InGameState UIManager::root (0x3a8 + 0x1f8).",
+      "status": "code_shared_3_29_3c",
+      "notes": "InGameState UIManager::root (0x3a8 + 0x1f8). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6415,8 +6415,8 @@
       "struct": "InGameState",
       "offset": "0x978",
       "type": "InGameUI*",
-      "status": "static_verified",
-      "notes": "Active InGameUI* (PC or Console HUD); cleared to null in InGameState::Leave.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active InGameUI* (PC or Console HUD); cleared to null in InGameState::Leave. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#11/#12"
     },
     {
@@ -6424,8 +6424,8 @@
       "struct": "CreateCharacterState",
       "offset": "0x220",
       "type": "LeagueEntry*",
-      "status": "static_verified",
-      "notes": "Available leagues vector begin (stride 0xe8; league name wchar_t* at +0x00).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Available leagues vector begin (stride 0xe8; league name wchar_t* at +0x00). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6433,8 +6433,8 @@
       "struct": "CreateCharacterState",
       "offset": "0x228",
       "type": "LeagueEntry*",
-      "status": "static_verified",
-      "notes": "Available leagues vector end.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Available leagues vector end. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6442,8 +6442,8 @@
       "struct": "CreateCharacterState",
       "offset": "0x248",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "create_character_frame container control.",
+      "status": "code_shared_3_29_3c",
+      "notes": "create_character_frame container control. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6451,8 +6451,8 @@
       "struct": "CreateCharacterState",
       "offset": "0x250",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Character name TextBox control.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Character name TextBox control. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6460,8 +6460,8 @@
       "struct": "CreateCharacterState",
       "offset": "0x270",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Selected league name Label control.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Selected league name Label control. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6469,8 +6469,8 @@
       "struct": "CreateCharacterState",
       "offset": "0x2b8",
       "type": "LeagueOverlay*",
-      "status": "static_verified",
-      "notes": "Lazily created LeagueOverlay control.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Lazily created LeagueOverlay control. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6478,8 +6478,8 @@
       "struct": "CreateCharacterState",
       "offset": "0x2c0",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Currently selected league index (0xffffffff if none).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Currently selected league index (0xffffffff if none). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6487,8 +6487,8 @@
       "struct": "UIManager",
       "offset": "0x1f8",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Root UI::Control* of this UIManager.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Root UI::Control* of this UIManager. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#11/#12"
     },
     {
@@ -6496,8 +6496,8 @@
       "struct": "UIManager",
       "offset": "0x200",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Mouse-captured UI::Control*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Mouse-captured UI::Control*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6505,8 +6505,8 @@
       "struct": "UIManager",
       "offset": "0x208",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Keyboard-focused UI::Control* (check vtable[6] AsTextInput for text focus).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Keyboard-focused UI::Control* (check vtable[6] AsTextInput for text focus). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6514,8 +6514,8 @@
       "struct": "UIManager",
       "offset": "0x230",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Currently hovered UI::Control*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Currently hovered UI::Control*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6523,8 +6523,8 @@
       "struct": "UIManager",
       "offset": "0x278",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Active modal UI::Control*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active modal UI::Control*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6532,8 +6532,8 @@
       "struct": "UIManager",
       "offset": "0x298",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Current cursor X coordinate in UIManager.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current cursor X coordinate in UIManager. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6541,8 +6541,8 @@
       "struct": "UIManager",
       "offset": "0x29c",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Current cursor Y coordinate in UIManager.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current cursor Y coordinate in UIManager. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6550,8 +6550,8 @@
       "struct": "UI::Control",
       "offset": "0x08",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "ControlPool slab bucket size (>0 slab-pooled, 0 heap).",
+      "status": "code_shared_3_29_3c",
+      "notes": "ControlPool slab bucket size (>0 slab-pooled, 0 heap). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6559,8 +6559,8 @@
       "struct": "UI::Control",
       "offset": "0x148",
       "type": "UIManager*",
-      "status": "static_verified",
-      "notes": "Back-pointer to owning UIManager.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Back-pointer to owning UIManager. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#11/#12"
     },
     {
@@ -6568,8 +6568,8 @@
       "struct": "UI::Control",
       "offset": "0x158",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Horizontal anchor mode (0=left, 3=inside-right, 5=center).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Horizontal anchor mode (0=left, 3=inside-right, 5=center). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6577,8 +6577,8 @@
       "struct": "UI::Control",
       "offset": "0x15c",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Horizontal anchor offset.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Horizontal anchor offset. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6586,8 +6586,8 @@
       "struct": "UI::Control",
       "offset": "0x160",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Vertical anchor mode.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Vertical anchor mode. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6595,8 +6595,8 @@
       "struct": "UI::Control",
       "offset": "0x164",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Vertical anchor offset.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Vertical anchor offset. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#11/#12"
     },
     {
@@ -6604,8 +6604,8 @@
       "struct": "UI::Control",
       "offset": "0x168",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Control scale multiplier.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control scale multiplier. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6613,8 +6613,8 @@
       "struct": "UI::Control",
       "offset": "0x1d8",
       "type": "uint16_t",
-      "status": "static_verified",
-      "notes": "Control numeric tag (0xdc35 for LeagueCard, 0xc004 for InventoryItemView).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control numeric tag (0xdc35 for LeagueCard, 0xc004 for InventoryItemView). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#10/#11/#12"
     },
     {
@@ -6622,8 +6622,8 @@
       "struct": "UI::Control",
       "offset": "0x220",
       "type": "Layout",
-      "status": "static_verified",
-      "notes": "Embedded Layout sub-object (slot 2=SetAutoWidth, slot 3=SetAutoSize, slot 8=Update, slot 15=StackRelayout).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Embedded Layout sub-object (slot 2=SetAutoWidth, slot 3=SetAutoSize, slot 8=Update, slot 15=StackRelayout). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6631,8 +6631,8 @@
       "struct": "LeagueOverlay",
       "offset": "0x3c0",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Flow container holding LeagueCard children.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Flow container holding LeagueCard children. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6640,8 +6640,8 @@
       "struct": "LeagueOverlay",
       "offset": "0x3cc",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Selected card index in LeagueOverlay.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Selected card index in LeagueOverlay. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6649,8 +6649,8 @@
       "struct": "LeagueCard",
       "offset": "0x2b8",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "League card title Label*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "League card title Label*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6658,8 +6658,8 @@
       "struct": "LeagueCard",
       "offset": "0x2c0",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "League card description Label*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "League card description Label*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6667,8 +6667,8 @@
       "struct": "LeagueCard",
       "offset": "0x2d8",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Hardcore mode CheckBox*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Hardcore mode CheckBox*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6676,8 +6676,8 @@
       "struct": "LeagueCard",
       "offset": "0x2e0",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "SSF mode CheckBox*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "SSF mode CheckBox*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6685,8 +6685,8 @@
       "struct": "LeagueCard",
       "offset": "0x2e8",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Ruthless mode CheckBox*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Ruthless mode CheckBox*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #9/#12"
     },
     {
@@ -6694,8 +6694,8 @@
       "struct": "InGameUI",
       "offset": "0x348",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "HUDRight control from HUD.ui.",
+      "status": "code_shared_3_29_3c",
+      "notes": "HUDRight control from HUD.ui. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6703,8 +6703,8 @@
       "struct": "InGameUI",
       "offset": "0x488",
       "type": "Cursor*",
-      "status": "static_verified",
-      "notes": "PC HUD Cursor* returned by vtable[354] GetCursor.",
+      "status": "code_shared_3_29_3c",
+      "notes": "PC HUD Cursor* returned by vtable[354] GetCursor. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6712,8 +6712,8 @@
       "struct": "InGameUI",
       "offset": "0x608",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Currently active left side panel.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Currently active left side panel. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6721,8 +6721,8 @@
       "struct": "InGameUI",
       "offset": "0x610",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Currently active right side panel.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Currently active right side panel. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6730,8 +6730,8 @@
       "struct": "InGameUI",
       "offset": "0x628",
       "type": "InventoryPanel*",
-      "status": "static_verified",
-      "notes": "InventoryPanel* child of InGameUI.",
+      "status": "code_shared_3_29_3c",
+      "notes": "InventoryPanel* child of InGameUI. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6739,8 +6739,8 @@
       "struct": "InGameUI",
       "offset": "0x630",
       "type": "StashPanel*",
-      "status": "static_verified",
-      "notes": "Personal StashPanel* (mode 0).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Personal StashPanel* (mode 0). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6748,8 +6748,8 @@
       "struct": "InGameUI",
       "offset": "0x638",
       "type": "GuildStashPanel*",
-      "status": "static_verified",
-      "notes": "GuildStashPanel* (mode 1).",
+      "status": "code_shared_3_29_3c",
+      "notes": "GuildStashPanel* (mode 1). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6757,8 +6757,8 @@
       "struct": "InGameUI",
       "offset": "0x640",
       "type": "StashPanel*",
-      "status": "static_verified",
-      "notes": "Async trade StashPanel* (mode 2).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Async trade StashPanel* (mode 2). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6766,8 +6766,8 @@
       "struct": "InGameUI",
       "offset": "0x650",
       "type": "PassiveShellPC*",
-      "status": "static_verified",
-      "notes": "Passive skill tree panel (PassiveShellPC*).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Passive skill tree panel (PassiveShellPC*). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6775,8 +6775,8 @@
       "struct": "InGameUI",
       "offset": "0x668",
       "type": "AtlasPassiveShellPC*",
-      "status": "static_verified",
-      "notes": "Atlas passive skill tree panel.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Atlas passive skill tree panel. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6784,8 +6784,8 @@
       "struct": "InGameUI",
       "offset": "0x6e0",
       "type": "MapView*",
-      "status": "static_verified",
-      "notes": "Corner minimap / overlay map view.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Corner minimap / overlay map view. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6793,8 +6793,8 @@
       "struct": "InGameUI",
       "offset": "0x768",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Top-right icons layout.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Top-right icons layout. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6802,8 +6802,8 @@
       "struct": "InGameUI",
       "offset": "0x790",
       "type": "NPCDialogueWindow*",
-      "status": "static_verified",
-      "notes": "NPC dialogue window.",
+      "status": "code_shared_3_29_3c",
+      "notes": "NPC dialogue window. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6811,8 +6811,8 @@
       "struct": "InGameUI",
       "offset": "0x7b8",
       "type": "VendorBuyWindow*",
-      "status": "static_verified",
-      "notes": "Vendor purchase window.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Vendor purchase window. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6820,8 +6820,8 @@
       "struct": "InGameUI",
       "offset": "0x7c0",
       "type": "PlayerTradeWindow*",
-      "status": "static_verified",
-      "notes": "Player-to-player trade window.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Player-to-player trade window. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6829,8 +6829,8 @@
       "struct": "InGameUI",
       "offset": "0x7c8",
       "type": "VendorSellWindow*",
-      "status": "static_verified",
-      "notes": "Vendor sell window.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Vendor sell window. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6838,8 +6838,8 @@
       "struct": "ConsoleInGameUI",
       "offset": "0x7e8",
       "type": "Cursor*",
-      "status": "static_verified",
-      "notes": "Console HUD Cursor* returned by vtable[354] GetCursor.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Console HUD Cursor* returned by vtable[354] GetCursor. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -6847,8 +6847,8 @@
       "struct": "InventoryPanel",
       "offset": "0x518",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Inventory tab content container (auto-hides in Cosmetics mode).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inventory tab content container (auto-hides in Cosmetics mode). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6856,8 +6856,8 @@
       "struct": "InventoryPanel",
       "offset": "0x520",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Cosmetics tab content container.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Cosmetics tab content container. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6865,8 +6865,8 @@
       "struct": "StashPanel",
       "offset": "0x3a8",
       "type": "StashControl*",
-      "status": "static_verified",
-      "notes": "Inner StashControl* inside StashPanel/GuildStashPanel.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inner StashControl* inside StashPanel/GuildStashPanel. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6874,8 +6874,8 @@
       "struct": "StashControl",
       "offset": "0x3a8",
       "type": "TabContainer*",
-      "status": "static_verified",
-      "notes": "Top-level stash TabContainer*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Top-level stash TabContainer*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6883,8 +6883,8 @@
       "struct": "StashControl",
       "offset": "0x3e0",
       "type": "InstanceClient*",
-      "status": "static_verified",
-      "notes": "Owning InstanceClient*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning InstanceClient*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6892,8 +6892,8 @@
       "struct": "StashControl",
       "offset": "0x3e8",
       "type": "StashTabViewManager",
-      "status": "static_verified",
-      "notes": "Embedded StashTabViewManager (pass to ui.stash_find_view_by_ui_index).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Embedded StashTabViewManager (pass to ui.stash_find_view_by_ui_index). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6901,8 +6901,8 @@
       "struct": "StashControl",
       "offset": "0x580",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Stash mode byte (0=personal, 1=guild, 2=trade).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Stash mode byte (0=personal, 1=guild, 2=trade). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6910,8 +6910,8 @@
       "struct": "TabContainer",
       "offset": "0x320",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "Currently selected tab index in TabContainer.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Currently selected tab index in TabContainer. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6919,8 +6919,8 @@
       "struct": "TabContainer",
       "offset": "0x328",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when TabContainer has an active selected tab.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when TabContainer has an active selected tab. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6928,8 +6928,8 @@
       "struct": "StashTabView",
       "offset": "0x08",
       "type": "uint16_t",
-      "status": "static_verified",
-      "notes": "Server stash tab index into InstanceClient tab vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Server stash tab index into InstanceClient tab vector. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6937,8 +6937,8 @@
       "struct": "StashTabView",
       "offset": "0x38",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "View flags (bit 0x02 == folder).",
+      "status": "code_shared_3_29_3c",
+      "notes": "View flags (bit 0x02 == folder). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6946,8 +6946,8 @@
       "struct": "StashTabView",
       "offset": "0x48",
       "type": "TabContainer*",
-      "status": "static_verified",
-      "notes": "Owning TabContainer* (nested child TabContainer for folder children).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning TabContainer* (nested child TabContainer for folder children). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6955,8 +6955,8 @@
       "struct": "StashTabView",
       "offset": "0x58",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "Lazily instantiated StashPage* control (MapStashPage, BlightStashPage, etc.).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Lazily instantiated StashPage* control (MapStashPage, BlightStashPage, etc.). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6964,8 +6964,8 @@
       "struct": "StashTabView",
       "offset": "0x160",
       "type": "StashTabView**",
-      "status": "static_verified",
-      "notes": "Folder child StashTabView* vector begin.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Folder child StashTabView* vector begin. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6973,8 +6973,8 @@
       "struct": "StashTabView",
       "offset": "0x168",
       "type": "StashTabView**",
-      "status": "static_verified",
-      "notes": "Folder child StashTabView* vector end.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Folder child StashTabView* vector end. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6982,8 +6982,8 @@
       "struct": "InstanceClient",
       "offset": "0xc498",
       "type": "std::vector<StashTabInfo>",
-      "status": "static_verified",
-      "notes": "Personal stash tab metadata vector (stride 0x68).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Personal stash tab metadata vector (stride 0x68). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -6991,8 +6991,8 @@
       "struct": "InstanceClient",
       "offset": "0xc4b0",
       "type": "std::vector<StashTabInfo>",
-      "status": "static_verified",
-      "notes": "Guild stash tab metadata vector (stride 0x68).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Guild stash tab metadata vector (stride 0x68). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7000,8 +7000,8 @@
       "struct": "InstanceClient",
       "offset": "0xc4c8",
       "type": "std::vector<StashTabInfo>",
-      "status": "static_verified",
-      "notes": "Async trade stash tab metadata vector (stride 0x68).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Async trade stash tab metadata vector (stride 0x68). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7009,8 +7009,8 @@
       "struct": "StashTabInfo",
       "offset": "0x08",
       "type": "std::wstring",
-      "status": "static_verified",
-      "notes": "Stash tab display name.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Stash tab display name. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7018,8 +7018,8 @@
       "struct": "StashTabInfo",
       "offset": "0x28",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Server stash tab numeric ID.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Server stash tab numeric ID. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7027,8 +7027,8 @@
       "struct": "StashTabInfo",
       "offset": "0x2c",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Stash tab colour RGB.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Stash tab colour RGB. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7036,8 +7036,8 @@
       "struct": "StashTabInfo",
       "offset": "0x34",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "StashType enum (0/1 Normal/Prem, 3 Currency, 5 Map, 13 Blight, 16 Folder, etc.).",
+      "status": "code_shared_3_29_3c",
+      "notes": "StashType enum (0/1 Normal/Prem, 3 Currency, 5 Map, 13 Blight, 16 Folder, etc.). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7045,8 +7045,8 @@
       "struct": "StashTabInfo",
       "offset": "0x3a",
       "type": "uint16_t",
-      "status": "static_verified",
-      "notes": "Parent folder index.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Parent folder index. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7054,8 +7054,8 @@
       "struct": "StashTabInfo",
       "offset": "0x3d",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Tab flags (0x08 remove-only, 0x20 hidden child).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Tab flags (0x08 remove-only, 0x20 hidden child). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7063,8 +7063,8 @@
       "struct": "MapStashPage",
       "offset": "0x530",
       "type": "TabContainer*",
-      "status": "static_verified",
-      "notes": "Inner map sub-tab TabContainer*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inner map sub-tab TabContainer*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7072,8 +7072,8 @@
       "struct": "MapStashPage",
       "offset": "0x550",
       "type": "std::optional<MapGroupVariant>",
-      "status": "static_verified",
-      "notes": "Selected map tier/group (+0x550 value, +0x560 variant_index, +0x568 has_value).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Selected map tier/group (+0x550 value, +0x560 variant_index, +0x568 has_value). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7081,8 +7081,8 @@
       "struct": "MapStashPage",
       "offset": "0x570",
       "type": "std::optional<uint64_t>",
-      "status": "static_verified",
-      "notes": "Selected packed map key (+0x570 key, +0x578 has_value).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Selected packed map key (+0x570 key, +0x578 has_value). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7090,8 +7090,8 @@
       "struct": "MapStashPage",
       "offset": "0x718",
       "type": "InventoryGrid*",
-      "status": "static_verified",
-      "notes": "Active 12x6 map InventoryGrid*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active 12x6 map InventoryGrid*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7099,8 +7099,8 @@
       "struct": "PassiveShellPC",
       "offset": "0x3e0",
       "type": "UI::Control*",
-      "status": "static_verified",
-      "notes": "FloatingTitleBar* on passive skill tree.",
+      "status": "code_shared_3_29_3c",
+      "notes": "FloatingTitleBar* on passive skill tree. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7108,8 +7108,8 @@
       "struct": "PassiveShellPC",
       "offset": "0x440",
       "type": "PassiveHeaderWidget*",
-      "status": "static_verified",
-      "notes": "PassiveHeaderWidget* search bar.",
+      "status": "code_shared_3_29_3c",
+      "notes": "PassiveHeaderWidget* search bar. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #11/#12"
     },
     {
@@ -7117,8 +7117,8 @@
       "struct": "InventoryItemView",
       "offset": "0x420",
       "type": "ItemEntity*",
-      "status": "static_verified",
-      "notes": "Backing ItemEntity* for an InventoryItemView.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Backing ItemEntity* for an InventoryItemView. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7126,8 +7126,8 @@
       "struct": "InventoryItemView",
       "offset": "0x670",
       "type": "Inventory*",
-      "status": "static_verified",
-      "notes": "Owning Inventory* for an InventoryItemView.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning Inventory* for an InventoryItemView. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7135,8 +7135,8 @@
       "struct": "InventoryItemView",
       "offset": "0x678",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Item ID within owning Inventory.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Item ID within owning Inventory. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7144,8 +7144,8 @@
       "struct": "InventoryGrid",
       "offset": "0x308",
       "type": "InventoryItemView*",
-      "status": "static_verified",
-      "notes": "Currently hovered InventoryItemView* in this grid.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Currently hovered InventoryItemView* in this grid. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7153,8 +7153,8 @@
       "struct": "InventoryGrid",
       "offset": "0x5c0",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Inventory ID for this InventoryGrid.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inventory ID for this InventoryGrid. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7162,8 +7162,8 @@
       "struct": "InventoryGrid",
       "offset": "0x5c8",
       "type": "Inventory*",
-      "status": "static_verified",
-      "notes": "Backing Inventory* for this InventoryGrid.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Backing Inventory* for this InventoryGrid. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7171,8 +7171,8 @@
       "struct": "Inventory",
       "offset": "0x140",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Inventory type enum.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inventory type enum. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7180,8 +7180,8 @@
       "struct": "Inventory",
       "offset": "0x150",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Inventory grid column count.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inventory grid column count. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7189,8 +7189,8 @@
       "struct": "Inventory",
       "offset": "0x154",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Inventory grid row count.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inventory grid row count. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7198,8 +7198,8 @@
       "struct": "Inventory",
       "offset": "0x188",
       "type": "std::map<uint32_t, InventoryItemSlot*>",
-      "status": "static_verified",
-      "notes": "RB-tree mapping itemId -> InventoryItemSlot* (node +0x19 isNil, +0x20 key, +0x28 slot*).",
+      "status": "code_shared_3_29_3c",
+      "notes": "RB-tree mapping itemId -> InventoryItemSlot* (node +0x19 isNil, +0x20 key, +0x28 slot*). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7207,8 +7207,8 @@
       "struct": "BaseComponent",
       "offset": "0x10",
       "type": "BaseStatic*",
-      "status": "static_verified",
-      "notes": "Pointer to static BaseItemTypes metadata.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Pointer to static BaseItemTypes metadata. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7216,8 +7216,8 @@
       "struct": "BaseComponent",
       "offset": "0xc7",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Item base flags (bit 0=corrupted, bit 3=accountBound).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Item base flags (bit 0=corrupted, bit 3=accountBound). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7225,8 +7225,8 @@
       "struct": "BaseStatic",
       "offset": "0x10",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Item grid width.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Item grid width. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7234,8 +7234,8 @@
       "struct": "BaseStatic",
       "offset": "0x11",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Item grid height.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Item grid height. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7243,8 +7243,8 @@
       "struct": "BaseStatic",
       "offset": "0x48",
       "type": "std::wstring",
-      "status": "static_verified",
-      "notes": "Localized base item name.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Localized base item name. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7252,8 +7252,8 @@
       "struct": "BaseStatic",
       "offset": "0x68",
       "type": "RowRef<BaseItemTypes>",
-      "status": "static_verified",
-      "notes": "Inline RowRef<BaseItemTypes> (+0x00 BaseItemTypesRow*, +0x08 BaseItemTypesDat*); BaseItemTypesRow+0x00 is wchar_t* Id metadata path, +0x08 is inline RowRef<ItemClasses> passed to items.base_get_item_class.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inline RowRef<BaseItemTypes> (+0x00 BaseItemTypesRow*, +0x08 BaseItemTypesDat*); BaseItemTypesRow+0x00 is wchar_t* Id metadata path, +0x08 is inline RowRef<ItemClasses> passed to items.base_get_item_class. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12/#23"
     },
     {
@@ -7261,8 +7261,8 @@
       "struct": "BaseStatic",
       "offset": "0x8c",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "32-bit BaseItemTypes hash.",
+      "status": "code_shared_3_29_3c",
+      "notes": "32-bit BaseItemTypes hash. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7270,8 +7270,8 @@
       "struct": "StackComponent",
       "offset": "0x18",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Current item stack count.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current item stack count. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7279,8 +7279,8 @@
       "struct": "ModsComponent",
       "offset": "0xb0",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if item is identified.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if item is identified. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7288,8 +7288,8 @@
       "struct": "ModsComponent",
       "offset": "0xb4",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Item rarity (0=Normal, 1=Magic, 2=Rare, 3=Unique).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Item rarity (0=Normal, 1=Magic, 2=Rare, 3=Unique). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7297,8 +7297,8 @@
       "struct": "ModsComponent",
       "offset": "0x2b8",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Item level (iLvl).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Item level (iLvl). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7306,8 +7306,8 @@
       "struct": "ModsComponent",
       "offset": "0x2bc",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Required character level.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Required character level. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7315,8 +7315,8 @@
       "struct": "ModsComponent",
       "offset": "0x2e2",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Lazy deserialization flag; call items.mods_ensure_deserialised when 0.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Lazy deserialization flag; call items.mods_ensure_deserialised when 0. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7324,8 +7324,8 @@
       "struct": "Cursor",
       "offset": "0x4e8",
       "type": "InstanceClient*",
-      "status": "static_verified",
-      "notes": "Owning InstanceClient* inside Cursor control.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning InstanceClient* inside Cursor control. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7333,8 +7333,8 @@
       "struct": "Cursor",
       "offset": "0x52c",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Source inventory ID during mode 2 currency use.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Source inventory ID during mode 2 currency use. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7342,8 +7342,8 @@
       "struct": "Cursor",
       "offset": "0x530",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Source cell X during mode 2 currency use.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Source cell X during mode 2 currency use. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7351,8 +7351,8 @@
       "struct": "Cursor",
       "offset": "0x534",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Source cell Y during mode 2 currency use.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Source cell Y during mode 2 currency use. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7360,8 +7360,8 @@
       "struct": "Cursor",
       "offset": "0x588",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Cursor mode (0=empty, 1=holding item, 2=currency/scroll use mode).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Cursor mode (0=empty, 1=holding item, 2=currency/scroll use mode). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7369,8 +7369,8 @@
       "struct": "Cursor",
       "offset": "0x598",
       "type": "InventoryItemView*",
-      "status": "static_verified",
-      "notes": "Visual InventoryItemView* attached to cursor.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Visual InventoryItemView* attached to cursor. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 1 RE #10/#12"
     },
     {
@@ -7378,8 +7378,8 @@
       "struct": "Options",
       "offset": "0x510",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Active filter kind (0=None, 1=Normal, 2=Ruthless).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active filter kind (0=None, 1=Normal, 2=Ruthless). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7387,8 +7387,8 @@
       "struct": "Options",
       "offset": "0x518",
       "type": "ItemFilter*",
-      "status": "static_verified",
-      "notes": "Pointer half of std::shared_ptr<ItemFilter>.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Pointer half of std::shared_ptr<ItemFilter>. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7396,8 +7396,8 @@
       "struct": "Options",
       "offset": "0x520",
       "type": "RefCountCtrlBlock*",
-      "status": "static_verified",
-      "notes": "Control block half of std::shared_ptr<ItemFilter> (+0x08 strong, +0x0c weak).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control block half of std::shared_ptr<ItemFilter> (+0x08 strong, +0x0c weak). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7405,8 +7405,8 @@
       "struct": "Options",
       "offset": "0x542",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Setting 1 triggers deferred game-thread SelectApply in Options::Tick.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Setting 1 triggers deferred game-thread SelectApply in Options::Tick. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7414,8 +7414,8 @@
       "struct": "Options",
       "offset": "0x543",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "showMessage flag forwarded to ItemFilterManager::SelectApply.",
+      "status": "code_shared_3_29_3c",
+      "notes": "showMessage flag forwarded to ItemFilterManager::SelectApply. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7423,8 +7423,8 @@
       "struct": "Options",
       "offset": "0x545",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when item filter loading is enabled.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when item filter loading is enabled. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7432,8 +7432,8 @@
       "struct": "Options",
       "offset": "0x548",
       "type": "ItemFilterManager*",
-      "status": "static_verified",
-      "notes": "Pointer to ItemFilterManager.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Pointer to ItemFilterManager. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7441,8 +7441,8 @@
       "struct": "ItemFilter",
       "offset": "0x0",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Filter kind (0=None, 1=Normal, 2=Ruthless).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Filter kind (0=None, 1=Normal, 2=Ruthless). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7450,8 +7450,8 @@
       "struct": "ItemFilter",
       "offset": "0x8",
       "type": "ItemFilterRule*",
-      "status": "static_verified",
-      "notes": "Begin pointer of rules vector (stride 0x58).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Begin pointer of rules vector (stride 0x58). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7459,8 +7459,8 @@
       "struct": "ItemFilter",
       "offset": "0x10",
       "type": "ItemFilterRule*",
-      "status": "static_verified",
-      "notes": "End pointer of rules vector (ruleCount = (end - begin) / 0x58).",
+      "status": "code_shared_3_29_3c",
+      "notes": "End pointer of rules vector (ruleCount = (end - begin) / 0x58). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7468,8 +7468,8 @@
       "struct": "ItemFilter",
       "offset": "0x18",
       "type": "ItemFilterRule*",
-      "status": "static_verified",
-      "notes": "Capacity pointer of rules vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Capacity pointer of rules vector. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7477,8 +7477,8 @@
       "struct": "ItemFilter",
       "offset": "0x20",
       "type": "std::wstring",
-      "status": "static_verified",
-      "notes": "Loaded filter source/path string.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Loaded filter source/path string. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7486,8 +7486,8 @@
       "struct": "ItemFilterManager",
       "offset": "0x140",
       "type": "ItemFilterEntry*",
-      "status": "static_verified",
-      "notes": "Begin of filter entries vector (stride 0xd0).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Begin of filter entries vector (stride 0xd0). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7495,8 +7495,8 @@
       "struct": "ItemFilterManager",
       "offset": "0x148",
       "type": "ItemFilterEntry*",
-      "status": "static_verified",
-      "notes": "End of filter entries vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "End of filter entries vector. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7504,8 +7504,8 @@
       "struct": "ItemFilterManager",
       "offset": "0x158",
       "type": "FilterLoadHolder**",
-      "status": "static_verified",
-      "notes": "Async filter load holder pointer.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Async filter load holder pointer. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7513,8 +7513,8 @@
       "struct": "ItemFilterManager",
       "offset": "0x168",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero while async filter parse is in flight.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero while async filter parse is in flight. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7522,8 +7522,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x28",
       "type": "Entity*",
-      "status": "static_verified",
-      "notes": "Inner Item Entity* passed to ItemFilter::Match and Phase 1 item snapshot.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Inner Item Entity* passed to ItemFilter::Match and Phase 1 item snapshot. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#64/#65"
     },
     {
@@ -7531,8 +7531,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x40",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Owner player allocation ID (0=FFA).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owner player allocation ID (0=FFA). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#64/#65"
     },
     {
@@ -7540,8 +7540,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x48",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Allocation expiry tick in milliseconds.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Allocation expiry tick in milliseconds. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#64/#65"
     },
     {
@@ -7549,8 +7549,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x50",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero on fresh drop (enables temporary PlayEffect beam).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero on fresh drop (enables temporary PlayEffect beam). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7558,8 +7558,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x54",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero lifts Hide rule.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero lifts Hide rule. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7567,8 +7567,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x70",
       "type": "ItemFilterStyle",
-      "status": "static_verified",
-      "notes": "Cached 0x40-byte ItemFilterStyle inline.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Cached 0x40-byte ItemFilterStyle inline. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7576,8 +7576,8 @@
       "struct": "WorldItemComponent",
       "offset": "0xb0",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "1 when cached ItemFilterStyle at +0x70 is populated.",
+      "status": "code_shared_3_29_3c",
+      "notes": "1 when cached ItemFilterStyle at +0x70 is populated. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7585,8 +7585,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x0",
       "type": "uint8_t[3]",
-      "status": "static_verified",
-      "notes": "Style bitmask bytes b0/b1/b2 (b0&1 = Hide).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Style bitmask bytes b0/b1/b2 (b0&1 = Hide). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7594,8 +7594,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x3",
       "type": "uint8_t[4]",
-      "status": "static_verified",
-      "notes": "Text color RGBA bytes.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Text color RGBA bytes. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7603,8 +7603,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x7",
       "type": "uint8_t[4]",
-      "status": "static_verified",
-      "notes": "Border color RGBA bytes.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Border color RGBA bytes. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7612,8 +7612,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0xb",
       "type": "uint8_t[4]",
-      "status": "static_verified",
-      "notes": "Background color RGBA bytes.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Background color RGBA bytes. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7621,8 +7621,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x10",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Alert sound ID (-1 = none).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Alert sound ID (-1 = none). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7630,8 +7630,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x14",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Alert sound volume.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Alert sound volume. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7639,8 +7639,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x18",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Label font size.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Label font size. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7648,8 +7648,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x1c",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "MinimapIcons row+1 (-1 = off).",
+      "status": "code_shared_3_29_3c",
+      "notes": "MinimapIcons row+1 (-1 = off). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7657,8 +7657,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x20",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "DropEffects row (-1 = none).",
+      "status": "code_shared_3_29_3c",
+      "notes": "DropEffects row (-1 = none). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7666,8 +7666,8 @@
       "struct": "ItemFilterStyle",
       "offset": "0x28",
       "type": "std::vector<std::wstring>",
-      "status": "static_verified",
-      "notes": "24-byte vector of custom sound paths (destroy via 0x134470).",
+      "status": "code_shared_3_29_3c",
+      "notes": "24-byte vector of custom sound paths (destroy via 0x134470). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7675,8 +7675,8 @@
       "struct": "InGameUI",
       "offset": "0x6e8",
       "type": "WorldLabelManager*",
-      "status": "static_verified",
-      "notes": "PC HUD WorldLabelManager*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "PC HUD WorldLabelManager*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7684,8 +7684,8 @@
       "struct": "ConsoleHUD",
       "offset": "0x9d0",
       "type": "WorldLabelManager*",
-      "status": "static_verified",
-      "notes": "Console HUD WorldLabelManager*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Console HUD WorldLabelManager*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7693,8 +7693,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x3e0",
       "type": "Options*",
-      "status": "static_verified",
-      "notes": "Options singleton pointer.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Options singleton pointer. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7702,8 +7702,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x488",
       "type": "InGameState*",
-      "status": "static_verified",
-      "notes": "Owning InGameState*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning InGameState*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7711,8 +7711,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x498",
       "type": "InstanceClient*",
-      "status": "static_verified",
-      "notes": "Owning InstanceClient*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning InstanceClient*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7720,8 +7720,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x4c0",
       "type": "Control*",
-      "status": "static_verified",
-      "notes": "Ground labels container control.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Ground labels container control. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7729,8 +7729,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x4c8",
       "type": "Control*",
-      "status": "static_verified",
-      "notes": "Hovered ground label overlay root.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Hovered ground label overlay root. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7738,8 +7738,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x4d0",
       "type": "Control*",
-      "status": "static_verified",
-      "notes": "Currently hovered ground label control.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Currently hovered ground label control. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7747,8 +7747,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x4d8",
       "type": "Entity*",
-      "status": "static_verified",
-      "notes": "Entity associated with currently hovered ground label.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Entity associated with currently hovered ground label. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7756,8 +7756,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x4e0",
       "type": "std::unordered_map<Control*,Entity*>",
-      "status": "static_verified",
-      "notes": "Sentinel at +0x4e8, size at +0x4f0.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Sentinel at +0x4e8, size at +0x4f0. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7765,8 +7765,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x520",
       "type": "std::unordered_map<Entity*,Control*>",
-      "status": "static_verified",
-      "notes": "Sentinel at +0x528, size at +0x530.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Sentinel at +0x528, size at +0x530. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7774,8 +7774,8 @@
       "struct": "WorldLabelManager",
       "offset": "0x6b8",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Always-highlight ground labels toggle.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Always-highlight ground labels toggle. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7783,8 +7783,8 @@
       "struct": "WorldItemLabel",
       "offset": "0x1d8",
       "type": "uint16_t",
-      "status": "static_verified",
-      "notes": "Control tag == 0x4084 for WorldItemLabel.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Control tag == 0x4084 for WorldItemLabel. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7792,8 +7792,8 @@
       "struct": "WorldItemLabel",
       "offset": "0x6c0",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if label cannot be hidden.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if label cannot be hidden. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7801,8 +7801,8 @@
       "struct": "WorldItemLabel",
       "offset": "0x6c1",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if freshly dropped.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if freshly dropped. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7810,8 +7810,8 @@
       "struct": "WorldItemLabel",
       "offset": "0x6c2",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if quest item label.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if quest item label. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7819,8 +7819,8 @@
       "struct": "WorldItemLabel",
       "offset": "0x6c4",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when ItemFilterStyle has been applied.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when ItemFilterStyle has been applied. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7828,8 +7828,8 @@
       "struct": "WorldItemLabel",
       "offset": "0x6c5",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when custom style fields exist.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when custom style fields exist. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7837,8 +7837,8 @@
       "struct": "WorldItemLabel",
       "offset": "0x6c6",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "1=Show, 0=Hide per active ItemFilter.",
+      "status": "code_shared_3_29_3c",
+      "notes": "1=Show, 0=Hide per active ItemFilter. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7846,8 +7846,8 @@
       "struct": "InGameState",
       "offset": "0x270",
       "type": "CameraController*",
-      "status": "static_verified",
-      "notes": "Active CameraController* inside InGameState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active CameraController* inside InGameState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7855,8 +7855,8 @@
       "struct": "CameraController",
       "offset": "0xa0",
       "type": "ClientWorld*",
-      "status": "static_verified",
-      "notes": "Owning ClientWorld*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning ClientWorld*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7864,8 +7864,8 @@
       "struct": "CameraController",
       "offset": "0xa8",
       "type": "FollowCamera",
-      "status": "static_verified",
-      "notes": "Embedded FollowCamera inline at CameraController+0xa8.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Embedded FollowCamera inline at CameraController+0xa8. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7873,8 +7873,8 @@
       "struct": "CameraController",
       "offset": "0x45c",
       "type": "float[3]",
-      "status": "static_verified",
-      "notes": "Default follow offset (-462, -462, -981.75).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Default follow offset (-462, -462, -981.75). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7882,8 +7882,8 @@
       "struct": "CameraController",
       "offset": "0x46c",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Camera Z rotation in radians.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Camera Z rotation in radians. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7891,8 +7891,8 @@
       "struct": "CameraController",
       "offset": "0x478",
       "type": "float[3]",
-      "status": "static_verified",
-      "notes": "Focus target world position.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Focus target world position. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7900,8 +7900,8 @@
       "struct": "CameraController",
       "offset": "0x498",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Viewport width in pixels.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Viewport width in pixels. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7909,8 +7909,8 @@
       "struct": "CameraController",
       "offset": "0x49c",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Viewport height in pixels.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Viewport height in pixels. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7918,8 +7918,8 @@
       "struct": "CameraController",
       "offset": "0x4a8",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Current eased zoom value.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current eased zoom value. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7927,8 +7927,8 @@
       "struct": "CameraController",
       "offset": "0x4ac",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Zoom override (<0.0f = unused/stock -1.0f).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Zoom override (<0.0f = unused/stock -1.0f). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7936,8 +7936,8 @@
       "struct": "CameraController",
       "offset": "0x4b0",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Target zoom (stock range 0..1, default 1.0).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Target zoom (stock range 0..1, default 1.0). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7945,8 +7945,8 @@
       "struct": "CameraController",
       "offset": "0x4b4",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Smoothed focus Z.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Smoothed focus Z. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7954,8 +7954,8 @@
       "struct": "CameraController",
       "offset": "0x4b8",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Smoothed focus X.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Smoothed focus X. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7963,8 +7963,8 @@
       "struct": "CameraController",
       "offset": "0x4bc",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Smoothed focus Y.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Smoothed focus Y. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7972,8 +7972,8 @@
       "struct": "Camera",
       "offset": "0x100",
       "type": "float[16]",
-      "status": "static_verified",
-      "notes": "Row-major DirectX view*proj matrix (v_row * M) used by Camera::WorldToScreen.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Row-major DirectX view*proj matrix (v_row * M) used by Camera::WorldToScreen. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7981,8 +7981,8 @@
       "struct": "Camera",
       "offset": "0x140",
       "type": "float[16]",
-      "status": "static_verified",
-      "notes": "Row-major view*proj matrix without post-projection transform.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Row-major view*proj matrix without post-projection transform. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7990,8 +7990,8 @@
       "struct": "Camera",
       "offset": "0x1c0",
       "type": "float[16]",
-      "status": "static_verified",
-      "notes": "Post-projection 4x4 matrix.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Post-projection 4x4 matrix. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -7999,8 +7999,8 @@
       "struct": "Camera",
       "offset": "0x200",
       "type": "float[16]",
-      "status": "static_verified",
-      "notes": "View matrix without screen shake.",
+      "status": "code_shared_3_29_3c",
+      "notes": "View matrix without screen shake. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8008,8 +8008,8 @@
       "struct": "Camera",
       "offset": "0x258",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Viewport fractional width.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Viewport fractional width. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8017,8 +8017,8 @@
       "struct": "Camera",
       "offset": "0x25c",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Viewport fractional height.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Viewport fractional height. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8026,8 +8026,8 @@
       "struct": "Camera",
       "offset": "0x260",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Near clip plane (default 75.0).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Near clip plane (default 75.0). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8035,8 +8035,8 @@
       "struct": "Camera",
       "offset": "0x264",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Far clip plane (default 3000.0).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Far clip plane (default 3000.0). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8044,8 +8044,8 @@
       "struct": "Camera",
       "offset": "0x268",
       "type": "float",
-      "status": "static_verified",
-      "notes": "tan(half vertical FOV) (default 0.41421357).",
+      "status": "code_shared_3_29_3c",
+      "notes": "tan(half vertical FOV) (default 0.41421357). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8053,8 +8053,8 @@
       "struct": "Camera",
       "offset": "0x26c",
       "type": "float",
-      "status": "static_verified",
-      "notes": "FOV scale factor (default 0.5).",
+      "status": "code_shared_3_29_3c",
+      "notes": "FOV scale factor (default 0.5). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8062,8 +8062,8 @@
       "struct": "Camera",
       "offset": "0x270",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Camera viewport width in pixels.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Camera viewport width in pixels. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8071,8 +8071,8 @@
       "struct": "Camera",
       "offset": "0x274",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Camera viewport height in pixels.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Camera viewport height in pixels. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8080,8 +8080,8 @@
       "struct": "Camera",
       "offset": "0x2a8",
       "type": "float[16]",
-      "status": "static_verified",
-      "notes": "Row-major view matrix.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Row-major view matrix. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8089,8 +8089,8 @@
       "struct": "Camera",
       "offset": "0x2e8",
       "type": "float[16]",
-      "status": "static_verified",
-      "notes": "Row-major D3D [0,1] projection matrix.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Row-major D3D [0,1] projection matrix. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8098,8 +8098,8 @@
       "struct": "Camera",
       "offset": "0x328",
       "type": "float[16]",
-      "status": "static_verified",
-      "notes": "Cached row-major view*proj matrix.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Cached row-major view*proj matrix. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8107,8 +8107,8 @@
       "struct": "Camera",
       "offset": "0x378",
       "type": "float[3]",
-      "status": "static_verified",
-      "notes": "Camera world eye position (x,y,z).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Camera world eye position (x,y,z). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8116,8 +8116,8 @@
       "struct": "Camera",
       "offset": "0x384",
       "type": "float[3]",
-      "status": "static_verified",
-      "notes": "Camera world look-at target (x,y,z).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Camera world look-at target (x,y,z). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8125,8 +8125,8 @@
       "struct": "Camera",
       "offset": "0x3b4",
       "type": "float[3]",
-      "status": "static_verified",
-      "notes": "FollowCamera default offset (x,y,z).",
+      "status": "code_shared_3_29_3c",
+      "notes": "FollowCamera default offset (x,y,z). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8134,8 +8134,8 @@
       "struct": "Camera",
       "offset": "0x3c4",
       "type": "float",
-      "status": "static_verified",
-      "notes": "FollowCamera Z rotation (yaw).",
+      "status": "code_shared_3_29_3c",
+      "notes": "FollowCamera Z rotation (yaw). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
     },
     {
@@ -8143,8 +8143,8 @@
       "struct": "InGameState",
       "offset": "0x218",
       "type": "ClientWorld*",
-      "status": "static_verified",
-      "notes": "Active ClientWorld* inside InGameState.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active ClientWorld* inside InGameState. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8152,8 +8152,8 @@
       "struct": "InstanceClient",
       "offset": "0xc278",
       "type": "ClientWorld*",
-      "status": "static_verified",
-      "notes": "Active ClientWorld* inside InstanceClient.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active ClientWorld* inside InstanceClient. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8161,8 +8161,8 @@
       "struct": "ClientWorld",
       "offset": "0xb0",
       "type": "WorldAreasRow*",
-      "status": "static_verified",
-      "notes": "Active WorldAreasRow* (+0xb8 WorldAreasDat*).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Active WorldAreasRow* (+0xb8 WorldAreasDat*). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8170,8 +8170,8 @@
       "struct": "ClientWorld",
       "offset": "0xd4",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Effective runtime area level (clamped 1..100).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Effective runtime area level (clamped 1..100). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8179,8 +8179,8 @@
       "struct": "ClientWorld",
       "offset": "0x114",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Area tile hash.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Area tile hash. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8188,8 +8188,8 @@
       "struct": "ClientWorld",
       "offset": "0x8e0",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "AreaGen sub-object +0x00 area seed / hash.",
+      "status": "code_shared_3_29_3c",
+      "notes": "AreaGen sub-object +0x00 area seed / hash. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8197,8 +8197,8 @@
       "struct": "ClientWorld",
       "offset": "0x968",
       "type": "InstanceClient*",
-      "status": "static_verified",
-      "notes": "Owning InstanceClient*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning InstanceClient*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8206,8 +8206,8 @@
       "struct": "ClientWorld",
       "offset": "0x970",
       "type": "Entity*",
-      "status": "static_verified",
-      "notes": "Direct local player Entity* pointer.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Direct local player Entity* pointer. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8215,8 +8215,8 @@
       "struct": "ClientWorld",
       "offset": "0xa18",
       "type": "EntityManager",
-      "status": "static_verified",
-      "notes": "Embedded EntityManager (0x118 bytes; vtable[49/50] = +0xa18).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Embedded EntityManager (0x118 bytes; vtable[49/50] = +0xa18). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8224,8 +8224,8 @@
       "struct": "EntityManager",
       "offset": "0x10",
       "type": "std::map<uint32_t,Entity*>",
-      "status": "static_verified",
-      "notes": "Awake entities RB-tree sentinel (+0x18 count).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Awake entities RB-tree sentinel (+0x18 count). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8233,8 +8233,8 @@
       "struct": "EntityManager",
       "offset": "0x20",
       "type": "std::map<uint32_t,Entity*>",
-      "status": "static_verified",
-      "notes": "Asleep entities RB-tree sentinel (+0x28 count).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Asleep entities RB-tree sentinel (+0x28 count). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8242,8 +8242,8 @@
       "struct": "ClientEntity",
       "offset": "0x8",
       "type": "ObjectTypeSlot*",
-      "status": "static_verified",
-      "notes": "ObjectTypeSlot* (+0x08 std::wstring metadataPath, +0x28 ObjectType*).",
+      "status": "code_shared_3_29_3c",
+      "notes": "ObjectTypeSlot* (+0x08 std::wstring metadataPath, +0x28 ObjectType*). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8251,8 +8251,8 @@
       "struct": "ClientEntity",
       "offset": "0x10",
       "type": "Component**",
-      "status": "static_verified",
-      "notes": "Begin pointer of entity components vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Begin pointer of entity components vector. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8260,8 +8260,8 @@
       "struct": "ClientEntity",
       "offset": "0x18",
       "type": "Component**",
-      "status": "static_verified",
-      "notes": "End pointer of entity components vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "End pointer of entity components vector. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8269,8 +8269,8 @@
       "struct": "ClientEntity",
       "offset": "0x78",
       "type": "ClientWorld*",
-      "status": "static_verified",
-      "notes": "Owning ClientWorld*.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Owning ClientWorld*. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8278,8 +8278,8 @@
       "struct": "ClientEntity",
       "offset": "0x88",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Entity ID (<0x40000000 server, >=0x40000000 client-only).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Entity ID (<0x40000000 server, >=0x40000000 client-only). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8287,8 +8287,8 @@
       "struct": "ClientEntity",
       "offset": "0x8c",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Entity flags (0x01 pending removal, 0x02 removed, 0x10 CannotBeDeleted, 0x80 hidden).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Entity flags (0x01 pending removal, 0x02 removed, 0x10 CannotBeDeleted, 0x80 hidden). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8296,8 +8296,8 @@
       "struct": "ClientEntity",
       "offset": "0x98",
       "type": "Positioned*",
-      "status": "static_verified",
-      "notes": "Cached Positioned* fast path.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Cached Positioned* fast path. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8305,8 +8305,8 @@
       "struct": "Positioned",
       "offset": "0x1e0",
       "type": "uint16_t",
-      "status": "static_verified",
-      "notes": "Positioned team/faction flags.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Positioned team/faction flags. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8314,8 +8314,8 @@
       "struct": "Positioned",
       "offset": "0x290",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Grid Z (0x7fffffff = follow terrain).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Grid Z (0x7fffffff = follow terrain). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8323,8 +8323,8 @@
       "struct": "Positioned",
       "offset": "0x294",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Grid X coordinate.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Grid X coordinate. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8332,8 +8332,8 @@
       "struct": "Positioned",
       "offset": "0x298",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Grid Y coordinate.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Grid Y coordinate. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8341,8 +8341,8 @@
       "struct": "Positioned",
       "offset": "0x29c",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Entity rotation in radians [0, 2pi).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Entity rotation in radians [0, 2pi). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8350,8 +8350,8 @@
       "struct": "Positioned",
       "offset": "0x2b4",
       "type": "float",
-      "status": "static_verified",
-      "notes": "World Z (valid when grid_z != 0x7fffffff; else Positioned::GetWorldZ).",
+      "status": "code_shared_3_29_3c",
+      "notes": "World Z (valid when grid_z != 0x7fffffff; else Positioned::GetWorldZ). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8359,8 +8359,8 @@
       "struct": "Positioned",
       "offset": "0x2b8",
       "type": "float",
-      "status": "static_verified",
-      "notes": "World X coordinate.",
+      "status": "code_shared_3_29_3c",
+      "notes": "World X coordinate. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8368,8 +8368,8 @@
       "struct": "Positioned",
       "offset": "0x2bc",
       "type": "float",
-      "status": "static_verified",
-      "notes": "World Y coordinate.",
+      "status": "code_shared_3_29_3c",
+      "notes": "World Y coordinate. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8377,8 +8377,8 @@
       "struct": "Render",
       "offset": "0x120",
       "type": "float[3]",
-      "status": "static_verified",
-      "notes": "Render world position (x,y,z).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Render world position (x,y,z). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8386,8 +8386,8 @@
       "struct": "Render",
       "offset": "0x12c",
       "type": "float[3]",
-      "status": "static_verified",
-      "notes": "Render bounding box (x,y,z).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Render bounding box (x,y,z). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8395,8 +8395,8 @@
       "struct": "Render",
       "offset": "0x148",
       "type": "std::wstring",
-      "status": "static_verified",
-      "notes": "Render display name.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Render display name. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8404,8 +8404,8 @@
       "struct": "Targetable",
       "offset": "0x50",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when entity is targetable.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when entity is targetable. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8413,8 +8413,8 @@
       "struct": "Targetable",
       "offset": "0x52",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when entity is hovered.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when entity is hovered. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8422,8 +8422,8 @@
       "struct": "Targetable",
       "offset": "0x5a",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when hidden from player.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when hidden from player. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8431,8 +8431,8 @@
       "struct": "Life",
       "offset": "0x1a4",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Maximum life.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Maximum life. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8440,8 +8440,8 @@
       "struct": "Life",
       "offset": "0x1a8",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Current life (>0 means alive).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current life (>0 means alive). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8449,8 +8449,8 @@
       "struct": "Life",
       "offset": "0x1f4",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Maximum mana.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Maximum mana. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8458,8 +8458,8 @@
       "struct": "Life",
       "offset": "0x1f8",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Current mana.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current mana. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8467,8 +8467,8 @@
       "struct": "Life",
       "offset": "0x23c",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Maximum energy shield.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Maximum energy shield. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8476,8 +8476,8 @@
       "struct": "Life",
       "offset": "0x240",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Current energy shield.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Current energy shield. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8485,8 +8485,8 @@
       "struct": "ObjectMagicProperties",
       "offset": "0x144",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Monster/chest rarity (0=Normal, 1=Magic, 2=Rare, 3=Unique).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Monster/chest rarity (0=Normal, 1=Magic, 2=Rare, 3=Unique). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8494,8 +8494,8 @@
       "struct": "Chest",
       "offset": "0x168",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if chest is opened.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if chest is opened. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8503,8 +8503,8 @@
       "struct": "Chest",
       "offset": "0x169",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if chest is destroyed.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if chest is destroyed. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8512,8 +8512,8 @@
       "struct": "Chest",
       "offset": "0x16a",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if chest is locked.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if chest is locked. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8521,8 +8521,8 @@
       "struct": "Chest",
       "offset": "0x16b",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if chest is a strongbox.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if chest is a strongbox. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8530,8 +8530,8 @@
       "struct": "StatsComponent",
       "offset": "0xe0",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "Parent fallback queried on stat miss.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Parent fallback queried on stat miss. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8539,8 +8539,8 @@
       "struct": "StatsComponent",
       "offset": "0xf0",
       "type": "std::pair<int32_t,int32_t>*",
-      "status": "static_verified",
-      "notes": "Begin of sorted stat key/value vector (8B stride, supports high-ID >=0x10000).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Begin of sorted stat key/value vector (8B stride, supports high-ID >=0x10000). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8548,8 +8548,8 @@
       "struct": "StatsComponent",
       "offset": "0xf8",
       "type": "std::pair<int32_t,int32_t>*",
-      "status": "static_verified",
-      "notes": "End of sorted stat key/value vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "End of sorted stat key/value vector. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8557,8 +8557,8 @@
       "struct": "StatsComponent",
       "offset": "0x100",
       "type": "std::pair<int32_t,int32_t>*",
-      "status": "static_verified",
-      "notes": "Capacity pointer of sorted stat vector.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Capacity pointer of sorted stat vector. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8566,8 +8566,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x0",
       "type": "const wchar_t*",
-      "status": "static_verified",
-      "notes": "Area ID string (e.g. L\"1_1_town\").",
+      "status": "code_shared_3_29_3c",
+      "notes": "Area ID string (e.g. L\"1_1_town\"). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8575,8 +8575,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x8",
       "type": "const wchar_t*",
-      "status": "static_verified",
-      "notes": "Localized area name.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Localized area name. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8584,8 +8584,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x10",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Act number.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Act number. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8593,8 +8593,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x14",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if town area.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if town area. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8602,8 +8602,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x26",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Base WorldAreas row level.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Base WorldAreas row level. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8611,8 +8611,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x2a",
       "type": "uint16_t",
-      "status": "static_verified",
-      "notes": "16-bit WorldAreas hash.",
+      "status": "code_shared_3_29_3c",
+      "notes": "16-bit WorldAreas hash. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8620,8 +8620,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x139",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if guild hideout.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if guild hideout. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8629,8 +8629,8 @@
       "struct": "WorldAreasRow",
       "offset": "0x14e",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero if hideout.",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero if hideout. (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #64/#65"
     },
     {
@@ -8638,8 +8638,8 @@
       "struct": "ScrollableFrame",
       "offset": "0x2a0",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Content width in pixels.",
+      "status": "unverified_3_29_3c",
+      "notes": "Content width in pixels. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8647,8 +8647,8 @@
       "struct": "ScrollableFrame",
       "offset": "0x2a8",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Content height in pixels.",
+      "status": "unverified_3_29_3c",
+      "notes": "Content height in pixels. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8656,8 +8656,8 @@
       "struct": "ScrollableFrame",
       "offset": "0x2e0",
       "type": "ScrollBar*",
-      "status": "static_verified",
-      "notes": "Horizontal ScrollBar child pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Horizontal ScrollBar child pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8665,8 +8665,8 @@
       "struct": "ScrollableFrame",
       "offset": "0x2e8",
       "type": "ScrollBar*",
-      "status": "static_verified",
-      "notes": "Vertical ScrollBar child pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Vertical ScrollBar child pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8674,8 +8674,8 @@
       "struct": "ScrollableFrame",
       "offset": "0x2f0",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Layout dirty flag.",
+      "status": "unverified_3_29_3c",
+      "notes": "Layout dirty flag. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8683,8 +8683,8 @@
       "struct": "ScrollBar",
       "offset": "0x298",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "EventList key fired when scroll value changes.",
+      "status": "unverified_3_29_3c",
+      "notes": "EventList key fired when scroll value changes. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8692,8 +8692,8 @@
       "struct": "ScrollBar",
       "offset": "0x368",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "Current scroll offset.",
+      "status": "unverified_3_29_3c",
+      "notes": "Current scroll offset. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8701,8 +8701,8 @@
       "struct": "ScrollBar",
       "offset": "0x378",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "Visible viewport page span.",
+      "status": "unverified_3_29_3c",
+      "notes": "Visible viewport page span. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8710,8 +8710,8 @@
       "struct": "ScrollBar",
       "offset": "0x380",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "Thumb track span.",
+      "status": "unverified_3_29_3c",
+      "notes": "Thumb track span. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8719,8 +8719,8 @@
       "struct": "ScrollBar",
       "offset": "0x388",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "Minimum scroll value.",
+      "status": "unverified_3_29_3c",
+      "notes": "Minimum scroll value. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8728,8 +8728,8 @@
       "struct": "ScrollBar",
       "offset": "0x390",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "Maximum scroll value.",
+      "status": "unverified_3_29_3c",
+      "notes": "Maximum scroll value. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8737,8 +8737,8 @@
       "struct": "TabContainer",
       "offset": "0x299",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "EventList key fired on tab change.",
+      "status": "unverified_3_29_3c",
+      "notes": "EventList key fired on tab change. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8746,8 +8746,8 @@
       "struct": "TabContainer",
       "offset": "0x308",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "Begin pointer of 0x90-byte TabContainerEntry vector.",
+      "status": "unverified_3_29_3c",
+      "notes": "Begin pointer of 0x90-byte TabContainerEntry vector. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8755,8 +8755,8 @@
       "struct": "TabContainer",
       "offset": "0x310",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "End pointer of 0x90-byte TabContainerEntry vector.",
+      "status": "unverified_3_29_3c",
+      "notes": "End pointer of 0x90-byte TabContainerEntry vector. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8764,8 +8764,8 @@
       "struct": "TabContainerEntry",
       "offset": "0x80",
       "type": "Control*",
-      "status": "static_verified",
-      "notes": "Tab page content Control* within 0x90B entry.",
+      "status": "unverified_3_29_3c",
+      "notes": "Tab page content Control* within 0x90B entry. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8773,8 +8773,8 @@
       "struct": "TabContainerEntry",
       "offset": "0x88",
       "type": "Control*",
-      "status": "static_verified",
-      "notes": "Tab header button Control* within 0x90B entry.",
+      "status": "unverified_3_29_3c",
+      "notes": "Tab header button Control* within 0x90B entry. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8782,8 +8782,8 @@
       "struct": "TabContainer",
       "offset": "0x320",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> active tab index value.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> active tab index value. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8791,8 +8791,8 @@
       "struct": "TabContainer",
       "offset": "0x328",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> active tab presence flag.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> active tab presence flag. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8800,8 +8800,8 @@
       "struct": "ComboBox",
       "offset": "0x418",
       "type": "void",
-      "status": "static_verified",
-      "notes": "Secondary items interface subobject (rcx for AddItem/ClearItems).",
+      "status": "unverified_3_29_3c",
+      "notes": "Secondary items interface subobject (rcx for AddItem/ClearItems). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8809,8 +8809,8 @@
       "struct": "ComboBox",
       "offset": "0x420",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "EventList key for dropdown toggle.",
+      "status": "unverified_3_29_3c",
+      "notes": "EventList key for dropdown toggle. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8818,8 +8818,8 @@
       "struct": "ComboBox",
       "offset": "0x425",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "EventList key for selection change.",
+      "status": "unverified_3_29_3c",
+      "notes": "EventList key for selection change. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8827,8 +8827,8 @@
       "struct": "ComboBox",
       "offset": "0x4e8",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> selected item index.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> selected item index. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8836,8 +8836,8 @@
       "struct": "ComboBox",
       "offset": "0x4f0",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> selected presence flag.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> selected presence flag. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8845,8 +8845,8 @@
       "struct": "ComboBox",
       "offset": "0x4f8",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> committed item index.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> committed item index. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8854,8 +8854,8 @@
       "struct": "ComboBox",
       "offset": "0x500",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> committed presence flag.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> committed presence flag. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8863,8 +8863,8 @@
       "struct": "ComboBox",
       "offset": "0x508",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when dropdown popup is open.",
+      "status": "unverified_3_29_3c",
+      "notes": "Non-zero when dropdown popup is open. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8872,8 +8872,8 @@
       "struct": "ComboBox",
       "offset": "0x658",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "Begin pointer of 0x10-byte shared_ptr<ComboBoxItem> vector.",
+      "status": "unverified_3_29_3c",
+      "notes": "Begin pointer of 0x10-byte shared_ptr<ComboBoxItem> vector. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8881,8 +8881,8 @@
       "struct": "ComboBox",
       "offset": "0x660",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "End pointer of 0x10-byte shared_ptr<ComboBoxItem> vector.",
+      "status": "unverified_3_29_3c",
+      "notes": "End pointer of 0x10-byte shared_ptr<ComboBoxItem> vector. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8890,8 +8890,8 @@
       "struct": "ControlListBox",
       "offset": "0x380",
       "type": "EventList",
-      "status": "static_verified",
-      "notes": "Inline EventList fired when an item is selected.",
+      "status": "unverified_3_29_3c",
+      "notes": "Inline EventList fired when an item is selected. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8899,8 +8899,8 @@
       "struct": "ControlListBox",
       "offset": "0x400",
       "type": "EventList",
-      "status": "static_verified",
-      "notes": "Inline EventList fired when an item is deselected.",
+      "status": "unverified_3_29_3c",
+      "notes": "Inline EventList fired when an item is deselected. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8908,8 +8908,8 @@
       "struct": "ControlListBox",
       "offset": "0x490",
       "type": "uint64_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> selected row index.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> selected row index. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8917,8 +8917,8 @@
       "struct": "ControlListBox",
       "offset": "0x498",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "std::optional<uint64_t> selected presence flag.",
+      "status": "unverified_3_29_3c",
+      "notes": "std::optional<uint64_t> selected presence flag. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8926,8 +8926,8 @@
       "struct": "ControlListBox",
       "offset": "0x4a8",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "Begin pointer of 0x18-byte {Control*, uint64_t userData, bool selectable} vector.",
+      "status": "unverified_3_29_3c",
+      "notes": "Begin pointer of 0x18-byte {Control*, uint64_t userData, bool selectable} vector. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#131/#132"
     },
     {
@@ -8935,8 +8935,8 @@
       "struct": "ControlListBox",
       "offset": "0x4b0",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "End pointer of 0x18-byte ControlListBox item vector.",
+      "status": "unverified_3_29_3c",
+      "notes": "End pointer of 0x18-byte ControlListBox item vector. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#131/#132"
     },
     {
@@ -8944,8 +8944,8 @@
       "struct": "Picture",
       "offset": "0x220",
       "type": "void",
-      "status": "static_verified",
-      "notes": "Secondary image interface subobject (rcx for Picture::SetImage).",
+      "status": "unverified_3_29_3c",
+      "notes": "Secondary image interface subobject (rcx for Picture::SetImage). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8953,8 +8953,8 @@
       "struct": "BaseItemHover",
       "offset": "0x2b8",
       "type": "InstanceClient*",
-      "status": "static_verified",
-      "notes": "Owning InstanceClient pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Owning InstanceClient pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8962,8 +8962,8 @@
       "struct": "BaseItemHover",
       "offset": "0x2c8",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Tooltip dirty/rebuild flags.",
+      "status": "unverified_3_29_3c",
+      "notes": "Tooltip dirty/rebuild flags. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8971,8 +8971,8 @@
       "struct": "BaseItemHover",
       "offset": "0x370",
       "type": "ClientEntity*",
-      "status": "static_verified",
-      "notes": "Hovered item ClientEntity pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Hovered item ClientEntity pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8980,8 +8980,8 @@
       "struct": "BaseItemHover",
       "offset": "0x3c8",
       "type": "Control*",
-      "status": "static_verified",
-      "notes": "Cached tooltip popup Control pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Cached tooltip popup Control pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8989,8 +8989,8 @@
       "struct": "ItemPopup",
       "offset": "0x3e8",
       "type": "Control*",
-      "status": "static_verified",
-      "notes": "Body StackLayout container receiving tooltip sections.",
+      "status": "unverified_3_29_3c",
+      "notes": "Body StackLayout container receiving tooltip sections. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -8998,8 +8998,8 @@
       "struct": "ItemPopup",
       "offset": "0x550",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "Section metadata list.",
+      "status": "unverified_3_29_3c",
+      "notes": "Section metadata list. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -9007,8 +9007,8 @@
       "struct": "ItemPopup",
       "offset": "0x590",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Tooltip font scale multiplier.",
+      "status": "unverified_3_29_3c",
+      "notes": "Tooltip font scale multiplier. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -9016,8 +9016,8 @@
       "struct": "StashControl",
       "offset": "0x580",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Stash kind (0=personal, 1=guild).",
+      "status": "unverified_3_29_3c",
+      "notes": "Stash kind (0=personal, 1=guild). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -9025,8 +9025,8 @@
       "struct": "UiParser",
       "offset": "0x60",
       "type": "Token*",
-      "status": "static_verified",
-      "notes": "Current Coco/R token t.",
+      "status": "unverified_3_29_3c",
+      "notes": "Current Coco/R token t. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9034,8 +9034,8 @@
       "struct": "UiParser",
       "offset": "0x68",
       "type": "Token*",
-      "status": "static_verified",
-      "notes": "Lookahead Coco/R token la.",
+      "status": "unverified_3_29_3c",
+      "notes": "Lookahead Coco/R token la. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9043,8 +9043,8 @@
       "struct": "UiParser",
       "offset": "0x70",
       "type": "Scanner*",
-      "status": "static_verified",
-      "notes": "Coco/R Scanner pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Coco/R Scanner pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9052,8 +9052,8 @@
       "struct": "UiParserToken",
       "offset": "0x0",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Coco/R token kind (1=ident, 9='=', 15=';', 20='.').",
+      "status": "unverified_3_29_3c",
+      "notes": "Coco/R token kind (1=ident, 9='=', 15=';', 20='.'). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9061,8 +9061,8 @@
       "struct": "UiParserToken",
       "offset": "0x18",
       "type": "wchar_t*",
-      "status": "static_verified",
-      "notes": "Token UTF-16 text pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Token UTF-16 text pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9070,8 +9070,8 @@
       "struct": "UiParserToken",
       "offset": "0x20",
       "type": "Token*",
-      "status": "static_verified",
-      "notes": "Next peeked token pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Next peeked token pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9079,8 +9079,8 @@
       "struct": "GealFuncWrapper",
       "offset": "0x40",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "0=void builtin, 1=value-returning builtin.",
+      "status": "unverified_3_29_3c",
+      "notes": "0=void builtin, 1=value-returning builtin. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9088,8 +9088,8 @@
       "struct": "GealFuncWrapper",
       "offset": "0x48",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Return type tag (0x0D=Any, 0x08=int, 0x09=float, 0x0A=bool, 0x0B=wstring).",
+      "status": "unverified_3_29_3c",
+      "notes": "Return type tag (0x0D=Any, 0x08=int, 0x09=float, 0x0A=bool, 0x0B=wstring). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9097,8 +9097,8 @@
       "struct": "GealValue",
       "offset": "0x20",
       "type": "int8_t",
-      "status": "static_verified",
-      "notes": "GealValue discriminant tag within 0x28-byte value.",
+      "status": "unverified_3_29_3c",
+      "notes": "GealValue discriminant tag within 0x28-byte value. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9106,8 +9106,8 @@
       "struct": "ClientRuleset",
       "offset": "0x10",
       "type": "InstanceClient*",
-      "status": "static_verified",
-      "notes": "Owning InstanceClient pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Owning InstanceClient pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9115,8 +9115,8 @@
       "struct": "InstanceClient",
       "offset": "0xcfd8",
       "type": "std::vector<ClientRuleset*>",
-      "status": "static_verified",
-      "notes": "Vector of active area ClientRuleset instances.",
+      "status": "unverified_3_29_3c",
+      "notes": "Vector of active area ClientRuleset instances. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #128/#132"
     },
     {
@@ -9124,8 +9124,8 @@
       "struct": "InstanceClient",
       "offset": "0xc4e0",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "Personal stash affinity tab lookup map.",
+      "status": "unverified_3_29_3c",
+      "notes": "Personal stash affinity tab lookup map. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -9133,8 +9133,8 @@
       "struct": "InstanceClient",
       "offset": "0xc520",
       "type": "void*",
-      "status": "static_verified",
-      "notes": "Guild stash affinity tab lookup map.",
+      "status": "unverified_3_29_3c",
+      "notes": "Guild stash affinity tab lookup map. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -9142,8 +9142,8 @@
       "struct": "InstanceClient",
       "offset": "0xc54a",
       "type": "uint8_t*",
-      "status": "static_verified",
-      "notes": "29-byte league locker auto-affinity enable flags.",
+      "status": "unverified_3_29_3c",
+      "notes": "29-byte league locker auto-affinity enable flags. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 4 RE #129/#132"
     },
     {
@@ -9151,8 +9151,8 @@
       "struct": "Stack",
       "offset": "0x18",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Current stack count stored as 32-bit unsigned int.",
+      "status": "unverified_3_29_3c",
+      "notes": "Current stack count stored as 32-bit unsigned int. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9160,8 +9160,8 @@
       "struct": "Stack",
       "offset": "0x10",
       "type": "StackStatic*",
-      "status": "static_verified",
-      "notes": "Pointer to StackStatic definition.",
+      "status": "unverified_3_29_3c",
+      "notes": "Pointer to StackStatic definition. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9169,8 +9169,8 @@
       "struct": "StackStatic",
       "offset": "0x20",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "CurrencyTab max stack size (CurrencyItems.CurrencyTab_StackSize).",
+      "status": "unverified_3_29_3c",
+      "notes": "CurrencyTab max stack size (CurrencyItems.CurrencyTab_StackSize). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9178,8 +9178,8 @@
       "struct": "StackStatic",
       "offset": "0x24",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Special inventory type 0x13 max stack size.",
+      "status": "unverified_3_29_3c",
+      "notes": "Special inventory type 0x13 max stack size. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9187,8 +9187,8 @@
       "struct": "StackStatic",
       "offset": "0x28",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Standard inventory max stack size (CurrencyItems.StackSize / .it max_stack_size).",
+      "status": "unverified_3_29_3c",
+      "notes": "Standard inventory max stack size (CurrencyItems.StackSize / .it max_stack_size). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9196,8 +9196,8 @@
       "struct": "InventoryItemView",
       "offset": "0x588",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Unscaled item grid cell side in pixels (source of truth for compact socket anti-double-scaling).",
+      "status": "unverified_3_29_3c",
+      "notes": "Unscaled item grid cell side in pixels (source of truth for compact socket anti-double-scaling). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9205,8 +9205,8 @@
       "struct": "InventoryItemView",
       "offset": "0x578",
       "type": "SocketOverlay*",
-      "status": "static_verified",
-      "notes": "Child SocketOverlay pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Child SocketOverlay pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9214,8 +9214,8 @@
       "struct": "ItemView",
       "offset": "0x35c",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Unscaled cell side in pixels on non-inventory ItemView.",
+      "status": "unverified_3_29_3c",
+      "notes": "Unscaled cell side in pixels on non-inventory ItemView. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9223,8 +9223,8 @@
       "struct": "ItemView",
       "offset": "0x360",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Item grid width in cells.",
+      "status": "unverified_3_29_3c",
+      "notes": "Item grid width in cells. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9232,8 +9232,8 @@
       "struct": "ItemView",
       "offset": "0x364",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Item grid height in cells.",
+      "status": "unverified_3_29_3c",
+      "notes": "Item grid height in cells. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9241,8 +9241,8 @@
       "struct": "ItemView",
       "offset": "0x370",
       "type": "SocketOverlay*",
-      "status": "static_verified",
-      "notes": "Child SocketOverlay pointer on ItemView.",
+      "status": "unverified_3_29_3c",
+      "notes": "Child SocketOverlay pointer on ItemView. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9250,8 +9250,8 @@
       "struct": "SocketOverlay",
       "offset": "0x420",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Number of socket columns in serpentine layout (default BaseStatic.width).",
+      "status": "unverified_3_29_3c",
+      "notes": "Number of socket columns in serpentine layout (default BaseStatic.width). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9259,8 +9259,8 @@
       "struct": "SocketOverlay",
       "offset": "0x424",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Socket layout step & icon scale base (default 78.0f * UI zoom).",
+      "status": "unverified_3_29_3c",
+      "notes": "Socket layout step & icon scale base (default 78.0f * UI zoom). (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9268,8 +9268,8 @@
       "struct": "SocketOverlay",
       "offset": "0x430",
       "type": "Entity*",
-      "status": "static_verified",
-      "notes": "Item Entity pointer bound to this SocketOverlay.",
+      "status": "unverified_3_29_3c",
+      "notes": "Item Entity pointer bound to this SocketOverlay. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9277,8 +9277,8 @@
       "struct": "SocketOverlay",
       "offset": "0x438",
       "type": "SocketsComponent*",
-      "status": "static_verified",
-      "notes": "Item SocketsComponent pointer.",
+      "status": "unverified_3_29_3c",
+      "notes": "Item SocketsComponent pointer. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9286,8 +9286,8 @@
       "struct": "SocketElement",
       "offset": "0x280",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Per-element scaled cell side written by SocketElement::SetSize.",
+      "status": "unverified_3_29_3c",
+      "notes": "Per-element scaled cell side written by SocketElement::SetSize. (Unverified on 3.29.3c; verified on 3.29.3d.)",
       "source": "Phase 5 RE #162/#163"
     },
     {
@@ -9295,8 +9295,8 @@
       "struct": "Player",
       "offset": "0x188",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Item-allocation key matching WorldItem+0x40 (Player::Deserialise 0x141e84383).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Item-allocation key matching WorldItem+0x40 (Player::Deserialise 0x141e84383). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9304,8 +9304,8 @@
       "struct": "Player",
       "offset": "0x1b8",
       "type": "std::vector<PackedFlagBlock>",
-      "status": "static_verified",
-      "notes": "Sorted 9-byte packed QuestFlags.dat bitset blocks {u8 block_index, unaligned u64 bitmask} (ReadFlagSet 0x141e89be0, FlagSet::HasFlag 0x14012ae40).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Sorted 9-byte packed QuestFlags.dat bitset blocks {u8 block_index, unaligned u64 bitmask} (ReadFlagSet 0x141e89be0, FlagSet::HasFlag 0x14012ae40). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9313,8 +9313,8 @@
       "struct": "Player",
       "offset": "0x1d0",
       "type": "std::vector<PackedFlagBlock>",
-      "status": "static_verified",
-      "notes": "Sorted 9-byte packed LeagueQuestFlags bitset blocks {u8 block_index, unaligned u64 bitmask} (bit = id - 1; ReadFlagSet 0x141e89be0).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Sorted 9-byte packed LeagueQuestFlags bitset blocks {u8 block_index, unaligned u64 bitmask} (bit = id - 1; ReadFlagSet 0x141e89be0). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9322,8 +9322,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x44",
       "type": "uint32_t",
-      "status": "static_verified",
-      "notes": "Allocation duration in milliseconds (bit 31 cleared via btr in WorldItem::SetAlloc 0x141ea7e50).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Allocation duration in milliseconds (bit 31 cleared via btr in WorldItem::SetAlloc 0x141ea7e50). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9331,8 +9331,8 @@
       "struct": "WorldItemComponent",
       "offset": "0x52",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when item is permanently allocated (WorldItem::SetAlloc 0x141ea7e84).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when item is permanently allocated (WorldItem::SetAlloc 0x141ea7e84). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9340,8 +9340,8 @@
       "struct": "Life",
       "offset": "0x178",
       "type": "LifePool",
-      "status": "static_verified",
-      "notes": "Base offset of the life (HP) pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Base offset of the life (HP) pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9349,8 +9349,8 @@
       "struct": "Life",
       "offset": "0x1c8",
       "type": "LifePool",
-      "status": "static_verified",
-      "notes": "Base offset of the mana pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Base offset of the mana pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9358,8 +9358,8 @@
       "struct": "Life",
       "offset": "0x210",
       "type": "LifePool",
-      "status": "static_verified",
-      "notes": "Base offset of the energy shield pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Base offset of the energy shield pool struct (Life::ctor 0x141e6de70 / Life::Deserialise 0x141e72890). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9367,8 +9367,8 @@
       "struct": "Life",
       "offset": "0x188",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Flat life reserved (hp_pool+0x10; LifePool::Deserialise 0x141e72410).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Flat life reserved (hp_pool+0x10; LifePool::Deserialise 0x141e72410). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9376,8 +9376,8 @@
       "struct": "Life",
       "offset": "0x18c",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Percent life reserved in 1/100% (10000 = 100%, hp_pool+0x14; wire i16 sign-extended to int32_t).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Percent life reserved in 1/100% (10000 = 100%, hp_pool+0x14; wire i16 sign-extended to int32_t). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9385,8 +9385,8 @@
       "struct": "Life",
       "offset": "0x1b8",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Life pool recharge delay remaining in seconds (hp_pool+0x40).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Life pool recharge delay remaining in seconds (hp_pool+0x40). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9394,8 +9394,8 @@
       "struct": "Life",
       "offset": "0x1d8",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Flat mana reserved (mana_pool+0x10; LifePool::Deserialise 0x141e72410).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Flat mana reserved (mana_pool+0x10; LifePool::Deserialise 0x141e72410). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9403,8 +9403,8 @@
       "struct": "Life",
       "offset": "0x1dc",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Percent mana reserved in 1/100% (10000 = 100%, mana_pool+0x14; wire i16 sign-extended to int32_t).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Percent mana reserved in 1/100% (10000 = 100%, mana_pool+0x14; wire i16 sign-extended to int32_t). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9412,8 +9412,8 @@
       "struct": "Life",
       "offset": "0x208",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Mana pool recharge delay remaining in seconds (mana_pool+0x40).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Mana pool recharge delay remaining in seconds (mana_pool+0x40). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9421,8 +9421,8 @@
       "struct": "Life",
       "offset": "0x220",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Flat energy shield reserved (es_pool+0x10; LifePool::Deserialise 0x141e72410).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Flat energy shield reserved (es_pool+0x10; LifePool::Deserialise 0x141e72410). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9430,8 +9430,8 @@
       "struct": "Life",
       "offset": "0x224",
       "type": "int32_t",
-      "status": "static_verified",
-      "notes": "Percent energy shield reserved in 1/100% (10000 = 100%, es_pool+0x14; wire i16 sign-extended to int32_t).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Percent energy shield reserved in 1/100% (10000 = 100%, es_pool+0x14; wire i16 sign-extended to int32_t). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9439,8 +9439,8 @@
       "struct": "Life",
       "offset": "0x250",
       "type": "float",
-      "status": "static_verified",
-      "notes": "Energy shield recharge delay remaining in seconds (es_pool+0x40; ticked in 0x141e718c0, reset in 0x141e72380).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Energy shield recharge delay remaining in seconds (es_pool+0x40; ticked in 0x141e718c0, reset in 0x141e72380). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9448,8 +9448,8 @@
       "struct": "Life",
       "offset": "0x26a",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when corpse is usable (Life+0x26a, wire flag bit 0).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when corpse is usable (Life+0x26a, wire flag bit 0). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9457,8 +9457,8 @@
       "struct": "Life",
       "offset": "0x26b",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Non-zero when corpse sinking is prevented (Life+0x26b, wire flag bit 1).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero when corpse sinking is prevented (Life+0x26b, wire flag bit 1). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9466,8 +9466,8 @@
       "struct": "InstanceClient",
       "offset": "0xc298",
       "type": "InstanceDetails*",
-      "status": "static_verified",
-      "notes": "Persisted InstanceDetails* populated in InstanceClient::ctor (0x14214b4a0, read at 0x14214da99).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Persisted InstanceDetails* populated in InstanceClient::ctor (0x14214b4a0, read at 0x14214da99). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     },
     {
@@ -9475,8 +9475,8 @@
       "struct": "InstanceDetails",
       "offset": "0x84",
       "type": "uint8_t",
-      "status": "static_verified",
-      "notes": "Area transition type from ConnectInstance 0x27+0x89 (0=Exit/Login, 1=TownPortal, 2=Waypoint, 4=HideoutReturn, 5=MapPortal, 7=Special).",
+      "status": "code_shared_3_29_3c",
+      "notes": "Area transition type from ConnectInstance 0x27+0x89 (0=Exit/Login, 1=TownPortal, 2=Waypoint, 4=HideoutReturn, 5=MapPortal, 7=Special). (Struct layout shared with 3.29.3d code.)",
       "source": "LECE 1.3.0 / LocalExile PR #1732 RE"
     }
   ],

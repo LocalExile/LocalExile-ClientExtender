@@ -13,6 +13,9 @@ Win64 Path of Exile executable using four deterministic strategies:
   3. Import slot symbols (3): PE32+ Import Directory / IAT (dll, name) lookup.
   4. Constant .rdata data (geal.precedence_table, 1): unique 32-byte constant scan.
 
+Struct offsets are not derived by this tool. They are retained only from a
+catalog that already covers the target executable SHA-256.
+
 Usage:
     # Self-verify 455/455 (100%) exact resolution on 3.29.3d Game.exe:
     python3 scripts/port-address-library.py \\
@@ -1122,8 +1125,27 @@ def build_output_json(
     existing_out_doc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     out = json.loads(json.dumps(source_doc))
-    if game_version:
-        out["gameVersion"] = game_version
+    # A symbol port covers exactly one executable. A sibling build can share
+    # its version string and even have different addresses in the same table.
+    target_doc = None
+    prev = {}
+    for doc in (existing_out_doc, source_doc):
+        if doc is not None:
+            prev = next((b for b in doc["builds"] if b["executableSha256"] == dst_img.sha256), {})
+            if prev:
+                target_doc = doc
+                break
+    if prev and build_number is not None and build_number != prev["buildNumber"]:
+        raise ValueError(f"Target executable matches build {prev['buildNumber']}, not {build_number}")
+    if build_number is None:
+        if not prev:
+            raise ValueError("Target executable has no known build record; supply --build-number")
+        build_number = prev["buildNumber"]
+
+    out["gameVersion"] = game_version or (target_doc or source_doc)["gameVersion"]
+    out["offsets"] = target_doc["offsets"] if target_doc is not None else []
+    if target_doc is not None:
+        out["constants"] = target_doc["constants"]
 
     res_map = {r.name: r for r in results}
     app_global_res = res_map.get("network.app_global")
@@ -1133,25 +1155,18 @@ def build_output_json(
         else None
     )
 
-    if existing_out_doc is not None and build_number is None:
-        out["builds"] = existing_out_doc["builds"]
-    elif build_number is not None:
-        prev = next(
-            (b for b in (existing_out_doc or {}).get("builds", []) if b.get("buildNumber") == build_number),
-            {},
-        )
-        out["builds"] = [
-            {
-                "buildNumber": build_number,
-                "label": label or prev.get("label") or f"ported build {build_number}",
-                "executableSha256": dst_img.sha256,
-                "executableSize": dst_img.size,
-                "steamIndexSha256": prev.get("steamIndexSha256"),
-                "peTimeDateStamp": f"0x{dst_img.time_date_stamp:08x}",
-                "appGlobalRva": app_global_rva_hex or prev.get("appGlobalRva"),
-                "source": prev.get("source") or f"scripts/port-address-library.py ({dst_img.path.name})",
-            }
-        ]
+    out["builds"] = [
+        {
+            "buildNumber": build_number,
+            "label": label or prev.get("label") or f"ported build {build_number}",
+            "executableSha256": dst_img.sha256,
+            "executableSize": dst_img.size,
+            "steamIndexSha256": prev.get("steamIndexSha256"),
+            "peTimeDateStamp": f"0x{dst_img.time_date_stamp:08x}",
+            "appGlobalRva": app_global_rva_hex or prev.get("appGlobalRva"),
+            "source": prev.get("source") or f"scripts/port-address-library.py ({dst_img.path.name})",
+        }
+    ]
 
     image_base = int(out["imageBase"], 16)
 
@@ -1180,7 +1195,7 @@ def main() -> int:
     parser.add_argument("--target-exe", type=Path, help="Target Win64 executable to port symbols into.")
     parser.add_argument("--out", type=Path, help="Output ported address library JSON path.")
     parser.add_argument("--game-version", type=str, help="Override output gameVersion (e.g. 3.29.3c).")
-    parser.add_argument("--build-number", type=int, help="Optional target buildNumber metadata.")
+    parser.add_argument("--build-number", type=int, help="Target build number (required for an uncataloged executable).")
     parser.add_argument("--label", type=str, help="Optional target build label metadata.")
     parser.add_argument(
         "--verify-self",
@@ -1240,15 +1255,18 @@ def main() -> int:
         return 0
 
     existing_out = json.loads(args.out.read_text(encoding="utf-8")) if args.out.exists() else None
-    out_doc = build_output_json(
-        source_doc,
-        results,
-        dst_img,
-        game_version=args.game_version,
-        build_number=args.build_number,
-        label=args.label,
-        existing_out_doc=existing_out,
-    )
+    try:
+        out_doc = build_output_json(
+            source_doc,
+            results,
+            dst_img,
+            game_version=args.game_version,
+            build_number=args.build_number,
+            label=args.label,
+            existing_out_doc=existing_out,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out_doc, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
     print(f"Wrote ported address library to {args.out} ({resolved}/{total} resolved).")
