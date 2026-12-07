@@ -134,7 +134,6 @@ begin Frame
 				id = pattern_textbox;
 				location = 0, 28;
 				size = $inner, 38;
-				max_length = 256;
 				font = Fonts.Normal;
 				foreground_colour = rgb( 245, 245, 245 );
 				background_colour = argb( 230, 8, 9, 13 );
@@ -163,7 +162,6 @@ begin Frame
 				id = max_rolls_textbox;
 				location = 0, 28;
 				size = 160, 38;
-				max_length = 6;
 				font = Fonts.Normal;
 				foreground_colour = rgb( 245, 245, 245 );
 				background_colour = argb( 230, 8, 9, 13 );
@@ -175,7 +173,6 @@ begin Frame
 				id = case_insensitive_checkbox;
 				location = 188, 30;
 				size = 210, 34;
-				checked = true;
 				text = "Ignore Case";
 			end
 
@@ -183,7 +180,6 @@ begin Frame
 				id = match_all_lines_checkbox;
 				location = 412, 30;
 				size = 220, 34;
-				checked = false;
 				text = "Match Full Card";
 			end
 		end

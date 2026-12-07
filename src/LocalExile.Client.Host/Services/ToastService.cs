@@ -14,6 +14,9 @@ public sealed class ToastService : IToastService, IDisposable
     public const string OverlayVirtualPath = "Metadata/UI/Mods/NativeMods/ToastOverlay.ui";
 
     private const int MaxSupportedSlots = 8;
+    private const int DefaultMaxVisibleToasts = 5;
+    private const float CardHeight = 88f; // title line + two body lines; a wrapped body overlapped the title at 62
+    private const float CardStride = 94f;
 
     private sealed class ActiveToastState
     {
@@ -33,16 +36,19 @@ public sealed class ToastService : IToastService, IDisposable
     private readonly FileOverlayService _files;
     private readonly ScreensService _screens;
     private readonly Lock _gate = new();
+    private readonly Lock _mountGate = new(); // not _gate: SyncOverlayVisuals takes _gate through ActiveToasts
     private readonly List<ActiveToastState> _active = [];
     private readonly Queue<ActiveToastState> _queue = new();
     private readonly IDisposable _overlayRegistration;
     private readonly List<Action> _dismissDetaches = [];
     private ISlotAttachment? _slotAttachment;
     private IUiWindow? _fallbackWindow;
+    private nint _fallbackRoot;
     private IUiControl? _wiredDismissRoot;
-    private float _mountedSlotHeight;
     private long _nextToastId;
-    private int _maxVisibleToasts = 5;
+    private int _maxVisibleToasts = DefaultMaxVisibleToasts;
+    private int _mountedCards = DefaultMaxVisibleToasts;
+    private bool _remountPending;
     private TimeSpan _defaultDuration = TimeSpan.FromSeconds(4);
     private bool _disposed;
 
@@ -86,10 +92,26 @@ public sealed class ToastService : IToastService, IDisposable
         set
         {
             int clamped = Math.Clamp(value, 1, MaxSupportedSlots);
-            Volatile.Write(ref _maxVisibleToasts, clamped);
+            int previous = Interlocked.Exchange(ref _maxVisibleToasts, clamped);
             lock (_gate)
             {
+                if (_active.Count > clamped)
+                {
+                    // The excess goes back to the front of the queue, so it is shown next instead of expiring unseen.
+                    List<ActiveToastState> pending = _active.GetRange(clamped, _active.Count - clamped);
+                    _active.RemoveRange(clamped, pending.Count);
+                    pending.AddRange(_queue);
+                    _queue.Clear();
+                    pending.ForEach(_queue.Enqueue);
+                }
+
                 PromoteQueuedLocked();
+            }
+
+            if (previous != clamped)
+            {
+                // Tick remounts the overlay at the new height on the game thread.
+                Volatile.Write(ref _remountPending, true);
             }
 
             SyncOverlayVisuals();
@@ -258,15 +280,16 @@ public sealed class ToastService : IToastService, IDisposable
     /// <summary>Advances toast countdown timers on the game thread and promotes queued toasts as active ones expire.</summary>
     public void Tick(float deltaSeconds)
     {
-        if (_disposed || deltaSeconds <= 0f)
+        if (_disposed)
         {
             return;
         }
 
         bool changed = false;
+        bool hasActive;
         lock (_gate)
         {
-            for (int i = _active.Count - 1; i >= 0; i--)
+            for (int i = _active.Count - 1; deltaSeconds > 0f && i >= 0; i--)
             {
                 _active[i].RemainingSeconds -= deltaSeconds;
                 if (_active[i].RemainingSeconds <= 0f)
@@ -279,6 +302,36 @@ public sealed class ToastService : IToastService, IDisposable
             if (changed)
             {
                 PromoteQueuedLocked();
+            }
+
+            hasActive = _active.Count > 0;
+        }
+
+        if (Interlocked.Exchange(ref _remountPending, false))
+        {
+            lock (_mountGate)
+            {
+                if (_slotAttachment is not null || _fallbackWindow is not null)
+                {
+                    TeardownOverlayLocked();
+                    if (hasActive)
+                    {
+                        EnsureOverlayMountedLocked();
+                    }
+
+                    changed = true;
+                }
+            }
+        }
+
+        if (!changed && hasActive)
+        {
+            lock (_mountGate)
+            {
+                if (!ReferenceEquals(_wiredDismissRoot, OverlayControl))
+                {
+                    changed = true;
+                }
             }
         }
 
@@ -300,41 +353,67 @@ public sealed class ToastService : IToastService, IDisposable
         }
     }
 
-    private void EnsureOverlayMounted(float desiredHeight)
+    private void EnsureOverlayMounted()
+    {
+        // Serialised so concurrent Show calls and the Tick remount can't register the slot twice.
+        lock (_mountGate)
+        {
+            EnsureOverlayMountedLocked();
+        }
+    }
+
+    private void EnsureOverlayMountedLocked()
     {
         if (_disposed)
         {
             return;
         }
 
+        ForgetStaleOverlayLocked();
         if (_slotAttachment is null)
         {
+            int cards = MaxVisibleToasts;
+            Volatile.Write(ref _mountedCards, cards);
+            Volatile.Write(ref _remountPending, false);
             _slotAttachment = _screens.RegisterSlot(
                 ScreenSlot.HudTopRight,
                 "nativemods_toasts",
                 OverlayVirtualPath,
-                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: desiredHeight, Spacing: 8f));
-            _mountedSlotHeight = desiredHeight;
+                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: OverlayHeight(cards), Spacing: 8f));
         }
         else
         {
-            _mountedSlotHeight = desiredHeight;
-            _screens.UpdateSlotSize(_slotAttachment, 360f, desiredHeight);
+            // If neither the slot control nor an open fallback window is currently mounted (e.g. just detached
+            // by a pre-Tick InGameUI zone transition), adopt any pending MaxVisibleToasts change immediately
+            // so the fresh mount already uses the new height and the next Tick won't remount it a second time.
+            bool hasLiveOverlay = _slotAttachment.Control is not null || _fallbackWindow is { IsOpen: true };
+            if (!hasLiveOverlay && Interlocked.Exchange(ref _remountPending, false))
+            {
+                Volatile.Write(ref _mountedCards, MaxVisibleToasts);
+            }
+
+            // Unconditionally sync slot attachments so pre-Tick InGameUI zone transitions remount onto the
+            // fresh InGameUI even when overlay height is unchanged.
+            _screens.UpdateSlotSize(_slotAttachment, 360f, OverlayHeight(Volatile.Read(ref _mountedCards)));
         }
 
         if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))
         {
-            _fallbackWindow = _ui.Load(OverlayVirtualPath, "nativemods_toasts_overlay");
+            // Into the active root by handle, not Load (which uses the shim's last captured root), so
+            // ForgetStaleOverlay checks the parent the window really has.
+            nint uiRoot = _screens.ActiveUiRoot;
+            if (_ui.WrapControl(uiRoot) is { } rootControl)
+            {
+                _fallbackRoot = uiRoot;
+                _fallbackWindow = _ui.CreateWindowInto(rootControl, OverlayVirtualPath, "nativemods_toasts_overlay");
+                _fallbackWindow.SetSize(360f, OverlayHeight(Volatile.Read(ref _mountedCards)));
+            }
         }
         else if (_slotAttachment.Control is not null && _fallbackWindow is { IsOpen: true })
         {
-            _fallbackWindow.Close();
-            _fallbackWindow = null;
+            ReleaseFallbackLocked();
         }
     }
-
-    private void EnsureOverlayMounted() =>
-        EnsureOverlayMounted(Math.Max(62f, Math.Max(1, ActiveToasts.Count) * 68f));
 
     private void SyncOverlayVisuals()
     {
@@ -351,18 +430,28 @@ public sealed class ToastService : IToastService, IDisposable
             return;
         }
 
-        float desiredHeight = Math.Max(62f, snapshot.Length * 68f);
-        EnsureOverlayMounted(desiredHeight);
-
-        IUiControl? root = OverlayControl;
-        if (root is null)
+        IUiControl? root;
+        lock (_mountGate)
         {
-            return;
+            ForgetStaleOverlayLocked();
+            if (_slotAttachment?.Control is not null && _fallbackWindow is { IsOpen: true })
+            {
+                ReleaseFallbackLocked();
+            }
+
+            root = OverlayControl;
+            if (root is null)
+            {
+                DetachDismissButtonsLocked();
+                return;
+            }
+
+            EnsureDismissButtonsWiredLocked(root);
         }
 
-        EnsureDismissButtonsWired(root);
         root.Visible = true;
-        root.SetSize(360f, desiredHeight);
+        int mountedCards = Volatile.Read(ref _mountedCards);
+        float overlayHeight = OverlayHeight(mountedCards);
 
         for (int i = 0; i < MaxSupportedSlots; i++)
         {
@@ -372,11 +461,14 @@ public sealed class ToastService : IToastService, IDisposable
                 continue;
             }
 
-            if (i < snapshot.Length)
+            // Until Tick remounts after MaxVisibleToasts was raised, cards past the mounted height stay hidden.
+            if (i < snapshot.Length && i < mountedCards)
             {
                 ToastMessage toast = snapshot[i];
                 card.Visible = true;
-                card.SetPosition(0f, i * 68f);
+                // SetPosition places a card by its offset from the overlay's centre, not by its top-left corner.
+                // The labels inside a card keep their top-left .ui locations (checked in game).
+                card.SetPosition(0f, (i * CardStride) - ((overlayHeight - CardHeight) / 2f));
                 if (card.Find<ILabel>("title") is { } titleLabel)
                 {
                     titleLabel.Text = toast.Title;
@@ -395,14 +487,14 @@ public sealed class ToastService : IToastService, IDisposable
         }
     }
 
-    private void EnsureDismissButtonsWired(IUiControl root)
+    private void EnsureDismissButtonsWiredLocked(IUiControl root)
     {
         if (ReferenceEquals(_wiredDismissRoot, root))
         {
             return;
         }
 
-        DetachDismissButtons();
+        DetachDismissButtonsLocked();
         _wiredDismissRoot = root;
 
         for (int i = 0; i < MaxSupportedSlots; i++)
@@ -433,7 +525,7 @@ public sealed class ToastService : IToastService, IDisposable
         }
     }
 
-    private void DetachDismissButtons()
+    private void DetachDismissButtonsLocked()
     {
         foreach (Action detach in _dismissDetaches)
         {
@@ -447,17 +539,67 @@ public sealed class ToastService : IToastService, IDisposable
 
     private void TeardownOverlay()
     {
-        DetachDismissButtons();
+        lock (_mountGate)
+        {
+            TeardownOverlayLocked();
+        }
+    }
+
+    private void TeardownOverlayLocked()
+    {
+        ForgetStaleOverlayLocked();
+        DetachDismissButtonsLocked();
         _slotAttachment?.Dispose();
         _slotAttachment = null;
-        _mountedSlotHeight = 0f;
-        if (_fallbackWindow is { IsOpen: true })
-        {
-            _fallbackWindow.Close();
-        }
-
-        _fallbackWindow = null;
+        ReleaseFallbackLocked();
     }
+
+    /// <summary>
+    /// Destroys the live fallback natively (ui_destroy_control also drops it from the shim's window cache). A copy only
+    /// hidden in the in-game root keeps the HUD slot overlay from being drawn (seen in game).
+    /// </summary>
+    private void ReleaseFallbackLocked()
+    {
+        if (_fallbackWindow is not null)
+        {
+            if (ReferenceEquals(_wiredDismissRoot, _fallbackWindow))
+            {
+                DetachDismissButtonsLocked();
+            }
+
+            _fallbackWindow.Close();
+            _fallbackWindow = null;
+            _fallbackRoot = nint.Zero;
+        }
+    }
+
+    /// <summary>
+    /// Drops overlay handles whose native parent the game has torn down, without touching them: the slot when the
+    /// InGameUI was rebuilt (leaving the game for character select), the fallback when it is no longer a child of the
+    /// active UI root. Events such as disconnect or a screen change can show or clear a toast before
+    /// ScreensService.Tick notices.
+    /// </summary>
+    private void ForgetStaleOverlayLocked()
+    {
+        _screens.SyncInGameUiHandle();
+        if (_fallbackWindow is UiWindowNode fallback
+            && !_screens.IsChildOfActiveUiRoot(_fallbackRoot, fallback, fallback.Find("toast_0") as UiControlNode))
+        {
+            // shortcut: a fallback whose old root is still alive stays there hidden or showing its last toasts; the
+            // game destroys pre-game roots on a screen change, so it isn't drawn again.
+            if (ReferenceEquals(_wiredDismissRoot, fallback))
+            {
+                DetachDismissButtonsLocked();
+            }
+
+            ScreensService.ForgetNativeWindow(fallback);
+            _fallbackWindow = null;
+            _fallbackRoot = nint.Zero;
+        }
+    }
+
+    /// <summary>Height of an overlay that fits <paramref name="cards"/> cards, with no gap below the last one.</summary>
+    internal static float OverlayHeight(int cards) => (cards * CardStride) - (CardStride - CardHeight);
 
     private static string GetSeverityColor(ToastSeverity severity) => severity switch
     {
@@ -476,15 +618,17 @@ public sealed class ToastService : IToastService, IDisposable
         sb.AppendLine("<DEFINITIONS>");
         sb.AppendLine();
         sb.AppendLine("begin Frame");
-        sb.AppendLine("  id = nativemods_toasts_root;");
-        sb.AppendLine("  size = 360, 544;");
+        // No id on the root: a parent can still hold an earlier copy we only forgot (an old root still alive) when the
+        // shim loads the overlay again after a cache flush. A second root id there fails the load ("already exists"),
+        // and on a failed load the game destroys every child of the parent, which crashes the client later.
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  size = 360, {OverlayHeight(DefaultMaxVisibleToasts)};"));
         sb.AppendLine("  visible = false;");
         for (int i = 0; i < MaxSupportedSlots; i++)
         {
             sb.AppendLine("  begin Frame");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    id = toast_{i};"));
-            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 0, {i * 68};"));
-            sb.AppendLine("    size = 360, 62;");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 0, {i * CardStride};"));
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    size = 360, {CardHeight};"));
             sb.AppendLine("    background_colour = argb( 235, 18, 18, 22 );");
             sb.AppendLine("    pixel_border_colour = argb( 220, 120, 105, 80 );");
             sb.AppendLine("    visible = false;");
@@ -506,8 +650,8 @@ public sealed class ToastService : IToastService, IDisposable
             sb.AppendLine("    end");
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = body;");
-            sb.AppendLine("      location = 10, 30;");
-            sb.AppendLine("      size = 340, 26;");
+            sb.AppendLine("      location = 10, 34;");
+            sb.AppendLine("      size = 340, 48;");
             sb.AppendLine("      auto_size = false;");
             sb.AppendLine("      text_align = MiddleLeft;");
             sb.AppendLine("      font = Fonts.Normal;");

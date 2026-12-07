@@ -139,6 +139,23 @@ public static class SlotFlowLayoutEngine
         _ => new SlotLayoutSpec(OriginX: 0f, OriginY: 0f, MaxSpan: 426f, DefaultItemWidth: 220f, DefaultItemHeight: 48f, IsVertical: true),
     };
 
+    /// <summary>Width of the HUD the <see cref="ScreenSlot.HudTopRight"/> spec is laid out on.</summary>
+    public const float HudLayoutWidth = 2560f;
+
+    /// <summary>
+    /// Returns the <c>SetPosition</c> offset that puts a HUD control's top-left corner at <paramref name="rect"/>.
+    /// The game positions a control by its offset from where its layout centres it, and the live HUD is as wide as
+    /// the window's aspect (2844 at 16:9), so the rect keeps its distance from the right edge. It assumes the live HUD
+    /// is 1600 high at every aspect, so the Y term is a plain difference.
+    /// </summary>
+    /// <param name="rect">Target rect on the <see cref="HudLayoutWidth"/>-wide HUD.</param>
+    /// <param name="centred">The control's live rect at offset (0, 0).</param>
+    public static (float X, float Y) HudOffset(UiRect rect, UiRect centred)
+    {
+        float liveWidth = 2f * (centred.X + (centred.Width / 2f));
+        return (rect.X + (liveWidth - HudLayoutWidth) - centred.X, rect.Y - centred.Y);
+    }
+
     /// <summary>Computes non-overlapping rectangles for all ordered items in a slot, wrapping cleanly whenever <see cref="SlotLayoutSpec.MaxSpan"/> is exceeded.</summary>
     public static UiRect[] ComputeRects(SlotLayoutSpec spec, ReadOnlySpan<SlotFlowItem> items)
     {
@@ -248,6 +265,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         public Action? ButtonClickCallback { get; }
         public IDisposable? GeneratedOverlay { get; }
         public bool IsRawAttachment => RawParentHandle != nint.Zero;
+        public bool MeasureFailed { get; set; }
         public bool AttachedInGame { get; internal set; }
         public int Order => Options.Order;
         public bool IsAttached { get; internal set; }
@@ -395,6 +413,7 @@ public sealed class ScreensService : IScreensService, IDisposable
     private readonly INativeBridge _bridge;
     private readonly UiService _ui;
     private readonly FileOverlayService _files;
+    private readonly Action<string, string, string>? _log;
     private TooltipService? _tooltips;
     private readonly Lock _gate = new();
     private readonly List<ManagedSlotAttachment> _slotAttachments = [];
@@ -413,11 +432,12 @@ public sealed class ScreensService : IScreensService, IDisposable
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="ScreensService"/>.</summary>
-    public ScreensService(INativeBridge bridge, UiService ui, FileOverlayService files)
+    public ScreensService(INativeBridge bridge, UiService ui, FileOverlayService files, Action<string, string, string>? log = null)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _files = files ?? throw new ArgumentNullException(nameof(files));
+        _log = log;
         _leagueFillSub = _bridge.RegisterLeagueOverlayFilledCallback(HandleLeagueOverlayFilled);
     }
 
@@ -648,6 +668,9 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         using IDisposable? snapshot = _bridge.BeginScreensSnapshot();
 
+        // Before PreGameScreenChanged: its handlers must not reach slot controls the old InGameUI took down with it.
+        SyncInGameUiHandle();
+
         PreGameScreen nextScreen = _bridge.GetPreGameScreen();
         if (nextScreen != _currentPreGameScreen)
         {
@@ -672,9 +695,6 @@ public sealed class ScreensService : IScreensService, IDisposable
                 SyncSlotAttachments(ScreenSlot.CreateCharacterBar);
             }
         }
-
-        // Detect InGameUI pointer rebuild across zone transitions (InGameState::Leave -> Enter).
-        SyncInGameUiHandle();
 
         GamePanel nextPanels = _bridge.GetActivePanels();
         if (nextPanels != _activePanels)
@@ -731,6 +751,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             PreGameScreen prev = _currentPreGameScreen;
             _currentPreGameScreen = PreGameScreen.LeagueOverlay;
+            SyncInGameUiHandle();
             PreGameScreenChanged?.Invoke(new PreGameScreenChangedEventArgs(prev, PreGameScreen.LeagueOverlay));
         }
 
@@ -941,11 +962,12 @@ public sealed class ScreensService : IScreensService, IDisposable
                 item.ComputedRect = rect;
                 if (item.Control is not null)
                 {
-                    item.Control.SetPosition(rect.X, rect.Y);
                     if (rect.Width > 0f && rect.Height > 0f)
                     {
                         item.Control.SetSize(rect.Width, rect.Height);
                     }
+
+                    Place(item.Control, item, rect);
                 }
             }
         }
@@ -982,11 +1004,12 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         string winId = $"__slot_{attachment.Slot}_{SanitizeControlId(attachment.Id)}_{attachment.Sequence}";
         IUiWindow win = _ui.CreateWindowInto(parent, attachment.VirtualUiPath, winId);
-        win.SetPosition(rect.X, rect.Y);
         if (rect.Width > 0f && rect.Height > 0f)
         {
             win.SetSize(rect.Width, rect.Height);
         }
+
+        Place(win, attachment, rect);
 
         IButton? button = attachment.ButtonClickCallback is not null ? win.Find<IButton>("btn") : null;
         if (attachment.ButtonClickCallback is not null && button is not null)
@@ -1012,6 +1035,36 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.RaiseMounted(win);
     }
 
+    private void Place(IUiControl control, ManagedSlotAttachment attachment, UiRect rect)
+    {
+        // shortcut: only the HUD slot is measured; the panel slots keep their old placement until checked in game.
+        // The offset is measured on mount and on minimap/panel toggles only; a window resize or UI-scale change keeps
+        // the old offset until the next zone change, because the host has no resize event.
+        // Raw AttachToControl attachments also use HudTopRight but keep the caller's x, y.
+        if (attachment.Slot == ScreenSlot.HudTopRight && !attachment.IsRawAttachment
+            && control is UiControlNode { NativeControlHandle: not 0 } node)
+        {
+            control.SetPosition(0f, 0f);
+            _bridge.UpdateNativeUiLayout(node.NativeControlHandle);
+            if (_bridge.TryGetNativeUiRect(node.NativeControlHandle, out UiRect centred) && centred.Width > 0f)
+            {
+                (float x, float y) = SlotFlowLayoutEngine.HudOffset(rect, centred);
+                control.SetPosition(x, y);
+                attachment.MeasureFailed = false;
+                return;
+            }
+
+            // Logged once per failure streak, not on every relayout.
+            if (!attachment.MeasureFailed)
+            {
+                attachment.MeasureFailed = true;
+                _log?.Invoke("WARN", "screens", $"Could not measure HUD attachment '{attachment.Id}'; placing it at ({rect.X}, {rect.Y}), which may be off-screen.");
+            }
+        }
+
+        control.SetPosition(rect.X, rect.Y);
+    }
+
     private static void UnmountAttachment(ManagedSlotAttachment attachment, bool destroyNative)
     {
         bool wasAttached = attachment.IsAttached;
@@ -1027,13 +1080,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             else
             {
                 // Native parent was already torn down by InGameState::Leave — avoid double-freeing stale native pointers.
-                win.NativeControlHandle = nint.Zero;
-                foreach (UiControlNode child in win.MutableChildren)
-                {
-                    ClearNativeHandlesRecursive(child);
-                }
-
-                win.Close();
+                ForgetNativeWindow(win);
             }
         }
 
@@ -1048,6 +1095,39 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
     }
 
+    /// <summary>Closes <paramref name="win"/> without any native call, for a window whose native parent is gone.</summary>
+    internal static void ForgetNativeWindow(UiWindowNode win)
+    {
+        ClearNativeHandlesRecursive(win);
+        win.Close();
+    }
+
+    /// <summary>The game's active UI root (the current screen's root control), or zero.</summary>
+    internal nint ActiveUiRoot => _bridge.GetNativeUiRoot();
+
+    /// <summary>
+    /// True when <paramref name="root"/> is still the active UI root and <paramref name="control"/> is one of its
+    /// children, with <paramref name="marker"/> still its native child. Only live controls are queried, so a control
+    /// freed with an old root is never dereferenced; the marker tells our control from a stock one reallocated at its
+    /// address.
+    /// </summary>
+    internal bool IsChildOfActiveUiRoot(nint root, UiControlNode control, UiControlNode? marker)
+    {
+        if (root == nint.Zero || root != ActiveUiRoot)
+        {
+            return false;
+        }
+
+        nint handle = control.NativeControlHandle;
+        if (handle == nint.Zero)
+        {
+            return true;
+        }
+
+        return _bridge.GetNativeUiChildren(root).Contains(handle)
+            && (marker is not { NativeControlHandle: not 0 } || _bridge.FindNativeUiChild(handle, marker.Id) == marker.NativeControlHandle);
+    }
+
     private static void ClearNativeHandlesRecursive(UiControlNode node)
     {
         node.NativeControlHandle = nint.Zero;
@@ -1057,14 +1137,24 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
     }
 
-    private void SyncInGameUiHandle()
+    /// <summary>
+    /// Detaches the in-game slot attachments now if the InGameUI pointer changed (rebuilt or gone), so callers between
+    /// two ticks don't reach controls freed with the old one.
+    /// </summary>
+    internal void SyncInGameUiHandle()
     {
         nint inGameUi = _bridge.GetInGameUiHandle();
-        if (inGameUi != _lastInGameUiHandle)
+        lock (_gate)
         {
+            if (inGameUi == _lastInGameUiHandle)
+            {
+                return;
+            }
+
             _lastInGameUiHandle = inGameUi;
-            InvalidateInGameAttachments(inGameUi);
         }
+
+        InvalidateInGameAttachments(inGameUi);
     }
 
     internal void UpdateSlotSize(ISlotAttachment attachment, float width, float height)

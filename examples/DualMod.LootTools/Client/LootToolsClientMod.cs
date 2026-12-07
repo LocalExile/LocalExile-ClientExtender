@@ -14,6 +14,8 @@ namespace DualMod.LootTools.Client;
 /// </summary>
 public sealed class LootToolsClientMod : IClientMod
 {
+    private static readonly string[] RadiusTextBoxIds = ["magnet_radius_textbox", "pickup_radius_textbox", "merge_radius_textbox"];
+
     private IClientContext? _context;
     private IUiWindow? _panelWindow;
     private bool _unloading;
@@ -296,7 +298,17 @@ public sealed class LootToolsClientMod : IClientMod
 
             if (window.Find<ITextBox>("zoom_value_textbox") is { } zoomText)
             {
+                zoomText.MaxLength = 8;
                 zoomText.Submitted += _ => ApplySettingsFromPanel();
+            }
+
+            // Set from code: the game's .ui parser has no max_length property.
+            foreach (string radiusBoxId in RadiusTextBoxIds)
+            {
+                if (window.Find<ITextBox>(radiusBoxId) is { } radiusBox)
+                {
+                    radiusBox.MaxLength = 4;
+                }
             }
 
             SyncPanelControlsFromState();
@@ -1106,15 +1118,12 @@ begin Frame
 	end
 	begin CheckBox
 		id = auto_merge_checkbox;
-		checked = false;
 	end
 	begin CheckBox
 		id = scope_merge_filter_checkbox;
-		checked = false;
 	end
 	begin CheckBox
 		id = zoom_override_checkbox;
-		checked = false;
 	end
 	begin TextBox
 		id = zoom_value_textbox;
