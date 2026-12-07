@@ -191,7 +191,7 @@ public interface IRawMemory
     /// </summary>
     /// <param name="symbolName">Canonical symbol name to hook.</param>
     /// <param name="detourTarget">Function pointer to the detour callback.</param>
-    /// <param name="original">Slot that receives the trampoline (inline) or previous vtable entry; one per live hook.</param>
+    /// <param name="original">Slot that receives the trampoline (inline) or previous vtable entry. A slot serves one live hook at a time; it can be reused after that hook is removed.</param>
     /// <param name="hookType">Hook installation strategy.</param>
     IDisposable InstallHook(
         string symbolName,
@@ -212,7 +212,7 @@ public interface IRawMemory
         uint vtableSlotIndex)
     {
         ArgumentNullException.ThrowIfNull(original);
-        return InstallHook(symbolName, detourTarget, out original.Slot, hookType, vtableSlotIndex);
+        return original.Bind(() => InstallHook(symbolName, detourTarget, out original.Slot, hookType, vtableSlotIndex));
     }
 
     /// <summary>
@@ -226,7 +226,7 @@ public interface IRawMemory
         HookOriginal original)
     {
         ArgumentNullException.ThrowIfNull(original);
-        return InstallVtableHook(vtableAddress, slotIndex, detourTarget, out original.Slot);
+        return original.Bind(() => InstallVtableHook(vtableAddress, slotIndex, detourTarget, out original.Slot));
     }
 
     /// <summary>Installs a shared multi-mod pre/post hook-chain callback on a verified symbol.</summary>

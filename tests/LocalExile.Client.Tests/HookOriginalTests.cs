@@ -143,6 +143,95 @@ public sealed class HookOriginalTests
         Assert.Equal([inline, inlineHook, vtable, vtableHook], tracked);
     }
 
+    [Fact]
+    public void Dispose_WhileHookInstalled_KeepsSlotUntilTheHookIsRemoved()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        IRawMemory raw = new RawMemoryService(null!, bridge);
+        var original = new HookOriginal();
+        IDisposable hook = raw.InstallHook(Symbol, 0x9999, original);
+        nint slot = original.SlotAddress;
+        nint value = original.Value;
+
+        original.Dispose();
+
+        // The detour is still live: its slot must stay allocated and keep the original.
+        Assert.Equal(1, bridge.ActiveHookCount);
+        Assert.False(original.IsDisposed);
+        Assert.Equal(slot, original.SlotAddress);
+        Assert.Equal(value, original.Value);
+        Assert.Throws<ObjectDisposedException>(() => raw.InstallVtableHook(0x10000, 3, 0x9999, original));
+
+        hook.Dispose();
+        hook.Dispose();
+
+        Assert.Equal(0, bridge.ActiveHookCount);
+        Assert.True(original.IsDisposed);
+        Assert.Equal(nint.Zero, original.SlotAddress);
+    }
+
+    [Fact]
+    public void Slot_ServesOneLiveHookAtATime_AndIsReusableAfterRemovalOrFailedInstall()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        IRawMemory raw = new RawMemoryService(null!, bridge);
+        using var original = new HookOriginal();
+
+        IDisposable first = raw.InstallHook(Symbol, 0x9999, original);
+        nint firstValue = original.Value;
+
+        // A second live hook would overwrite the original the first detour still reads.
+        Assert.Throws<InvalidOperationException>(() => raw.InstallVtableHook(0x10000, 3, 0x9999, original));
+        Assert.Equal(1, bridge.ActiveHookCount);
+        Assert.Equal(firstValue, original.Value);
+
+        first.Dispose();
+        Assert.ThrowsAny<Exception>(() => raw.InstallHook("missing.symbol_for_test", 0x9999, original));
+
+        using IDisposable second = raw.InstallVtableHook(0x10000, 3, 0x9999, original);
+        Assert.Equal((nint)(0x10000 + (3 * 8)), original.Value);
+        Assert.Equal(1, bridge.ActiveHookCount);
+    }
+
+    [Fact]
+    public async Task ModDisposingItsSlotInUnload_DoesNotFreeItBeforeTheLoaderRemovesTheHook()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        host.Start();
+
+        var mod = new HookOriginalMod { DisposeOnUnload = true };
+        var manifest = new ClientModManifest("hook-original-unload", "Hook Original Unload", "1.0.0", RawAccess: true, RawAccessJustification: "Unit test raw hook");
+        host.Loader.LoadInProcessMod(manifest, mod);
+        Assert.Equal(1, bridge.ActiveHookCount);
+
+        await host.Loader.UnloadModAsync("hook-original-unload");
+
+        // Unload() runs before the loader removes tracked hooks; the slot must still be alive at that point.
+        Assert.False(mod.DisposedInUnload);
+        Assert.NotEqual(nint.Zero, mod.ValueAfterDisposeInUnload);
+        Assert.Equal(0, bridge.ActiveHookCount);
+        Assert.True(mod.Original.IsDisposed);
+    }
+
+    [Fact]
+    public void ScopedRawMemory_ReinstallingWithTheSameSlot_TracksTheSlotOnce()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var tracked = new List<IDisposable>();
+        IRawMemory raw = new ScopedRawMemory(new RawMemoryService(null!, bridge), tracked.Add);
+        using var original = new HookOriginal();
+
+        for (int i = 0; i < 5; i++)
+        {
+            raw.InstallHook(Symbol, 0x9999, original).Dispose();
+            raw.InstallVtableHook(0x10000, 3, 0x9999, original).Dispose();
+        }
+
+        Assert.Single(tracked, d => ReferenceEquals(d, original));
+        Assert.Same(original, tracked[0]);
+    }
+
     private const nint InlineTrampoline = 0x7000_1000;
     private const nint VtableOriginal = 0x7000_2000;
     private static nint s_probeSlot;
@@ -174,8 +263,21 @@ public sealed class HookOriginalTests
     {
         public HookOriginal Original { get; } = new();
         public nint SeenWhenLive { get; set; }
+        public bool DisposeOnUnload { get; init; }
+        public bool DisposedInUnload { get; private set; }
+        public nint ValueAfterDisposeInUnload { get; private set; }
 
         public void Load(IClientContext context) =>
             context.Raw.InstallHook(Symbol, 0x9999, Original);
+
+        public void Unload()
+        {
+            if (DisposeOnUnload)
+            {
+                Original.Dispose();
+                DisposedInUnload = Original.IsDisposed;
+                ValueAfterDisposeInUnload = Original.Value;
+            }
+        }
     }
 }
