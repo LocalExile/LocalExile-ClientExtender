@@ -1,6 +1,6 @@
 # Dear ImGui + ImPlot Overlay & Playtest Control Plane
 
-Build GPU-accelerated in-game tools, dashboards, HUD strips, interactive canvases, and real-time ImPlot charts over Path of Exile 3.29's **DirectX 12** and **Vulkan** swapchains via **`IOverlayService`** and **`IOverlayDraw`** (introduced in LECE **`1.5.0`**, C ABI `0.8.0`), contribute zero-dependency tabs to the shared **Mod-Tab Hub**, and automate live testing with the opt-in loopback **HTTP/JSON Playtest Control Server** (`LECE_CTL_PORT`).
+Build GPU-accelerated in-game tools, dashboards, click-through world-space markers, interactive always-on HUDs, custom-font / CJK interfaces, interactive canvases, and multi-axis real-time ImPlot charts over Path of Exile 3.29's **DirectX 12** and **Vulkan** swapchains via **`IOverlayService`** and **`IOverlayDraw`** (introduced in `1.5.0`, C ABI `0.8.0`; expanded in **`1.6.0`**), contribute zero-dependency tabs to the shared **Mod-Tab Hub**, load stock PoE `.dds` icons in pure C#, and automate live testing with the opt-in loopback **HTTP/JSON Playtest Control Server** (`LECE_CTL_PORT`).
 
 [← Documentation Home](../README.md) · [UI & Stock Screens Guide](ui-and-screens.md) · [Testing & Live Proton Guide](testing-and-proton.md) · [SDK API Reference](../api/sdk-net-files-raw-extend.md)
 
@@ -10,17 +10,17 @@ Build GPU-accelerated in-game tools, dashboards, HUD strips, interactive canvase
 
 LECE's overlay subsystem vendors **Dear ImGui `1.92.9b`** (with the embedded scalable `ProggyForever` vector font), **ImPlot**, and Khronos **Vulkan-Headers `v1.4.304`** inside `LocalExile.ClientHost.dll`:
 
-- **Binary `LOV1` Command Stream:** Client mods write immediate-mode UI commands on the game thread through `IOverlayDraw` into a validated `LOV1` binary buffer (capped at `4 MiB` per frame), which the native `OverlayRuntime` double-buffers and replays on the GPU `Present` thread.
+- **Binary `LOV1` Command Stream:** Client mods write immediate-mode UI commands on the game thread through `IOverlayDraw` into a validated `LOV1` binary buffer (capped at `4 MiB` per frame), which the native `OverlayRuntime` double-buffers and replays on the GPU `Present` thread. All `1.6.0` overlay features run over `LOV1` with zero C ABI slot breakage.
 - **Fault & Scope Isolation:** Every registered renderer and Mod-Tab Hub callback runs inside a guarded checkpoint. If a mod throws an exception, overflows the `4 MiB` frame buffer, or leaves unbalanced `Begin*`/`End*` scopes, `OverlayService` rolls back only that mod's commands and unwinds native scopes cleanly in LIFO order.
 - **Supported Graphics Backends:**
-  - **DirectX 12 (`OverlayBackend.Dx12`):** Hooks `IDXGISwapChain3::Present` / `CreateSwapChainForHwnd` with Agility SDK private `D3D12Core.dll` command-queue discovery, strong COM queue references, confirmed fence waits, and HDR-aware backbuffer screenshot readback.
-  - **Vulkan (`OverlayBackend.Vulkan`):** Uses PE export-table redirection on `vkQueuePresentKHR` with per-device dispatch, per-swapchain-image present semaphores, screenshot semaphore chaining, and deferred buffer teardown on timeout.
+  - **DirectX 12 (`OverlayBackend.Dx12`):** Hooks `IDXGISwapChain3::Present` / `CreateSwapChainForHwnd` with Agility SDK private `D3D12Core.dll` command-queue discovery, strong COM queue references, confirmed fence waits, `1024`-slot SRV descriptor heap (`512` dynamic textures in `1.6.0`), and HDR-aware backbuffer screenshot readback.
+  - **Vulkan (`OverlayBackend.Vulkan`):** Uses PE export-table redirection on `vkQueuePresentKHR` with per-device dispatch, per-swapchain-image present semaphores, `1024`-slot descriptor pool (`512` dynamic textures in `1.6.0`), screenshot semaphore chaining, and deferred buffer teardown on timeout.
   - **DirectX 11 / Headless:** Not hooked (`context.Game.Overlay.IsAvailable == false`). Always check `IsAvailable` and fall back to native `.ui` (`IUiService`) or chat when supporting DX11 players or headless tests.
 
 | Use Case | Recommended UI Surface |
 |---|---|
 | In-world PoE-styled panels, inventory/stash slot buttons, stock tooltip augmentation | Native `.ui` via [`IUiService` / `IScreensService`](ui-and-screens.md) (works on DX11, DX12, Vulkan) |
-| Rich developer dashboards, multi-column data tables, real-time graphs, minimap/interactive canvases, mod settings/tools | **Dear ImGui + ImPlot Overlay (`IOverlayService`)** (DX12 & Vulkan) |
+| Rich developer dashboards, sortable virtualized tables, multi-axis ImPlot graphs, click-through world markers, minimap/interactive canvases, mod settings/tools | **Dear ImGui + ImPlot Overlay (`IOverlayService`)** (DX12 & Vulkan) |
 | Zero-coupling tab shared with other overlay mods | **`IOverlayService.RegisterTab(...)` (Mod-Tab Hub)** |
 
 ---
@@ -93,9 +93,41 @@ public sealed class MyDashboardMod : IClientMod
 
 ---
 
-## 3. Standalone Renderers, Always-On HUD Strips & Configuration
+## 3. Click-Through World/Screen DrawList & Always-On HUDs (`1.6.0`)
 
-Use **`RegisterRenderer`** when your mod owns its own top-level overlay window or an always-visible HUD strip (`drawWhenHidden: true`), and configure host-level toggle/snapshot keys or scaling via **`SetConfig`**:
+### Click-Through Screen DrawList (`BeginScreenDraw` / `EndScreenDraw`)
+
+Use **`BeginScreenDraw(OverlayDrawLayer.Background | Foreground)`** inside a `drawWhenHidden: true` renderer to draw full-viewport click-through world markers, boss timers, range rings, and `.dds` icons directly onto ImGui's `BackgroundDrawList` or `ForegroundDrawList` with **zero input capture** (no `InvisibleButton`):
+
+```csharp
+context.TrackDisposable(overlay.RegisterRenderer(
+    id: "my-mod.world_markers",
+    onDraw: ui =>
+    {
+        ui.BeginScreenDraw(OverlayDrawLayer.Background);
+        foreach (WorldEntitySnapshot boss in nearbyBosses)
+        {
+            if (context.Game.Camera.TryWorldToScreen(boss.Position, out float sx, out float sy))
+            {
+                ui.DrawCircle(sx, sy, radius: 14f, OverlayColors.Warn, filled: false, thickness: 2f);
+                ui.DrawRect(sx + 18f, sy - 14f, sx + 168f, sy + 12f, OverlayColors.CanvasBg, filled: true, rounding: 4f);
+                ui.DrawText(sx + 24f, sy - 10f, OverlayColors.Gold, boss.MetadataPath, fontScale: 1.0f);
+            }
+        }
+        ui.EndScreenDraw();
+    },
+    priority: 5,
+    drawWhenHidden: true));
+```
+
+Shared `Draw*` primitives work identically inside both `BeginScreenDraw`/`EndScreenDraw` and `BeginCanvas`/`EndCanvas`:
+- `DrawLine`, `DrawRect` (with `rounding`), `DrawCircle` (with `segments`), `DrawTriangle` (with `thickness`), `DrawPolyline` (open or closed), `DrawConvexPolyFilled`, `DrawBezierCubic`, `DrawText` (with `fontScale`), and `DrawImage` (with `tintAbgr` and UVs).
+
+### Interactive Always-On HUDs, Layout Persistence & Multi-Mod Isolation
+
+- **Interactive `DrawWhenHidden = true` Windows (`1.6.0`):** A renderer registered with `drawWhenHidden: true` that omits `OverlayWindowFlags.NoMouseInputs` / `NoInputs` can receive mouse and keyboard input when hovered or focused even while the main overlay shell is hidden — without stealing clicks outside its window bounds! Global overlay shortcuts (`Ctrl+P`/`Ctrl+F`/`Ctrl+PgUp`/`Ctrl+PgDn`) remain gated on `IsVisible`.
+- **Per-Renderer `SetPassthroughHotkeys` Aggregation (`1.6.0`):** Multiple renderers can call `ui.SetPassthroughHotkeys(...)` independently without clobbering each other's bindings (aggregated across active renderers and rolled back cleanly on renderer fault).
+- **Default `overlay.ini` Persistence (`1.6.0`):** When `OverlayConfig.IniPath == null`, LECE automatically persists ImGui window positions and sizes to `<ModsRoot>/overlay.ini`. Pass `IniPath = ""` explicitly to disable `.ini` persistence.
 
 ```csharp
 IOverlayService overlay = context.Game.Overlay;
@@ -109,7 +141,7 @@ overlay.SetConfig(overlay.Config with
     OpaqueBackground = true,    // Prevents sRGB bleed on main windows
 });
 
-// Always-visible click-through HUD strip (renders even while main overlay is hidden):
+// Always-visible click-through HUD strip (use OverlayWindowFlags.None instead of HudStrip for a clickable mini HUD):
 context.TrackDisposable(overlay.RegisterRenderer(
     id: "my-mod.hud_strip",
     onDraw: ui =>
@@ -123,16 +155,53 @@ context.TrackDisposable(overlay.RegisterRenderer(
     drawWhenHidden: true));
 ```
 
-### Tables, Interactive Canvases & Dynamic RGBA32 Textures
+---
 
-- **Structured Data Tables:** Pair `BeginTable(id, columns, OverlayTableFlags.DataTable)` with `TableSetupColumn`, `TableSetupScrollFreeze`, `TableHeadersRow`, `TableNextRow`, `TableNextColumn` / `TableSetColumnIndex`, and `EndTable`.
-- **Interactive Clipped Canvases:** `OverlayCanvasInput input = ui.BeginCanvas("minimap", 280f, 280f, OverlayColors.CanvasBg)` returns coalesced mouse coordinates, drag deltas, wheel ticks, and left/right clicks (`CanvasImage`, `CanvasLine`, `CanvasRect`, `CanvasCircle`, `CanvasTriangle`, `CanvasText`, `EndCanvas`).
-- **Dynamic GPU Textures:** Upload or update RGBA32 textures (`width * height * 4` bytes, up to `4096×4096`) via `CreateOrUpdateTexture(...)` and release them with `DestroyTexture(...)` on unload. *(In `1.5.0`, the global dynamic texture pool holds up to `128` active textures.)*
-- **Input & Hotkey Routing:** Subscribe to `VisibilityChanged`, `SnapshotRequested`, `ShortcutPressed` (`Ctrl+P` CommandPalette, `Ctrl+F` FocusFilter, `Ctrl+PgUp`/`Ctrl+PgDn` tab cycle, `Escape`), `PassthroughHotkeyPressed`, and `HotkeyCaptured`. Call `ui.SetPassthroughHotkeys(...)` or `ui.SetHotkeyCapture(true)` during a frame for live hotkey rebinding.
+## 4. Custom Fonts, Pure-C# `.dds`/PNG Textures, Full ImGui Widgets & Expanded ImPlot (`1.6.0`)
+
+### Custom Fonts, Unicode / CJK & Surrogate-Pair Input
+
+- Upload `.ttf`/`.otf` fonts via **`LoadFontFromBytes`** (automatically streamed in 2 MiB chunks over `LOV1`) or **`LoadFontFromFile`** (accepts disk paths or `IFileOverlayService` virtual paths), specifying `OverlayFontGlyphRange` (`Default`, `Cyrillic`, `Greek`, `ChineseFull`, `ChineseSimplifiedCommon`, `Japanese`, `Korean`, `Thai`, `Vietnamese`, or custom ranges) and optional `mergeIntoPrevious: true` for icon fonts.
+- Switch fonts per scope with **`PushFont(handle, fontSizePixels)`** / **`PopFont()`** or scale the current window with **`SetWindowFontScale(scale)`**. Release fonts with **`DestroyFont(handle)`** (also auto-released on collectible ALC unload).
+- `WM_CHAR` / `WM_UNICHAR` input natively decodes UTF-16 surrogate pairs for full non-BMP Unicode, emoji, and CJK Extension input.
+
+### Pure-C# Game `.dds` & PNG Texture Loader (`512` Texture Budget)
+
+LECE `1.6.0` raises the global dynamic GPU texture cap from `128` to **`512`** (`4096×4096` max per texture) and adds pure-C# decoders so mods can render stock PoE icons (`Art/2DArt/BuffIcons/*.dds`, `Art/2DItems/*.dds`) and custom PNGs with zero external image libraries:
+
+```csharp
+// Loads & caches stock or overlaid game .dds/.png (supports RGBA8, BGRA8, BGRX8, BC1, BC2, BC3, BC4, BC5, all 8 BC7 modes, & PNG):
+OverlayTextureHandle icon = overlay.LoadGameTexture("Art/2DArt/BuffIcons/Onslaught.dds");
+if (icon.IsValid && overlay.TryGetTextureSize(icon, out uint w, out uint h))
+{
+    ui.Image(icon, width: 32f, height: 32f, tintAbgr: 0xFFFFFFFFu);
+}
+
+// Or decode raw bytes directly:
+OverlayTextureHandle fromDds = overlay.CreateTextureFromDds(rawDdsBytes);
+OverlayTextureHandle fromPng = overlay.CreateTextureFromPng(rawPngBytes);
+// Call overlay.InvalidateGameTextureCache(virtualPath) after hot-reloading an overlaid texture.
+```
+
+### Expanded ImGui Widgets, Virtualized Sortable Tables & ImPlot Charts
+
+| Area | `1.5.0` Baseline + `1.6.0` Additions |
+|---|---|
+| **Menus & Popups** | `BeginMenuBar` / `EndMenuBar` (with `OverlayWindowFlags.MenuBar`), `BeginMainMenuBar` / `EndMainMenuBar`, `BeginMenu` / `EndMenu`, `MenuItem`; non-modal `OpenPopup`, `BeginPopup`, `BeginPopupContextItem`, `BeginPopupContextWindow`, `BeginTooltip`, `BeginPopupModal` |
+| **Selection & Drag-Drop** | `SelectableEx` (`OverlaySelectableResult` exposing `Clicked`, `RightClicked`, `DoubleClicked`), `BeginTreeNode` / `EndTreeNode`, `BeginDragDropSource` / `SetDragDropPayload` / `EndDragDropSource`, `BeginDragDropTarget` / `AcceptDragDropPayload` / `EndDragDropTarget` |
+| **Rich Inputs & Colors** | `RadioButton`, `InputFloat`, `InputDouble`, `InputTextMultiline`, `DragFloat` / `DragInt` / `DragFloat2` / `DragFloat3`, `SliderFloat2` / `SliderFloat3`, `ColorEdit3` / `ColorEdit4` / `ColorPicker4` / `ColorButton`, tinted `Image`, `ImageButton`, `ArrowButton` |
+| **Virtualized & Sortable Tables** | `BeginListClipper` / `EndListClipper` / `DrawClippedList` (handles 100k+ rows well inside the `4 MiB` frame cap), `OverlayTableFlags.Sortable | SortMulti | Hideable`, `TableSetupColumn(..., userId)`, `TableGetSortSpecs`, `TableSetBgColor` |
+| **Layout Queries & Typed Styles** | `IsItemHovered`, `IsItemActive`, `IsItemClicked`, `IsItemEdited`, `GetContentRegionAvail`, `CalcTextSize`, `GetWindowPos`, `GetWindowSize`; typed `OverlayStyleColor` and `OverlayStyleVar` overloads (retaining `int` overloads) |
+| **Interactive Canvas & Keys** | `BeginCanvas`/`EndCanvas` + extended `OverlayCanvasInput` (`MiddleClicked`, `DoubleClicked`, `IsRightDragging`, `IsMiddleDragging`, right/middle drag deltas, `OverlayKeyModifiers`), plus `F13`–`F24`, `VK_APPS`, media/browser, OEM102, and numpad Enter key mapping |
+| **ImPlot Charts** | `BeginPlot` with typed `OverlayPlotFlags`, X/Y/Y2 limits, `OverlayPlotAxisScale.Log10` & `Time`, secondary `OverlayPlotAxis.Y2`, `PlotSetupAxis`, `PlotSetupAxisLimits`, `PlotSetAxis`, `PlotLine` (configurable `fillAlpha`, `lineWeight`, `OverlayPlotMarker`), `PlotBars`, `PlotBarsXY`, `PlotScatter`, `PlotHistogram`, `PlotHeatmap` (`OverlayPlotColormap`), `PlotStairs`, `PlotShaded`, `PlotHorizontalLine`, `PlotVerticalLine`, `PlotText`, `PlotAnnotation`, `IsPlotHovered`, `GetPlotMousePos` |
+
+### Official Showcase: `examples/DualMod.OverlayWorkbench/`
+
+Study **`examples/DualMod.OverlayWorkbench/`** for a complete end-to-end `1.6.0` reference combining Mod-Tab Hub + `BeginMenuBar`, click-through `BackgroundDrawList` world markers (`TryWorldToScreen`), an interactive `drawWhenHidden: true` mini HUD + `F9` passthrough toggle, multi-axis ImPlot `Y1`/`Y2` charts + histograms, `LoadGameTexture` `.dds` icon loading, sortable virtualized `BeginListClipper` tables with `SelectableEx` + context menus + drag-and-drop row reordering, and a namespaced control action (`POST /action/overlayworkbench/status`) verified for clean collectible ALC unloading.
 
 ---
 
-## 4. Opt-In Loopback Playtest Control Server (`LECE_CTL_PORT`)
+## 5. Opt-In Loopback Playtest Control Server (`LECE_CTL_PORT`)
 
 LECE includes a hardened, **opt-in** `127.0.0.1` HTTP/1.1 JSON control plane (`OverlayControlServer`) so external playtest harnesses, desktop companions, and automated CI runners can inspect live game state, capture screenshots, inject synthetic input, and invoke mod-defined actions — without mods ever opening listening sockets themselves.
 
@@ -160,21 +229,25 @@ Every request is validated **before** reading the body:
 | `GET /entities` | Up to `256` live `EntityManager` snapshots (`id`, `path`, `kind`, grid coordinates, HP). |
 | `GET /panels` | Current `PreGameScreen`, active `GamePanel` bitmask, and overlay visibility. |
 | `GET /tabs` | All registered Mod-Tab Hub descriptors (`id`, `label`, `group`, `order`, `ownerModId`). |
+| `GET /actions` | *(1.6.0)* Lists all currently registered mod control action names (`IOverlayService.GetRegisteredControlActions`). |
 | `GET /logs?limit=200` | Unified native (`2048`-entry ring) + managed (`4096`-entry ring) recent log entries. |
 | `GET /results`, `/packets`, `/drift` | Delegates to registered mod control actions named `"results"`, `"packets"`, `"drift"`. |
 | `POST /overlay` | Controls overlay visibility (`{"visible":true}` / `{"toggle":true}`), scale (`{"scale":1.25}`), or delegates `{"page":"..."}` to the `"navigate"` control action. |
 | `POST /cmd` | Delegates `{"command":"..."}` to a registered `"cmd"` control action, or falls back to sending a slash command via client chat. |
-| `POST /input` | Sends synthetic Win32 input (`kind`: `keydown`, `keyup`, `keypress`, `char`, `mousemove`, `mousedown`, `mouseup`, `mouseclick`, `wheel`; optional `code`, `x`, `y`, `delta`). |
+| `POST /input` | Sends synthetic Win32 input (`kind`: `keydown`, `keyup`, `keypress`, `char`, `mousemove`, `mousedown`, `mouseup`, `mouseclick`, `wheel`; optional `code`, `x`, `y`, `delta`; `1.6.0` supports non-BMP Unicode code points in `char`). |
 | `POST /window` | Adjusts the client window (`mode`: `restore`, `windowed`, `fullscreen`, `focus`; optional `width`, `height`). |
 | `POST /screenshot` | Captures a backbuffer PNG (`{"includeOverlay":true,"timeoutMs":3000}`). Returns base64 PNG inline, or writes to `<tokenDir>/screenshots/<name>.png` when `"path":"shot.png"` is supplied (flat `.png` filename only; path traversal and symlinks/reparse points are rejected). |
 | `POST /wait` | Polls up to `timeoutMs` (`50..60000`) for `condition`: `in_game`, `area`, `mod_loaded`, `overlay_ready`, `overlay_visible`, `overlay_hidden`, `handshake` (with optional `value`). |
-| `POST /action/<name>` | Invokes any mod-registered control action (`IOverlayService.RegisterControlAction`). |
+| `POST /action/<name>` / `POST /action/<modId>/<name>` | Invokes any mod-registered control action (`IOverlayService.RegisterControlAction`). `1.6.0` supports validated mod-namespaced `<modId>/<name>` routes so multiple mods never collide. |
 
-### Registering a Custom Mod Control Action
+### Registering a Mod-Namespaced Control Action (`1.6.0`)
 
 ```csharp
-context.TrackDisposable(context.Game.Overlay.RegisterControlAction("my-mod.ping", reqJson =>
-    """{"ok":true,"mod":"my-mod"}"""));
+// Exposed at POST /action/my-mod/status (and discoverable via GET /actions):
+context.TrackDisposable(context.Game.Overlay.RegisterControlAction(
+    modId: "my-mod",
+    name: "status",
+    handler: reqJson => """{"ok":true,"mod":"my-mod"}"""));
 ```
 
 Call it from a playtest script:
@@ -185,7 +258,7 @@ curl -sf \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{}' \
-  http://127.0.0.1:47812/action/my-mod.ping
+  http://127.0.0.1:47812/action/my-mod/status
 ```
 
 ---

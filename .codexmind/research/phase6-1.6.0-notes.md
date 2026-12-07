@@ -35,8 +35,12 @@
 - Files: 13 files under `src/LocalExile.Client.ServerBridge/**` & `tests/LocalExile.Client.Tests/ServerBridge160Tests.cs` (`70/70` `ServerBridge*Tests`, `209/209` `Client.Tests` PASS, 0 warnings; standalone zero-dep `ServerBridgeLite.cs` public & internal builds 0w/0e).
 - `ServerBridgeLite` (`LiteJsonCodec`, `LiteWireCodec`, `LiteChunkReassembler`, `ServerBridgeLiteSource`, NuGet `content/lite/ServerBridgeLite.cs`), `NMCK` 22 B BE multi-frame chunking (`16 MiB` cap), `IServerModChannel` + correlated `RequestAsync`/`OnRequest` RPC, and Tier 1 `IClientOverlaySession`, `IClientGameStateSession`, and `IClientPhase5Session`.
 
+### Overlay `1.6.0` (`overlay-eng`, verified `c6c1aff` in `#49`)
+- Files: 21 owned files (`overlay_{protocol,runtime,dx12,vulkan}`, `OverlayTypes.cs`, `OverlayService.cs`, `OverlayControlServer.cs`, `Overlay160Tests.cs`, `OverlayAndControlPlane150Tests.cs`, `examples/DualMod.OverlayWorkbench/**`).
+- Tests: C++20 Linux Release `nativemods_shim_tests` `38/38` PASS + `run_overlay_160_selftests() == 0` (incl. `MergeMode` atlas rebuild & `!fresh_frame` idempotence), Win64 MinGW-w64 cross-compile PASS, `LocalExile.Client.Tests` `197/197` PASS (`28/28` `Overlay*`), `DualMod.OverlayWorkbench.Tests` `3/3` PASS (collectible ALC clean unload).
+- Highlights: click-through `BeginScreenDraw(Background|Foreground)` + shared `Draw*` primitives, interactive `drawWhenHidden: true` HUDs, per-renderer aggregated `SetPassthroughHotkeys`, default `<ModsRoot>/overlay.ini`, `LOV1` custom `.ttf`/`.otf` font loading + `WM_CHAR` UTF-16 surrogate pairs, full ImGui `1.92.9b` widget + sortable/clipped table + ImPlot expansion, `512` texture budget (DX12/Vulkan `1024` descriptors) + pure-C# `LoadGameTexture`/`CreateTextureFromDds`(BC1–BC7)/`CreateTextureFromPng`, `GET /actions` + namespaced `POST /action/<modId>/<name>`, and `examples/DualMod.OverlayWorkbench/`.
+
 ### Pending Tracks (Will Be Added Upon Verification)
-- `overlay-eng`: ImGui/ImPlot 1.6.0 upgrades (`BackgroundDrawList`/`ForegroundDrawList`, fonts/CJK/surrogate pairs, full widget & ImPlot set, 512 textures + DDS/PNG loader, `DualMod.OverlayWorkbench`).
 - `asset-pipeline`: `.datpatch.json` (`$lookup`, array ops, `IsInterval`, cross-mod `modify` conflicts, expanded appendable tables), `SpriteSheetMerger`, `TextAssetPatcher`, `GgpkReader`, pure-C# image/DDS BC4/BC5/BC7, PBR GLB, VFX/bank helpers, Waypoint & CLI upgrades.
 - `native-shim-dev`: C ABI `0.9.0` (P0 bugfixes + already-reversed surfaces + P2 deep game-state + local chat + `EscapeMenu`).
 - `sdk-host-dev`: Managed P1/P3 platform DX (`IModSettingsService`, public `CollectibleJsonCodec`, IPC/EventBus, hot-reload, `IDatTableService`, `RegisterSprite`/`RegisterTextPatch`, UI/input fixes) + C ABI `0.9.0` wiring.
