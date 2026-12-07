@@ -341,6 +341,30 @@ context.Game.Screens.ActiveStashTabChanged += ev =>
 
 > **Lifecycle Safety:** `ScreensService.SyncInGameUiHandle()` runs ahead of `PreGameScreenChanged`, `SyncSlotAttachments`, `AttachToControl`, and `Tick()` so pre-`Tick()` callbacks (e.g., `ItemFilterLoaded`) never double-mount onto a live `InGameUI` or double-free stale controls across zone transitions (`InGameState::Leave` / `CreateCharacterState::Leave`, `destroyNative: false`), while same-zone panel closes or parent switches destroy old native controls cleanly (`destroyNative: true`). For raw custom parenting outside the 9 slots, `AttachToControl` provides a managed escape hatch.
 
+### Adding a Row to the HUD Menu (`RegisterHudMenuEntry`)
+
+The HUD menu is the popup that holds Options, Social and the other stock rows. A mod that opens its own main window can add a row there instead of loading its own `.ui` into the menu:
+
+```csharp
+// The icon is a sprite from your own .dds (register hover/pressed sprites the same way and pass them too).
+context.TrackDisposable(context.Game.Files.RegisterSprite("Art/2DArt/UIImages/InGame/MyModMenuNormal",
+    "Art/Textures/Interface/2D/2DArt/UIImages/Mods/MyMod/MenuEntry.dds", 0, 0, 46, 44));
+
+IHudMenuEntry entry = context.Game.Screens.RegisterHudMenuEntry(
+    id: "main",
+    label: "My Mod (Alt+M)",
+    sprite: "Art/2DArt/UIImages/InGame/MyModMenuNormal",
+    onClick: () => myWindow.Visible = !myWindow.Visible);
+context.TrackDisposable(entry);
+
+entry.Label = "My Mod (Alt+N)"; // e.g. after the keybind changes; updates the live menu
+```
+
+- The host writes every registered row into the stock `hud.ui` (as a text patch at the end of the `menu` `StackLayout`), so the menu grows to fit, each row keeps its own icon, and the rows come back with the HUD after area changes.
+- Rows show the next time the HUD is built. Register in `OnLoad` and they are there when you enter the game; a row registered while in game shows after the next character-select round trip.
+- A click closes the menu, then runs `onClick` on the game thread. An exception in `onClick` is fault-isolated to your mod like any other callback.
+- Each row's control id is `lece_menu_<modId>_<id>`; registering the same `id` twice in one mod throws `InvalidOperationException`. Unloading the mod removes its rows.
+
 ---
 
 ## 5. Queued HUD Toasts (`IToastService`)

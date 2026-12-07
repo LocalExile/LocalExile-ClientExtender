@@ -332,6 +332,7 @@ public sealed class ClientHostRuntime : IDisposable
                 : null;
         Keybinds = new KeybindRegistry(resolvedKeybindsPath, Log);
         Input = new InputService(_bridge, Keybinds);
+        Screens.AttachInput(Input);
         _inputOptionsRows = InputOptionsKeybindRows.TryInstall(_bridge, Addresses, Keybinds, Log, Input);
         Hover = new HoverService(_bridge, Ui);
         Camera = new CameraService(_bridge);

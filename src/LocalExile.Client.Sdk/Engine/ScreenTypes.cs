@@ -473,4 +473,30 @@ public interface IScreensService
 
     /// <summary>Switches the inventory panel between main inventory (<c>false</c>) and cosmetics (<c>true</c>) (SDK 1.6.0+).</summary>
     bool SetInventoryCosmeticsTab(bool showCosmetics) => false;
+
+    /// <summary>
+    /// Adds a row to the in-game HUD menu (the popup holding Options, Social, ...). The host writes every registered
+    /// row into the menu's <c>.ui</c> markup, so the menu grows to fit them and each row keeps its own icon.
+    /// Rows appear the next time the HUD is built (entering the game from character select); a row registered while
+    /// in game shows after the next character-select round trip. Clicking a row closes the menu, then calls
+    /// <paramref name="onClick"/> on the game thread. Disposing the handle removes the row.
+    /// </summary>
+    /// <param name="id">Entry identifier, unique within the mod.</param>
+    /// <param name="label">Row caption.</param>
+    /// <param name="sprite">Icon sprite name, either a stock sprite or one registered with <see cref="IFileOverlayService.RegisterSprite"/>.</param>
+    /// <param name="onClick">Game-thread callback invoked when the row is clicked.</param>
+    /// <param name="hoverSprite">Icon sprite while hovered (defaults to <paramref name="sprite"/>).</param>
+    /// <param name="pressedSprite">Icon sprite while pressed (defaults to <paramref name="sprite"/>).</param>
+    IHudMenuEntry RegisterHudMenuEntry(string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null) =>
+        throw new NotSupportedException("HUD menu entries are not supported by this host.");
+}
+
+/// <summary>Handle for a row added to the in-game HUD menu with <see cref="IScreensService.RegisterHudMenuEntry"/>. Disposing removes the row.</summary>
+public interface IHudMenuEntry : IDisposable
+{
+    /// <summary>Entry identifier passed at registration.</summary>
+    string Id { get; }
+
+    /// <summary>Gets or sets the row caption. A change shows on the live menu right away.</summary>
+    string Label { get; set; }
 }
