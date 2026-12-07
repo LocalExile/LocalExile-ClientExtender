@@ -776,6 +776,12 @@ public sealed class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public unsafe void GameFree(nint pointer, nuint alignment)
     {
+        // Like the shim: null is a no-op before the alignment is checked.
+        if (pointer == nint.Zero)
+        {
+            return;
+        }
+
         lock (_gate)
         {
             if (!_gameAllocBlocks.TryGetValue(pointer, out nuint allocated))

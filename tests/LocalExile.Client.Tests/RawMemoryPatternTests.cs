@@ -284,6 +284,7 @@ public sealed class RawMemoryPatternTests
         using var fx = new Fixture(BuildImage(codeSize: 0x100, dataSize: 0x100));
         Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.GameAlloc(32, alignment));
         Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.GameFree(0x1000, alignment));
+        fx.Raw.GameFree(nint.Zero, alignment); // free(NULL): no-op whatever the alignment
     }
 
     [Fact]
@@ -320,13 +321,17 @@ public sealed class RawMemoryPatternTests
         Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("past.end", 0x13FF, "AA 00"));
         Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("va.as.rva", 0x1_4000_1100, "E8"));
         Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("huge", ulong.MaxValue, "E8"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("wraps", long.MaxValue, "E8"));
         Assert.Equal(0, fx.Bridge.ReadOriginalCodeCallCount);
         Assert.Equal(fx.Base + 0x13FF, fx.Raw.DeclareSymbol("last.byte", 0x13FF, "AA"));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbolByPattern("before", "E8 ?? ?? ?? ?? C3", offset: -0x200));
-        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbolByPattern("after", "E8 ?? ?? ?? ?? C3", offset: 0x2F9));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbolByPattern("after", "E8 ?? ?? ?? ?? C3", offset: 0x300));
         Assert.Throws<KeyNotFoundException>(() => fx.Raw.GetAddress("after"));
         Assert.Equal(fx.Base + 0x13F8, fx.Raw.DeclareSymbolByPattern("last.eight", "E8 ?? ?? ?? ?? C3", offset: 0x2F8));
+        // Near the section end the check bytes are only what is left, so the last byte is still declarable.
+        Assert.Equal(fx.Base + 0x13FF, fx.Raw.DeclareSymbolByPattern("tail", "E8 ?? ?? ?? ?? C3", offset: 0x2FF));
+        Assert.Equal(fx.Base + 0x13FF, fx.Raw.GetAddress("tail"));
     }
 
     [Fact]
@@ -340,6 +345,8 @@ public sealed class RawMemoryPatternTests
         Assert.Throws<FormatException>(() => fx.Raw.InstallHook(address, "48 8Z", 0x1234, out _));
         Assert.Throws<FormatException>(() => fx.Raw.InstallHookChain(address, "?? ??", HookPhase.Pre, _ => { }));
         Assert.Throws<FormatException>(() => fx.Raw.InstallHookChain(address, "48 8Z", HookPhase.Pre, _ => { }));
+        // Whitespace-only is a mistake, not "no check".
+        Assert.ThrowsAny<ArgumentException>(() => fx.Raw.InstallHookChain(address, " \t", HookPhase.Pre, _ => { }));
         Assert.Equal(before, fx.Bridge.ActiveHookCount);
 
         // The bridge, like the shim, accepts only compact hex: spaced input works only if the service compacts it.

@@ -184,6 +184,15 @@ public interface IRawMemory
         int priority = 0);
 
     /// <summary>Installs a shared multi-mod pre/post hook-chain callback at an explicit address.</summary>
+    /// <param name="address">Start of the function (or instruction) to hook.</param>
+    /// <param name="expectedBytesHex">
+    /// Bytes that must be at <paramref name="address"/>: hex pairs with <c>??</c> wildcards, spaces optional, at least one fixed byte,
+    /// e.g. <c>"48 89 5C 24 ?? 57"</c>. <see langword="null"/> or empty skips the check; malformed, all-wildcard or whitespace-only
+    /// values throw (<see cref="FormatException"/> or <see cref="ArgumentException"/>) before anything is installed.
+    /// </param>
+    /// <param name="phase">Whether <paramref name="callback"/> runs before or after the original function.</param>
+    /// <param name="callback">The hook-chain callback.</param>
+    /// <param name="priority">Ordering among callbacks on the same chain.</param>
     IDisposable InstallHookChain(
         nint address,
         string? expectedBytesHex,
@@ -222,7 +231,11 @@ public interface IRawMemory
     /// <paramref name="expectedBytesHex"/> (hex pairs, <c>??</c> wildcards), so code outside the Address Library can be hooked.
     /// </summary>
     /// <param name="address">Start of the function (or instruction) to detour.</param>
-    /// <param name="expectedBytesHex">Bytes that must be at <paramref name="address"/>, e.g. <c>"48 89 5C 24 ?? 57"</c>.</param>
+    /// <param name="expectedBytesHex">
+    /// Bytes that must be at <paramref name="address"/>: hex pairs with <c>??</c> wildcards, spaces optional, at least one fixed byte,
+    /// e.g. <c>"48 89 5C 24 ?? 57"</c>. Null, whitespace-only, malformed or all-wildcard values throw
+    /// (<see cref="ArgumentException"/> or <see cref="FormatException"/>) before anything is installed.
+    /// </param>
     /// <param name="detourTarget">Function pointer to the detour callback.</param>
     /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function.</param>
     IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, out nint originalTrampoline);
@@ -254,7 +267,7 @@ public interface IRawMemory
     /// </summary>
     /// <param name="name">Symbol name, unique within the mod.</param>
     /// <param name="pattern">Byte pattern (hex pairs, <c>??</c> wildcards).</param>
-    /// <param name="offset">Bytes from the start of the match to the symbol, which must stay in the same code section.</param>
+    /// <param name="offset">Bytes from the start of the match to the symbol, which must lie inside a code section.</param>
     /// <returns>The resolved runtime address.</returns>
     nint DeclareSymbolByPattern(string name, string pattern, int offset = 0);
 
@@ -269,7 +282,7 @@ public interface IRawMemory
 
     /// <summary>
     /// Frees a block from <see cref="GameAlloc"/> (or one the game allocated) with the alignment it was allocated with;
-    /// a different alignment throws instead of freeing.
+    /// a different alignment throws instead of freeing. Freeing <see cref="nint.Zero"/> does nothing.
     /// </summary>
     void GameFree(nint pointer, nuint alignment = 16);
 }

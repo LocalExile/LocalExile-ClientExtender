@@ -2190,25 +2190,28 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
                 $"Symbol '{name}': pattern '{pattern}' must match exactly once in the executable's code but matched {(hits.Count == 0 ? "nowhere" : "more than once")}.");
         }
 
+        nint address = hits[0] + offset;
+        // The check bytes are the pattern itself when the symbol is the match start; otherwise up to 8 bytes of original code there.
+        string expected = pattern;
         if (offset != 0)
         {
-            CheckInCode((long)(hits[0] - addresses.ImageBase) + offset, 8, nameof(offset));
+            long left = CheckInCode((long)(hits[0] - addresses.ImageBase) + offset, 1, nameof(offset));
+            expected = Convert.ToHexString(ReadOriginalCode(address, (int)Math.Min(8, left)));
         }
 
-        nint address = hits[0] + offset;
-        // The check bytes are the pattern itself when the symbol is the match start; otherwise the original code there.
-        string expected = offset == 0 ? pattern : Convert.ToHexString(ReadOriginalCode(address, 8));
         return Declare(name, address, expected);
     }
 
-    // A wrong RVA or offset must throw here, not fault reading game memory.
-    private void CheckInCode(long rva, int length, string paramName)
+    // A wrong RVA or offset must throw here, not fault reading game memory. Returns the bytes left in the section from rva.
+    private long CheckInCode(long rva, int length, string paramName)
     {
         foreach ((uint start, uint size) in CodeSections())
         {
-            if (rva >= start && rva + length <= (long)start + size)
+            // A subtraction, so an rva near long.MaxValue cannot wrap past the check.
+            long left = (long)start + size - rva;
+            if (rva >= start && length <= left)
             {
-                return;
+                return left;
             }
         }
 
@@ -2301,9 +2304,10 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
     /// <inheritdoc/>
     public void GameFree(nint pointer, nuint alignment = 16)
     {
-        CheckGameAlignment(alignment);
+        // Like free(NULL) and the shim: freeing null is a no-op whatever the alignment.
         if (pointer != nint.Zero)
         {
+            CheckGameAlignment(alignment);
             bridge.GameFree(pointer, alignment);
         }
     }
@@ -2401,11 +2405,11 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
     /// <inheritdoc/>
     public IDisposable InstallHookChain(nint address, string? expectedBytesHex, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
-        string? expected = expectedBytesHex is null ? null : PatternScanner.Compact(expectedBytesHex);
-        // null or empty means no check (as natively); anything else follows the pattern rules.
-        if (!string.IsNullOrEmpty(expected))
+        // null or empty means no check (as natively); anything else, whitespace-only included, follows the pattern rules.
+        string? expected = string.IsNullOrEmpty(expectedBytesHex) ? expectedBytesHex : PatternScanner.Compact(expectedBytesHex);
+        if (!string.IsNullOrEmpty(expectedBytesHex))
         {
-            PatternScanner.Parse(expected);
+            PatternScanner.Parse(expectedBytesHex);
         }
 
         ulong handle = bridge.InstallInlineHookChainAt(address, expected, phase, priority, callback);
