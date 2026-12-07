@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `85`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `159`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -13,15 +13,55 @@
 
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
+| [`ModSettingKind`](#modsettingkind) | `enum` | `LocalExile.Client.Sdk` | Control/value kind of a declarative mod setting field rendered in the ImGui Mod Settings tab and MCM. |
+| [`ModSettingField`](#modsettingfield) | `record` | `LocalExile.Client.Sdk` | Metadata describing a single user-configurable setting declared in a mod's `settings.json` or inferred from its settings POCO/record type. |
+| [`ModSettingsSchema`](#modsettingsschema) | `record` | `LocalExile.Client.Sdk` | Parsed settings schema and default JSON payload for a client mod. |
+| [`IModSettingsService`](#imodsettingsservice) | `interface` | `LocalExile.Client.Sdk` | Per-mod persistent settings service backed by optional `<ModDirectory>/settings.json` schema defaults merged with user overrides stored outside the mod folder at `<ModDataDirectory>/user-settings.json`, so mod upgrades never clobber player configuration. All typed serialization routes through `CollectibleJsonCodec` to keep collectible ALCs unloadable. |
+| [`NullModSettingsService`](#nullmodsettingsservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback `IModSettingsService` used only as a default interface fallback. |
+| [`ServiceRegistrationInfo`](#serviceregistrationinfo) | `record` | `LocalExile.Client.Sdk` | Metadata snapshot describing a service registered in `IServiceRegistry`. |
+| [`IServiceRegistry`](#iserviceregistry) | `interface` | `LocalExile.Client.Sdk` | Mod-to-mod dependency injection and IPC service registry. Registrations made by a client mod are automatically unregistered when that mod unloads so collectible ALCs never leak. Supports both direct typed shared-contract lookup and ALC-safe serialized JSON contract invocation. |
+| [`NullServiceRegistry`](#nullserviceregistry) | `class` | `LocalExile.Client.Sdk` | No-op fallback `IServiceRegistry` used only as a default interface fallback. |
+| [`IModEventBus`](#imodeventbus) | `interface` | `LocalExile.Client.Sdk` | ALC-safe mod-to-mod publish/subscribe event bus. When publisher and subscriber share the same runtime type, payloads are delivered directly with zero allocation; when publisher and subscriber live in separate collectible ALCs on the same topic, payloads fall back seamlessly to `CollectibleJsonCodec` serialization so neither ALC is ever pinned. Subscriptions are automatically disposed and fault-isolated per mod. |
+| [`NullModEventBus`](#nullmodeventbus) | `class` | `LocalExile.Client.Sdk` | No-op fallback `IModEventBus` used only as a default interface fallback. |
+| [`IModReloadState`](#imodreloadstate) | `interface` | `LocalExile.Client.Sdk` | ALC-safe per-mod state preservation bag that survives hot reloads. Values are serialized through `CollectibleJsonCodec` so holding state across a reload never pins the old collectible `AssemblyLoadContext`. |
+| [`NullModReloadState`](#nullmodreloadstate) | `class` | `LocalExile.Client.Sdk` | No-op fallback `IModReloadState` used only as a default interface fallback. |
+| [`PerModProfilerStats`](#permodprofilerstats) | `record` | `LocalExile.Client.Sdk` | Rolling per-mod CPU timing telemetry measured in microseconds across frame, overlay, and input callbacks. |
+| [`ModInfo`](#modinfo) | `record` | `LocalExile.Client.Sdk` | Structured diagnostic, health, dependency, and profiling snapshot for a loaded client mod. |
+| [`IModRegistryService`](#imodregistryservice) | `interface` | `LocalExile.Client.Sdk` | Host registry exposing structured metadata, health/fault diagnostics, per-mod profiler stats, and live settings access for all loaded LECE client mods. |
+| [`NullModRegistryService`](#nullmodregistryservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback `IModRegistryService` used only as a default interface fallback. |
+| [`DatColumnType`](#datcolumntype) | `enum` | `LocalExile.Client.Sdk.Engine` | Logical column value types supported by Path of Exile 3.29 `.datc64` tables. |
+| [`DatColumnInfo`](#datcolumninfo) | `record` | `LocalExile.Client.Sdk.Engine` | Schema description of a single column inside a `.datc64` table. |
+| [`DatTableSchemaInfo`](#dattableschemainfo) | `record` | `LocalExile.Client.Sdk.Engine` | Schema layout metadata for a Path of Exile 3.29 `.datc64` table. |
+| [`IDatRow`](#idatrow) | `interface` | `LocalExile.Client.Sdk.Engine` | Read-only view over a single row in a parsed runtime `.datc64` table. |
+| [`IDatTable`](#idattable) | `interface` | `LocalExile.Client.Sdk.Engine` | Read-only runtime representation of a parsed Path of Exile 3.29 `.datc64` table. |
+| [`IDatTableService`](#idattableservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Read-only runtime `.datc64`, `ClientStrings`, and active PoE language service backed by `IFileOverlayService` and the embedded 3.29 table schema. Automatically observes mod-patched tables mounted in `.merged-cache/` or virtual overlays. |
+| [`NullDatTableService`](#nulldattableservice) | `class` | `LocalExile.Client.Sdk.Engine` | No-op fallback `IDatTableService` used only as a default interface fallback. |
 | [`IStockFileProvider`](#istockfileprovider) | `interface` | `LocalExile.Client.Sdk.Engine` | Optional capability interface implemented by `IFileOverlayService` providers that can read un-overlaid stock files from the running 3.29 client's GGPK/bundle archive. |
 | [`FileOverlayServiceExtensions`](#fileoverlayserviceextensions) | `class` | `LocalExile.Client.Sdk.Engine` | SDK `0.2.0` extension helpers for `IFileOverlayService`. |
 | [`FileOverlaySourceKind`](#fileoverlaysourcekind) | `enum` | `LocalExile.Client.Sdk.Engine` | Identifies the backing source of a registered file overlay. |
 | [`FileOverlayEntry`](#fileoverlayentry) | `record` | `LocalExile.Client.Sdk.Engine` | Describes a registered file overlay entry. |
 | [`ClientTextEncoding`](#clienttextencoding) | `class` | `LocalExile.Client.Sdk.Engine` | Encodes and decodes Path of Exile 3.29 client text assets using UTF-16LE with CRLF line endings (with `0xFF 0xFE` BOM for `.ui`, `.ot`, `.it`, `.ao`, etc., and without BOM for `.sm`, `.mat`, `.amd`). |
 | [`IFileOverlayService`](#ifileoverlayservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Manages layered file overlays served to the 3.29 client without modifying stock `Content.ggpk` or bundle files. Resolution order is highest priority first, with virtual files defaulting above loose directories and bundle overlays. |
+| [`StashMode`](#stashmode) | `enum` | `LocalExile.Client.Sdk.Engine` | Stash container mode matching `nm_stash_tab_info_t.stash_mode` (SDK 1.6.0+). |
+| [`InventoryInfo`](#inventoryinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Header metadata and grid dimensions for an active client inventory (SDK 1.6.0+). |
+| [`InventorySnapshot`](#inventorysnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an inventory's dimensions and all items currently inside it (SDK 1.6.0+). |
+| [`ItemInfluenceFlags`](#iteminfluenceflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Item influence bitmask matching `nm_item_details_t.influences_mask` (SDK 1.6.0+). |
+| [`ItemInfluenceHelper`](#iteminfluencehelper) | `class` | `LocalExile.Client.Sdk.Engine` | Helper utilities for `ItemInfluenceFlags` (SDK 1.6.0+). |
+| [`ItemExtraInfo`](#itemextrainfo) | `record` | `LocalExile.Client.Sdk.Engine` | Fast enriched item metadata matching `nm_item_extra_t` (SDK 1.6.0+). |
+| [`ItemModKind`](#itemmodkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Category of an item or monster modifier record matching `nm_item_mod_kind_t` (SDK 1.6.0+). |
+| [`ItemModKindMask`](#itemmodkindmask) | `enum` | `LocalExile.Client.Sdk.Engine` | Filter mask for querying modifier categories matching `nm_item_mod_mask_t` (SDK 1.6.0+). |
+| [`ItemModInfo`](#itemmodinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Individual modifier record rolled on an item or monster matching `nm_item_mod_t` (SDK 1.6.0+). |
+| [`ItemSocketColor`](#itemsocketcolor) | `enum` | `LocalExile.Client.Sdk.Engine` | Socket color code matching `nm_item_sockets_t.colors` (SDK 1.6.0+). |
+| [`ItemSocketInfo`](#itemsocketinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Single socket entry on an item including its link group index and optional socketed gem (SDK 1.6.0+). |
+| [`ItemSocketsInfo`](#itemsocketsinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Complete socket layout for an item matching `nm_item_sockets_t` (SDK 1.6.0+). |
+| [`ItemDetailsComponentFlags`](#itemdetailscomponentflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Component presence bitmask matching `nm_item_details_has_flags_t` (SDK 1.6.0+). |
+| [`ItemDetails`](#itemdetails) | `record` | `LocalExile.Client.Sdk.Engine` | Comprehensive deep inspection snapshot of an item entity including modifiers, rolls, sockets, links, socketed gems, quality, requirements, influences, defences, weapon damage, flask charges, and map/gem stats (SDK 1.6.0+). |
+| [`StashAffinityEntry`](#stashaffinityentry) | `record struct` | `LocalExile.Client.Sdk.Engine` | Server-configured stash tab affinity mapping entry (SDK 1.6.0+). |
+| [`IInventoryService`](#iinventoryservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects client inventories, stash tab metadata, stash tab switching, and deep item properties including modifiers, rolls, sockets, links, gems, defences, and weapon stats (SDK 1.6.0+). |
 | [`UiItemGridOptions`](#uiitemgridoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Configuration options for creating a slab-safe composite `IUiItemGrid`. |
 | [`UiGridItem`](#uigriditem) | `record` | `LocalExile.Client.Sdk.Engine` | Item descriptor placed inside an `IUiItemGrid` supporting multi-cell `(Width, Height)` footprints. |
 | [`UiGridCellEventArgs`](#uigridcelleventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when a cell in an `IUiItemGrid` is clicked or hovered. |
+| [`UiGridDragEventArgs`](#uigriddrageventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when an item is dragged and dropped between cells inside an `IUiItemGrid` (SDK 1.6.0+). |
 | [`IUiItemGrid`](#iuiitemgrid) | `interface` | `LocalExile.Client.Sdk.Engine` | Clean, slab-safe composite item grid built atop native `Frame`/`Picture`/`Label`/`Button` controls and `ITooltipService` with zero server `InventorySet` coupling. |
 | [`NetTransportKind`](#nettransportkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Identifies the underlying wire transport used by `INetChannel`. |
 | [`NetTransportInfo`](#nettransportinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Describes the active network transport configuration and limits. |
@@ -41,18 +81,46 @@
 | [`OverlayWindowFlags`](#overlaywindowflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Window behavior flags matching Dear ImGui `ImGuiWindowFlags_` (1.92.9b). |
 | [`OverlayChildFlags`](#overlaychildflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Child region flags matching Dear ImGui `ImGuiChildFlags_` (1.92.9b). |
 | [`OverlayInputTextFlags`](#overlayinputtextflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Text input flags matching Dear ImGui `ImGuiInputTextFlags_` (1.92.9b). |
-| [`OverlayTreeNodeFlags`](#overlaytreenodeflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Collapsing-header flags matching Dear ImGui `ImGuiTreeNodeFlags_` (1.92.9b). |
+| [`OverlayTreeNodeFlags`](#overlaytreenodeflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Tree-node and collapsing-header flags matching Dear ImGui `ImGuiTreeNodeFlags_` (1.92.9b). |
 | [`OverlaySelectableFlags`](#overlayselectableflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Selectable flags matching Dear ImGui `ImGuiSelectableFlags_` (1.92.9b). |
 | [`OverlayTabItemFlags`](#overlaytabitemflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Tab item flags matching Dear ImGui `ImGuiTabItemFlags_` (1.92.9b). |
 | [`OverlayTableFlags`](#overlaytableflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Table flags matching Dear ImGui `ImGuiTableFlags_` (1.92.9b). |
 | [`OverlayTableColumnFlags`](#overlaytablecolumnflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Table column flags matching Dear ImGui `ImGuiTableColumnFlags_` (1.92.9b). |
+| [`OverlayDrawLayer`](#overlaydrawlayer) | `enum` | `LocalExile.Client.Sdk.Engine` | Screen-space click-through DrawList layer for `BeginScreenDraw`. |
+| [`OverlayFontGlyphRange`](#overlayfontglyphrange) | `enum` | `LocalExile.Client.Sdk.Engine` | Glyph range preset for custom TTF/OTF fonts registered via `LoadFontFromBytes`. |
+| [`OverlayMouseButton`](#overlaymousebutton) | `enum` | `LocalExile.Client.Sdk.Engine` | Mouse button identifier matching Dear ImGui `ImGuiMouseButton_`. |
+| [`OverlayDir`](#overlaydir) | `enum` | `LocalExile.Client.Sdk.Engine` | Cardinal direction matching Dear ImGui `ImGuiDir` (for `ArrowButton`). |
+| [`OverlayKeyModifiers`](#overlaykeymodifiers) | `enum` | `LocalExile.Client.Sdk.Engine` | Keyboard modifier bitmask reported in `KeyModifiers`. |
+| [`OverlayPopupFlags`](#overlaypopupflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Popup behavior flags matching Dear ImGui `ImGuiPopupFlags_` (1.92.9b). |
+| [`OverlayHoveredFlags`](#overlayhoveredflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Hover query flags matching Dear ImGui `ImGuiHoveredFlags_` (1.92.9b). |
+| [`OverlayDragDropFlags`](#overlaydragdropflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Drag-and-drop flags matching Dear ImGui `ImGuiDragDropFlags_` (1.92.9b). |
+| [`OverlaySliderFlags`](#overlaysliderflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Slider and drag widget flags matching Dear ImGui `ImGuiSliderFlags_` (1.92.9b). |
+| [`OverlayColorEditFlags`](#overlaycoloreditflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Color editor/picker/button flags matching Dear ImGui `ImGuiColorEditFlags_` (1.92.9b). |
+| [`OverlaySortDirection`](#overlaysortdirection) | `enum` | `LocalExile.Client.Sdk.Engine` | Table column sort direction matching Dear ImGui `ImGuiSortDirection`. |
+| [`OverlayTableBgTarget`](#overlaytablebgtarget) | `enum` | `LocalExile.Client.Sdk.Engine` | Table background target layer matching Dear ImGui `ImGuiTableBgTarget_`. |
+| [`OverlayStyleColor`](#overlaystylecolor) | `enum` | `LocalExile.Client.Sdk.Engine` | Typed Dear ImGui style color indices matching `ImGuiCol_` (1.92.9b). |
+| [`OverlayStyleVar`](#overlaystylevar) | `enum` | `LocalExile.Client.Sdk.Engine` | Typed Dear ImGui style variable indices matching `ImGuiStyleVar_` (1.92.9b). |
+| [`OverlayPlotFlags`](#overlayplotflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Typed ImPlot flags matching `ImPlotFlags_`. |
+| [`OverlayPlotAxis`](#overlayplotaxis) | `enum` | `LocalExile.Client.Sdk.Engine` | ImPlot axis slot identifier matching `ImAxis_`. |
+| [`OverlayPlotAxisScale`](#overlayplotaxisscale) | `enum` | `LocalExile.Client.Sdk.Engine` | ImPlot axis scale transformation matching `ImPlotScale_`. |
+| [`OverlayPlotAxisFlags`](#overlayplotaxisflags) | `enum` | `LocalExile.Client.Sdk.Engine` | ImPlot axis configuration flags matching `ImPlotAxisFlags_`. |
+| [`OverlayPlotMarker`](#overlayplotmarker) | `enum` | `LocalExile.Client.Sdk.Engine` | ImPlot scatter/line point marker style matching `ImPlotMarker_`. |
+| [`OverlayPlotHistogramFlags`](#overlayplothistogramflags) | `enum` | `LocalExile.Client.Sdk.Engine` | ImPlot histogram options matching `ImPlotHistogramFlags_`. |
+| [`OverlayPlotColormap`](#overlayplotcolormap) | `enum` | `LocalExile.Client.Sdk.Engine` | Built-in ImPlot colormaps matching `ImPlotColormap_`. |
 | [`OverlayColors`](#overlaycolors) | `class` | `LocalExile.Client.Sdk.Engine` | Semantic U5 ABGR packed colors matching Dear ImGui `IM_COL32(r, g, b, a)`. |
 | [`OverlayState`](#overlaystate) | `record` | `LocalExile.Client.Sdk.Engine` | Read-only snapshot of the native Dear ImGui overlay backend state. |
 | [`OverlayConfig`](#overlayconfig) | `record` | `LocalExile.Client.Sdk.Engine` | Host-level configuration applied to the native overlay backend. |
 | [`OverlayTextureHandle`](#overlaytexturehandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Opaque handle to a dynamic RGBA32 overlay texture uploaded to the GPU backend. |
+| [`OverlayFontHandle`](#overlayfonthandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Opaque handle to a custom TTF/OTF font uploaded to the overlay font atlas. |
+| [`OverlayVec2`](#overlayvec2) | `record struct` | `LocalExile.Client.Sdk.Engine` | Two-dimensional floating-point vector in swapchain/layout pixels. |
+| [`OverlayPlotPoint`](#overlayplotpoint) | `record struct` | `LocalExile.Client.Sdk.Engine` | Two-dimensional double-precision coordinate in ImPlot axis units. |
+| [`OverlaySelectableResult`](#overlayselectableresult) | `record struct` | `LocalExile.Client.Sdk.Engine` | Detailed click report returned by `SelectableEx`. |
+| [`OverlayListClipperRange`](#overlaylistclipperrange) | `record struct` | `LocalExile.Client.Sdk.Engine` | Visible item range returned by `BeginListClipper` for virtualized lists and tables. |
+| [`OverlayTableColumnSortSpec`](#overlaytablecolumnsortspec) | `record struct` | `LocalExile.Client.Sdk.Engine` | Single column sorting criterion reported by `TableGetSortSpecs`. |
+| [`OverlayTableSortSpecs`](#overlaytablesortspecs) | `record` | `LocalExile.Client.Sdk.Engine` | Active multi-column sort specification for a sortable Dear ImGui table. |
 | [`OverlayTabDescriptor`](#overlaytabdescriptor) | `record` | `LocalExile.Client.Sdk.Engine` | Metadata describing a sidebar tab contributed by any LECE mod to the Mod-Tab Hub. |
 | [`OverlayRegisteredTab`](#overlayregisteredtab) | `record` | `LocalExile.Client.Sdk.Engine` | Registered tab descriptor paired with its fault-isolated draw callback. |
-| [`OverlayCanvasInput`](#overlaycanvasinput) | `record struct` | `LocalExile.Client.Sdk.Engine` | Mouse interaction report for an interactive clipped DrawList canvas. |
+| [`OverlayCanvasInput`](#overlaycanvasinput) | `record struct` | `LocalExile.Client.Sdk.Engine` | Mouse and modifier interaction report for an interactive clipped DrawList canvas. |
 | [`OverlayInputTextResult`](#overlayinputtextresult) | `record struct` | `LocalExile.Client.Sdk.Engine` | Interaction flags returned from `InputText`. |
 | [`OverlayLogEntry`](#overlaylogentry) | `record struct` | `LocalExile.Client.Sdk.Engine` | Single unified native or managed log entry exposed to overlay Log tabs and control plane. |
 | [`IOverlayDraw`](#ioverlaydraw) | `interface` | `LocalExile.Client.Sdk.Engine` | Thread-safe, ALC-safe immediate-mode Dear ImGui + ImPlot writer passed to client mods on the game thread. Encodes a validated binary command stream replayed natively on the DX12/Vulkan `Present` thread. |
@@ -63,6 +131,7 @@
 | [`StashAffinityItemContext`](#stashaffinityitemcontext) | `record` | `LocalExile.Client.Sdk.Engine` | Context supplied to `IStashAffinityService` routers and stock affinity rules when evaluating a Ctrl+Click stash transfer (`ui.stash_get_affinity_targets` / `items.compute_affinity_bitset`). |
 | [`StashAffinityRoute`](#stashaffinityroute) | `record` | `LocalExile.Client.Sdk.Engine` | Target stash tab route injected into `StashControl::GetAffinityTargets` and transmitted in `C→S 0x00E1`. Bypasses the stock 22-affinity cap (`0..21`) by targeting any arbitrary `TabIndex`. |
 | [`IStashAffinityService`](#istashaffinityservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Intercepts Ctrl+Click stash affinity routing (`ui.stash_get_affinity_targets` `0xa83460`) and stock affinity bitset calculation (`items.compute_affinity_bitset` `0x1589b20`) so mods can route custom `ItemClass` or predicate-matched items to arbitrary stash tabs (`game.StashAffinity`). |
+| [`TooltipAugmentMode`](#tooltipaugmentmode) | `enum` | `LocalExile.Client.Sdk.Engine` | Insertion mode controlling where an augmented `TooltipSection` is placed relative to stock or other mod sections (SDK 1.6.0+). |
 | [`TooltipLine`](#tooltipline) | `record` | `LocalExile.Client.Sdk.Engine` | Single styled line inside a stock item tooltip augmentation or custom mod tooltip. |
 | [`TooltipSection`](#tooltipsection) | `record` | `LocalExile.Client.Sdk.Engine` | Logical section of lines appended to a stock item tooltip or displayed inside a custom tooltip. |
 | [`TooltipContent`](#tooltipcontent) | `record` | `LocalExile.Client.Sdk.Engine` | Complete custom tooltip payload displayed by `ShowTooltip` or `AttachTooltip`. |
@@ -84,6 +153,8 @@
 | [`ContentGeneratedOverlay`](#contentgeneratedoverlay) | `record` | `LocalExile.Client.Sdk.Extend` | Metadata for a generated Route A text overlay (such as `Metadata/StatDescriptions/<mod>_custom_stats.txt`) emitted alongside merged `.datc64` files in `.merged-cache/`. |
 | [`ContentRowMap`](#contentrowmap) | `record` | `LocalExile.Client.Sdk.Extend` | Deterministic `content-row-map.json` manifest shared between the client host (`IContentRegistry`) and `ServerBridge` so both sides resolve identical `(table, entryKey)` row indices, hashes, and handshake digests. |
 | [`IContentRegistry`](#icontentregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes the live `content-row-map.json` mounted at `t=0` from `Client/Mods/.merged-cache/`. |
+| [`CollectibleJsonOptions`](#collectiblejsonoptions) | `record` | `LocalExile.Client.Sdk.Protocol` | Configuration options controlling `CollectibleJsonCodec` serialization and deserialization behavior. |
+| [`CollectibleJsonCodec`](#collectiblejsoncodec) | `class` | `LocalExile.Client.Sdk.Protocol` | Allocation-light, collectible-ALC-safe JSON serializer/deserializer built directly on `Utf8JsonWriter` and `JsonDocument` for types defined inside collectible `AssemblyLoadContext`s. Caches reflection metadata exclusively in a `ConditionalWeakTable<TKey,TValue>` keyed by `Type` without touching `JsonSerializer`'s internal global caches, guaranteeing 100% clean ALC unloading on .NET 10. |
 | [`ModEnvelope`](#modenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Self-delimiting cross-side message envelope transported over HostRuleset (`0x2c9`/`0x2ca`), reserved opcodes (`0x2fc+`), or the chat fallback (`##NM` / `/nm`). |
 | [`InstalledClientModInfo`](#installedclientmodinfo) | `record` | `LocalExile.Client.Sdk.Protocol` | Summary of an installed client mod reported by the client host during handshake negotiation. |
 | [`ClientHandshake`](#clienthandshake) | `record` | `LocalExile.Client.Sdk.Protocol` | Handshake sent from the client host to the LocalExile server upon entering an area or connecting. |
@@ -92,6 +163,9 @@
 | [`ServerUiCommand`](#serveruicommand) | `record` | `LocalExile.Client.Sdk.Protocol` | Server-to-client command driving native UI windows and presentation without requiring custom client code. |
 | [`ClientUiEventNotification`](#clientuieventnotification) | `record` | `LocalExile.Client.Sdk.Protocol` | Client-to-server notification emitted when a player interacts with a server-driven UI control. |
 | [`MessageCodec`](#messagecodec) | `class` | `LocalExile.Client.Sdk.Protocol` | Binary and chat-fallback wire codec for `ModEnvelope`, ruleset packets (`0x2c9`/`0x2ca`), and GEAL function hashes (`0x285`). |
+| [`EnvelopeChunkReassembler`](#envelopechunkreassembler) | `class` | `LocalExile.Client.Sdk.Protocol` | Thread-safe, memory-bounded reassembler for `NMCK` v1 chunked `ModEnvelope` frames. Also accepts unchunked `NMOD` frames directly for seamless backward compatibility. |
+| [`RpcRequestEnvelope`](#rpcrequestenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Wire payload envelope for correlated RPC requests sent by `RequestAsync<TReq,TResp>` (SDK 1.6.0+). |
+| [`RpcResponseEnvelope`](#rpcresponseenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Wire payload envelope for correlated RPC responses matching `RpcRequestEnvelope` (SDK 1.6.0+). |
 | [`HookType`](#hooktype) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies the native hook installation mechanism. |
 | [`HookPhase`](#hookphase) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies when a chained hook callback executes relative to the original target function. |
 | [`HookContext`](#hookcontext) | `class` | `LocalExile.Client.Sdk.Raw` | Shared register/argument context passed to managed pre/post hook-chain callbacks (`nm_hook_context_t`). |
@@ -99,7 +173,677 @@
 | [`NativeCallResult`](#nativecallresult) | `record struct` | `LocalExile.Client.Sdk.Raw` | Captures both integer (`RAX`) and floating-point (`XMM0`) return values from a guarded native call. |
 | [`IRawMemory`](#irawmemory) | `interface` | `LocalExile.Client.Sdk.Raw` | Low-level raw memory, native call, and hook surface. Only accessible to mods that explicitly declare `rawAccess: true` in their manifest. |
 
+## Namespace `LocalExile.Client.Sdk`
+
+### `ModSettingKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Control/value kind of a declarative mod setting field rendered in the ImGui Mod Settings tab and MCM.
+
+```csharp
+public enum ModSettingKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Bool = 0` | Boolean checkbox toggle. |
+| `Int = 1` | Signed 32-bit integer value (slider when `Min` and `Max` are set, else numeric input). |
+| `Float = 2` | Floating-point value (slider when `Min` and `Max` are set, else numeric input). |
+| `String = 3` | Editable text string value. |
+| `Choice = 4` | Enumerated single-selection dropdown from `Choices`. |
+| `Json = 5` | Arbitrary JSON value edited or preserved as raw JSON. |
+| `Range = 6` | Two-element numeric range pair (`[min, max]`). |
+| `MultiChoice = 7` | Multi-select choice list from `Choices` (`"type": "choices"`). |
+
+---
+
+### `ModSettingField`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Metadata describing a single user-configurable setting declared in a mod's `settings.json` or inferred from its settings POCO/record type.
+
+```csharp
+public sealed record ModSettingField(string Key, string Label, ModSettingKind Kind, object? DefaultValue = null, string? Description = null, double? Min = null, double? Max = null, double? Step = null, IReadOnlyList<string>? Choices = null, string? Category = null, IReadOnlyList<string>? ChoiceLabels = null, string? Unit = null, string? Format = null, IReadOnlyDictionary<string, object?>? When = null, string? Applies = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | JSON property key of this setting. |
+| `string Label` | Human-readable label displayed in UI. |
+| `ModSettingKind Kind` | Widget/value kind for UI rendering and coercion. |
+| `object? DefaultValue = null` | Default value used on first run or reset. |
+| `string? Description = null` | Optional tooltip/help description. |
+| `double? Min = null` | Optional minimum numeric bound for `Int` and `Float`. |
+| `double? Max = null` | Optional maximum numeric bound for `Int` and `Float`. |
+| `double? Step = null` | Optional increment step for numeric inputs. |
+| `IReadOnlyList<string>? Choices = null` | Optional ordered choice option values when `Kind` is `Choice` or `MultiChoice`. |
+| `string? Category = null` | Optional grouping category header. |
+| `IReadOnlyList<string>? ChoiceLabels = null` | Optional display labels matching `Choices` index-for-index. |
+| `string? Unit = null` | Optional display unit suffix (for example `"%"`, `"s"`, `"px"`). |
+| `string? Format = null` | Optional display format specifier (for example `"%.2f"`). |
+| `IReadOnlyDictionary<string, object?>? When = null` | Optional conditional visibility predicate map (`when` object in `settings.json`). |
+| `string? Applies = null` | Optional scope/lifecycle note (for example `"live"` or `"reload"`). |
+
+---
+
+### `ModSettingsSchema`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Parsed settings schema and default JSON payload for a client mod.
+
+```csharp
+public sealed record ModSettingsSchema(string ModId, string Title, IReadOnlyList<ModSettingField> Fields, string DefaultsJson = "{}")
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ModId` | Owning mod identifier. |
+| `string Title` | Display title shown in settings panels. |
+| `IReadOnlyList<ModSettingField> Fields` | Ordered list of editable fields. |
+| `string DefaultsJson = "{}"` | Serialized JSON object containing all default key-value pairs. |
+
+---
+
+### `IModSettingsService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Per-mod persistent settings service backed by optional `<ModDirectory>/settings.json` schema defaults merged with user overrides stored outside the mod folder at `<ModDataDirectory>/user-settings.json`, so mod upgrades never clobber player configuration. All typed serialization routes through `CollectibleJsonCodec` to keep collectible ALCs unloadable.
+
+```csharp
+public interface IModSettingsService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `string ModId { get; }` | Identifier of the owning mod. |
+| `string UserSettingsPath { get; }` | Full path to the persistent user override file (`<ModDataDirectory>/user-settings.json`). |
+| `ModSettingsSchema? Schema { get; }` | Parsed schema from `settings.json` or inferred from `Load<T>`, if available. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action? Changed` | Raised whenever settings are saved, updated via UI/MCM, or reset. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `T Load<T>() where T: new ()` | Loads the mod's settings merged from `settings.json` defaults and `UserSettingsPath` into a new `T` instance without pinning collectible ALCs. |
+| `void Save<T>(T settings)` | Atomically persists `settings` to `UserSettingsPath` and raises `Changed`. |
+| `void Reset()` | Removes user overrides so subsequent `Load<T>` calls return schema/type defaults, and raises `Changed`. |
+| `IReadOnlyDictionary<string, object?> GetRawValues()` | Returns a snapshot of the effective key-value map (defaults merged with user overrides) for generic settings UIs. |
+| `void SetRawValue(string key, object? value)` | Updates a single setting key in `UserSettingsPath` atomically and raises `Changed`. |
+| `void SaveRawValues(IReadOnlyDictionary<string, object?> values)` | Atomically writes a complete map of raw user setting overrides to `UserSettingsPath` and raises `Changed`. |
+
+---
+
+### `NullModSettingsService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+No-op fallback `IModSettingsService` used only as a default interface fallback.
+
+```csharp
+public sealed class NullModSettingsService: IModSettingsService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullModSettingsService Instance { get; }` | Shared singleton instance. |
+| `public string ModId { get; }` | — |
+| `public string UserSettingsPath { get; }` | — |
+| `public ModSettingsSchema? Schema { get; }` | — |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `public event Action? Changed` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public T Load<T>() where T: new ()` | — |
+| `public void Save<T>(T settings)` | — |
+| `public void Reset()` | — |
+| `public IReadOnlyDictionary<string, object?> GetRawValues()` | — |
+| `public void SetRawValue(string key, object? value)` | — |
+| `public void SaveRawValues(IReadOnlyDictionary<string, object?> values)` | — |
+
+---
+
+### `ServiceRegistrationInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Metadata snapshot describing a service registered in `IServiceRegistry`.
+
+```csharp
+public sealed record ServiceRegistrationInfo(string ContractName, string? Name, string OwnerModId)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ContractName` | Full type name or logical contract identifier. |
+| `string? Name` | Optional disambiguating registration name. |
+| `string OwnerModId` | Identifier of the mod (or `"host"`) that owns the registration. |
+
+---
+
+### `IServiceRegistry`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Mod-to-mod dependency injection and IPC service registry. Registrations made by a client mod are automatically unregistered when that mod unloads so collectible ALCs never leak. Supports both direct typed shared-contract lookup and ALC-safe serialized JSON contract invocation.
+
+```csharp
+public interface IServiceRegistry
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable Register<TService>(TService instance, string? name = null) where TService: class` | Registers a service instance under contract `TService` (and optional `name`). Disposing the returned handle unregisters the service. |
+| `bool TryGet<TService>([NotNullWhen(true)] out TService? service, string? name = null) where TService: class` | Attempts to resolve a registered service of contract `TService`. |
+| `TService GetRequired<TService>(string? name = null) where TService: class` | Resolves a registered service of contract `TService` or throws `KeyNotFoundException`. |
+| `IDisposable RegisterJsonContract(string contractName, Func<string, string?> handler)` | Registers a named ALC-safe JSON RPC contract handler usable across collectible mod boundaries without a shared contract DLL. |
+| `bool TryInvokeContract<TRequest, TResponse>(string contractName, TRequest request, [MaybeNullWhen(false)] out TResponse response)` | Invokes a named ALC-safe JSON RPC contract using `CollectibleJsonCodec`. |
+| `IReadOnlyList<ServiceRegistrationInfo> GetRegisteredServices()` | Returns a snapshot of all currently registered typed and JSON services. |
+
+---
+
+### `NullServiceRegistry`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+No-op fallback `IServiceRegistry` used only as a default interface fallback.
+
+```csharp
+public sealed class NullServiceRegistry: IServiceRegistry
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullServiceRegistry Instance { get; }` | Shared singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IDisposable Register<TService>(TService instance, string? name = null) where TService: class` | — |
+| `public bool TryGet<TService>([NotNullWhen(true)] out TService? service, string? name = null) where TService: class` | — |
+| `public TService GetRequired<TService>(string? name = null) where TService: class` | — |
+| `public IDisposable RegisterJsonContract(string contractName, Func<string, string?> handler)` | — |
+| `public bool TryInvokeContract<TRequest, TResponse>(string contractName, TRequest request, [MaybeNullWhen(false)] out TResponse response)` | — |
+| `public IReadOnlyList<ServiceRegistrationInfo> GetRegisteredServices()` | — |
+
+---
+
+### `IModEventBus`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+ALC-safe mod-to-mod publish/subscribe event bus. When publisher and subscriber share the same runtime type, payloads are delivered directly with zero allocation; when publisher and subscriber live in separate collectible ALCs on the same topic, payloads fall back seamlessly to `CollectibleJsonCodec` serialization so neither ALC is ever pinned. Subscriptions are automatically disposed and fault-isolated per mod.
+
+```csharp
+public interface IModEventBus
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void Publish<T>(T payload, string? topic = null)` | Publishes `payload` to all subscribers of `topic` (defaults to `typeof(T).FullName`). |
+| `IDisposable Subscribe<T>(Action<T> handler, string? topic = null)` | Subscribes to events of type `T` on `topic` (defaults to `typeof(T).FullName`). |
+| `void PublishJson(string topic, string payloadJson)` | Publishes a pre-serialized JSON payload on `topic`. |
+| `IDisposable SubscribeJson(string topic, Action<string> handler)` | Subscribes to raw JSON payloads published on `topic`. |
+
+---
+
+### `NullModEventBus`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+No-op fallback `IModEventBus` used only as a default interface fallback.
+
+```csharp
+public sealed class NullModEventBus: IModEventBus
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullModEventBus Instance { get; }` | Shared singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public void Publish<T>(T payload, string? topic = null)` | — |
+| `public IDisposable Subscribe<T>(Action<T> handler, string? topic = null)` | — |
+| `public void PublishJson(string topic, string payloadJson)` | — |
+| `public IDisposable SubscribeJson(string topic, Action<string> handler)` | — |
+
+---
+
+### `IModReloadState`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+ALC-safe per-mod state preservation bag that survives hot reloads. Values are serialized through `CollectibleJsonCodec` so holding state across a reload never pins the old collectible `AssemblyLoadContext`.
+
+```csharp
+public interface IModReloadState
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IReadOnlyCollection<string> Keys { get; }` | All keys currently stored in this mod's reload-preservation bag. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void Set<T>(string key, T value)` | Stores `value` under `key` in serialized form. |
+| `bool TryGet<T>(string key, [MaybeNullWhen(false)] out T value)` | Attempts to retrieve and deserialize the value stored under `key`. |
+| `bool Remove(string key)` | Removes a single key from the reload-preservation bag. |
+| `void Clear()` | Clears all entries from the reload-preservation bag. |
+
+---
+
+### `NullModReloadState`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+No-op fallback `IModReloadState` used only as a default interface fallback.
+
+```csharp
+public sealed class NullModReloadState: IModReloadState
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullModReloadState Instance { get; }` | Shared singleton instance. |
+| `public IReadOnlyCollection<string> Keys { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public void Set<T>(string key, T value)` | — |
+| `public bool TryGet<T>(string key, [MaybeNullWhen(false)] out T value)` | — |
+| `public bool Remove(string key)` | — |
+| `public void Clear()` | — |
+
+---
+
+### `PerModProfilerStats`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Rolling per-mod CPU timing telemetry measured in microseconds across frame, overlay, and input callbacks.
+
+```csharp
+public sealed record PerModProfilerStats(double LastFrameMicroseconds = 0, double AverageFrameMicroseconds = 0, double PeakFrameMicroseconds = 0, long FrameCallbackCount = 0, double LastOverlayMicroseconds = 0, double AverageOverlayMicroseconds = 0, double PeakOverlayMicroseconds = 0, long OverlayCallbackCount = 0, double LastInputMicroseconds = 0, double AverageInputMicroseconds = 0, double PeakInputMicroseconds = 0, long InputCallbackCount = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `double LastFrameMicroseconds = 0` | Duration in microseconds of the mod's most recent frame callback invocation. |
+| `double AverageFrameMicroseconds = 0` | Cumulative average duration in microseconds across all frame callbacks. |
+| `double PeakFrameMicroseconds = 0` | Maximum observed frame callback duration in microseconds. |
+| `long FrameCallbackCount = 0` | Total number of frame callback invocations recorded. |
+| `double LastOverlayMicroseconds = 0` | Duration in microseconds of the mod's most recent overlay draw callback. |
+| `double AverageOverlayMicroseconds = 0` | Cumulative average duration in microseconds across all overlay callbacks. |
+| `double PeakOverlayMicroseconds = 0` | Maximum observed overlay callback duration in microseconds. |
+| `long OverlayCallbackCount = 0` | Total number of overlay draw callback invocations recorded. |
+| `double LastInputMicroseconds = 0` | Duration in microseconds of the mod's most recent input/keybind callback. |
+| `double AverageInputMicroseconds = 0` | Cumulative average duration in microseconds across all input callbacks. |
+| `double PeakInputMicroseconds = 0` | Maximum observed input callback duration in microseconds. |
+| `long InputCallbackCount = 0` | Total number of input callback invocations recorded. |
+
+---
+
+### `ModInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Structured diagnostic, health, dependency, and profiling snapshot for a loaded client mod.
+
+```csharp
+public sealed record ModInfo(string Id, string Name, string Version, string Author, string Description, string ModDirectory, string ModDataDirectory, int Generation, bool IsDisabled, string? DisabledReason, int FaultCount, Exception? LastFault, bool HasSettings, PerModProfilerStats Profiler, IReadOnlyList<string> Depends, IReadOnlyList<string> OptionalDepends, IReadOnlyList<string> Conflicts)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | Unique mod identifier. |
+| `string Name` | Human-readable mod name. |
+| `string Version` | Mod version string. |
+| `string Author` | Mod author attribution. |
+| `string Description` | Short mod description. |
+| `string ModDirectory` | Directory containing the mod's manifest and assets. |
+| `string ModDataDirectory` | Writable per-mod persistent data directory outside `ModDirectory`. |
+| `int Generation` | Load/hot-reload generation counter (starts at 1). |
+| `bool IsDisabled` | Whether the mod was disabled by the host fault isolation wall. |
+| `string? DisabledReason` | Human-readable reason why the mod was disabled, if any. |
+| `int FaultCount` | Total caught unhandled exceptions attributed to this mod. |
+| `Exception? LastFault` | Most recent unhandled exception caught for this mod, if any. |
+| `bool HasSettings` | Whether this mod exposes editable settings via `IModSettingsService`. |
+| `PerModProfilerStats Profiler` | Per-mod frame/overlay/input CPU microsecond telemetry. |
+| `IReadOnlyList<string> Depends` | Hard dependency mod ids declared by the manifest. |
+| `IReadOnlyList<string> OptionalDepends` | Optional dependency mod ids declared by the manifest. |
+| `IReadOnlyList<string> Conflicts` | Conflicting mod ids declared by the manifest. |
+
+---
+
+### `IModRegistryService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+Host registry exposing structured metadata, health/fault diagnostics, per-mod profiler stats, and live settings access for all loaded LECE client mods.
+
+```csharp
+public interface IModRegistryService
+```
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<ModInfo>? ModLoaded` | Raised when a client mod finishes loading or hot-reloading. |
+| `event Action<string>? ModUnloaded` | Raised when a client mod is unloaded (passing its mod id). |
+| `event Action<string, Exception, bool>? ModFaulted` | Raised when a client mod throws an unhandled exception inside the fault wall: `(modId, exception, wasDisabled)`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IReadOnlyList<ModInfo> GetLoadedMods()` | Returns structured snapshots for all currently loaded client mods. |
+| `ModInfo? GetMod(string modId)` | Returns the `ModInfo` for `modId`, or `null` if not loaded. |
+| `bool IsModLoaded(string modId)` | Returns `true` if `modId` is currently loaded and not disabled. |
+| `IModSettingsService? GetModSettings(string modId)` | Returns the live `IModSettingsService` for `modId`, or `null` if not loaded. |
+| `Task<bool> ReloadModAsync(string modId)` | Triggers an asynchronous hot reload of `modId` (including cascading dependents). Returns: `true` if the mod was loaded and reloaded cleanly; otherwise `false`. |
+
+---
+
+### `NullModRegistryService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/PlatformTypes.cs`
+
+No-op fallback `IModRegistryService` used only as a default interface fallback.
+
+```csharp
+public sealed class NullModRegistryService: IModRegistryService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullModRegistryService Instance { get; }` | Shared singleton instance. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `public event Action<ModInfo>? ModLoaded` | — |
+| `public event Action<string>? ModUnloaded` | — |
+| `public event Action<string, Exception, bool>? ModFaulted` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IReadOnlyList<ModInfo> GetLoadedMods()` | — |
+| `public ModInfo? GetMod(string modId)` | — |
+| `public bool IsModLoaded(string modId)` | — |
+| `public IModSettingsService? GetModSettings(string modId)` | — |
+
+---
+
 ## Namespace `LocalExile.Client.Sdk.Engine`
+
+### `DatColumnType`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/DatTableTypes.cs`
+
+Logical column value types supported by Path of Exile 3.29 `.datc64` tables.
+
+```csharp
+public enum DatColumnType
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Bool = 0` | 1-byte boolean. |
+| `I8 = 1` | 1-byte signed integer. |
+| `U8 = 2` | 1-byte unsigned integer. |
+| `I16 = 3` | 2-byte signed integer. |
+| `U16 = 4` | 2-byte unsigned integer. |
+| `I32 = 5` | 4-byte signed integer. |
+| `U32 = 6` | 4-byte unsigned integer. |
+| `I64 = 7` | 8-byte signed integer. |
+| `U64 = 8` | 8-byte unsigned integer. |
+| `F32 = 9` | 4-byte single-precision float. |
+| `F64 = 10` | 8-byte double-precision float. |
+| `String = 11` | UTF-16LE string stored in the variable section. |
+| `Row = 12` | 8-byte self-table row reference (`0xFEFEFEFEFEFEFEFE` = null). |
+| `ForeignRow = 13` | 16-byte foreign-table row reference (`0xFEFEFEFEFEFEFEFE` = null). |
+| `EnumRow = 14` | 4-byte enumeration row reference (`0xFEFEFEFE` = null). |
+| `Array = 15` | Opaque counted variable-section array. |
+
+---
+
+### `DatColumnInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/DatTableTypes.cs`
+
+Schema description of a single column inside a `.datc64` table.
+
+```csharp
+public sealed record DatColumnInfo(int Index, string Name, DatColumnType Type, bool IsArray, bool IsInterval, bool IsUnique, bool IsLocalized, int Offset, int Size, string? ReferenceTable = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Index` | Zero-based column index. |
+| `string Name` | Logical column name (or `__colN` when unnamed in schema). |
+| `DatColumnType Type` | Underlying element type. |
+| `bool IsArray` | Whether this column stores a variable-section counted array. |
+| `bool IsInterval` | Whether this column stores a 2-element `[min, max]` interval. |
+| `bool IsUnique` | Whether column values uniquely identify rows. |
+| `bool IsLocalized` | Whether column text is localized. |
+| `int Offset` | Byte offset inside each fixed-width row. |
+| `int Size` | Byte width occupied inside each fixed-width row. |
+| `string? ReferenceTable = null` | Optional referenced target table name for `ForeignRow`. |
+
+---
+
+### `DatTableSchemaInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/DatTableTypes.cs`
+
+Schema layout metadata for a Path of Exile 3.29 `.datc64` table.
+
+```csharp
+public sealed record DatTableSchemaInfo(string Name, int RowStride, IReadOnlyList<DatColumnInfo> Columns, string? PrimaryIdColumnName = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | Canonical table name (without extension). |
+| `int RowStride` | Expected fixed byte stride per row. |
+| `IReadOnlyList<DatColumnInfo> Columns` | Ordered column schema descriptors. |
+| `string? PrimaryIdColumnName = null` | Name of the primary string identifier column, if present. |
+
+---
+
+### `IDatRow`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/DatTableTypes.cs`
+
+Read-only view over a single row in a parsed runtime `.datc64` table.
+
+```csharp
+public interface IDatRow
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `int RowIndex { get; }` | Zero-based row index inside the table. |
+| `string TableName { get; }` | Canonical table name. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `bool TryGetValue(string columnName, out object? value)` | Attempts to read a column value by logical name, `__colN`, or byte offset (`@12`). |
+| `object? GetValue(string columnName)` | Reads a column value by name, returning `null` if the column is unknown or null. |
+| `string GetString(string columnName, string defaultValue = "")` | Reads a string column value, returning `defaultValue` if absent or incompatible. |
+| `int GetInt32(string columnName, int defaultValue = 0)` | Reads a signed 32-bit integer column value. |
+| `uint GetUInt32(string columnName, uint defaultValue = 0)` | Reads an unsigned 32-bit integer column value. |
+| `long GetInt64(string columnName, long defaultValue = 0)` | Reads a signed 64-bit integer column value. |
+| `float GetSingle(string columnName, float defaultValue = 0f)` | Reads a single-precision floating-point column value. |
+| `bool GetBool(string columnName, bool defaultValue = false)` | Reads a boolean column value. |
+| `ulong? GetForeignRow(string columnName)` | Reads a foreign or self-table row reference index, or `null` if unset (`0xFEFEFEFEFEFEFEFE`). |
+| `IReadOnlyList<string> GetStringArray(string columnName)` | Reads a variable-section UTF-16LE string array column. |
+| `IReadOnlyList<int> GetInt32Array(string columnName)` | Reads a variable-section 32-bit integer array column. |
+| `IReadOnlyList<ulong> GetForeignRowArray(string columnName)` | Reads a variable-section foreign-row or self-row index array column. |
+| `(int Min, int Max) GetInt32Interval(string columnName)` | Reads a 2-element `[Min, Max]` integer interval column. |
+
+---
+
+### `IDatTable`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/DatTableTypes.cs`
+
+Read-only runtime representation of a parsed Path of Exile 3.29 `.datc64` table.
+
+```csharp
+public interface IDatTable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `string Name { get; }` | Canonical table name (for example `BaseItemTypes` or `ClientStrings`). |
+| `string Language { get; }` | Language folder from which this table was loaded (for example `English`). |
+| `int RowCount { get; }` | Total row count in this table. |
+| `int RowStride { get; }` | Fixed byte stride per row. |
+| `DatTableSchemaInfo? Schema { get; }` | Matched 3.29 schema metadata for this table, or `null` if unknown. |
+| `IReadOnlyList<IDatRow> Rows { get; }` | Lazy read-only indexable list of all rows in this table. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDatRow GetRow(int rowIndex)` | Returns the row at `rowIndex`. |
+| `IDatRow? FindById(string id)` | Looks up a row in O(1) amortized time by its primary string `Id` column. |
+| `IDatRow? FindFirst(string columnName, string value, StringComparison comparison = StringComparison.OrdinalIgnoreCase)` | Finds the first row whose string value in `columnName` matches `value`. |
+
+---
+
+### `IDatTableService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/DatTableTypes.cs`
+
+Read-only runtime `.datc64`, `ClientStrings`, and active PoE language service backed by `IFileOverlayService` and the embedded 3.29 table schema. Automatically observes mod-patched tables mounted in `.merged-cache/` or virtual overlays.
+
+```csharp
+public interface IDatTableService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `string ActiveLanguage { get; }` | Active Path of Exile data language name (for example `English`, `German`, `Korean`). |
+| `IReadOnlyCollection<string> KnownSchemaTables { get; }` | Returns all table names present in the embedded 3.29 `.datc64` schema. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetLanguageOverride(string? language)` | Sets or clears an explicit language override (pass `null` to restore auto-detection). |
+| `IDatTable? GetTable(string tableName, string? language = null)` | Loads (or retrieves from cache) a parsed `.datc64` table by name (for example `BaseItemTypes`). |
+| `IDatRow? GetRow(string tableName, int rowIndex, string? language = null)` | Convenience shortcut returning row `rowIndex` of `tableName`, or `null` if absent/out of range. |
+| `IDatRow? FindRowById(string tableName, string id, string? language = null)` | Convenience shortcut finding a row by primary `Id` in `tableName`. |
+| `string? GetClientString(string id, string? language = null)` | Looks up a localized string by `Id` in `ClientStrings.datc64`, returning `null` if absent. |
+| `DatTableSchemaInfo? GetSchema(string tableName)` | Returns embedded 3.29 schema metadata for `tableName`, or `null` if unknown. |
+| `void InvalidateCache(string? tableName = null)` | Clears cached parsed tables (for a single table when `tableName` is specified, or all tables when `null`). |
+
+---
+
+### `NullDatTableService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/DatTableTypes.cs`
+
+No-op fallback `IDatTableService` used only as a default interface fallback.
+
+```csharp
+public sealed class NullDatTableService: IDatTableService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullDatTableService Instance { get; }` | Shared singleton instance. |
+| `public string ActiveLanguage { get; }` | — |
+| `public IReadOnlyCollection<string> KnownSchemaTables { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public void SetLanguageOverride(string? language)` | — |
+| `public IDatTable? GetTable(string tableName, string? language = null)` | — |
+| `public IDatRow? GetRow(string tableName, int rowIndex, string? language = null)` | — |
+| `public IDatRow? FindRowById(string tableName, string id, string? language = null)` | — |
+| `public string? GetClientString(string id, string? language = null)` | — |
+| `public DatTableSchemaInfo? GetSchema(string tableName)` | — |
+| `public void InvalidateCache(string? tableName = null)` | — |
+
+---
 
 ### `IStockFileProvider`
 
@@ -196,7 +940,7 @@ public static class ClientTextEncoding
 |---|---|
 | `public static string NormalizeVirtualPath(string virtualPath)` | Normalizes a virtual game path to lowercase with forward slashes and no leading slash. |
 | `public static bool RequiresUtf16LeBomCrlf(string virtualPath)` | Returns `true` when the virtual path extension requires UTF-16LE BOM CRLF encoding in the 3.29 client. |
-| `public static bool RequiresUtf16LeNoBomCrlf(string virtualPath)` | Returns `true` when the virtual path extension requires BOM-less UTF-16LE CRLF encoding in the 3.29 client (`.sm`, `.mat`, `.amd`). |
+| `public static bool RequiresUtf16LeNoBomCrlf(string virtualPath)` | Returns `true` when the virtual path requires BOM-less UTF-16LE CRLF encoding in the 3.29 client (`.sm`, `.mat`, `.amd`, or `art/uiimages1.txt`). |
 | `public static byte[] EncodeUtf16LeBomCrlf(string text)` | Encodes text as UTF-16LE with leading BOM (`0xFF 0xFE`) and CRLF line endings, stripping any pre-existing leading `\uFEFF` character so repeated encoding is idempotent. Returns: Encoded byte array beginning with `0xFF 0xFE`. |
 | `public static byte[] EncodeUtf16LeNoBomCrlf(string text)` | Encodes text as BOM-less UTF-16LE with CRLF line endings (used by `.sm`, `.mat`, `.amd`), stripping any pre-existing leading `\uFEFF` character so repeated encoding is idempotent. Returns: Encoded UTF-16LE byte array without a BOM prefix. |
 | `public static byte[] EncodeTextForPath(string virtualPath, string text)` | Encodes `text` using the PoE 3.29 client encoding required by `virtualPath`: UTF-16LE BOM CRLF, BOM-less UTF-16LE CRLF (`.sm`, `.mat`, `.amd`), or UTF-8. |
@@ -227,6 +971,463 @@ public interface IFileOverlayService
 | `string? ReadAllText(string virtualPath)` | Reads and decodes a text file from the highest-priority overlay or game archive, or `null` if absent. |
 | `void Invalidate(string virtualPath)` | Invalidates any cached engine representation of `virtualPath` (for hot-reloading assets). |
 | `IReadOnlyList<FileOverlayEntry> GetRegisteredOverlays()` | Returns a snapshot of all currently registered overlays. |
+| `IReadOnlyList<string> EnumerateFiles(string? virtualPrefix = null)` | Enumerates sorted normalized virtual paths currently registered in any overlay layer whose path starts with `virtualPrefix` (case-insensitive; empty/null returns all overlaid paths) (SDK 1.6.0+). |
+| `IDisposable RegisterSprite(string spriteName, string ddsPath, int x1 = 0, int y1 = 0, int x2 = 0, int y2 = 0, int width = 0, int height = 0)` | Registers a named UI sprite definition backed by `ddsPath` into a dynamically merged virtual `art/uiimages1.txt` (UTF-16LE No-BOM CRLF), allowing multiple mods to add sprites without clobbering each other's `art/uiimages1.txt` overlays (SDK 1.6.0+). |
+| `IDisposable RegisterTextPatch(string virtualPath, Func<string, string> patcher, int priority = 0)` | Registers a composable text patch function applied in priority order to the decoded text content of `virtualPath` (such as `.ui`, `.ot`, `.ao`, or `.txt`), allowing multiple mods to patch the same stock asset without overwriting each other (SDK 1.6.0+). |
+
+---
+
+### `StashMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Stash container mode matching `nm_stash_tab_info_t.stash_mode` (SDK 1.6.0+).
+
+```csharp
+public enum StashMode: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Personal = 0` | Personal character/league stash. |
+| `Guild = 1` | Guild stash. |
+| `Trade = 2` | Trade / merchant stash. |
+
+---
+
+### `InventoryInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Header metadata and grid dimensions for an active client inventory (SDK 1.6.0+).
+
+```csharp
+public sealed record InventoryInfo(uint InventoryId, uint InventoryType, int Width, int Height, int ItemCount)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint InventoryId` | Inventory identifier (e.g. `1` = MainInventory, `12` = Cursor, stash tab ids). |
+| `uint InventoryType` | Engine inventory type code (`items.inventory.inv_type`). |
+| `int Width` | Grid width in columns. |
+| `int Height` | Grid height in rows. |
+| `int ItemCount` | Number of items currently stored in this inventory. |
+
+---
+
+### `InventorySnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Snapshot of an inventory's dimensions and all items currently inside it (SDK 1.6.0+).
+
+```csharp
+public sealed record InventorySnapshot(uint InventoryId, int Width, int Height, IReadOnlyList<HoveredItemInfo> Items)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint InventoryId` | Inventory identifier. |
+| `int Width` | Grid width in columns. |
+| `int Height` | Grid height in rows. |
+| `IReadOnlyList<HoveredItemInfo> Items` | Items currently present in this inventory. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint InventoryType { get; init; }` | Engine inventory type code (`items.inventory.inv_type`). |
+
+---
+
+### `ItemInfluenceFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs` · **Attributes:** `[Flags]`
+
+Item influence bitmask matching `nm_item_details_t.influences_mask` (SDK 1.6.0+).
+
+```csharp
+public enum ItemInfluenceFlags: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No influences. |
+| `Shaper = 1 << 0` | Shaper influence (bit 0). |
+| `Elder = 1 << 1` | Elder influence (bit 1). |
+| `Crusader = 1 << 2` | Crusader influence (bit 2). |
+| `Redeemer = 1 << 3` | Redeemer influence (bit 3). |
+| `Hunter = 1 << 4` | Hunter influence (bit 4). |
+| `Warlord = 1 << 5` | Warlord influence (bit 5). |
+| `SearingExarch = 1 << 6` | Searing Exarch eldritch influence (bit 6). |
+| `EaterOfWorlds = 1 << 7` | Eater of Worlds eldritch influence (bit 7). |
+
+---
+
+### `ItemInfluenceHelper`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Helper utilities for `ItemInfluenceFlags` (SDK 1.6.0+).
+
+```csharp
+public static class ItemInfluenceHelper
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyList<string> ToNames(ItemInfluenceFlags flags)` | Converts an `ItemInfluenceFlags` bitmask into canonical influence names. |
+
+---
+
+### `ItemExtraInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Fast enriched item metadata matching `nm_item_extra_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record ItemExtraInfo(int Quality, uint RequiredLevel, int SocketCount, uint BaseHash32, bool IsAccountBound, bool IsCorrupted, ItemInfluenceFlags Influences, bool HasQuality, bool HasSockets, bool IsMirrored, bool IsSplit, bool IsSynthesised, bool IsFoil)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Quality` | — |
+| `uint RequiredLevel` | — |
+| `int SocketCount` | — |
+| `uint BaseHash32` | — |
+| `bool IsAccountBound` | — |
+| `bool IsCorrupted` | — |
+| `ItemInfluenceFlags Influences` | — |
+| `bool HasQuality` | — |
+| `bool HasSockets` | — |
+| `bool IsMirrored` | — |
+| `bool IsSplit` | — |
+| `bool IsSynthesised` | — |
+| `bool IsFoil` | — |
+
+---
+
+### `ItemModKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Category of an item or monster modifier record matching `nm_item_mod_kind_t` (SDK 1.6.0+).
+
+```csharp
+public enum ItemModKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Implicit = 0` | Implicit modifier. |
+| `Explicit = 1` | Explicit modifier (including crafted/fractured). |
+| `Enchant = 2` | Enchantment modifier. |
+| `Scourge = 3` | Scourge / crucible / corruption-implicit extra modifier. |
+| `Hidden = 4` | Hidden / internal modifier. |
+
+---
+
+### `ItemModKindMask`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs` · **Attributes:** `[Flags]`
+
+Filter mask for querying modifier categories matching `nm_item_mod_mask_t` (SDK 1.6.0+).
+
+```csharp
+public enum ItemModKindMask: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `All = 0u` | All modifier categories. |
+| `Implicit = 1u << 0` | Implicit modifiers. |
+| `Explicit = 1u << 1` | Explicit modifiers. |
+| `Enchant = 1u << 2` | Enchant modifiers. |
+| `Scourge = 1u << 3` | Scourge modifiers. |
+| `Hidden = 1u << 4` | Hidden modifiers. |
+
+---
+
+### `ItemModInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Individual modifier record rolled on an item or monster matching `nm_item_mod_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record ItemModInfo(ItemModKind Kind, string Id, string Name, int Domain, int GenerationType, uint Hash32, ushort Hash16, bool IsCrafted, bool IsFractured, IReadOnlyList<int> Values)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ItemModKind Kind` | Modifier category (implicit, explicit, enchant, scourge, hidden). |
+| `string Id` | Canonical `Mods.Id` string. |
+| `string Name` | Localized affix name (e.g. `Tyrannical`, `of the Rainbow`). |
+| `int Domain` | Modifier domain code (`9` = Crafted). |
+| `int GenerationType` | Generation type (`1`=Prefix, `2`=Suffix, `3`=Unique, `5`=Corrupted, `10`=Enchant, `0x1c`=Exarch, `0x1d`=Eater). |
+| `uint Hash32` | 32-bit MurmurHash2 identifier. |
+| `ushort Hash16` | 16-bit mod hash. |
+| `bool IsCrafted` | `true` when `Domain` == 9 (bench-crafted). |
+| `bool IsFractured` | `true` for fractured explicit modifiers. |
+| `IReadOnlyList<int> Values` | Rolled integer stat values for this modifier. |
+
+---
+
+### `ItemSocketColor`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Socket color code matching `nm_item_sockets_t.colors` (SDK 1.6.0+).
+
+```csharp
+public enum ItemSocketColor: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Unknown = 0` | Empty or unknown socket color. |
+| `Red = 1` | Strength (Red) socket. |
+| `Green = 2` | Dexterity (Green) socket. |
+| `Blue = 3` | Intelligence (Blue) socket. |
+| `White = 4` | White (any color) socket. |
+| `Abyss = 5` | Abyssal jewel socket. |
+| `Delve = 6` | Delve / Resonator socket. |
+
+---
+
+### `ItemSocketInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Single socket entry on an item including its link group index and optional socketed gem (SDK 1.6.0+).
+
+```csharp
+public sealed record ItemSocketInfo(int Index, int Group, ItemSocketColor Color, nint SocketedGemEntityHandle = 0, ItemDetails? Gem = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Index` | Zero-based socket index (`0..5`). |
+| `int Group` | Zero-based link group index (sockets with the same group are linked). |
+| `ItemSocketColor Color` | Socket color. |
+| `nint SocketedGemEntityHandle = 0` | Native `Entity*` handle of the socketed gem, or `Zero` if empty. |
+| `ItemDetails? Gem = null` | Optional inspected details for the socketed gem when available. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string ColorCode { get; }` | Canonical short/display color name (`"R"`, `"G"`, `"B"`, `"W"`, `"A"`, `"D"`). |
+
+---
+
+### `ItemSocketsInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Complete socket layout for an item matching `nm_item_sockets_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record ItemSocketsInfo(int SocketCount, IReadOnlyList<int> LinkGroups, IReadOnlyList<ItemSocketInfo> Sockets, bool HasHiddenSockets = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int SocketCount` | Number of sockets (`0..6`). |
+| `IReadOnlyList<int> LinkGroups` | Size of each contiguous linked socket group. |
+| `IReadOnlyList<ItemSocketInfo> Sockets` | Ordered per-socket color, link group, and socketed gem details. |
+| `bool HasHiddenSockets = false` | `true` if the item carries hidden sockets (`Sockets+0x78`). |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static ItemSocketsInfo Empty { get; }` | Empty socket layout for items without sockets. |
+| `public int MaxLinkCount { get; }` | Largest contiguous linked socket count (e.g. 6 for a 6-link). |
+
+---
+
+### `ItemDetailsComponentFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs` · **Attributes:** `[Flags]`
+
+Component presence bitmask matching `nm_item_details_has_flags_t` (SDK 1.6.0+).
+
+```csharp
+public enum ItemDetailsComponentFlags: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No specialized item components. |
+| `Mods = 1 << 0` | Item has `ModsComponent`. |
+| `Sockets = 1 << 1` | Item has `SocketsComponent`. |
+| `Quality = 1 << 2` | Item has `QualityComponent`. |
+| `Gem = 1 << 3` | Item has `SkillGemComponent`. |
+| `Map = 1 << 4` | Item has `MapComponent`. |
+| `Armour = 1 << 5` | Item has `ArmourComponent`. |
+| `Weapon = 1 << 6` | Item has `WeaponComponent`. |
+| `Charges = 1 << 7` | Item has `ChargesComponent` (flask/tincture). |
+
+---
+
+### `ItemDetails`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Comprehensive deep inspection snapshot of an item entity including modifiers, rolls, sockets, links, socketed gems, quality, requirements, influences, defences, weapon damage, flask charges, and map/gem stats (SDK 1.6.0+).
+
+```csharp
+public sealed record ItemDetails
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public nint EntityHandle { get; init; }` | Native `Entity*` handle for the item. |
+| `public uint ItemId { get; init; }` | Item identifier within its inventory (when queried from an inventory). |
+| `public uint InventoryId { get; init; }` | Owning inventory identifier (when queried from an inventory). |
+| `public int GridX { get; init; }` | Top-left X cell coordinate inside its inventory. |
+| `public int GridY { get; init; }` | Top-left Y cell coordinate inside its inventory. |
+| `public int Width { get; init; }` | Item width in grid cells. |
+| `public int Height { get; init; }` | Item height in grid cells. |
+| `public string MetadataPath { get; init; }` | Canonical `BaseItemTypes` metadata path. |
+| `public string BaseName { get; init; }` | Localized base item display name. |
+| `public string ItemName { get; init; }` | Rare/unique/custom item name (empty for normal/unidentified items). |
+| `public uint StackSize { get; init; }` | Current stack count. |
+| `public uint MaxStackSize { get; init; }` | Maximum stack count. |
+| `public ItemRarity Rarity { get; init; }` | Item rarity tier. |
+| `public int ItemLevel { get; init; }` | Item level. |
+| `public int RequiredLevel { get; init; }` | Required character level to equip/use. |
+| `public int Quality { get; init; }` | Item quality percentage (e.g. 20). |
+| `public bool IsIdentified { get; init; }` | Whether the item is identified. |
+| `public bool IsCorrupted { get; init; }` | Whether the item is corrupted. |
+| `public bool IsAccountBound { get; init; }` | Whether the item is account-bound. |
+| `public bool IsMirrored { get; init; }` | Whether the item is mirrored. |
+| `public bool IsSplit { get; init; }` | Whether the item has the Split tag. |
+| `public bool IsSynthesised { get; init; }` | Whether the item is Synthesised. |
+| `public bool IsFractured { get; init; }` | Whether the item has one or more fractured modifiers. |
+| `public int FracturedModCount { get; init; }` | Number of fractured modifiers on the item. |
+| `public bool IsFoil { get; init; }` | Whether the item is a Reliquary Foil item. |
+| `public bool CannotUse { get; init; }` | Whether the item is flagged as unusable by the current character. |
+| `public ItemInfluenceFlags Influences { get; init; }` | Bitmask of item influences (Shaper/Elder/Conquerors/Eldritch). |
+| `public IReadOnlyList<string> InfluenceNames { get; }` | Canonical names of active influences on this item. |
+| `public ItemDetailsComponentFlags ComponentFlags { get; init; }` | Bitmask of specialized item components present on this entity. |
+| `public uint BaseHash32 { get; init; }` | 32-bit MurmurHash2 of the item's `BaseItemTypes` row. |
+| `public IReadOnlyList<ItemModInfo> ImplicitMods { get; init; }` | Implicit modifiers. |
+| `public IReadOnlyList<ItemModInfo> ExplicitMods { get; init; }` | Non-crafted, non-fractured explicit modifiers. |
+| `public IReadOnlyList<ItemModInfo> CraftedMods { get; init; }` | Bench-crafted modifiers (`Domain == 9`). |
+| `public IReadOnlyList<ItemModInfo> FracturedMods { get; init; }` | Fractured explicit modifiers. |
+| `public IReadOnlyList<ItemModInfo> EnchantMods { get; init; }` | Enchantment modifiers. |
+| `public IReadOnlyList<ItemModInfo> ScourgeMods { get; init; }` | Scourge / extra modifiers. |
+| `public IReadOnlyList<ItemModInfo> HiddenMods { get; init; }` | Hidden modifiers. |
+| `public ItemSocketsInfo Sockets { get; init; }` | Socket colors, links, and socketed gems. |
+| `public int GemLevel { get; init; }` | Skill gem level (0 for non-gems). |
+| `public int GemMaxLevel { get; init; }` | Skill gem max natural level (0 for non-gems). |
+| `public uint GemExperience { get; init; }` | Skill gem accumulated experience (0 for non-gems). |
+| `public byte GemFlags { get; init; }` | Skill gem component flags (`SkillGem+0x10`). |
+| `public int MapTier { get; init; }` | Map tier (0 for non-maps). |
+| `public int Armour { get; init; }` | Total armour defence value. |
+| `public int Evasion { get; init; }` | Total evasion rating defence value. |
+| `public int EnergyShield { get; init; }` | Total energy shield defence value. |
+| `public int Ward { get; init; }` | Total ward defence value. |
+| `public int BlockChance { get; init; }` | Shield block chance percentage. |
+| `public int PhysicalDamageMin { get; init; }` | Minimum physical weapon damage. |
+| `public int PhysicalDamageMax { get; init; }` | Maximum physical weapon damage. |
+| `public int FireDamageMin { get; init; }` | Minimum fire weapon damage. |
+| `public int FireDamageMax { get; init; }` | Maximum fire weapon damage. |
+| `public int ColdDamageMin { get; init; }` | Minimum cold weapon damage. |
+| `public int ColdDamageMax { get; init; }` | Maximum cold weapon damage. |
+| `public int LightningDamageMin { get; init; }` | Minimum lightning weapon damage. |
+| `public int LightningDamageMax { get; init; }` | Maximum lightning weapon damage. |
+| `public int ChaosDamageMin { get; init; }` | Minimum chaos weapon damage. |
+| `public int ChaosDamageMax { get; init; }` | Maximum chaos weapon damage. |
+| `public int AttackTimeMs { get; init; }` | Weapon attack time in milliseconds. |
+| `public float AttacksPerSecond { get; }` | Weapon attacks per second (`1000 / AttackTimeMs`, or `0` if non-weapon). |
+| `public int CriticalStrikeChanceBasisPoints { get; init; }` | Weapon critical strike chance in basis points (e.g. `500` = `5.00%`). |
+| `public float CriticalStrikeChance { get; }` | Weapon critical strike chance percentage (e.g. `5.0f` = 5%). |
+| `public int WeaponRange { get; init; }` | Weapon melee strike range. |
+| `public int CurrentCharges { get; init; }` | Current flask/item charges. |
+| `public int MaxCharges { get; init; }` | Maximum flask/item charges. |
+| `public int ChargesPerUse { get; init; }` | Charges consumed per use. |
+| `public uint MemoryStrands { get; init; }` | Memory strands count (`Mods+0x2db`). |
+
+---
+
+### `StashAffinityEntry`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Server-configured stash tab affinity mapping entry (SDK 1.6.0+).
+
+```csharp
+public readonly record struct StashAffinityEntry(int TabIndex, byte AffinityId)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int TabIndex` | Target stash tab server index. |
+| `byte AffinityId` | Stock affinity category identifier. |
+
+---
+
+### `IInventoryService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InventoryTypes.cs`
+
+Inspects client inventories, stash tab metadata, stash tab switching, and deep item properties including modifiers, rolls, sockets, links, gems, defences, and weapon stats (SDK 1.6.0+).
+
+```csharp
+public interface IInventoryService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `InventoryInfo? GetInventoryInfo(uint inventoryId)` | Reads header metadata and grid dimensions for `inventoryId`, or `null` if unavailable. |
+| `InventorySnapshot? GetInventory(uint inventoryId)` | Reads a full snapshot (dimensions + items) of `inventoryId`, or `null` if unavailable. |
+| `IReadOnlyList<HoveredItemInfo> GetInventoryItems(uint inventoryId)` | Enumerates all items currently inside `inventoryId`. |
+| `ItemExtraInfo? GetItemExtra(nint itemEntityHandle)` | Reads fast enriched metadata (quality, req level, influences, socket count, flags) for an item entity pointer. |
+| `ItemDetails? GetItemDetails(nint itemEntityHandle)` | Reads full deep inspection details (mods, rolls, sockets, gems, defences, weapon/map/gem stats) for an item entity pointer. |
+| `ItemDetails? GetItemDetails(uint inventoryId, uint itemId)` | Reads full deep inspection details for an item identified by `inventoryId` and `itemId`. |
+| `IReadOnlyList<ItemModInfo> GetItemMods(nint itemEntityHandle, ItemModKindMask mask = ItemModKindMask.All)` | Enumerates modifiers on an item entity pointer, optionally filtered by `mask`. |
+| `ItemSocketsInfo? GetItemSockets(nint itemEntityHandle)` | Reads socket colors, link groups, and socketed gem entity handles for an item entity pointer. |
+| `IReadOnlyList<StashTabInfo> GetStashTabs(StashMode mode = StashMode.Personal)` | Enumerates stash tabs for the specified `mode`. |
+| `IReadOnlyList<StashTabInfo> GetStashTabs(bool includeGuild)` | Enumerates personal stash tabs, optionally appending guild stash tabs when `includeGuild` is `true`. |
+| `bool SelectStashTab(int tabIndex, StashMode mode = StashMode.Personal)` | Switches the active stash panel to `tabIndex`. |
+| `bool SelectStashTab(int tabIndex, bool isGuild)` | Switches the active stash panel to `tabIndex` (personal or guild). |
+| `IReadOnlyList<StashAffinityEntry> GetStashAffinities(StashMode mode = StashMode.Personal)` | Enumerates all configured stock stash tab affinities for `mode`. |
 
 ---
 
@@ -302,6 +1503,29 @@ public sealed record UiGridCellEventArgs(int Col, int Row, UiGridItem? Item, Key
 
 ---
 
+### `UiGridDragEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ItemGridTypes.cs`
+
+Event payload raised when an item is dragged and dropped between cells inside an `IUiItemGrid` (SDK 1.6.0+).
+
+```csharp
+public sealed record UiGridDragEventArgs(int SourceCol, int SourceRow, int TargetCol, int TargetRow, UiGridItem Item, KeyModifiers Modifiers = KeyModifiers.None)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int SourceCol` | Zero-based source column where the drag began. |
+| `int SourceRow` | Zero-based source row where the drag began. |
+| `int TargetCol` | Zero-based destination column where the item was dropped. |
+| `int TargetRow` | Zero-based destination row where the item was dropped. |
+| `UiGridItem Item` | Item that was dragged. |
+| `KeyModifiers Modifiers = KeyModifiers.None` | Active keyboard modifiers during drop. |
+
+---
+
 ### `IUiItemGrid`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ItemGridTypes.cs`
@@ -329,6 +1553,9 @@ public interface IUiItemGrid: IUiControl, IDisposable
 | `event Action<UiGridCellEventArgs>? CellRightClicked` | Raised when a grid cell is right-clicked. |
 | `event Action<UiGridCellEventArgs>? CellCtrlClicked` | Raised when a grid cell is Ctrl+left-clicked. |
 | `event Action<UiGridCellEventArgs>? CellHovered` | Raised when the pointer hovers a grid cell. |
+| `event Action<UiGridCellEventArgs>? DragStarted` | Raised when a drag gesture starts from an occupied grid cell (SDK 1.6.0+). |
+| `event Action<UiGridDragEventArgs>? ItemDropped` | Raised when a dragged item is released over a grid cell (SDK 1.6.0+). |
+| `event Action<UiGridCellEventArgs>? DragCancelled` | Raised when a drag gesture is released outside the grid or cancelled (SDK 1.6.0+). |
 
 **Methods:**
 
@@ -343,6 +1570,10 @@ public interface IUiItemGrid: IUiControl, IDisposable
 | `(int Col, int Row)? FindFreeCell(int width = 1, int height = 1)` | Finds the first top-left `(Col, Row)` coordinate in row-major order that can fit `(width, height)`, or `null` if full. |
 | `void TriggerCellClick(int col, int row, MouseButton button = MouseButton.Left, KeyModifiers modifiers = KeyModifiers.None)` | Programmatically dispatches a cell click event (primarily for deterministic testing and automation). |
 | `void TriggerCellHover(int col, int row)` | Programmatically dispatches a cell hover event and updates the hover tooltip if enabled. |
+| `void SetCellBlocked(int col, int row, bool blocked)` | Marks or unmarks a single grid cell as blocked so items cannot be placed onto it (SDK 1.6.0+). |
+| `bool IsCellBlocked(int col, int row)` | Returns `true` if cell `(col, row)` is marked blocked (SDK 1.6.0+). |
+| `bool UpdateItem(UiGridItem item)` | Updates an already-placed item in place (stack count, icon, rarity, tooltip, tag, or repositioned cell footprint) without removing and recreating it when unchanged (SDK 1.6.0+). Returns: `true` if updated; `false` if not found or new coordinates are invalid/occupied/blocked. |
+| `void TriggerItemDrop(int sourceCol, int sourceRow, int targetCol, int targetRow, KeyModifiers modifiers = KeyModifiers.None)` | Programmatically triggers an item drag-drop gesture between two cells (SDK 1.6.0+). |
 
 ---
 
@@ -407,6 +1638,13 @@ public interface INetChannel
 |---|---|
 | `string ChannelId { get; }` | The logical channel identifier (typically the owning mod's id). |
 | `NetTransportInfo Transport { get; }` | Information about the active underlying transport. |
+| `bool IsHandshakeComplete { get; }` | Gets whether the client/server extender handshake has completed on the current connection (SDK 1.6.0+). |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<ServerHandshake>? HandshakeCompleted` | Raised when the client/server extender handshake completes on a connection (SDK 1.6.0+). |
 
 **Methods:**
 
@@ -416,6 +1654,10 @@ public interface INetChannel
 | `void SendRaw(ushort opcode, ReadOnlySpan<byte> payload)` | Sends a raw opcode packet payload to the server. |
 | `IDisposable On<T>(Action<T> handler, string? messageType = null)` | Subscribes to incoming typed messages from the server on this channel. |
 | `IDisposable OnRaw(ushort opcode, Action<ReadOnlyMemory<byte >> handler)` | Subscribes to incoming raw payloads for a specific opcode. |
+| `IDisposable OnGameThread<T>(Action<T> handler, string? messageType = null)` | Subscribes to incoming typed messages from the server and marshals every callback invocation onto the game thread via `IModScheduler` (SDK 1.6.0+). |
+| `Task<TResp> RequestAsync<TReq, TResp>(TReq request, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Sends a correlated typed RPC request and awaits the matching typed response (SDK 1.6.0+). |
+| `IDisposable OnRequest<TReq, TResp>(Func<TReq, TResp> handler, string? requestMessageType = null)` | Registers a correlated typed RPC request handler for requests sent via `RequestAsync<TReq,TResp>` (SDK 1.6.0+). |
+| `IDisposable OnRequestAsync<TReq, TResp>(Func<TReq, Task<TResp >> handler, string? requestMessageType = null)` | Registers an asynchronous correlated typed RPC request handler (SDK 1.6.0+). |
 
 ---
 
@@ -573,6 +1815,7 @@ public interface IScriptService
 | `GealInvocationResult InvokeEvent(uint objectId, string eventName, params GealValue[] arguments)` | Dispatches an `on_xxx` object script event on a client world object. |
 | `IReadOnlyList<GealScriptDiagnostic> ValidateScript(string gealSource)` | Validates GEAL script source against known 3.29 client VM constraints (balanced braces, server-only built-in rejection, unbounded `Repeat` warnings, and argument limits). |
 | `IReadOnlyCollection<string> GetRegisteredBuiltins()` | Returns all built-in names currently registered in the client VM (stock + mod extensions). |
+| `IReadOnlyList<string> GetStockBuiltins()` | Returns all live stock GEAL client built-in names queried from the engine's factory table (SDK 1.6.0+). |
 | `IDisposable Register(string name, Func<uint, GealArguments, GealValue> callback)` | Registers a custom GEAL built-in function returning a `GealValue`. |
 | `IDisposable Register(string name, Action<uint, GealArguments> callback)` | Registers a custom void GEAL built-in function. |
 | `IDisposable RegisterChatInterceptor(Func<string, string, bool> interceptor)` | Registers an S→C chat line interceptor invoked on the game thread. Returning `true` suppresses the message from appearing in the in-game chat panel. |
@@ -595,6 +1838,7 @@ public interface IChatService
 |---|---|
 | `IDisposable RegisterInterceptor(Func<string, string, bool> interceptor)` | Registers an S→C chat interceptor invoked on the game thread with `(sender, text)`. Returning `true` suppresses the chat message from reaching PoE's chat panel. |
 | `void SendLine(string text)` | Sends a C→S `0x15` chat line or slash command to the server. |
+| `void AddLocalMessage(string text, string? sender = null, uint argbColor = 0)` | Appends a strictly local client-side message to Path of Exile's in-game chat box without sending any `C→S 0x15` network traffic to the server (SDK 1.6.0+). |
 
 ---
 
@@ -789,13 +2033,23 @@ public enum OverlayInputTextFlags: uint
 | `None = 0` | Default editable UTF-8 text box. |
 | `CharsDecimal = 1u << 0` | Allow digits and decimal characters only. |
 | `CharsHexadecimal = 1u << 1` | Allow hexadecimal characters only. |
+| `CharsScientific = 1u << 2` | Allow scientific notation characters. |
+| `CharsUppercase = 1u << 3` | Convert lowercase ASCII letters to uppercase. |
 | `CharsNoBlank = 1u << 4` | Disallow whitespace. |
+| `AllowTabInput = 1u << 5` | Insert a literal tab character when pressing Tab. |
 | `EnterReturnsTrue = 1u << 6` | Return submitted on Enter key. |
 | `EscapeClearsAll = 1u << 7` | Clear text on Escape key. |
+| `CtrlEnterForNewLine = 1u << 8` | In multiline mode, validate with Enter and insert newline with Ctrl+Enter. |
 | `ReadOnly = 1u << 9` | Prevent editing (allow selection/copy). |
+| `Password = 1u << 10` | Display characters masked as asterisks and disable copy. |
+| `AlwaysOverwrite = 1u << 11` | Overwrite characters instead of inserting. |
 | `AutoSelectAll = 1u << 12` | Select all text when focused. |
+| `NoHorizontalScroll = 1u << 15` | Disable horizontal scrolling. |
+| `NoUndoRedo = 1u << 16` | Disable undo/redo history. |
+| `ElideLeft = 1u << 17` | Elide text on the left when overflowing (useful for file paths). |
 | `CallbackCompletion = 1u << 18` | Emit Tab completion event instead of cycling focus. |
 | `CallbackHistory = 1u << 19` | Emit Up/Down arrow history events. |
+| `WordWrap = 1u << 24` | Wrap long lines inside `InputTextMultiline`. |
 
 ---
 
@@ -803,7 +2057,7 @@ public enum OverlayInputTextFlags: uint
 
 **Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
 
-Collapsing-header flags matching Dear ImGui `ImGuiTreeNodeFlags_` (1.92.9b).
+Tree-node and collapsing-header flags matching Dear ImGui `ImGuiTreeNodeFlags_` (1.92.9b).
 
 ```csharp
 public enum OverlayTreeNodeFlags: uint
@@ -816,8 +2070,21 @@ public enum OverlayTreeNodeFlags: uint
 | `None = 0` | Default collapsed header. |
 | `Selected = 1u << 0` | Draw selected highlight. |
 | `Framed = 1u << 1` | Draw full frame box. |
+| `AllowOverlap = 1u << 2` | Allow subsequent items to overlap this node's hit box. |
+| `NoTreePushOnOpen = 1u << 3` | Do not indent or push onto ID stack when open. |
+| `NoAutoOpenOnLog = 1u << 4` | Do not auto-open when logging is active. |
 | `DefaultOpen = 1u << 5` | Start expanded by default. |
+| `OpenOnDoubleClick = 1u << 6` | Toggle open state on double-click. |
+| `OpenOnArrow = 1u << 7` | Toggle open state only when clicking the arrow glyph. |
+| `Leaf = 1u << 8` | Leaf node without collapsing arrow. |
+| `Bullet = 1u << 9` | Display a bullet instead of a disclosure arrow. |
+| `FramePadding = 1u << 10` | Use frame padding to align vertically with regular widgets. |
 | `SpanAvailWidth = 1u << 11` | Span available width. |
+| `SpanFullWidth = 1u << 12` | Span full width including indent region. |
+| `SpanLabelWidth = 1u << 13` | Restrict hit box to label text width. |
+| `SpanAllColumns = 1u << 14` | Span frame across all columns of an enclosing table. |
+| `DrawLinesFull = 1u << 19` | Draw hierarchy guide lines down to `EndTreeNode`. |
+| `DrawLinesToNodes = 1u << 20` | Draw hierarchy guide lines down to the last child node. |
 
 ---
 
@@ -880,6 +2147,10 @@ public enum OverlayTableFlags: uint
 | `None = 0` | Default table. |
 | `Resizable = 1u << 0` | Allow resizing columns. |
 | `Reorderable = 1u << 1` | Allow reordering columns. |
+| `Hideable = 1u << 2` | Allow hiding/showing columns from the header context menu. |
+| `Sortable = 1u << 3` | Enable column sorting (query via `TableGetSortSpecs`). |
+| `NoSavedSettings = 1u << 4` | Do not persist column order/width/sort state to `imgui.ini`. |
+| `ContextMenuInBody = 1u << 5` | Allow right-clicking table body cells to open the table context menu. |
 | `RowBg = 1u << 6` | Alternate row background shading. |
 | `BordersInnerH = 1u << 7` | Horizontal borders between rows. |
 | `BordersOuterH = 1u << 8` | Horizontal borders at top and bottom. |
@@ -887,10 +2158,14 @@ public enum OverlayTableFlags: uint
 | `BordersOuterV = 1u << 10` | Vertical borders at left and right. |
 | `Borders = BordersInnerH \| BordersOuterH \| BordersInnerV \| BordersOuterV` | All inner and outer borders. |
 | `SizingFixedFit = 1u << 13` | Size columns to fit content. |
+| `SizingFixedSame = 2u << 13` | Size all columns to match the widest column's contents. |
 | `SizingStretchProp = 3u << 13` | Proportional stretch columns. |
 | `SizingStretchSame = 4u << 13` | Equal stretch columns. |
 | `ScrollX = 1u << 24` | Enable horizontal scroll inside table. |
 | `ScrollY = 1u << 25` | Enable vertical scroll inside table. |
+| `SortMulti = 1u << 26` | Allow multi-column sorting when holding Shift while clicking headers. |
+| `SortTristate = 1u << 27` | Allow cycling column sort state to unsorted (ascending -> descending -> none). |
+| `HighlightHoveredColumn = 1u << 28` | Highlight column header when hovered. |
 | `DataTable = Resizable \| RowBg \| BordersInnerH \| BordersOuterH \| BordersInnerV \| BordersOuterV \| ScrollY \| SizingStretchProp` | Standard dense scrollable data table styling. |
 
 ---
@@ -910,10 +2185,658 @@ public enum OverlayTableColumnFlags: uint
 | Value | Summary |
 |---|---|
 | `None = 0` | Default column behavior. |
+| `Disabled = 1u << 0` | Permanently disable/hide this column. |
+| `DefaultHide = 1u << 1` | Start hidden by default (can be re-enabled in table context menu). |
+| `DefaultSort = 1u << 2` | Start sorted by this column by default. |
 | `WidthStretch = 1u << 3` | Stretch column proportionally using weight. |
 | `WidthFixed = 1u << 4` | Fixed pixel width column. |
 | `NoResize = 1u << 5` | Disable dragging column width. |
+| `NoReorder = 1u << 6` | Disable dragging to reorder this column. |
+| `NoHide = 1u << 7` | Prevent hiding this column in the context menu. |
+| `NoClip = 1u << 8` | Disable cell clip rectangle for this column. |
+| `NoSort = 1u << 9` | Disable sorting on this column even on a sortable table. |
+| `NoSortAscending = 1u << 10` | Disallow ascending sort on this column. |
+| `NoSortDescending = 1u << 11` | Disallow descending sort on this column. |
 | `NoHeaderLabel = 1u << 12` | Hide column header label text. |
+| `PreferSortAscending = 1u << 14` | Prefer ascending order when first clicking this column to sort. |
+| `PreferSortDescending = 1u << 15` | Prefer descending order when first clicking this column to sort. |
+
+---
+
+### `OverlayDrawLayer`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Screen-space click-through DrawList layer for `BeginScreenDraw`.
+
+```csharp
+public enum OverlayDrawLayer: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Background = 0` | Rendered behind all ImGui windows (ideal for world-space markers and ESP overlays). |
+| `Foreground = 1` | Rendered in front of all ImGui windows (ideal for top-most reticles and badges). |
+
+---
+
+### `OverlayFontGlyphRange`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Glyph range preset for custom TTF/OTF fonts registered via `LoadFontFromBytes`.
+
+```csharp
+public enum OverlayFontGlyphRange: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Default = 0` | Dynamic on-demand Unicode glyph loading (Dear ImGui 1.92 default). |
+| `Latin = 1` | Basic and extended Latin glyphs. |
+| `Cyrillic = 2` | Latin plus Cyrillic glyphs. |
+| `Greek = 3` | Latin plus Greek and Coptic glyphs. |
+| `Japanese = 4` | Latin plus Japanese Hiragana, Katakana, and common Kanji. |
+| `Korean = 5` | Latin plus Korean Hangul glyphs. |
+| `ChineseSimplified = 6` | Latin plus common Simplified Chinese CJK glyphs. |
+| `ChineseFull = 7` | Latin plus full CJK Unified Ideographs. |
+| `Thai = 8` | Latin plus Thai glyphs. |
+| `Vietnamese = 9` | Latin plus Vietnamese glyphs. |
+| `Icons = 10` | Private Use Area icon range (`U+E000..U+F8FF`). |
+
+---
+
+### `OverlayMouseButton`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Mouse button identifier matching Dear ImGui `ImGuiMouseButton_`.
+
+```csharp
+public enum OverlayMouseButton
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Left = 0` | Primary left mouse button. |
+| `Right = 1` | Secondary right mouse button. |
+| `Middle = 2` | Middle mouse wheel button. |
+
+---
+
+### `OverlayDir`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Cardinal direction matching Dear ImGui `ImGuiDir` (for `ArrowButton`).
+
+```csharp
+public enum OverlayDir
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = - 1` | No direction. |
+| `Left = 0` | Left arrow. |
+| `Right = 1` | Right arrow. |
+| `Up = 2` | Up arrow. |
+| `Down = 3` | Down arrow. |
+
+---
+
+### `OverlayKeyModifiers`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Keyboard modifier bitmask reported in `KeyModifiers`.
+
+```csharp
+public enum OverlayKeyModifiers: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No modifier keys held. |
+| `Ctrl = 1 << 0` | Control key held. |
+| `Shift = 1 << 1` | Shift key held. |
+| `Alt = 1 << 2` | Alt key held. |
+| `Super = 1 << 3` | Windows / Super key held. |
+
+---
+
+### `OverlayPopupFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Popup behavior flags matching Dear ImGui `ImGuiPopupFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayPopupFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default popup behavior (right mouse button for context popups). |
+| `MouseButtonLeft = 1u << 2` | Open context popup on left mouse release. |
+| `MouseButtonRight = 2u << 2` | Open context popup on right mouse release (default). |
+| `MouseButtonMiddle = 3u << 2` | Open context popup on middle mouse release. |
+| `NoReopen = 1u << 5` | Do not reopen if already open. |
+| `NoOpenOverExistingPopup = 1u << 7` | Do not open if another popup is already open at this stack level. |
+| `NoOpenOverItems = 1u << 8` | For `BeginPopupContextWindow`, only open when hovering empty window space. |
+
+---
+
+### `OverlayHoveredFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Hover query flags matching Dear ImGui `ImGuiHoveredFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayHoveredFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Return true when directly over the item and unobstructed. |
+| `ChildWindows = 1u << 0` | Include child windows in hover query. |
+| `RootWindow = 1u << 1` | Test from root window of current hierarchy. |
+| `AnyWindow = 1u << 2` | Return true if any window is hovered. |
+| `AllowWhenBlockedByPopup = 1u << 5` | Allow hover detection even when blocked by a popup. |
+| `AllowWhenBlockedByActiveItem = 1u << 7` | Allow hover detection even when another item is active. |
+| `AllowWhenOverlappedByItem = 1u << 8` | Allow hover detection when overlapped by another item. |
+| `AllowWhenOverlappedByWindow = 1u << 9` | Allow hover detection when overlapped by another window. |
+| `AllowWhenDisabled = 1u << 10` | Allow hover detection on disabled items. |
+| `RectOnly = AllowWhenBlockedByPopup \| AllowWhenBlockedByActiveItem \| AllowWhenOverlappedByItem \| AllowWhenOverlappedByWindow` | Test item bounding rectangle regardless of blocking popups/items/windows. |
+| `ForTooltip = 1u << 12` | Use standard tooltip hover flags (stationary + short delay). |
+| `Stationary = 1u << 13` | Require mouse to be stationary before reporting hover. |
+| `DelayNone = 1u << 14` | Report hover immediately with no delay. |
+| `DelayShort = 1u << 15` | Report hover after short delay (~0.15s). |
+| `DelayNormal = 1u << 16` | Report hover after normal delay (~0.40s). |
+
+---
+
+### `OverlayDragDropFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Drag-and-drop flags matching Dear ImGui `ImGuiDragDropFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayDragDropFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default drag-and-drop behavior. |
+| `SourceNoPreviewTooltip = 1u << 0` | Do not automatically open a preview tooltip on drag source. |
+| `SourceNoDisableHover = 1u << 1` | Keep source item hover active during drag. |
+| `SourceNoHoldToOpenOthers = 1u << 2` | Disable auto-opening tree nodes/headers while hovering with dragged item. |
+| `SourceAllowNullId = 1u << 3` | Allow non-interactive items without unique IDs to act as drag sources. |
+| `SourceExtern = 1u << 4` | External drag source. |
+| `PayloadAutoExpire = 1u << 5` | Expire payload automatically if source ceases to be submitted. |
+| `AcceptBeforeDelivery = 1u << 10` | Deliver payload preview before mouse button release. |
+| `AcceptNoDrawDefaultRect = 1u << 11` | Do not draw default drop-target highlight rectangle. |
+| `AcceptNoPreviewTooltip = 1u << 12` | Hide source preview tooltip while hovering target. |
+| `AcceptDrawAsHovered = 1u << 13` | Draw target item as hovered when accepting payload. |
+| `AcceptPeekOnly = AcceptBeforeDelivery \| AcceptNoDrawDefaultRect` | Peek payload without drawing default drop highlight. |
+
+---
+
+### `OverlaySliderFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Slider and drag widget flags matching Dear ImGui `ImGuiSliderFlags_` (1.92.9b).
+
+```csharp
+public enum OverlaySliderFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default linear slider/drag. |
+| `Logarithmic = 1u << 5` | Logarithmic value scaling. |
+| `NoRoundToFormat = 1u << 6` | Do not round underlying value to display format precision. |
+| `NoInput = 1u << 7` | Disable Ctrl+Click manual text entry. |
+| `WrapAround = 1u << 8` | Wrap drag values from max back to min and vice versa. |
+| `ClampOnInput = 1u << 9` | Clamp values entered manually via Ctrl+Click to min/max bounds. |
+| `ClampZeroRange = 1u << 10` | Clamp even when min and max are both zero. |
+| `NoSpeedTweaks = 1u << 11` | Disable Shift/Alt speed modifiers while dragging. |
+| `AlwaysClamp = ClampOnInput \| ClampZeroRange` | Always clamp values including manual text input and zero ranges. |
+
+---
+
+### `OverlayColorEditFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Color editor/picker/button flags matching Dear ImGui `ImGuiColorEditFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayColorEditFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default color widget options. |
+| `NoAlpha = 1u << 1` | Ignore alpha component. |
+| `NoPicker = 1u << 2` | Disable popup color picker when clicking preview square. |
+| `NoOptions = 1u << 3` | Disable right-click options menu. |
+| `NoSmallPreview = 1u << 4` | Hide inline color preview square. |
+| `NoInputs = 1u << 5` | Hide numeric channel inputs. |
+| `NoTooltip = 1u << 6` | Disable hover tooltip on color square. |
+| `NoLabel = 1u << 7` | Hide inline text label. |
+| `NoSidePreview = 1u << 8` | Hide side preview swatch in picker. |
+| `NoDragDrop = 1u << 9` | Disable color drag-and-drop. |
+| `NoBorder = 1u << 10` | Disable border around color button. |
+| `AlphaOpaque = 1u << 12` | Render preview square fully opaque. |
+| `AlphaNoBg = 1u << 13` | Disable checkerboard background behind transparent colors. |
+| `AlphaPreviewHalf = 1u << 14` | Render half-opaque / half-transparent preview swatch. |
+| `AlphaBar = 1u << 18` | Show alpha gradient bar in picker. |
+| `Hdr = 1u << 19` | Allow HDR component values outside 0..1. |
+| `DisplayRgb = 1u << 20` | Display RGB channels. |
+| `DisplayHsv = 1u << 21` | Display HSV channels. |
+| `DisplayHex = 1u << 22` | Display hex representation. |
+| `Uint8 = 1u << 23` | Format channels as 0..255 integers. |
+| `Float = 1u << 24` | Format channels as 0..1 floats. |
+| `PickerHueBar = 1u << 25` | Use vertical hue bar + saturation/value rectangle in picker. |
+| `PickerHueWheel = 1u << 26` | Use hue wheel + saturation/value triangle in picker. |
+| `InputRgb = 1u << 28` | Interpret input/output values as RGB. |
+| `InputHsv = 1u << 29` | Interpret input/output values as HSV. |
+
+---
+
+### `OverlaySortDirection`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Table column sort direction matching Dear ImGui `ImGuiSortDirection`.
+
+```csharp
+public enum OverlaySortDirection: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Not sorted. |
+| `Ascending = 1` | Ascending order (A->Z, 0->9). |
+| `Descending = 2` | Descending order (Z->A, 9->0). |
+
+---
+
+### `OverlayTableBgTarget`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Table background target layer matching Dear ImGui `ImGuiTableBgTarget_`.
+
+```csharp
+public enum OverlayTableBgTarget
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No background target. |
+| `RowBg0 = 1` | Base row background layer 0 (overrides alternating RowBg). |
+| `RowBg1 = 2` | Overlay row background layer 1 (blended over RowBg0, e.g. selection highlight). |
+| `CellBg = 3` | Top-most individual cell background layer. |
+
+---
+
+### `OverlayStyleColor`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Typed Dear ImGui style color indices matching `ImGuiCol_` (1.92.9b).
+
+```csharp
+public enum OverlayStyleColor
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Text = 0` | Primary text color. |
+| `TextDisabled = 1` | Disabled/muted text color. |
+| `WindowBg = 2` | Normal window background. |
+| `ChildBg = 3` | Child window background. |
+| `PopupBg = 4` | Popup, menu, and tooltip background. |
+| `Border = 5` | Window and widget border color. |
+| `BorderShadow = 6` | Border drop shadow color. |
+| `FrameBg = 7` | Widget frame background (inputs, sliders, checkboxes). |
+| `FrameBgHovered = 8` | Hovered widget frame background. |
+| `FrameBgActive = 9` | Active widget frame background. |
+| `TitleBg = 10` | Unfocused window title bar background. |
+| `TitleBgActive = 11` | Focused window title bar background. |
+| `TitleBgCollapsed = 12` | Collapsed window title bar background. |
+| `MenuBarBg = 13` | Window menu bar background. |
+| `ScrollbarBg = 14` | Scrollbar track background. |
+| `ScrollbarGrab = 15` | Scrollbar grab handle. |
+| `ScrollbarGrabHovered = 16` | Hovered scrollbar grab handle. |
+| `ScrollbarGrabActive = 17` | Active scrollbar grab handle. |
+| `CheckMark = 18` | Checkbox check mark and radio dot. |
+| `CheckboxSelectedBg = 19` | Selected checkbox background. |
+| `SliderGrab = 20` | Slider grab handle. |
+| `SliderGrabActive = 21` | Active slider grab handle. |
+| `Button = 22` | Button background. |
+| `ButtonHovered = 23` | Hovered button background. |
+| `ButtonActive = 24` | Active/pressed button background. |
+| `Header = 25` | CollapsingHeader, TreeNode, Selectable, and MenuItem background. |
+| `HeaderHovered = 26` | Hovered header/selectable background. |
+| `HeaderActive = 27` | Active header/selectable background. |
+| `Separator = 28` | Separator line color. |
+| `SeparatorHovered = 29` | Hovered separator color. |
+| `SeparatorActive = 30` | Active separator color. |
+| `ResizeGrip = 31` | Window resize grip color. |
+| `ResizeGripHovered = 32` | Hovered window resize grip color. |
+| `ResizeGripActive = 33` | Active window resize grip color. |
+| `InputTextCursor = 34` | InputText caret color. |
+| `TabHovered = 35` | Hovered tab background. |
+| `Tab = 36` | Unselected tab background. |
+| `TabSelected = 37` | Selected tab background. |
+| `TabSelectedOverline = 38` | Selected tab top overline. |
+| `TabDimmed = 39` | Dimmed unselected tab background. |
+| `TabDimmedSelected = 40` | Dimmed selected tab background. |
+| `TabDimmedSelectedOverline = 41` | Dimmed selected tab top overline. |
+| `DockingPreview = 42` | Docking preview highlight. |
+| `DockingEmptyBg = 43` | Empty dockspace background. |
+| `PlotLines = 44` | ImGui built-in plot line color. |
+| `PlotLinesHovered = 45` | Hovered ImGui built-in plot line color. |
+| `PlotHistogram = 46` | ImGui built-in histogram color. |
+| `PlotHistogramHovered = 47` | Hovered ImGui built-in histogram color. |
+| `TableHeaderBg = 48` | Table header row background. |
+| `TableBorderStrong = 49` | Table outer and header border color. |
+| `TableBorderLight = 50` | Table inner grid border color. |
+| `TableRowBg = 51` | Table even row background. |
+| `TableRowBgAlt = 52` | Table odd row background. |
+| `TextLink = 53` | Hyperlink text color. |
+| `TextSelectedBg = 54` | Selected text highlight background. |
+| `TreeLines = 55` | Tree hierarchy guide lines color. |
+| `DragDropTarget = 56` | Drag-and-drop target border highlight. |
+| `DragDropTargetBg = 57` | Drag-and-drop target fill highlight. |
+| `UnsavedMarker = 58` | Unsaved document dot marker. |
+| `NavCursor = 59` | Keyboard/gamepad navigation highlight. |
+| `NavWindowingHighlight = 60` | Window switcher highlight border. |
+| `NavWindowingDimBg = 61` | Window switcher backdrop dim color. |
+| `ModalWindowDimBg = 62` | Modal popup backdrop dim color. |
+
+---
+
+### `OverlayStyleVar`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Typed Dear ImGui style variable indices matching `ImGuiStyleVar_` (1.92.9b).
+
+```csharp
+public enum OverlayStyleVar
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Alpha = 0` | Global alpha multiplier (float). |
+| `DisabledAlpha = 1` | Disabled block alpha multiplier (float). |
+| `WindowPadding = 2` | Window inner padding (Vec2). |
+| `WindowRounding = 3` | Window corner rounding (float). |
+| `WindowBorderSize = 4` | Window border thickness (float). |
+| `WindowMinSize = 5` | Minimum window size (Vec2). |
+| `WindowTitleAlign = 6` | Window title text alignment (Vec2). |
+| `ChildRounding = 7` | Child corner rounding (float). |
+| `ChildBorderSize = 8` | Child border thickness (float). |
+| `PopupRounding = 9` | Popup corner rounding (float). |
+| `PopupBorderSize = 10` | Popup border thickness (float). |
+| `FramePadding = 11` | Widget frame padding (Vec2). |
+| `FrameRounding = 12` | Widget frame corner rounding (float). |
+| `FrameBorderSize = 13` | Widget frame border thickness (float). |
+| `ItemSpacing = 14` | Horizontal and vertical spacing between items (Vec2). |
+| `ItemInnerSpacing = 15` | Spacing between sub-elements of a widget (Vec2). |
+| `IndentSpacing = 16` | Horizontal indentation step (float). |
+| `CellPadding = 17` | Table cell padding (Vec2). |
+| `ScrollbarSize = 18` | Scrollbar width/height (float). |
+| `ScrollbarRounding = 19` | Scrollbar corner rounding (float). |
+| `ScrollbarPadding = 20` | Scrollbar padding (float). |
+| `GrabMinSize = 21` | Minimum slider/scrollbar grab width (float). |
+| `GrabRounding = 22` | Slider grab rounding (float). |
+| `ImageRounding = 23` | Image corner rounding (float). |
+| `ImageBorderSize = 24` | Image border thickness (float). |
+| `TabRounding = 25` | Tab corner rounding (float). |
+| `TabBorderSize = 26` | Tab border thickness (float). |
+| `TabMinWidthBase = 27` | Base minimum tab width (float). |
+| `TabMinWidthShrink = 28` | Shrunk minimum tab width (float). |
+| `TabBarBorderSize = 29` | Tab bar divider thickness (float). |
+| `TabBarOverlineSize = 30` | Active tab overline thickness (float). |
+| `TableAngledHeadersAngle = 31` | Table angled header angle in radians (float). |
+| `TableAngledHeadersTextAlign = 32` | Table angled header text alignment (Vec2). |
+| `TreeLinesSize = 33` | Tree line thickness (float). |
+| `TreeLinesRounding = 34` | Tree line corner rounding (float). |
+| `MenuItemRounding = 35` | Menu item corner rounding (float). |
+| `SelectableRounding = 36` | Selectable corner rounding (float). |
+| `DragDropTargetRounding = 37` | Drag-and-drop highlight corner rounding (float). |
+| `ButtonTextAlign = 38` | Button label text alignment (Vec2). |
+| `SelectableTextAlign = 39` | Selectable label text alignment (Vec2). |
+| `SeparatorSize = 40` | Separator thickness (float). |
+| `SeparatorTextBorderSize = 41` | SeparatorText border thickness (float). |
+| `SeparatorTextAlign = 42` | SeparatorText alignment (Vec2). |
+| `SeparatorTextPadding = 43` | SeparatorText padding (Vec2). |
+| `DockingSeparatorSize = 44` | Docking splitter thickness (float). |
+
+---
+
+### `OverlayPlotFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Typed ImPlot flags matching `ImPlotFlags_`.
+
+```csharp
+public enum OverlayPlotFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default interactive plot. |
+| `NoTitle = 1u << 0` | Hide plot title. |
+| `NoLegend = 1u << 1` | Hide plot legend. |
+| `NoMouseText = 1u << 2` | Hide hover coordinate readout inside plot. |
+| `NoInputs = 1u << 3` | Disable all mouse/keyboard interaction with the plot. |
+| `NoMenus = 1u << 4` | Disable right-click plot context menus. |
+| `NoBoxSelect = 1u << 5` | Disable right-drag box zoom selection. |
+| `NoFrame = 1u << 6` | Do not draw outer frame border/background. |
+| `Equal = 1u << 7` | Constrain X and Y axes to equal units per pixel. |
+| `Crosshairs = 1u << 8` | Draw full-plot crosshairs when hovered. |
+| `CanvasOnly = NoTitle \| NoLegend \| NoMenus \| NoBoxSelect \| NoMouseText` | Minimal sparkline/canvas style hiding title, legend, menus, box-select, and mouse text. |
+
+---
+
+### `OverlayPlotAxis`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+ImPlot axis slot identifier matching `ImAxis_`.
+
+```csharp
+public enum OverlayPlotAxis: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `X1 = 0` | Primary horizontal axis (bottom). |
+| `X2 = 1` | Secondary horizontal axis. |
+| `X3 = 2` | Tertiary horizontal axis. |
+| `Y1 = 3` | Primary vertical axis (left). |
+| `Y2 = 4` | Secondary vertical axis (right). |
+| `Y3 = 5` | Tertiary vertical axis. |
+
+---
+
+### `OverlayPlotAxisScale`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+ImPlot axis scale transformation matching `ImPlotScale_`.
+
+```csharp
+public enum OverlayPlotAxisScale: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Linear = 0` | Default linear scale. |
+| `Time = 1` | Unix timestamp date/time scale. |
+| `Log10 = 2` | Base-10 logarithmic scale. |
+| `SymLog = 3` | Symmetric logarithmic scale. |
+
+---
+
+### `OverlayPlotAxisFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+ImPlot axis configuration flags matching `ImPlotAxisFlags_`.
+
+```csharp
+public enum OverlayPlotAxisFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default axis flags. |
+| `NoLabel = 1u << 0` | Hide axis label. |
+| `NoGridLines = 1u << 1` | Hide grid lines. |
+| `NoTickMarks = 1u << 2` | Hide tick marks. |
+| `NoTickLabels = 1u << 3` | Hide tick labels. |
+| `NoInitialFit = 1u << 4` | Do not auto-fit on initial frame. |
+| `NoMenus = 1u << 5` | Disable right-click axis menu. |
+| `Opposite = 1u << 8` | Render ticks and labels on the opposite side (right/top). |
+| `Foreground = 1u << 9` | Render grid lines in front of plotted data. |
+| `Invert = 1u << 10` | Invert axis direction. |
+| `AutoFit = 1u << 11` | Continuously auto-fit axis range to plotted data. |
+| `RangeFit = 1u << 12` | Auto-fit only points inside orthogonal axis visible range. |
+| `LockMin = 1u << 14` | Lock minimum axis limit. |
+| `LockMax = 1u << 15` | Lock maximum axis limit. |
+| `Lock = LockMin \| LockMax` | Lock both minimum and maximum axis limits. |
+| `NoDecorations = NoLabel \| NoGridLines \| NoTickMarks \| NoTickLabels` | Hide labels, grid lines, ticks, and tick labels. |
+| `AuxDefault = NoGridLines \| Opposite` | Default styling for secondary auxiliary axes (no grid lines, opposite side). |
+
+---
+
+### `OverlayPlotMarker`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+ImPlot scatter/line point marker style matching `ImPlotMarker_`.
+
+```csharp
+public enum OverlayPlotMarker: sbyte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = - 2` | No marker. |
+| `Auto = - 1` | Automatic cycling marker. |
+| `Circle = 0` | Circle marker. |
+| `Square = 1` | Square marker. |
+| `Diamond = 2` | Diamond marker. |
+| `Up = 3` | Upward triangle marker. |
+| `Down = 4` | Downward triangle marker. |
+| `Left = 5` | Leftward triangle marker. |
+| `Right = 6` | Rightward triangle marker. |
+| `Cross = 7` | Cross (X) marker. |
+| `Plus = 8` | Plus (+) marker. |
+| `Asterisk = 9` | Asterisk (*) marker. |
+
+---
+
+### `OverlayPlotHistogramFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+ImPlot histogram options matching `ImPlotHistogramFlags_`.
+
+```csharp
+public enum OverlayPlotHistogramFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default vertical count histogram. |
+| `Horizontal = 1u << 10` | Render histogram bars horizontally. |
+| `Cumulative = 1u << 11` | Accumulate previous bin counts (CDF). |
+| `Density = 1u << 12` | Normalize bin heights to probability density (PDF/CDF). |
+| `NoOutliers = 1u << 13` | Exclude samples outside the explicit range from normalization. |
+
+---
+
+### `OverlayPlotColormap`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Built-in ImPlot colormaps matching `ImPlotColormap_`.
+
+```csharp
+public enum OverlayPlotColormap
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Deep = 0` | Seaborn Deep qualitative palette. |
+| `Dark = 1` | Matplotlib Set1 qualitative palette. |
+| `Pastel = 2` | Pastel qualitative palette. |
+| `Paired = 3` | Paired qualitative palette. |
+| `Viridis = 4` | Perceptually uniform Viridis sequential colormap. |
+| `Plasma = 5` | Perceptually uniform Plasma sequential colormap. |
+| `Hot = 6` | Hot black-red-yellow-white colormap. |
+| `Cool = 7` | Cool cyan-magenta colormap. |
+| `Pink = 8` | Pink sequential colormap. |
+| `Jet = 9` | Jet rainbow colormap. |
+| `Twilight = 10` | Twilight cyclic colormap. |
+| `RdBu = 11` | Red-Blue diverging colormap. |
+| `BrBG = 12` | Brown-BlueGreen diverging colormap. |
+| `PiYG = 13` | Pink-YellowGreen diverging colormap. |
+| `Spectral = 14` | Spectral diverging colormap. |
+| `Greys = 15` | White-to-black grayscale colormap. |
 
 ---
 
@@ -1040,6 +2963,156 @@ public readonly record struct OverlayTextureHandle(uint Id)
 
 ---
 
+### `OverlayFontHandle`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Opaque handle to a custom TTF/OTF font uploaded to the overlay font atlas.
+
+```csharp
+public readonly record struct OverlayFontHandle(uint Id)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint Id` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsValid { get; }` | Gets whether this handle refers to a registered custom font. |
+| `public static OverlayFontHandle Default { get; }` | Represents the built-in default overlay vector font. |
+
+---
+
+### `OverlayVec2`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Two-dimensional floating-point vector in swapchain/layout pixels.
+
+```csharp
+public readonly record struct OverlayVec2(float X, float Y)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float X` | — |
+| `float Y` | — |
+
+---
+
+### `OverlayPlotPoint`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Two-dimensional double-precision coordinate in ImPlot axis units.
+
+```csharp
+public readonly record struct OverlayPlotPoint(double X, double Y)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `double X` | — |
+| `double Y` | — |
+
+---
+
+### `OverlaySelectableResult`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Detailed click report returned by `SelectableEx`.
+
+```csharp
+public readonly record struct OverlaySelectableResult(bool Clicked, bool RightClicked, bool DoubleClicked)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool Clicked` | — |
+| `bool RightClicked` | — |
+| `bool DoubleClicked` | — |
+
+---
+
+### `OverlayListClipperRange`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Visible item range returned by `BeginListClipper` for virtualized lists and tables.
+
+```csharp
+public readonly record struct OverlayListClipperRange(int DisplayStart, int DisplayEnd, int TotalCount, float ItemHeight)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int DisplayStart` | — |
+| `int DisplayEnd` | — |
+| `int TotalCount` | — |
+| `float ItemHeight` | — |
+
+---
+
+### `OverlayTableColumnSortSpec`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Single column sorting criterion reported by `TableGetSortSpecs`.
+
+```csharp
+public readonly record struct OverlayTableColumnSortSpec(int ColumnIndex, uint ColumnUserId, int SortOrder, OverlaySortDirection Direction)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int ColumnIndex` | — |
+| `uint ColumnUserId` | — |
+| `int SortOrder` | — |
+| `OverlaySortDirection Direction` | — |
+
+---
+
+### `OverlayTableSortSpecs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Active multi-column sort specification for a sortable Dear ImGui table.
+
+```csharp
+public sealed record OverlayTableSortSpecs(IReadOnlyList<OverlayTableColumnSortSpec> Specs, bool IsDirty)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<OverlayTableColumnSortSpec> Specs` | — |
+| `bool IsDirty` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static OverlayTableSortSpecs Empty { get; }` | Empty non-dirty sort specification. |
+
+---
+
 ### `OverlayTabDescriptor`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
@@ -1086,10 +3159,10 @@ public sealed record OverlayRegisteredTab(OverlayTabDescriptor Descriptor, Actio
 
 **Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
 
-Mouse interaction report for an interactive clipped DrawList canvas.
+Mouse and modifier interaction report for an interactive clipped DrawList canvas.
 
 ```csharp
-public readonly record struct OverlayCanvasInput(float MouseX, float MouseY, float DragDeltaX, float DragDeltaY, float Wheel, float Width, float Height, bool IsHovered, bool LeftClicked, bool RightClicked, bool IsDragging)
+public readonly record struct OverlayCanvasInput(float MouseX, float MouseY, float DragDeltaX, float DragDeltaY, float Wheel, float Width, float Height, bool IsHovered, bool LeftClicked, bool RightClicked, bool IsDragging, bool MiddleClicked = false, bool DoubleClicked = false, bool IsRightDragging = false, bool IsMiddleDragging = false, float RightDragDeltaX = 0f, float RightDragDeltaY = 0f, float MiddleDragDeltaX = 0f, float MiddleDragDeltaY = 0f, OverlayKeyModifiers KeyModifiers = OverlayKeyModifiers.None)
 ```
 
 **Parameters / Properties:**
@@ -1107,6 +3180,15 @@ public readonly record struct OverlayCanvasInput(float MouseX, float MouseY, flo
 | `bool LeftClicked` | — |
 | `bool RightClicked` | — |
 | `bool IsDragging` | — |
+| `bool MiddleClicked = false` | — |
+| `bool DoubleClicked = false` | — |
+| `bool IsRightDragging = false` | — |
+| `bool IsMiddleDragging = false` | — |
+| `float RightDragDeltaX = 0f` | — |
+| `float RightDragDeltaY = 0f` | — |
+| `float MiddleDragDeltaX = 0f` | — |
+| `float MiddleDragDeltaY = 0f` | — |
+| `OverlayKeyModifiers KeyModifiers = OverlayKeyModifiers.None` | — |
 
 ---
 
@@ -1258,6 +3340,95 @@ public interface IOverlayDraw
 | `void PlotLineXY(string label, ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr)` | Plots paired X/Y float series inside the active ImPlot chart. |
 | `void PlotHorizontalLine(string label, double yValue, uint abgr)` | Plots a horizontal reference threshold line inside the active ImPlot chart. |
 | `void EndPlot()` | Ends the active ImPlot chart. |
+| `void PushStyleColor(OverlayStyleColor color, uint abgr)` | Pushes a typed Dear ImGui style color override (packed ABGR). |
+| `void PushStyleVar(OverlayStyleVar styleVar, float value)` | Pushes a typed scalar Dear ImGui style variable override. |
+| `void PushStyleVar(OverlayStyleVar styleVar, float x, float y)` | Pushes a typed 2D vector Dear ImGui style variable override. |
+| `void PushFont(OverlayFontHandle font, float fontSizePixels = 0f)` | Pushes a custom font (or `Default` with an optional unscaled pixel size). Always pair with `PopFont`. |
+| `void PopFont()` | Pops the top font scope pushed by `PushFont`. |
+| `void SetWindowFontScale(float scale)` | Scales font rendering for the current window (`0.25f..4.0f`). |
+| `void BeginMenuBar()` | Begins a window menu bar (requires `MenuBar` on the enclosing window). Always pair with `EndMenuBar`. |
+| `void EndMenuBar()` | Ends the current window menu bar. |
+| `void BeginMainMenuBar()` | Begins a top-of-screen main menu bar. Always pair with `EndMainMenuBar`. |
+| `void EndMainMenuBar()` | Ends the current main menu bar. |
+| `void BeginMenu(string label, bool enabled = true)` | Begins a dropdown submenu inside a menu bar or popup. Always pair with `EndMenu`. |
+| `void EndMenu()` | Ends the current submenu. |
+| `bool MenuItem(string label, string? shortcut = null, bool selected = false, bool enabled = true)` | Draws a menu item; returns `true` when activated. |
+| `bool MenuItem(string label, string? shortcut, ref bool selected, bool enabled = true)` | Draws a toggleable menu item; flips `selected` and returns `true` when activated. |
+| `bool BeginTreeNode(string label, OverlayTreeNodeFlags flags = OverlayTreeNodeFlags.None, bool? forceOpen = null)` | Begins a collapsible hierarchical tree node; returns prior-frame open state. Always pair with `EndTreeNode`. |
+| `void EndTreeNode()` | Ends the current tree node scope. |
+| `void OpenPopup(string id, OverlayPopupFlags flags = OverlayPopupFlags.None)` | Marks a non-modal popup as open for the upcoming `BeginPopup`. |
+| `void BeginPopup(string id, OverlayWindowFlags flags = OverlayWindowFlags.None)` | Begins a non-modal popup window. Always pair with `EndPopup`. |
+| `void BeginPopupContextItem(string? id = null, OverlayPopupFlags flags = OverlayPopupFlags.None)` | Begins a context popup triggered by clicking the preceding item. Always pair with `EndPopup`. |
+| `void BeginPopupContextWindow(string? id = null, OverlayPopupFlags flags = OverlayPopupFlags.None)` | Begins a context popup triggered by clicking the current window. Always pair with `EndPopup`. |
+| `void BeginTooltip()` | Begins a standalone tooltip window. Always pair with `EndTooltip`. |
+| `void BeginDragDropSource(OverlayDragDropFlags flags = OverlayDragDropFlags.None)` | Begins a drag-and-drop source attached to the preceding item. Always pair with `EndDragDropSource`. |
+| `void SetDragDropPayload(string type, ReadOnlySpan<byte> payload)` | Attaches a typed binary payload (up to 4096 bytes) inside an active drag-and-drop source. |
+| `void EndDragDropSource()` | Ends the current drag-and-drop source scope. |
+| `void BeginDragDropTarget()` | Begins a drag-and-drop target attached to the preceding item. Always pair with `EndDragDropTarget`. |
+| `bool AcceptDragDropPayload(string type, out byte[]? payload, OverlayDragDropFlags flags = OverlayDragDropFlags.None)` | Accepts a delivered drag-and-drop payload matching `type` inside a drag-and-drop target. |
+| `void EndDragDropTarget()` | Ends the current drag-and-drop target scope. |
+| `OverlayListClipperRange BeginListClipper(string id, int itemCount, float itemHeight = 0f)` | Begins a virtualized list/table clipper returning the visible index range `[DisplayStart, DisplayEnd)` so huge lists (100k+ rows) never exceed the 4 MiB frame cap. Always pair with `EndListClipper`. |
+| `void EndListClipper()` | Ends the current virtualized list clipper and emits trailing spacer height. |
+| `void DrawClippedList(string id, int itemCount, Action<int> drawItem, float itemHeight = 0f)` | Convenience helper that clips `itemCount` items and invokes `drawItem` only for visible indices. |
+| `void TableSetupColumn(string label, OverlayTableColumnFlags flags, float initWidthOrWeight, uint userId)` | Declares a table column with an explicit `userId` propagated into `OverlayTableColumnSortSpec`. |
+| `OverlayTableSortSpecs TableGetSortSpecs()` | Returns the current table's sorting specification when `Sortable` is set. |
+| `void TableSetBgColor(OverlayTableBgTarget target, uint abgr, int columnIndex = - 1)` | Overrides a table row or cell background color (packed ABGR). |
+| `OverlaySelectableResult SelectableEx(string label, bool selected = false, OverlaySelectableFlags flags = OverlaySelectableFlags.None, float width = 0f, float height = 0f)` | Draws a selectable row/button returning full left-click, right-click, and double-click states. |
+| `bool RadioButton(string label, bool active)` | Draws a radio button; returns `true` when clicked. |
+| `bool RadioButton(string label, ref int currentValue, int buttonValue)` | Draws a radio button bound to an integer selection; updates `currentValue` and returns `true` when clicked. |
+| `bool InputFloat(string label, ref float value, float step = 0f, float stepFast = 0f, string format = "%.3f", OverlayInputTextFlags flags = OverlayInputTextFlags.None)` | Draws a floating-point numeric input field. |
+| `bool InputDouble(string label, ref double value, double step = 0.0, double stepFast = 0.0, string format = "%.6f", OverlayInputTextFlags flags = OverlayInputTextFlags.None)` | Draws a double-precision numeric input field. |
+| `OverlayInputTextResult InputTextMultiline(string label, ref string value, float width = 0f, float height = 0f, int maxLength = 4096, OverlayInputTextFlags flags = OverlayInputTextFlags.None, bool forceSetBuffer = false)` | Draws a multiline editable UTF-8 text box. |
+| `bool DragFloat(string label, ref float value, float speed = 1f, float min = 0f, float max = 0f, string format = "%.3f", OverlaySliderFlags flags = OverlaySliderFlags.None)` | Draws a horizontal drag-float scalar widget. |
+| `bool DragInt(string label, ref int value, float speed = 1f, int min = 0, int max = 0, string format = "%d", OverlaySliderFlags flags = OverlaySliderFlags.None)` | Draws a horizontal drag-int scalar widget. |
+| `bool DragFloat2(string label, ref float x, ref float y, float speed = 1f, float min = 0f, float max = 0f, string format = "%.3f", OverlaySliderFlags flags = OverlaySliderFlags.None)` | Draws a 2-component drag-float widget. |
+| `bool DragFloat3(string label, ref float x, ref float y, ref float z, float speed = 1f, float min = 0f, float max = 0f, string format = "%.3f", OverlaySliderFlags flags = OverlaySliderFlags.None)` | Draws a 3-component drag-float widget. |
+| `bool SliderFloat2(string label, ref float x, ref float y, float min, float max, string format = "%.2f", OverlaySliderFlags flags = OverlaySliderFlags.None)` | Draws a 2-component float slider. |
+| `bool SliderFloat3(string label, ref float x, ref float y, ref float z, float min, float max, string format = "%.2f", OverlaySliderFlags flags = OverlaySliderFlags.None)` | Draws a 3-component float slider. |
+| `bool ColorEdit3(string label, ref float r, ref float g, ref float b, OverlayColorEditFlags flags = OverlayColorEditFlags.None)` | Draws an RGB color editor (0..1 float channels). |
+| `bool ColorEdit4(string label, ref float r, ref float g, ref float b, ref float a, OverlayColorEditFlags flags = OverlayColorEditFlags.None)` | Draws an RGBA color editor (0..1 float channels). |
+| `bool ColorPicker4(string label, ref float r, ref float g, ref float b, ref float a, OverlayColorEditFlags flags = OverlayColorEditFlags.None)` | Draws a full RGBA color picker widget (0..1 float channels). |
+| `bool ColorButton(string id, float r, float g, float b, float a = 1f, OverlayColorEditFlags flags = OverlayColorEditFlags.None, float width = 0f, float height = 0f)` | Draws a clickable color swatch button; returns `true` when clicked. |
+| `void Image(OverlayTextureHandle texture, float width, float height, uint tintAbgr, uint bgAbgr = 0u, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws an uploaded dynamic texture with explicit ABGR tint and optional background color. |
+| `bool ImageButton(string id, OverlayTextureHandle texture, float width, float height, uint bgAbgr = 0u, uint tintAbgr = 0xFFFFFFFFu, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws a clickable button displaying an uploaded texture; returns `true` when clicked. |
+| `bool ArrowButton(string id, OverlayDir direction)` | Draws a square button displaying a directional arrow; returns `true` when clicked. |
+| `bool IsItemHovered(OverlayHoveredFlags flags = OverlayHoveredFlags.None)` | Returns whether the immediately preceding item was hovered on the prior native frame. |
+| `bool IsItemActive()` | Returns whether the immediately preceding item was active on the prior native frame. |
+| `bool IsItemClicked(OverlayMouseButton button = OverlayMouseButton.Left)` | Returns whether the immediately preceding item was clicked with `button` on the prior native frame. |
+| `bool IsItemEdited()` | Returns whether the immediately preceding item's value was edited on the prior native frame. |
+| `OverlayVec2 GetContentRegionAvail()` | Returns remaining available content region in the current window/child (pixels). |
+| `OverlayVec2 CalcTextSize(string text, float wrapWidth = 0f)` | Returns pixel size of `text` in the active font (uses native cached measurement with instant fallback estimate). |
+| `OverlayVec2 GetWindowPos()` | Returns current window top-left position in swapchain pixels. |
+| `OverlayVec2 GetWindowSize()` | Returns current window dimensions in swapchain pixels. |
+| `void BeginScreenDraw(OverlayDrawLayer layer = OverlayDrawLayer.Background)` | Begins a click-through full-viewport screen `DrawList` (`BackgroundDrawList` or `ForegroundDrawList`) with zero input capture. Pair with `EndScreenDraw` and use `Draw*` primitives. |
+| `void EndScreenDraw()` | Ends the active screen `DrawList` scope. |
+| `void DrawLine(float x0, float y0, float x1, float y1, uint abgr, float thickness = 1f)` | Draws a line segment in the active canvas or screen DrawList. |
+| `void DrawRect(float x0, float y0, float x1, float y1, uint abgr, bool filled = false, float thickness = 1f, float rounding = 0f)` | Draws a rectangle (outline or filled, with optional corner rounding) in the active canvas or screen DrawList. |
+| `void DrawCircle(float cx, float cy, float radius, uint abgr, bool filled = true, float thickness = 1f, int segments = 0)` | Draws a circle (outline or filled, with optional segment count) in the active canvas or screen DrawList. |
+| `void DrawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint abgr, bool filled = true, float thickness = 1.5f)` | Draws a triangle (outline or filled, with configurable outline thickness) in the active canvas or screen DrawList. |
+| `void DrawPolyline(ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr, float thickness = 1f, bool closed = false)` | Draws a multi-segment polyline (optionally closed) in the active canvas or screen DrawList. |
+| `void DrawConvexPolyFilled(ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr)` | Draws a filled convex polygon (at least 3 vertices) in the active canvas or screen DrawList. |
+| `void DrawBezierCubic(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, uint abgr, float thickness = 1f, int numSegments = 0)` | Draws a cubic Bezier curve in the active canvas or screen DrawList. |
+| `void DrawText(float x, float y, uint abgr, string text, float fontScale = 1f)` | Draws text with optional font scale multiplier in the active canvas or screen DrawList. |
+| `void DrawImage(OverlayTextureHandle texture, float x0, float y0, float x1, float y1, uint tintAbgr = 0xFFFFFFFFu, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws an uploaded texture with optional ABGR tint and UVs in the active canvas or screen DrawList. |
+| `void BeginPlot(string title, float width, float height, OverlayPlotFlags flags, string? xLabel = null, string? yLabel = null, bool autoFit = true, double xMin = 0.0, double xMax = 0.0, double yMin = 0.0, double yMax = 0.0, OverlayPlotAxisScale xScale = OverlayPlotAxisScale.Linear, OverlayPlotAxisScale yScale = OverlayPlotAxisScale.Linear, string? y2Label = null, double y2Min = 0.0, double y2Max = 0.0, OverlayPlotAxisScale y2Scale = OverlayPlotAxisScale.Linear)` | Begins an ImPlot chart with typed flags, X/Y limits, Log/Time scales, and optional secondary Y2 axis. Always pair with `EndPlot`. |
+| `void PlotSetupAxis(OverlayPlotAxis axis, string? label = null, OverlayPlotAxisFlags flags = OverlayPlotAxisFlags.None, OverlayPlotAxisScale scale = OverlayPlotAxisScale.Linear)` | Configures an ImPlot axis label, flags, and scale inside `BeginPlot` before plotting series. |
+| `void PlotSetupAxisLimits(OverlayPlotAxis axis, double min, double max, OverlayCond cond = OverlayCond.Once)` | Configures explicit min/max limits for an ImPlot axis before plotting series. |
+| `void PlotSetAxis(OverlayPlotAxis axis)` | Selects the target Y/X axis (e.g. `Y2`) for subsequent plot series. |
+| `void PlotLine(string label, ReadOnlySpan<float> values, uint abgr, bool shaded, float fillAlpha, float xStart = 0f, float xStep = 1f, float lineWeight = 1f, OverlayPlotMarker marker = OverlayPlotMarker.None, float markerSize = 4f)` | Plots an evenly spaced line series with configurable fill alpha, stroke weight, and point markers. |
+| `void PlotBars(string label, ReadOnlySpan<float> values, uint abgr, double barSize = 0.67, double shift = 0.0, bool horizontal = false, float fillAlpha = 0.85f)` | Plots a vertical or horizontal bar series inside the active ImPlot chart. |
+| `void PlotBarsXY(string label, ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr, double barSize = 0.67, bool horizontal = false, float fillAlpha = 0.85f)` | Plots a paired X/Y bar series inside the active ImPlot chart. |
+| `void PlotScatter(string label, ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr, OverlayPlotMarker marker = OverlayPlotMarker.Circle, float markerSize = 4f, float fillAlpha = 1f)` | Plots a 2D scatter point series inside the active ImPlot chart. |
+| `void PlotHistogram(string label, ReadOnlySpan<float> values, uint abgr, int bins = - 2, double barScale = 1.0, double rangeMin = 0.0, double rangeMax = 0.0, OverlayPlotHistogramFlags flags = OverlayPlotHistogramFlags.None, float fillAlpha = 0.75f)` | Plots a binned frequency/density histogram inside the active ImPlot chart. |
+| `void PlotHeatmap(string label, ReadOnlySpan<float> values, int rows, int cols, double scaleMin = 0.0, double scaleMax = 0.0, string? labelFormat = "%.1f", double boundsMinX = 0.0, double boundsMinY = 0.0, double boundsMaxX = 1.0, double boundsMaxY = 1.0, OverlayPlotColormap colormap = OverlayPlotColormap.Viridis)` | Plots a 2D row-major heatmap grid inside the active ImPlot chart. |
+| `void PlotStairs(string label, ReadOnlySpan<float> values, uint abgr, bool shaded = false, bool preStep = false, float xStart = 0f, float xStep = 1f, float fillAlpha = 0.25f)` | Plots a stairstep line series inside the active ImPlot chart. |
+| `void PlotShaded(string label, ReadOnlySpan<float> xs, ReadOnlySpan<float> ys1, ReadOnlySpan<float> ys2, uint abgr, float fillAlpha = 0.25f)` | Plots a shaded band filled between two Y curves (`ys1` and `ys2`). |
+| `void PlotShaded(string label, ReadOnlySpan<float> values, double yRef, uint abgr, float xStart = 0f, float xStep = 1f, float fillAlpha = 0.25f)` | Plots a shaded region between an evenly spaced curve and horizontal reference `yRef`. |
+| `void PlotVerticalLine(string label, double xValue, uint abgr)` | Plots a vertical infinite reference line at `xValue`. |
+| `void PlotText(string text, double x, double y, float pixelOffsetX = 0f, float pixelOffsetY = 0f, bool vertical = false, uint? abgr = null)` | Draws an inlay text label at plot coordinates (`x`, `y`). |
+| `void PlotAnnotation(double x, double y, uint abgr, string text, float pixelOffsetX = 0f, float pixelOffsetY = 0f, bool clamp = true)` | Draws a callout annotation anchored at plot coordinates (`x`, `y`). |
+| `bool IsPlotHovered()` | Returns whether the currently open ImPlot plot area was hovered on the prior native frame. |
+| `OverlayPlotPoint GetPlotMousePos(OverlayPlotAxis xAxis = OverlayPlotAxis.X1, OverlayPlotAxis yAxis = OverlayPlotAxis.Y1)` | Returns mouse coordinates in plot units for the currently open ImPlot chart. |
 
 ---
 
@@ -1308,6 +3479,16 @@ public interface IOverlayService
 | `IDisposable RegisterControlAction(string name, Func<string?, string> handler)` | Exposes a named JSON handler to the host's opt-in `127.0.0.1` loopback playtest control server (`LECE_CTL_PORT`), allowing mods to answer diagnostic queries without opening any sockets themselves. |
 | `bool TryInvokeControlAction(string name, string? requestJson, out string responseJson)` | Invokes a previously registered control action, if present. |
 | `IReadOnlyList<string> GetLoadedModSummaries()` | Returns metadata summaries of currently loaded client mods (id, version, generation, status). |
+| `OverlayFontHandle LoadFontFromBytes(ReadOnlySpan<byte> fontBytes, float sizePixels = 16f, OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default, bool mergeIntoPrevious = false, uint customRangeMin = 0, uint customRangeMax = 0)` | Uploads a custom TTF or OTF font from raw memory into the overlay font atlas. |
+| `OverlayFontHandle LoadFontFromFile(string path, float sizePixels = 16f, OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default, bool mergeIntoPrevious = false, uint customRangeMin = 0, uint customRangeMax = 0)` | Loads a custom TTF or OTF font from a disk path or game virtual path into the overlay font atlas. |
+| `void DestroyFont(OverlayFontHandle handle)` | Removes a previously registered custom font from the overlay font atlas. |
+| `OverlayTextureHandle LoadGameTexture(string virtualPath)` | Loads and caches a game `.dds` or `.png` texture from `IFileOverlayService` / stock game archives (supporting RGBA8, BGRA8, BC1, BC2, BC3, BC4, BC5, BC7 DDS and PNG) and uploads it as a GPU overlay texture. |
+| `OverlayTextureHandle CreateTextureFromDds(ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)` | Decodes raw DDS bytes (RGBA8, BGRA8, BC1, BC2, BC3, BC4, BC5, BC7) in pure C# and uploads them as an overlay GPU texture. |
+| `OverlayTextureHandle CreateTextureFromPng(ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)` | Decodes raw PNG bytes in pure C# and uploads them as an overlay GPU texture. |
+| `bool TryGetTextureSize(OverlayTextureHandle handle, out uint width, out uint height)` | Returns the pixel dimensions of a texture created through this service, if known. |
+| `void InvalidateGameTextureCache(string? virtualPath = null)` | Invalidates one cached virtual game texture path (or the entire cache when `virtualPath` is `null`). |
+| `IDisposable RegisterControlAction(string modId, string name, Func<string?, string> handler)` | Registers a mod-namespaced control action (`{modId}/{name}`) so multiple mods never collide on action names. |
+| `IReadOnlyList<string> GetRegisteredControlActions()` | Returns all currently registered loopback control action names. |
 
 ---
 
@@ -1359,6 +3540,16 @@ public sealed class NullOverlayService: IOverlayService
 | `public IDisposable RegisterControlAction(string name, Func<string?, string> handler)` | — |
 | `public bool TryInvokeControlAction(string name, string? requestJson, out string responseJson)` | — |
 | `public IReadOnlyList<string> GetLoadedModSummaries()` | — |
+| `public OverlayFontHandle LoadFontFromBytes(ReadOnlySpan<byte> fontBytes, float sizePixels = 16f, OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default, bool mergeIntoPrevious = false, uint customRangeMin = 0, uint customRangeMax = 0)` | — |
+| `public OverlayFontHandle LoadFontFromFile(string path, float sizePixels = 16f, OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default, bool mergeIntoPrevious = false, uint customRangeMin = 0, uint customRangeMax = 0)` | — |
+| `public void DestroyFont(OverlayFontHandle handle)` | — |
+| `public OverlayTextureHandle LoadGameTexture(string virtualPath)` | — |
+| `public OverlayTextureHandle CreateTextureFromDds(ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)` | — |
+| `public OverlayTextureHandle CreateTextureFromPng(ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)` | — |
+| `public bool TryGetTextureSize(OverlayTextureHandle handle, out uint width, out uint height)` | — |
+| `public void InvalidateGameTextureCache(string? virtualPath = null)` | — |
+| `public IDisposable RegisterControlAction(string modId, string name, Func<string?, string> handler)` | — |
+| `public IReadOnlyList<string> GetRegisteredControlActions()` | — |
 
 ---
 
@@ -1476,6 +3667,26 @@ public interface IStashAffinityService
 
 ---
 
+### `TooltipAugmentMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/TooltipTypes.cs`
+
+Insertion mode controlling where an augmented `TooltipSection` is placed relative to stock or other mod sections (SDK 1.6.0+).
+
+```csharp
+public enum TooltipAugmentMode
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Append = 0` | Append after stock tooltip sections (default). |
+| `Prepend = 1` | Prepend ahead of appended sections. |
+| `Replace = 2` | Replace previously accumulated sections with this augmenter's sections. |
+
+---
+
 ### `TooltipLine`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/TooltipTypes.cs`
@@ -1513,6 +3724,12 @@ public sealed record TooltipSection(IReadOnlyList<TooltipLine> Lines, bool Prepe
 |---|---|
 | `IReadOnlyList<TooltipLine> Lines` | Ordered text lines rendered inside this section. |
 | `bool PrependSeparator = true` | Whether a native item-popup separator line is inserted before this section. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public TooltipAugmentMode Mode { get; init; }` | Insertion mode for this section when returned by an item tooltip augmenter (SDK 1.6.0+). |
 
 **Methods:**
 
@@ -1594,6 +3811,7 @@ public interface ITooltipService
 |---|---|
 | `(float X, float Y) CustomTooltipPosition` | Current screen anchor coordinates of the custom tooltip overlay. |
 | `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, int priority = 0)` | Registers a stock item tooltip augmenter invoked on the game thread whenever `ItemPopup::BuildSections` builds or rebuilds a hovered item tooltip (including Alt-held Advanced Mod Descriptions rebuilds). Returns: Disposable handle that unregisters the augmenter. |
+| `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, TooltipAugmentMode mode, int priority = 0)` | Registers a stock item tooltip augmenter with an explicit default `TooltipAugmentMode` (`Append`, `Prepend`, or `Replace`) (SDK 1.6.0+). |
 | `void ShowTooltip(TooltipContent content, float screenX, float screenY)` | Displays a custom anchored tooltip at screen coordinates `(screenX, screenY)`. |
 | `void HideTooltip()` | Hides the currently visible custom anchored tooltip overlay. |
 | `IDisposable AttachTooltip(IUiControl control, Func<TooltipContent?> contentProvider)` | Binds a dynamic tooltip provider to `control` so hovering it automatically shows the returned `TooltipContent` and leaving hides it. Returns: Disposable handle that detaches the tooltip binding. |
@@ -1708,6 +3926,9 @@ public interface IClientRuleset
 | `void OnRulesetUpdate(ReadOnlySpan<byte> payload)` | Called when an S→C `0x2c9` ruleset update arrives for this `RulesetId`. |
 | `void OnFrame(float deltaSeconds)` | Called once per game frame while active in the area. |
 | `void OnAreaLeft()` | Called when leaving the area. |
+| `void OnCreated(nint instanceClientHandle)` | Optional callback invoked when the native `ClientRuleset` instance is constructed (vtable slot 1) (SDK 1.6.0+). |
+| `void OnScriptEvent(uint sourceEntityId, string eventName)` | Optional callback invoked when a GEAL object script dispatches a ruleset script event (vtable slot 3) (SDK 1.6.0+). |
+| `void OnTick(float fixedDeltaSeconds)` | Optional fixed-timestep tick callback invoked by the client ruleset loop (vtable slot 5) (SDK 1.6.0+). |
 
 ---
 
@@ -2026,6 +4247,61 @@ public interface IContentRegistry
 
 ## Namespace `LocalExile.Client.Sdk.Protocol`
 
+### `CollectibleJsonOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Protocol` · **Source:** `LocalExile.Client.Sdk/Protocol/CollectibleJsonCodec.cs`
+
+Configuration options controlling `CollectibleJsonCodec` serialization and deserialization behavior.
+
+```csharp
+public sealed record CollectibleJsonOptions(bool WriteIndented = false, bool UseStringEnums = false, bool CamelCaseProperties = true, bool IgnoreNullValues = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool WriteIndented = false` | When `true`, writes pretty-printed indented JSON. |
+| `bool UseStringEnums = false` | When `true`, serializes enum values as string names instead of numeric integers (deserialization always accepts both). |
+| `bool CamelCaseProperties = true` | When `true` (default), converts CLR property names without an explicit `JsonPropertyNameAttribute` to camelCase. |
+| `bool IgnoreNullValues = false` | When `true`, omits properties whose value is `null` during serialization. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static CollectibleJsonOptions Default { get; }` | Default wire-compatible compact camelCase options matching `JsonOptions`. |
+| `public static CollectibleJsonOptions Indented { get; }` | Pretty-printed human-readable options suitable for persisted settings files. |
+
+---
+
+### `CollectibleJsonCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Protocol` · **Source:** `LocalExile.Client.Sdk/Protocol/CollectibleJsonCodec.cs`
+
+Allocation-light, collectible-ALC-safe JSON serializer/deserializer built directly on `Utf8JsonWriter` and `JsonDocument` for types defined inside collectible `AssemblyLoadContext`s. Caches reflection metadata exclusively in a `ConditionalWeakTable<TKey,TValue>` keyed by `Type` without touching `JsonSerializer`'s internal global caches, guaranteeing 100% clean ALC unloading on .NET 10.
+
+```csharp
+public static class CollectibleJsonCodec
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string Serialize(object? value, Type declaredType)` | Serializes `value` to a JSON string using default options. |
+| `public static string Serialize(object? value, Type declaredType, CollectibleJsonOptions? options)` | Serializes `value` to a JSON string using the specified `options`. |
+| `public static string Serialize<T>(T value, CollectibleJsonOptions? options = null)` | Serializes a strongly typed `value` to a JSON string. |
+| `public static byte[] SerializeToUtf8Bytes<T>(T value, CollectibleJsonOptions? options = null)` | Serializes a strongly typed `value` to UTF-8 JSON bytes. |
+| `public static object? Deserialize(string json, Type targetType)` | Deserializes a JSON string into `targetType` using default options. |
+| `public static object? Deserialize(string json, Type targetType, CollectibleJsonOptions? options)` | Deserializes a JSON string into `targetType`. |
+| `public static T? Deserialize<T>(string json, CollectibleJsonOptions? options = null)` | Deserializes a JSON string into `T`. |
+| `public static T? Deserialize<T>(ReadOnlySpan<byte> utf8Json, CollectibleJsonOptions? options = null)` | Deserializes UTF-8 JSON bytes into `T`. |
+| `public static object? DeserializeElement(JsonElement element, Type targetType, CollectibleJsonOptions? options = null)` | Deserializes a `JsonElement` into `targetType` without touching STJ caches. |
+| `public static T? DeserializeElement<T>(JsonElement element, CollectibleJsonOptions? options = null)` | Deserializes a `JsonElement` into `T` without touching STJ caches. |
+
+---
+
 ### `ModEnvelope`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Protocol` · **Source:** `LocalExile.Client.Sdk/Protocol/ProtocolTypes.cs`
@@ -2206,6 +4482,12 @@ public static class MessageCodec
 |---|---|
 | `public const string SystemChannel = "__host"` | Reserved channel identifier used for host handshake and server-driven UI traffic. |
 | `public const uint EnvelopeMagic = 0x4E4D4F44` | 4-byte ASCII magic header (`NMOD`) prefixing binary encoded envelopes. |
+| `public const uint ChunkMagic = 0x4E4D434B` | 4-byte ASCII magic header (`NMCK`) prefixing multi-frame chunked envelope frames (SDK 1.6.0+). |
+| `public const ushort ChunkFormatVersion = 1` | Wire format version of `NMCK` chunk headers. |
+| `public const int ChunkHeaderBytes = 22` | Fixed byte length of an `NMCK` chunk header (`4+2+4+2+2+4+4 = 22` bytes). |
+| `public const int MaxChunkedPayloadBytes = 16 * 1024 * 1024` | Maximum total reassembled envelope size allowed by `EnvelopeChunkReassembler` (16 MiB). |
+| `public const int DefaultRulesetChunkSliceBytes = 60_000` | Default raw slice size per `HostRuleset` `NMCK` chunk frame (60,000 B + 22 B header < 65,535 B). |
+| `public const int DefaultChatChunkSliceBytes = 1200` | Default raw slice size per `ChatFallback` `NMCK` chunk frame (1,200 B). |
 | `public const string ServerChatPrefix = "##NM "` | Server-to-client chat prefix intercepted and hidden by the client host (spike S4). |
 | `public const string ClientChatCommandPrefix = "/nm "` | Client-to-server chat command prefix routed to the server bridge (spike S4). |
 | `public const int MaxRulesetPayloadBytes = 0xFFFF` | Maximum payload length accepted by the 3.29 client ruleset filter (`0x2c9`). |
@@ -2225,6 +4507,12 @@ public static class MessageCodec
 | `public static T DeserializePayload<T>(ModEnvelope envelope)` | Deserializes the JSON payload of `envelope` into `T`. |
 | `public static byte[] EncodeEnvelope(ModEnvelope envelope)` | Encodes a `ModEnvelope` into a compact big-endian self-delimiting binary frame: `[u32 magic][u16 protocolVersion][u16 channelLen][utf8 channel][u16 typeLen][utf8 type][u32 payloadLen][utf8 payload][i64 sequence]`. |
 | `public static ModEnvelope DecodeEnvelope(ReadOnlySpan<byte> frame)` | Decodes a binary frame created by `EncodeEnvelope`. |
+| `public static bool IsChunkFrame(ReadOnlySpan<byte> frame)` | Returns `true` if `frame` starts with the 4-byte `NMCK` chunk magic. |
+| `public static IReadOnlyList<byte[]> EncodeChunkedFrames(ModEnvelope envelope, int maxSingleFrameBytes = MaxRulesetPayloadBytes, int maxChunkSliceBytes = DefaultRulesetChunkSliceBytes, uint? transferId = null)` | Encodes `envelope` into a single raw `NMOD` frame when it fits within `maxSingleFrameBytes`, or splits it into `NMCK` v1 chunk frames when larger. Chunk header layout (22 B big-endian): `[u32 magic=NMCK][u16 version=1][u32 transferId][u16 chunkIndex][u16 totalChunks][u32 totalBytes][u32 chunkLen][byte[chunkLen]]`. |
+| `public static string EncodeServerChatChunk(ReadOnlySpan<byte> chunkFrame)` | Encodes a binary `NMCK` chunk frame as a server-to-client chat line (`##NM chk <base64>`). |
+| `public static bool TryDecodeServerChatChunk(string chatLine, out byte[]? chunkFrame)` | Attempts to decode a server-to-client chunk chat line (`##NM chk <base64>`). |
+| `public static string EncodeClientChatChunk(ReadOnlySpan<byte> chunkFrame)` | Encodes a binary `NMCK` chunk frame as a client-to-server chat command (`/nm chk <base64>`). |
+| `public static bool TryDecodeClientChatChunk(string commandLine, out byte[]? chunkFrame)` | Attempts to decode a client-to-server chunk chat command (`/nm chk <base64>`). |
 | `public static byte[] EncodeRulesetBody(byte rulesetId, ReadOnlySpan<byte> innerPayload)` | Encodes a ruleset wire packet body matching the 3.29 client ruleset framing (`0x141fa7c10`/`0x14089f790` and LocalExile `InstanceRulesets`): `[u8 rulesetId][CompactUInt payloadLength][payload]` (the 2-byte big-endian opcode `0x02C9` or `0x02CA` is carried in the packet opcode header or optionally prepended via `EncodeFullRulesetPacket`). |
 | `public static bool TryDecodeRulesetBody(ReadOnlyMemory<byte> body, out byte rulesetId, out ReadOnlyMemory<byte> innerPayload)` | Decodes a ruleset wire packet body (`[u8 rulesetId][CompactUInt length][payload]`). |
 | `public static byte[] EncodeFullRulesetPacket(ushort opcode, byte rulesetId, ReadOnlySpan<byte> innerPayload)` | Encodes a complete ruleset packet including its 2-byte big-endian opcode (`0x02C9` S→C or `0x02CA` C→S). |
@@ -2234,6 +4522,79 @@ public static class MessageCodec
 | `public static string EncodeClientChatEnvelope(ModEnvelope envelope)` | Encodes an envelope as a client-to-server chat command (`/nm env <base64>`). |
 | `public static bool TryDecodeClientChatEnvelope(string commandLine, out ModEnvelope? envelope)` | Attempts to decode a client-to-server chat command (`/nm env <base64>`). |
 | `public static ushort ComputeGealFunctionHash(string functionName)` | Computes the folded 16-bit FNV-1a hash used by the 3.29 client for S→C `0x285` GEAL `Functions` calls (verified in LocalExile's `ZoomMod.cs` and `10-verification.md` §4). |
+
+---
+
+### `EnvelopeChunkReassembler`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Protocol` · **Source:** `LocalExile.Client.Sdk/Protocol/ProtocolTypes.cs`
+
+Thread-safe, memory-bounded reassembler for `NMCK` v1 chunked `ModEnvelope` frames. Also accepts unchunked `NMOD` frames directly for seamless backward compatibility.
+
+```csharp
+public sealed class EnvelopeChunkReassembler
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public EnvelopeChunkReassembler(int maxConcurrentTransfers = 64, TimeSpan? staleTransferTimeout = null)` | Creates a new `EnvelopeChunkReassembler`. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int PendingTransferCount { get; }` | Number of incomplete multi-frame transfers currently buffered. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool TryProcessFrame(ReadOnlySpan<byte> frame, out ModEnvelope? envelope)` | Feeds a single raw `NMOD` or `NMCK` frame into the reassembler. Returns `true` and populates `envelope` when a complete `ModEnvelope` is available. |
+| `public void Clear()` | Clears all buffered incomplete transfers. |
+
+---
+
+### `RpcRequestEnvelope`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Protocol` · **Source:** `LocalExile.Client.Sdk/Protocol/ProtocolTypes.cs`
+
+Wire payload envelope for correlated RPC requests sent by `RequestAsync<TReq,TResp>` (SDK 1.6.0+).
+
+```csharp
+public sealed record RpcRequestEnvelope(string CorrelationId, string RequestType, string ResponseType, JsonElement Payload)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string CorrelationId` | Unique correlation identifier matching the corresponding response. |
+| `string RequestType` | Logical request payload type name. |
+| `string ResponseType` | Logical expected response payload type name. |
+| `JsonElement Payload` | JSON representation of the request payload. |
+
+---
+
+### `RpcResponseEnvelope`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Protocol` · **Source:** `LocalExile.Client.Sdk/Protocol/ProtocolTypes.cs`
+
+Wire payload envelope for correlated RPC responses matching `RpcRequestEnvelope` (SDK 1.6.0+).
+
+```csharp
+public sealed record RpcResponseEnvelope(string CorrelationId, bool Succeeded, string? Error, JsonElement Payload)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string CorrelationId` | Correlation identifier copied from the originating request. |
+| `bool Succeeded` | Whether the remote handler succeeded. |
+| `string? Error` | Optional error message when `Succeeded` is `false`. |
+| `JsonElement Payload` | JSON representation of the response payload. |
 
 ---
 
@@ -2402,5 +4763,8 @@ public interface IRawMemory
 | `nint Call(string symbolName, params nint[] args)` | Invokes a native Win64 function at `symbolName` inside the shim's SEH/C++ exception wall. Returns: The raw 64-bit return register value. |
 | `NativeCallResult CallEx(string symbolName, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false)` | Invokes a native Win64 function at `symbolName` with up to 8 mixed integer/float arguments inside the SEH/C++ exception wall. |
 | `NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false)` | Invokes a native Win64 function at `targetAddress` with up to 8 mixed integer/float arguments inside the SEH/C++ exception wall. |
+| `nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500)` | Allocates memory through Path of Exile's native Win64 game allocator (`nm_game_alloc`) with its 16-byte prefix header (SDK 1.6.0+). Returns: Allocated payload pointer, or `Zero` on failure. |
+| `void GameFree(nint ptr, nuint alignment = 16)` | Releases a pointer previously allocated via `GameAlloc` (`nm_game_free`) (SDK 1.6.0+). |
+| `IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)` | Installs a byte-verified inline detour at an explicit runtime address (SDK 1.6.0+). Disposing the returned handle removes the hook (also removed automatically on mod unload). |
 
 ---

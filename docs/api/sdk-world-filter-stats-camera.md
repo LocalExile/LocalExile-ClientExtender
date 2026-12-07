@@ -3,7 +3,7 @@
 
 # Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `22`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `54`
 >
 > Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`).
 
@@ -15,16 +15,48 @@
 |---|---|---|---|
 | [`CameraState`](#camerastate) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of the active 3.29 `FollowCamera` and `CameraController` state. |
 | [`ICameraService`](#icameraservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Exposes read-only camera state, world-to-screen projection, world-to-UI coordinate conversion, and per-mod zoom override control. |
+| [`CameraStateEx`](#camerastateex) | `record` | `LocalExile.Client.Sdk.Engine` | Extended snapshot of `CameraController` and `FollowCamera` matrices, rotation, offset, and clip planes matching `nm_camera_state_ex_t` (SDK 1.6.0+). |
+| [`CameraOverrides`](#cameraoverrides) | `record` | `LocalExile.Client.Sdk.Engine` | Per-mod persistent camera rotation, offset, and shake override settings matching `nm_camera_override_t` (SDK 1.6.0+). |
+| [`UiCoordinates`](#uicoordinates) | `class` | `LocalExile.Client.Sdk.Engine` | Pure coordinate conversion helpers between client window pixels, PoE's 1600p virtual UI space, and graphics swapchain pixels (SDK 1.6.0+). |
+| [`ActiveBuffInfo`](#activebuffinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an active buff, debuff, aura, or flask effect on a world entity matching `nm_buff_info_t` (SDK 1.6.0+). |
+| [`BuffChangedEventArgs`](#buffchangedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when a buff is added to or removed from an entity (SDK 1.6.0+). |
+| [`IBuffsService`](#ibuffsservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects active buffs, debuffs, and flask effects on world entities and raises add/remove events (SDK 1.6.0+). |
+| [`PlayerClassNames`](#playerclassnames) | `class` | `LocalExile.Client.Sdk.Engine` | Helper mapping Path of Exile 3.29 character class and ascendancy ids to canonical display names (SDK 1.6.0+). |
+| [`PlayerIdentityInfo`](#playeridentityinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Player character identity, class, ascendancy, level, experience, and alive/dead status matching `nm_player_identity_t` (SDK 1.6.0+). |
+| [`ActorStateInfo`](#actorstateinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Live actor action, animation, and movement/death state matching `nm_actor_state_t` (SDK 1.6.0+). |
+| [`ActorSkillInfo`](#actorskillinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Single skill entry on an actor including cooldown charges and Vaal souls matching `nm_actor_skill_t` (SDK 1.6.0+). |
+| [`DeployedObjectInfo`](#deployedobjectinfo) | `record struct` | `LocalExile.Client.Sdk.Engine` | Deployed minion, totem, trap, mine, or brand entry matching `nm_deployed_object_t` (SDK 1.6.0+). |
+| [`ActorSkillsSnapshot`](#actorskillssnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Combined snapshot of an entity's actor state, skills/cooldowns, and deployed objects (SDK 1.6.0+). |
+| [`PlayerDiedEventArgs`](#playerdiedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when the local player dies (SDK 1.6.0+). |
+| [`PlayerRespawnedEventArgs`](#playerrespawnedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when the local player respawns (SDK 1.6.0+). |
+| [`PlayerLevelUpEventArgs`](#playerlevelupeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when a player gains a level (SDK 1.6.0+). |
+| [`IPlayerService`](#iplayerservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects player identity, class/ascendancy, level/XP, death/respawn/level-up lifecycle events, and actor skills, cooldowns, Vaal souls, and deployed objects (SDK 1.6.0+). |
+| [`TerrainInfo`](#terraininfo) | `record` | `LocalExile.Client.Sdk.Engine` | Dimensions and buffer metrics of the active area's terrain walkability grid matching `nm_terrain_info_t` (SDK 1.6.0+). |
+| [`MinimapIconInfo`](#minimapiconinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Live minimap icon metadata for a world entity matching `nm_minimap_icon_t` (SDK 1.6.0+). |
+| [`TerrainGridSnapshot`](#terraingridsnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of the active area's nibble-packed walkability grid and minimap icons (SDK 1.6.0+). |
+| [`ITerrainService`](#iterrainservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Exposes the active area's terrain walkability grid, height queries, and world minimap icons (SDK 1.6.0+). |
+| [`PassiveTreeStateInfo`](#passivetreestateinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Summary of allocated counts, unspent points, and character/atlas preset metadata matching `nm_passive_tree_state_t` (SDK 1.6.0+). |
+| [`AllocatedPassivesSnapshot`](#allocatedpassivessnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of allocated passive or atlas skill node ids and point summaries (SDK 1.6.0+). |
+| [`IPassiveTreeService`](#ipassivetreeservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects allocated character passives, cluster jewel nodes, and atlas passive tree nodes, and controls tree search highlighting (SDK 1.6.0+). |
+| [`PacketDirection`](#packetdirection) | `enum` | `LocalExile.Client.Sdk.Engine` | Direction of an observed stock game packet (SDK 1.6.0+). |
+| [`PacketObserverFlags`](#packetobserverflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Observer subscription mask matching `nm_packet_observer_flags_t` (SDK 1.6.0+). |
+| [`ObservedPacketEventArgs`](#observedpacketeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Read-only payload delivered to a stock packet or ruleset observer (SDK 1.6.0+). |
+| [`IPacketObserverService`](#ipacketobserverservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Provides strictly read-only observation of stock S→C and C→S game packets and `0x02C9`/`0x02CA` ruleset updates (SDK 1.6.0+). |
 | [`ItemFilterState`](#itemfilterstate) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of the client's active item-filter configuration and runtime highlight state. |
 | [`ItemFilterResult`](#itemfilterresult) | `record` | `LocalExile.Client.Sdk.Engine` | Result of evaluating an item or world item against the active client item filter (`ItemFilterStyle`). |
 | [`ItemFilterReloadedEventArgs`](#itemfilterreloadedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload delivered on the game thread when the client finishes loading, reloading, or clearing an item filter. |
 | [`IItemFilterService`](#iitemfilterservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Exposes the client's active item-filter state, ground-loot visibility and styling, on-demand item evaluation, and reload notifications. |
+| [`ItemFilterEntry`](#itemfilterentry) | `record` | `LocalExile.Client.Sdk.Engine` | Metadata describing an installed local or online item filter matching `nm_item_filter_entry_t` (SDK 1.6.0+). |
 | [`AudioChannelHandle`](#audiochannelhandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Strongly typed handle identifying an active audio channel returned by `IAudioService`. Implicitly converts to and from `int` for seamless interoperability with existing `int` channel APIs. |
 | [`IAudioService`](#iaudioservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Plays FMOD Studio events and loose/overlaid `.ogg` audio files through the client's audio manager, including 3D world-positioned audio with live camera-distance attenuation. |
 | [`IStatsService`](#istatsservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Reads client stats and sets display-only local stats (synchronously notifying client listeners). Local stat writes are invisible to the server and overwritten on the next server sync. |
 | [`WorldPosition3D`](#worldposition3d) | `record struct` | `LocalExile.Client.Sdk.Engine` | 3D world-space coordinate in Path of Exile client world units. |
 | [`WorldEntityKind`](#worldentitykind) | `enum` | `LocalExile.Client.Sdk.Engine` | Component and classification flags describing a live world entity in the active client area. |
 | [`WorldEntitySnapshot`](#worldentitysnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot describing a live entity in the active client world (`EntityManager`). |
+| [`WorldEntityExtraInfo`](#worldentityextrainfo) | `record` | `LocalExile.Client.Sdk.Engine` | Enriched per-entity world metadata matching `nm_world_entity_extra_t` (SDK 1.6.0+). |
+| [`WorldLabelStateInfo`](#worldlabelstateinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Live `WorldLabelManager` hover and always-highlight state matching `nm_world_label_state_t` (SDK 1.6.0+). |
+| [`GroundEffectInfo`](#groundeffectinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an entity's `GroundEffect` component matching `nm_ground_effect_t` (SDK 1.6.0+). |
+| [`EntityLifecycleEventArgs`](#entitylifecycleeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when a world entity is spawned into or removed from the active area (SDK 1.6.0+). |
 | [`WorldEntityQuery`](#worldentityquery) | `record` | `LocalExile.Client.Sdk.Engine` | Filter criteria for querying live entities from `GetEntities`. |
 | [`WorldObjectInfo`](#worldobjectinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot describing an object in the active client area. |
 | [`AreaTransitionType`](#areatransitiontype) | `enum` | `LocalExile.Client.Sdk.Engine` | Transition kind carried by `ConnectInstance (0x27) + 0x89` and persisted on `InstanceDetails + 0x84` for the lifetime of the loaded area instance. |
@@ -81,6 +113,9 @@ public sealed record CameraState(bool IsValid, WorldPosition3D Position, WorldPo
 |---|---|
 | `public bool TryProjectWorldToScreen(float worldX, float worldY, float worldZ, out float screenX, out float screenY)` | Projects a 3D world point into 2D screen pixel coordinates using the row-major `ViewProjectionMatrix` matching PoE's native `Camera::WorldToScreen` (`v_row * M`). Returns: `true` if the camera is valid and the point lies in front of the camera (`w > 1e-6f`); otherwise `false`. |
 | `public bool TryScreenToUiPosition(float screenX, float screenY, out float uiX, out float uiY)` | Converts a viewport pixel coordinate into Path of Exile's 1600-high virtual UI coordinate space used by `SetPosition`. |
+| `public bool TryClientPixelsToVirtualUi(float clientX, float clientY, out float uiX, out float uiY)` | Converts a client window pixel coordinate into Path of Exile's 1600-high virtual UI coordinate space (SDK 1.6.0+). |
+| `public bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY)` | Converts a Path of Exile 1600-high virtual UI coordinate back into client window pixels (SDK 1.6.0+). |
+| `public bool TryClientPixelsToSwapchain(float clientX, float clientY, float swapchainWidth, float swapchainHeight, out float swapX, out float swapY)` | Converts client window pixels to swapchain/backbuffer pixels given the target swapchain dimensions (SDK 1.6.0+). |
 | `public bool TryProjectWorldToUi(float worldX, float worldY, float worldZ, out float uiX, out float uiY)` | Projects a 3D world point directly into Path of Exile's 1600-high virtual UI coordinate space so 3D encounter markers align accurately with `SetPosition`. |
 
 ---
@@ -105,6 +140,681 @@ public interface ICameraService
 | `bool TryWorldToUiPosition(float worldX, float worldY, float worldZ, out float uiX, out float uiY)` | Projects a 3D world-space coordinate into Path of Exile's 1600-high virtual UI coordinate space so 3D encounter markers align pixel-accurately with `SetPosition`. Returns: `true` if the point lies in front of an active camera with a valid viewport; otherwise `false`. |
 | `bool TryWorldToUiPosition(WorldPosition3D worldPosition, out float uiX, out float uiY)` | Projects a `WorldPosition3D` into Path of Exile's 1600-high virtual UI coordinate space. |
 | `void SetZoomOverride(float? zoomOverride)` | Sets or clears a camera zoom override (`CameraController + 0x4ac`). Passing `null` (or a negative value) clears this mod's override and restores stock zoom (`-1.0f`). Per-mod overrides are automatically cleared when the owning mod unloads. |
+| `bool TryClientPixelsToVirtualUi(float clientX, float clientY, out float uiX, out float uiY)` | Converts client window pixels into Path of Exile's 1600-high virtual UI coordinate space (SDK 1.6.0+). |
+| `bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY)` | Converts Path of Exile 1600-high virtual UI coordinates into client window pixels (SDK 1.6.0+). |
+| `bool TryClientPixelsToSwapchain(float clientX, float clientY, out float swapX, out float swapY)` | Converts client window pixels into graphics swapchain/backbuffer pixels (accounting for DPI/render scale) (SDK 1.6.0+). |
+| `CameraStateEx GetStateEx()` | Reads extended camera state (rotation, offset, focus world, near/far planes, and separate view/projection/unshaken matrices) (SDK 1.6.0+). |
+| `void SetOverrides(CameraOverrides? overrides)` | Applies or clears persistent per-mod camera overrides (Z rotation, world offset, shake suppression) (SDK 1.6.0+). Passing `null` clears this mod's overrides. Automatically cleared when the owning mod unloads. |
+| `bool TryScreenToWorld(float screenX, float screenY, out WorldPosition3D worldPosition, out int gridX, out int gridY)` | Raycasts a 2D screen pixel coordinate into 3D world and grid coordinates using the active camera's inverse view-projection matrix (SDK 1.6.0+). |
+
+---
+
+### `CameraStateEx`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CameraTypes.cs`
+
+Extended snapshot of `CameraController` and `FollowCamera` matrices, rotation, offset, and clip planes matching `nm_camera_state_ex_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record CameraStateEx(bool IsValid, WorldPosition3D Offset, float ZRotationRadians, WorldPosition3D FocusWorld, float NearPlane, float FarPlane, IReadOnlyList<float> ViewMatrix, IReadOnlyList<float> ProjectionMatrix, IReadOnlyList<float> ViewNoShakeMatrix)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool IsValid` | — |
+| `WorldPosition3D Offset` | — |
+| `float ZRotationRadians` | — |
+| `WorldPosition3D FocusWorld` | — |
+| `float NearPlane` | — |
+| `float FarPlane` | — |
+| `IReadOnlyList<float> ViewMatrix` | — |
+| `IReadOnlyList<float> ProjectionMatrix` | — |
+| `IReadOnlyList<float> ViewNoShakeMatrix` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static CameraStateEx Invalid { get; }` | Default invalid extended camera state snapshot. |
+
+---
+
+### `CameraOverrides`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CameraTypes.cs`
+
+Per-mod persistent camera rotation, offset, and shake override settings matching `nm_camera_override_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record CameraOverrides(float? ZRotationRadians = null, float? OffsetX = null, float? OffsetY = null, float? OffsetZ = null, bool? DisableShake = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float? ZRotationRadians = null` | — |
+| `float? OffsetX = null` | — |
+| `float? OffsetY = null` | — |
+| `float? OffsetZ = null` | — |
+| `bool? DisableShake = null` | — |
+
+---
+
+### `UiCoordinates`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CameraTypes.cs`
+
+Pure coordinate conversion helpers between client window pixels, PoE's 1600p virtual UI space, and graphics swapchain pixels (SDK 1.6.0+).
+
+```csharp
+public static class UiCoordinates
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static (float UiX, float UiY) ClientPixelsToVirtualUi(float clientX, float clientY, float viewportHeight)` | Converts client window pixel coordinates to 1600p virtual UI coordinates. |
+| `public static (float ClientX, float ClientY) VirtualUiToClientPixels(float uiX, float uiY, float viewportHeight)` | Converts 1600p virtual UI coordinates to client window pixel coordinates. |
+| `public static (float SwapX, float SwapY) ClientPixelsToSwapchain(float clientX, float clientY, float clientWidth, float clientHeight, float swapchainWidth, float swapchainHeight)` | Converts client window pixel coordinates to swapchain/backbuffer pixel coordinates. |
+
+---
+
+### `ActiveBuffInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Snapshot of an active buff, debuff, aura, or flask effect on a world entity matching `nm_buff_info_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record ActiveBuffInfo(string BuffId, string DisplayName, int Charges, float Duration, float TimeLeft, float TimeRate, uint SourceEntityId, int BuffCategory, ushort InstanceId, ushort SkillId, ushort FlaskSlot, bool IsDebuff, bool IsFlask, bool IsInvisible, bool IsRemovable, byte DisplayMode = 0, byte Flags = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string BuffId` | — |
+| `string DisplayName` | — |
+| `int Charges` | — |
+| `float Duration` | — |
+| `float TimeLeft` | — |
+| `float TimeRate` | — |
+| `uint SourceEntityId` | — |
+| `int BuffCategory` | — |
+| `ushort InstanceId` | — |
+| `ushort SkillId` | — |
+| `ushort FlaskSlot` | — |
+| `bool IsDebuff` | — |
+| `bool IsFlask` | — |
+| `bool IsInvisible` | — |
+| `bool IsRemovable` | — |
+| `byte DisplayMode = 0` | — |
+| `byte Flags = 0` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int Stacks { get; }` | Alias for `Charges` (stack count). |
+
+---
+
+### `BuffChangedEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Event payload raised when a buff is added to or removed from an entity (SDK 1.6.0+).
+
+```csharp
+public sealed record BuffChangedEventArgs(uint EntityId, ushort InstanceId, bool IsAdded, ActiveBuffInfo? Buff)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | Affected world entity id. |
+| `ushort InstanceId` | Buff instance id (`Buff+0x9c`). |
+| `bool IsAdded` | `true` if the buff was added; `false` if removed. |
+| `ActiveBuffInfo? Buff` | Populated buff metadata when available (`null` if unavailable on removal). |
+
+---
+
+### `IBuffsService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Inspects active buffs, debuffs, and flask effects on world entities and raises add/remove events (SDK 1.6.0+).
+
+```csharp
+public interface IBuffsService
+```
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<BuffChangedEventArgs>? BuffAdded` | Raised on the game thread when a buff is added to a tracked entity. |
+| `event Action<BuffChangedEventArgs>? BuffRemoved` | Raised on the game thread when a buff is removed from a tracked entity. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IReadOnlyList<ActiveBuffInfo> GetBuffs(uint entityId = 0)` | Enumerates all active buffs on `entityId` (`0` = local player). |
+| `bool HasBuff(string buffId, uint entityId = 0)` | Returns `true` if `entityId` (`0` = local player) currently has a buff with `buffId`. |
+
+---
+
+### `PlayerClassNames`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Helper mapping Path of Exile 3.29 character class and ascendancy ids to canonical display names (SDK 1.6.0+).
+
+```csharp
+public static class PlayerClassNames
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string GetClassName(byte classId)` | Resolves a canonical base class name from `classId` (`0..6`). |
+| `public static string GetAscendancyName(byte classId, byte ascendancyId)` | Resolves a canonical ascendancy name from `classId` and `ascendancyId`. |
+
+---
+
+### `PlayerIdentityInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Player character identity, class, ascendancy, level, experience, and alive/dead status matching `nm_player_identity_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record PlayerIdentityInfo(uint EntityId, string CharacterName, byte ClassId, string ClassName, byte AscendancyId, string AscendancyName, int Level, uint Experience, bool IsDead, uint AllocationKey, ushort PortraitFrame = 0, ushort PortraitId = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string CharacterName` | — |
+| `byte ClassId` | — |
+| `string ClassName` | — |
+| `byte AscendancyId` | — |
+| `string AscendancyName` | — |
+| `int Level` | — |
+| `uint Experience` | — |
+| `bool IsDead` | — |
+| `uint AllocationKey` | — |
+| `ushort PortraitFrame = 0` | — |
+| `ushort PortraitId = 0` | — |
+
+---
+
+### `ActorStateInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Live actor action, animation, and movement/death state matching `nm_actor_state_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record ActorStateInfo(uint EntityId, uint CurrentAnimationId, uint PreviousAnimationId, byte Flags, byte Flags2, ushort CurrentSkillId, ushort CurrentActionSeq, ushort CurrentActionFlags, uint TargetEntityId, int TargetGridX, int TargetGridY, ushort QueuedSkillId, int SkillCount, int DeployedCount)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `uint CurrentAnimationId` | — |
+| `uint PreviousAnimationId` | — |
+| `byte Flags` | — |
+| `byte Flags2` | — |
+| `ushort CurrentSkillId` | — |
+| `ushort CurrentActionSeq` | — |
+| `ushort CurrentActionFlags` | — |
+| `uint TargetEntityId` | — |
+| `int TargetGridX` | — |
+| `int TargetGridY` | — |
+| `ushort QueuedSkillId` | — |
+| `int SkillCount` | — |
+| `int DeployedCount` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsExecutingAction { get; }` | Whether the actor is currently executing an action (`Flags & 0x02`). |
+| `public bool IsDead { get; }` | Whether the actor dead flag is set (`Flags & 0x40`). |
+| `public bool IsMoving { get; }` | Whether the actor is moving (`Flags & 0x80`). |
+| `public bool CanDetonateMines { get; }` | Whether the actor currently has detonatable mines (`Flags2 & 0x08`). |
+
+---
+
+### `ActorSkillInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Single skill entry on an actor including cooldown charges and Vaal souls matching `nm_actor_skill_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record ActorSkillInfo(ushort SkillId, ushort ActionTypeId, string InternalId, int BaseCooldownMs, int CooldownMs, int MaxUses, int ActiveUses, float NextChargeRemainingSeconds, float NextChargeTotalSeconds, uint VaalSoulsCurrent, uint VaalSoulsCapacity, bool IsVaal, bool IsOnCooldown)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ushort SkillId` | — |
+| `ushort ActionTypeId` | — |
+| `string InternalId` | — |
+| `int BaseCooldownMs` | — |
+| `int CooldownMs` | — |
+| `int MaxUses` | — |
+| `int ActiveUses` | — |
+| `float NextChargeRemainingSeconds` | — |
+| `float NextChargeTotalSeconds` | — |
+| `uint VaalSoulsCurrent` | — |
+| `uint VaalSoulsCapacity` | — |
+| `bool IsVaal` | — |
+| `bool IsOnCooldown` | — |
+
+---
+
+### `DeployedObjectInfo`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Deployed minion, totem, trap, mine, or brand entry matching `nm_deployed_object_t` (SDK 1.6.0+).
+
+```csharp
+public readonly record struct DeployedObjectInfo(uint EntityId, uint SkillId, ushort ObjectTypeId)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `uint SkillId` | — |
+| `ushort ObjectTypeId` | — |
+
+---
+
+### `ActorSkillsSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Combined snapshot of an entity's actor state, skills/cooldowns, and deployed objects (SDK 1.6.0+).
+
+```csharp
+public sealed record ActorSkillsSnapshot(uint EntityId, ActorStateInfo State, IReadOnlyList<ActorSkillInfo> Skills, IReadOnlyList<DeployedObjectInfo> DeployedObjects)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `ActorStateInfo State` | — |
+| `IReadOnlyList<ActorSkillInfo> Skills` | — |
+| `IReadOnlyList<DeployedObjectInfo> DeployedObjects` | — |
+
+---
+
+### `PlayerDiedEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Event payload raised when the local player dies (SDK 1.6.0+).
+
+```csharp
+public sealed record PlayerDiedEventArgs(uint EntityId, string AreaId, WorldPosition3D Position, string? KillerName = null, uint KillerEntityId = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string AreaId` | — |
+| `WorldPosition3D Position` | — |
+| `string? KillerName = null` | — |
+| `uint KillerEntityId = 0` | — |
+
+---
+
+### `PlayerRespawnedEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Event payload raised when the local player respawns (SDK 1.6.0+).
+
+```csharp
+public sealed record PlayerRespawnedEventArgs(uint EntityId, string AreaId, WorldPosition3D Position)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string AreaId` | — |
+| `WorldPosition3D Position` | — |
+
+---
+
+### `PlayerLevelUpEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Event payload raised when a player gains a level (SDK 1.6.0+).
+
+```csharp
+public sealed record PlayerLevelUpEventArgs(uint EntityId, int NewLevel, int PreviousLevel = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `int NewLevel` | — |
+| `int PreviousLevel = 0` | — |
+
+---
+
+### `IPlayerService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Inspects player identity, class/ascendancy, level/XP, death/respawn/level-up lifecycle events, and actor skills, cooldowns, Vaal souls, and deployed objects (SDK 1.6.0+).
+
+```csharp
+public interface IPlayerService
+```
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<PlayerDiedEventArgs>? PlayerDied` | Raised on the game thread when the local player dies. |
+| `event Action<PlayerRespawnedEventArgs>? PlayerRespawned` | Raised on the game thread when the local player respawns. |
+| `event Action<PlayerLevelUpEventArgs>? LevelUp` | Raised on the game thread when the player gains a level. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `PlayerIdentityInfo? GetIdentity(uint entityId = 0)` | Reads player identity metadata for `entityId` (`0` = local player), or `null` if unavailable. |
+| `ActorStateInfo? GetActorState(uint entityId = 0)` | Reads live actor action/animation state for `entityId` (`0` = local player). |
+| `ActorSkillsSnapshot? GetActorSkills(uint entityId = 0)` | Reads combined actor state, skills, cooldowns, and deployed objects for `entityId` (`0` = local player). |
+| `IReadOnlyList<ActorSkillInfo> GetSkills(uint entityId = 0)` | Enumerates all skills and cooldown states on `entityId` (`0` = local player). |
+| `IReadOnlyList<DeployedObjectInfo> GetDeployedObjects(uint entityId = 0)` | Enumerates all active deployed objects (minions, totems, traps, mines) owned by `entityId` (`0` = local player). |
+
+---
+
+### `TerrainInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Dimensions and buffer metrics of the active area's terrain walkability grid matching `nm_terrain_info_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record TerrainInfo(uint TilesX, uint TilesY, int Width, int Height, int RowStrideBytes, int Layer0ByteLength, int Layer1ByteLength, short HeightStep, uint TileHash)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint TilesX` | — |
+| `uint TilesY` | — |
+| `int Width` | — |
+| `int Height` | — |
+| `int RowStrideBytes` | — |
+| `int Layer0ByteLength` | — |
+| `int Layer1ByteLength` | — |
+| `short HeightStep` | — |
+| `uint TileHash` | — |
+
+---
+
+### `MinimapIconInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Live minimap icon metadata for a world entity matching `nm_minimap_icon_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record MinimapIconInfo(uint EntityId, string IconId, float WorldX, float WorldY, int GridX, int GridY, int MinimapRadius, int LargeMapRadius, bool IsHidden, bool HasVisibilityOverride)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string IconId` | — |
+| `float WorldX` | — |
+| `float WorldY` | — |
+| `int GridX` | — |
+| `int GridY` | — |
+| `int MinimapRadius` | — |
+| `int LargeMapRadius` | — |
+| `bool IsHidden` | — |
+| `bool HasVisibilityOverride` | — |
+
+---
+
+### `TerrainGridSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Snapshot of the active area's nibble-packed walkability grid and minimap icons (SDK 1.6.0+).
+
+```csharp
+public sealed record TerrainGridSnapshot(string AreaId, TerrainInfo Info, byte[] Layer0WalkabilityBytes, byte[]? Layer1WalkabilityBytes, IReadOnlyList<MinimapIconInfo> MinimapIcons)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string AreaId` | — |
+| `TerrainInfo Info` | — |
+| `byte[] Layer0WalkabilityBytes` | — |
+| `byte[]? Layer1WalkabilityBytes` | — |
+| `IReadOnlyList<MinimapIconInfo> MinimapIcons` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public byte GetWalkabilityNibble(int cellX, int cellY, int layer = 0)` | Reads the 4-bit walkability nibble (`0..15`; `0` = impassable, `> 0` = walkable/clearance) at cell coordinates `(cellX, cellY)` from the selected layer (`0` = ground, `1` = projectile/fly). |
+
+---
+
+### `ITerrainService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Exposes the active area's terrain walkability grid, height queries, and world minimap icons (SDK 1.6.0+).
+
+```csharp
+public interface ITerrainService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `TerrainInfo? GetTerrainInfo()` | Reads dimensions and tile hash of the current area's terrain grid, or `null` outside an area. |
+| `TerrainGridSnapshot? GetTerrainGrid(bool includeMinimapIcons = true, bool includeProjectileLayer = false)` | Reads a full walkability grid snapshot (plus optional projectile layer and minimap icons). |
+| `byte GetWalkability(int gridX, int gridY, int layer = 0)` | Reads the 4-bit walkability value (`0..15`) at grid cell `(gridX, gridY)` for `layer` (`0`=ground, `1`=fly). |
+| `bool TryGetHeight(float x, float y, out float height, bool isGridCoords = true)` | Queries terrain elevation at grid or world coordinates. |
+| `IReadOnlyList<MinimapIconInfo> GetMinimapIcons()` | Enumerates all live minimap icons in the current area. |
+
+---
+
+### `PassiveTreeStateInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Summary of allocated counts, unspent points, and character/atlas preset metadata matching `nm_passive_tree_state_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record PassiveTreeStateInfo(bool IsAtlasTree, int AllocatedCount, int ClusterCount, int UnspentPoints, int UnspentAscendancyPoints, int RefundPoints, int AscendancyTotal, int AscendancyAllocated, int AtlasPresetIndex, byte ClassId, byte AscendancyId, int Level)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool IsAtlasTree` | — |
+| `int AllocatedCount` | — |
+| `int ClusterCount` | — |
+| `int UnspentPoints` | — |
+| `int UnspentAscendancyPoints` | — |
+| `int RefundPoints` | — |
+| `int AscendancyTotal` | — |
+| `int AscendancyAllocated` | — |
+| `int AtlasPresetIndex` | — |
+| `byte ClassId` | — |
+| `byte AscendancyId` | — |
+| `int Level` | — |
+
+---
+
+### `AllocatedPassivesSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Snapshot of allocated passive or atlas skill node ids and point summaries (SDK 1.6.0+).
+
+```csharp
+public sealed record AllocatedPassivesSnapshot(bool IsAtlasTree, PassiveTreeStateInfo State, IReadOnlyList<ushort> AllocatedNodeIds)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool IsAtlasTree` | — |
+| `PassiveTreeStateInfo State` | — |
+| `IReadOnlyList<ushort> AllocatedNodeIds` | — |
+
+---
+
+### `IPassiveTreeService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Inspects allocated character passives, cluster jewel nodes, and atlas passive tree nodes, and controls tree search highlighting (SDK 1.6.0+).
+
+```csharp
+public interface IPassiveTreeService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `PassiveTreeStateInfo? GetTreeState(bool atlasTree = false)` | Reads summary counts and unspent points for the character (`false`) or Atlas (`true`) passive tree. |
+| `AllocatedPassivesSnapshot GetAllocatedPassives(bool atlasTree = false, bool includeClusters = true)` | Reads all allocated node ids and summary state for the character or Atlas passive tree. |
+| `bool IsNodeAllocated(ushort nodeId, bool atlasTree = false)` | Returns `true` if `nodeId` is allocated on the specified tree. |
+| `bool SetSearchText(string query, bool atlasTree = false)` | Sets the in-game passive or Atlas tree search box text to highlight matching nodes. |
+
+---
+
+### `PacketDirection`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Direction of an observed stock game packet (SDK 1.6.0+).
+
+```csharp
+public enum PacketDirection
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `ServerToClient = 0` | Server-to-client packet. |
+| `ClientToServer = 1` | Client-to-server packet. |
+
+---
+
+### `PacketObserverFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs` · **Attributes:** `[Flags]`
+
+Observer subscription mask matching `nm_packet_observer_flags_t` (SDK 1.6.0+).
+
+```csharp
+public enum PacketObserverFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0u` | No packet streams. |
+| `ServerToClientRaw = 1u << 0` | Observe raw S→C packets. |
+| `ClientToServerRaw = 1u << 1` | Observe raw C→S packets. |
+| `ServerToClientRuleset = 1u << 2` | Observe S→C `0x02C9` ruleset updates. |
+| `ClientToServerRuleset = 1u << 3` | Observe C→S `0x02CA` ruleset events. |
+| `All = 0x0Fu` | Observe all stock packet and ruleset streams. |
+
+---
+
+### `ObservedPacketEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Read-only payload delivered to a stock packet or ruleset observer (SDK 1.6.0+).
+
+```csharp
+public sealed record ObservedPacketEventArgs(PacketDirection Direction, ushort Opcode, uint? RulesetId, ReadOnlyMemory<byte> Payload)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `PacketDirection Direction` | Packet direction (S→C or C→S). |
+| `ushort Opcode` | 16-bit packet opcode. |
+| `uint? RulesetId` | Non-null ruleset identifier for `0x02C9`/`0x02CA` ruleset streams; otherwise `null`. |
+| `ReadOnlyMemory<byte> Payload` | Read-only copy of the observed packet payload bytes. |
+
+---
+
+### `IPacketObserverService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Provides strictly read-only observation of stock S→C and C→S game packets and `0x02C9`/`0x02CA` ruleset updates (SDK 1.6.0+).
+
+```csharp
+public interface IPacketObserverService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable ObservePackets(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback)` | Subscribes a read-only observer for the packet streams selected by `flags`. |
+| `IDisposable ObserveServerPackets(ushort? opcodeFilter, Action<ObservedPacketEventArgs> callback)` | Subscribes a read-only observer for S→C packets, optionally filtered to a single `opcodeFilter`. |
+| `IDisposable ObserveClientPackets(ushort? opcodeFilter, Action<ObservedPacketEventArgs> callback)` | Subscribes a read-only observer for C→S packets, optionally filtered to a single `opcodeFilter`. |
+| `IDisposable ObserveRulesetPackets(byte? rulesetIdFilter, Action<ObservedPacketEventArgs> callback, bool includeClientToServer = false)` | Subscribes a read-only observer for `0x02C9`/`0x02CA` ruleset packets, optionally filtered by `rulesetIdFilter`. |
 
 ---
 
@@ -219,6 +929,33 @@ public interface IItemFilterService
 | `ItemFilterResult GetWorldItemResult(uint entityId)` | Reads the cached filter visibility, styling, and optional ground label rectangle for a world-item entity. |
 | `IReadOnlyList<WorldEntitySnapshot> GetVisibleGroundItems(float? maxDistance = null)` | Enumerates all currently filter-visible ground items in the active area, optionally bounded by distance from the local player. |
 | `ItemFilterResult EvaluateItem(uint entityId)` | Evaluates an item or world-item entity directly against the active item filter on the game thread. |
+| `IReadOnlyList<ItemFilterEntry> ListInstalledFilters()` | Lists all local and subscribed online item filters installed in the client (SDK 1.6.0+). |
+| `bool SelectFilter(string nameOrPath, uint filterKind = 1)` | Selects and loads an installed item filter by display name or file path (SDK 1.6.0+). |
+| `ItemFilterResult ParseAndEvaluate(string filterText, uint entityId, out string? customSound)` | Parses an ad-hoc item filter text snippet and evaluates it against `entityId` (SDK 1.6.0+). |
+| `string? GetWorldItemCustomSound(uint entityId)` | Reads the custom alert sound path configured by the active filter for ground item `entityId`, or `null` (SDK 1.6.0+). |
+
+---
+
+### `ItemFilterEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ItemFilterTypes.cs`
+
+Metadata describing an installed local or online item filter matching `nm_item_filter_entry_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record ItemFilterEntry(uint Index, string Name, string Path, uint FilterKind, bool IsActive, bool IsOnline)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint Index` | — |
+| `string Name` | — |
+| `string Path` | — |
+| `uint FilterKind` | — |
+| `bool IsActive` | — |
+| `bool IsOnline` | — |
 
 ---
 
@@ -311,6 +1048,8 @@ public interface IStatsService
 | `int ReadLocalPlayerStat(int statId)` | Reads a live numeric stat on the local player entity (convenience alias for `ReadStat(uint, int)` with `entityId = 0`). |
 | `bool TryReadLocalPlayerStat(int statId, out int value)` | Attempts to read a live numeric stat on the local player entity. |
 | `IReadOnlyDictionary<int, int> GetLocalPlayerStats()` | Enumerates all numeric stats on the local player entity (convenience alias for `GetAllStats(uint)` with `entityId = 0`). |
+| `IDisposable OnStatChanged(uint entityId, int statId, Action<int> listener)` | Subscribes to live native stat changes on `entityId` (`0` = local player or any entity when paired with `OnAnyStatChanged`) for `statId` (SDK 1.6.0+). |
+| `IDisposable OnAnyStatChanged(Action<uint, int, int> listener)` | Subscribes to all live native stat changes across all entities (`(entityId, statId, newValue)`) (SDK 1.6.0+). |
 
 ---
 
@@ -409,6 +1148,113 @@ public sealed record WorldEntitySnapshot(uint EntityId, nint EntityHandle, World
 | `public bool IsAlive { get; }` | Gets whether this entity is alive. |
 | `public bool IsTargetable { get; }` | Gets whether this entity is targetable. |
 | `public bool IsClientOnly { get; }` | Gets whether this entity was spawned locally on the client. |
+| `public bool HasTransitionable { get; init; }` | Whether the entity has a `Transitionable` component (SDK 1.6.0+). |
+| `public byte TransitionableState { get; init; }` | Current `Transitionable+0x121` state byte (SDK 1.6.0+). |
+| `public uint TeamFlags { get; init; }` | Entity team/allegiance bitflags from `Positioned+0x1e0` (SDK 1.6.0+). |
+| `public float Rotation { get; init; }` | Entity yaw rotation in radians (`[0, 2π)`) from `Positioned+0x29c` (SDK 1.6.0+). |
+| `public string? DisplayName { get; init; }` | Optional localized display name from `Render+0x148` (SDK 1.6.0+). |
+| `public float BoundsX { get; init; }` | Render bounding box X extent (`Render+0x12c[0]`) (SDK 1.6.0+). |
+| `public float BoundsY { get; init; }` | Render bounding box Y extent (`Render+0x12c[1]`) (SDK 1.6.0+). |
+| `public float BoundsZ { get; init; }` | Render bounding box Z extent (`Render+0x12c[2]`) (SDK 1.6.0+). |
+| `public bool IsStrongbox { get; init; }` | Whether this chest entity is a Strongbox (`Chest+0x16b`) (SDK 1.6.0+). |
+| `public bool IsLocked { get; init; }` | Whether this chest entity is locked (`Chest+0x16a`) (SDK 1.6.0+). |
+| `public bool IsDestroyed { get; init; }` | Whether this chest entity is destroyed (`Chest+0x169`) (SDK 1.6.0+). |
+| `public bool IsHovered { get; init; }` | Whether this targetable entity is currently hovered (`Targetable+0x52`) (SDK 1.6.0+). |
+| `public uint TileHash { get; init; }` | Area tile hash (`ClientWorld+0x114`) captured alongside extra metadata (SDK 1.6.0+). |
+
+---
+
+### `WorldEntityExtraInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Enriched per-entity world metadata matching `nm_world_entity_extra_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record WorldEntityExtraInfo(uint EntityId, uint TeamFlags, float Rotation, float BoundsX, float BoundsY, float BoundsZ, uint TileHash, bool HasTransitionable, byte TransitionableState, bool IsHovered, bool IsStrongbox, bool IsLocked, bool IsDestroyed, string DisplayName)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `uint TeamFlags` | — |
+| `float Rotation` | — |
+| `float BoundsX` | — |
+| `float BoundsY` | — |
+| `float BoundsZ` | — |
+| `uint TileHash` | — |
+| `bool HasTransitionable` | — |
+| `byte TransitionableState` | — |
+| `bool IsHovered` | — |
+| `bool IsStrongbox` | — |
+| `bool IsLocked` | — |
+| `bool IsDestroyed` | — |
+| `string DisplayName` | — |
+
+---
+
+### `WorldLabelStateInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Live `WorldLabelManager` hover and always-highlight state matching `nm_world_label_state_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record WorldLabelStateInfo(uint HoveredEntityId, nint HoveredEntityHandle, nint HoveredLabelHandle, bool AlwaysHighlightEnabled)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint HoveredEntityId` | — |
+| `nint HoveredEntityHandle` | — |
+| `nint HoveredLabelHandle` | — |
+| `bool AlwaysHighlightEnabled` | — |
+
+---
+
+### `GroundEffectInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Snapshot of an entity's `GroundEffect` component matching `nm_ground_effect_t` (SDK 1.6.0+).
+
+```csharp
+public sealed record GroundEffectInfo(uint EntityId, uint EffectKind, float Scale, bool IsHidden, nint GroundEffectRowHandle)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `uint EffectKind` | — |
+| `float Scale` | — |
+| `bool IsHidden` | — |
+| `nint GroundEffectRowHandle` | — |
+
+---
+
+### `EntityLifecycleEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Event payload raised when a world entity is spawned into or removed from the active area (SDK 1.6.0+).
+
+```csharp
+public sealed record EntityLifecycleEventArgs(uint EntityId, bool IsSpawned, WorldEntitySnapshot? Snapshot)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | Affected world entity id. |
+| `bool IsSpawned` | `true` if spawned; `false` if removed. |
+| `WorldEntitySnapshot? Snapshot` | Entity snapshot when available. |
 
 ---
 
@@ -580,6 +1426,13 @@ public interface IWorldService
 | `string CurrentAreaId { get; }` | The current area identifier (empty when not in an area). |
 | `IReadOnlyCollection<WorldObjectInfo> Objects { get; }` | Snapshot of all tracked objects in the current area. |
 
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<EntityLifecycleEventArgs>? EntitySpawned` | Raised on the game thread when a world entity spawns in the active area (SDK 1.6.0+). |
+| `event Action<EntityLifecycleEventArgs>? EntityRemoved` | Raised on the game thread when a world entity is removed from the active area (SDK 1.6.0+). |
+
 **Methods:**
 
 | Method | Summary |
@@ -599,6 +1452,11 @@ public interface IWorldService
 | `EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0)` | Reads full `Life`, `Mana`, and `EnergyShield` pool snapshots (including flat/permyriad reservation, computed total reserved, unreserved max, and recharge delay) plus corpse flags for `entityId` (passing `0` targets the local player), or `null` if unavailable. |
 | `bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0)` | Checks whether a quest flag (`Player+0x1b8`) or league quest flag (`Player+0x1d0`) is set on the specified player entity (passing `0` targets the local player). |
 | `IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0)` | Returns all active quest flag IDs (`Player+0x1b8`) or league quest flag IDs (`Player+0x1d0`) set on the specified player entity (passing `0` targets the local player), sorted ascending. |
+| `WorldEntityExtraInfo? GetEntityExtra(uint entityId)` | Reads enriched metadata (`Positioned`, `Render`, `Transitionable`, `Targetable`, `Chest`) for `entityId` (SDK 1.6.0+). |
+| `WorldLabelStateInfo GetWorldLabelState()` | Reads live `WorldLabelManager` hover and always-highlight state (SDK 1.6.0+). |
+| `WorldEntitySnapshot? GetHoveredWorldEntity()` | Returns the currently hovered world entity (label or targetable), or `null` if none (SDK 1.6.0+). |
+| `IReadOnlyList<ItemModInfo> GetMonsterMods(uint entityId, ItemModKindMask mask = ItemModKindMask.All)` | Enumerates modifiers rolled on a monster/magic/rare entity (SDK 1.6.0+). |
+| `GroundEffectInfo? GetGroundEffect(uint entityId)` | Reads `GroundEffect` metadata for `entityId`, or `null` if absent (SDK 1.6.0+). |
 
 ---
 

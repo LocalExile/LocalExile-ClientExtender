@@ -63,6 +63,7 @@ public enum UiControlKind
 
 | Value | Summary |
 |---|---|
+| `Unknown = - 1` | Unrecognized or unclassified native control kind (SDK 1.6.0+). |
 | `Frame = 0` | Generic container frame (`UI::Controls::Frame`). |
 | `Label = 1` | Text display label (`UI::Controls::Label`). |
 | `Button = 2` | Interactive push button (`UI::Controls::Button`). |
@@ -74,6 +75,11 @@ public enum UiControlKind
 | `TabContainer = 8` | Multi-tab container (`UI::Controls::TabContainer`). |
 | `ComboBox = 9` | Dropdown selection combo box (`UI::Controls::ComboBox`). |
 | `ListBox = 10` | Scrollable selectable control list (`UI::Controls::ControlListBox`). |
+| `ScrollBar = 11` | Scroll bar control (`UI::Controls::ScrollBar`) (SDK 1.6.0+). |
+| `FlowLayout = 12` | Flow layout container (`Layout::FlowLayout`) (SDK 1.6.0+). |
+| `ItemPopup = 13` | Stock item hover popup (`UI::Controls::ItemPopup`) (SDK 1.6.0+). |
+| `TooltipBubble = 14` | Stock tooltip bubble control (SDK 1.6.0+). |
+| `WorldItemLabel = 15` | Ground world-item label control (SDK 1.6.0+). |
 
 ---
 
@@ -279,6 +285,24 @@ public enum GamePanel
 | `AtlasPassiveTree = 1 << 7` | Atlas passive skill tree panel (`AtlasPassiveShellPC`). |
 | `NpcDialogue = 1 << 8` | NPC dialogue window (`NPCDialogueWindow`). |
 | `PlayerTrade = 1 << 9` | Player-to-player trade window (`PlayerTradeWindow`). |
+| `EscapeMenu = 1 << 10` | Pause / Escape menu overlay (`EscapeMenu` in `EscapeState`) (SDK 1.6.0+). |
+| `DeathScreen = 1 << 11` | Resurrect / death overlay screen (`InGameUI+0xb78`) (SDK 1.6.0+). |
+| `CharacterSheet = 1 << 12` | Character sheet / stats panel (`InGameUI+0x670`) (SDK 1.6.0+). |
+| `MapDevice = 1 << 13` | Hideout map device panel (`InGameUI+0x908`) (SDK 1.6.0+). |
+| `CraftingBench = 1 << 14` | Hideout crafting bench panel (`InGameUI+0x880`) (SDK 1.6.0+). |
+| `TradeMarket = 1 << 15` | Asynchronous trade market / merchant panel (`InGameUI+0xb50`) (SDK 1.6.0+). |
+| `CurrencyExchange = 1 << 16` | Currency exchange panel (`InGameUI+0xa78`) (SDK 1.6.0+). |
+| `VendorBuy = 1 << 17` | NPC vendor purchase window (`InGameUI+0x7b8`) (SDK 1.6.0+). |
+| `VendorSell = 1 << 18` | NPC vendor sell window (`InGameUI+0x7c8`) (SDK 1.6.0+). |
+| `Cosmetics = 1 << 19` | Inventory cosmetics tab (`InventoryPanel+0x520`) (SDK 1.6.0+). |
+| `Minimap = 1 << 20` | Corner/overlay minimap control (`InGameUI+0x6e0`) (SDK 1.6.0+). |
+| `LeftSide = 1 << 21` | Left-side panel container (`InGameUI+0x608`) (SDK 1.6.0+). |
+| `RightSide = 1 << 22` | Right-side panel container (`InGameUI+0x610`) (SDK 1.6.0+). |
+| `GuildStash = 1 << 23` | Guild stash panel (`InGameUI+0x638`) (SDK 1.6.0+). |
+| `TradeStash = 1 << 24` | Trade/merchant stash panel (`InGameUI+0x640`) (SDK 1.6.0+). |
+| `ChatBox = 1 << 25` | In-game chat box panel (`InGameUI+0x540`) (SDK 1.6.0+). |
+| `MapReceptacle = 1 << 26` | World map receptacle panel (`InGameUI+0x7d8`) (SDK 1.6.0+). |
+| `DynamicCraftingBench = 1 << 27` | Dynamic / league crafting bench panel (`InGameUI+0xa88`) (SDK 1.6.0+). |
 
 ---
 
@@ -341,6 +365,13 @@ public sealed record StashTabInfo(int Index, uint Id, StashTabType Type, string 
 | `bool IsRemoveOnly = false` | `true` if the tab has the remove-only flag (`0x08`). |
 | `uint Color = 0` | Packed RGB tab color value. |
 | `int? ParentFolderIndex = null` | Parent folder index if nested inside a stash folder, or `null`. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint Flags { get; init; }` | Raw `StashTabInfo+0x3d` flags bitmask (`0x08` remove-only, `0x20` hidden child) (SDK 1.6.0+). |
+| `public StashMode Mode { get; init; }` | Stash container mode (Personal, Guild, Trade) (SDK 1.6.0+). |
 
 ---
 
@@ -515,6 +546,13 @@ public interface ISlotAttachment: IDisposable
 | `IUiControl? Control { get; }` | The mounted managed/native control handle, or `null` while its target screen is not active. |
 | `UiRect ComputedRect { get; }` | The computed layout rectangle assigned by the slot auto-flow engine. |
 
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<IUiControl>? Mounted` | Raised on the game thread whenever this attachment is mounted (or re-mounted after a zone change) (SDK 1.6.0+). |
+| `event Action? Unmounted` | Raised on the game thread whenever this attachment is unmounted (panel closed, zone left, or disposed) (SDK 1.6.0+). |
+
 ---
 
 ### `LeagueModeCheckboxOptions`
@@ -614,6 +652,9 @@ public interface IScreensService
 | `ILeagueModeRegistration RegisterLeagueCardMode(LeagueModeCheckboxOptions options, Action<string, bool>? onChanged = null)` | Registers a mode checkbox into `LeagueCardModes` that is automatically re-injected into every `0xdc35` card's mode `StackLayout` on `LeagueOverlay::Fill`, equalizing widths with HC/SSF/Ruthless and compacting height/spacing within the `500×905` card budget. |
 | `ISlotAttachment AttachToControl(nint parentHandle, string virtualUiPath, string? id = null, float x = 0f, float y = 0f)` | Low-level escape hatch attaching a `.ui` layout directly under an arbitrary native `UI::Control*` handle. |
 | `IReadOnlyList<ISlotAttachment> GetSlotAttachments(ScreenSlot slot)` | Returns all registered attachments currently ordered in `slot`. |
+| `bool CloseAllPanels()` | Closes all currently open in-game panels (`InGameUI::CloseAllPanels`) (SDK 1.6.0+). |
+| `bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0)` | Opens Path of Exile's native stack-split dialog for the specified item (SDK 1.6.0+). |
+| `bool SetInventoryCosmeticsTab(bool showCosmetics)` | Switches the inventory panel between main inventory (`false`) and cosmetics (`true`) (SDK 1.6.0+). |
 
 ---
 
@@ -772,6 +813,7 @@ public interface IUiControl
 | `void SetAutoWidth(bool enabled)` | Enables or disables automatic width sizing on layout controls and checkboxes. |
 | `void UpdateLayout()` | Triggers a native layout recalculation (`Layout::Update`) for this control's layout container. |
 | `void AddChild(IUiControl child)` | Attaches a child control under this control. |
+| `void AddChild(IUiControl child, int index)` | Attaches a child control under this control at `index` (`-1` appends) (SDK 1.6.0+). |
 | `bool RemoveChild(IUiControl child)` | Detaches a child control from this control. |
 | `void Destroy()` | Destroys this control, detaching it from its parent and releasing native resources. |
 | `IReadOnlyList<IUiControl> GetChildren()` | Returns the live ordered child controls (enumerating native stock children at `+0xb8` when backed by a native control). |
@@ -828,6 +870,12 @@ public interface ILabel: IUiControl
 | Property | Summary |
 |---|---|
 | `string? ForegroundColor { get; set; }` | Gets or sets the label's foreground color expression (for example `Colours.White` or `rgb(164, 221, 124)`). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetForegroundColorRgba(uint rgba)` | Sets the label's foreground text color using a packed `0xRRGGBBAA` value (SDK 1.6.0+). |
 
 ---
 

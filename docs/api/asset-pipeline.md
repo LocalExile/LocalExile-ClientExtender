@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `82`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `115`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -16,7 +16,11 @@
 | [`Program`](#program) | `class` | `LocalExile.Client.AssetPipeline` | — |
 | [`OggVorbisInfo`](#oggvorbisinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | — |
 | [`AudioTranscoder`](#audiotranscoder) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Transcodes custom audio (e.g. `.opus`, `.mp3`, `.wav`) into PoE 3.29 / FMOD-compatible stereo Vorbis `.ogg` via `ffmpeg` and validates the resulting Ogg Vorbis bitstream header. |
-| [`Bundles2Reader`](#bundles2reader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Read-only Path of Exile 3.29 Steam `Bundles2/` file reader. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. |
+| [`FmodChunkInfo`](#fmodchunkinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Metadata for a RIFF chunk encountered inside an FMOD Studio `.bank` container. |
+| [`FmodFsb5Info`](#fmodfsb5info) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Parsed `FSB5` embedded sample bank header inside an FMOD `.bank` `SND` chunk. |
+| [`FmodBankInfo`](#fmodbankinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Read-only inspection summary of an FMOD Studio `.bank` or `.strings.bank` file (RIFF `FEV` header, bank GUID, event GUIDs, string-table metadata, and embedded `FSB5` header). |
+| [`FmodBankInspector`](#fmodbankinspector) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Pure-C# read-only inspector for FMOD Studio `.bank` and `.strings.bank` files (matching Path of Exile 3.29.3d `FMOD/Desktop/*.bank` RIFF `FEV` containers). |
+| [`Bundles2Reader`](#bundles2reader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Read-only Path of Exile 3.29 Steam `Bundles2/` file reader implementing `IGameArchiveReader`. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. Supports bounded thread-safe LRU bundle-file + chunk caching and full virtual path enumeration via `Bundles2/_.index.bin`'s embedded path representation table. |
 | [`CurrencyItemPatchSpec`](#currencyitempatchspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Specification for appending a brand-new custom Currency item across the three PoE 3.29.3d tables: `Data/BaseItemTypes.datc64`, `Data/ItemVisualIdentity.datc64`, and `Data/CurrencyItems.datc64`, together with its `Metadata/Items/Currency/....it` metadata file. |
 | [`PatchedCurrencyEntry`](#patchedcurrencyentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Metadata and generated `.it` payload for a single appended currency item. |
 | [`PatchedCurrencyResult`](#patchedcurrencyresult) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Serialized output of appending one or more custom currencies across the three 3.29.3d `.datc64` tables. |
@@ -31,18 +35,24 @@
 | [`DatTablePatch`](#dattablepatch) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative append and in-place modify operations for a single `.datc64` table. |
 | [`DatAppendEntry`](#datappendentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A single row to append to an appendable `.datc64` table. |
 | [`DatModifyEntry`](#datmodifyentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | An in-place column update on an existing stock row in a `.datc64` table. |
+| [`DatArrayOperation`](#datarrayoperation) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Incremental mutation operations on a `.datc64` array column so mods can add, remove, or update individual elements without overwriting the entire array. Applied in deterministic order: `RemoveItems`, then `SetIndex`, then `AppendItems`. |
 | [`DeadStatAllocationSpec`](#deadstatallocationspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative request to allocate one of the 30 live-verified dead `Stats.datc64` stock rows while preserving its stock `Stats[row].Id` (for `LocalExile` `Stat.Checksum` compatibility) and emitting a Route A `Metadata/StatDescriptions/<mod>_custom_stats.txt` overlay. |
 | [`DeadStatDescriptionSpec`](#deadstatdescriptionspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Tooltip description specification emitted into a Route A `Metadata/StatDescriptions/*.txt` overlay targeting the allocated dead stat's stock `Stats[row].Id`. |
+| [`MultiStatDescriptionSpec`](#multistatdescriptionspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` entry (e.g. `\t2 <minStat> <maxStat>` for min/max damage ranges). |
 | [`DeadStatDescriptionVariant`](#deadstatdescriptionvariant) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A single condition/text variant line in a PoE `Metadata/StatDescriptions/*.txt` block. |
 | [`IDat64Source`](#idat64source) | `interface` | `LocalExile.Client.AssetPipeline.Dat64` | Abstraction for loading stock baseline `.datc64` table bytes by logical table name (e.g. `"BaseItemTypes"`). |
 | [`InMemoryDat64Source`](#inmemorydat64source) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | In-memory `IDat64Source` backed by a table-name dictionary (ideal for tests and programmatic merging). |
-| [`DirectoryDat64Source`](#directorydat64source) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Directory-backed `IDat64Source` supporting loose `Data/<Table>.datc64`, direct `<Table>.datc64`, or live read-only extraction from PoE 3.29 `Bundles2/_.index.bin`. |
+| [`DirectoryDat64Source`](#directorydat64source) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Directory-backed `IDat64Source` supporting loose `Data/<Table>.datc64`, direct `<Table>.datc64`, standalone `Content.ggpk` (`GgpkReader`), or live read-only extraction from PoE 3.29 `Bundles2/_.index.bin` (`Bundles2Reader`). |
 | [`ContentRowMapEntry`](#contentrowmapentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Recorded metadata for a single merged content entry in `content-row-map.json`. |
 | [`ContentTableRowMap`](#contenttablerowmap) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Per-table summary and symbolic entry mapping recorded in `content-row-map.json`. |
 | [`GeneratedOverlayEntry`](#generatedoverlayentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Metadata for a generated Route A text overlay (e.g. `Metadata/StatDescriptions/<mod>_custom_stats.txt`). |
 | [`ContentRowMap`](#contentrowmap) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Deterministic `content-row-map.json` manifest + SHA-256 handshake digest emitted by `DatPatchMerger` so client and server can verify exact row-ID and hash parity at handshake. |
 | [`DatPatchMergeResult`](#datpatchmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Complete output of a multi-mod `DatPatchMerger` run. |
 | [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Schema-driven multi-mod `.datc64` delta merger. Deterministically merges append/modify/allocateDeadStat patches from multiple mods into a single conflict-free set of `.datc64` binaries, Route A `Metadata/StatDescriptions/*.txt` overlays, and a SHA-256-digested `content-row-map.json`. |
+| [`GgpkFileEntry`](#ggpkfileentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Metadata for a single `FILE` record indexed inside a Path of Exile `Content.ggpk` container. |
+| [`GgpkReader`](#ggpkreader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Standalone pure-C# read-only `Content.ggpk` (`GGPK`/`PDIR`/`FILE`/`FREE`) container reader implementing `IGameArchiveReader`. Supports both direct GGPK tree reads and transparent `Bundles2/_.index.bin` bundle unwrapping when present inside the GGPK. |
+| [`IGameArchiveReader`](#igamearchivereader) | `interface` | `LocalExile.Client.AssetPipeline.Dat64` | Common read-only archive abstraction implemented by both `Bundles2Reader` (Steam loose `Bundles2/`) and `GgpkReader` (standalone `Content.ggpk` PDIR/FILE container). |
+| [`GameArchiveReader`](#gamearchivereader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Factory helper opening either a standalone `Content.ggpk` or a Steam `Bundles2/` client directory as a unified `IGameArchiveReader`. |
 | [`PetMtxPatchSpec`](#petmtxpatchspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Spec for appending a brand-new Pet MTX entry across the three 3.29.3d tables: `Data/MtxTypes.datc64`, `Data/MtxTypeGameSpecific.datc64`, and `Data/Pet.datc64`. |
 | [`PatchedPetMtxResult`](#patchedpetmtxresult) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`MaxwellDatPatcher`](#maxwelldatpatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Appends a brand-new Pet MTX row cleanly across `MtxTypes.datc64`, `MtxTypeGameSpecific.datc64`, and `Pet.datc64` (verified column offsets against 3.29.3d `schema.min.json` and stock tables). Never modifies or replaces any stock pet row. |
@@ -51,6 +61,8 @@
 | [`DdsOutput`](#ddsoutput) | `record` | `LocalExile.Client.AssetPipeline.Dds` | — |
 | [`DdsValidationInfo`](#ddsvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Dds` | — |
 | [`DdsTextureConverter`](#ddstextureconverter) | `class` | `LocalExile.Client.AssetPipeline.Dds` | Pure-C# Path of Exile 3.29.3d `.dds` (DX10) + `.dds.header` encoder and verifier. Matches stock 3.29.3d streaming texture layout: `.dds`: 148-byte DX10 DDS header + complete mipmap chain down to 1x1. `.dds.header`: 28-byte PoE header (`[version=3, w, h, mips, poeFormat, embeddedLen, fullLen]`) + embedded small RGBA8 DDS mip-tail (<= 19px). |
+| [`ImageContainerFormat`](#imagecontainerformat) | `enum` | `LocalExile.Client.AssetPipeline.Dds` | Supported image container formats decoded natively by `PureImageCodec` without external CLI dependencies. |
+| [`PureImageCodec`](#pureimagecodec) | `class` | `LocalExile.Client.AssetPipeline.Dds` | Pure-C# image decoder and PNG encoder supporting PNG (RFC 2083 incl. Adam7 & all color/bit-depth modes), BMP (8/16/24/32-bit, BI_RGB & BI_BITFIELDS), TGA (uncompressed & RLE, 8/15/16/24/32-bit), and DDS (legacy & DX10: RGBA8, BGRA8, BC1/DXT1, BC2/DXT3, BC3/DXT5, BC4, BC5, and full 8-mode BC7). |
 | [`RgbaImage`](#rgbaimage) | `class` | `LocalExile.Client.AssetPipeline.Dds` | Row-major RGBA8 image (straight alpha, top-left origin). |
 | [`GlbMaterial`](#glbmaterial) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbImage`](#glbimage) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
@@ -66,8 +78,11 @@
 | [`GlbAstConversionResult`](#glbastconversionresult) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbToAstConverter`](#glbtoastconverter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Converts glTF 2.0 `skins`, node hierarchies, and `animations` into a Path of Exile 3.29.3d multi-bone hierarchical `.ast` v7 skeleton + BOM-less UTF-16LE CRLF `.amd` metadata file. |
 | [`PoeFmtMeshOptions`](#poefmtmeshoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`PoeMaterialTextureBinding`](#poematerialtexturebinding) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`PoePbrMaterialSpec`](#poepbrmaterialspec) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeFmtAssetBundle`](#poefmtassetbundle) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbToFmtConverter`](#glbtofmtconverter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Converts a parsed glTF 2.0 `.glb` static mesh scene into a native Path of Exile 3.29.3d static mesh asset set: `.fmt` (v9 `DOLm` lver=4) + `.fmt.header`, BOM-less UTF-16LE CRLF `.mat` (v4 JSON) per shape/material, and an optional BOM UTF-16LE CRLF `.ao` wrapper extending `Metadata/FmtParent`. |
+| [`PoeMeshHelpers`](#poemeshhelpers) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Shared encoding, tangent-space, and PoE 3.29 `.mat` v4 PBR material JSON builder helpers. |
 | [`PoePetMeshOptions`](#poepetmeshoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoePetAssetBundle`](#poepetassetbundle) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbToPoeMeshConverter`](#glbtopoemeshconverter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Converts a parsed glTF 2.0 `.glb` scene into a complete, native Path of Exile 3.29.3d Pet asset set: `.smd` + `.smd.header`, `.sm`, `.ast` (v7 spinning+floating skeleton), `.amd`, `.mat` per shape, and `.ot`/`.ao`/`.act` (extending `Metadata/Pet/Pet` with zero extra serialized components). |
@@ -95,6 +110,24 @@
 | [`SmdValidationInfo`](#smdvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeSmdMesh`](#poesmdmesh) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeSmdWriter`](#poesmdwriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads, writes, inspects, and round-trip verifies Path of Exile 3.29.3d `.smd` (version 3 `DOLm` lver=4, 32-byte 4-bone skinned vertices) and matching `.smd.header` files, verified byte-for-byte against stock 3.29.3d `.smd[.header]` assets. |
+| [`SpriteSheetEntry`](#spritesheetentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single sprite definition row in Path of Exile 3.29's `art/uiimages1.txt`: `"<Name>" "<TexturePath>" <X1> <Y1> <X2> <Y2>`. |
+| [`ModSpriteSheetPatch`](#modspritesheetpatch) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative sprite sheet additions contributed by a single mod. |
+| [`SpriteSheetConflict`](#spritesheetconflict) | `record` | `LocalExile.Client.AssetPipeline.Text` | A duplicate sprite name collision detected across mods or against stock `art/uiimages1.txt`. |
+| [`SpriteSheetMergeResult`](#spritesheetmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Deterministic result of merging multiple mods' sprite definitions into `art/uiimages1.txt`. |
+| [`SpriteSheetMerger`](#spritesheetmerger) | `class` | `LocalExile.Client.AssetPipeline.Text` | Multi-mod declarative sprite sheet merger for Path of Exile 3.29's `art/uiimages1.txt`. Always emits strictly BOM-less UTF-16LE with CRLF line endings (matching stock 3.29.3d) and detects duplicate sprite name collisions across mods. |
+| [`TextPatchOperationKind`](#textpatchoperationkind) | `enum` | `LocalExile.Client.AssetPipeline.Text` | Structural text patch operation kind supported by `TextAssetPatcher`. |
+| [`TextPatchOperation`](#textpatchoperation) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single anchor-based structural mutation operation targeting a PoE text asset (`.ui`, `.ot`, `.ao`, etc.). |
+| [`TextAssetPatchDocument`](#textassetpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative `.textpatch.json` document describing anchor-based structural patches for a stock PoE text asset. |
+| [`TextAssetPatchResult`](#textassetpatchresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Output of applying one or more `TextAssetPatchDocument` patches to a PoE text asset. |
+| [`TextAssetPatcher`](#textassetpatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance. |
+| [`VfxValidationResult`](#vfxvalidationresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Validation report for a Path of Exile 3.29 VFX asset (`.pet`, `.epk`, or `.trl`). |
+| [`PetEmitterBlock`](#petemitterblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file. |
+| [`PetDocument`](#petdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.pet` particle system definition. |
+| [`EpkRenderPass`](#epkrenderpass) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a single render pass inside a Path of Exile 3.29 `.epk` effect pack JSON payload. |
+| [`EpkDocument`](#epkdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.epk` effect pack definition. |
+| [`TrlTrailBlock`](#trltrailblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one trail block inside a Path of Exile 3.29 `.trl` ribbon/trail definition. |
+| [`TrlDocument`](#trldocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.trl` trail effect definition. |
+| [`VfxAssetParser`](#vfxassetparser) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect pack render passes), and `.trl` (ribbon trails). All three formats belong to PoE 3.29's strict UTF-16LE BOM (`FF FE`) + CRLF text family. |
 
 ## Namespace `LocalExile.Client.AssetPipeline`
 
@@ -164,32 +197,116 @@ public static class AudioTranscoder
 
 ---
 
+### `FmodChunkInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Audio` · **Source:** `LocalExile.Client.AssetPipeline/Audio/FmodBankInspector.cs`
+
+Metadata for a RIFF chunk encountered inside an FMOD Studio `.bank` container.
+
+```csharp
+public sealed record FmodChunkInfo(string Id, string? ListType, long Offset, int Size)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `string? ListType` | — |
+| `long Offset` | — |
+| `int Size` | — |
+
+---
+
+### `FmodFsb5Info`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Audio` · **Source:** `LocalExile.Client.AssetPipeline/Audio/FmodBankInspector.cs`
+
+Parsed `FSB5` embedded sample bank header inside an FMOD `.bank` `SND` chunk.
+
+```csharp
+public sealed record FmodFsb5Info(uint Version, uint SampleCount, uint SampleHeaderBytes, uint NameTableBytes, uint DataBytes, uint Mode, string ModeName, IReadOnlyList<string> SampleNames)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint Version` | — |
+| `uint SampleCount` | — |
+| `uint SampleHeaderBytes` | — |
+| `uint NameTableBytes` | — |
+| `uint DataBytes` | — |
+| `uint Mode` | — |
+| `string ModeName` | — |
+| `IReadOnlyList<string> SampleNames` | — |
+
+---
+
+### `FmodBankInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Audio` · **Source:** `LocalExile.Client.AssetPipeline/Audio/FmodBankInspector.cs`
+
+Read-only inspection summary of an FMOD Studio `.bank` or `.strings.bank` file (RIFF `FEV` header, bank GUID, event GUIDs, string-table metadata, and embedded `FSB5` header).
+
+```csharp
+public sealed record FmodBankInfo(uint FormatVersion, uint CompatVersion, Guid? BankGuid, bool IsStringsBank, uint? StringTableVersion, int StringTableBytes, IReadOnlyList<Guid> EventGuids, FmodFsb5Info? SoundBank, IReadOnlyList<FmodChunkInfo> TopLevelChunks, long FileSizeBytes)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint FormatVersion` | — |
+| `uint CompatVersion` | — |
+| `Guid? BankGuid` | — |
+| `bool IsStringsBank` | — |
+| `uint? StringTableVersion` | — |
+| `int StringTableBytes` | — |
+| `IReadOnlyList<Guid> EventGuids` | — |
+| `FmodFsb5Info? SoundBank` | — |
+| `IReadOnlyList<FmodChunkInfo> TopLevelChunks` | — |
+| `long FileSizeBytes` | — |
+
+---
+
+### `FmodBankInspector`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Audio` · **Source:** `LocalExile.Client.AssetPipeline/Audio/FmodBankInspector.cs`
+
+Pure-C# read-only inspector for FMOD Studio `.bank` and `.strings.bank` files (matching Path of Exile 3.29.3d `FMOD/Desktop/*.bank` RIFF `FEV` containers).
+
+```csharp
+public static class FmodBankInspector
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static FmodBankInfo InspectFile(string bankPath)` | Inspects an FMOD Studio `.bank` file on disk without modifying it. |
+| `public static FmodBankInfo Inspect(ReadOnlySpan<byte> data)` | Inspects raw FMOD Studio `.bank` bytes (RIFF `FEV` container). |
+| `public static string GetFsb5ModeName(uint mode)` | Maps an FMOD `FSB5` audio codec mode code to a readable name. |
+
+---
+
 ## Namespace `LocalExile.Client.AssetPipeline.Dat64`
 
 ### `Bundles2Reader`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Bundles2Reader.cs`
 
-Read-only Path of Exile 3.29 Steam `Bundles2/` file reader. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present.
+Read-only Path of Exile 3.29 Steam `Bundles2/` file reader implementing `IGameArchiveReader`. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. Supports bounded thread-safe LRU bundle-file + chunk caching and full virtual path enumeration via `Bundles2/_.index.bin`'s embedded path representation table.
 
 ```csharp
-public sealed class Bundles2Reader: IDisposable
+public sealed class Bundles2Reader: IGameArchiveReader
 ```
 
-**Properties:**
+**Constants & Fields:**
 
-| Property | Summary |
+| Member | Summary |
 |---|---|
-| `public int FileCount { get; }` | — |
-
-**Methods:**
-
-| Method | Summary |
-|---|---|
-| `public static Bundles2Reader Open(string clientDirectory, string? oozWorkerScript = null)` | — |
-| `public bool TryReadFile(string virtualPath, out byte[] data)` | — |
-| `public byte[] ReadFile(string virtualPath)` | — |
-| `public void Dispose()` | — |
+| `public const long DefaultBundleCacheBudgetBytes = 256L * 1024 * 1024` | Default compressed-bundle LRU cache budget (256 MiB). |
 
 ---
 
@@ -402,6 +519,11 @@ public enum Dat64ColumnType
 | `ForeignRow` | — |
 | `EnumRow` | — |
 | `Array` | — |
+| `I8` | — |
+| `U8` | — |
+| `I64` | — |
+| `U64` | — |
+| `F64` | — |
 
 ---
 
@@ -508,7 +630,7 @@ public sealed class Dat64SchemaRegistry
 
 | Property | Summary |
 |---|---|
-| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 22 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). |
+| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 31 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
 | `public static IReadOnlySet<string> ClosedRegistryTables { get; }` | Closed tables that MUST NEVER accept appended rows in 3.29.3d (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows). |
 | `public static IReadOnlyList<int> DeadStatSlots { get; }` | The 30 live-verified dead `Stats.datc64` stock rows (`old_do_not_use_*` / `currently_unused_*`) with zero references in `Mods.sql`, `LocalExile`, and `Game.exe`'s virtual stat graph. Row `464` (`dummy_stat_display_nothing`, 375 stock refs) is strictly excluded. |
 | `public static IReadOnlySet<int> DeadStatSlotSet { get; }` | — |
@@ -570,19 +692,41 @@ public sealed class Dat64Table
 | `public byte[] Serialize()` | — |
 | `public ReadOnlySpan<byte> GetRowSpan(int rowIndex)` | — |
 | `public byte ReadByte(int rowIndex, int columnOffset)` | — |
+| `public sbyte ReadSByte(int rowIndex, int columnOffset)` | — |
 | `public bool ReadBool(int rowIndex, int columnOffset)` | — |
 | `public short ReadInt16(int rowIndex, int columnOffset)` | — |
 | `public ushort ReadUInt16(int rowIndex, int columnOffset)` | — |
 | `public int ReadInt32(int rowIndex, int columnOffset)` | — |
 | `public uint ReadUInt32(int rowIndex, int columnOffset)` | — |
+| `public long ReadInt64(int rowIndex, int columnOffset)` | — |
 | `public float ReadSingle(int rowIndex, int columnOffset)` | — |
+| `public double ReadDouble(int rowIndex, int columnOffset)` | — |
 | `public ulong ReadUInt64(int rowIndex, int columnOffset)` | — |
+| `public (sbyte Min, sbyte Max) ReadSByteInterval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` signed 8-bit integer pair `(Min, Max)`. |
+| `public (byte Min, byte Max) ReadByteInterval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` unsigned 8-bit integer pair `(Min, Max)`. |
+| `public (short Min, short Max) ReadInt16Interval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` signed 16-bit integer pair `(Min, Max)`. |
+| `public (ushort Min, ushort Max) ReadUInt16Interval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` unsigned 16-bit integer pair `(Min, Max)`. |
+| `public (int Min, int Max) ReadInt32Interval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` signed 32-bit integer pair `(Min, Max)`. |
+| `public (uint Min, uint Max) ReadUInt32Interval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` unsigned 32-bit integer pair `(Min, Max)`. |
+| `public (long Min, long Max) ReadInt64Interval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` signed 64-bit integer pair `(Min, Max)`. |
+| `public (ulong Min, ulong Max) ReadUInt64Interval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` unsigned 64-bit integer pair `(Min, Max)`. |
+| `public (float Min, float Max) ReadSingleInterval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` 32-bit float pair `(Min, Max)`. |
+| `public (double Min, double Max) ReadDoubleInterval(int rowIndex, int columnOffset)` | Reads a 2-element `IsInterval` 64-bit double pair `(Min, Max)`. |
 | `public ulong? ReadRow(int rowIndex, int columnOffset)` | — |
 | `public uint? ReadEnumRow(int rowIndex, int columnOffset)` | — |
 | `public ulong? ReadForeignRow(int rowIndex, int columnOffset)` | — |
 | `public string ReadString(int rowIndex, int columnOffset)` | Reads a UTF-16LE string referenced by the 8-byte variable-section offset stored at `columnOffset`. Supports PoE's 4-byte double-NUL terminator (and stops cleanly on any UTF-16LE NUL code unit). |
 | `public string ReadStringAtOffset(ulong varOffset)` | — |
+| `public bool[] ReadBoolArray(int rowIndex, int columnOffset)` | — |
+| `public sbyte[] ReadSByteArray(int rowIndex, int columnOffset)` | — |
+| `public byte[] ReadByteArray(int rowIndex, int columnOffset)` | — |
+| `public short[] ReadInt16Array(int rowIndex, int columnOffset)` | — |
+| `public ushort[] ReadUInt16Array(int rowIndex, int columnOffset)` | — |
 | `public int[] ReadInt32Array(int rowIndex, int columnOffset)` | — |
+| `public uint[] ReadUInt32Array(int rowIndex, int columnOffset)` | — |
+| `public long[] ReadInt64Array(int rowIndex, int columnOffset)` | — |
+| `public ulong[] ReadUInt64Array(int rowIndex, int columnOffset)` | — |
+| `public double[] ReadDoubleArray(int rowIndex, int columnOffset)` | — |
 | `public float[] ReadSingleArray(int rowIndex, int columnOffset)` | — |
 | `public uint[] ReadEnumRowArray(int rowIndex, int columnOffset)` | — |
 | `public ulong[] ReadRowArray(int rowIndex, int columnOffset)` | — |
@@ -624,11 +768,52 @@ public sealed class Dat64TablePatcher
 | `public byte[] CloneRowDeep(int templateRowIndex, Dat64TableSchema schema)` | Creates a mutable byte buffer initialized from an existing row AND deep-copies every schema-known variable-section slice (`foreignrow[]`, `row[]`, `string[]`, `i32[]`, `enumrow[]`, `f32[]`, `string`, and opaque `array`) into freshly allocated offsets so PoE 3.29's in-place loader resolution can NEVER alias across two rows. |
 | `public string ReadStringAtOffset(ulong varOffset)` | — |
 | `public string ReadString(int rowIndex, int columnOffset)` | — |
+| `public ulong[] ReadForeignRowArray(int rowIndex, int columnOffset)` | — |
+| `public ulong[] ReadForeignRowArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public ulong[] ReadRowArray(int rowIndex, int columnOffset)` | — |
+| `public ulong[] ReadRowArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public string[] ReadStringArray(int rowIndex, int columnOffset)` | — |
+| `public string[] ReadStringArrayFromRow(ReadOnlySpan<byte> row, int columnOffset, int multiplier = 1)` | — |
+| `public bool[] ReadBoolArray(int rowIndex, int columnOffset)` | — |
+| `public bool[] ReadBoolArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public sbyte[] ReadSByteArray(int rowIndex, int columnOffset)` | — |
+| `public sbyte[] ReadSByteArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public byte[] ReadByteArray(int rowIndex, int columnOffset)` | — |
+| `public byte[] ReadByteArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public short[] ReadInt16Array(int rowIndex, int columnOffset)` | — |
+| `public short[] ReadInt16ArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public ushort[] ReadUInt16Array(int rowIndex, int columnOffset)` | — |
+| `public ushort[] ReadUInt16ArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public int[] ReadInt32Array(int rowIndex, int columnOffset)` | — |
+| `public int[] ReadInt32ArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public uint[] ReadUInt32Array(int rowIndex, int columnOffset)` | — |
+| `public uint[] ReadUInt32ArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public long[] ReadInt64Array(int rowIndex, int columnOffset)` | — |
+| `public long[] ReadInt64ArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public ulong[] ReadUInt64Array(int rowIndex, int columnOffset)` | — |
+| `public ulong[] ReadUInt64ArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public uint[] ReadEnumRowArray(int rowIndex, int columnOffset)` | — |
+| `public uint[] ReadEnumRowArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public float[] ReadSingleArray(int rowIndex, int columnOffset)` | — |
+| `public float[] ReadSingleArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public double[] ReadDoubleArray(int rowIndex, int columnOffset)` | — |
+| `public double[] ReadDoubleArrayFromRow(ReadOnlySpan<byte> row, int columnOffset)` | — |
+| `public (ulong Count, byte[] RawBytes) ReadRawArrayFromRow(ReadOnlySpan<byte> row, int columnOffset, int itemByteSize)` | — |
 | `public byte[] CreateBlankRow(Dat64TableSchema schema)` | Creates a blank schema-initialized row with null row/foreignrow/enumrow sentinels, fresh empty strings, and fresh empty array headers so no column references invalid or aliased variable-section memory. |
 | `public void UpdateRow(int rowIndex, ReadOnlySpan<byte> rowBytes)` | Overwrites an existing row's fixed bytes in place (used for safe `modify` operations). |
 | `public ulong AppendString(string value)` | Appends a UTF-16LE string terminated by 4 zero bytes (`0x0000 0x0000`), matching real 3.29.3d `.datc64` tables. Returns its byte offset relative to the start of the variable-data sentinel. |
 | `public ulong AppendStringFresh(string value)` | Always appends a brand-new UTF-16LE string terminated by 4 zero bytes at a fresh variable-section offset without reusing any cached offset. |
+| `public (ulong Count, ulong Offset) AppendBoolArray(ReadOnlySpan<bool> values)` | Appends a `bool[]` array (1 byte per element) to the variable section. |
+| `public (ulong Count, ulong Offset) AppendSByteArray(ReadOnlySpan<sbyte> values)` | Appends an `i8[]` array (1 byte per element) to the variable section. |
+| `public (ulong Count, ulong Offset) AppendByteArray(ReadOnlySpan<byte> values)` | Appends a `u8[]` array (1 byte per element) to the variable section. |
+| `public (ulong Count, ulong Offset) AppendInt16Array(ReadOnlySpan<short> values)` | Appends a little-endian `i16[]` array to the variable section. |
+| `public (ulong Count, ulong Offset) AppendUInt16Array(ReadOnlySpan<ushort> values)` | Appends a little-endian `u16[]` array to the variable section. |
 | `public (ulong Count, ulong Offset) AppendInt32Array(ReadOnlySpan<int> values)` | Appends a little-endian `i32[]` array to the variable section and returns `(count, offset)`. |
+| `public (ulong Count, ulong Offset) AppendUInt32Array(ReadOnlySpan<uint> values)` | Appends a little-endian `u32[]` array to the variable section. |
+| `public (ulong Count, ulong Offset) AppendInt64Array(ReadOnlySpan<long> values)` | Appends a little-endian `i64[]` array to the variable section. |
+| `public (ulong Count, ulong Offset) AppendUInt64Array(ReadOnlySpan<ulong> values)` | Appends a little-endian `u64[]` array to the variable section. |
+| `public (ulong Count, ulong Offset) AppendDoubleArray(ReadOnlySpan<double> values)` | Appends a little-endian `f64[]` array to the variable section. |
+| `public (ulong Count, ulong Offset) AppendRawArray(ReadOnlySpan<byte> rawBytes, ulong elementCount)` | Appends raw array bytes for an explicit logical element count (e.g. 2-element interval arrays). |
 | `public (ulong Count, ulong Offset) AppendForeignRowArray(ReadOnlySpan<ulong> targetRowIndices)` | Appends a `foreignrow[]` array (16 bytes per entry: `(rowIndex, 0)`) to the variable section. |
 | `public (ulong Count, ulong Offset) AppendRowArray(ReadOnlySpan<ulong> targetRowIndices)` | — |
 | `public (ulong Count, ulong Offset) AppendEnumRowArray(ReadOnlySpan<uint> values)` | — |
@@ -637,7 +822,18 @@ public sealed class Dat64TablePatcher
 | `public int AppendRow(ReadOnlySpan<byte> rowBytes)` | Appends a complete fixed-size row and returns its new 0-based row index. |
 | `public void SetString(Span<byte> row, int columnOffset, string value)` | — |
 | `public void SetStringFresh(Span<byte> row, int columnOffset, string value)` | — |
+| `public void SetBoolArray(Span<byte> row, int columnOffset, ReadOnlySpan<bool> values)` | — |
+| `public void SetSByteArray(Span<byte> row, int columnOffset, ReadOnlySpan<sbyte> values)` | — |
+| `public void SetByteArray(Span<byte> row, int columnOffset, ReadOnlySpan<byte> values)` | — |
+| `public void SetInt16Array(Span<byte> row, int columnOffset, ReadOnlySpan<short> values)` | — |
+| `public void SetUInt16Array(Span<byte> row, int columnOffset, ReadOnlySpan<ushort> values)` | — |
 | `public void SetInt32Array(Span<byte> row, int columnOffset, ReadOnlySpan<int> values)` | — |
+| `public void SetUInt32Array(Span<byte> row, int columnOffset, ReadOnlySpan<uint> values)` | — |
+| `public void SetInt64Array(Span<byte> row, int columnOffset, ReadOnlySpan<long> values)` | — |
+| `public void SetUInt64Array(Span<byte> row, int columnOffset, ReadOnlySpan<ulong> values)` | — |
+| `public void SetDoubleArray(Span<byte> row, int columnOffset, ReadOnlySpan<double> values)` | — |
+| `public void SetRawArray(Span<byte> row, int columnOffset, ReadOnlySpan<byte> rawBytes, ulong elementCount)` | — |
+| `public void SetStringIntervalArray(Span<byte> row, int columnOffset, IReadOnlyList<string> flatPairs)` | — |
 | `public void SetEnumRowArray(Span<byte> row, int columnOffset, ReadOnlySpan<uint> values)` | — |
 | `public void SetSingleArray(Span<byte> row, int columnOffset, ReadOnlySpan<float> values)` | — |
 | `public void SetForeignRowArray(Span<byte> row, int columnOffset, ReadOnlySpan<ulong> rowIndices)` | — |
@@ -645,11 +841,15 @@ public sealed class Dat64TablePatcher
 | `public void SetStringArray(Span<byte> row, int columnOffset, IReadOnlyList<string> values)` | — |
 | `public void SetEmptyArrayHeader(Span<byte> row, int columnOffset)` | — |
 | `public static void WriteBool(Span<byte> row, int columnOffset, bool value)` | — |
+| `public static void WriteSByte(Span<byte> row, int columnOffset, sbyte value)` | — |
+| `public static void WriteByte(Span<byte> row, int columnOffset, byte value)` | — |
 | `public static void WriteInt16(Span<byte> row, int columnOffset, short value)` | — |
 | `public static void WriteUInt16(Span<byte> row, int columnOffset, ushort value)` | — |
 | `public static void WriteInt32(Span<byte> row, int columnOffset, int value)` | — |
 | `public static void WriteUInt32(Span<byte> row, int columnOffset, uint value)` | — |
+| `public static void WriteInt64(Span<byte> row, int columnOffset, long value)` | — |
 | `public static void WriteSingle(Span<byte> row, int columnOffset, float value)` | — |
+| `public static void WriteDouble(Span<byte> row, int columnOffset, double value)` | — |
 | `public static void WriteUInt64(Span<byte> row, int columnOffset, ulong value)` | — |
 | `public static void WriteRow(Span<byte> row, int columnOffset, ulong? targetRowIndex)` | — |
 | `public static void WriteEnumRow(Span<byte> row, int columnOffset, uint? enumValue)` | — |
@@ -684,6 +884,7 @@ public sealed record DatPatchDocument
 | `public IReadOnlyList<string> Depends { get; init; }` | Optional mod IDs that should be merged before this mod (deterministic topological sort). |
 | `public IReadOnlyDictionary<string, DatTablePatch> Tables { get; init; }` | Per-table patch operations keyed by `.datc64` table name (e.g. `BaseItemTypes`, `CurrencyItems`, `Mods`). |
 | `public IReadOnlyList<DeadStatAllocationSpec> AllocateDeadStat { get; init; }` | Custom tooltip stat allocations carved out of the 30 live-verified dead `Stats.datc64` stock rows (keeping stock `Stats[row].Id` intact for `LocalExile`'s `Stat.Checksum` and emitting Route A `Metadata/StatDescriptions/<mod>_custom_stats.txt` overlays). |
+| `public IReadOnlyList<MultiStatDescriptionSpec> StatDescriptions { get; init; }` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` blocks (e.g. `\t2 <stat1> <stat2>` min/max damage ranges) referencing allocated dead stats via `$ref:Stats:<key>` or stock `Stats.Id` names. |
 
 **Methods:**
 
@@ -731,7 +932,8 @@ public sealed record DatAppendEntry
 | `public required string Key { get; init; }` | Symbolic entry key unique per `(table, key)` across all merged mods. Referenced via `"$ref:TableName:EntryKey"` and exported in `content-row-map.json`. |
 | `public int? CloneFromRow { get; init; }` | Optional stock row index to deep-clone before applying `Fields` overrides. |
 | `public string? CloneFromId { get; init; }` | Optional stock row primary ID (e.g. `BaseItemTypes.Id`) to deep-clone before applying `Fields`. |
-| `public IReadOnlyDictionary<string, JsonElement> Fields { get; init; }` | Field overrides keyed by schema column name (e.g. `"Name"`, `"__col18"`) or byte offset (`"@137"` / `"offset:137"`). Values may use symbolic cross-table references `"$ref:TableName:EntryKey"` on row/foreignrow/array fields. |
+| `public IReadOnlyDictionary<string, JsonElement> Fields { get; init; }` | Field overrides keyed by schema column name (e.g. `"Name"`, `"__col18"`) or byte offset (`"@137"` / `"offset:137"`). Values may use symbolic cross-table references `"$ref:TableName:EntryKey"`, stock ID lookups `"$lookup:TableName:RowId"`, or inline array operation objects (`appendItems`/`removeItems`/`setIndex`). |
+| `public IReadOnlyDictionary<string, DatArrayOperation> ArrayOps { get; init; }` | Optional explicit incremental array operations (`appendItems`, `removeItems`, `setIndex`) applied to typed array columns without replacing the entire array. |
 
 ---
 
@@ -752,6 +954,34 @@ public sealed record DatModifyEntry
 | `public int? RowIndex { get; init; }` | Zero-based stock row index to modify (mutually exclusive with `Id`). |
 | `public string? Id { get; init; }` | Primary string ID (e.g. `BaseItemTypes.Id`, `Mods.Id`, or `CurrencyItems`' linked `BaseItemTypes.Id`) of the stock row to modify. |
 | `public IReadOnlyDictionary<string, JsonElement> Fields { get; init; }` | Field updates keyed by schema column name or byte offset (`"@offset"`). |
+| `public IReadOnlyDictionary<string, DatArrayOperation> ArrayOps { get; init; }` | Optional incremental array operations (`appendItems`, `removeItems`, `setIndex`) applied to existing array columns on the target stock row. |
+
+---
+
+### `DatArrayOperation`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchDocument.cs`
+
+Incremental mutation operations on a `.datc64` array column so mods can add, remove, or update individual elements without overwriting the entire array. Applied in deterministic order: `RemoveItems`, then `SetIndex`, then `AppendItems`.
+
+```csharp
+public sealed record DatArrayOperation
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<JsonElement> AppendItems { get; init; }` | Items to append to the end of the array (supports `$ref:` and `$lookup:`). |
+| `public IReadOnlyList<JsonElement> RemoveItems { get; init; }` | Items to remove by resolved value (supports `$ref:` and `$lookup:`). |
+| `public IReadOnlyDictionary<int, JsonElement> SetIndex { get; init; }` | Zero-based element index replacements (`{ "0": value }`). |
+| `public bool HasOperations { get; }` | Returns `true` when at least one operation is specified. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool TryParseFromJsonObject(JsonElement obj, out DatArrayOperation? operation, out string? error)` | Attempts to parse an inline JSON object inside `fields` as a `DatArrayOperation` (recognizing `appendItems`, `removeItems`, and `setIndex`). |
 
 ---
 
@@ -800,6 +1030,27 @@ public sealed record DeadStatDescriptionSpec
 | `public string? Condition { get; init; }` | Shorthand condition when using `Template` (defaults to `"#"`). |
 | `public IReadOnlyList<string> Handlers { get; init; }` | Optional shorthand handlers when using `Template` (e.g. `["negate 1"]`). |
 | `public IReadOnlyList<DeadStatDescriptionVariant> Variants { get; init; }` | Explicit multi-variant stat description rules (takes precedence over `Template` when non-empty). |
+| `public IReadOnlyList<string> AdditionalStats { get; init; }` | Optional additional stat references (`$ref:Stats:<key>` or stock `Stats.Id` names) paired with this stat to emit a multi-stat block (`\t2 <stat1> <stat2>`). |
+
+---
+
+### `MultiStatDescriptionSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchDocument.cs`
+
+Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` entry (e.g. `\t2 <minStat> <maxStat>` for min/max damage ranges).
+
+```csharp
+public sealed record MultiStatDescriptionSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<string> Stats { get; init; }` | Ordered stat identifiers (`$ref:Stats:<key>` resolving to allocated dead slot stock IDs, or literal stock `Stats.Id` names). |
+| `public required DeadStatDescriptionSpec Description { get; init; }` | Display template or conditional variants for this stat group. |
+| `public string? OutputPath { get; init; }` | Optional virtual path for the generated overlay; defaults to `Metadata/StatDescriptions/<modId>_custom_stats.txt`. |
 
 ---
 
@@ -869,7 +1120,7 @@ public sealed class InMemoryDat64Source: IDat64Source
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.cs`
 
-Directory-backed `IDat64Source` supporting loose `Data/<Table>.datc64`, direct `<Table>.datc64`, or live read-only extraction from PoE 3.29 `Bundles2/_.index.bin`.
+Directory-backed `IDat64Source` supporting loose `Data/<Table>.datc64`, direct `<Table>.datc64`, standalone `Content.ggpk` (`GgpkReader`), or live read-only extraction from PoE 3.29 `Bundles2/_.index.bin` (`Bundles2Reader`).
 
 ```csharp
 public sealed class DirectoryDat64Source: IDat64Source, IDisposable
@@ -1023,8 +1274,113 @@ public static class DatPatchMerger
 | Method | Summary |
 |---|---|
 | `public static DatPatchMergeResult Merge(IDat64Source source, IReadOnlyList<DatPatchDocument> patches, Dat64SchemaRegistry? schemaRegistry = null, string? outputDirectory = null)` | Merges an ordered/unordered set of `DatPatchDocument` patches against stock `.datc64` tables and optionally writes the `Client/Mods/.merged-cache/` output directory layout. |
-| `public static byte[] BuildStatDescriptionsOverlayBytes(IReadOnlyList<(string StockId, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes mapping custom display templates onto stock dead-slot `Stats[row].Id` identifiers. |
+| `public static byte[] BuildStatDescriptionsOverlayBytes(IReadOnlyList<(string StockId, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes mapping single-stat display templates onto stock dead-slot `Stats[row].Id` identifiers. |
+| `public static byte[] BuildMultiStatDescriptionsOverlayBytes(IReadOnlyList<(IReadOnlyList<string> StatIds, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes supporting both single-stat (`\t1 <stat>`) and multi-stat (`\t2 <stat1> <stat2>`) min/max range templates. |
 | `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row shares a non-empty variable-section offset on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`). |
+
+---
+
+### `GgpkFileEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/GgpkReader.cs`
+
+Metadata for a single `FILE` record indexed inside a Path of Exile `Content.ggpk` container.
+
+```csharp
+public sealed record GgpkFileEntry(string VirtualPath, long DataOffset, int DataLength, byte[] Sha256)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string VirtualPath` | — |
+| `long DataOffset` | — |
+| `int DataLength` | — |
+| `byte[] Sha256` | — |
+
+---
+
+### `GgpkReader`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/GgpkReader.cs`
+
+Standalone pure-C# read-only `Content.ggpk` (`GGPK`/`PDIR`/`FILE`/`FREE`) container reader implementing `IGameArchiveReader`. Supports both direct GGPK tree reads and transparent `Bundles2/_.index.bin` bundle unwrapping when present inside the GGPK.
+
+```csharp
+public sealed class GgpkReader: IGameArchiveReader
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint Version { get; }` | GGPK container format version read from the root `GGPK` header. |
+| `public int RawFileCount { get; }` | Number of raw `FILE` records in the GGPK `PDIR`/`FILE` tree. |
+| `public int DirectoryCount { get; }` | Number of `PDIR` directory records traversed while indexing the GGPK. |
+| `public bool HasEmbeddedBundles { get; }` | Whether an embedded `Bundles2/_.index.bin` index was mounted from inside this GGPK. |
+| `public int FileCount { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static GgpkReader Open(string ggpkPath, bool mountEmbeddedBundles = true, string? oozWorkerScript = null, long bundleCacheBudgetBytes = Bundles2Reader.DefaultBundleCacheBudgetBytes)` | Opens a `Content.ggpk` file in read-only share-friendly mode (`FileShare.ReadWrite \| FileShare.Delete`). |
+| `public static GgpkReader OpenStream(Stream stream, bool ownsStream = false, bool mountEmbeddedBundles = true, string? oozWorkerScript = null, long bundleCacheBudgetBytes = Bundles2Reader.DefaultBundleCacheBudgetBytes)` | Opens a `Content.ggpk` container from any seekable `Stream` (ideal for unit tests and in-memory images). |
+| `public GgpkFileEntry? TryGetRawEntry(string virtualPath)` | Returns metadata for a raw `FILE` record in the GGPK tree, or `null` if absent. |
+| `public bool TryReadRawFile(string virtualPath, out byte[] data)` | Reads a raw `FILE` record directly from the GGPK tree (bypassing `Bundles2`). |
+| `public byte[] ReadRawFile(string virtualPath)` | Reads a raw `FILE` record directly from the GGPK tree or throws `FileNotFoundException`. |
+| `public bool FileExists(string virtualPath)` | — |
+| `public bool TryReadFile(string virtualPath, out byte[] data)` | — |
+| `public byte[] ReadFile(string virtualPath)` | — |
+| `public IReadOnlyList<string> ListPaths(string? prefix = null)` | — |
+| `public IReadOnlyList<string> ListRawPaths(string? prefix = null)` | Lists only the raw `FILE` records directly stored in the GGPK `PDIR`/`FILE` tree. |
+| `public void Dispose()` | — |
+
+---
+
+### `IGameArchiveReader`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/IGameArchiveReader.cs`
+
+Common read-only archive abstraction implemented by both `Bundles2Reader` (Steam loose `Bundles2/`) and `GgpkReader` (standalone `Content.ggpk` PDIR/FILE container).
+
+```csharp
+public interface IGameArchiveReader: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `int FileCount { get; }` | Total number of addressable files in the archive. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `bool FileExists(string virtualPath)` | Returns `true` when `virtualPath` exists in this archive. |
+| `bool TryReadFile(string virtualPath, out byte[] data)` | Attempts to read the full bytes of `virtualPath`. |
+| `byte[] ReadFile(string virtualPath)` | Reads the full bytes of `virtualPath` or throws `FileNotFoundException`. |
+| `IReadOnlyList<string> ListPaths(string? prefix = null)` | Enumerates virtual file paths in the archive, optionally filtered by a case-insensitive forward-slash `prefix` (e.g. `"Data/"` or `"Art/2DItems/"`). |
+
+---
+
+### `GameArchiveReader`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/IGameArchiveReader.cs`
+
+Factory helper opening either a standalone `Content.ggpk` or a Steam `Bundles2/` client directory as a unified `IGameArchiveReader`.
+
+```csharp
+public static class GameArchiveReader
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IGameArchiveReader Open(string clientPathOrGgpk, string? oozWorkerScript = null)` | Opens a PoE 3.29 archive from either a `Content.ggpk` file path, a client directory containing `Content.ggpk`, or a Steam client directory containing `Bundles2/_.index.bin`. |
 
 ---
 
@@ -1176,6 +1532,13 @@ public enum PoeDdsFormat
 | `Rgba8 = 0` | DXGI_FORMAT_R8G8B8A8_UNORM (28), PoE header enum 21 (0x15). Used by stock 2D item/pet icons and lossless alpha textures. |
 | `Bc1 = 1` | DXGI_FORMAT_BC1_UNORM (71), PoE header enum 205 (0xCD). Used by stock opaque colour textures (DXT1). |
 | `Bc3 = 2` | DXGI_FORMAT_BC3_UNORM (77), PoE header enum 207 (0xCF). Block-compressed RGBA (DXT5). |
+| `Bc4 = 3` | DXGI_FORMAT_BC4_UNORM (80), PoE header enum 208 (0xD0). Single-channel block compression (masks, height, AO). |
+| `Bc5 = 4` | DXGI_FORMAT_BC5_UNORM (83), PoE header enum 210 (0xD2). Dual-channel block compression (tangent-space normal maps). |
+| `Bc7 = 5` | DXGI_FORMAT_BC7_UNORM (98), PoE header enum 213 (0xD5). High-quality RGBA block compression (UI atlases, modern PBR). |
+| `Rgba8Srgb = 6` | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB (29), PoE header enum 21 (0x15). sRGB uncompressed RGBA8. |
+| `Bc1Srgb = 7` | DXGI_FORMAT_BC1_UNORM_SRGB (72), PoE header enum 205 (0xCD). sRGB opaque DXT1 albedo. |
+| `Bc3Srgb = 8` | DXGI_FORMAT_BC3_UNORM_SRGB (78), PoE header enum 207 (0xCF). sRGB alpha DXT5 albedo. |
+| `Bc7Srgb = 9` | DXGI_FORMAT_BC7_UNORM_SRGB (99), PoE header enum 213 (0xD5). sRGB BC7 albedo/UI atlas. |
 
 ---
 
@@ -1240,11 +1603,61 @@ public static class DdsTextureConverter
 | `public static DdsOutput ConvertFromRgba(RgbaImage image, PoeDdsFormat format, bool generateMipmaps = true)` | — |
 | `public static DdsOutput ConvertImageFile(string inputPath, PoeDdsFormat format, int? resizeWidth = null, int? resizeHeight = null)` | — |
 | `public static DdsOutput ConvertCurrencyIcon(RgbaImage source, int targetWidth = 78, int targetHeight = 78, PoeDdsFormat format = PoeDdsFormat.Rgba8, bool removeBlackBackground = true, byte hardThreshold = 18, byte softThreshold = 52, int featherRadius = 2)` | Converts a square source image (e.g. 512x512 black-background Nano Banana currency art) into a PoE 3.29.3d 1x1 currency icon `.dds` + `.dds.header` pair using exterior flood-fill alpha cutout, smooth silhouette edge feathering, and premultiplied-alpha area-averaged downsampling. Defaults to `78x78` `Rgba8` (matching stock 3.29.3d DXGI 28 / PoE format 21 currency icons). |
-| `public static DdsOutput ConvertCurrencyIconFile(string inputPath, int targetWidth = 78, int targetHeight = 78, PoeDdsFormat format = PoeDdsFormat.Rgba8, bool removeBlackBackground = true, byte hardThreshold = 18, byte softThreshold = 52, int featherRadius = 2)` | Decodes an image file via ImageMagick and converts it to a PoE 3.29.3d 1x1 currency icon `.dds` + `.dds.header`. |
+| `public static DdsOutput ConvertCurrencyIconFile(string inputPath, int targetWidth = 78, int targetHeight = 78, PoeDdsFormat format = PoeDdsFormat.Rgba8, bool removeBlackBackground = true, byte hardThreshold = 18, byte softThreshold = 52, int featherRadius = 2)` | Decodes an image file (natively in pure C# for PNG/BMP/TGA/DDS) and converts it to a PoE 3.29.3d 1x1 currency icon `.dds` + `.dds.header`. |
 | `public static void WritePair(string ddsPath, DdsOutput output)` | — |
 | `public static DdsValidationInfo Validate(ReadOnlySpan<byte> ddsBytes, ReadOnlySpan<byte> headerBytes)` | Validates a `.dds` + `.dds.header` pair against PoE 3.29.3d invariants. |
+| `public static bool IsSrgb(PoeDdsFormat format)` | Returns `true` when `format` emits an sRGB DXGI format. |
+| `public static string ToMatFormatLabel(PoeDdsFormat format)` | Returns the PoE 3.29 `.mat` JSON texture `format` label corresponding to `format`. |
 | `public static uint ToDxgiFormat(PoeDdsFormat format)` | — |
 | `public static uint ToPoeHeaderFormat(PoeDdsFormat format)` | — |
+
+---
+
+### `ImageContainerFormat`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Dds` · **Source:** `LocalExile.Client.AssetPipeline/Dds/PureImageCodec.cs`
+
+Supported image container formats decoded natively by `PureImageCodec` without external CLI dependencies.
+
+```csharp
+public enum ImageContainerFormat
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Unknown = 0` | — |
+| `Png = 1` | — |
+| `Bmp = 2` | — |
+| `Tga = 3` | — |
+| `Dds = 4` | — |
+
+---
+
+### `PureImageCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dds` · **Source:** `LocalExile.Client.AssetPipeline/Dds/PureImageCodec.cs`
+
+Pure-C# image decoder and PNG encoder supporting PNG (RFC 2083 incl. Adam7 & all color/bit-depth modes), BMP (8/16/24/32-bit, BI_RGB & BI_BITFIELDS), TGA (uncompressed & RLE, 8/15/16/24/32-bit), and DDS (legacy & DX10: RGBA8, BGRA8, BC1/DXT1, BC2/DXT3, BC3/DXT5, BC4, BC5, and full 8-mode BC7).
+
+```csharp
+public static class PureImageCodec
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static ImageContainerFormat DetectFormat(ReadOnlySpan<byte> data, string? fileExtension = null)` | Detects the image container format from leading magic bytes (with optional file extension hint for TGA). |
+| `public static RgbaImage DecodeFile(string path)` | Decodes a PNG, BMP, TGA, or DDS file directly into an `RgbaImage` using pure C#. |
+| `public static RgbaImage Decode(ReadOnlySpan<byte> data, string? fileExtension = null)` | Decodes PNG, BMP, TGA, or DDS bytes into an `RgbaImage`. |
+| `public static bool TryDecode(ReadOnlySpan<byte> data, string? fileExtension, out RgbaImage? image)` | Attempts to decode PNG, BMP, TGA, or DDS bytes natively in pure C#. Returns `false` for other formats (e.g. JPEG/WebP). |
+| `public static byte[] EncodePng(RgbaImage image)` | Encodes an `RgbaImage` into a standard 8-bit RGBA PNG byte array (filter 0, zlib deflate). |
+| `public static RgbaImage DecodePng(ReadOnlySpan<byte> data)` | Decodes an RFC 2083 PNG byte stream into an `RgbaImage`. |
+| `public static RgbaImage DecodeBmp(ReadOnlySpan<byte> data)` | Decodes a Windows BMP file (8-bit paletted, 16-bit, 24-bit BGR, 32-bit BGRA / BI_BITFIELDS; top-down or bottom-up). |
+| `public static RgbaImage DecodeTga(ReadOnlySpan<byte> data)` | Decodes a Truevision TGA image (uncompressed or RLE, true-color, color-mapped, or grayscale; 8/15/16/24/32-bit). |
+| `public static RgbaImage DecodeDds(ReadOnlySpan<byte> data, int mipIndex = 0)` | Decodes a legacy or DX10 DDS texture (mip 0 by default) into an `RgbaImage`. Supports RGBA8, BGRA8, BC1 (DXT1), BC2 (DXT3), BC3 (DXT5), BC4, BC5, and full 8-mode BC7. |
 
 ---
 
@@ -1278,13 +1691,16 @@ public sealed class RgbaImage
 |---|---|
 | `public static RgbaImage CreateSolid(int width, int height, byte r, byte g, byte b, byte a)` | — |
 | `public static RgbaImage CreateFlatNormalGlossAo(int width = 64, int height = 64)` | Creates a flat tangent-space normal/AO/roughness map for PoE 3.29 `DielectricSpecGloss.fxgraph` (`R=128` normal X, `G=128` normal Y, `B=255` full indirect AO, `A=212` ~0.83 roughness when `UseRoughness=true`, matching stock `AfterLifeCat_normal_DXT5.dds` and matte fur). |
+| `public static RgbaImage PackNormalRoughnessAo(RgbaImage? normalMap, RgbaImage? metallicRoughnessMap = null, RgbaImage? occlusionMap = null, float roughnessFactor = 0.83f, float normalScale = 1f, float occlusionStrength = 1f)` | Packs glTF 2.0 PBR maps into a PoE 3.29 `NormalGlossAO_TEX` texture (`R=NormalX`, `G=NormalY`, `B=AmbientOcclusion`, `A=Roughness` for `UseRoughness=true`). Any omitted map defaults cleanly (flat normal `(128,128)`, full AO `255`, or `roughnessFactor`). |
 | `public IReadOnlyList<RgbaImage> GenerateMipChain()` | Generates a full box-filtered mipmap chain from mip 0 down to 1x1. |
 | `public RgbaImage DownsampleHalf()` | — |
 | `public RgbaImage CutoutBlackBackgroundFloodFill(byte hardThreshold = 18, byte softThreshold = 52, int featherRadius = 2)` | Removes a dark/black exterior background via 4-connected flood-fill from all four image edges inward, followed by smooth anti-aliased edge feathering along the exterior silhouette boundary. Interior dark regions (such as iron filigree or smoky crystal cores) are untouched and stay 100% opaque. |
 | `public RgbaImage ResizePremultipliedArea(int targetWidth, int targetHeight)` | High-quality premultiplied-alpha area-averaged resize (ideal for downsampling 512x512 icons to 78x78 without shimmer or dark transparent-background fringe bleeding). |
 | `public RgbaImage ResizeBilinear(int targetWidth, int targetHeight)` | — |
-| `public static RgbaImage DecodeWithImageMagick(string imagePath, int? resizeWidth = null, int? resizeHeight = null)` | Decodes a JPEG, PNG, or other ImageMagick-supported image file into an `RgbaImage` using `magick`. |
-| `public static RgbaImage DecodeBytesWithImageMagick(ReadOnlySpan<byte> imageBytes, string fileExtension, int? resizeWidth = null, int? resizeHeight = null)` | — |
+| `public static RgbaImage DecodeFile(string imagePath, int? resizeWidth = null, int? resizeHeight = null)` | Decodes a PNG, BMP, TGA, or DDS image file natively in pure C# (falling back to ImageMagick `magick` only for external formats such as JPEG or WebP), with optional resizing. |
+| `public static RgbaImage DecodeBytes(ReadOnlySpan<byte> imageBytes, string? fileExtension = null, int? resizeWidth = null, int? resizeHeight = null)` | Decodes PNG, BMP, TGA, or DDS bytes natively in pure C# (falling back to ImageMagick `magick` only for external formats such as JPEG or WebP), with optional resizing. |
+| `public static RgbaImage DecodeWithImageMagick(string imagePath, int? resizeWidth = null, int? resizeHeight = null)` | Decodes an image file into an `RgbaImage`. Uses built-in pure-C# decoders for PNG, BMP, TGA, and DDS without invoking `magick`; falls back to `magick` only for unsupported external formats (e.g. JPEG/WebP). |
+| `public static RgbaImage DecodeBytesWithImageMagick(ReadOnlySpan<byte> imageBytes, string fileExtension, int? resizeWidth = null, int? resizeHeight = null)` | Decodes image bytes into an `RgbaImage`. Uses built-in pure-C# decoders for PNG, BMP, TGA, and DDS without invoking `magick`; falls back to `magick` only for unsupported external formats (e.g. JPEG/WebP). |
 
 ---
 
@@ -1295,7 +1711,7 @@ public sealed class RgbaImage
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbParser.cs`
 
 ```csharp
-public sealed record GlbMaterial(string Name, string AlphaMode, bool DoubleSided, int? BaseColorImageIndex)
+public sealed record GlbMaterial(string Name, string AlphaMode, bool DoubleSided, int? BaseColorImageIndex, int? NormalImageIndex = null, float NormalScale = 1f, int? MetallicRoughnessImageIndex = null, float MetallicFactor = 1f, float RoughnessFactor = 1f, int? OcclusionImageIndex = null, float OcclusionStrength = 1f, int? EmissiveImageIndex = null, Vector3 EmissiveFactor = default, float AlphaCutoff = 0.5f, Vector4? BaseColorFactor = null)
 ```
 
 **Parameters / Properties:**
@@ -1306,6 +1722,23 @@ public sealed record GlbMaterial(string Name, string AlphaMode, bool DoubleSided
 | `string AlphaMode` | — |
 | `bool DoubleSided` | — |
 | `int? BaseColorImageIndex` | — |
+| `int? NormalImageIndex = null` | — |
+| `float NormalScale = 1f` | — |
+| `int? MetallicRoughnessImageIndex = null` | — |
+| `float MetallicFactor = 1f` | — |
+| `float RoughnessFactor = 1f` | — |
+| `int? OcclusionImageIndex = null` | — |
+| `float OcclusionStrength = 1f` | — |
+| `int? EmissiveImageIndex = null` | — |
+| `Vector3 EmissiveFactor = default` | — |
+| `float AlphaCutoff = 0.5f` | — |
+| `Vector4? BaseColorFactor = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool HasPbrMaps { get; }` | True when the material specifies any PBR map beyond base color (normal, metallic-roughness, occlusion, or emissive). |
 
 ---
 
@@ -1587,12 +2020,83 @@ public sealed record PoeFmtMeshOptions
 
 ---
 
+### `PoeMaterialTextureBinding`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToFmtConverter.cs`
+
+```csharp
+public sealed record PoeMaterialTextureBinding(string MaterialPath, string AlbedoPath, string NormalPath, string? MetallicRoughnessPath, string? OcclusionPath, string? EmissivePath, int? BaseColorImageIndex, int? NormalImageIndex, int? MetallicRoughnessImageIndex, int? OcclusionImageIndex, int? EmissiveImageIndex, string AlphaMode, float AlphaCutoff, float NormalScale, float MetallicFactor, float RoughnessFactor, float OcclusionStrength, Vector3 EmissiveFactor)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string MaterialPath` | — |
+| `string AlbedoPath` | — |
+| `string NormalPath` | — |
+| `string? MetallicRoughnessPath` | — |
+| `string? OcclusionPath` | — |
+| `string? EmissivePath` | — |
+| `int? BaseColorImageIndex` | — |
+| `int? NormalImageIndex` | — |
+| `int? MetallicRoughnessImageIndex` | — |
+| `int? OcclusionImageIndex` | — |
+| `int? EmissiveImageIndex` | — |
+| `string AlphaMode` | — |
+| `float AlphaCutoff` | — |
+| `float NormalScale` | — |
+| `float MetallicFactor` | — |
+| `float RoughnessFactor` | — |
+| `float OcclusionStrength` | — |
+| `Vector3 EmissiveFactor` | — |
+
+---
+
+### `PoePbrMaterialSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToFmtConverter.cs`
+
+```csharp
+public sealed record PoePbrMaterialSpec(string AlbedoPath, string NormalPath, string AlbedoFormat = "DXT1", string NormalFormat = "Uncompressed", string AlphaMode = "OPAQUE", float AlphaCutoff = 0.5f, float NormalScale = 1f, string? MetallicRoughnessPath = null, string MetallicRoughnessFormat = "Uncompressed", float MetallicFactor = 1f, float RoughnessFactor = 1f, string? OcclusionPath = null, string OcclusionFormat = "BC4", float OcclusionStrength = 1f, string? EmissivePath = null, string EmissiveFormat = "DXT1", Vector3 EmissiveFactor = default)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string AlbedoPath` | — |
+| `string NormalPath` | — |
+| `string AlbedoFormat = "DXT1"` | — |
+| `string NormalFormat = "Uncompressed"` | — |
+| `string AlphaMode = "OPAQUE"` | — |
+| `float AlphaCutoff = 0.5f` | — |
+| `float NormalScale = 1f` | — |
+| `string? MetallicRoughnessPath = null` | — |
+| `string MetallicRoughnessFormat = "Uncompressed"` | — |
+| `float MetallicFactor = 1f` | — |
+| `float RoughnessFactor = 1f` | — |
+| `string? OcclusionPath = null` | — |
+| `string OcclusionFormat = "BC4"` | — |
+| `float OcclusionStrength = 1f` | — |
+| `string? EmissivePath = null` | — |
+| `string EmissiveFormat = "DXT1"` | — |
+| `Vector3 EmissiveFactor = default` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static PoePbrMaterialSpec FromGlbMaterial(GlbMaterial mat, string albedoPath, string normalPath, string albedoFormat, string? metallicRoughnessPath = null, string? occlusionPath = null, string? emissivePath = null, string normalFormat = "Uncompressed")` | Creates a `PoePbrMaterialSpec` from a parsed `GlbMaterial` and resolved virtual texture paths. |
+
+---
+
 ### `PoeFmtAssetBundle`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToFmtConverter.cs`
 
 ```csharp
-public sealed record PoeFmtAssetBundle(IReadOnlyDictionary<string, byte[]> Files, PoeBounds Bounds, int VertexCount, int TriangleCount, IReadOnlyList<PoeFmtShape> Shapes, IReadOnlyList<string> MaterialPaths, IReadOnlyList<string> TextureAlbedoPaths, string FlatNormalTexturePath, IReadOnlyList<int?> TextureBaseColorImageIndices, IReadOnlyList<bool> TextureIsAlphaBlend, string FmtVirtualPath, string? AoVirtualPath)
+public sealed record PoeFmtAssetBundle(IReadOnlyDictionary<string, byte[]> Files, PoeBounds Bounds, int VertexCount, int TriangleCount, IReadOnlyList<PoeFmtShape> Shapes, IReadOnlyList<string> MaterialPaths, IReadOnlyList<string> TextureAlbedoPaths, string FlatNormalTexturePath, IReadOnlyList<int?> TextureBaseColorImageIndices, IReadOnlyList<bool> TextureIsAlphaBlend, string FmtVirtualPath, string? AoVirtualPath, IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null)
 ```
 
 **Parameters / Properties:**
@@ -1611,6 +2115,7 @@ public sealed record PoeFmtAssetBundle(IReadOnlyDictionary<string, byte[]> Files
 | `IReadOnlyList<bool> TextureIsAlphaBlend` | — |
 | `string FmtVirtualPath` | — |
 | `string? AoVirtualPath` | — |
+| `IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null` | — |
 
 ---
 
@@ -1630,6 +2135,31 @@ public static class GlbToFmtConverter
 |---|---|
 | `public static PoeFmtAssetBundle Convert(GlbScene scene, PoeFmtMeshOptions? options = null)` | — |
 | `public static byte[] BuildFixedMeshAo(string fmtVirtualPath)` | Builds a BOM UTF-16LE CRLF `.ao` wrapper referencing a static `.fmt` mesh, matching stock 3.29.3d `Metadata/FmtParent` doodads. |
+
+---
+
+### `PoeMeshHelpers`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToFmtConverter.cs`
+
+Shared encoding, tangent-space, and PoE 3.29 `.mat` v4 PBR material JSON builder helpers.
+
+```csharp
+public static class PoeMeshHelpers
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static byte[] WriteUtf16LeWithBom(string text)` | Encodes text as UTF-16LE with BOM (`FF FE`). |
+| `public static byte[] WriteUtf16LeNoBom(string text)` | Encodes text as BOM-less UTF-16LE (required for `.sm`, `.mat`, and `.amd`). |
+| `public static byte[] BuildMatJson(string albedoPath, string normalPath, string albedoFormat, bool alphaBlend)` | Builds a PoE 3.29 v4 `.mat` JSON file with albedo + normal maps and optional alpha blend. |
+| `public static byte[] BuildMatJson(PoePbrMaterialSpec spec)` | Builds a PoE 3.29 v4 `.mat` JSON file (BOM-less UTF-16LE CRLF) with full PBR channels: albedo, tangent-space normal/roughness/AO, metallic-roughness, occlusion, emissive, and `MASK` alpha cutoff. |
+| `public static (Vector3[] Tangents, float[] Handedness) ComputeTangents(Vector3[] positions, Vector3[] normals, Vector2[] uvs, uint[] indices)` | — |
+| `public static string SanitizeIdentifier(string name, string fallback)` | — |
+| `public static string SanitizeAsciiName(string name, string fallback)` | — |
+| `public static string MakeUniqueShapeName(string baseShapeName, HashSet<string> used)` | — |
 
 ---
 
@@ -1660,7 +2190,7 @@ public sealed record PoePetMeshOptions
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToPoeMeshConverter.cs`
 
 ```csharp
-public sealed record PoePetAssetBundle(IReadOnlyDictionary<string, byte[]> Files, PoeBounds Bounds, int VertexCount, int TriangleCount, IReadOnlyList<string> ShapeNames, IReadOnlyList<string> MaterialPaths, IReadOnlyList<string> TextureAlbedoPaths, string FlatNormalTexturePath, IReadOnlyList<int?> TextureBaseColorImageIndices, IReadOnlyList<bool> TextureIsAlphaBlend)
+public sealed record PoePetAssetBundle(IReadOnlyDictionary<string, byte[]> Files, PoeBounds Bounds, int VertexCount, int TriangleCount, IReadOnlyList<string> ShapeNames, IReadOnlyList<string> MaterialPaths, IReadOnlyList<string> TextureAlbedoPaths, string FlatNormalTexturePath, IReadOnlyList<int?> TextureBaseColorImageIndices, IReadOnlyList<bool> TextureIsAlphaBlend, IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null)
 ```
 
 **Parameters / Properties:**
@@ -1677,6 +2207,7 @@ public sealed record PoePetAssetBundle(IReadOnlyDictionary<string, byte[]> Files
 | `string FlatNormalTexturePath` | — |
 | `IReadOnlyList<int?> TextureBaseColorImageIndices` | — |
 | `IReadOnlyList<bool> TextureIsAlphaBlend` | — |
+| `IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null` | — |
 
 ---
 
@@ -1730,7 +2261,7 @@ public sealed record PoeSmdMeshOptions
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToSmdConverter.cs`
 
 ```csharp
-public sealed record PoeSmdAssetBundle(IReadOnlyDictionary<string, byte[]> Files, PoeBounds Bounds, int VertexCount, int TriangleCount, int BoneCount, IReadOnlyList<string> ShapeNames, IReadOnlyList<string> AnimationNames, IReadOnlyList<string> MaterialPaths, IReadOnlyList<string> TextureAlbedoPaths, string FlatNormalTexturePath, IReadOnlyList<int?> TextureBaseColorImageIndices, IReadOnlyList<bool> TextureIsAlphaBlend, string SmdVirtualPath, string SmVirtualPath, string AstVirtualPath, string AmdVirtualPath, string? AoVirtualPath)
+public sealed record PoeSmdAssetBundle(IReadOnlyDictionary<string, byte[]> Files, PoeBounds Bounds, int VertexCount, int TriangleCount, int BoneCount, IReadOnlyList<string> ShapeNames, IReadOnlyList<string> AnimationNames, IReadOnlyList<string> MaterialPaths, IReadOnlyList<string> TextureAlbedoPaths, string FlatNormalTexturePath, IReadOnlyList<int?> TextureBaseColorImageIndices, IReadOnlyList<bool> TextureIsAlphaBlend, string SmdVirtualPath, string SmVirtualPath, string AstVirtualPath, string AmdVirtualPath, string? AoVirtualPath, IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null)
 ```
 
 **Parameters / Properties:**
@@ -1754,6 +2285,7 @@ public sealed record PoeSmdAssetBundle(IReadOnlyDictionary<string, byte[]> Files
 | `string AstVirtualPath` | — |
 | `string AmdVirtualPath` | — |
 | `string? AoVirtualPath` | — |
+| `IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null` | — |
 
 ---
 
@@ -2243,5 +2775,418 @@ public static class PoeSmdWriter
 | `public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes)` | Full binary reader for PoE 3.29.3d version 3 `DOLm` `.smd` skinned meshes (supports lver 2/3/4, multi-LOD, flags `0x3C`/`0x23C` and extended vertex attributes, and 4-bone weights). |
 | `public static SmdValidationInfo Inspect(ReadOnlySpan<byte> smdBytes)` | Inspects any PoE 3.29.3d `.smd` file (v3 `DOLm` as well as legacy v1/v2 headers). |
 | `public static SmdValidationInfo Validate(ReadOnlySpan<byte> smdBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and verifies a `.smd` + `.smd.header` pair. |
+
+---
+
+## Namespace `LocalExile.Client.AssetPipeline.Text`
+
+### `SpriteSheetEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/SpriteSheetMerger.cs`
+
+A single sprite definition row in Path of Exile 3.29's `art/uiimages1.txt`: `"<Name>" "<TexturePath>" <X1> <Y1> <X2> <Y2>`.
+
+```csharp
+public sealed record SpriteSheetEntry(string Name, string TexturePath, int X1, int Y1, int X2, int Y2)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `string TexturePath` | — |
+| `int X1` | — |
+| `int Y1` | — |
+| `int X2` | — |
+| `int Y2` | — |
+
+---
+
+### `ModSpriteSheetPatch`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/SpriteSheetMerger.cs`
+
+Declarative sprite sheet additions contributed by a single mod.
+
+```csharp
+public sealed record ModSpriteSheetPatch(string ModId, IReadOnlyList<SpriteSheetEntry> Sprites)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ModId` | — |
+| `IReadOnlyList<SpriteSheetEntry> Sprites` | — |
+
+---
+
+### `SpriteSheetConflict`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/SpriteSheetMerger.cs`
+
+A duplicate sprite name collision detected across mods or against stock `art/uiimages1.txt`.
+
+```csharp
+public sealed record SpriteSheetConflict(string SpriteName, string ModA, string ModB, string Message)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string SpriteName` | — |
+| `string ModA` | — |
+| `string ModB` | — |
+| `string Message` | — |
+
+---
+
+### `SpriteSheetMergeResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/SpriteSheetMerger.cs`
+
+Deterministic result of merging multiple mods' sprite definitions into `art/uiimages1.txt`.
+
+```csharp
+public sealed record SpriteSheetMergeResult(byte[] EncodedBytes, IReadOnlyList<SpriteSheetEntry> Entries, int StockEntryCount, int AddedEntryCount, string Sha256)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte[] EncodedBytes` | — |
+| `IReadOnlyList<SpriteSheetEntry> Entries` | — |
+| `int StockEntryCount` | — |
+| `int AddedEntryCount` | — |
+| `string Sha256` | — |
+
+---
+
+### `SpriteSheetMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/SpriteSheetMerger.cs`
+
+Multi-mod declarative sprite sheet merger for Path of Exile 3.29's `art/uiimages1.txt`. Always emits strictly BOM-less UTF-16LE with CRLF line endings (matching stock 3.29.3d) and detects duplicate sprite name collisions across mods.
+
+```csharp
+public static class SpriteSheetMerger
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string UiImagesVirtualPath = "art/uiimages1.txt"` | Canonical virtual path of PoE 3.29's UI sprite sheet atlas index. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyList<SpriteSheetEntry> Parse(ReadOnlySpan<byte> rawBytes)` | Parses a binary `art/uiimages1.txt` payload (UTF-16LE without BOM, UTF-16LE/BE with BOM, or UTF-8). |
+| `public static IReadOnlyList<SpriteSheetEntry> ParseText(string text)` | Parses decoded `art/uiimages1.txt` text into strongly-typed `SpriteSheetEntry` rows. |
+| `public static void ValidateEncodingNoBomCrlf(ReadOnlySpan<byte> bytes)` | Validates that `bytes` strictly conforms to PoE 3.29's `art/uiimages1.txt` wire encoding: UTF-16LE with NO BOM and CRLF (`\r\n`) line endings. |
+| `public static IReadOnlyList<SpriteSheetConflict> DetectConflicts(IEnumerable<ModSpriteSheetPatch> modPatches, IReadOnlyList<SpriteSheetEntry>? stockEntries = null, bool allowOverrideStock = false)` | Detects duplicate sprite names across mods (and optionally against stock entries when `allowOverrideStock` is `false`). |
+| `public static SpriteSheetMergeResult Merge(ReadOnlySpan<byte> stockUiImagesBytes, IReadOnlyList<ModSpriteSheetPatch> modPatches, bool allowOverrideStock = false, string? outputMergedCacheDir = null)` | Deterministically merges multiple mods' sprite definitions on top of optional stock `art/uiimages1.txt` bytes, encoding the result as strictly BOM-less UTF-16LE CRLF and optionally writing `<outputMergedCacheDir>/art/uiimages1.txt`. |
+| `public static byte[] EncodeNoBomUtf16LeCrlf(IReadOnlyList<SpriteSheetEntry> entries)` | Encodes a list of `SpriteSheetEntry` records into PoE 3.29's exact BOM-less UTF-16LE CRLF `art/uiimages1.txt` wire format. |
+
+---
+
+### `TextPatchOperationKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/TextAssetPatcher.cs` · **Attributes:** `[JsonConverter(typeof(JsonStringEnumConverter))]`
+
+Structural text patch operation kind supported by `TextAssetPatcher`.
+
+```csharp
+public enum TextPatchOperationKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `InsertBefore = 0` | Inserts content immediately before the matched anchor text. |
+| `InsertAfter = 1` | Inserts content immediately after the matched anchor text. |
+| `Replace = 2` | Replaces the matched anchor (or span from `anchor` through `endAnchor`) with new content. |
+| `ReplaceBlock = 3` | Replaces an entire balanced `{ ... }` (`.ot`/`.ao`) or `begin ... end` (`.ui`) block matching `anchor`. |
+| `MergeBlock = 4` | Merges new lines/properties/children into an existing balanced block immediately before its closing delimiter (or appends the block when `createIfMissing` is true). |
+| `Delete = 5` | Deletes the matched anchor text or balanced block. |
+
+---
+
+### `TextPatchOperation`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/TextAssetPatcher.cs`
+
+A single anchor-based structural mutation operation targeting a PoE text asset (`.ui`, `.ot`, `.ao`, etc.).
+
+```csharp
+public sealed record TextPatchOperation
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required TextPatchOperationKind Kind { get; init; }` | Operation kind (`insertBefore`, `insertAfter`, `replace`, `replaceBlock`, `mergeBlock`, `delete`). |
+| `public required string Anchor { get; init; }` | Literal substring anchor (for `insertBefore`/`insertAfter`/`replace`/`delete`), or block header/control id selector (for `replaceBlock`/`mergeBlock`, e.g. `"Positioned"` or `"id = my_frame;"`). |
+| `public string? EndAnchor { get; init; }` | Optional end anchor for range `replace` or `delete` operations (inclusive of both anchors). |
+| `public string Content { get; init; }` | Text content to insert, replace with, or merge into the target block. |
+| `public int Occurrence { get; init; }` | One-based occurrence index to target when the anchor appears multiple times (default `1`). |
+| `public bool Required { get; init; }` | When `true` (default), failing to locate `Anchor` throws an exception instead of skipping. |
+| `public bool CreateIfMissing { get; init; }` | For `MergeBlock`, appends a new block if the target header does not exist. |
+
+---
+
+### `TextAssetPatchDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/TextAssetPatcher.cs`
+
+Declarative `.textpatch.json` document describing anchor-based structural patches for a stock PoE text asset.
+
+```csharp
+public sealed record TextAssetPatchDocument
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int CurrentSchemaVersion = 1` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int SchemaVersion { get; init; }` | — |
+| `public required string ModId { get; init; }` | — |
+| `public required string TargetPath { get; init; }` | — |
+| `public IReadOnlyList<TextPatchOperation> Operations { get; init; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static TextAssetPatchDocument Parse(string json)` | — |
+| `public static TextAssetPatchDocument LoadFromFile(string path)` | — |
+| `public string ToJson()` | — |
+
+---
+
+### `TextAssetPatchResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/TextAssetPatcher.cs`
+
+Output of applying one or more `TextAssetPatchDocument` patches to a PoE text asset.
+
+```csharp
+public sealed record TextAssetPatchResult(string VirtualPath, byte[] EncodedBytes, string DecodedText, int AppliedOperations, string Sha256, bool HasBom)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string VirtualPath` | — |
+| `byte[] EncodedBytes` | — |
+| `string DecodedText` | — |
+| `int AppliedOperations` | — |
+| `string Sha256` | — |
+| `bool HasBom` | — |
+
+---
+
+### `TextAssetPatcher`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/TextAssetPatcher.cs`
+
+Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance.
+
+```csharp
+public static class TextAssetPatcher
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static TextAssetPatchResult Apply(string virtualPath, ReadOnlySpan<byte> stockBytes, IReadOnlyList<TextAssetPatchDocument> modPatches, string? outputMergedCacheDir = null)` | Applies an ordered list of mod `TextAssetPatchDocument` patches to stock asset bytes, validates block structure, re-encodes using PoE 3.29's exact BOM/No-BOM CRLF contract, and optionally writes the patched file into `outputMergedCacheDir`. |
+| `public static string ApplyText(string virtualPath, string stockText, IReadOnlyList<TextPatchOperation> operations)` | Applies operations directly to decoded text (normalized to CRLF on output). |
+| `public static (byte[] Bytes, bool HasBom) EncodeForPoEPath(string virtualPath, string text)` | Encodes text strictly according to Path of Exile 3.29's 12 BOM+CRLF vs 3+1 No-BOM+CRLF rules. |
+| `public static string ValidateAndNormalizeSafeVirtualPath(string virtualPath)` | Validates and normalizes a relative PoE virtual path, rejecting rooted paths, drive specifiers, control characters, and `..`/`.` traversal segments. |
+
+---
+
+## Namespace `LocalExile.Client.AssetPipeline.Vfx`
+
+### `VfxValidationResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Validation report for a Path of Exile 3.29 VFX asset (`.pet`, `.epk`, or `.trl`).
+
+```csharp
+public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, IReadOnlyList<string> ReferencedMaterials)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool IsValid` | — |
+| `string Format` | — |
+| `IReadOnlyList<string> Errors` | — |
+| `IReadOnlyList<string> Warnings` | — |
+| `IReadOnlyList<string> ReferencedMaterials` | — |
+
+---
+
+### `PetEmitterBlock`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file.
+
+```csharp
+public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IReadOnlyList<KeyValuePair<string, string >> Properties)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string EmitterType` | — |
+| `string MaterialPath` | — |
+| `IReadOnlyList<KeyValuePair<string, string >> Properties` | — |
+
+---
+
+### `PetDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents a parsed Path of Exile 3.29 `.pet` particle system definition.
+
+```csharp
+public sealed record PetDocument(int Version, IReadOnlyList<PetEmitterBlock> Emitters)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Version` | — |
+| `IReadOnlyList<PetEmitterBlock> Emitters` | — |
+
+---
+
+### `EpkRenderPass`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents a single render pass inside a Path of Exile 3.29 `.epk` effect pack JSON payload.
+
+```csharp
+public sealed record EpkRenderPass(bool IsMain, string Type, string Filename, IReadOnlyDictionary<string, object?>? ExtraFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool IsMain` | — |
+| `string Type` | — |
+| `string Filename` | — |
+| `IReadOnlyDictionary<string, object?>? ExtraFields = null` | — |
+
+---
+
+### `EpkDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents a parsed Path of Exile 3.29 `.epk` effect pack definition.
+
+```csharp
+public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPass> Passes)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string HeaderKeyword` | — |
+| `IReadOnlyList<EpkRenderPass> Passes` | — |
+
+---
+
+### `TrlTrailBlock`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents one trail block inside a Path of Exile 3.29 `.trl` ribbon/trail definition.
+
+```csharp
+public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePair<string, string >> Properties)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string MaterialPath` | — |
+| `IReadOnlyList<KeyValuePair<string, string >> Properties` | — |
+
+---
+
+### `TrlDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents a parsed Path of Exile 3.29 `.trl` trail effect definition.
+
+```csharp
+public sealed record TrlDocument(int Version, IReadOnlyList<TrlTrailBlock> Trails)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Version` | — |
+| `IReadOnlyList<TrlTrailBlock> Trails` | — |
+
+---
+
+### `VfxAssetParser`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect pack render passes), and `.trl` (ribbon trails). All three formats belong to PoE 3.29's strict UTF-16LE BOM (`FF FE`) + CRLF text family.
+
+```csharp
+public static class VfxAssetParser
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static PetDocument ParsePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.pet` particle system file from raw bytes. |
+| `public static PetDocument ParsePetText(string text)` | Parses a `.pet` particle system document from decoded text. |
+| `public static VfxValidationResult ValidatePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.pet` bytes (UTF-16LE BOM+CRLF, version, balanced blocks, emitters, material paths). |
+| `public static byte[] WritePet(PetDocument doc)` | Serializes a `PetDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
+| `public static EpkDocument ParseEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.epk` effect pack file from raw bytes. |
+| `public static EpkDocument ParseEpkText(string text)` | Parses a `.epk` effect pack document from decoded text. |
+| `public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.epk` bytes (UTF-16LE BOM+CRLF, header keyword, JSON passes, material paths). |
+| `public static byte[] WriteEpk(EpkDocument doc)` | Serializes an `EpkDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
+| `public static TrlDocument ParseTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.trl` trail effect file from raw bytes. |
+| `public static TrlDocument ParseTrlText(string text)` | Parses a `.trl` trail effect document from decoded text. |
+| `public static VfxValidationResult ValidateTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.trl` bytes (UTF-16LE BOM+CRLF, count/version header, balanced blocks, material paths). |
+| `public static byte[] WriteTrl(TrlDocument doc)` | Serializes a `TrlDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
+| `public static VfxValidationResult ValidateFile(string path, bool requireStrictEncoding = true)` | Validates a `.pet`, `.epk`, or `.trl` file by extension. |
 
 ---

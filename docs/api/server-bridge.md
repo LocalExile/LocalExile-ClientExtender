@@ -3,7 +3,7 @@
 
 # ServerBridge API Reference
 
-> **Assembly:** `LocalExile.Client.ServerBridge` · **Public types:** `79`
+> **Assembly:** `LocalExile.Client.ServerBridge` · **Public types:** `136`
 >
 > Gateway-side dual-mod host (`ClientBridgeHost`, `LocalExileGatewayHost`), Tier 1 `0.3.0`/`0.4.0`/`1.2.0` sessions (`IClientPhase1Session`, `IClientPhase2Session`, `IClientPhase4Session`), server-driven UI (`IClientUiSession`), atomic item transactions (`LocalExileGatewayTransactions`), custom Pet MTX & Currency registrars, and affix manipulation (`LocalExileItemAffixService`).
 
@@ -58,6 +58,9 @@
 | [`LocalExileGatewaySink`](#localexilegatewaysink) | `class` | `LocalExile.Client.ServerBridge` | Reusable `IGatewayPacketSink` forwarding outbound packets and chat replies to live LocalExile Gateway `Player` instances via `global::Client.For(player)` (or `Program.Send` fallback). Silently no-ops when a player is absent or closed. |
 | [`LocalExileGatewayHost`](#localexilegatewayhost) | `class` | `LocalExile.Client.ServerBridge` | Single-call LocalExile Gateway host bootstrapper wiring `ClientBridgeHost`, `GatewayBridgeBus` cross-ALC fan-out, `0x02C9`/`0x02CA` ruleset traffic (properly re-framing `global::Client.OnRuleset` payloads), `/nm` chat fallback, and Gateway player lifecycle events. |
 | [`PoeContentHash`](#poecontenthash) | `class` | `LocalExile.Client.ServerBridge` | Deterministic content hashing utilities matching Path of Exile 3.29's native client and LocalExile server (`InstanceEntities.ObjectTypeHash` at `0x140df6e10`, `MtxTypes.HASH32`, `BaseItemTypes.HASH32`, and folded 16-bit dat `HASH16` keys). |
+| [`ServerBridgeChunkFrame`](#serverbridgechunkframe) | `record struct` | `LocalExile.Client.ServerBridge` | Decoded single `NMCK` binary chunk frame used to transparently transport `NMOD` envelopes larger than the 3.29 client's 65,535-byte ruleset packet ceiling (or chat fallback line limits). |
+| [`ServerBridgeChunkCodec`](#serverbridgechunkcodec) | `class` | `LocalExile.Client.ServerBridge` | Binary and chat-fallback codec for `NMCK` multi-frame envelope chunking (LECE 1.6.0). Wire layout (22-byte big-endian header + payload): `[u32 magic="NMCK"][u16 version=1][u32 transferId][u16 chunkIndex][u16 totalChunks][u32 totalBytes][u32 chunkLen][byte[chunkLen]]`. |
+| [`ServerBridgeChunkReassembler`](#serverbridgechunkreassembler) | `class` | `LocalExile.Client.ServerBridge` | Thread-safe, bounded, out-of-order-tolerant reassembler for incoming `NMCK` chunk frames scoped to one session. Guards against memory exhaustion via configurable max transfer size, concurrent transfer cap, and stale transfer expiration. |
 | [`IGatewayPacketSink`](#igatewaypacketsink) | `interface` | `LocalExile.Client.ServerBridge` | Transport adapter implemented by the LocalExile Gateway (or a test harness) to deliver outbound packets (`0x02C9`) and chat fallback replies (`##NM`) to a connected client. |
 | [`GatewayBatchItem`](#gatewaybatchitem) | `record struct` | `LocalExile.Client.ServerBridge` | Represents a single outbound wire item (either a raw packet or a chat fallback line) queued inside an `IClientCommandBatch` and flushed in order. |
 | [`IBatchingGatewayPacketSink`](#ibatchinggatewaypacketsink) | `interface` | `LocalExile.Client.ServerBridge` | Optional extension of `IGatewayPacketSink` supporting batched delivery of outbound packets and chat replies flushed from an `IClientCommandBatch`. |
@@ -67,6 +70,39 @@
 | [`IClientUiSession`](#iclientuisession) | `interface` | `LocalExile.Client.ServerBridge` | Server-driven UI helper bound to a specific player connection, allowing server-only mods to open and update `.ui` windows and receive control click/submit events without a custom client DLL. |
 | [`ServerUiWindowHandle`](#serveruiwindowhandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle referencing an open server-driven window on a specific client connection. |
 | [`IClientSession`](#iclientsession) | `interface` | `LocalExile.Client.ServerBridge` | Per-connection NativeMods session tracked by `ClientBridgeHost` on the LocalExile Gateway. |
+| [`ClientInventoryItemSnapshot`](#clientinventoryitemsnapshot) | `record` | `LocalExile.Client.ServerBridge` | Portable JSON snapshot of a single item residing inside a client inventory or stash container. |
+| [`ClientInventorySnapshot`](#clientinventorysnapshot) | `record` | `LocalExile.Client.ServerBridge` | Portable snapshot of an entire client inventory grid (`InventoryId` + dimensions + contained items). |
+| [`ClientItemModEntry`](#clientitemmodentry) | `record` | `LocalExile.Client.ServerBridge` | Single mod entry (implicit, explicit, crafted, fractured, enchant, or scourge) inspected on an item. |
+| [`ClientSocketedGemInfo`](#clientsocketedgeminfo) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of a skill or support gem socketed into an item. |
+| [`ClientItemSocketInfo`](#clientitemsocketinfo) | `record` | `LocalExile.Client.ServerBridge` | Single item socket including its link group index, socket color code (`"R"`/`"G"`/`"B"`/`"W"`/`"A"`/`"D"`), and optional socketed gem. |
+| [`ClientItemDetailsSnapshot`](#clientitemdetailssnapshot) | `record` | `LocalExile.Client.ServerBridge` | Deep item inspection snapshot covering all mod categories, rolled values, sockets/links/gems, quality, influences, flags, map tier, gem progression, and local defences/weapon damage. |
+| [`ClientBuffSnapshot`](#clientbuffsnapshot) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of an active buff, debuff, or flask effect on a live world entity. |
+| [`ClientPlayerIdentitySnapshot`](#clientplayeridentitysnapshot) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of a player entity's character identity, class/ascendancy, level/experience, death state, and loot allocation key. |
+| [`ClientActorSkillInfo`](#clientactorskillinfo) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of a single active skill entry on an `Actor` component. |
+| [`ClientActorSkillsSnapshot`](#clientactorskillssnapshot) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of an entity's `Actor` component (current action/animation, active skills, and deployed objects). |
+| [`ClientMinimapIconSnapshot`](#clientminimapiconsnapshot) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of an entity's minimap icon marker in tile coordinates. |
+| [`ClientTerrainGridSnapshot`](#clientterraingridsnapshot) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of the active area's terrain walkability grid and minimap icons. Large walkability grids transparently traverse `NMCK` multi-frame chunking. |
+| [`ClientPassiveTreeSnapshot`](#clientpassivetreesnapshot) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of allocated passive skill tree or Atlas passive tree node IDs. |
+| [`ClientPlayerDiedEvent`](#clientplayerdiedevent) | `record` | `LocalExile.Client.ServerBridge` | Opt-in lifecycle event payload emitted when the local player dies in an active area. |
+| [`ClientPlayerRespawnedEvent`](#clientplayerrespawnedevent) | `record` | `LocalExile.Client.ServerBridge` | Opt-in lifecycle event payload emitted when the local player respawns. |
+| [`ClientEntityRemovedEvent`](#cliententityremovedevent) | `record` | `LocalExile.Client.ServerBridge` | Opt-in lifecycle event payload emitted when a world entity is removed from `EntityManager`. |
+| [`IClientGameStateSession`](#iclientgamestatesession) | `interface` | `LocalExile.Client.ServerBridge` | Tier 1 `ServerBridge 1.6.0` Game-State session surface providing remote queries for inventories, stash tabs, deep item details, active buffs, player identity, actor skills, terrain walkability grids, allocated passives/Atlas tree, hovered world entity, panel dismissal, and opt-in ref-counted player/entity lifecycle events. |
+| [`ServerOverlayElementKind`](#serveroverlayelementkind) | `enum` | `LocalExile.Client.ServerBridge` | Discriminator identifying the declarative Dear ImGui / ImPlot widget rendered inside a server-pushed overlay tab. |
+| [`ServerOverlayPlotSeriesKind`](#serveroverlayplotserieskind) | `enum` | `LocalExile.Client.ServerBridge` | Series plot kind rendered inside a declarative `ServerOverlayPlotData`. |
+| [`ServerOverlayDrawPrimitiveKind`](#serveroverlaydrawprimitivekind) | `enum` | `LocalExile.Client.ServerBridge` | 2D draw primitive kind rendered inside a declarative `ServerOverlayCanvasData`. |
+| [`ServerOverlayTableData`](#serveroverlaytabledata) | `record` | `LocalExile.Client.ServerBridge` | Structured table specification for a declarative remote overlay element. |
+| [`ServerOverlayPlotSeries`](#serveroverlayplotseries) | `record` | `LocalExile.Client.ServerBridge` | Single data series inside a declarative remote ImPlot chart. |
+| [`ServerOverlayPlotData`](#serveroverlayplotdata) | `record` | `LocalExile.Client.ServerBridge` | Declarative ImPlot chart descriptor rendered in a remote overlay tab. |
+| [`ServerOverlayPoint2D`](#serveroverlaypoint2d) | `record struct` | `LocalExile.Client.ServerBridge` | 2D coordinate pair used in polyline canvas draw primitives. |
+| [`ServerOverlayDrawPrimitive`](#serveroverlaydrawprimitive) | `record` | `LocalExile.Client.ServerBridge` | Single 2D vector draw primitive rendered inside a declarative remote canvas. |
+| [`ServerOverlayCanvasData`](#serveroverlaycanvasdata) | `record` | `LocalExile.Client.ServerBridge` | Declarative DrawList canvas descriptor rendered in a remote overlay tab. |
+| [`ServerOverlayElement`](#serveroverlayelement) | `record` | `LocalExile.Client.ServerBridge` | Flat, non-polymorphic, collectible-ALC-safe declarative ImGui/ImPlot element node pushed by a server mod into a client Mod-Tab Hub tab. |
+| [`ServerOverlayTab`](#serveroverlaytab) | `record` | `LocalExile.Client.ServerBridge` | Descriptor and initial declarative widget tree for registering a server-owned Dear ImGui tab inside the client Mod-Tab Hub via `RegisterOverlayTabAsync`. |
+| [`ClientOverlayWidgetEvent`](#clientoverlaywidgetevent) | `record` | `LocalExile.Client.ServerBridge` | Event payload emitted by the client when a user interacts with a declarative widget inside a server-registered overlay tab. |
+| [`ClientScreenshotResult`](#clientscreenshotresult) | `record` | `LocalExile.Client.ServerBridge` | Result of capturing a client backbuffer screenshot over Tier 1 ServerBridge. Large PNG payloads transparently traverse `NMCK` multi-frame chunking. |
+| [`ClientControlActionResult`](#clientcontrolactionresult) | `record` | `LocalExile.Client.ServerBridge` | Result of invoking a named client playtest control action registered via `IOverlayService.RegisterControlAction(string, Func<string?, string>)`. |
+| [`ServerOverlayTabHandle`](#serveroverlaytabhandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered declarative Dear ImGui tab in the client Mod-Tab Hub. Disposing unregisters the tab from the client and releases bound widget event subscriptions. |
+| [`IClientOverlaySession`](#iclientoverlaysession) | `interface` | `LocalExile.Client.ServerBridge` | Tier 1 `ServerBridge 1.6.0` Overlay session surface allowing server-only mods to drive the client's Dear ImGui + ImPlot Mod-Tab Hub (declarative tabs, widgets, tables, plots, canvases), toggle overlay visibility, inspect overlay telemetry, capture backbuffer PNG screenshots, read unified host logs, and invoke loopback control actions. |
 | [`ClientWorldEntitySnapshot`](#clientworldentitysnapshot) | `record` | `LocalExile.Client.ServerBridge` | JSON-serializable snapshot of a live entity in a connected client's active world (`EntityManager`). Mirrors `WorldEntitySnapshot` using portable `ulong` native handles for cross-wire transport. |
 | [`ClientWorldEntityQuery`](#clientworldentityquery) | `record` | `LocalExile.Client.ServerBridge` | Filter criteria for querying live entities from a connected client via `QueryWorldEntitiesAsync`. |
 | [`ClientEntityStatsSnapshot`](#cliententitystatssnapshot) | `record` | `LocalExile.Client.ServerBridge` | Snapshot of all live numeric stats read from a world entity's `StatsComponent` on a connected client, including high-ID (`>= 0x10000`) custom stats. |
@@ -81,6 +117,17 @@
 | [`ServerItemTooltipRuleHandle`](#serveritemtooltiprulehandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered declarative item tooltip rule on a connected client. |
 | [`ServerStashAffinityRouteHandle`](#serverstashaffinityroutehandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered Ctrl+Click stash affinity route rule on a connected client. |
 | [`IClientPhase4Session`](#iclientphase4session) | `interface` | `LocalExile.Client.ServerBridge` | Tier 1 `ServerBridge 1.2.0` Phase 4+5 session surface allowing single-`.cs` server mods (with zero custom client DLL) to control custom & stock item tooltips, Ctrl+Click stash affinity routes, rich UI controls (`Picture`, `ComboBox`, `TabContainer`, `ItemGrid`), extended/3D audio with channel handles, client-only world objects, and Phase 5 `u32` stacks / compact sockets toggles — all automatically cleaned up on disconnect or disposal. |
+| [`ServerChatFilterRule`](#serverchatfilterrule) | `record` | `LocalExile.Client.ServerBridge` | Declarative server-pushed client S→C chat filter rule evaluated inside `RegisterInterceptor`. |
+| [`ClientChatMessageMatchedEvent`](#clientchatmessagematchedevent) | `record` | `LocalExile.Client.ServerBridge` | Event payload emitted when an incoming client chat message matches a server-registered `ServerChatFilterRule` with `ForwardToServer` enabled. |
+| [`ServerChatFilterHandle`](#serverchatfilterhandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered client chat filter rule. Disposing removes the filter from the client host and disposes bound callbacks. |
+| [`ServerVirtualFileHandle`](#servervirtualfilehandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered virtual text file overlay on the client. Disposing removes the virtual file registration from the client host. |
+| [`ClientGameFileReadResult`](#clientgamefilereadresult) | `record` | `LocalExile.Client.ServerBridge` | Result of reading a stock or overlaid game file from the client via `ReadStockGameFileAsync`. Large payloads transparently traverse `NMCK` multi-frame chunking. |
+| [`ClientGealValue`](#clientgealvalue) | `record` | `LocalExile.Client.ServerBridge` | JSON-serializable wire projection of `GealValue` (whose SDK constructor is private). Ensures lossless JSON serialization and deserialization across all codecs. |
+| [`ClientItemFilterEntry`](#clientitemfilterentry) | `record` | `LocalExile.Client.ServerBridge` | Descriptor for an installed item filter returned by `ListItemFiltersAsync`. |
+| [`ClientScreenToWorldResult`](#clientscreentoworldresult) | `record` | `LocalExile.Client.ServerBridge` | Result of raycasting/unprojecting a 2D client screen coordinate into 3D world and grid space. |
+| [`IClientPhase5Session`](#iclientphase5session) | `interface` | `LocalExile.Client.ServerBridge` | Tier 1 `ServerBridge 1.6.0` Phase 5 gap-closing session surface providing full server-side parity for Clipboard, Chat, File Overlays, GEAL Scripts, Dynamic UI Controls, Local Stats, Audio Channel Control, Toast Dismissal/Clearing, Item Filter Listing/Selection, and Camera Rotation / ScreenToWorld raycasting. |
+| [`IServerModChannel`](#iservermodchannel) | `interface` | `LocalExile.Client.ServerBridge` | Scoped server-side mod messaging channel bound to a single `IClientSession` and logical channel id. Mirrors the client-side `INetChannel` with typed `SendAsync<T>`, `On<T>(Action<T>, string?)`, and correlated request/response `RequestAsync<TReq, TResp>`. |
+| [`ServerBridgeRpcCodec`](#serverbridgerpccodec) | `class` | `LocalExile.Client.ServerBridge` | Wire codec for correlated `RequestAsync<TReq, TResp>` / `OnRequest<TReq, TResp>` envelopes exchanged between `IServerModChannel` / `IClientSession` and client `INetChannel`. Uses `Utf8JsonWriter` and `JsonDocument` directly so collectible ALCs are never pinned. |
 | [`Tier1MessageTypes`](#tier1messagetypes) | `class` | `LocalExile.Client.ServerBridge` | Wire message type names exchanged on `SystemChannel` between Tier 1 `ServerBridge 0.3.0`/`0.4.0` sessions and the client host's `ServerBridgeTier1Handler`. |
 | [`ClientScreenStateSnapshot`](#clientscreenstatesnapshot) | `record` | `LocalExile.Client.ServerBridge` | Serializable snapshot of a connected client's active screen state, open stock UI panels, and active stash tab. |
 | [`ClientScreenChangedEvent`](#clientscreenchangedevent) | `record` | `LocalExile.Client.ServerBridge` | Opt-in notification payload emitted when a client's screen, open panels, or active stash tab changes. |
@@ -92,6 +139,16 @@
 | [`ServerHotkeyHandle`](#serverhotkeyhandle) | `class` | `LocalExile.Client.ServerBridge` | Ergonomic handle representing a server-registered centralized keybind/hotkey on a connected client. |
 | [`IClientPhase1Session`](#iclientphase1session) | `interface` | `LocalExile.Client.ServerBridge` | Tier 1 `ServerBridge 0.3.0` session surface allowing single-`.cs` server mods (with zero custom client DLL) to attach native toolbar buttons to managed `ScreenSlot`s, display HUD toasts, register suppressible keybinds/mouse chords, and query or subscribe to client screen, stash-tab, and item hover state. |
 | [`ServerContentRowMap`](#servercontentrowmap) | `class` | `LocalExile.Client.ServerBridge` | Server-side helper loader and resolver for `Client/Mods/.merged-cache/content-row-map.json`. Allows LocalExile server mods to load the Waypoint-built row map, bind its SHA-256 digest onto `ClientBridgeHost` for handshake verification, and resolve symbolic `(table, entryKey) -> { rowIndex, hash32, hash16, stockId }` values deterministically. |
+| [`LiteInstalledMod`](#liteinstalledmod) | `record` | `LocalExile.Client.ServerBridge.Lite` | Summary of an installed client mod reported inside a LECE `ClientHandshake`. |
+| [`LiteClientHandshake`](#liteclienthandshake) | `record` | `LocalExile.Client.ServerBridge.Lite` | Parsed LECE `ClientHandshake` metadata tracked per connected client by `ServerBridgeLite<TClient>`. |
+| [`LiteEnvelope`](#liteenvelope) | `record` | `LocalExile.Client.ServerBridge.Lite` | Decoded LECE `NMOD` wire envelope. |
+| [`LiteBridgeOptions`](#litebridgeoptions) | `record` | `LocalExile.Client.ServerBridge.Lite` | Configuration options for `ServerBridgeLite<TClient>`. |
+| [`LiteJsonCodec`](#litejsoncodec) | `class` | `LocalExile.Client.ServerBridge.Lite` | Zero-dependency, zero-static-cache JSON serializer/deserializer built directly on `Utf8JsonWriter` and `JsonDocument`. Produces camelCase JSON wire-compatible with LECE without ever touching `JsonSerializer`'s global metadata caches, guaranteeing clean collectible `AssemblyLoadContext` unloading. |
+| [`LiteWireCodec`](#litewirecodec) | `class` | `LocalExile.Client.ServerBridge.Lite` | Zero-dependency LECE binary wire codec covering `HostRuleset` (`0x02C9`/`0x02CA`, slot `0xA0`), `NMOD` envelopes, `NMCK` multi-frame chunking, chat fallback lines, and correlated RPC wrappers. |
+| [`LiteChunkReassembler`](#litechunkreassembler) | `class` | `LocalExile.Client.ServerBridge.Lite` | Per-client bounded, out-of-order-tolerant `NMCK` chunk reassembler used by `ServerBridgeLite<TClient>`. |
+| [`ServerBridgeLite<TClient>`](#serverbridgelitetclient) | `class` | `LocalExile.Client.ServerBridge.Lite` | Zero-dependency, collectible-ALC-safe thin LECE ServerBridge replacing ~300-line copy-pasted `NativeBridgeProtocol.cs` implementations in LocalExile server mods. Handles `HostRuleset 0xA0` (`0x02C9`/`0x02CA`) + `ChatFallback`, `NMOD` envelopes, transparent `NMCK` chunking (>65,535 B), cross-ALC `GatewayBus` handshake sharing/deduplication, zero-STJ-cache JSON, and typed `SendAsync`/`On`/`RequestAsync`/`OnRequest`. |
+| [`ServerBridgeLite`](#serverbridgelite) | `class` | `LocalExile.Client.ServerBridge.Lite` | Convenience factory helpers for creating `ServerBridgeLite<TClient>` instances. |
+| [`ServerBridgeLiteSource`](#serverbridgelitesource) | `class` | `LocalExile.Client.ServerBridge.Lite` | Source-distribution helper exporting the self-contained, zero-dependency `ServerBridgeLite.cs` single file so Roslyn/project LocalExile mods can embed it directly with zero DLL or NuGet deployment friction. |
 
 ## Namespace `LocalExile.Client.ServerBridge`
 
@@ -1409,6 +1466,107 @@ public static class PoeContentHash
 
 ---
 
+### `ServerBridgeChunkFrame`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeChunking.cs`
+
+Decoded single `NMCK` binary chunk frame used to transparently transport `NMOD` envelopes larger than the 3.29 client's 65,535-byte ruleset packet ceiling (or chat fallback line limits).
+
+```csharp
+public readonly record struct ServerBridgeChunkFrame(ushort Version, uint TransferId, ushort ChunkIndex, ushort TotalChunks, uint TotalBytes, ReadOnlyMemory<byte> Data)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ushort Version` | Chunk wire format version (currently `1`). |
+| `uint TransferId` | Sender-assigned non-zero transfer identifier grouping all chunks of one envelope. |
+| `ushort ChunkIndex` | Zero-based index of this chunk (`0 <= ChunkIndex < TotalChunks`). |
+| `ushort TotalChunks` | Total number of chunks in the transfer (`>= 1`). |
+| `uint TotalBytes` | Exact total byte length of the reassembled `NMOD` envelope. |
+| `ReadOnlyMemory<byte> Data` | Payload slice carried by this chunk. |
+
+---
+
+### `ServerBridgeChunkCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeChunking.cs`
+
+Binary and chat-fallback codec for `NMCK` multi-frame envelope chunking (LECE 1.6.0). Wire layout (22-byte big-endian header + payload): `[u32 magic="NMCK"][u16 version=1][u32 transferId][u16 chunkIndex][u16 totalChunks][u32 totalBytes][u32 chunkLen][byte[chunkLen]]`.
+
+```csharp
+public static class ServerBridgeChunkCodec
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const uint ChunkMagic = 0x4E4D434Bu` | 4-byte ASCII magic header (`NMCK`) identifying a chunked envelope frame. |
+| `public const ushort ChunkVersion = 1` | Current `NMCK` wire version. |
+| `public const int HeaderBytes = 22` | Fixed byte size of the `NMCK` binary header preceding chunk payload bytes. |
+| `public const int DefaultHostRulesetChunkPayloadBytes = 60_000` | Default maximum payload bytes carried per `HostRuleset` (`0x02C9`/`0x02CA`) chunk frame. |
+| `public const int DefaultChatFallbackChunkPayloadBytes = 1_200` | Default maximum raw payload bytes carried per `ChatFallback` chunk frame (fits under 2,048-char chat cap after Base64). |
+| `public const int MaxRulesetChunkPayloadBytes = Sdk.Protocol.MessageCodec.MaxRulesetPayloadBytes - HeaderBytes` | Maximum allowed payload bytes inside a single ruleset chunk frame (`65535 - 22 = 65513`). |
+| `public const int DefaultMaxReassembledBytes = 16 * 1024 * 1024` | Default maximum total reassembled envelope size (16 MiB) guarding against memory exhaustion. |
+| `public const string ServerChatChunkPrefix = "##NM chk "` | Server-to-client chat prefix carrying a Base64-encoded `NMCK` chunk frame. |
+| `public const string ClientChatChunkPrefix = "/nm chk "` | Client-to-server chat command prefix carrying a Base64-encoded `NMCK` chunk frame. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool IsChunkFrame(ReadOnlySpan<byte> frame)` | Returns `true` if `frame` starts with the 4-byte `NMCK` magic header. |
+| `public static byte[][] SplitEnvelopeBytes(ReadOnlySpan<byte> encodedEnvelope, uint transferId, int maxChunkPayloadBytes = DefaultHostRulesetChunkPayloadBytes)` | Splits a raw encoded `NMOD` envelope byte buffer into one or more `NMCK` binary chunk frames, each carrying at most `maxChunkPayloadBytes` payload bytes. |
+| `public static byte[] EncodeChunkFrame(uint transferId, ushort chunkIndex, ushort totalChunks, uint totalBytes, ReadOnlySpan<byte> chunkData)` | Encodes a single `NMCK` binary chunk frame. |
+| `public static bool TryDecodeChunkFrame(ReadOnlyMemory<byte> frame, out ServerBridgeChunkFrame chunk, int maxReassembledBytes = DefaultMaxReassembledBytes)` | Attempts to decode an `NMCK` binary chunk frame with strict bounds validation. |
+| `public static string EncodeServerChatChunk(ReadOnlySpan<byte> chunkFrame)` | Encodes an `NMCK` binary chunk frame into an S→C chat fallback line (`##NM chk <base64>`). |
+| `public static bool TryDecodeServerChatChunk(string chatLine, out byte[] chunkFrame)` | Attempts to decode an S→C chat fallback chunk line (`##NM chk <base64>`). |
+| `public static string EncodeClientChatChunk(ReadOnlySpan<byte> chunkFrame)` | Encodes an `NMCK` binary chunk frame into a C→S chat fallback command (`/nm chk <base64>`). |
+| `public static bool TryDecodeClientChatChunk(string commandLine, out byte[] chunkFrame)` | Attempts to decode a C→S chat fallback chunk command (`/nm chk <base64>`). |
+
+---
+
+### `ServerBridgeChunkReassembler`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeChunking.cs`
+
+Thread-safe, bounded, out-of-order-tolerant reassembler for incoming `NMCK` chunk frames scoped to one session. Guards against memory exhaustion via configurable max transfer size, concurrent transfer cap, and stale transfer expiration.
+
+```csharp
+public sealed class ServerBridgeChunkReassembler
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int DefaultMaxPendingTransfers = 32` | Default maximum number of concurrent incomplete chunked transfers tracked per session. |
+| `public static readonly TimeSpan DefaultTransferTimeout = TimeSpan.FromSeconds(30)` | Default time-to-live after which incomplete transfers are evicted. |
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public ServerBridgeChunkReassembler(int maxReassembledBytes = ServerBridgeChunkCodec.DefaultMaxReassembledBytes, int maxPendingTransfers = DefaultMaxPendingTransfers, TimeSpan? transferTimeout = null, Func<long>? utcTicksProvider = null)` | Creates a new `ServerBridgeChunkReassembler`. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int PendingTransferCount { get; }` | Number of incomplete transfers currently buffered. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool TryFeedChunk(ReadOnlyMemory<byte> rawFrame, out byte[]? completeEnvelopeBytes)` | Feeds a raw `NMCK` binary frame into the reassembler. Returns `true` if the frame was a valid chunk (whether still incomplete or now complete). When the final missing chunk arrives, `completeEnvelopeBytes` receives the reassembled `NMOD` bytes. |
+| `public int PruneExpired()` | Evicts any incomplete transfers older than the configured timeout. |
+| `public void Clear()` | Clears all buffered incomplete transfers. |
+
+---
+
 ### `IGatewayPacketSink`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeContracts.cs`
@@ -1516,6 +1674,9 @@ public sealed record ClientBridgeOptions
 | `public IReadOnlyList<string> RequiredMods { get; init; }` | Optional list of client mod ids requested by the server. |
 | `public string? ExpectedContentRowMapDigest { get; init; }` | Optional SHA-256 digest of the server's expected `content-row-map.json`. When configured (directly or via `ContentRowMap`), `ClientBridgeHost` verifies every incoming `ContentRowMapDigest` and raises `ContentRowMapDigestMismatch` rather than silently desyncing row IDs. |
 | `public ContentRowMap? ContentRowMap { get; init; }` | Optional server-loaded `ContentRowMap` whose `Digest` is used when `ExpectedContentRowMapDigest` is not explicitly set. |
+| `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `HostRuleset` when an encoded `NMOD` envelope exceeds `MaxRulesetPayloadBytes` (65,535 B). |
+| `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `ChatFallback`. |
+| `public int MaxReassembledEnvelopeBytes { get; init; }` | Maximum total reassembled byte length accepted for incoming chunked `NMCK` transfers (default 16 MiB). |
 | `public IReadOnlyList<string> ServerCapabilities { get; init; }` | Server capabilities advertised in `ServerHandshake`. |
 
 ---
@@ -1611,7 +1772,7 @@ public sealed class ServerUiWindowHandle
 Per-connection NativeMods session tracked by `ClientBridgeHost` on the LocalExile Gateway.
 
 ```csharp
-public interface IClientSession: IClientPhase1Session, IClientPhase2Session, IClientPhase4Session
+public interface IClientSession: IClientPhase1Session, IClientPhase2Session, IClientPhase4Session, IClientOverlaySession, IClientGameStateSession, IClientPhase5Session
 ```
 
 **Properties:**
@@ -1634,6 +1795,9 @@ public interface IClientSession: IClientPhase1Session, IClientPhase2Session, ICl
 | `IClientPhase1Session Phase1 { get; }` | Tier 1 `0.3.0` Phase 1 session facade (slots, HUD toasts, hotkeys, screen/hover queries). |
 | `IClientPhase2Session Phase2 { get; }` | Tier 1 `0.4.0` Phase 2 session facade (world entities, stats, area info, item filter, camera). |
 | `IClientPhase4Session Phase4 { get; }` | Tier 1 `1.2.0` Phase 4+5 session facade (tooltips, stash affinity, rich UI / ItemGrid, spatial/ex audio, client objects, u32 stacks, compact sockets). |
+| `IClientOverlaySession Overlay { get; }` | Tier 1 `1.6.0` Overlay session facade (remote declarative ImGui tabs, overlay visibility/state, screenshots, logs, control actions). |
+| `IClientGameStateSession GameState { get; }` | Tier 1 `1.6.0` Game-State session facade (inventories, stash tabs, deep item details, buffs, player identity, actor skills, terrain grid, passives, lifecycle events). |
+| `IClientPhase5Session Phase5 { get; }` | Tier 1 `1.6.0` Phase 5 gap-closing session facade (clipboard, chat, files, GEAL scripts, dynamic UI controls, local stats, audio, toasts, item filters, camera). |
 
 **Methods:**
 
@@ -1652,6 +1816,890 @@ public interface IClientSession: IClientPhase1Session, IClientPhase2Session, ICl
 | `Task FlushAsync(CancellationToken cancellationToken = default)` | Flushes any buffered outbound commands/messages on this session. |
 | `Task BatchAsync(Func<IClientSession, Task> action, CancellationToken cancellationToken = default)` | Executes `action` inside a session batch, flushing on success or discarding on exception. |
 | `Task BatchAsync(Func<IClientSession, CancellationToken, Task> action, CancellationToken cancellationToken = default)` | Executes `action` inside a session batch with cancellation, flushing on success or discarding on exception. |
+| `IServerModChannel GetChannel(string channelId)` | Returns a scoped `IServerModChannel` bound to `channelId` on this session. |
+| `Task<TResp> RequestAsync<TReq, TResp>(string channel, TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated request `TReq` on `channel` and awaits the matching `TResp` response within `timeout` (default 5 seconds). |
+| `Task<TResp> RequestAsync<TReq, TResp>(TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated request `TReq` on the host's default channel and awaits the matching `TResp` response within `timeout`. |
+| `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, TResp> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers a synchronous RPC handler on `channel` answering client-initiated `RequestAsync` calls. |
+| `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler on `channel` answering client-initiated `RequestAsync` calls. |
+| `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, CancellationToken, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler with cancellation support on `channel`. |
+
+---
+
+### `ClientInventoryItemSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Portable JSON snapshot of a single item residing inside a client inventory or stash container.
+
+```csharp
+public sealed record ClientInventoryItemSnapshot(uint ItemId, uint InventoryId, int GridX, int GridY, int Width, int Height, string MetadataPath, string BaseName, string? DisplayName = null, uint StackSize = 1, uint MaxStackSize = 1, ItemRarity Rarity = ItemRarity.Normal, bool IsIdentified = true, bool IsCorrupted = false, int ItemLevel = 0, int RequiredLevel = 0, uint ItemClassId = 0, int Quality = 0, int SocketCount = 0, bool IsAccountBound = false, uint BaseHash32 = 0, ulong EntityHandle = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint ItemId` | — |
+| `uint InventoryId` | — |
+| `int GridX` | — |
+| `int GridY` | — |
+| `int Width` | — |
+| `int Height` | — |
+| `string MetadataPath` | — |
+| `string BaseName` | — |
+| `string? DisplayName = null` | — |
+| `uint StackSize = 1` | — |
+| `uint MaxStackSize = 1` | — |
+| `ItemRarity Rarity = ItemRarity.Normal` | — |
+| `bool IsIdentified = true` | — |
+| `bool IsCorrupted = false` | — |
+| `int ItemLevel = 0` | — |
+| `int RequiredLevel = 0` | — |
+| `uint ItemClassId = 0` | — |
+| `int Quality = 0` | — |
+| `int SocketCount = 0` | — |
+| `bool IsAccountBound = false` | — |
+| `uint BaseHash32 = 0` | — |
+| `ulong EntityHandle = 0` | — |
+
+---
+
+### `ClientInventorySnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Portable snapshot of an entire client inventory grid (`InventoryId` + dimensions + contained items).
+
+```csharp
+public sealed record ClientInventorySnapshot(uint InventoryId, int Width, int Height, IReadOnlyList<ClientInventoryItemSnapshot> Items)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint InventoryId` | — |
+| `int Width` | — |
+| `int Height` | — |
+| `IReadOnlyList<ClientInventoryItemSnapshot> Items` | — |
+
+---
+
+### `ClientItemModEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Single mod entry (implicit, explicit, crafted, fractured, enchant, or scourge) inspected on an item.
+
+```csharp
+public sealed record ClientItemModEntry(string ModId, string DisplayName, IReadOnlyList<int> Values, int Tier = 0, bool IsPrefix = false, bool IsSuffix = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ModId` | — |
+| `string DisplayName` | — |
+| `IReadOnlyList<int> Values` | — |
+| `int Tier = 0` | — |
+| `bool IsPrefix = false` | — |
+| `bool IsSuffix = false` | — |
+
+---
+
+### `ClientSocketedGemInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of a skill or support gem socketed into an item.
+
+```csharp
+public sealed record ClientSocketedGemInfo(string MetadataPath, string BaseName, int Level = 1, int Quality = 0, uint Experience = 0, bool IsVaal = false, bool IsSupport = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string MetadataPath` | — |
+| `string BaseName` | — |
+| `int Level = 1` | — |
+| `int Quality = 0` | — |
+| `uint Experience = 0` | — |
+| `bool IsVaal = false` | — |
+| `bool IsSupport = false` | — |
+
+---
+
+### `ClientItemSocketInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Single item socket including its link group index, socket color code (`"R"`/`"G"`/`"B"`/`"W"`/`"A"`/`"D"`), and optional socketed gem.
+
+```csharp
+public sealed record ClientItemSocketInfo(int Group, string Color, ClientSocketedGemInfo? Gem = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Group` | — |
+| `string Color` | — |
+| `ClientSocketedGemInfo? Gem = null` | — |
+
+---
+
+### `ClientItemDetailsSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Deep item inspection snapshot covering all mod categories, rolled values, sockets/links/gems, quality, influences, flags, map tier, gem progression, and local defences/weapon damage.
+
+```csharp
+public sealed record ClientItemDetailsSnapshot(uint ItemId, uint InventoryId, int GridX, int GridY, int Width, int Height, string MetadataPath, string BaseName, string? DisplayName = null, ItemRarity Rarity = ItemRarity.Normal, bool IsIdentified = true, bool IsCorrupted = false, int ItemLevel = 0, int RequiredLevel = 0, uint ItemClassId = 0, uint StackSize = 1, uint MaxStackSize = 1, int Quality = 0, bool IsMirrored = false, bool IsSplit = false, bool IsSynthesised = false, bool IsFractured = false, bool IsFoil = false, bool IsAccountBound = false, IReadOnlyList<string>? Influences = null, IReadOnlyList<ClientItemModEntry>? ImplicitMods = null, IReadOnlyList<ClientItemModEntry>? ExplicitMods = null, IReadOnlyList<ClientItemModEntry>? CraftedMods = null, IReadOnlyList<ClientItemModEntry>? FracturedMods = null, IReadOnlyList<ClientItemModEntry>? EnchantMods = null, IReadOnlyList<ClientItemModEntry>? ScourgeMods = null, IReadOnlyList<ClientItemSocketInfo>? Sockets = null, int GemLevel = 0, uint GemExperience = 0, int MapTier = 0, int Armour = 0, int Evasion = 0, int EnergyShield = 0, int Ward = 0, int PhysicalDamageMin = 0, int PhysicalDamageMax = 0, float AttacksPerSecond = 0f, float CriticalStrikeChance = 0f)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint ItemId` | — |
+| `uint InventoryId` | — |
+| `int GridX` | — |
+| `int GridY` | — |
+| `int Width` | — |
+| `int Height` | — |
+| `string MetadataPath` | — |
+| `string BaseName` | — |
+| `string? DisplayName = null` | — |
+| `ItemRarity Rarity = ItemRarity.Normal` | — |
+| `bool IsIdentified = true` | — |
+| `bool IsCorrupted = false` | — |
+| `int ItemLevel = 0` | — |
+| `int RequiredLevel = 0` | — |
+| `uint ItemClassId = 0` | — |
+| `uint StackSize = 1` | — |
+| `uint MaxStackSize = 1` | — |
+| `int Quality = 0` | — |
+| `bool IsMirrored = false` | — |
+| `bool IsSplit = false` | — |
+| `bool IsSynthesised = false` | — |
+| `bool IsFractured = false` | — |
+| `bool IsFoil = false` | — |
+| `bool IsAccountBound = false` | — |
+| `IReadOnlyList<string>? Influences = null` | — |
+| `IReadOnlyList<ClientItemModEntry>? ImplicitMods = null` | — |
+| `IReadOnlyList<ClientItemModEntry>? ExplicitMods = null` | — |
+| `IReadOnlyList<ClientItemModEntry>? CraftedMods = null` | — |
+| `IReadOnlyList<ClientItemModEntry>? FracturedMods = null` | — |
+| `IReadOnlyList<ClientItemModEntry>? EnchantMods = null` | — |
+| `IReadOnlyList<ClientItemModEntry>? ScourgeMods = null` | — |
+| `IReadOnlyList<ClientItemSocketInfo>? Sockets = null` | — |
+| `int GemLevel = 0` | — |
+| `uint GemExperience = 0` | — |
+| `int MapTier = 0` | — |
+| `int Armour = 0` | — |
+| `int Evasion = 0` | — |
+| `int EnergyShield = 0` | — |
+| `int Ward = 0` | — |
+| `int PhysicalDamageMin = 0` | — |
+| `int PhysicalDamageMax = 0` | — |
+| `float AttacksPerSecond = 0f` | — |
+| `float CriticalStrikeChance = 0f` | — |
+
+---
+
+### `ClientBuffSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of an active buff, debuff, or flask effect on a live world entity.
+
+```csharp
+public sealed record ClientBuffSnapshot(string BuffId, string DisplayName, int Stacks = 0, int Charges = 0, float Duration = 0f, float TimeLeft = 0f, uint SourceEntityId = 0, bool IsDebuff = false, bool IsFlask = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string BuffId` | — |
+| `string DisplayName` | — |
+| `int Stacks = 0` | — |
+| `int Charges = 0` | — |
+| `float Duration = 0f` | — |
+| `float TimeLeft = 0f` | — |
+| `uint SourceEntityId = 0` | — |
+| `bool IsDebuff = false` | — |
+| `bool IsFlask = false` | — |
+
+---
+
+### `ClientPlayerIdentitySnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of a player entity's character identity, class/ascendancy, level/experience, death state, and loot allocation key.
+
+```csharp
+public sealed record ClientPlayerIdentitySnapshot(uint EntityId, string CharacterName, int ClassId, string ClassName, int AscendancyId = 0, string AscendancyName = "", int Level = 1, ulong Experience = 0, bool IsDead = false, uint AllocationKey = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string CharacterName` | — |
+| `int ClassId` | — |
+| `string ClassName` | — |
+| `int AscendancyId = 0` | — |
+| `string AscendancyName = ""` | — |
+| `int Level = 1` | — |
+| `ulong Experience = 0` | — |
+| `bool IsDead = false` | — |
+| `uint AllocationKey = 0` | — |
+
+---
+
+### `ClientActorSkillInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of a single active skill entry on an `Actor` component.
+
+```csharp
+public sealed record ClientActorSkillInfo(ushort SkillId, string InternalName, string DisplayName, bool IsOnCooldown = false, float CooldownRemaining = 0f, int UsesRemaining = 0, int MaxUses = 0, int VaalSouls = 0, int VaalSoulsRequired = 0, int ManaCost = 0, bool CanBeUsed = true)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ushort SkillId` | — |
+| `string InternalName` | — |
+| `string DisplayName` | — |
+| `bool IsOnCooldown = false` | — |
+| `float CooldownRemaining = 0f` | — |
+| `int UsesRemaining = 0` | — |
+| `int MaxUses = 0` | — |
+| `int VaalSouls = 0` | — |
+| `int VaalSoulsRequired = 0` | — |
+| `int ManaCost = 0` | — |
+| `bool CanBeUsed = true` | — |
+
+---
+
+### `ClientActorSkillsSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of an entity's `Actor` component (current action/animation, active skills, and deployed objects).
+
+```csharp
+public sealed record ClientActorSkillsSnapshot(uint EntityId, int CurrentActionId, uint TargetEntityId, string CurrentAnimation, IReadOnlyList<ClientActorSkillInfo> Skills, IReadOnlyList<uint> DeployedObjectIds)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `int CurrentActionId` | — |
+| `uint TargetEntityId` | — |
+| `string CurrentAnimation` | — |
+| `IReadOnlyList<ClientActorSkillInfo> Skills` | — |
+| `IReadOnlyList<uint> DeployedObjectIds` | — |
+
+---
+
+### `ClientMinimapIconSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of an entity's minimap icon marker in tile coordinates.
+
+```csharp
+public sealed record ClientMinimapIconSnapshot(uint EntityId, string IconName, int GridX, int GridY, bool IsVisible = true, bool IsHide = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string IconName` | — |
+| `int GridX` | — |
+| `int GridY` | — |
+| `bool IsVisible = true` | — |
+| `bool IsHide = false` | — |
+
+---
+
+### `ClientTerrainGridSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of the active area's terrain walkability grid and minimap icons. Large walkability grids transparently traverse `NMCK` multi-frame chunking.
+
+```csharp
+public sealed record ClientTerrainGridSnapshot(string AreaId, uint TileHash, int Width, int Height, byte[] WalkabilityBytes, IReadOnlyList<ClientMinimapIconSnapshot> MinimapIcons)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string AreaId` | — |
+| `uint TileHash` | — |
+| `int Width` | — |
+| `int Height` | — |
+| `byte[] WalkabilityBytes` | — |
+| `IReadOnlyList<ClientMinimapIconSnapshot> MinimapIcons` | — |
+
+---
+
+### `ClientPassiveTreeSnapshot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Snapshot of allocated passive skill tree or Atlas passive tree node IDs.
+
+```csharp
+public sealed record ClientPassiveTreeSnapshot(bool IsAtlasTree, IReadOnlyList<ushort> AllocatedNodeIds, int UnspentPoints = 0, int AscendancyPoints = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool IsAtlasTree` | — |
+| `IReadOnlyList<ushort> AllocatedNodeIds` | — |
+| `int UnspentPoints = 0` | — |
+| `int AscendancyPoints = 0` | — |
+
+---
+
+### `ClientPlayerDiedEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Opt-in lifecycle event payload emitted when the local player dies in an active area.
+
+```csharp
+public sealed record ClientPlayerDiedEvent(uint EntityId, string AreaId, WorldPosition3D Position, string? KillerName = null, uint KillerEntityId = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string AreaId` | — |
+| `WorldPosition3D Position` | — |
+| `string? KillerName = null` | — |
+| `uint KillerEntityId = 0` | — |
+
+---
+
+### `ClientPlayerRespawnedEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Opt-in lifecycle event payload emitted when the local player respawns.
+
+```csharp
+public sealed record ClientPlayerRespawnedEvent(uint EntityId, string AreaId, WorldPosition3D Position)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `string AreaId` | — |
+| `WorldPosition3D Position` | — |
+
+---
+
+### `ClientEntityRemovedEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Opt-in lifecycle event payload emitted when a world entity is removed from `EntityManager`.
+
+```csharp
+public sealed record ClientEntityRemovedEvent(uint EntityId, WorldEntityKind Kind = WorldEntityKind.None, string? MetadataPath = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint EntityId` | — |
+| `WorldEntityKind Kind = WorldEntityKind.None` | — |
+| `string? MetadataPath = null` | — |
+
+---
+
+### `IClientGameStateSession`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeGameState.cs`
+
+Tier 1 `ServerBridge 1.6.0` Game-State session surface providing remote queries for inventories, stash tabs, deep item details, active buffs, player identity, actor skills, terrain walkability grids, allocated passives/Atlas tree, hovered world entity, panel dismissal, and opt-in ref-counted player/entity lifecycle events.
+
+```csharp
+public interface IClientGameStateSession
+```
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `Task<IReadOnlyList<StashTabInfo >> QueryStashTabsAsync(bool includeGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<StashTabInfo >> ([]); Task<bool> SelectStashTabAsync(int tabIndex, bool isGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(false); Task<ClientItemDetailsSnapshot?> QueryItemDetailsAsync(uint inventoryId, uint itemId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientItemDetailsSnapshot?>(null); Task<IReadOnlyList<ClientBuffSnapshot >> QueryEntityBuffsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ClientBuffSnapshot >> ([]); Task<ClientPlayerIdentitySnapshot?> QueryPlayerIdentityAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientPlayerIdentitySnapshot?>(null); Task<ClientActorSkillsSnapshot?> QueryActorSkillsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientActorSkillsSnapshot?>(null); Task<ClientTerrainGridSnapshot?> QueryTerrainGridAsync(bool includeMinimapIcons = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientTerrainGridSnapshot?>(null); Task<ClientPassiveTreeSnapshot> QueryAllocatedPassivesAsync(bool atlasTree = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(new ClientPassiveTreeSnapshot(atlasTree, [])); Task<ClientWorldEntitySnapshot?> QueryHoveredWorldEntityAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientWorldEntitySnapshot?>(null); Task CloseAllPanelsAsync(CancellationToken cancellationToken = default) => Task.CompletedTask; event Action<IClientSession, ClientPlayerDiedEvent>? PlayerDied { add { } remove { } } event Action<IClientSession, ClientPlayerRespawnedEvent>? PlayerRespawned { add { } remove { } } event Action<IClientSession, ClientWorldEntitySnapshot>? EntitySpawned { add { } remove { } } event Action<IClientSession, ClientEntityRemovedEvent>? EntityRemoved { add { } remove { } } Task<IDisposable> OnPlayerDiedAsync(Action<IClientSession, ClientPlayerDiedEvent> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerRespawnedAsync(Action<IClientSession, ClientPlayerRespawnedEvent> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntitySpawnedAsync(Action<IClientSession, ClientWorldEntitySnapshot> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntityRemovedAsync(Action<IClientSession, ClientEntityRemovedEvent> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance);` | Queries all stash tabs visible to the client (personal, and optionally guild). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `Task<ClientInventorySnapshot> QueryInventoryItemsAsync(uint inventoryId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all items inside inventory `inventoryId` on the client. |
+
+---
+
+### `ServerOverlayElementKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Discriminator identifying the declarative Dear ImGui / ImPlot widget rendered inside a server-pushed overlay tab.
+
+```csharp
+public enum ServerOverlayElementKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Text = 0` | Plain unformatted text line. |
+| `TextColored = 1` | Colored text line using `ColorAbgr`. |
+| `TextWrapped = 2` | Word-wrapped text block with optional color. |
+| `TextDisabled = 3` | Secondary muted text line. |
+| `BulletText = 4` | Bulleted text item. |
+| `Separator = 5` | Horizontal divider line. |
+| `SeparatorText = 6` | Labeled horizontal section divider. |
+| `Spacing = 7` | Vertical spacing gap. |
+| `SameLine = 8` | Places the following widget on the same horizontal line. |
+| `ProgressBar = 9` | Progress bar (`FloatValue` in `0..1`). |
+| `BadgeChip = 10` | Compact rounded badge chip. |
+| `Button = 11` | Interactive push button emitting `"Clicked"` widget events. |
+| `SmallButton = 12` | Compact inline button emitting `"Clicked"` widget events. |
+| `Checkbox = 13` | Interactive checkbox emitting `"Changed"` widget events with `BoolValue`. |
+| `SliderFloat = 14` | Interactive float slider emitting `"Changed"` widget events with `FloatValue`. |
+| `SliderInt = 15` | Interactive integer slider emitting `"Changed"` widget events with `IntValue`. |
+| `InputText = 16` | Interactive UTF-8 text box emitting `"Changed"` or `"Submitted"` widget events. |
+| `Combo = 17` | Interactive dropdown combo box emitting `"Selected"` widget events with `IntValue`. |
+| `Selectable = 18` | Interactive selectable row emitting `"Clicked"` widget events. |
+| `CollapsingHeader = 19` | Collapsible section header containing nested `Children`. |
+| `Group = 20` | Horizontal/vertical layout group containing nested `Children`. |
+| `Table = 21` | Structured ImGui table described by `Table`. |
+| `Plot = 22` | Interactive ImPlot chart described by `Plot`. |
+| `Canvas = 23` | Clipped DrawList canvas described by `Canvas`. |
+
+---
+
+### `ServerOverlayPlotSeriesKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Series plot kind rendered inside a declarative `ServerOverlayPlotData`.
+
+```csharp
+public enum ServerOverlayPlotSeriesKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Line = 0` | Line series (uniformly spaced `Values` or paired `Xs`/`Ys`). |
+| `Bars = 1` | Vertical bar series. |
+| `Scatter = 2` | Scatter point series. |
+| `HorizontalLine = 3` | Horizontal threshold reference line at `YValue`. |
+
+---
+
+### `ServerOverlayDrawPrimitiveKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+2D draw primitive kind rendered inside a declarative `ServerOverlayCanvasData`.
+
+```csharp
+public enum ServerOverlayDrawPrimitiveKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Line = 0` | Line segment from `(X0, Y0)` to `(X1, Y1)`. |
+| `Rect = 1` | Axis-aligned rectangle between `(X0, Y0)` and `(X1, Y1)`. |
+| `Circle = 2` | Circle centered at `(X0, Y0)` with radius `Radius`. |
+| `Triangle = 3` | Triangle through `(X0, Y0)`, `(X1, Y1)`, and `(X2, Y2)`. |
+| `Text = 4` | Text string anchored at `(X0, Y0)`. |
+| `Polyline = 5` | Multi-segment polyline connecting `Points`. |
+
+---
+
+### `ServerOverlayTableData`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Structured table specification for a declarative remote overlay element.
+
+```csharp
+public sealed record ServerOverlayTableData(string Id, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<string >> Rows, OverlayTableFlags Flags = OverlayTableFlags.DataTable)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | ImGui table identifier. |
+| `IReadOnlyList<string> Columns` | Ordered column header captions. |
+| `IReadOnlyList<IReadOnlyList<string >> Rows, OverlayTableFlags Flags = OverlayTableFlags.DataTable` | — |
+
+---
+
+### `ServerOverlayPlotSeries`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Single data series inside a declarative remote ImPlot chart.
+
+```csharp
+public sealed record ServerOverlayPlotSeries(ServerOverlayPlotSeriesKind Kind, string Label, uint ColorAbgr, IReadOnlyList<float>? Values = null, IReadOnlyList<float>? Xs = null, IReadOnlyList<float>? Ys = null, bool Shaded = false, float XStart = 0f, float XStep = 1f, double YValue = 0.0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ServerOverlayPlotSeriesKind Kind` | Plot series kind. |
+| `string Label` | Legend label. |
+| `uint ColorAbgr` | Packed ABGR color (`Rgba`). |
+| `IReadOnlyList<float>? Values = null` | Evenly spaced Y values (for `Line` / `Bars`). |
+| `IReadOnlyList<float>? Xs = null` | Optional explicit X coordinates paired with `Ys`. |
+| `IReadOnlyList<float>? Ys = null` | Optional explicit Y coordinates paired with `Xs`. |
+| `bool Shaded = false` | Whether to draw shaded fill beneath a line series. |
+| `float XStart = 0f` | Starting X coordinate when using `Values`. |
+| `float XStep = 1f` | Step increment between samples when using `Values`. |
+| `double YValue = 0.0` | Constant Y threshold when `Kind` is `HorizontalLine`. |
+
+---
+
+### `ServerOverlayPlotData`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Declarative ImPlot chart descriptor rendered in a remote overlay tab.
+
+```csharp
+public sealed record ServerOverlayPlotData(string Title, IReadOnlyList<ServerOverlayPlotSeries> Series, float Width = - 1f, float Height = 160f, string? XLabel = null, string? YLabel = null, bool AutoFit = true, double YMin = 0.0, double YMax = 0.0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Title` | Chart title. |
+| `IReadOnlyList<ServerOverlayPlotSeries> Series` | Ordered plotted series. |
+| `float Width = - 1f` | Chart width in pixels (`-1` fills available width). |
+| `float Height = 160f` | Chart height in pixels. |
+| `string? XLabel = null` | Optional X-axis caption. |
+| `string? YLabel = null` | Optional Y-axis caption. |
+| `bool AutoFit = true` | Whether axes auto-fit data each frame. |
+| `double YMin = 0.0` | Minimum Y-axis bound when `AutoFit` is `false`. |
+| `double YMax = 0.0` | Maximum Y-axis bound when `AutoFit` is `false`. |
+
+---
+
+### `ServerOverlayPoint2D`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+2D coordinate pair used in polyline canvas draw primitives.
+
+```csharp
+public readonly record struct ServerOverlayPoint2D(float X, float Y)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float X` | Canvas-local X coordinate. |
+| `float Y` | Canvas-local Y coordinate. |
+
+---
+
+### `ServerOverlayDrawPrimitive`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Single 2D vector draw primitive rendered inside a declarative remote canvas.
+
+```csharp
+public sealed record ServerOverlayDrawPrimitive(ServerOverlayDrawPrimitiveKind Kind, float X0 = 0f, float Y0 = 0f, float X1 = 0f, float Y1 = 0f, float X2 = 0f, float Y2 = 0f, float Radius = 0f, uint ColorAbgr = 0xFFFFFFFFu, bool Filled = false, float Thickness = 1f, string? Text = null, IReadOnlyList<ServerOverlayPoint2D>? Points = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ServerOverlayDrawPrimitiveKind Kind` | — |
+| `float X0 = 0f` | — |
+| `float Y0 = 0f` | — |
+| `float X1 = 0f` | — |
+| `float Y1 = 0f` | — |
+| `float X2 = 0f` | — |
+| `float Y2 = 0f` | — |
+| `float Radius = 0f` | — |
+| `uint ColorAbgr = 0xFFFFFFFFu` | — |
+| `bool Filled = false` | — |
+| `float Thickness = 1f` | — |
+| `string? Text = null` | — |
+| `IReadOnlyList<ServerOverlayPoint2D>? Points = null` | — |
+
+---
+
+### `ServerOverlayCanvasData`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Declarative DrawList canvas descriptor rendered in a remote overlay tab.
+
+```csharp
+public sealed record ServerOverlayCanvasData(string Id, float Width, float Height, uint BackgroundAbgr, IReadOnlyList<ServerOverlayDrawPrimitive> Primitives)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | ImGui canvas identifier. |
+| `float Width` | Canvas width in pixels. |
+| `float Height` | Canvas height in pixels. |
+| `uint BackgroundAbgr` | Packed ABGR backdrop color. |
+| `IReadOnlyList<ServerOverlayDrawPrimitive> Primitives` | Ordered 2D draw primitives. |
+
+---
+
+### `ServerOverlayElement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Flat, non-polymorphic, collectible-ALC-safe declarative ImGui/ImPlot element node pushed by a server mod into a client Mod-Tab Hub tab.
+
+```csharp
+public sealed record ServerOverlayElement(ServerOverlayElementKind Kind, string? Id = null, string? Label = null, string? Text = null, uint? ColorAbgr = null, uint? BackgroundAbgr = null, float Width = 0f, float Height = 0f, bool BoolValue = false, int IntValue = 0, float FloatValue = 0f, float MinFloat = 0f, float MaxFloat = 1f, int MinInt = 0, int MaxInt = 100, IReadOnlyList<string>? Items = null, ServerOverlayTableData? Table = null, ServerOverlayPlotData? Plot = null, ServerOverlayCanvasData? Canvas = null, IReadOnlyList<ServerOverlayElement>? Children = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ServerOverlayElementKind Kind` | — |
+| `string? Id = null` | — |
+| `string? Label = null` | — |
+| `string? Text = null` | — |
+| `uint? ColorAbgr = null` | — |
+| `uint? BackgroundAbgr = null` | — |
+| `float Width = 0f` | — |
+| `float Height = 0f` | — |
+| `bool BoolValue = false` | — |
+| `int IntValue = 0` | — |
+| `float FloatValue = 0f` | — |
+| `float MinFloat = 0f` | — |
+| `float MaxFloat = 1f` | — |
+| `int MinInt = 0` | — |
+| `int MaxInt = 100` | — |
+| `IReadOnlyList<string>? Items = null` | — |
+| `ServerOverlayTableData? Table = null` | — |
+| `ServerOverlayPlotData? Plot = null` | — |
+| `ServerOverlayCanvasData? Canvas = null` | — |
+| `IReadOnlyList<ServerOverlayElement>? Children = null` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static ServerOverlayElement CreateText(string text)` | Creates a plain text element. |
+| `public static ServerOverlayElement CreateTextColored(uint abgr, string text)` | Creates a colored text element. |
+| `public static ServerOverlayElement CreateSeparatorText(string label)` | Creates a labeled section separator. |
+| `public static ServerOverlayElement CreateBadge(string label, uint backgroundAbgr, uint foregroundAbgr)` | Creates a rounded status badge chip. |
+| `public static ServerOverlayElement CreateProgressBar(float fraction, string? overlayText = null, float width = - 1f, float height = 0f)` | Creates a progress bar element (`fraction` in `0..1`). |
+| `public static ServerOverlayElement CreateButton(string id, string label, float width = 0f, float height = 0f)` | Creates an interactive push button. |
+| `public static ServerOverlayElement CreateCheckbox(string id, string label, bool isChecked)` | Creates an interactive checkbox. |
+| `public static ServerOverlayElement CreateSliderFloat(string id, string label, float value, float min, float max)` | Creates an interactive float slider. |
+| `public static ServerOverlayElement CreateSliderInt(string id, string label, int value, int min, int max)` | Creates an interactive integer slider. |
+| `public static ServerOverlayElement CreateInputText(string id, string label, string value, string? hint = null)` | Creates an interactive text input box. |
+| `public static ServerOverlayElement CreateCombo(string id, string label, int selectedIndex, IReadOnlyList<string> items)` | Creates an interactive dropdown combo box. |
+| `public static ServerOverlayElement CreateTable(ServerOverlayTableData table)` | Creates a structured ImGui data table. |
+| `public static ServerOverlayElement CreatePlot(ServerOverlayPlotData plot)` | Creates an ImPlot chart element. |
+| `public static ServerOverlayElement CreateCanvas(ServerOverlayCanvasData canvas)` | Creates a 2D DrawList canvas element. |
+
+---
+
+### `ServerOverlayTab`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Descriptor and initial declarative widget tree for registering a server-owned Dear ImGui tab inside the client Mod-Tab Hub via `RegisterOverlayTabAsync`.
+
+```csharp
+public sealed record ServerOverlayTab(string Id, string Label, string Group = "MODS", int Order = 100, string? Summary = null, IReadOnlyList<ServerOverlayElement>? Elements = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | Unique tab identifier. |
+| `string Label` | Display label shown in the Mod-Tab Hub sidebar. |
+| `string Group = "MODS"` | Sidebar group heading (defaults to `"MODS"`). |
+| `int Order = 100` | Sort priority within `Group`. |
+| `string? Summary = null` | Optional short subtitle/summary. |
+| `IReadOnlyList<ServerOverlayElement>? Elements = null` | Initial declarative widget/table/plot/canvas tree rendered inside the tab. |
+
+---
+
+### `ClientOverlayWidgetEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Event payload emitted by the client when a user interacts with a declarative widget inside a server-registered overlay tab.
+
+```csharp
+public sealed record ClientOverlayWidgetEvent(string TabId, string ElementId, string EventKind, bool? BoolValue = null, int? IntValue = null, float? FloatValue = null, string? StringValue = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string TabId` | Owning overlay tab identifier. |
+| `string ElementId` | Widget element identifier. |
+| `string EventKind` | Interaction kind (for example `"Clicked"`, `"Changed"`, `"Submitted"`, `"Selected"`). |
+| `bool? BoolValue = null` | Optional boolean value (for checkboxes). |
+| `int? IntValue = null` | Optional integer value (for sliders, combos). |
+| `float? FloatValue = null` | Optional float value (for float sliders). |
+| `string? StringValue = null` | Optional string value (for text inputs). |
+
+---
+
+### `ClientScreenshotResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Result of capturing a client backbuffer screenshot over Tier 1 ServerBridge. Large PNG payloads transparently traverse `NMCK` multi-frame chunking.
+
+```csharp
+public sealed record ClientScreenshotResult(bool Succeeded, byte[]? PngBytes = null, string? Error = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool Succeeded` | `true` if a PNG frame was captured. |
+| `byte[]? PngBytes = null` | Encoded PNG image bytes when `Succeeded` is `true`; otherwise `null`. |
+| `string? Error = null` | Optional diagnostic error message when capture failed or timed out. |
+
+---
+
+### `ClientControlActionResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Result of invoking a named client playtest control action registered via `IOverlayService.RegisterControlAction(string, Func<string?, string>)`.
+
+```csharp
+public sealed record ClientControlActionResult(bool Found, string ResponseJson = "", string? Error = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool Found` | `true` if the named control action existed on the client. |
+| `string ResponseJson = ""` | JSON string returned by the control action handler. |
+| `string? Error = null` | Optional error message if invocation failed. |
+
+---
+
+### `ServerOverlayTabHandle`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Ergonomic handle representing a server-registered declarative Dear ImGui tab in the client Mod-Tab Hub. Disposing unregisters the tab from the client and releases bound widget event subscriptions.
+
+```csharp
+public sealed class ServerOverlayTabHandle: IAsyncDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string TabId { get; }` | Unique overlay tab identifier. |
+| `public string Label { get; }` | Sidebar display label. |
+| `public bool IsRegistered { get; }` | Whether this tab is still registered. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public Task UpdateContentAsync(IReadOnlyList<ServerOverlayElement> elements, CancellationToken cancellationToken = default)` | Replaces the declarative widget tree rendered inside this tab. |
+| `public async Task<IDisposable> OnWidgetEventAsync(string elementId, Action<IClientSession, ClientOverlayWidgetEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to interaction events from `elementId` inside this tab. |
+| `public async Task<IDisposable> OnWidgetEventAsync(string elementId, Func<IClientSession, ClientOverlayWidgetEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to interaction events from `elementId` inside this tab. |
+| `public async Task UnregisterAsync(CancellationToken cancellationToken = default)` | Unregisters this overlay tab from the client host and disposes bound subscriptions. |
+| `public async ValueTask DisposeAsync()` | — |
+
+---
+
+### `IClientOverlaySession`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeOverlay.cs`
+
+Tier 1 `ServerBridge 1.6.0` Overlay session surface allowing server-only mods to drive the client's Dear ImGui + ImPlot Mod-Tab Hub (declarative tabs, widgets, tables, plots, canvases), toggle overlay visibility, inspect overlay telemetry, capture backbuffer PNG screenshots, read unified host logs, and invoke loopback control actions.
+
+```csharp
+public interface IClientOverlaySession
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `Task<IReadOnlyList<OverlayLogEntry >> QueryRecentLogsAsync(int maxCount = 500, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<OverlayLogEntry >> ([]); Task<ClientControlActionResult> InvokeControlActionAsync(string actionName, string? requestJson = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(new ClientControlActionResult(false, string.Empty, "Not supported."));` | Queries up to `maxCount` recent unified native + managed host log entries. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `Task<ServerOverlayTabHandle> RegisterOverlayTabAsync(ServerOverlayTab tab, CancellationToken cancellationToken = default)` | Registers (or replaces) a declarative remote Dear ImGui tab in the client Mod-Tab Hub. |
+| `Task UpdateOverlayTabContentAsync(string tabId, IReadOnlyList<ServerOverlayElement> elements, CancellationToken cancellationToken = default)` | Updates the declarative widget/table/plot/canvas tree of a previously registered remote overlay tab. |
+| `Task UnregisterOverlayTabAsync(string tabId, CancellationToken cancellationToken = default)` | Unregisters a previously registered remote overlay tab from the client Mod-Tab Hub. |
+| `Task<IDisposable> OnOverlayWidgetEventAsync(string tabId, string elementId, Action<IClientSession, ClientOverlayWidgetEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to interactive widget events from a remote overlay tab (pass `"*"` for all elements). |
+| `Task<IDisposable> OnOverlayWidgetEventAsync(string tabId, string elementId, Func<IClientSession, ClientOverlayWidgetEvent, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to interactive widget events from a remote overlay tab. |
+| `Task<IDisposable> OnOverlayWidgetEventAsync(string tabId, string elementId, Func<IClientSession, ClientOverlayWidgetEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to interactive widget events from a remote overlay tab. |
+| `Task SetOverlayVisibleAsync(bool visible, CancellationToken cancellationToken = default)` | Shows or hides the client's Dear ImGui overlay shell. |
+| `Task<OverlayState> QueryOverlayStateAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the client's current `OverlayState` snapshot. |
+| `Task<ClientScreenshotResult> CaptureScreenshotAsync(bool includeOverlay = true, int timeoutMs = 3000, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Requests a client backbuffer PNG screenshot (transparently chunked over `NMCK` when > 65,535 bytes). |
 
 ---
 
@@ -2024,6 +3072,297 @@ public interface IClientPhase4Session
 
 ---
 
+### `ServerChatFilterRule`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Declarative server-pushed client S→C chat filter rule evaluated inside `RegisterInterceptor`.
+
+```csharp
+public sealed record ServerChatFilterRule(string Id, string? SenderContains = null, string? TextContains = null, string? RegexPattern = null, bool Suppress = true, bool ForwardToServer = false, bool IgnoreCase = true)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | Unique rule identifier (re-registering replaces the existing rule). |
+| `string? SenderContains = null` | Optional sender substring filter. |
+| `string? TextContains = null` | Optional chat text substring filter. |
+| `string? RegexPattern = null` | Optional regular expression matched against the chat text. |
+| `bool Suppress = true` | When `true`, hides matching messages from PoE's chat box. |
+| `bool ForwardToServer = false` | When `true`, forwards matching messages back via `ChatMessageMatched`. |
+| `bool IgnoreCase = true` | When `true`, performs case-insensitive matching. |
+
+---
+
+### `ClientChatMessageMatchedEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Event payload emitted when an incoming client chat message matches a server-registered `ServerChatFilterRule` with `ForwardToServer` enabled.
+
+```csharp
+public sealed record ClientChatMessageMatchedEvent(string FilterId, string Sender, string Text, bool Suppressed)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string FilterId` | — |
+| `string Sender` | — |
+| `string Text` | — |
+| `bool Suppressed` | — |
+
+---
+
+### `ServerChatFilterHandle`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Ergonomic handle representing a server-registered client chat filter rule. Disposing removes the filter from the client host and disposes bound callbacks.
+
+```csharp
+public sealed class ServerChatFilterHandle: IAsyncDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Id { get; }` | Unique filter rule identifier. |
+| `public bool IsRegistered { get; }` | Whether this filter is still registered. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public async Task<IDisposable> OnMatchedAsync(Action<IClientSession, ClientChatMessageMatchedEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to forwarded chat matches for this filter. |
+| `public async Task RemoveAsync(CancellationToken cancellationToken = default)` | Removes this chat filter from the client host. |
+| `public async ValueTask DisposeAsync()` | — |
+
+---
+
+### `ServerVirtualFileHandle`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Ergonomic handle representing a server-registered virtual text file overlay on the client. Disposing removes the virtual file registration from the client host.
+
+```csharp
+public sealed class ServerVirtualFileHandle: IAsyncDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string VirtualPath { get; }` | Normalized virtual game path. |
+| `public bool IsRegistered { get; }` | Whether this virtual file registration is still active. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public async Task RemoveAsync(CancellationToken cancellationToken = default)` | Removes this virtual file overlay from the client host. |
+| `public async ValueTask DisposeAsync()` | — |
+
+---
+
+### `ClientGameFileReadResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Result of reading a stock or overlaid game file from the client via `ReadStockGameFileAsync`. Large payloads transparently traverse `NMCK` multi-frame chunking.
+
+```csharp
+public sealed record ClientGameFileReadResult(bool Found, string VirtualPath, string? Text = null, byte[]? RawBytes = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool Found` | — |
+| `string VirtualPath` | — |
+| `string? Text = null` | — |
+| `byte[]? RawBytes = null` | — |
+
+---
+
+### `ClientGealValue`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+JSON-serializable wire projection of `GealValue` (whose SDK constructor is private). Ensures lossless JSON serialization and deserialization across all codecs.
+
+```csharp
+public sealed record ClientGealValue(GealValueKind Kind, long IntValue = 0, float FloatValue = 0f, bool BoolValue = false, string? StringValue = null, uint ObjectIdValue = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealValueKind Kind` | — |
+| `long IntValue = 0` | — |
+| `float FloatValue = 0f` | — |
+| `bool BoolValue = false` | — |
+| `string? StringValue = null` | — |
+| `uint ObjectIdValue = 0` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static ClientGealValue FromGealValue(GealValue value)` | Converts an SDK `GealValue` to a wire-serializable `ClientGealValue`. |
+| `public GealValue ToGealValue()` | Converts this wire value back into an SDK `GealValue`. |
+
+---
+
+### `ClientItemFilterEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Descriptor for an installed item filter returned by `ListItemFiltersAsync`.
+
+```csharp
+public sealed record ClientItemFilterEntry(string Name, string Path, bool IsActive = false, bool IsOnline = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `string Path` | — |
+| `bool IsActive = false` | — |
+| `bool IsOnline = false` | — |
+
+---
+
+### `ClientScreenToWorldResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Result of raycasting/unprojecting a 2D client screen coordinate into 3D world and grid space.
+
+```csharp
+public sealed record ClientScreenToWorldResult(bool Hit, WorldPosition3D WorldPosition, int GridX = 0, int GridY = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool Hit` | — |
+| `WorldPosition3D WorldPosition` | — |
+| `int GridX = 0` | — |
+| `int GridY = 0` | — |
+
+---
+
+### `IClientPhase5Session`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgePhase5.cs`
+
+Tier 1 `ServerBridge 1.6.0` Phase 5 gap-closing session surface providing full server-side parity for Clipboard, Chat, File Overlays, GEAL Scripts, Dynamic UI Controls, Local Stats, Audio Channel Control, Toast Dismissal/Clearing, Item Filter Listing/Selection, and Camera Rotation / ScreenToWorld raycasting.
+
+```csharp
+public interface IClientPhase5Session
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `Task<IReadOnlyList<string >> QueryGealBuiltinsAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string >> ([]); Task CreateControlAsync(string windowId, string parentControlPath, UiControlKind kind, string controlId, string? initialText = null, string? texturePath = null, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetControlPositionAsync(string windowId, string controlPath, float x, float y, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetControlSizeAsync(string windowId, string controlPath, float width, float height, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetControlEnabledAsync(string windowId, string controlPath, bool enabled, CancellationToken cancellationToken = default) => Task.CompletedTask; Task DestroyControlAsync(string windowId, string controlPath, CancellationToken cancellationToken = default) => Task.CompletedTask; Task AddComboBoxItemAsync(string windowId, string controlPath, string text, bool enabled = true, uint tag = 0, CancellationToken cancellationToken = default) => Task.CompletedTask; Task AddTabAsync(string windowId, string controlPath, string title, string? iconPath = null, bool hidden = false, CancellationToken cancellationToken = default) => Task.CompletedTask; Task ClearTabsAsync(string windowId, string controlPath, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetLocalStatAsync(int statId, int value, uint entityId = 0, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetLocalStatAsync(string statKey, int value, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetAudioChannelVolumeAsync(AudioChannelHandle channel, float volume, CancellationToken cancellationToken = default) => Task.CompletedTask; Task<bool> QueryAudioChannelPlayingAsync(AudioChannelHandle channel, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(false); Task<ulong> ShowToastWithIdAsync(string title, string message, ToastSeverity severity = ToastSeverity.Info, int durationMs = 4000, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(0UL); Task DismissToastAsync(ulong toastId, CancellationToken cancellationToken = default) => Task.CompletedTask; Task ClearToastsAsync(CancellationToken cancellationToken = default) => Task.CompletedTask; Task<IReadOnlyList<ClientItemFilterEntry >> ListItemFiltersAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ClientItemFilterEntry >> ([]); Task<bool> SelectItemFilterAsync(string filterNameOrPath, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(false); Task SetCameraRotationAsync(float? zRotationRadians, float? offsetX = null, float? offsetY = null, float? offsetZ = null, CancellationToken cancellationToken = default) => Task.CompletedTask; Task<ClientScreenToWorldResult> ScreenToWorldAsync(float screenX, float screenY, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(new ClientScreenToWorldResult(false, default));` | Queries all registered GEAL built-in function names in the client VM (stock + mod extensions). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `Task<string?> GetClipboardTextAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Reads the client's current clipboard text, or `null` if unavailable. |
+| `Task SetClipboardTextAsync(string text, CancellationToken cancellationToken = default)` | Sets the client's OS clipboard text. |
+| `Task SendChatLineAsync(string text, CancellationToken cancellationToken = default)` | Sends a C→S chat line or slash command from the client. |
+| `Task<ServerChatFilterHandle> RegisterChatFilterAsync(ServerChatFilterRule rule, CancellationToken cancellationToken = default)` | Registers (or replaces) a declarative S→C chat filter/interceptor rule on the client. |
+| `Task RemoveChatFilterAsync(string filterId, CancellationToken cancellationToken = default)` | Removes a previously registered client chat filter rule. |
+| `Task<IDisposable> OnChatMessageMatchedAsync(string filterId, Action<IClientSession, ClientChatMessageMatchedEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to forwarded chat messages matching `filterId`. |
+| `Task<IDisposable> OnChatMessageMatchedAsync(string filterId, Func<IClientSession, ClientChatMessageMatchedEvent, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to forwarded chat messages matching `filterId`. |
+| `Task<IDisposable> OnChatMessageMatchedAsync(string filterId, Func<IClientSession, ClientChatMessageMatchedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to forwarded chat messages matching `filterId`. |
+| `Task<ServerVirtualFileHandle> RegisterVirtualTextFileAsync(string virtualPath, string text, int priority = 100, CancellationToken cancellationToken = default)` | Registers an in-memory virtual text file overlay on the client (auto-encoded per PoE 3.29 BOM/CRLF rules). |
+| `Task RemoveVirtualFileAsync(string virtualPath, CancellationToken cancellationToken = default)` | Removes a previously registered server-owned virtual file overlay on the client. |
+| `Task<ClientGameFileReadResult> ReadStockGameFileAsync(string virtualPath, bool asText = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Reads a stock or overlaid game file from the client's virtual filesystem. |
+| `Task InvalidateAssetAsync(string virtualPath, CancellationToken cancellationToken = default)` | Invalidates any cached client engine representation of `virtualPath`. |
+| `Task<GealInvocationResult> InvokeGealFunctionAsync(uint objectId, string functionName, IReadOnlyList<GealValue>? arguments = null, bool isEvent = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Invokes a GEAL `Functions { ... }` entry (or `on_*` event when `isEvent` is `true`) on a client world object. |
+
+---
+
+### `IServerModChannel`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeRpc.cs`
+
+Scoped server-side mod messaging channel bound to a single `IClientSession` and logical channel id. Mirrors the client-side `INetChannel` with typed `SendAsync<T>`, `On<T>(Action<T>, string?)`, and correlated request/response `RequestAsync<TReq, TResp>`.
+
+```csharp
+public interface IServerModChannel
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `string ChannelId { get; }` | Logical mod channel identifier. |
+| `IClientSession Session { get; }` | Underlying connected client session. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `Task SendAsync<T>(T message, string? messageType = null, CancellationToken cancellationToken = default)` | Sends a typed message record to the client on `ChannelId`. |
+| `IDisposable On<T>(Action<T> handler, string? messageType = null)` | Subscribes synchronously to incoming typed messages from the client on `ChannelId`. |
+| `IDisposable On<T>(Func<T, Task> handler, string? messageType = null)` | Subscribes asynchronously to incoming typed messages from the client on `ChannelId`. |
+| `IDisposable On<T>(Func<T, CancellationToken, Task> handler, string? messageType = null)` | Subscribes asynchronously with cancellation support to incoming typed messages from the client on `ChannelId`. |
+| `Task<TResp> RequestAsync<TReq, TResp>(TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated request `TReq` on `ChannelId` and awaits the matching `TResp` response from the client within `timeout` (defaults to 5 seconds). |
+| `IDisposable OnRequest<TReq, TResp>(Func<TReq, TResp> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers a synchronous RPC handler answering client-initiated `RequestAsync` calls on `ChannelId`. |
+| `IDisposable OnRequest<TReq, TResp>(Func<TReq, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler answering client-initiated `RequestAsync` calls on `ChannelId`. |
+| `IDisposable OnRequest<TReq, TResp>(Func<TReq, CancellationToken, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler with cancellation support answering client-initiated `RequestAsync` calls on `ChannelId`. |
+
+---
+
+### `ServerBridgeRpcCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeRpc.cs`
+
+Wire codec for correlated `RequestAsync<TReq, TResp>` / `OnRequest<TReq, TResp>` envelopes exchanged between `IServerModChannel` / `IClientSession` and client `INetChannel`. Uses `Utf8JsonWriter` and `JsonDocument` directly so collectible ALCs are never pinned.
+
+```csharp
+public static class ServerBridgeRpcCodec
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string RequestMessageTypePrefix = "__rpc_req:"` | `MessageType` prefix identifying a correlated RPC request. |
+| `public const string ResponseMessageTypePrefix = "__rpc_resp:"` | `MessageType` prefix identifying a correlated RPC response. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string FormatRequestMessageType(string requestType)` | Builds the wire `MessageType` for an RPC request. |
+| `public static string FormatResponseMessageType(string responseType)` | Builds the wire `MessageType` for an RPC response. |
+| `public static bool TryExtractRequestType(string messageType, out string requestType)` | Returns `true` if `messageType` is a correlated RPC request discriminator. |
+| `public static bool IsResponseMessageType(string messageType)` | Returns `true` if `messageType` is a correlated RPC response discriminator. |
+| `public static string EncodeRequestWrapperJson(string correlationId, string requestType, string responseType, string payloadJson)` | Encodes an RPC request wrapper JSON payload embedding `payloadJson`. |
+| `public static string EncodeResponseWrapperJson(string correlationId, bool succeeded, string? error, string? payloadJson)` | Encodes an RPC response wrapper JSON payload embedding optional `payloadJson`. |
+| `public static bool TryParseRequestWrapperJson(string json, out string correlationId, out string requestType, out string responseType, out string payloadJson)` | Attempts to parse a correlated RPC request wrapper JSON object. |
+| `public static bool TryParseResponseWrapperJson(string json, out string correlationId, out bool succeeded, out string? error, out string payloadJson)` | Attempts to parse a correlated RPC response wrapper JSON object. |
+
+---
+
 ### `Tier1MessageTypes`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge` · **Source:** `LocalExile.Client.ServerBridge/ServerBridgeTier1.cs`
@@ -2112,6 +3451,85 @@ public static class Tier1MessageTypes
 | `public const string PlayerQuestFlagResponse = "Tier1PlayerQuestFlagResponse"` | C→S response carrying the boolean quest flag lookup result. |
 | `public const string QueryPlayerQuestFlags = "Tier1QueryPlayerQuestFlags"` | S→C request listing all active quest flags or league quest flags on a player entity. |
 | `public const string PlayerQuestFlagsResponse = "Tier1PlayerQuestFlagsResponse"` | C→S response carrying the sorted list of active quest flag IDs. |
+| `public const string RegisterOverlayTab = "Tier1RegisterOverlayTab"` | S→C command registering or replacing a declarative remote Dear ImGui tab in the Mod-Tab Hub. |
+| `public const string UpdateOverlayTabContent = "Tier1UpdateOverlayTabContent"` | S→C command updating the declarative widget/table/plot/canvas tree of a remote overlay tab. |
+| `public const string UnregisterOverlayTab = "Tier1UnregisterOverlayTab"` | S→C command unregistering a remote overlay tab from the Mod-Tab Hub. |
+| `public const string OverlayWidgetEvent = "Tier1OverlayWidgetEvent"` | C→S event emitted when the user interacts with a declarative widget inside a remote overlay tab. |
+| `public const string SetOverlayVisible = "Tier1SetOverlayVisible"` | S→C command toggling Dear ImGui overlay visibility. |
+| `public const string QueryOverlayState = "Tier1QueryOverlayState"` | S→C request querying the live `OverlayState` snapshot. |
+| `public const string OverlayStateResponse = "Tier1OverlayStateResponse"` | C→S response carrying the live `OverlayState` snapshot. |
+| `public const string CaptureScreenshot = "Tier1CaptureScreenshot"` | S→C request capturing a client backbuffer screenshot as PNG bytes. |
+| `public const string CaptureScreenshotResponse = "Tier1CaptureScreenshotResponse"` | C→S response carrying the captured PNG screenshot result (chunked via `NMCK` when large). |
+| `public const string QueryRecentLogs = "Tier1QueryRecentLogs"` | S→C request querying recent unified native + managed host log entries. |
+| `public const string RecentLogsResponse = "Tier1RecentLogsResponse"` | C→S response carrying recent `OverlayLogEntry` records. |
+| `public const string InvokeControlAction = "Tier1InvokeControlAction"` | S→C request invoking a named client control action registered on `IOverlayService.RegisterControlAction(string, Func<string?, string>)`. |
+| `public const string InvokeControlActionResponse = "Tier1InvokeControlActionResponse"` | C→S response carrying the control action JSON response. |
+| `public const string QueryInventoryItems = "Tier1QueryInventoryItems"` | S→C request querying all items inside a client inventory grid. |
+| `public const string InventoryItemsResponse = "Tier1InventoryItemsResponse"` | C→S response carrying a `ClientInventorySnapshot`. |
+| `public const string QueryStashTabs = "Tier1QueryStashTabs"` | S→C request querying all client stash tabs. |
+| `public const string StashTabsResponse = "Tier1StashTabsResponse"` | C→S response carrying `StashTabInfo` entries. |
+| `public const string SelectStashTab = "Tier1SelectStashTab"` | S→C request switching the active client stash tab. |
+| `public const string SelectStashTabResponse = "Tier1SelectStashTabResponse"` | C→S response confirming whether stash tab selection succeeded. |
+| `public const string QueryItemDetails = "Tier1QueryItemDetails"` | S→C request inspecting deep item details (mods, rolls, sockets/gems, influences, defences). |
+| `public const string ItemDetailsResponse = "Tier1ItemDetailsResponse"` | C→S response carrying a `ClientItemDetailsSnapshot` (or `null`). |
+| `public const string QueryEntityBuffs = "Tier1QueryEntityBuffs"` | S→C request querying active buffs, debuffs, and flasks on a world entity or local player. |
+| `public const string EntityBuffsResponse = "Tier1EntityBuffsResponse"` | C→S response carrying active `ClientBuffSnapshot` records. |
+| `public const string QueryPlayerIdentity = "Tier1QueryPlayerIdentity"` | S→C request querying player identity, class/ascendancy, level/XP, and death state. |
+| `public const string PlayerIdentityResponse = "Tier1PlayerIdentityResponse"` | C→S response carrying a `ClientPlayerIdentitySnapshot` (or `null`). |
+| `public const string QueryActorSkills = "Tier1QueryActorSkills"` | S→C request querying an entity's `Actor` skills, cooldowns, Vaal souls, and deployed objects. |
+| `public const string ActorSkillsResponse = "Tier1ActorSkillsResponse"` | C→S response carrying a `ClientActorSkillsSnapshot` (or `null`). |
+| `public const string QueryTerrainGrid = "Tier1QueryTerrainGrid"` | S→C request querying the active area's terrain walkability grid and minimap icons. |
+| `public const string TerrainGridResponse = "Tier1TerrainGridResponse"` | C→S response carrying a `ClientTerrainGridSnapshot` (or `null`). |
+| `public const string QueryAllocatedPassives = "Tier1QueryAllocatedPassives"` | S→C request querying allocated passive skill tree or Atlas passive tree node IDs. |
+| `public const string AllocatedPassivesResponse = "Tier1AllocatedPassivesResponse"` | C→S response carrying a `ClientPassiveTreeSnapshot`. |
+| `public const string QueryHoveredWorldEntity = "Tier1QueryHoveredWorldEntity"` | S→C request querying the world entity currently hovered under the cursor. |
+| `public const string HoveredWorldEntityResponse = "Tier1HoveredWorldEntityResponse"` | C→S response carrying the hovered `ClientWorldEntitySnapshot` (or `null`). |
+| `public const string CloseAllPanels = "Tier1CloseAllPanels"` | S→C command closing all open stock in-game UI panels. |
+| `public const string SetPlayerLifecycleSubscription = "Tier1SetPlayerLifecycleSubscription"` | S→C command enabling or disabling opt-in player death/respawn lifecycle notifications. |
+| `public const string PlayerDied = "Tier1PlayerDied"` | C→S push event emitted when the local player dies. |
+| `public const string PlayerRespawned = "Tier1PlayerRespawned"` | C→S push event emitted when the local player respawns. |
+| `public const string SetEntityLifecycleSubscription = "Tier1SetEntityLifecycleSubscription"` | S→C command enabling or disabling opt-in world entity spawn/removal notifications. |
+| `public const string EntitySpawned = "Tier1EntitySpawned"` | C→S push event emitted when a world entity spawns in `EntityManager`. |
+| `public const string EntityRemoved = "Tier1EntityRemoved"` | C→S push event emitted when a world entity is removed from `EntityManager`. |
+| `public const string GetClipboardText = "Tier1GetClipboardText"` | S→C request reading the client OS clipboard text. |
+| `public const string ClipboardTextResponse = "Tier1ClipboardTextResponse"` | C→S response carrying clipboard text (or `null`). |
+| `public const string SetClipboardText = "Tier1SetClipboardText"` | S→C command writing text to the client OS clipboard. |
+| `public const string SendChatLine = "Tier1SendChatLine"` | S→C command instructing the client to send a C→S chat line or slash command. |
+| `public const string RegisterChatFilter = "Tier1RegisterChatFilter"` | S→C command registering or replacing a declarative S→C chat filter rule. |
+| `public const string RemoveChatFilter = "Tier1RemoveChatFilter"` | S→C command removing a previously registered chat filter rule. |
+| `public const string ChatMessageMatched = "Tier1ChatMessageMatched"` | C→S event emitted when an incoming chat line matches a forwarding chat filter. |
+| `public const string RegisterVirtualTextFile = "Tier1RegisterVirtualTextFile"` | S→C command registering an in-memory virtual text file overlay on the client. |
+| `public const string RemoveVirtualFile = "Tier1RemoveVirtualFile"` | S→C command removing a server-owned virtual file overlay on the client. |
+| `public const string ReadStockGameFile = "Tier1ReadStockGameFile"` | S→C request reading a stock or overlaid game file from the client's virtual filesystem. |
+| `public const string ReadStockGameFileResponse = "Tier1ReadStockGameFileResponse"` | C→S response carrying the read game file text or raw bytes. |
+| `public const string InvalidateAsset = "Tier1InvalidateAsset"` | S→C command invalidating cached client engine state for a virtual asset path. |
+| `public const string InvokeGealFunction = "Tier1InvokeGealFunction"` | S→C request invoking a GEAL function or event on a client world object. |
+| `public const string InvokeGealFunctionResponse = "Tier1InvokeGealFunctionResponse"` | C→S response carrying the GEAL invocation result. |
+| `public const string QueryGealBuiltins = "Tier1QueryGealBuiltins"` | S→C request listing all GEAL built-in function names registered in the client VM. |
+| `public const string GealBuiltinsResponse = "Tier1GealBuiltinsResponse"` | C→S response carrying registered GEAL built-in function names. |
+| `public const string CreateControl = "Tier1CreateControl"` | S→C command dynamically creating a slab-pooled UI control under a parent control. |
+| `public const string SetControlPosition = "Tier1SetControlPosition"` | S→C command setting the relative position of a UI control. |
+| `public const string SetControlSize = "Tier1SetControlSize"` | S→C command setting the width and height of a UI control. |
+| `public const string SetControlEnabled = "Tier1SetControlEnabled"` | S→C command enabling or disabling a UI control. |
+| `public const string DestroyControl = "Tier1DestroyControl"` | S→C command destroying a UI control safely. |
+| `public const string AddComboBoxItem = "Tier1AddComboBoxItem"` | S→C command appending an item to a `IComboBox` control. |
+| `public const string AddTab = "Tier1AddTab"` | S→C command appending a tab to an `ITabContainer` control. |
+| `public const string ClearTabs = "Tier1ClearTabs"` | S→C command clearing all tabs from an `ITabContainer` control. |
+| `public const string SetLocalStat = "Tier1SetLocalStat"` | S→C command setting a display-only local stat on the client. |
+| `public const string SetAudioChannelVolume = "Tier1SetAudioChannelVolume"` | S→C command updating the linear volume of an active audio channel. |
+| `public const string QueryAudioChannelPlaying = "Tier1QueryAudioChannelPlaying"` | S→C request querying whether an audio channel is actively playing. |
+| `public const string AudioChannelPlayingResponse = "Tier1AudioChannelPlayingResponse"` | C→S response indicating whether the queried audio channel is playing. |
+| `public const string ShowToastWithId = "Tier1ShowToastWithId"` | S→C request showing a HUD toast notification and returning its client-assigned toast ID. |
+| `public const string ShowToastWithIdResponse = "Tier1ShowToastWithIdResponse"` | C→S response carrying the created client toast ID. |
+| `public const string DismissToast = "Tier1DismissToast"` | S→C command dismissing a specific HUD toast by ID. |
+| `public const string ClearToasts = "Tier1ClearToasts"` | S→C command clearing all server-owned HUD toasts on the client. |
+| `public const string ListItemFilters = "Tier1ListItemFilters"` | S→C request listing installed item filters on the client. |
+| `public const string ListItemFiltersResponse = "Tier1ListItemFiltersResponse"` | C→S response carrying installed `ClientItemFilterEntry` records. |
+| `public const string SelectItemFilter = "Tier1SelectItemFilter"` | S→C request selecting an installed item filter by name or path. |
+| `public const string SelectItemFilterResponse = "Tier1SelectItemFilterResponse"` | C→S response confirming whether item filter selection succeeded. |
+| `public const string SetCameraRotation = "Tier1SetCameraRotation"` | S→C command overriding camera Z-rotation and/or target offset on the client. |
+| `public const string ScreenToWorld = "Tier1ScreenToWorld"` | S→C request unprojecting 2D screen coordinates into 3D world and grid coordinates. |
+| `public const string ScreenToWorldResponse = "Tier1ScreenToWorldResponse"` | C→S response carrying a `ClientScreenToWorldResult`. |
 
 ---
 
@@ -2423,5 +3841,262 @@ public sealed class ServerContentRowMap
 | `public uint RequireHash32(string tableName, string entryKey)` | Resolves the computed `HASH32` for `(tableName, entryKey)`. |
 | `public ushort RequireHash16(string tableName, string entryKey)` | Resolves the allocated `HASH16` for `(tableName, entryKey)`. |
 | `public string RequireStockId(string tableName, string entryKey)` | Resolves the preserved stock `Stats[row].Id` for a dead-stat allocation. |
+
+---
+
+## Namespace `LocalExile.Client.ServerBridge.Lite`
+
+### `LiteInstalledMod`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Summary of an installed client mod reported inside a LECE `ClientHandshake`.
+
+```csharp
+public sealed record LiteInstalledMod(string Id, string Version, string? PayloadHash = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | Unique mod identifier. |
+| `string Version` | Mod version string. |
+| `string? PayloadHash = null` | Optional SHA-256 payload digest. |
+
+---
+
+### `LiteClientHandshake`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Parsed LECE `ClientHandshake` metadata tracked per connected client by `ServerBridgeLite<TClient>`.
+
+```csharp
+public sealed record LiteClientHandshake(string ExtenderVersion, string SdkVersion, int Build, string BuildVersion, int ProtocolVersion, IReadOnlyList<LiteInstalledMod> InstalledMods, IReadOnlyList<string> Capabilities, string? ContentRowMapDigest = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ExtenderVersion` | — |
+| `string SdkVersion` | — |
+| `int Build` | — |
+| `string BuildVersion` | — |
+| `int ProtocolVersion` | — |
+| `IReadOnlyList<LiteInstalledMod> InstalledMods` | — |
+| `IReadOnlyList<string> Capabilities` | — |
+| `string? ContentRowMapDigest = null` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool HasMod(string modId, string? expectedPayloadHash = null)` | Returns `true` if `modId` (and optional matching `expectedPayloadHash`) is installed. |
+
+---
+
+### `LiteEnvelope`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Decoded LECE `NMOD` wire envelope.
+
+```csharp
+public sealed record LiteEnvelope(string Channel, string MessageType, string PayloadJson, ushort ProtocolVersion = LiteWireCodec.ProtocolVersion, long Sequence = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Channel` | — |
+| `string MessageType` | — |
+| `string PayloadJson` | — |
+| `ushort ProtocolVersion = LiteWireCodec.ProtocolVersion` | — |
+| `long Sequence = 0` | — |
+
+---
+
+### `LiteBridgeOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Configuration options for `ServerBridgeLite<TClient>`.
+
+```csharp
+public sealed record LiteBridgeOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required string Channel { get; init; }` | Logical mod channel name (for example `"deathrecap"`, `"idols"`, or `"stashqol"`). |
+| `public string? ClientModId { get; init; }` | Optional client mod identifier checked by `IsPluginReady`; defaults to `Channel` when set, or any LECE host when `null`. |
+| `public byte HostRulesetId { get; init; }` | Host ruleset slot ID (`0x00..0xAE`; defaults to `0xA0`). |
+| `public string ServerVersion { get; init; }` | Server version advertised in `ServerHandshake`. |
+| `public string BridgeVersion { get; init; }` | Bridge version advertised in `ServerHandshake`. |
+| `public IReadOnlyList<string> RequiredMods { get; init; }` | Optional client mod IDs advertised in `ServerHandshake.requiredMods`. |
+| `public IReadOnlyList<string> ServerCapabilities { get; init; }` | Optional server capabilities advertised in `ServerHandshake.serverCapabilities`. |
+| `public string? ExpectedContentRowMapDigest { get; init; }` | Optional expected SHA-256 `content-row-map.json` digest. |
+| `public string GatewayBusDomainKey { get; init; }` | Shared `CurrentDomain` slot key for cross-ALC GatewayBus coexistence. |
+| `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum payload bytes per outbound `NMCK` chunk over `HostRuleset` (`0x02C9`). |
+| `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes per outbound `NMCK` chunk over `ChatFallback`. |
+| `public int MaxReassembledBytes { get; init; }` | Maximum total reassembled envelope size in bytes (default 16 MiB). |
+
+---
+
+### `LiteJsonCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Zero-dependency, zero-static-cache JSON serializer/deserializer built directly on `Utf8JsonWriter` and `JsonDocument`. Produces camelCase JSON wire-compatible with LECE without ever touching `JsonSerializer`'s global metadata caches, guaranteeing clean collectible `AssemblyLoadContext` unloading.
+
+```csharp
+public static class LiteJsonCodec
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string Serialize<T>(T value)` | Serializes `value` to a camelCase UTF-8 JSON string without pinning collectible ALCs. |
+| `public static string Serialize(object? value, Type declaredType)` | Serializes `value` to a camelCase UTF-8 JSON string without pinning collectible ALCs. |
+| `public static T? Deserialize<T>(string json)` | Deserializes a JSON string into `T` without pinning collectible ALCs. |
+| `public static object? Deserialize(string json, Type targetType)` | Deserializes a JSON string into `targetType` without pinning collectible ALCs. |
+
+---
+
+### `LiteWireCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Zero-dependency LECE binary wire codec covering `HostRuleset` (`0x02C9`/`0x02CA`, slot `0xA0`), `NMOD` envelopes, `NMCK` multi-frame chunking, chat fallback lines, and correlated RPC wrappers.
+
+```csharp
+public static class LiteWireCodec
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const ushort ServerRulesetOpcode = 0x02C9` | S→C ruleset packet opcode (`0x02C9`). |
+| `public const ushort ClientRulesetOpcode = 0x02CA` | C→S ruleset packet opcode (`0x02CA`). |
+| `public const byte DefaultHostRulesetId = 0xA0` | Default LECE host ruleset channel slot (`0xA0`). |
+| `public const byte MaxRulesetId = 0xAE` | Maximum valid 3.29 ruleset slot index (`0xAE`). |
+| `public const string SystemChannel = "__host"` | Reserved LECE host control channel name (`"__host"`). |
+| `public const string ClientHandshakeType = "ClientHandshake"` | Wire message type for client handshakes. |
+| `public const string ServerHandshakeType = "ServerHandshake"` | Wire message type for server handshakes. |
+| `public const string DefaultGatewayBusDomainKey = "LocalExile.NativeMods.GatewayBus.v1"` | Shared AppDomain key used by `GatewayBridgeBus`. |
+| `public const uint EnvelopeMagic = 0x4E4D4F44u` | 4-byte ASCII magic (`NMOD`). |
+| `public const uint ChunkMagic = 0x4E4D434Bu` | 4-byte ASCII magic (`NMCK`). |
+| `public const ushort ProtocolVersion = 1` | Current LECE envelope protocol version. |
+| `public const ushort ChunkVersion = 1` | Current `NMCK` chunk wire version. |
+| `public const int ChunkHeaderBytes = 22` | Fixed byte size of an `NMCK` chunk header. |
+| `public const int MaxRulesetPayloadBytes = 0xFFFF` | Maximum payload length accepted by the 3.29 ruleset packet filter (`65,535` B). |
+| `public const int MaxRulesetChunkPayloadBytes = MaxRulesetPayloadBytes - ChunkHeaderBytes` | Maximum allowed payload bytes inside a single `NMCK` ruleset chunk frame (`65,535 - 22 = 65,513` B). |
+| `public const int DefaultHostRulesetChunkPayloadBytes = 60_000` | Default payload bytes per outbound `NMCK` ruleset chunk. |
+| `public const int DefaultChatFallbackChunkPayloadBytes = 1_200` | Default raw payload bytes per outbound `NMCK` chat fallback chunk. |
+| `public const int DefaultMaxReassembledBytes = 16 * 1024 * 1024` | Default maximum total reassembled envelope bytes (16 MiB). |
+| `public const string ServerChatEnvelopePrefix = "##NM env "` | S→C chat envelope prefix (`"##NM env "`). |
+| `public const string ClientChatEnvelopePrefix = "/nm env "` | C→S chat envelope command prefix (`"/nm env "`). |
+| `public const string ServerChatChunkPrefix = "##NM chk "` | S→C chat chunk prefix (`"##NM chk "`). |
+| `public const string ClientChatChunkPrefix = "/nm chk "` | C→S chat chunk command prefix (`"/nm chk "`). |
+| `public const string RpcRequestPrefix = "__rpc_req:"` | RPC request message-type prefix. |
+| `public const string RpcResponsePrefix = "__rpc_resp:"` | RPC response message-type prefix. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static byte[] EncodeEnvelope(string channel, string messageType, string payloadJson, long sequence, ushort protocolVersion = ProtocolVersion)` | Encodes an `NMOD` binary envelope frame. |
+| `public static bool TryDecodeEnvelope(ReadOnlySpan<byte> frame, out LiteEnvelope? envelope)` | Attempts to decode an `NMOD` binary envelope frame. |
+| `public static byte[] EncodeRulesetBody(byte rulesetId, ReadOnlySpan<byte> innerPayload)` | Encodes a ruleset body (`[u8 rulesetId][CompactUInt length][payload]`). |
+| `public static byte[] EncodeFullRulesetPacket(ushort opcode, byte rulesetId, ReadOnlySpan<byte> innerPayload)` | Encodes a full ruleset packet (`[u16 BE opcode][u8 rulesetId][CompactUInt length][payload]`). |
+| `public static bool TryDecodeRulesetBody(ReadOnlyMemory<byte> body, out byte rulesetId, out ReadOnlyMemory<byte> innerPayload)` | Decodes a ruleset body (`[u8 rulesetId][CompactUInt length][payload]`). |
+| `public static bool TryDecodeClientRulesetAction(ReadOnlyMemory<byte> packetOrBody, out byte rulesetId, out ReadOnlyMemory<byte> innerPayload)` | Decodes either a full `0x02CA` packet (with 2-byte big-endian opcode prefix) or a raw ruleset body. |
+| `public static bool IsChunkFrame(ReadOnlySpan<byte> frame)` | Returns `true` if `frame` starts with the `NMCK` chunk magic. |
+| `public static byte[][] SplitEnvelopeBytes(ReadOnlySpan<byte> encodedEnvelope, uint transferId, int maxChunkPayloadBytes = DefaultHostRulesetChunkPayloadBytes)` | Splits an encoded `NMOD` buffer into `NMCK` binary chunk frames. |
+| `public static bool TryDecodeChunkFrame(ReadOnlyMemory<byte> frame, int maxReassembledBytes, out uint transferId, out ushort chunkIndex, out ushort totalChunks, out uint totalBytes, out ReadOnlyMemory<byte> data)` | Attempts to decode an `NMCK` binary chunk frame. |
+| `public static LiteClientHandshake? TryParseClientHandshake(string payloadJson)` | Parses a `ClientHandshake` JSON payload using `JsonDocument` (zero STJ caching). |
+| `public static string SerializeServerHandshakeJson(LiteBridgeOptions options, int preferredTransport = 1)` | Serializes a `ServerHandshake` JSON payload using `Utf8JsonWriter`. |
+
+---
+
+### `LiteChunkReassembler`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Per-client bounded, out-of-order-tolerant `NMCK` chunk reassembler used by `ServerBridgeLite<TClient>`.
+
+```csharp
+public sealed class LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec.DefaultMaxReassembledBytes)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int maxReassembledBytes = LiteWireCodec.DefaultMaxReassembledBytes` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool TryFeedChunk(ReadOnlyMemory<byte> chunkFrame, out byte[]? reassembled)` | Feeds a raw `NMCK` chunk frame and outputs the complete reassembled `NMOD` buffer once all chunks arrive. |
+| `public void Clear()` | Clears all buffered incomplete transfers. |
+
+---
+
+### `ServerBridgeLite<TClient>`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Zero-dependency, collectible-ALC-safe thin LECE ServerBridge replacing ~300-line copy-pasted `NativeBridgeProtocol.cs` implementations in LocalExile server mods. Handles `HostRuleset 0xA0` (`0x02C9`/`0x02CA`) + `ChatFallback`, `NMOD` envelopes, transparent `NMCK` chunking (>65,535 B), cross-ALC `GatewayBus` handshake sharing/deduplication, zero-STJ-cache JSON, and typed `SendAsync`/`On`/`RequestAsync`/`OnRequest`.
+
+```csharp
+public sealed class ServerBridgeLite<TClient>: IDisposable where TClient: class
+```
+
+---
+
+### `ServerBridgeLite`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLite.cs`
+
+Convenience factory helpers for creating `ServerBridgeLite<TClient>` instances.
+
+```csharp
+public static class ServerBridgeLite
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static ServerBridgeLite<TClient> Create<TClient>(string channel, Func<TClient, byte[], string, Task> sendFullPacketAsync, string? clientModId = null, Func<TClient, bool>? isClientClosed = null, Func<TClient, string>? getConnectionKey = null, Func<TClient, string, Task>? sendChatReplyAsync = null, Action<string, Exception>? onError = null) where TClient: class` | Creates a `ServerBridgeLite<TClient>` sending full `0x02C9` packets (matching LocalExile's `Program.Send(player, packet, log)`). |
+| `public static ServerBridgeLite<TClient> CreateForRulesetBody<TClient>(LiteBridgeOptions options, Func<TClient, ushort, ReadOnlyMemory<byte>, Task> sendBodyAsync, Func<TClient, bool>? isClientClosed = null, Func<TClient, string>? getConnectionKey = null, Func<TClient, string, Task>? sendChatReplyAsync = null, Action<string, Exception>? onError = null) where TClient: class` | Creates a `ServerBridgeLite<TClient>` adapting a sink that accepts `(client, opcode, rulesetBody)` rather than full opcode-prefixed packets. |
+
+---
+
+### `ServerBridgeLiteSource`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.ServerBridge.Lite` · **Source:** `LocalExile.Client.ServerBridge/Lite/ServerBridgeLiteSource.cs`
+
+Source-distribution helper exporting the self-contained, zero-dependency `ServerBridgeLite.cs` single file so Roslyn/project LocalExile mods can embed it directly with zero DLL or NuGet deployment friction.
+
+```csharp
+public static class ServerBridgeLiteSource
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string GetSource(string? targetNamespace = null, bool makeInternal = true)` | Returns the complete standalone C# source of `ServerBridgeLite.cs`, optionally rewritten into `targetNamespace` and converted to `internal` top-level visibility for drop-in mod embedding. |
+| `public static void WriteToFile(string outputPath, string? targetNamespace = null, bool makeInternal = true)` | Writes the standalone `ServerBridgeLite.cs` file to `outputPath`. |
 
 ---

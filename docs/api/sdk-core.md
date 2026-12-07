@@ -41,7 +41,7 @@ public static class SdkVersion
 
 | Member | Summary |
 |---|---|
-| `public const string Current = "1.5.0"` | The current semantic version string of the Client SDK. |
+| `public const string Current = "1.6.0"` | The current semantic version string of the Client SDK. |
 | `public const int ProtocolVersion = 1` | The current binary/envelope wire protocol version. |
 
 **Properties:**
@@ -112,9 +112,17 @@ public sealed record ClientModManifest(string Id, string Name, string Version, s
 
 | Property | Summary |
 |---|---|
+| `public IReadOnlyList<string>? OptionalDepends { get; init; }` | Optional soft dependency mod identifiers that load before this mod when present, without preventing load when absent (SDK 1.6.0+). |
+| `public IReadOnlyList<string>? Conflicts { get; init; }` | Optional mod identifiers that are incompatible with this mod (SDK 1.6.0+). |
+| `public IReadOnlyList<string>? LoadAfter { get; init; }` | Optional ordering hints requesting this mod to load after the listed mod identifiers when present (SDK 1.6.0+). |
+| `public IReadOnlyList<string>? LoadBefore { get; init; }` | Optional ordering hints requesting this mod to load before the listed mod identifiers when present (SDK 1.6.0+). |
 | `public IReadOnlyList<string> EffectiveDepends { get; }` | Gets the non-null dependency list. |
 | `public IReadOnlyList<string> EffectiveReplaces { get; }` | Gets the non-null list of replaced stock paths. |
 | `public IReadOnlyList<string> EffectiveDatPatches { get; }` | Gets the non-null list of declarative `.datpatch.json` paths. |
+| `public IReadOnlyList<string> EffectiveOptionalDepends { get; }` | Gets the non-null optional dependency list. |
+| `public IReadOnlyList<string> EffectiveConflicts { get; }` | Gets the non-null conflicting mod id list. |
+| `public IReadOnlyList<string> EffectiveLoadAfter { get; }` | Gets the non-null `loadAfter` ordering hint list. |
+| `public IReadOnlyList<string> EffectiveLoadBefore { get; }` | Gets the non-null `loadBefore` ordering hint list. |
 
 **Methods:**
 
@@ -141,6 +149,12 @@ public interface IClientContext
 |---|---|
 | `ClientModManifest Manifest { get; }` | The parsed manifest for this client mod. |
 | `string ModDirectory { get; }` | The root directory on disk containing this mod's files. |
+| `string ModDataDirectory { get; }` | Writable persistent data directory scoped to this mod (`<ModsRoot>/.data/<modId>/`), stored outside `ModDirectory` so mod upgrades never overwrite user data or settings (SDK 1.6.0+). |
+| `IModSettingsService Settings { get; }` | Per-mod persistent settings service backed by `settings.json` defaults and `<ModDataDirectory>/user-settings.json` (SDK 1.6.0+). |
+| `IServiceRegistry Services { get; }` | Mod-to-mod service registry for typed and ALC-safe JSON IPC contracts (SDK 1.6.0+). |
+| `IModEventBus Events { get; }` | ALC-safe mod-to-mod publish/subscribe event bus (SDK 1.6.0+). |
+| `IModRegistryService Mods { get; }` | Structured mod registry exposing loaded mod metadata, health/fault diagnostics, and profiler stats (SDK 1.6.0+). |
+| `IModReloadState ReloadState { get; }` | ALC-safe state preservation bag retained across hot reloads of this mod (SDK 1.6.0+). |
 | `string SdkVersion { get; }` | The active Client SDK version string. |
 | `IModLogger Logger { get; }` | Structured logger scoped to this mod's identifier. |
 | `IModScheduler Scheduler { get; }` | Game-thread work queue scheduler. |
@@ -196,6 +210,16 @@ public interface IGameServices
 | `IOpcodeRegistry Opcodes { get; }` | Registry for custom reserved network opcode handlers (0x2fc+). |
 | `IContentRegistry Content { get; }` | Registry for append-only content declarations (dat rows, item bases, world objects, overlays). |
 | `IOverlayService Overlay { get; }` | Generic Dear ImGui + ImPlot in-game overlay and shared Mod-Tab Hub service (SDK 1.5.0+). |
+| `IServiceRegistry Services { get; }` | Mod-to-mod service registry for typed and ALC-safe JSON IPC contracts (SDK 1.6.0+). |
+| `IModEventBus Events { get; }` | ALC-safe mod-to-mod publish/subscribe event bus (SDK 1.6.0+). |
+| `IModRegistryService Mods { get; }` | Structured mod registry exposing loaded mod metadata, health/fault diagnostics, and profiler stats (SDK 1.6.0+). |
+| `IDatTableService DatTables { get; }` | Read-only runtime `.datc64`, `ClientStrings`, and active PoE language service (SDK 1.6.0+). |
+| `IInventoryService Inventory { get; }` | Inventory, stash tabs, and deep item inspection (mods, sockets, gems, defences) service (SDK 1.6.0+). |
+| `IBuffsService Buffs { get; }` | Live entity buffs, debuffs, and active flask tracking service (SDK 1.6.0+). |
+| `IPlayerService Player { get; }` | Player identity, class/ascendancy, death/respawn/level-up lifecycle, and actor skills/cooldowns service (SDK 1.6.0+). |
+| `ITerrainService Terrain { get; }` | Terrain walkability grid, elevation height, and world minimap icon service (SDK 1.6.0+). |
+| `IPassiveTreeService PassiveTree { get; }` | Character and Atlas passive skill tree allocation and search highlight service (SDK 1.6.0+). |
+| `IPacketObserverService PacketObserver { get; }` | Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+). |
 
 **Events:**
 
@@ -249,6 +273,9 @@ public interface IModScheduler
 | `void RunOnGameThread(Action action)` | Enqueues an action to run on the next game-thread frame drain (or immediately if already on the game thread). |
 | `Task RunOnGameThreadAsync(Action action, CancellationToken cancellationToken = default)` | Asynchronously executes an action on the game thread. |
 | `Task<T> RunOnGameThreadAsync<T>(Func<T> func, CancellationToken cancellationToken = default)` | Asynchronously evaluates a function on the game thread and returns its result. |
+| `IDisposable RunAfter(TimeSpan delay, Action action)` | Schedules `action` to execute once on the game thread after `delay` has elapsed (SDK 1.6.0+). Disposing the returned handle cancels the pending invocation. |
+| `IDisposable RunEvery(TimeSpan interval, Action action)` | Schedules `action` to execute repeatedly on the game thread every `interval` (SDK 1.6.0+). Disposing the returned handle stops future invocations. |
+| `void NextFrame(Action action)` | Enqueues `action` to execute on the next game-thread frame tick (never synchronously inline, even if called from the game thread) (SDK 1.6.0+). |
 
 ---
 
@@ -349,6 +376,8 @@ public interface IAddressLibrary
 | `string? ExecutableSha256 { get; }` | Optional SHA-256 digest of the matched client executable. |
 | `nint ImageBase { get; }` | The loaded base address of the client executable module in process memory. |
 | `IReadOnlyCollection<AddressEntry> Entries { get; }` | All entries present in the loaded address database. |
+| `IReadOnlyDictionary<string, uint> Offsets { get; }` | Named struct field offsets exposed by the loaded address library (SDK 1.6.0+). |
+| `IReadOnlyDictionary<string, string> Constants { get; }` | Named protocol and engine constants exposed by the loaded address library (SDK 1.6.0+). |
 
 **Methods:**
 
@@ -358,5 +387,10 @@ public interface IAddressLibrary
 | `bool TryResolveRva(string symbolName, out ulong rva)` | Attempts to resolve a verified RVA for a named symbol. Returns: `true` if the symbol is verified and has an RVA; otherwise `false`. |
 | `bool TryResolveAddress(string symbolName, out nint address)` | Attempts to resolve a verified runtime pointer (`ImageBase` + RVA) for a named symbol. Returns: `true` if resolved; otherwise `false`. |
 | `nint ResolveAddress(string symbolName)` | Resolves a verified runtime pointer for a named symbol, throwing if missing or unverified. Returns: The runtime address (`ImageBase` + RVA). |
+| `bool TryGetOffset(string offsetName, out uint offset)` | Attempts to look up a named struct field byte offset (SDK 1.6.0+). Returns: `true` if the offset exists; otherwise `false`. |
+| `bool TryGetIntConstant(string constantName, out long value)` | Attempts to look up an integer constant (supports decimal and `0x` hex strings) (SDK 1.6.0+). |
+| `bool TryGetStringConstant(string constantName, out string value)` | Attempts to look up a string constant by name (SDK 1.6.0+). |
+| `bool VerifyExpectedBytes(string symbolName)` | Verifies that live process memory at `symbolName` matches the symbol's pinned `ExpectedBytes` hex pattern (SDK 1.6.0+). |
+| `bool VerifyExpectedBytes(nint address, string expectedBytesHex)` | Verifies that live process memory at `address` matches `expectedBytesHex` (with optional `??` wildcard bytes) (SDK 1.6.0+). |
 
 ---

@@ -3,7 +3,7 @@
 
 # Client SDK — Input, Keybinds, Hover & Pre-Game
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `19`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `21`
 >
 > Suppressible keyboard/mouse hooks (`IInputService`, `IKeybindRegistry`, `KeyChord`), hovered and cursor item inspection (`IHoverService`), and pre-game character creation option injection (`IPreGameService`).
 
@@ -21,9 +21,11 @@
 | [`IHoverService`](#ihoverservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects the currently hovered UI control, hovered inventory/stash item, and cursor-attached item. |
 | [`KeyModifiers`](#keymodifiers) | `enum` | `LocalExile.Client.Sdk.Engine` | Keyboard modifier bitmask captured during input dispatch. |
 | [`MouseButton`](#mousebutton) | `enum` | `LocalExile.Client.Sdk.Engine` | Mouse button identifier for `MouseEventArgs` and `KeyChord`. |
+| [`KeybindTriggerMode`](#keybindtriggermode) | `enum` | `LocalExile.Client.Sdk.Engine` | Trigger activation timing for a registered keybind (SDK 1.6.0+). |
 | [`InputEventKind`](#inputeventkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Kind of low-level mouse input event. |
 | [`KeyEventArgs`](#keyeventargs) | `class` | `LocalExile.Client.Sdk.Engine` | Mutable event arguments for a low-level keyboard event intercepted on the game thread. Setting `Handled` to `true` suppresses the message from reaching Path of Exile. |
 | [`MouseEventArgs`](#mouseeventargs) | `class` | `LocalExile.Client.Sdk.Engine` | Mutable event arguments for a low-level mouse event intercepted on the game thread. Setting `Handled` to `true` on a button-down event suppresses both the down event and its matching button-up event from reaching Path of Exile. |
+| [`CharEventArgs`](#chareventargs) | `class` | `LocalExile.Client.Sdk.Engine` | Mutable event arguments for a translated character input event (`WM_CHAR`) intercepted on the game thread (SDK 1.6.0+). |
 | [`KeyChord`](#keychord) | `record struct` | `LocalExile.Client.Sdk.Engine` | Represents a keyboard key or mouse button combined with optional `KeyModifiers` (for example `Ctrl+Shift+RMB` or `Ctrl+F6`). |
 | [`KeybindConflict`](#keybindconflict) | `record` | `LocalExile.Client.Sdk.Engine` | Diagnostic emitted when two registered keybinds share the same active `KeyChord`. |
 | [`KeybindEntry`](#keybindentry) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of a registered keybind entry managed by `IKeybindRegistry`. |
@@ -238,6 +240,28 @@ public enum MouseButton
 | `Middle = 3` | Middle mouse button (MMB). |
 | `X1 = 4` | Extra mouse button 1 (XButton1 / Mouse4). |
 | `X2 = 5` | Extra mouse button 2 (XButton2 / Mouse5). |
+| `WheelUp = 6` | Mouse wheel scrolled up (positive wheel delta) (SDK 1.6.0+). |
+| `WheelDown = 7` | Mouse wheel scrolled down (negative wheel delta) (SDK 1.6.0+). |
+
+---
+
+### `KeybindTriggerMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InputTypes.cs`
+
+Trigger activation timing for a registered keybind (SDK 1.6.0+).
+
+```csharp
+public enum KeybindTriggerMode
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Press = 0` | Trigger immediately on key or button press (default). |
+| `Release = 1` | Trigger when the key or button is released. |
+| `Hold = 2` | Trigger once after the key or button has been held continuously for the configured hold duration. |
 
 ---
 
@@ -322,6 +346,33 @@ public sealed class MouseEventArgs
 
 ---
 
+### `CharEventArgs`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InputTypes.cs`
+
+Mutable event arguments for a translated character input event (`WM_CHAR`) intercepted on the game thread (SDK 1.6.0+).
+
+```csharp
+public sealed class CharEventArgs
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public CharEventArgs(char character, KeyModifiers modifiers = KeyModifiers.None, bool isTextInputFocused = false)` | Creates a new `CharEventArgs`. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public char Character { get; }` | UTF-16 character code unit received. |
+| `public KeyModifiers Modifiers { get; }` | Active modifier keys at the time of the event. |
+| `public bool IsTextInputFocused { get; }` | `true` if a PoE `TextBox`, chat input, or search box currently has keyboard focus. |
+| `public bool Handled { get; set; }` | Set to `true` to suppress this character event from reaching the game engine. |
+
+---
+
 ### `KeyChord`
 
 **Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/InputTypes.cs`
@@ -378,6 +429,12 @@ public sealed record KeybindConflict(string KeybindId, string ConflictingKeybind
 | `KeyChord Chord` | The conflicting key or mouse chord. |
 | `string Message` | Human-readable warning message. |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsStockConflict { get; init; }` | `true` when this warning flags a collision with a default stock Path of Exile keybind (SDK 1.6.0+). |
+
 ---
 
 ### `KeybindEntry`
@@ -401,6 +458,13 @@ public sealed record KeybindEntry(string Id, string ModId, string DisplayName, K
 | `KeyChord CurrentChord` | Active user-configured chord (loaded from `keybinds.json` when customized). |
 | `bool AllowWhenTextInputFocused = false` | Whether this keybind fires even when a `TextBox`/chat input has focus. |
 | `bool SuppressGameInput = false` | Whether triggering this keybind sets `Handled = true` to block PoE's default action. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public KeybindTriggerMode TriggerMode { get; init; }` | Trigger activation mode for this keybind (SDK 1.6.0+). |
+| `public TimeSpan HoldDuration { get; init; }` | Hold duration required when `TriggerMode` is `Hold` (SDK 1.6.0+). |
 
 ---
 
@@ -433,6 +497,8 @@ public interface IKeybindRegistry
 | Method | Summary |
 |---|---|
 | `IDisposable Register(string id, string displayName, KeyChord defaultChord, Action onTriggered, bool allowWhenTextInputFocused = false, bool suppressGameInput = false)` | Registers a named keybind with a default `KeyChord` and callback. Automatically applies any persisted override from `ConfigPath` and detects conflicts. |
+| `IDisposable Register(string id, string displayName, KeyChord defaultChord, Func<bool> onTriggered, bool allowWhenTextInputFocused = false)` | Registers a named keybind with conditional game-input suppression: returning `true` from `onTriggered` suppresses the event from reaching Path of Exile, while returning `false` lets the game handle it normally (SDK 1.6.0+). |
+| `IDisposable Register(string id, string displayName, KeyChord defaultChord, Func<bool> onTriggered, KeybindTriggerMode triggerMode, TimeSpan holdDuration = default, bool allowWhenTextInputFocused = false)` | Registers a named keybind with an explicit `KeybindTriggerMode` (`Press`, `Release`, or `Hold`) and conditional suppression (SDK 1.6.0+). |
 | `KeyChord? GetBinding(string id)` | Returns the active `KeyChord` for `id`, or `null` if unknown. |
 | `bool Rebind(string id, KeyChord newChord, out IReadOnlyList<KeybindConflict> conflicts)` | Rebinds `id` to `newChord`, persists to disk, and reports any conflicts. |
 | `bool ResetBinding(string id)` | Resets `id` back to its mod-declared default chord and persists to disk. |
@@ -466,6 +532,9 @@ public interface IInputService
 | `(int X, int Y) MousePosition` | Latest observed cursor position in client coordinates. |
 | `IDisposable OnKey(Action<KeyEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false)` | Subscribes a low-level keyboard handler executed on the game thread before PoE handles the message. Lower `priority` values execute first. |
 | `IDisposable OnMouse(Action<MouseEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false)` | Subscribes a low-level mouse handler executed on the game thread before PoE handles the message. Setting `Handled = true` on a button-down event (for example `Ctrl+Shift+RMB`) suppresses both down and matching up. |
+| `bool IsKeyDown(int virtualKey)` | Returns `true` if the specified Win32 virtual key is currently held down (SDK 1.6.0+). |
+| `bool IsMouseButtonDown(MouseButton button)` | Returns `true` if the specified mouse button is currently held down (SDK 1.6.0+). |
+| `IDisposable OnChar(Action<CharEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false)` | Subscribes a translated character input handler (`WM_CHAR`) executed on the game thread (SDK 1.6.0+). |
 
 ---
 

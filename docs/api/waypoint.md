@@ -3,7 +3,7 @@
 
 # Waypoint Integration API Reference
 
-> **Assembly:** `LocalExile.Client.Waypoint` · **Public types:** `40`
+> **Assembly:** `LocalExile.Client.Waypoint` · **Public types:** `43`
 >
 > Dual-side `mod.json` manifest models (`DualModManifest`, `NativeClientManifest`), package & `.ui` validation (`DualModPackageValidator`, `UiLayoutLinter`), stored-block `NMB1` bundling (`ModBundlePacker`), SemVer ranges, PE patcher bridge, and installer/extender management (`WaypointModInstaller`, `WaypointExtenderManager`).
 
@@ -16,6 +16,7 @@
 | [`ClientPatcherBridge`](#clientpatcherbridge) | `class` | `LocalExile.Client.Waypoint` | Concrete `IPePatcherBridge` adapter delegating directly to `ClientPatcher` so Waypoint's `WaypointExtenderManager` drives the real PE32+ import-table patcher. |
 | [`OpcodeDirection`](#opcodedirection) | `enum` | `LocalExile.Client.Waypoint` | Direction of a custom mod opcode declared in `mod.json`. |
 | [`CustomOpcodeDeclaration`](#customopcodedeclaration) | `record` | `LocalExile.Client.Waypoint` | Declares a custom opcode used over the mod's typed network channel. |
+| [`SpritePatchDeclaration`](#spritepatchdeclaration) | `record` | `LocalExile.Client.Waypoint` | Declares a custom UI sprite entry merged into `.merged-cache/art/uiimages1.txt` (No-BOM UTF-16LE CRLF: `"<Name>" "<Texture>" <X1> <Y1> <X2> <Y2>`). |
 | [`ContentRegistryDeclaration`](#contentregistrydeclaration) | `record` | `LocalExile.Client.Waypoint` | Declares a content registry entry (table row patch) supplied by a dual-side mod. |
 | [`ServerHalfMetadata`](#serverhalfmetadata) | `record` | `LocalExile.Client.Waypoint` | Metadata linking a client mod payload to its companion LocalExile server mod. |
 | [`PackageIntegrity`](#packageintegrity) | `record` | `LocalExile.Client.Waypoint` | SHA-256 integrity records for a dual-side mod package. |
@@ -26,7 +27,9 @@
 | [`WaypointCatalogIndex`](#waypointcatalogindex) | `record` | `LocalExile.Client.Waypoint` | Version-1 repository catalog index matching `LocalExile-Mods/mods.json`. |
 | [`ValidationReport`](#validationreport) | `record` | `LocalExile.Client.Waypoint` | Result of validating a dual-side mod manifest and/or package directory. |
 | [`CrossModConflict`](#crossmodconflict) | `record` | `LocalExile.Client.Waypoint` | A conflict detected between two installed or candidate dual-side mods. |
+| [`PackageValidationOptions`](#packagevalidationoptions) | `record` | `LocalExile.Client.Waypoint` | Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (64 MB / 512 files / 256 KB manifest). |
 | [`DualModPackageValidator`](#dualmodpackagevalidator) | `class` | `LocalExile.Client.Waypoint` | Validates dual-side mod manifests, payloads, `.ui` layouts, namespace rules, SDK SemVer compatibility, SHA-256 digests, and cross-mod collisions. |
+| [`BundleCompressionMode`](#bundlecompressionmode) | `enum` | `LocalExile.Client.Waypoint` | Block encoding mode used inside `NMB1` mod bundles. |
 | [`BundleFileEntry`](#bundlefileentry) | `record` | `LocalExile.Client.Waypoint` | Metadata for a single file stored inside a NativeMods prototype bundle. |
 | [`ModBundleManifest`](#modbundlemanifest) | `record` | `LocalExile.Client.Waypoint` | Companion `manifest.json` written beside `<id>-<hash>.bundle.bin`. |
 | [`PackedBundleResult`](#packedbundleresult) | `record` | `LocalExile.Client.Waypoint` | Result of packing a mod's `client/` directory into a deterministic bundle. |
@@ -124,6 +127,29 @@ public sealed record CustomOpcodeDeclaration([property: JsonPropertyName("id")] 
 
 ---
 
+### `SpritePatchDeclaration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/DualModManifest.cs`
+
+Declares a custom UI sprite entry merged into `.merged-cache/art/uiimages1.txt` (No-BOM UTF-16LE CRLF: `"<Name>" "<Texture>" <X1> <Y1> <X2> <Y2>`).
+
+```csharp
+public sealed record SpritePatchDeclaration([property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("texture")] string Texture, [property: JsonPropertyName("x1")] int X1, [property: JsonPropertyName("y1")] int Y1, [property: JsonPropertyName("x2")] int X2, [property: JsonPropertyName("y2")] int Y2)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `[property: JsonPropertyName("name")] string Name` | — |
+| `[property: JsonPropertyName("texture")] string Texture` | — |
+| `[property: JsonPropertyName("x1")] int X1` | — |
+| `[property: JsonPropertyName("y1")] int Y1` | — |
+| `[property: JsonPropertyName("x2")] int X2` | — |
+| `[property: JsonPropertyName("y2")] int Y2` | — |
+
+---
+
 ### `ContentRegistryDeclaration`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/DualModManifest.cs`
@@ -209,6 +235,8 @@ public sealed record NativeClientManifest
 | `public IReadOnlyList<string> Overlays { get; init; }` | — |
 | `public IReadOnlyList<string> Replaces { get; init; }` | — |
 | `public IReadOnlyList<string> DatPatches { get; init; }` | Relative paths under `PayloadDir` to declarative `.datpatch.json` files merged conflict-free into `Client/Mods/.merged-cache/` by `DatPatchMerger`. |
+| `public IReadOnlyList<SpritePatchDeclaration> SpritePatches { get; init; }` | Declarative UI sprite sheet definitions merged into `Client/Mods/.merged-cache/art/uiimages1.txt` (strict No-BOM UTF-16LE CRLF) with cross-mod duplicate-name conflict detection. |
+| `public IReadOnlyList<string> TextPatches { get; init; }` | Relative paths under `PayloadDir` to structural anchor-based `.textpatch.json` files merged into `Client/Mods/.merged-cache/` by `TextAssetPatcher` (for `.ui`, `.ot`, `.ao`). |
 | `public bool RawAccess { get; init; }` | — |
 | `public string? RawAccessJustification { get; init; }` | — |
 | `public IReadOnlyList<CustomOpcodeDeclaration> CustomOpcodes { get; init; }` | — |
@@ -404,6 +432,33 @@ public sealed record CrossModConflict(string Code, string Kind, string Resource,
 
 ---
 
+### `PackageValidationOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/DualModPackageValidator.cs`
+
+Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (64 MB / 512 files / 256 KB manifest).
+
+```csharp
+public sealed record PackageValidationOptions(long MaxPackageBytes = DualModManifest.MaxPackageBytes, int MaxPackageFiles = DualModManifest.MaxPackageFiles, int MaxManifestBytes = DualModManifest.MaxManifestBytes, bool RequireStrictUiEncoding = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `long MaxPackageBytes = DualModManifest.MaxPackageBytes` | — |
+| `int MaxPackageFiles = DualModManifest.MaxPackageFiles` | — |
+| `int MaxManifestBytes = DualModManifest.MaxManifestBytes` | — |
+| `bool RequireStrictUiEncoding = false` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static PackageValidationOptions Default { get; }` | Default Waypoint package validation limits (64 MB, 512 files, 256 KB manifest). |
+
+---
+
 ### `DualModPackageValidator`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/DualModPackageValidator.cs`
@@ -414,11 +469,16 @@ Validates dual-side mod manifests, payloads, `.ui` layouts, namespace rules, SDK
 public static class DualModPackageValidator
 ```
 
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables` | Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (31 tables as of LECE 1.6.0; mirrors `AppendableRegistryTables`). |
+
 **Properties:**
 
 | Property | Summary |
 |---|---|
-| `public static readonly IReadOnlySet<string> AppendableRegistryTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (22 tables as of SDK 1.2.0). |
 | `public static readonly IReadOnlySet<string> ClosedRegistryTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Tables bound to compiled enums or fixed-size structures in 3.29 that cannot safely accept appended rows (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows where 0x5b43 is compiled `StatId::INVALID` across 35+ sites and 4 fixed-size tables OOB on `statId >= 0x5b43`). |
 
 **Methods:**
@@ -426,7 +486,8 @@ public static class DualModPackageValidator
 | Method | Summary |
 |---|---|
 | `public static ValidationReport ValidateManifest(DualModManifest manifest, SemVer? currentSdkVersion = null)` | Validates a `DualModManifest` without inspecting disk files. |
-| `public static ValidationReport ValidatePackageDirectory(string packageDir, SemVer? currentSdkVersion = null)` | Validates a complete dual-side mod package directory on disk (manifest, payload namespace rules, declared replaces/overlays vs actual files, `.ui` linting, file limits, and SHA-256 digests). |
+| `public static ValidationReport ValidatePackageDirectory(string packageDir, SemVer? currentSdkVersion = null)` | Validates a complete dual-side mod package directory on disk using Waypoint's default safety limits. |
+| `public static ValidationReport ValidatePackageDirectory(string packageDir, SemVer? currentSdkVersion, PackageValidationOptions? options)` | Validates a complete dual-side mod package directory on disk (manifest, payload namespace rules, declared replaces/overlays vs actual files, `.ui` linting, configurable file/size limits, and SHA-256 digests). |
 | `public static IReadOnlyList<CrossModConflict> DetectConflicts(IEnumerable<DualModManifest> manifests)` | Detects collisions across a set of dual-side mods (duplicate IDs, overlapping replaced/overlay paths, custom opcodes, GEAL built-ins, custom UI controls, and content registry entries). |
 | `public static ValidationReport ValidateDatPatchJson(string json, string? expectedModId = null, string? filePath = null)` | Validates a standalone `.datpatch.json` payload (JSON syntax, schema table membership, 22 verified `AppendableRegistryTables` for `append`, hard rejection of closed `Stats`/`ItemClasses` tables for `append`, and valid `allocateDeadStat` slots). |
 | `public static IReadOnlyList<CrossModConflict> DetectDatPatchConflicts(IEnumerable<DatPatchDocument> patches)` | Detects cross-mod collisions across declarative `.datpatch.json` documents. Two mods appending distinct entry keys to the SAME `.datc64` table produce ZERO conflicts; conflicts are reported only for duplicate `(table, entryKey)` keys, colliding explicit `allocateDeadStat.preferredSlot` assignments, or exceeding the 30-slot dead-stat pool. |
@@ -436,6 +497,26 @@ public static class DualModPackageValidator
 | `public static bool IsPhysicalPath(string path)` | — |
 | `public static string ComputeFileSha256(string path)` | — |
 | `public static string ReadTextAutoEncoding(string path)` | Reads a text file from disk, auto-detecting UTF-16LE/BE (with or without BOM) or UTF-8 and stripping leading BOM characters. |
+
+---
+
+### `BundleCompressionMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/ModBundlePacker.cs`
+
+Block encoding mode used inside `NMB1` mod bundles.
+
+```csharp
+public enum BundleCompressionMode
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Stored = 0` | Uncompressed Oodle-compatible stored blocks (`0xCC 0x06`). |
+| `Deflate = 1` | RFC 1951 raw Deflate compressed blocks (`0xCC 0x07`). |
+| `Brotli = 2` | RFC 7932 Brotli compressed blocks (`0xCC 0x08`). |
 
 ---
 
@@ -470,7 +551,7 @@ public sealed record BundleFileEntry([property: JsonPropertyName("virtualPath")]
 Companion `manifest.json` written beside `<id>-<hash>.bundle.bin`.
 
 ```csharp
-public sealed record ModBundleManifest([property: JsonPropertyName("formatVersion")] int FormatVersion, [property: JsonPropertyName("modId")] string ModId, [property: JsonPropertyName("modVersion")] string ModVersion, [property: JsonPropertyName("bundleFile")] string BundleFile, [property: JsonPropertyName("bundleSha256")] string BundleSha256, [property: JsonPropertyName("blockSize")] int BlockSize, [property: JsonPropertyName("files")] IReadOnlyList<BundleFileEntry> Files)
+public sealed record ModBundleManifest([property: JsonPropertyName("formatVersion")] int FormatVersion, [property: JsonPropertyName("modId")] string ModId, [property: JsonPropertyName("modVersion")] string ModVersion, [property: JsonPropertyName("bundleFile")] string BundleFile, [property: JsonPropertyName("bundleSha256")] string BundleSha256, [property: JsonPropertyName("blockSize")] int BlockSize, [property: JsonPropertyName("files")] IReadOnlyList<BundleFileEntry> Files, [property: JsonPropertyName("compression")] string Compression = "stored")
 ```
 
 **Parameters / Properties:**
@@ -484,6 +565,7 @@ public sealed record ModBundleManifest([property: JsonPropertyName("formatVersio
 | `[property: JsonPropertyName("bundleSha256")] string BundleSha256` | — |
 | `[property: JsonPropertyName("blockSize")] int BlockSize` | — |
 | `[property: JsonPropertyName("files")] IReadOnlyList<BundleFileEntry> Files` | — |
+| `[property: JsonPropertyName("compression")] string Compression = "stored"` | — |
 
 ---
 
@@ -554,7 +636,7 @@ public static class ModBundlePacker
 | `public static bool IsClientTextNoBomPath(string virtualPath)` | Returns true if `virtualPath` must be encoded as BOM-less UTF-16LE CRLF (either by extension such as `.sm`/`.mat`/`.amd`, or by normalized path exception such as `art/uiimages1.txt`). |
 | `public static bool IsClientTextNoBomExtension(string virtualPath)` | — |
 | `public static bool IsClientTextExtension(string virtualPath)` | — |
-| `public static PackedBundleResult Pack(string modId, string modVersion, string sourceClientDir, string outputDir, bool encodeTextAsUtf16Le = true)` | Packs all files under `sourceClientDir` into a deterministic `<modId>-<shortHash>.bundle.bin` and `manifest.json` in `outputDir`. |
+| `public static PackedBundleResult Pack(string modId, string modVersion, string sourceClientDir, string outputDir, bool encodeTextAsUtf16Le = true, BundleCompressionMode compression = BundleCompressionMode.Stored)` | Packs all files under `sourceClientDir` into a deterministic `<modId>-<shortHash>.bundle.bin` and `manifest.json` in `outputDir`. Supports Oodle-compatible stored blocks (`0xCC 0x06`), Deflate (`0xCC 0x07`), and Brotli (`0xCC 0x08`). |
 | `public static ModBundleManifest LoadManifest(string manifestPath)` | Loads a companion bundle `manifest.json`. |
 | `public static BundleVerificationResult Verify(string bundlePath, string manifestPath)` | Verifies the bundle binary header, overall SHA-256, and every entry's stored blocks and per-file SHA-256. |
 | `public static byte[] ReadEntry(string bundlePath, string manifestPath, string virtualPath)` | Reads a single virtual path directly from a packed bundle, verifying its SHA-256. |
@@ -674,6 +756,7 @@ public static partial class UiLayoutLinter
 
 | Method | Summary |
 |---|---|
+| `public static IReadOnlyList<ValidationDiagnostic> LintBytes(ReadOnlySpan<byte> rawBytes, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null, bool requireStrictPoeEncoding = true)` | Lints raw `.ui` file bytes, validating PoE 3.29 UTF-16LE BOM (`FF FE`) and CRLF line-ending rules in addition to all syntax, control, `$const`, color, and layout-hazard rules. |
 | `public static IReadOnlyList<ValidationDiagnostic> Lint(string content, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null)` | Lints a `.ui` layout text and returns all findings. |
 
 ---
@@ -906,6 +989,8 @@ public sealed record InstallOptions
 | `public string? StockClientDirectory { get; init; }` | Optional stock PoE 3.29 client or `Data/` directory used by `DatPatchMerger` to build `Client/Mods/.merged-cache/` when installed mods declare `nativeClient.datPatches`. When omitted, `WaypointModInstaller` checks `<localExileRoot>/Client` automatically. |
 | `public IDat64Source? Dat64Source { get; init; }` | Optional explicit `IDat64Source` supplying stock `.datc64` tables for `DatPatchMerger` (takes precedence over `StockClientDirectory`). |
 | `public bool RebuildMergedCache { get; init; }` | Whether to deterministically build or update `Client/Mods/.merged-cache/` whenever installed mods declare `nativeClient.datPatches` and a stock `.datc64` source is available (default `true`). |
+| `public PackageValidationOptions? ValidationOptions { get; init; }` | Optional package validation limit/strictness overrides (defaults to Waypoint's 64 MB / 512-file safe defaults). |
+| `public BundleCompressionMode BundleCompression { get; init; }` | Block compression mode for packed `NMB1` client bundles (default `Stored`). |
 
 ---
 
@@ -1110,9 +1195,10 @@ public sealed class WaypointModInstaller
 | `public InstallAuditReport InstallFromZip(string zipPath, string localExileRoot, InstallOptions? options = null)` | Installs or upgrades a dual-side mod from a `.zip` release archive into the LocalExile checkout. |
 | `public InstallAuditReport Install(string packageDir, string localExileRoot, InstallOptions? options = null)` | Installs or cleanly upgrades a dual-side mod from `packageDir` into `localExileRoot`. |
 | `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, IDat64Source source)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches` using `source` and updates the ledger's recorded digest. |
-| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, string stockClientDirectory)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches` using stock tables in `stockClientDirectory` and updates the ledger. |
+| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, string stockClientDirectory)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches`, `spritePatches`, and `textPatches` using stock tables/assets in `stockClientDirectory` and updates the ledger. |
 | `public UninstallResult Uninstall(string modId, string localExileRoot)` | Cleanly uninstalls a dual-side mod from both `Mods/Binaries/<id>/` and `Client/Mods/<id>/`, removes it from `mod-state.txt` and the deployment ledger, updates or cleans `.merged-cache/`, and never touches stock client files. |
 | `public UninstallResult Uninstall(string modId, string localExileRoot, InstallOptions? options)` | Cleanly uninstalls a dual-side mod and rebuilds (or removes) `Client/Mods/.merged-cache/` using optional stock source settings from `options`. |
 | `public static Dictionary<string, bool> ReadModStateChoices(string serverBinariesRoot)` | Reads `Mods/Binaries/mod-state.txt` using Waypoint's exact format. |
+| `public static string MergeUserSettingsOnUpgrade(string existingUserJson, string incomingDefaultJson)` | Non-destructively merges a user's existing `settings.json` with an upgraded package's incoming defaults: every customized user value is preserved while brand-new keys introduced in the upgrade are added cleanly. |
 
 ---
