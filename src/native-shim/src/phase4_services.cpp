@@ -5,6 +5,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "phase6_services.hpp"
 #include "phase1_services.hpp"
 #include "shim_logger.hpp"
 
@@ -3131,9 +3132,8 @@ nm_status_t Phase4Services::geal_invoke_function(
     const uint64_t get_ic_addr   = sym_addr_p4(build_id_, image_base_, "world.get_instance_client");
     const uint64_t find_ent_addr = sym_addr_p4(build_id_, image_base_, "world.entity_mgr_find_by_id");
     const uint64_t get_ot_addr   = sym_addr_p4(build_id_, image_base_, "items.entity_get_object_type");
-    const uint64_t map_lk_addr   = sym_addr_p4(build_id_, image_base_, "components.map_lookup");
     const uint64_t fn_find_addr  = sym_addr_p4(build_id_, image_base_, "geal.functions_find_by_name");
-    if (get_ic_addr == 0 || find_ent_addr == 0 || get_ot_addr == 0 || map_lk_addr == 0 || fn_find_addr == 0) {
+    if (get_ic_addr == 0 || find_ent_addr == 0 || get_ot_addr == 0 || fn_find_addr == 0) {
         return NM_ERR_SYMBOL_NOT_FOUND;
     }
 
@@ -3149,7 +3149,6 @@ nm_status_t Phase4Services::geal_invoke_function(
         uint64_t                 get_ic_addr;
         uint64_t                 find_ent_addr;
         uint64_t                 get_ot_addr;
-        uint64_t                 map_lk_addr;
         uint64_t                 fn_find_addr;
         uint64_t                 vt_call_frame;
         uint64_t                 vt_call_locals;
@@ -3162,7 +3161,7 @@ nm_status_t Phase4Services::geal_invoke_function(
         std::string              result_json;
     } ictx{
         build_id_, image_base_, entity_id, std::string(script_or_fn_utf8), std::move(parsed_args),
-        get_ic_addr, find_ent_addr, get_ot_addr, map_lk_addr, fn_find_addr,
+        get_ic_addr, find_ent_addr, get_ot_addr, fn_find_addr,
         sym_addr_p4(build_id_, image_base_, "geal.vtable_call_frame"),
         sym_addr_p4(build_id_, image_base_, "geal.vtable_call_locals"),
         sym_addr_p4(build_id_, image_base_, "geal.arg_name_hash_table"),
@@ -3195,18 +3194,16 @@ nm_status_t Phase4Services::geal_invoke_function(
             static_cast<uint8_t*>(ent) + 0x08u);
         if (!obj_type) return -3;
 
-        // Lookup "Functions" via ComponentMap::Lookup(obj_type + 0x28, &it_node, &name_ptr)
-        const char* comp_name_ptr = "Functions";
-        void* it_node = nullptr;
-        using MapLookupFn = void**(NM_CALL*)(void*, void**, const void*);
-        reinterpret_cast<MapLookupFn>(static_cast<uintptr_t>(c->map_lk_addr))(
-            static_cast<uint8_t*>(obj_type) + 0x28u, &it_node, &comp_name_ptr);
-        void* map_end = nullptr;
-        if (!it_node || !read_mem_p4(obj_type, 0x30u, map_end) || it_node == map_end) {
+        // Scan flat 16-byte ComponentMap array at [obj_type+0x28]..[obj_type+0x30] by strcmp
+        // (components.map_lookup hashes const char* pointer identity against Game.exe .rdata!).
+        const void* comp_tbl_begin = nullptr;
+        const void* comp_tbl_end = nullptr;
+        if (!read_mem_p4(obj_type, 0x28u, comp_tbl_begin) || !read_mem_p4(obj_type, 0x30u, comp_tbl_end)) {
             return -4;
         }
-        int32_t comp_idx = -1;
-        if (!read_mem_p4(it_node, 0x08u, comp_idx) || comp_idx < 0) return -4;
+        const int32_t comp_idx =
+            Phase6Services::find_component_index_in_flat_table(comp_tbl_begin, comp_tbl_end, "Functions");
+        if (comp_idx < 0) return -4;
 
         void** comp_arr = nullptr;
         if (!read_mem_p4(ent, 0x10u, comp_arr) || !comp_arr ||
@@ -3234,7 +3231,8 @@ nm_status_t Phase4Services::geal_invoke_function(
         }
         void* fn_it = nullptr;
         void* fn_head = nullptr;
-        reinterpret_cast<MapLookupFn>(static_cast<uintptr_t>(c->fn_find_addr))(
+        using FnFindFn = void**(NM_CALL*)(void*, void**, const void*);
+        reinterpret_cast<FnFindFn>(static_cast<uintptr_t>(c->fn_find_addr))(
             static_cast<uint8_t*>(fn_table_obj) + 0x10u, &fn_it, &fn_key);
         if (!fn_it || !read_mem_p4(static_cast<uint8_t*>(fn_table_obj) + 0x10u, 0, fn_head) || fn_it == fn_head) {
             return -6;

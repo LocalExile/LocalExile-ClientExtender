@@ -870,24 +870,22 @@ void NM_CALL hook_camera_ctrl_update_post(nm_hook_context_t* ctx, void* /*ud*/) 
 void* lookup_component_by_name_p6(nm_build_id_t bid, uint64_t base, void* entity, const char* comp_name) {
     if (!entity || !comp_name) return nullptr;
     const uint64_t get_ot = sym_addr_p6(bid, base, "items.entity_get_object_type");
-    const uint64_t map_lk = sym_addr_p6(bid, base, "components.map_lookup");
-    if (get_ot == 0 || map_lk == 0) return nullptr;
+    if (get_ot == 0) return nullptr;
 
     using GetOtFn = void*(NM_CALL*)(void*);
     void* obj_type = reinterpret_cast<GetOtFn>(static_cast<uintptr_t>(get_ot))(
         static_cast<uint8_t*>(entity) + 0x08u);
     if (!obj_type || !ptr_readable_p6(obj_type, 0x38u)) return nullptr;
 
-    const char* name_ptr = comp_name;
-    void* it_node = nullptr;
-    using MapLookupFn = void**(NM_CALL*)(void*, void**, const char**);
-    reinterpret_cast<MapLookupFn>(static_cast<uintptr_t>(map_lk))(
-        static_cast<uint8_t*>(obj_type) + 0x28u, &it_node, &name_ptr);
-    void* map_end = nullptr;
-    if (!it_node || !read_mem_p6(obj_type, 0x30u, map_end) || it_node == map_end) return nullptr;
-
-    int32_t comp_idx = -1;
-    if (!read_mem_p6(it_node, 0x08u, comp_idx) || comp_idx < 0) return nullptr;
+    // [obj_type+0x28]..[obj_type+0x30] is a flat 16B-stride array of { const char* name; int32_t comp_idx; uint32_t pad; }.
+    // Scan by strcmp (components.map_lookup 0x157210 hashes raw const char* pointer identity against Game.exe .rdata!).
+    const void* table_begin = nullptr;
+    const void* table_end = nullptr;
+    if (!read_mem_p6(obj_type, 0x28u, table_begin) || !read_mem_p6(obj_type, 0x30u, table_end)) {
+        return nullptr;
+    }
+    const int32_t comp_idx = Phase6Services::find_component_index_in_flat_table(table_begin, table_end, comp_name);
+    if (comp_idx < 0) return nullptr;
 
     void** comp_arr = nullptr;
     if (!read_mem_p6(entity, 0x10u, comp_arr) || !comp_arr ||
@@ -3593,7 +3591,7 @@ nm_status_t Phase6Services::item_get_details(void* item_entity, nm_item_details_
             if (o->weapon_range == 0) {
                 void* wstatic = nullptr;
                 if (read_mem_p6(weap, off_or_p6(c->bid, "items.weapon_comp.static_data", 0x20u), wstatic) && wstatic) {
-                    (void)read_mem_p6(wstatic, 0x14u, o->weapon_range);
+                    (void)read_mem_p6(wstatic, 0x18u, o->weapon_range);
                 }
             }
         }
@@ -4394,8 +4392,10 @@ nm_status_t Phase6Services::world_get_terrain_height(
             using CellFn = float(NM_CALL*)(void*, const int32_t*);
             c->height = reinterpret_cast<CellFn>(static_cast<uintptr_t>(c->fn_addr))(grid, xy);
         } else {
-            using BilinFn = float(NM_CALL*)(void*, float, float);
-            c->height = reinterpret_cast<BilinFn>(static_cast<uintptr_t>(c->fn_addr))(grid, c->x, c->y);
+            // Verified at 0x1d88270 -> 0x0f0db0: float TerrainGrid::GetBilinearHeight(void* grid, const float xy[2])
+            const float xy[2] = {c->x, c->y};
+            using BilinFn = float(NM_CALL*)(void*, const float*);
+            c->height = reinterpret_cast<BilinFn>(static_cast<uintptr_t>(c->fn_addr))(grid, xy);
         }
         return 0;
     };
@@ -5026,6 +5026,35 @@ void Phase6Services::dispatch_packet_observed(
         match = (opcode == NM_OPCODE_RULESET_C2S && ruleset_id != 0u) ? NM_PKT_OBS_RULESET_C2S : NM_PKT_OBS_C2S_RAW;
     }
     fire_packet_observed_guarded(match, direction, opcode, ruleset_id, payload, payload_len);
+}
+
+int32_t Phase6Services::find_component_index_in_flat_table(
+    const void* table_begin,
+    const void* table_end,
+    const char* comp_name) noexcept {
+    if (!table_begin || !table_end || !comp_name || comp_name[0] == '\0') return -1;
+    const auto* b = static_cast<const uint8_t*>(table_begin);
+    const auto* e = static_cast<const uint8_t*>(table_end);
+    if (e <= b) return -1;
+    constexpr size_t kEntryStride = 16u;
+    const size_t byte_len = static_cast<size_t>(e - b);
+    if ((byte_len % kEntryStride) != 0u) return -1;
+    const size_t n = std::min<size_t>(byte_len / kEntryStride, 512u);
+    if (!ptr_readable_p6(b, n * kEntryStride)) return -1;
+
+    const size_t target_len = std::strlen(comp_name);
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t* entry = b + i * kEntryStride;
+        const char* name_ptr = nullptr;
+        int32_t comp_idx = -1;
+        if (!read_mem_p6(entry, 0x00u, name_ptr) || !name_ptr) continue;
+        if (!read_mem_p6(entry, 0x08u, comp_idx) || comp_idx < 0) continue;
+        if (!ptr_readable_p6(name_ptr, target_len + 1u)) continue;
+        if (std::memcmp(name_ptr, comp_name, target_len) == 0 && name_ptr[target_len] == '\0') {
+            return comp_idx;
+        }
+    }
+    return -1;
 }
 
 } // namespace nativemods

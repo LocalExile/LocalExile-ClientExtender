@@ -1105,7 +1105,7 @@ typedef struct nm_item_details_t {
     int32_t  chaos_max;       /* +0x6c */
     int32_t  crit_chance;     /* +0x70 weapon_get_crit (basis points) */
     int32_t  attack_time_ms;  /* +0x74 weapon_get_attack_time */
-    int32_t  weapon_range;    /* +0x78 WeaponStatic+0x14 */
+    int32_t  weapon_range;    /* +0x78 weapon_get_range / WeaponStatic+0x18 */
     int32_t  current_charges; /* +0x7c Charges+0x18 */
     int32_t  max_charges;     /* +0x80 items.charges_get_max */
     int32_t  charges_per_use; /* +0x84 items.charges_get_per_use */

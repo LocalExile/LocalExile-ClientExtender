@@ -279,6 +279,10 @@ public:
         uint16_t              hint_opcode,
         uint16_t*             out_opcode,
         std::vector<uint8_t>& out_payload);
+    static int32_t              find_component_index_in_flat_table(
+        const void* table_begin,
+        const void* table_end,
+        const char* comp_name) noexcept;
 
 private:
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;

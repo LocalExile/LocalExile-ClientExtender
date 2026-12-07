@@ -5594,6 +5594,32 @@ int test_abi_090_stage2_gamestate() {
         CHECK(Phase6Services::extract_ring_buffer_packet(ring, sizeof(ring), 5u, 5u, 0x02C9u, &op, payload));
         CHECK(op == 0x02C9u && payload.size() == 3u && payload[0] == 0xAAu && payload[1] == 0xBBu && payload[2] == 0xCCu);
 
+        // Flat 16-byte ObjectType ComponentMap strcmp scan (#53 review item #2: must match distinct pointers, not pointer identity!)
+        {
+            struct FlatCompEntry {
+                const char* name;
+                int32_t     comp_idx;
+                uint32_t    pad;
+            };
+            static_assert(sizeof(FlatCompEntry) == 16u, "FlatCompEntry must be 16 bytes");
+            char s_shield[] = "Shield";
+            char s_funcs[]  = "Functions";
+            char q_shield[] = "Shield";     // distinct address from s_shield!
+            char q_funcs[]  = "Functions";  // distinct address from s_funcs!
+            CHECK(static_cast<const void*>(s_shield) != static_cast<const void*>(q_shield));
+            const FlatCompEntry entries[3] = {
+                {nullptr,   0, 0u},
+                {s_shield,  5, 0u},
+                {s_funcs,  11, 0u},
+            };
+            CHECK(Phase6Services::find_component_index_in_flat_table(entries, entries + 3, q_shield) == 5);
+            CHECK(Phase6Services::find_component_index_in_flat_table(entries, entries + 3, q_funcs) == 11);
+            CHECK(Phase6Services::find_component_index_in_flat_table(entries, entries + 3, "Missing") == -1);
+            CHECK(Phase6Services::find_component_index_in_flat_table(entries, entries + 3, "Shiel") == -1);
+            CHECK(Phase6Services::find_component_index_in_flat_table(entries, reinterpret_cast<const uint8_t*>(entries) + 7u, q_shield) == -1);
+            CHECK(Phase6Services::find_component_index_in_flat_table(nullptr, entries + 3, q_shield) == -1);
+        }
+
         struct ObsLog { int s2c = 0; int c2s = 0; int rs = 0; uint16_t last_op = 0; } ol{};
         uint64_t tok1 = 0, tok2 = 0;
         CHECK(nm_net_register_packet_observer(0u, [](int32_t, uint16_t, uint32_t, const uint8_t*, uint32_t, void*) {}, nullptr, &tok1) == NM_ERR_INVALID_ARG);

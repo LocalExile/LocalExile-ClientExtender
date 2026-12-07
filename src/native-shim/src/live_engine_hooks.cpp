@@ -636,6 +636,8 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
     const bool obs_raw = Phase6Services::has_packet_observers(NM_PKT_OBS_S2C_RAW);
     size_t rx_head0 = 0;
     size_t rx_avail0 = 0;
+    const uint8_t* ring_begin0 = nullptr;
+    const uint8_t* ring_end0 = nullptr;
     bool snap_ok = false;
     const nm_build_id_t bid = g_live_build_id.load(std::memory_order_acquire);
     size_t off_head = 0x268u;
@@ -652,7 +654,9 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
         const auto* sb = static_cast<const uint8_t*>(stream);
         std::memcpy(&rx_head0, sb + off_head, sizeof(rx_head0));
         std::memcpy(&rx_avail0, sb + off_avail, sizeof(rx_avail0));
-        snap_ok = true;
+        std::memcpy(&ring_begin0, sb + off_ring_begin, sizeof(ring_begin0));
+        std::memcpy(&ring_end0, sb + off_ring_end, sizeof(ring_end0));
+        snap_ok = (ring_begin0 != nullptr && ring_end0 > ring_begin0);
     }
 
     auto orig = g_orig_message_pump.load(std::memory_order_acquire);
@@ -668,7 +672,8 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
         std::memcpy(&ring_begin, sb + off_ring_begin, sizeof(ring_begin));
         std::memcpy(&ring_end, sb + off_ring_end, sizeof(ring_end));
         std::memcpy(&last_op, sb + off_last_op, sizeof(last_op));
-        if (rx_avail0 > rx_avail1 && ring_begin && ring_end && ring_end > ring_begin) {
+        // Guard against mid-message ring reallocation inside socket_read before indexing with rx_head0.
+        if (rx_avail0 > rx_avail1 && ring_begin == ring_begin0 && ring_end == ring_end0) {
             const size_t wire_len = rx_avail0 - rx_avail1;
             const size_t ring_cap = static_cast<size_t>(ring_end - ring_begin);
             Phase6Services::notify_s2c_raw_ring_observed(
