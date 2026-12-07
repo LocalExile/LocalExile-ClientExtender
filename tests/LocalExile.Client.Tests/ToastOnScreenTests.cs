@@ -1,4 +1,3 @@
-using System.Reflection;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
@@ -353,31 +352,8 @@ public sealed class ToastOnScreenTests
         Assert.Empty(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight));
     }
 
-    private static void SetActiveUiRoot(SimulatedNativeBridge bridge, nint root)
-    {
-        // Use SimulatedNativeBridge.SimulatedActiveUiRoot directly once available; fall back cleanly on standalone branches.
-        if (typeof(SimulatedNativeBridge).GetProperty("SimulatedActiveUiRoot") is { CanWrite: true } prop)
-        {
-            prop.SetValue(bridge, root);
-            return;
-        }
-
-        FieldInfo controlsField = typeof(SimulatedNativeBridge).GetField("_nativeUiControls", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        FieldInfo rootField = typeof(SimulatedNativeBridge).GetField("_simulatedUiRootHandle", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var controls = (Dictionary<nint, SimulatedNativeBridge.SimulatedNativeUiControl>)controlsField.GetValue(bridge)!;
-        if (root != nint.Zero && !controls.ContainsKey(root))
-        {
-            controls[root] = new SimulatedNativeBridge.SimulatedNativeUiControl
-            {
-                Handle = root,
-                ParentHandle = nint.Zero,
-                Key = "__root__",
-                Visible = true,
-            };
-        }
-
-        rootField.SetValue(bridge, root);
-    }
+    private static void SetActiveUiRoot(SimulatedNativeBridge bridge, nint root) =>
+        bridge.SimulatedActiveUiRoot = root;
 
     private static IEnumerable<nint> NativeControls(UiControlNode node)
     {
