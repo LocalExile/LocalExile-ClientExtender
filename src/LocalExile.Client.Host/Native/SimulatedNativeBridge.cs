@@ -1215,7 +1215,10 @@ public sealed class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public nint GetNativeUiRoot() => EnableSimulatedNativeUi ? _simulatedUiRootHandle : nint.Zero;
+    public nint GetNativeUiRoot() => !EnableSimulatedNativeUi ? nint.Zero : SimulatedActiveUiRoot != nint.Zero ? SimulatedActiveUiRoot : _simulatedUiRootHandle;
+
+    /// <summary>Overrides the root <see cref="GetNativeUiRoot"/> reports, to simulate a screen change; zero keeps the default.</summary>
+    public nint SimulatedActiveUiRoot { get; set; }
 
     /// <inheritdoc/>
     public nint CreateNativeUiWindow(string virtualPath)

@@ -151,6 +151,92 @@ public sealed class ToastOnScreenTests
         Assert.True(bridge.GetSimulatedNativeUiControlByHandle(hudNode.NativeControlHandle)!.LayoutUpdateCount > 0);
     }
 
+    [Fact]
+    public void The_toast_overlay_root_has_no_id_so_a_second_copy_in_the_same_parent_loads()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        // The game rejects a root id that a sibling already has, then destroys every child of the parent.
+        string ui = host.FileOverlayService.ReadAllText(ToastService.OverlayVirtualPath)!;
+        string rootBlock = ui[ui.IndexOf("begin Frame", StringComparison.Ordinal)..ui.IndexOf("  begin Frame", StringComparison.Ordinal)];
+        Assert.DoesNotContain("id =", rootBlock, StringComparison.Ordinal);
+        Assert.Contains("id = toast_0;", ui, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Leaving_the_game_never_touches_the_slot_controls_freed_with_the_old_InGameUI()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        EnterInGame(bridge, host);
+        host.Toasts.Show("In game", "body");
+        host.TickFrame();
+        IUiControl oldOverlay = host.Toasts.OverlayControl!;
+        Assert.Same(Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight)).Control, oldOverlay);
+        var oldControls = NativeControls((UiControlNode)oldOverlay).Select(h => bridge.GetSimulatedNativeUiControlByHandle(h)!).ToArray();
+        Assert.NotEmpty(oldControls);
+        var before = oldControls.Select(Fingerprint).ToArray();
+
+        // Mods toast on the screen change and the host tears the overlay down on disconnect, both before the next
+        // ScreensService poll would notice the InGameUI is gone.
+        host.Screens.PreGameScreenChanged += _ => host.Toasts.Show("Screen", "changed");
+        bridge.SimulatedInGameUiHandle = nint.Zero;
+        bridge.SimulatedPreGameScreen = PreGameScreen.SelectCharacter;
+        bridge.SimulatedActivePanels = GamePanel.None;
+        host.Toasts.Show("Leaving", "area");
+        host.NotifyDisconnected("left");
+        host.TickFrame();
+
+        Assert.Equal(before, oldControls.Select(Fingerprint).ToArray());
+        Assert.False(((IUiWindow)oldOverlay).IsOpen);
+        Assert.NotSame(oldOverlay, host.Toasts.OverlayControl);
+
+        static (int, int, int, bool) Fingerprint(SimulatedNativeBridge.SimulatedNativeUiControl c) =>
+            (c.SetVisibleCallCount, c.SetTextCallCount, c.LayoutUpdateCount, c.Destroyed);
+    }
+
+    [Fact]
+    public void A_screen_change_drops_the_fallback_overlay_without_touching_it_and_mounts_a_new_one()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        host.Toasts.Show("Login", "body");
+        var oldOverlay = (UiControlNode)host.Toasts.OverlayControl!;
+        Assert.DoesNotContain(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight), a => a.Control is not null);
+        var oldControls = NativeControls(oldOverlay).Select(h => bridge.GetSimulatedNativeUiControlByHandle(h)!).ToArray();
+        Assert.NotEmpty(oldControls);
+        var before = oldControls.Select(c => (c.SetVisibleCallCount, c.SetTextCallCount)).ToArray();
+
+        bridge.SimulatedActiveUiRoot = 0x7F00;
+        host.Toasts.Clear();
+
+        Assert.Equal(before, oldControls.Select(c => (c.SetVisibleCallCount, c.SetTextCallCount)).ToArray());
+        Assert.False(((IUiWindow)oldOverlay).IsOpen);
+        Assert.Null(host.Toasts.OverlayControl);
+
+        // (The simulated bridge hands the same native window back by path; the shim loads a new one into the new root.)
+        host.Toasts.Show("Character select", "body");
+        Assert.NotSame(oldOverlay, host.Toasts.OverlayControl);
+        Assert.True(((IUiWindow)host.Toasts.OverlayControl!).IsOpen);
+    }
+
+    private static IEnumerable<nint> NativeControls(UiControlNode node)
+    {
+        if (node.NativeControlHandle != nint.Zero)
+        {
+            yield return node.NativeControlHandle;
+        }
+
+        foreach (UiControlNode child in node.MutableChildren)
+        {
+            foreach (nint handle in NativeControls(child))
+            {
+                yield return handle;
+            }
+        }
+    }
+
     private static (SimulatedNativeBridge.SimulatedNativeUiControl Hud, SimulatedNativeBridge.SimulatedNativeUiControl Inventory) EnterInGame(SimulatedNativeBridge bridge, ClientHostRuntime host)
     {
         var hud = bridge.RegisterSimulatedStockControl("InGameUI_1");

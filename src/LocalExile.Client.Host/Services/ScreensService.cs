@@ -632,6 +632,9 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         using IDisposable? snapshot = _bridge.BeginScreensSnapshot();
 
+        // Before PreGameScreenChanged: its handlers must not reach slot controls the old InGameUI took down with it.
+        RevalidateInGameUi();
+
         PreGameScreen nextScreen = _bridge.GetPreGameScreen();
         if (nextScreen != _currentPreGameScreen)
         {
@@ -655,14 +658,6 @@ public sealed class ScreensService : IScreensService, IDisposable
             {
                 SyncSlotAttachments(ScreenSlot.CreateCharacterBar);
             }
-        }
-
-        // Detect InGameUI pointer rebuild across zone transitions (InGameState::Leave -> Enter).
-        nint inGameUi = _bridge.GetInGameUiHandle();
-        if (inGameUi != _lastInGameUiHandle)
-        {
-            _lastInGameUiHandle = inGameUi;
-            InvalidateInGameAttachments();
         }
 
         GamePanel nextPanels = _bridge.GetActivePanels();
@@ -1027,13 +1022,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             else
             {
                 // Native parent was already torn down by InGameState::Leave — avoid double-freeing stale native pointers.
-                win.NativeControlHandle = nint.Zero;
-                foreach (UiControlNode child in win.MutableChildren)
-                {
-                    ClearNativeHandlesRecursive(child);
-                }
-
-                win.Close();
+                ForgetNativeWindow(win);
             }
         }
 
@@ -1041,6 +1030,30 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.MountedParentHandle = nint.Zero;
         attachment.MountedWindowId = null;
         attachment.IsAttached = false;
+    }
+
+    /// <summary>Closes <paramref name="win"/> without any native call, for a window whose native parent is gone.</summary>
+    internal static void ForgetNativeWindow(UiWindowNode win)
+    {
+        ClearNativeHandlesRecursive(win);
+        win.Close();
+    }
+
+    /// <summary>The game's active UI root (the current screen's root control), or zero.</summary>
+    internal nint ActiveUiRoot => _bridge.GetNativeUiRoot();
+
+    /// <summary>
+    /// Detaches the in-game slot attachments now if the InGameUI pointer changed (rebuilt or gone), so callers between
+    /// two ticks don't reach controls freed with the old one.
+    /// </summary>
+    internal void RevalidateInGameUi()
+    {
+        nint inGameUi = _bridge.GetInGameUiHandle();
+        if (inGameUi != _lastInGameUiHandle)
+        {
+            _lastInGameUiHandle = inGameUi;
+            InvalidateInGameAttachments();
+        }
     }
 
     private static void ClearNativeHandlesRecursive(UiControlNode node)
