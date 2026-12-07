@@ -207,7 +207,7 @@ public sealed class Phase6ProtocolEndpoints130Tests
         Assert.Equal(32, sizeof(NmWorldItemAllocation));
         Assert.Equal(28, sizeof(NmLifePool));
         Assert.Equal(96, sizeof(NmLifePools));
-        Assert.Equal(1792, sizeof(NmAbiTable));
+        Assert.Equal(1800, sizeof(NmAbiTable));
         Assert.Equal(32, Marshal.SizeOf<NmWorldItemAllocation>());
         Assert.Equal(28, Marshal.SizeOf<NmLifePool>());
         Assert.Equal(96, Marshal.SizeOf<NmLifePools>());

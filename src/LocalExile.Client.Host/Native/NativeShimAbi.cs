@@ -11,6 +11,9 @@ public static class NativeShimConstants
     /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (9 &lt;&lt; 8) | 0</c>.</summary>
     public const uint AbiVersion = 0x00000900u;
 
+    /// <summary>Largest decompressed (and compressed) size <c>nm_files_oodle_decompress</c> accepts (<c>NM_OODLE_MAX_DECOMPRESSED_BYTES</c>).</summary>
+    public const int OodleMaxDecompressedBytes = 16 * 1024 * 1024;
+
     /// <summary>Highest verified unoccupied native ruleset slot (<c>0xAE</c>; <c>0xA0</c> is occupied on 3.29.3d).</summary>
     public const byte RulesetFirstFreeNativeId = 0xAE;
 
@@ -79,6 +82,7 @@ public enum NmStatus : int
     ErrPayloadTooLarge = -15,
     ErrAlreadyExists = -16,
     ErrNotFound = -17,
+    ErrInvalidData = -18,
 }
 
 /// <summary>Matches <c>nm_host_flags_t</c> in <c>nativemods_abi.h</c>.</summary>
@@ -1484,7 +1488,7 @@ public unsafe struct NmScreensPanelsP2
 }
 
 /// <summary>
-/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0, 223 function pointers, 1792 bytes).
+/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0, 224 function pointers, 1800 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NmAbiTable
@@ -1808,4 +1812,7 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<NmScreensPanelsP2*, NmStatus> ScreensGetP2Panels;
     public delegate* unmanaged[Cdecl]<uint, delegate* unmanaged[Cdecl]<int, ushort, uint, byte*, uint, void*, void>, void*, ulong*, NmStatus> NetRegisterPacketObserver;
     public delegate* unmanaged[Cdecl]<ulong, NmStatus> NetUnregisterPacketObserver;
+
+    /* ABI 0.9.0: Game data decompression (1; slot 223) */
+    public delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, NmStatus> FilesOodleDecompress;
 }

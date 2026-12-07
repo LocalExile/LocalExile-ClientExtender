@@ -195,7 +195,7 @@ public sealed class AddressLibraryTests
         Assert.Equal(784, sizeof(NmItemFilterState));
         Assert.Equal(72, sizeof(NmItemFilterResult));
         Assert.Equal(120, sizeof(NmCameraState));
-        Assert.Equal(1792, sizeof(NmAbiTable));
+        Assert.Equal(1800, sizeof(NmAbiTable));
         Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal("LocalExile.Client.Host.NativeEntryPoint", typeof(NativeEntryPoint).FullName);
 

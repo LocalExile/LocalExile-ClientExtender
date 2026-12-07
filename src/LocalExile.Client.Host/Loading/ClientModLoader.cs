@@ -1813,7 +1813,7 @@ internal sealed class ScopedClientContext : IClientContext
         TrackDisposable(trackedNet);
         Net = trackedNet;
         Game = new ScopedGameServices(runtime, loader, mod, Services, Events, TrackDisposable);
-        _scopedRaw = new ScopedRawMemory(runtime.RawMemory, TrackDisposable);
+        _scopedRaw = new ScopedRawMemory(runtime.RawMemory.ForMod(), TrackDisposable);
     }
 
     public ClientModManifest Manifest => _mod.Manifest;
@@ -2085,9 +2085,51 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
     public void GameFree(nint ptr, nuint alignment = 16) =>
         inner.GameFree(ptr, alignment);
 
+    private readonly HashSet<HookOriginal> _trackedSlots = new(ReferenceEqualityComparer.Instance);
+
+    // Each slot is tracked once (re-installs must not grow the unload list), before its first hook so the LIFO unload
+    // removes hooks first; disposing only retires the slot (its memory is never freed), so the order is not load-bearing.
+    private void TrackSlot(HookOriginal original)
+    {
+        lock (_trackedSlots)
+        {
+            if (!_trackedSlots.Add(original))
+            {
+                return;
+            }
+        }
+
+        track(original);
+    }
+
     public IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)
     {
         IDisposable sub = inner.InstallHookAt(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        track(sub);
+        return sub;
+    }
+
+    public IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        TrackSlot(original);
+        IDisposable sub = inner.InstallHookAt(address, expectedBytesHex, detourTarget, original);
+        track(sub);
+        return sub;
+    }
+
+    public IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, out nint originalTrampoline)
+    {
+        IDisposable sub = inner.InstallHook(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        track(sub);
+        return sub;
+    }
+
+    public IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        TrackSlot(original);
+        IDisposable sub = inner.InstallHook(address, expectedBytesHex, detourTarget, original);
         track(sub);
         return sub;
     }
@@ -2113,6 +2155,27 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
         return sub;
     }
 
+    public IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType = HookType.InlineDetour) =>
+        InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex: 0);
+
+    public IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType, uint vtableSlotIndex)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        TrackSlot(original);
+        IDisposable sub = inner.InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex);
+        track(sub);
+        return sub;
+    }
+
+    public IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        TrackSlot(original);
+        IDisposable sub = inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, original);
+        track(sub);
+        return sub;
+    }
+
     public IDisposable InstallHookChain(string symbolName, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
         IDisposable sub = inner.InstallHookChain(symbolName, phase, callback, priority);
@@ -2133,6 +2196,10 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
         track(sub);
         return sub;
     }
+
+    public IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16) => inner.FindPattern(pattern, maxResults);
+    public nint DeclareSymbol(string name, ulong rva, string expectedBytesHex) => inner.DeclareSymbol(name, rva, expectedBytesHex);
+    public nint DeclareSymbolByPattern(string name, string pattern, int offset = 0) => inner.DeclareSymbolByPattern(name, pattern, offset);
 }
 
 internal sealed class ScopedGameServices : IGameServices
@@ -2373,7 +2440,7 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedFileOverlayService(FileOverlayService inner, string modId, Action<IDisposable> track) : IFileOverlayService, IStockFileProvider
+    private sealed class TrackedFileOverlayService(FileOverlayService inner, string modId, Action<IDisposable> track) : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
     {
         public IDisposable RegisterDirectory(string rootDirectory, int priority = 0) { IDisposable d = inner.RegisterDirectoryForMod(modId, rootDirectory, priority); track(d); return d; }
         public IDisposable RegisterVirtualFile(string virtualPath, ReadOnlyMemory<byte> rawBytes, int priority = 100) { IDisposable d = inner.RegisterVirtualFileForMod(modId, virtualPath, rawBytes, priority); track(d); return d; }
@@ -2383,6 +2450,8 @@ internal sealed class ScopedGameServices : IGameServices
         public byte[]? ReadAllBytes(string virtualPath) => inner.ReadAllBytes(virtualPath);
         public string? ReadAllText(string virtualPath) => inner.ReadAllText(virtualPath);
         public byte[]? ReadStockGameFile(string virtualPath) => inner.ReadStockGameFile(virtualPath);
+        public bool CanDecompressOodle => inner.CanDecompressOodle;
+        public void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output) => inner.DecompressOodle(compressed, output);
         public void Invalidate(string virtualPath) => inner.Invalidate(virtualPath);
         public IReadOnlyList<FileOverlayEntry> GetRegisteredOverlays() => inner.GetRegisteredOverlays();
         public IReadOnlyList<string> EnumerateFiles(string? virtualPrefix = null) => inner.EnumerateFiles(virtualPrefix);

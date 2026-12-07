@@ -151,7 +151,12 @@ public interface IRawMemory
     /// </summary>
     /// <param name="symbolName">Canonical symbol name to hook.</param>
     /// <param name="detourTarget">Function pointer to the detour callback.</param>
-    /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function.</param>
+    /// <param name="originalTrampoline">
+    /// Receives the trampoline pointer for calling the original function. It is written before the hook goes live,
+    /// so pass the static field your detour reads (<c>out s_original</c>): a game thread can enter the detour before
+    /// this method returns. Copying it afterwards (<c>out var t; s_original = t;</c>) is racy: the detour can call a
+    /// null or stale original. Prefer the <see cref="HookOriginal"/> overload.
+    /// </param>
     /// <param name="hookType">Hook installation strategy.</param>
     IDisposable InstallHook(
         string symbolName,
@@ -161,6 +166,7 @@ public interface IRawMemory
 
     /// <summary>
     /// Installs a native hook at <paramref name="symbolName"/> using an explicit <paramref name="vtableSlotIndex"/> when <paramref name="hookType"/> is <see cref="HookType.VtableSlot"/>.
+    /// The same race note as <see cref="InstallHook(string, nint, out nint, HookType)"/> applies to <paramref name="originalTrampoline"/>.
     /// </summary>
     IDisposable InstallHook(
         string symbolName,
@@ -169,12 +175,59 @@ public interface IRawMemory
         HookType hookType,
         uint vtableSlotIndex);
 
-    /// <summary>Installs a raw detour on a vtable slot by vtable address and <paramref name="slotIndex"/>.</summary>
+    /// <summary>
+    /// Installs a raw detour on a vtable slot by vtable address and <paramref name="slotIndex"/>.
+    /// The same race note as <see cref="InstallHook(string, nint, out nint, HookType)"/> applies to <paramref name="originalSlot"/>.
+    /// </summary>
     IDisposable InstallVtableHook(
         nint vtableAddress,
         uint slotIndex,
         nint detourTarget,
         out nint originalSlot);
+
+    /// <summary>
+    /// Installs a byte-verified native hook at <paramref name="symbolName"/> and publishes the original function into
+    /// <paramref name="original"/> before the detour goes live. The detour reads <see cref="HookOriginal.Value"/>.
+    /// </summary>
+    /// <param name="symbolName">Canonical symbol name to hook.</param>
+    /// <param name="detourTarget">Function pointer to the detour callback.</param>
+    /// <param name="original">Slot that receives the trampoline (inline) or previous vtable entry. A slot serves one live hook at a time; it can be reused for the same target after that hook is removed.</param>
+    /// <param name="hookType">Hook installation strategy.</param>
+    IDisposable InstallHook(
+        string symbolName,
+        nint detourTarget,
+        HookOriginal original,
+        HookType hookType = HookType.InlineDetour) =>
+        InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex: 0);
+
+    /// <summary>
+    /// Installs a native hook at <paramref name="symbolName"/> (explicit <paramref name="vtableSlotIndex"/> for
+    /// <see cref="HookType.VtableSlot"/>) and publishes the original into <paramref name="original"/> before the detour goes live.
+    /// </summary>
+    IDisposable InstallHook(
+        string symbolName,
+        nint detourTarget,
+        HookOriginal original,
+        HookType hookType,
+        uint vtableSlotIndex)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return original.Bind(() => InstallHook(symbolName, detourTarget, out original.Slot, hookType, vtableSlotIndex));
+    }
+
+    /// <summary>
+    /// Installs a raw detour on a vtable slot and publishes the previous entry into <paramref name="original"/> before
+    /// the detour goes live.
+    /// </summary>
+    IDisposable InstallVtableHook(
+        nint vtableAddress,
+        uint slotIndex,
+        nint detourTarget,
+        HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return original.Bind(() => InstallVtableHook(vtableAddress, slotIndex, detourTarget, out original.Slot));
+    }
 
     /// <summary>Installs a shared multi-mod pre/post hook-chain callback on a verified symbol.</summary>
     IDisposable InstallHookChain(
@@ -184,6 +237,15 @@ public interface IRawMemory
         int priority = 0);
 
     /// <summary>Installs a shared multi-mod pre/post hook-chain callback at an explicit address.</summary>
+    /// <param name="address">Start of the function (or instruction) to hook.</param>
+    /// <param name="expectedBytesHex">
+    /// Bytes that must be at <paramref name="address"/>: hex pairs with <c>??</c> wildcards, spaces optional, at least one fixed byte,
+    /// e.g. <c>"48 89 5C 24 ?? 57"</c>. <see langword="null"/> or empty skips the check; malformed, all-wildcard or whitespace-only
+    /// values throw (<see cref="FormatException"/> or <see cref="ArgumentException"/>) before anything is installed.
+    /// </param>
+    /// <param name="phase">Whether <paramref name="callback"/> runs before or after the original function.</param>
+    /// <param name="callback">The hook-chain callback.</param>
+    /// <param name="priority">Ordering among callbacks on the same chain.</param>
     IDisposable InstallHookChain(
         nint address,
         string? expectedBytesHex,
@@ -218,31 +280,37 @@ public interface IRawMemory
     NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false);
 
     /// <summary>
-    /// Allocates memory through Path of Exile's native Win64 game allocator (<c>nm_game_alloc</c>) with its 16-byte prefix header (SDK 1.6.0+).
+    /// Allocates <paramref name="size"/> bytes through Path of Exile's native Win64 game allocator (<c>nm_game_alloc</c>) with its 16-byte prefix header (SDK 1.6.0+),
+    /// so the game can later free or resize the block itself. Blocks are not freed automatically when the mod unloads.
     /// </summary>
-    /// <param name="size">Payload size in bytes.</param>
-    /// <param name="alignment">Power-of-two alignment in bytes (default <c>16</c>).</param>
+    /// <param name="size">Payload size in bytes (must be positive and not overflow with <paramref name="alignment"/>).</param>
+    /// <param name="alignment">Power-of-two alignment in bytes from 16 to 4096 (default <c>16</c>).</param>
     /// <param name="tag">16-bit allocator tag (default <c>0x0500</c>).</param>
     /// <returns>Allocated payload pointer, or <see cref="nint.Zero"/> on failure.</returns>
     nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500) =>
         throw new NotSupportedException("GameAlloc is not supported by this IRawMemory implementation.");
 
     /// <summary>
-    /// Releases a pointer previously allocated via <see cref="GameAlloc"/> (<c>nm_game_free</c>) (SDK 1.6.0+).
+    /// Releases a pointer previously allocated via <see cref="GameAlloc"/> (or one the game allocated) (<c>nm_game_free</c>) (SDK 1.6.0+).
+    /// Passing a different alignment than the block was allocated with throws instead of freeing. Freeing <see cref="nint.Zero"/> is a no-op.
     /// </summary>
     /// <param name="ptr">Payload pointer returned by <see cref="GameAlloc"/>.</param>
-    /// <param name="alignment">Alignment matching the original allocation (default <c>16</c>).</param>
+    /// <param name="alignment">Power-of-two alignment from 16 to 4096 matching the original allocation (default <c>16</c>).</param>
     void GameFree(nint ptr, nuint alignment = 16) =>
         throw new NotSupportedException("GameFree is not supported by this IRawMemory implementation.");
 
     /// <summary>
     /// Installs a byte-verified inline detour at an explicit runtime address (SDK 1.6.0+).
     /// Disposing the returned handle removes the hook (also removed automatically on mod unload).
+    /// The same race note as <see cref="InstallHook(string, nint, out nint, HookType)"/> applies to <paramref name="originalTrampoline"/>.
     /// </summary>
     /// <param name="address">Target runtime address.</param>
-    /// <param name="expectedBytesHex">Optional expected prologue hex pattern (may contain <c>??</c> wildcards), or <c>null</c>.</param>
+    /// <param name="expectedBytesHex">
+    /// Optional expected prologue hex pattern (hex pairs with <c>??</c> wildcards, spaces optional, at least one fixed byte),
+    /// or <see langword="null"/> / empty to skip the byte check.
+    /// </param>
     /// <param name="detourTarget">Function pointer to the detour callback.</param>
-    /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function.</param>
+    /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function before the detour goes live. Prefer the <see cref="HookOriginal"/> overload.</param>
     IDisposable InstallHookAt(
         nint address,
         string? expectedBytesHex,
@@ -252,4 +320,101 @@ public interface IRawMemory
         originalTrampoline = nint.Zero;
         throw new NotSupportedException("InstallHookAt is not supported by this IRawMemory implementation.");
     }
+
+    /// <summary>
+    /// Installs a byte-verified inline detour at an explicit runtime <paramref name="address"/> and publishes the trampoline
+    /// into <paramref name="original"/> before the detour goes live (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="address">Target runtime address.</param>
+    /// <param name="expectedBytesHex">Optional expected prologue hex pattern (spaces optional, <c>??</c> wildcards), or <see langword="null"/> / empty to skip the check.</param>
+    /// <param name="detourTarget">Function pointer to the detour callback.</param>
+    /// <param name="original">Slot that receives the trampoline before the detour goes live.</param>
+    IDisposable InstallHookAt(
+        nint address,
+        string? expectedBytesHex,
+        nint detourTarget,
+        HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return original.Bind(() => InstallHookAt(address, expectedBytesHex, detourTarget, out original.Slot));
+    }
+
+    /// <summary>
+    /// Installs a raw inline detour at any <paramref name="address"/> after checking the bytes there against
+    /// <paramref name="expectedBytesHex"/> (hex pairs, <c>??</c> wildcards), so code outside the Address Library can be hooked.
+    /// The same race note as <see cref="InstallHook(string, nint, out nint, HookType)"/> applies to <paramref name="originalTrampoline"/>.
+    /// </summary>
+    /// <param name="address">Start of the function (or instruction) to detour.</param>
+    /// <param name="expectedBytesHex">
+    /// Bytes that must be at <paramref name="address"/>: hex pairs with <c>??</c> wildcards, spaces optional, at least one fixed byte,
+    /// e.g. <c>"48 89 5C 24 ?? 57"</c>. Null, whitespace-only, malformed or all-wildcard values throw
+    /// (<see cref="ArgumentException"/> or <see cref="FormatException"/>) before anything is installed.
+    /// </param>
+    /// <param name="detourTarget">Function pointer to the detour callback.</param>
+    /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function before the detour goes live. Prefer the <see cref="HookOriginal"/> overload.</param>
+    IDisposable InstallHook(
+        nint address,
+        string expectedBytesHex,
+        nint detourTarget,
+        out nint originalTrampoline)
+    {
+        originalTrampoline = nint.Zero;
+        throw new NotSupportedException("InstallHook(nint, ...) is not supported by this IRawMemory implementation.");
+    }
+
+    /// <summary>
+    /// Installs a raw inline detour at any <paramref name="address"/> after checking <paramref name="expectedBytesHex"/>
+    /// and publishes the trampoline into <paramref name="original"/> before the detour goes live.
+    /// </summary>
+    /// <param name="address">Start of the function (or instruction) to detour.</param>
+    /// <param name="expectedBytesHex">
+    /// Bytes that must be at <paramref name="address"/>: hex pairs with <c>??</c> wildcards, spaces optional, at least one fixed byte,
+    /// e.g. <c>"48 89 5C 24 ?? 57"</c>. Null, whitespace-only, malformed or all-wildcard values throw
+    /// (<see cref="ArgumentException"/> or <see cref="FormatException"/>) before anything is installed.
+    /// </param>
+    /// <param name="detourTarget">Function pointer to the detour callback.</param>
+    /// <param name="original">Slot that receives the trampoline before the detour goes live.</param>
+    IDisposable InstallHook(
+        nint address,
+        string expectedBytesHex,
+        nint detourTarget,
+        HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return original.Bind(() => InstallHook(address, expectedBytesHex, detourTarget, out original.Slot));
+    }
+
+    /// <summary>
+    /// Finds byte <paramref name="pattern"/> (hex pairs, <c>??</c> wildcards, spaces optional) in the game executable's code sections.
+    /// Code under an installed inline hook (from any mod) is matched as it was before the hook patched it.
+    /// Each section is scanned separately, so a match spanning two sections is not found.
+    /// </summary>
+    /// <param name="pattern">The pattern, e.g. <c>"48 8B 05 ?? ?? ?? ?? 48 85 C0"</c>.</param>
+    /// <param name="maxResults">Stop after this many matches.</param>
+    /// <returns>Matching addresses in ascending order.</returns>
+    IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16) =>
+        throw new NotSupportedException("FindPattern is not supported by this IRawMemory implementation.");
+
+    /// <summary>
+    /// Declares a mod-owned symbol at executable-relative <paramref name="rva"/> after checking its bytes, so it can be used by name with
+    /// <see cref="GetAddress"/>, <c>InstallHook</c>, <c>InstallHookChain</c>, <see cref="Call"/> and <c>CallEx</c> like an Address Library symbol.
+    /// Declared symbols are private to the declaring mod and cannot shadow Address Library names.
+    /// </summary>
+    /// <param name="name">Symbol name, unique within the mod.</param>
+    /// <param name="rva">Offset from the executable's image base; the checked bytes must lie in a code section.</param>
+    /// <param name="expectedBytesHex">Bytes that must be at the address (hex pairs, <c>??</c> wildcards).</param>
+    /// <returns>The resolved runtime address.</returns>
+    nint DeclareSymbol(string name, ulong rva, string expectedBytesHex) =>
+        throw new NotSupportedException("DeclareSymbol is not supported by this IRawMemory implementation.");
+
+    /// <summary>
+    /// Declares a mod-owned symbol found by a byte <paramref name="pattern"/> that must match exactly once in the executable's code;
+    /// the symbol is the match plus <paramref name="offset"/>. Survives client builds that move code without changing it.
+    /// </summary>
+    /// <param name="name">Symbol name, unique within the mod.</param>
+    /// <param name="pattern">Byte pattern (hex pairs, <c>??</c> wildcards).</param>
+    /// <param name="offset">Bytes from the start of the match to the symbol, which must lie inside a code section.</param>
+    /// <returns>The resolved runtime address.</returns>
+    nint DeclareSymbolByPattern(string name, string pattern, int offset = 0) =>
+        throw new NotSupportedException("DeclareSymbolByPattern is not supported by this IRawMemory implementation.");
 }

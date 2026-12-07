@@ -4,6 +4,7 @@
     <AssemblyName>LocalExile.Client.Sdk</AssemblyName>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>true</IsPackable>
     <PackageId>LocalExile.Client.Sdk</PackageId>
     <Title>LocalExile NativeMods Client SDK</Title>

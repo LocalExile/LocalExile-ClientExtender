@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
@@ -145,6 +146,56 @@ public sealed class ModLoaderAndIsolationTests
         // Unloading the mod disposes its tracked hook automatically.
         await host.Loader.UnloadModAsync("with-raw");
         Assert.Equal(0, bridge.ActiveHookCount);
+    }
+
+    [Fact]
+    public async Task RawDeclaredSymbolsAndAddressHooks_ArePerLoadAndGoAwayOnUnload()
+    {
+        byte[] image = RawMemoryPatternTests.BuildImage(codeSize: 0x400, dataSize: 0x100);
+        image[0x1100] = 0xAA;
+        image[0x1200] = 0xBB;
+        nint imageBase = Marshal.AllocHGlobal(image.Length);
+        try
+        {
+            Marshal.Copy(image, 0, imageBase, image.Length);
+            using var bridge = new SimulatedNativeBridge(imageBase: imageBase) { SimulatedImageSize = image.Length };
+            using var host = new ClientHostRuntime(bridge);
+            host.Start();
+            static ClientModManifest Manifest(string id) => new(id, id, "1.0.0", RawAccess: true, RawAccessJustification: "Unit test declared symbols");
+
+            var modA = new DeclaringRawMod(0x1100, "AA");
+            var modB = new DeclaringRawMod(0x1200, "BB");
+            host.Loader.LoadInProcessMod(Manifest("raw-a"), modA);
+            host.Loader.LoadInProcessMod(Manifest("raw-b"), modB);
+
+            // Same name, different addresses: each mod resolves its own declaration.
+            Assert.Equal(imageBase + 0x1100, modA.Raw!.GetAddress("shared.name"));
+            Assert.Equal(imageBase + 0x1200, modB.Raw!.GetAddress("shared.name"));
+            Assert.Equal(2, bridge.ActiveHookCount);
+
+            // The untracked address hook goes with the mod, and a reload starts with no declarations.
+            await host.Loader.UnloadModAsync("raw-a");
+            Assert.Equal(1, bridge.ActiveHookCount);
+            var reloaded = new DeclaringRawMod(0x1200, "BB");
+            host.Loader.LoadInProcessMod(Manifest("raw-a"), reloaded);
+            Assert.Equal(imageBase + 0x1200, reloaded.Raw!.GetAddress("shared.name"));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(imageBase);
+        }
+    }
+
+    private sealed class DeclaringRawMod(ulong rva, string bytes) : IClientMod
+    {
+        public IRawMemory? Raw { get; private set; }
+
+        public void Load(IClientContext context)
+        {
+            Raw = context.Raw;
+            nint address = Raw.DeclareSymbol("shared.name", rva, bytes);
+            _ = Raw.InstallHook(address, bytes, 0x9999, out _); // not tracked by the mod: the loader must remove it
+        }
     }
 
     [Fact]

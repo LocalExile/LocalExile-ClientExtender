@@ -23,7 +23,7 @@ public sealed class OverlayAndControlPlane150Tests
         Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal(64, sizeof(NmOverlayState));
         Assert.Equal(32, sizeof(NmOverlayConfig));
-        Assert.Equal(1792, sizeof(NmAbiTable));
+        Assert.Equal(1800, sizeof(NmAbiTable));
     }
 
     [Fact]

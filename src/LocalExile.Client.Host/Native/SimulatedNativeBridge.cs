@@ -84,6 +84,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private readonly Dictionary<string, Func<ReadOnlySpan<nint>, nint>> _nativeCallStubs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, Func<ReadOnlySpan<NativeCallArgument>, bool, NativeCallResult>> _nativeExCallStubs = [];
     private readonly Dictionary<ulong, (string Symbol, nint Detour)> _activeHooks = [];
+    // Address hooks inside the simulated image patch it like the shim does; the saved bytes back ReadOriginalCode.
+    private readonly Dictionary<nint, byte[]> _imagePatches = [];
+    private readonly Dictionary<ulong, nint> _imagePatchByHandle = [];
     private readonly List<SimulatedChainHookEntry> _chainHooks = [];
     private readonly List<Action<float>> _frameCallbacks = [];
     private readonly ConcurrentQueue<Action> _mainThreadQueue = new();
@@ -253,6 +256,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
 
     /// <summary>Callback invoked whenever the client sends a raw packet.</summary>
     public Action<ushort, ReadOnlyMemory<byte>>? OnOutgoingRawPacket { get; set; }
+
+    /// <summary>Callback invoked with the pointer at each non-null <see cref="GameFree"/>, before the block is released (including pointers the simulator then rejects).</summary>
+    public Action<nint>? OnGameFree { get; set; }
 
     /// <summary>Recorded virtual paths passed to <see cref="InvalidateCachedAsset"/>.</summary>
     public IReadOnlyList<string> InvalidatedPaths
@@ -629,13 +635,14 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public bool VerifyExpectedBytes(nint address, string expectedBytesHex)
     {
-        if (string.IsNullOrWhiteSpace(expectedBytesHex))
+        if (string.IsNullOrEmpty(expectedBytesHex))
         {
             return false;
         }
 
-        string cleaned = expectedBytesHex.Replace(" ", string.Empty, StringComparison.Ordinal);
-        if (cleaned.Length == 0 || (cleaned.Length & 1) != 0)
+        // Like the shim's verify_memory_bytes: compact hex only, so callers must strip whitespace themselves.
+        string cleaned = expectedBytesHex;
+        if ((cleaned.Length & 1) != 0 || cleaned.Any(char.IsWhiteSpace))
         {
             return false;
         }
@@ -663,7 +670,91 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             }
         }
 
+        // Inside a test-provided image buffer the real bytes are readable.
+        if (SimulatedImageSize > 0 &&
+            (ulong)address >= (ulong)ImageBase &&
+            (ulong)address + (ulong)byteCount <= (ulong)ImageBase + (ulong)SimulatedImageSize)
+        {
+            // Like the shim, a second hook on a patched target is checked against the saved original bytes.
+            byte[] actual = new byte[byteCount];
+            ReadOriginalCode(address, actual);
+            return MatchesWildcardHex(Convert.ToHexString(actual), cleaned);
+        }
+
         return false;
+    }
+
+    /// <summary>Bytes of real memory at <see cref="ImageBase"/> (a test-owned buffer) that byte verification may read; <c>0</c> = none.</summary>
+    public int SimulatedImageSize { get; set; }
+
+    // FF 25 00 00 00 00 <u64 target>, as the shim writes. The shim saves stolen_len (>= 14, whole instructions)
+    // bytes, so expected bytes past byte 14 under a hook split between saved and live bytes slightly differently here.
+    private const int SimulatedPatchSize = 14;
+
+    // Caller holds _gate.
+    private void PatchSimulatedImage(nint address, ulong handle)
+    {
+        if (SimulatedImageSize <= 0 ||
+            (ulong)address < (ulong)ImageBase ||
+            (ulong)address + SimulatedPatchSize > (ulong)ImageBase + (ulong)SimulatedImageSize)
+        {
+            return;
+        }
+
+        if (!_imagePatches.ContainsKey(address))
+        {
+            byte[] original = new byte[SimulatedPatchSize];
+            ReadMemory(address, original);
+            _imagePatches[address] = original;
+            byte[] jump = new byte[SimulatedPatchSize];
+            jump[0] = 0xFF;
+            jump[1] = 0x25;
+            BitConverter.TryWriteBytes(jump.AsSpan(6), 0x00007FF0_DEAD0000UL + handle);
+            WriteMemory(address, jump);
+        }
+
+        _imagePatchByHandle[handle] = address;
+    }
+
+    // Caller holds _gate. Restores the original bytes when the last hook on a patched address goes.
+    private void UnpatchSimulatedImage(ulong handle)
+    {
+        if (_imagePatchByHandle.Remove(handle, out nint address) &&
+            !_imagePatchByHandle.ContainsValue(address) &&
+            _imagePatches.Remove(address, out byte[]? original))
+        {
+            WriteMemory(address, original);
+        }
+    }
+
+    /// <summary>Number of <see cref="ReadOriginalCode"/> calls (pattern scans read code through it).</summary>
+    public int ReadOriginalCodeCallCount => Volatile.Read(ref _readOriginalCodeCalls);
+
+    private int _readOriginalCodeCalls;
+
+    /// <inheritdoc/>
+    public void ReadOriginalCode(nint address, Span<byte> destination)
+    {
+        Interlocked.Increment(ref _readOriginalCodeCalls);
+        ReadMemory(address, destination);
+        lock (_gate)
+        {
+            foreach ((nint start, byte[] original) in _imagePatches)
+            {
+                long from = Math.Max((long)address, (long)start);
+                long to = Math.Min((long)address + destination.Length, (long)start + original.Length);
+                if (from < to)
+                {
+                    original.AsSpan((int)(from - start), (int)(to - from)).CopyTo(destination[(int)(from - address)..]);
+                }
+            }
+        }
+    }
+
+    /// <summary>Number of live blocks from <see cref="GameAlloc"/>.</summary>
+    public int LiveGameAllocCount
+    {
+        get { lock (_gate) { return _simGameAllocs.Count; } }
     }
 
     private unsafe bool TryMatchAllocatedBytesLocked(nint address, string cleanedHex, int byteCount, out bool matched)
@@ -744,26 +835,40 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             throw new KeyNotFoundException($"Cannot install hook: symbol '{symbolName}' is missing or unverified.");
         }
 
+        // Like the shim: publish the original into the caller's storage first, then make the detour live.
+        trampoline = addr;
+        ulong handle;
         lock (_gate)
         {
-            ulong handle = _nextHookHandle++;
+            handle = _nextHookHandle++;
             _activeHooks[handle] = (symbolName, detourTarget);
-            trampoline = addr;
-            return handle;
         }
+
+        OnRawHookLive?.Invoke(handle, detourTarget);
+        return handle;
     }
 
     /// <inheritdoc/>
     public ulong InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)
     {
+        originalSlot = vtableAddress + (nint)(slotIndex * 8);
+        ulong handle;
         lock (_gate)
         {
-            ulong handle = _nextHookHandle++;
+            handle = _nextHookHandle++;
             _activeHooks[handle] = ($"vtable:0x{(ulong)vtableAddress:X}[{slotIndex}]", detourTarget);
-            originalSlot = vtableAddress + (nint)(slotIndex * 8);
-            return handle;
         }
+
+        OnRawHookLive?.Invoke(handle, detourTarget);
+        return handle;
     }
+
+    /// <summary>
+    /// Test hook: runs inside <see cref="InstallInlineHook"/> / <see cref="InstallInlineHookAt"/> /
+    /// <see cref="InstallVtableHook"/> right after the raw detour goes live and before the install returns,
+    /// modelling a game thread that enters the detour at once.
+    /// </summary>
+    public Action<ulong, nint>? OnRawHookLive { get; set; }
 
     /// <inheritdoc/>
     public ulong InstallInlineHookChain(string symbolName, HookPhase phase, int priority, Action<HookContext> callback)
@@ -804,6 +909,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             string targetKey = $"addr:0x{(ulong)address:X}";
             _activeHooks[handle] = ($"chain:{targetKey}", address);
             _chainHooks.Add(new SimulatedChainHookEntry(handle, targetKey, phase, priority, callback));
+            PatchSimulatedImage(address, handle);
             return handle;
         }
     }
@@ -886,6 +992,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         lock (_gate)
         {
             _chainHooks.RemoveAll(h => h.Handle == hookHandle);
+            UnpatchSimulatedImage(hookHandle);
             return _activeHooks.Remove(hookHandle);
         }
     }
@@ -1330,7 +1437,27 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public nint GetNativeUiRoot() => EnableSimulatedNativeUi ? _simulatedUiRootHandle : nint.Zero;
+    public nint GetNativeUiRoot() => !EnableSimulatedNativeUi ? nint.Zero : SimulatedActiveUiRoot != nint.Zero ? SimulatedActiveUiRoot : _simulatedUiRootHandle;
+
+    /// <summary>
+    /// Overrides the root <see cref="GetNativeUiRoot"/> reports, to simulate a screen change; zero keeps the default.
+    /// A new value is registered as a native root control.
+    /// </summary>
+    public nint SimulatedActiveUiRoot
+    {
+        get;
+        set
+        {
+            field = value;
+            lock (_gate)
+            {
+                if (value != nint.Zero && !_nativeUiControls.ContainsKey(value))
+                {
+                    _nativeUiControls[value] = new SimulatedNativeUiControl { Handle = value, ParentHandle = nint.Zero, Key = "__root__", Visible = true };
+                }
+            }
+        }
+    }
 
     /// <inheritdoc/>
     public nint CreateNativeUiWindow(string virtualPath)
@@ -4149,7 +4276,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             {
                 if (ptr != nint.Zero)
                 {
-                    Marshal.FreeHGlobal(ptr);
+                    NativeMemory.AlignedFree((void*)ptr);
                 }
             }
 

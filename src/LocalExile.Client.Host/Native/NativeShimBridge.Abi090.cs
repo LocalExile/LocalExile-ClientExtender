@@ -58,7 +58,7 @@ public sealed unsafe partial class NativeShimBridge
     /// <inheritdoc/>
     public ulong InstallInlineHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint trampoline)
     {
-        trampoline = nint.Zero;
+        // No pre-zero: a reused slot may still be read by a detour of its previous hook. The shim writes only on success.
         if (address == nint.Zero)
         {
             throw new ArgumentException("Cannot install hook at null address.", nameof(address));
@@ -70,17 +70,19 @@ public sealed unsafe partial class NativeShimBridge
         }
 
         byte[]? hexUtf8 = string.IsNullOrWhiteSpace(expectedBytesHex) ? null : ToNullTerminatedUtf8(expectedBytesHex);
+
+        // The shim writes the trampoline before the detour goes live, so it goes straight into the caller's storage
+        // (e.g. a HookOriginal slot or mod static field via the out chain).
         fixed (byte* pHex = hexUtf8)
+        fixed (nint* pTramp = &trampoline)
         {
-            void* tramp = null;
             ulong handle = 0;
-            NmStatus status = _table->InstallInlineHookAt(unchecked((ulong)address), pHex, (void*)detourTarget, &tramp, &handle);
+            NmStatus status = _table->InstallInlineHookAt(unchecked((ulong)address), pHex, (void*)detourTarget, (void**)pTramp, &handle);
             if (status != NmStatus.Ok)
             {
                 EnsureOk(status, $"InstallInlineHookAt(0x{(ulong)address:X})");
             }
 
-            trampoline = (nint)tramp;
             return handle;
         }
     }
