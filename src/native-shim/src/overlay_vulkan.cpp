@@ -1421,14 +1421,16 @@ uintptr_t alloc_near_stub_above(uintptr_t base, uintptr_t target) {
 }
 
 // Redirects a PE export-table entry (Wine's Vulkan thunks are too short for 14-byte inline detours).
-void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
+// The original is release-stored into real_out before the entry is redirected: a thread can resolve the export and
+// call the wrapper, which acquire-loads it, the moment the entry changes.
+bool patch_pe_export(HMODULE mod, const char* export_name, void* replacement, std::atomic<void*>& real_out) {
     const auto base = reinterpret_cast<uintptr_t>(mod);
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<size_t>(dos->e_lfanew));
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
     const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-    if (dir.VirtualAddress == 0 || dir.Size == 0) return nullptr;
+    if (dir.VirtualAddress == 0 || dir.Size == 0) return false;
 
     const auto* exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
     const auto* names = reinterpret_cast<const uint32_t*>(base + exp->AddressOfNames);
@@ -1448,37 +1450,43 @@ void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
             // Wine/Proton forwarder string e.g. "winevulkan.vkGetInstanceProcAddr".
             const std::string fwd(reinterpret_cast<const char*>(original));
             const size_t dot = fwd.find('.');
-            if (dot == std::string::npos) return nullptr;
+            if (dot == std::string::npos) return false;
             const std::string dll_name = fwd.substr(0, dot) + ".dll";
             const std::string fn_name = fwd.substr(dot + 1);
             HMODULE target_mod = LoadLibraryA(dll_name.c_str());
-            if (!target_mod) return nullptr;
+            if (!target_mod) return false;
             original = reinterpret_cast<uintptr_t>(GetProcAddress(target_mod, fn_name.c_str()));
-            if (!original) return nullptr;
+            if (!original) return false;
             logger_logf("INFO", "[OVERLAY] Vulkan forwarder %s -> 0x%llX", fwd.c_str(), static_cast<unsigned long long>(original));
         }
 
         const uintptr_t stub = alloc_near_stub_above(base, reinterpret_cast<uintptr_t>(replacement));
-        if (!stub || stub <= base || (stub - base) > 0xFFFFFFFFull) return nullptr;
+        if (!stub || stub <= base || (stub - base) > 0xFFFFFFFFull) return false;
         const auto rva = static_cast<uint32_t>(stub - base);
 
         DWORD old_prot = 0;
         if (!VirtualProtect(slot, sizeof(uint32_t), PAGE_READWRITE, &old_prot)) {
             VirtualFree(reinterpret_cast<void*>(stub), 0, MEM_RELEASE);
-            return nullptr;
+            return false;
         }
-        *slot = rva;
+        real_out.store(reinterpret_cast<void*>(original), std::memory_order_release);
+        std::atomic_ref<uint32_t>(*slot).store(rva, std::memory_order_release);
         DWORD ignored = 0;
         VirtualProtect(slot, sizeof(uint32_t), old_prot, &ignored);
         // Pin module immediately because GetProcAddress may hand out the stub before any wrapper executes.
         pin_self_module_once();
         g_vk.patched_exports.push_back(PatchedExport{slot, orig_rva, reinterpret_cast<void*>(stub)});
-        return reinterpret_cast<void*>(original);
+        return true;
     }
-    return nullptr;
+    return false;
 }
 
 } // namespace
+
+bool vulkan_patch_pe_export_for_test(void* module, const char* export_name, void* replacement, std::atomic<void*>& real_out) {
+    std::lock_guard<std::mutex> lock(g_vk.mutex);
+    return patch_pe_export(static_cast<HMODULE>(module), export_name, replacement, real_out);
+}
 
 bool vulkan_try_install_hooks() {
     std::lock_guard<std::mutex> lock(g_vk.mutex);
@@ -1491,13 +1499,8 @@ bool vulkan_try_install_hooks() {
     }
     if (!mod) return false;
 
-    void* orig_gipa = patch_pe_export(mod, "vkGetInstanceProcAddr", reinterpret_cast<void*>(&wrap_gipa));
-    if (!orig_gipa) return false;
-    g_vk.real_gipa.store(orig_gipa, std::memory_order_release);
-
-    if (void* orig_gdpa = patch_pe_export(mod, "vkGetDeviceProcAddr", reinterpret_cast<void*>(&wrap_gdpa))) {
-        g_vk.real_gdpa.store(orig_gdpa, std::memory_order_release);
-    }
+    if (!patch_pe_export(mod, "vkGetInstanceProcAddr", reinterpret_cast<void*>(&wrap_gipa), g_vk.real_gipa)) return false;
+    (void)patch_pe_export(mod, "vkGetDeviceProcAddr", reinterpret_cast<void*>(&wrap_gdpa), g_vk.real_gdpa);
 
     g_vk.exports_patched = true;
     logger_logf("INFO", "[OVERLAY] Vulkan PE export-table hooks armed (vulkan-1.dll base=0x%llX)",
@@ -1541,6 +1544,7 @@ namespace nativemods::overlay {
 bool vulkan_try_install_hooks() { return false; }
 void vulkan_shutdown() {}
 bool vulkan_is_active() noexcept { return false; }
+bool vulkan_patch_pe_export_for_test(void*, const char*, void*, std::atomic<void*>&) { return false; }
 } // namespace nativemods::overlay
 
 #endif

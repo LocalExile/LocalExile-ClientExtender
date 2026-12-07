@@ -1,4 +1,5 @@
 #include "nativemods_abi.h"
+#include "overlay_vulkan.hpp"
 #include "overlay_runtime.hpp"
 #include "address_table.hpp"
 #include "exception_wall.hpp"
@@ -3349,6 +3350,72 @@ int test_hook_install_alloc_failure_rolls_back() {
     return 0;
 }
 
+#if defined(_WIN32)
+namespace {
+uint32_t* g_vk_export_entry = nullptr;
+uint32_t  g_vk_export_orig_rva = 0;
+int NM_CALL vk_test_replacement(int x) { return x; }
+bool vk_export_not_redirected_yet() { return *g_vk_export_entry == g_vk_export_orig_rva; }
+
+uint32_t* find_export_entry(HMODULE mod, const char* name) {
+    const auto base = reinterpret_cast<uintptr_t>(mod);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<size_t>(dos->e_lfanew));
+    const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (dir.VirtualAddress == 0) return nullptr;
+    const auto* exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
+    const auto* names = reinterpret_cast<const uint32_t*>(base + exp->AddressOfNames);
+    const auto* ordinals = reinterpret_cast<const uint16_t*>(base + exp->AddressOfNameOrdinals);
+    auto* funcs = reinterpret_cast<uint32_t*>(base + exp->AddressOfFunctions);
+    for (uint32_t i = 0; i < exp->NumberOfNames; ++i) {
+        if (std::strcmp(reinterpret_cast<const char*>(base + names[i]), name) == 0) return &funcs[ordinals[i]];
+    }
+    return nullptr;
+}
+} // namespace
+
+extern "C" __declspec(dllexport) int NM_CALL nm_test_vk_export(int x) { return x + 1; }
+#endif
+
+// The Vulkan overlay patches vkGetInstanceProcAddr in vulkan-1.dll's export table; a thread that resolves the export
+// right after calls wrap_gipa, which reads real_gipa. real_gipa must therefore be stored before the entry changes.
+// Same read-only-page technique as test_hook_publish_before_live, on an export of this test executable.
+int test_vulkan_export_original_stored_before_redirect() {
+#if defined(_WIN32)
+    HMODULE self = GetModuleHandleW(nullptr);
+    g_vk_export_entry = find_export_entry(self, "nm_test_vk_export");
+    CHECK(g_vk_export_entry != nullptr);
+    g_vk_export_orig_rva = *g_vk_export_entry;
+
+    void* guard_page = guarded_slot_page();
+    CHECK(guard_page != nullptr);
+    void* veh = AddVectoredExceptionHandler(1, &publish_guard_veh);
+    CHECK(veh != nullptr);
+    arm_publish_guard(guard_page, &vk_export_not_redirected_yet);
+    auto* real = static_cast<std::atomic<void*>*>(guard_page); // zeroed page: a null atomic<void*>
+    const bool patched = nativemods::overlay::vulkan_patch_pe_export_for_test(
+        self, "nm_test_vk_export", reinterpret_cast<void*>(&vk_test_replacement), *real);
+    g_publish_guard.page = nullptr;
+    RemoveVectoredExceptionHandler(veh);
+    const uint32_t patched_rva = *g_vk_export_entry;
+
+    // Put the export back before checking, so a failure leaves no redirected entry behind.
+    DWORD old = 0;
+    if (VirtualProtect(g_vk_export_entry, sizeof(uint32_t), PAGE_READWRITE, &old)) {
+        *g_vk_export_entry = g_vk_export_orig_rva;
+        VirtualProtect(g_vk_export_entry, sizeof(uint32_t), old, &old);
+    }
+    CHECK(patched);
+    CHECK(patched_rva != g_vk_export_orig_rva);
+    CHECK(g_publish_guard.faults == 1);
+    CHECK(g_publish_guard.live_at_publish == 0);
+    CHECK(real->load() == reinterpret_cast<void*>(&nm_test_vk_export));
+    VirtualFree(guard_page, 0, MEM_RELEASE);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
 int test_multichain_expected_bytes_longer_than_stolen() {
     using nativemods::HookEngine;
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
@@ -5311,6 +5378,7 @@ int main(int argc, char** argv) {
     if (test_inline_hook_trampoline_published_before_live() != 0) return 1;
     if (test_inline_hook_prologue_rewrite_under_load() != 0) return 1;
     if (test_hook_install_alloc_failure_rolls_back() != 0) return 1;
+    if (test_vulkan_export_original_stored_before_redirect() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
     if (test_phase4_rich_ui_tooltips_and_stash_affinity() != 0) return 1;
