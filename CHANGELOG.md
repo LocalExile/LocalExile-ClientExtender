@@ -4,6 +4,14 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`HookOriginal` raw-hook slot:** `IRawMemory.InstallHook(..., HookOriginal original, ...)` and `IRawMemory.InstallVtableHook(..., HookOriginal original)` hand a pointer-aligned native slot to the shim, which fills it with the trampoline / previous vtable entry before the detour goes live, so a game thread entering the detour during the install reads a valid original through `HookOriginal.Value`. Mod-scoped installs free the slot on mod unload, after the hook is removed. The new members are default interface methods, so existing `IRawMemory` implementations keep compiling.
+
+### Changed
+- The `out nint` raw-hook overloads are unchanged but documented as racy unless the `out` argument is the field the detour reads (`out var t; s_orig = t;` can call a null or stale original). Prefer `HookOriginal`.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

@@ -356,7 +356,10 @@ context.TrackDisposable(context.Raw.InstallHookChain(
     phase: HookPhase.Pre,
     callback: ctx => { /* inspect ctx.GetArg(0); optionally ctx.SkipOriginal = true */ },
     priority: 0));
-context.TrackDisposable(context.Raw.InstallVtableHook(vtableAddr, vtableSlotIndex: 8, detourTarget: myFnPtr, out nint origSlot));
+// Raw detour: the original is written into s_orig before the detour goes live, and the detour reads s_orig.Value.
+// (An `out nint` local copied into a field afterwards leaves a window where the detour sees null.)
+// static readonly HookOriginal s_orig = new();
+context.Raw.InstallVtableHook(vtableAddr, slotIndex: 8, detourTarget: myFnPtr, s_orig);
 ```
 
 ---

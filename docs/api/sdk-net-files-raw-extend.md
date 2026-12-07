@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `85`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `86`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -92,6 +92,7 @@
 | [`ServerUiCommand`](#serveruicommand) | `record` | `LocalExile.Client.Sdk.Protocol` | Server-to-client command driving native UI windows and presentation without requiring custom client code. |
 | [`ClientUiEventNotification`](#clientuieventnotification) | `record` | `LocalExile.Client.Sdk.Protocol` | Client-to-server notification emitted when a player interacts with a server-driven UI control. |
 | [`MessageCodec`](#messagecodec) | `class` | `LocalExile.Client.Sdk.Protocol` | Binary and chat-fallback wire codec for `ModEnvelope`, ruleset packets (`0x2c9`/`0x2ca`), and GEAL function hashes (`0x285`). |
+| [`HookOriginal`](#hookoriginal) | `class` | `LocalExile.Client.Sdk.Raw` | Stable native storage for a raw hook's original-function pointer (inline trampoline or previous vtable entry). |
 | [`HookType`](#hooktype) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies the native hook installation mechanism. |
 | [`HookPhase`](#hookphase) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies when a chained hook callback executes relative to the original target function. |
 | [`HookContext`](#hookcontext) | `class` | `LocalExile.Client.Sdk.Raw` | Shared register/argument context passed to managed pre/post hook-chain callbacks (`nm_hook_context_t`). |
@@ -2239,6 +2240,40 @@ public static class MessageCodec
 
 ## Namespace `LocalExile.Client.Sdk.Raw`
 
+### `HookOriginal`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Raw` · **Source:** `LocalExile.Client.Sdk/Raw/HookOriginal.cs`
+
+Stable native storage for a raw hook's original-function pointer (inline trampoline or previous vtable entry).
+
+> Pass it to `IRawMemory.InstallHook(string, nint, HookOriginal, HookType)` or `IRawMemory.InstallVtableHook(nint, uint, nint, HookOriginal)`. The shim writes the original into this slot before the detour goes live, so a game thread that enters the detour while the install call is still running already reads a valid pointer from `Value`. The `out nint` overloads only give that guarantee when the `out` argument is the very field the detour reads; copying it afterwards (`out var t; s_orig = t;`) leaves a window in which the detour calls a null or stale original. Create it before installing (typically a `static readonly` field) and use one instance per live hook. Hooks installed through a mod's `IRawMemory` free the slot when the mod unloads, after its hooks are removed. Call `Dispose` yourself only after every hook using it has been removed.
+
+```csharp
+public sealed unsafe class HookOriginal: IDisposable
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public HookOriginal()` | Allocates a zeroed, pointer-aligned native slot. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public nint Value { get; }` | The original-function pointer (acquire read), or `0` before a successful install or after `Dispose`. Read it on every detour call rather than caching it. |
+| `public nint SlotAddress { get; }` | Native address of the slot (a `void**`), for detours that read it through an unmanaged pointer. Valid until `Dispose`; `0` afterwards. |
+| `public bool IsDisposed { get; }` | Whether the native slot has been freed. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public void Dispose()` | Frees the native slot. Only call this once no installed hook uses it; repeated calls do nothing. |
+
+---
+
 ### `HookType`
 
 **Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Raw` · **Source:** `LocalExile.Client.Sdk/Raw/RawMemoryTypes.cs`
@@ -2394,8 +2429,11 @@ public interface IRawMemory
 | `byte[] ReadBytes(nint address, int count)` | Reads `count` raw bytes starting at `address`. |
 | `void WriteBytes(nint address, ReadOnlySpan<byte> data)` | Writes raw bytes starting at `address`. |
 | `IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType = HookType.InlineDetour)` | Installs a byte-verified native hook at `symbolName`, returning a disposable handle that removes the hook when disposed (or when the owning mod unloads). |
-| `IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType, uint vtableSlotIndex)` | Installs a native hook at `symbolName` using an explicit `vtableSlotIndex` when `hookType` is `VtableSlot`. |
-| `IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)` | Installs a raw detour on a vtable slot by vtable address and `slotIndex`. |
+| `IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType, uint vtableSlotIndex)` | Installs a native hook at `symbolName` using an explicit `vtableSlotIndex` when `hookType` is `VtableSlot`. The same race note as `InstallHook(string, nint, out nint, HookType)` applies to `originalTrampoline`. |
+| `IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)` | Installs a raw detour on a vtable slot by vtable address and `slotIndex`. The same race note as `InstallHook(string, nint, out nint, HookType)` applies to `originalSlot`. |
+| `IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType = HookType.InlineDetour)` | Installs a byte-verified native hook at `symbolName` and publishes the original function into `original` before the detour goes live. The detour reads `Value`. |
+| `IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType, uint vtableSlotIndex)` | Installs a native hook at `symbolName` (explicit `vtableSlotIndex` for `VtableSlot`) and publishes the original into `original` before the detour goes live. |
+| `IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, HookOriginal original)` | Installs a raw detour on a vtable slot and publishes the previous entry into `original` before the detour goes live. |
 | `IDisposable InstallHookChain(string symbolName, HookPhase phase, Action<HookContext> callback, int priority = 0)` | Installs a shared multi-mod pre/post hook-chain callback on a verified symbol. |
 | `IDisposable InstallHookChain(nint address, string? expectedBytesHex, HookPhase phase, Action<HookContext> callback, int priority = 0)` | Installs a shared multi-mod pre/post hook-chain callback at an explicit address. |
 | `IDisposable InstallVtableHookChain(nint vtableAddress, uint slotIndex, HookPhase phase, Action<HookContext> callback, int priority = 0)` | Installs a shared multi-mod pre/post hook-chain callback on a vtable slot. |
