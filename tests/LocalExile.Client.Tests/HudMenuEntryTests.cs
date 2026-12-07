@@ -225,6 +225,7 @@ public sealed class HudMenuEntryTests
         Assert.Equal(["lece_menu_modb__open"], host.Screens.HudMenuRows.Select(r => r.ControlId));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => host.Screens.RegisterHudMenuEntryForMod("modb", new string('x', 65), "Long", "X", () => { }));
+        host.Screens.RegisterHudMenuEntryForMod("modb", " " + new string('x', 64) + " ", "Long", "X", () => { }).Dispose();
     }
 
     [Fact]
