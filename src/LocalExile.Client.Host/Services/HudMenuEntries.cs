@@ -176,7 +176,7 @@ public static class HudMenuPatcher
 
     /// <summary>
     /// Builds a row control id <c>lece_menu_&lt;owner&gt;__&lt;entry&gt;</c> (lower case letters, digits and <c>_</c>).
-    /// Distinct (owner, entry) pairs always get distinct ids, even compared case-insensitively.
+    /// Distinct (owner, entry) pairs (after trimming) always get distinct ids, even compared case-insensitively.
     /// </summary>
     public static string BuildRowId(string ownerId, string entryId) =>
         RowIdPrefix + EncodeIdPart(ownerId) + "__" + EncodeIdPart(entryId);
@@ -239,6 +239,9 @@ internal sealed class HudMenuEntryRegistry : IDisposable
         _log = log;
     }
 
+    /// <summary>Longest entry id; escaping can make the control id several times longer.</summary>
+    public const int MaxEntryIdLength = 64;
+
     /// <summary>Subscribes the row click handler. Runs ahead of mod mouse handlers so a row click never reaches the game.</summary>
     public void AttachInput(InputService input) =>
         _mouseSub ??= input.OnMouse(HandleMouse, priority: int.MinValue, allowWhenTextInputFocused: true);
@@ -246,6 +249,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
     public IHudMenuEntry Register(string ownerId, string id, string label, string sprite, Action onClick, string? hoverSprite, string? pressedSprite)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(id.Trim().Length, MaxEntryIdLength, nameof(id));
         ArgumentException.ThrowIfNullOrWhiteSpace(sprite);
         ArgumentNullException.ThrowIfNull(onClick);
 

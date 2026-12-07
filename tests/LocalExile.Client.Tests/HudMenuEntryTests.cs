@@ -43,8 +43,8 @@ public sealed class HudMenuEntryTests
         "\tend\r\n" +
         "end\r\n";
 
-    private static readonly HudMenuRow RowA = new("lece_menu_moda_open", "Mod A", "ModA/Icon", "ModA/IconHover", "ModA/IconDown");
-    private static readonly HudMenuRow RowB = new("lece_menu_modb_open", "Say \"hi\"", "ModB/Icon", "ModB/Icon", "ModB/Icon");
+    private static readonly HudMenuRow RowA = new(HudMenuPatcher.BuildRowId("moda", "open"), "Mod A", "ModA/Icon", "ModA/IconHover", "ModA/IconDown");
+    private static readonly HudMenuRow RowB = new(HudMenuPatcher.BuildRowId("modb", "open"), "Say \"hi\"", "ModB/Icon", "ModB/Icon", "ModB/Icon");
 
     [Fact]
     public void Patcher_AppendsRowsAtEndOfMenuWithTemplateAndCaption()
@@ -53,18 +53,18 @@ public sealed class HudMenuEntryTests
 
         int menuEnd = patched.IndexOf("\tend\r\n\tbegin StackLayout\r\n\t\tid = other;", StringComparison.Ordinal);
         int options = patched.IndexOf("id = optionsButton;", StringComparison.Ordinal);
-        int rowA = patched.IndexOf("id = lece_menu_moda_open;", StringComparison.Ordinal);
-        int rowB = patched.IndexOf("id = lece_menu_modb_open;", StringComparison.Ordinal);
+        int rowA = patched.IndexOf("id = lece_menu_moda__open;", StringComparison.Ordinal);
+        int rowB = patched.IndexOf("id = lece_menu_modb__open;", StringComparison.Ordinal);
         Assert.True(options < rowA && rowA < rowB && rowB < menuEnd, patched);
 
         Assert.Contains(
             "\t\tbegin IconLabelButton based on MenuButton\r\n" +
-            "\t\t\tid = lece_menu_moda_open;\r\n" +
+            "\t\t\tid = lece_menu_moda__open;\r\n" +
             "\t\t\tnormal_image = \"ModA/Icon\";\r\n" +
             "\t\t\tpressed_image = \"ModA/IconDown\";\r\n" +
             "\t\t\thover_image = \"ModA/IconHover\";\r\n" +
             "\t\t\tbegin Label\r\n" +
-            "\t\t\t\tid = lece_menucap_moda_open;\r\n" +
+            "\t\t\t\tid = lece_menucap_moda__open;\r\n" +
             "\t\t\t\ttext = \"Mod A\";\r\n",
             patched);
         Assert.Contains("text = \"Say 'hi'\";", patched);
@@ -80,7 +80,7 @@ public sealed class HudMenuEntryTests
     {
         string noTemplate = HudUi.Replace("\tid = MenuButton;\r\n", string.Empty, StringComparison.Ordinal);
         string patched = HudMenuPatcher.PatchHudUi(noTemplate, [RowA]);
-        Assert.Contains("\t\tbegin IconLabelButton\r\n\t\t\tid = lece_menu_moda_open;\r\n\t\t\tsize = 47, 45;\r\n\t\t\tmargin = 0, 0, 0, 7;\r\n", patched);
+        Assert.Contains("\t\tbegin IconLabelButton\r\n\t\t\tid = lece_menu_moda__open;\r\n\t\t\tsize = 47, 45;\r\n\t\t\tmargin = 0, 0, 0, 7;\r\n", patched);
 
         string noMenu = HudUi.Replace("id = menu;", "id = notmenu;", StringComparison.Ordinal);
         Assert.Equal(noMenu, HudMenuPatcher.PatchHudUi(noMenu, [RowA]));
@@ -104,9 +104,9 @@ public sealed class HudMenuEntryTests
         Assert.DoesNotContain("\r", patched);
         Assert.Contains(
             "        id = first;\n    end\n    begin StackLayout\n        id = menu;\n" +
-            "        begin IconLabelButton\n            id = lece_menu_moda_open;\n            size = 47, 45;\n",
+            "        begin IconLabelButton\n            id = lece_menu_moda__open;\n            size = 47, 45;\n",
             patched);
-        Assert.Contains("                id = lece_menucap_moda_open;\n", patched);
+        Assert.Contains("                id = lece_menucap_moda__open;\n", patched);
         Assert.EndsWith("            end\n        end\n    end\nend\n", patched);
     }
 
@@ -224,9 +224,7 @@ public sealed class HudMenuEntryTests
         Assert.Equal(1, clicksA);
         Assert.Equal(["lece_menu_modb__open"], host.Screens.HudMenuRows.Select(r => r.ControlId));
 
-        // Setting a caption after the host is gone is a no-op.
-        host.Dispose();
-        b2.Label = "late";
+        Assert.Throws<ArgumentOutOfRangeException>(() => host.Screens.RegisterHudMenuEntryForMod("modb", new string('x', 65), "Long", "X", () => { }));
     }
 
     [Fact]

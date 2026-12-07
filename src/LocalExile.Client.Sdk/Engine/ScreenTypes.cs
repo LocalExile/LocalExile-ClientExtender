@@ -481,7 +481,7 @@ public interface IScreensService
     /// in game shows after the next character-select round trip. Clicking a row closes the menu, then calls
     /// <paramref name="onClick"/> on the game thread. Disposing the handle removes the row.
     /// </summary>
-    /// <param name="id">Entry identifier, unique within the mod.</param>
+    /// <param name="id">Entry identifier, unique within the mod (case-sensitive, trimmed, at most 64 characters).</param>
     /// <param name="label">Row caption.</param>
     /// <param name="sprite">Icon sprite name, either a stock sprite or one registered with <see cref="IFileOverlayService.RegisterSprite"/>.</param>
     /// <param name="onClick">Game-thread callback invoked when the row is clicked.</param>
