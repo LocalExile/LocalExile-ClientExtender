@@ -203,9 +203,9 @@ context.Game.Camera.SetZoomOverride(1.35f);
 
 ---
 
-## Tier 1 Server-Only Parity (`0.4.0`, `1.2.0` & `1.3.0`)
+## Tier 1 Server-Only Parity (`0.4.0` → `1.6.0`)
 
-Single-`.cs` Roslyn server mods can query all of these Phase 2/4/5/6 services without shipping a client DLL via `session.Phase2` (`IClientPhase2Session`, incl. `QueryPlayerAllocationKeyAsync`, `QueryWorldItemAllocationAsync`, `QueryEntityLifePoolsAsync`, `QueryPlayerQuestFlagAsync`, `QueryPlayerQuestFlagsAsync`, and `AreaInfo.TransitionType`) and `session.Phase4` (`IClientPhase4Session`) — see [ServerBridge Guide](server-bridge.md#4-tier-1-server-only-parity-030-040-and-120).
+Single-`.cs` Roslyn server mods can query all of these client world/filter/stats/camera/game-state services without shipping a client DLL via `session.Phase2` (`IClientPhase2Session`, incl. `QueryPlayerAllocationKeyAsync`, `QueryWorldItemAllocationAsync`, `QueryEntityLifePoolsAsync`, `QueryPlayerQuestFlagAsync`, `QueryPlayerQuestFlagsAsync`, and `AreaInfo.TransitionType`), `session.Phase4` (`IClientPhase4Session`), `session.GameState` (`IClientGameStateSession`), and `session.Phase5` (`IClientPhase5Session`) — see [ServerBridge Guide](server-bridge.md#4-tier-1-server-only-parity).
 
 ---
 

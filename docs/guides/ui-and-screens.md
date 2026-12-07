@@ -344,6 +344,24 @@ Tier 1 server-only mods can also emit client HUD toasts with zero client DLL via
 
 ---
 
+## 6. Pause Menu `'Mods'` Button, Centralized MCM and Startup Chat Banner (`1.6.0`)
+
+LECE `1.6.0` ships two built-in host UX services that give players immediate visibility and in-game configuration for all loaded mods:
+
+- **Startup World-Entry Chat Greeting (`StartupChatBannerService`):**
+  - Emits a single local client-side chat notice — `LECE v<SdkVersion> Initialized. <N> mod(s) loaded.` — on the first `IGameLifecycle.AreaEntered` of each connection session (resetting on `IGameLifecycle.Disconnected`).
+  - Strictly local via native `ChatBox::AddMessage` (`0x1796b0` on `InGameUI + 0x540`, zero `C→S 0x15` traffic), deferring cleanly across frames until `ChatBox` is initialized.
+  - Disable via environment variable **`LECE_STARTUP_CHAT_BANNER=0`** (`false`/`off`), `ClientHostOptions.StartupChatBannerEnabled = false`, or live inside the MCM `"LECE Host"` page (`startupChatBannerEnabled`, persisted across restarts in `<ModsRoot>/.data/lece.host/user-settings.json` unless overridden by env/option).
+- **Pause Menu (`EscapeMenu`) `'Mods'` Button & Centralized Mod Configuration Menu (`ModConfigMenuService`):**
+  - `EscapeMenuPatcher` composably patches `Metadata/UI/InGameState/EscapeMenu.ui` (and `HotCoolEscapeMenu.ui`) to insert a stock-styled **`Mods`** button (`id = lece_mods_button`) inside `escape_menu_inner > buttons_layout` right after `options` (falling back to dynamic injection via `Metadata/UI/Mods/LECE/EscapeModsButton.ui` if another mod replaces `EscapeMenu.ui`). Click handling rebinds cleanly across repeated Esc opens and area transitions via `GamePanel.EscapeMenu`.
+  - Clicking **`Mods`** opens a Skyrim-MCM-style two-pane configuration screen:
+    - **Left sidebar:** Searchable list of all loaded client mods showing version, author, enabled/disabled status, and fault badges.
+    - **Right pane:** Mod metadata, rebindable `IKeybindRegistry` hotkeys, and live editable controls auto-generated from each mod's `settings.json` schema (`bool`, `integer`, `number`, `string`/`text`, `choice`, multi-select `choices`, `range`, nested `group`, `when` visibility conditions, `renamed` migrations, Apply/Save, Discard, and Reset to Defaults). User overrides persist atomically to `<ModsRoot>/.data/<modId>/user-settings.json` using collectible-ALC-safe `JsonNode`/`Utf8JsonWriter`.
+  - **Dual rendering:** Opens as a Dear ImGui window (`"lece.mcm.window"`) + Mod-Tab Hub tab (`"lece.mod_settings"`) on DX12/Vulkan, and automatically falls back to a native `.ui` panel (`Metadata/UI/Mods/LECE/ModConfigMenu.ui`) when the overlay is unavailable (e.g., DX11 or headless tests).
+  - **Playtest control actions:** Exposes `mcm.state`, `mcm.open` (`{"modId":"..."}`), and `mcm.close` via `IOverlayService` / `LECE_CTL_PORT`.
+
+---
+
 ## Related API Reference
 
 - [`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IPicture`, `IScrollableFrame`, `ITabContainer`, `IComboBox`, `IListBox`, `IClipboardService`](../api/sdk-ui-screens.md)

@@ -87,6 +87,8 @@ public sealed class MyDashboardMod : IClientMod
 }
 ```
 
+> **Built-In Host Tabs (`1.6.0`):** LECE's centralized **Mod Configuration Menu (`ModConfigMenuService`)** registers Mod-Tab Hub tab `"lece.mod_settings"` (and dedicated pause-menu window `"lece.mcm.window"`) alongside the Pause Menu (`EscapeMenu`) **`Mods`** button, automatically generating live settings & keybind panels for every loaded mod (with a native `.ui` fallback on DX11). It also exposes `mcm.state`, `mcm.open`, and `mcm.close` loopback control actions. See [UI & Stock Screens — Pause Menu MCM](ui-and-screens.md#6-pause-menu-mods-button-centralized-mcm-and-startup-chat-banner-160).
+>
 > **ID Hashing Tip:** Dear ImGui's `###` widget-ID convention is preserved on UTF-8 labels (`"Visible Label###stable_id"`), letting you change displayed label text dynamically without resetting widget focus or edit buffers.
 
 ---

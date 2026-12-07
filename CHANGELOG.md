@@ -4,6 +4,22 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-07
+
+### Added
+- **Pause Menu (`EscapeMenu`) `'Mods'` Button, Centralized MCM & Startup Chat Banner:**
+  - Added **`StartupChatBannerService`** emitting a strictly local client-side chat greeting (`LECE v<SdkVersion> Initialized. <N> mod(s) loaded.`) once per connection session on first `AreaEntered` (resetting on `Disconnected`), using native `ChatBox::AddMessage` (`0x1796b0` on `InGameUI+0x540`, zero `C→S 0x15` network traffic) and configurable via `LECE_STARTUP_CHAT_BANNER`, `ClientHostOptions.StartupChatBannerEnabled`, or persisted MCM `"LECE Host"` preferences (`<ModsRoot>/.data/lece.host/user-settings.json`).
+  - Added **`ModConfigMenuService`** & **`EscapeMenuPatcher`** composably patching `EscapeMenu.ui` and `HotCoolEscapeMenu.ui` (with automatic dynamic button injection fallback via `EscapeModsButton.ui`) to append a stock-styled **`Mods`** button immediately after `Options`, wired via `GamePanel.EscapeMenu` (`EscapeState + 0x7b0 - 0x298`).
+  - Renders a Skyrim-MCM-style two-pane configuration screen (searchable mod list with version/author/status/fault badges, live editable `settings.json` controls for `bool`/`integer`/`number`/`string`/`choice`/`choices`/`range`/`group`/`when`/`renamed`, Apply/Discard/Reset to Defaults, and rebindable `IKeybindRegistry` keybinds) via Dear ImGui (`"lece.mcm.window"` + Mod-Tab Hub `"lece.mod_settings"`) on DX12/Vulkan with a full native `.ui` fallback (`ModConfigMenu.ui`) on DX11/headless, plus `mcm.state`, `mcm.open`, and `mcm.close` loopback control actions.
+- **ServerBridge `1.6.0` Tier 1 Parity, Chunking, Correlated RPC & `ServerBridgeLite`:**
+  - Added zero-dependency, collectible-ALC-safe **`ServerBridgeLite`** (`LocalExile.Client.ServerBridge.Lite`: `ServerBridgeLite<TClient>`, `LiteJsonCodec`, `LiteWireCodec`, `LiteChunkReassembler`, `ServerBridgeLiteSource`, plus NuGet `content/lite/ServerBridgeLite.cs`) enabling single-file Roslyn server mods to share `GatewayBridgeBus`, deduplicate `ServerHandshake`, and use `HostRuleset 0xA0` / `ChatFallback` / `NMCK` chunking / per-client scoped `RequestAsync`/`OnRequest` with zero copy-pasted protocol boilerplate.
+  - Added transparent **`NMCK`** multi-frame envelope chunking and reassembly (`ServerBridgeChunkCodec` / `ServerBridgeChunkReassembler`, 22-byte big-endian header, `60,000` B `HostRuleset` slices & `1,200` B `ChatFallback` `##NM chk`/`/nm chk` slices, bounded `16 MiB` / `32` concurrent transfers / `30 s` eviction).
+  - Added **`IServerModChannel`** (`session.GetChannel`, `host.GetChannel`) and bidirectional correlated **`RequestAsync<TReq, TResp>`** / **`OnRequest<TReq, TResp>`** (`__rpc_req:`/`__rpc_resp:`) with timeouts, cancellation, and remote error propagation.
+  - Added three backward-compatible Tier 1 surfaces onto `IClientSession` (with default interface implementations and new `ServerCapabilities`):
+    - **`IClientOverlaySession` (`session.Overlay`):** Declarative server-owned Mod-Tab Hub tabs (`RegisterOverlayTabAsync`, `UpdateOverlayTabContentAsync`, `UnregisterOverlayTabAsync`, `ServerOverlayElement` widgets/tables/plots/canvases, `OnOverlayWidgetEventAsync`), `SetOverlayVisibleAsync`, `QueryOverlayStateAsync`, chunked `CaptureScreenshotAsync`, `QueryRecentLogsAsync`, and `InvokeControlActionAsync`.
+    - **`IClientGameStateSession` (`session.GameState`):** `QueryInventoryItemsAsync`, `QueryStashTabsAsync`, `SelectStashTabAsync`, `QueryItemDetailsAsync`, `QueryEntityBuffsAsync`, `QueryPlayerIdentityAsync`, `QueryActorSkillsAsync`, chunked `QueryTerrainGridAsync`, `QueryAllocatedPassivesAsync`, `QueryHoveredWorldEntityAsync`, `CloseAllPanelsAsync`, and ref-counted lifecycle events (`PlayerDied`, `PlayerRespawned`, `EntitySpawned`, `EntityRemoved`).
+    - **`IClientPhase5Session` (`session.Phase5`):** Full Tier 1 gap closure across Clipboard, Chat send + filters, virtual file overlays / stock file reads / asset invalidation, GEAL invocation & builtin enumeration (`ClientGealValue`), dynamic UI control CRUD / ComboBox / TabContainer ops, local stat writes, audio channel volume & playing state, toast IDs / dismiss / clear, item filter list & selection, and camera rotation / `ScreenToWorldAsync`.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added
