@@ -36,6 +36,7 @@ public sealed class ToastService : IToastService, IDisposable
     private readonly FileOverlayService _files;
     private readonly ScreensService _screens;
     private readonly Lock _gate = new();
+    private readonly Lock _mountGate = new(); // not _gate: SyncOverlayVisuals takes _gate through ActiveToasts
     private readonly List<ActiveToastState> _active = [];
     private readonly Queue<ActiveToastState> _queue = new();
     private readonly IDisposable _overlayRegistration;
@@ -43,6 +44,8 @@ public sealed class ToastService : IToastService, IDisposable
     private IUiWindow? _fallbackWindow;
     private long _nextToastId;
     private int _maxVisibleToasts = DefaultMaxVisibleToasts;
+    private int _mountedCards = DefaultMaxVisibleToasts;
+    private bool _remountPending;
     private TimeSpan _defaultDuration = TimeSpan.FromSeconds(4);
     private bool _disposed;
 
@@ -89,14 +92,23 @@ public sealed class ToastService : IToastService, IDisposable
             int previous = Interlocked.Exchange(ref _maxVisibleToasts, clamped);
             lock (_gate)
             {
+                if (_active.Count > clamped)
+                {
+                    // The excess goes back to the front of the queue, so it is shown next instead of expiring unseen.
+                    List<ActiveToastState> pending = _active.GetRange(clamped, _active.Count - clamped);
+                    _active.RemoveRange(clamped, pending.Count);
+                    pending.AddRange(_queue);
+                    _queue.Clear();
+                    pending.ForEach(_queue.Enqueue);
+                }
+
                 PromoteQueuedLocked();
             }
 
-            if (previous != clamped && (_slotAttachment is not null || _fallbackWindow is not null))
+            if (previous != clamped)
             {
-                // Remount so the slot reserves the new overlay height.
-                TeardownOverlay();
-                EnsureOverlayMounted();
+                // Tick remounts the overlay at the new height on the game thread.
+                Volatile.Write(ref _remountPending, true);
             }
 
             SyncOverlayVisuals();
@@ -265,15 +277,28 @@ public sealed class ToastService : IToastService, IDisposable
     /// <summary>Advances toast countdown timers on the game thread and promotes queued toasts as active ones expire.</summary>
     public void Tick(float deltaSeconds)
     {
-        if (_disposed || deltaSeconds <= 0f)
+        if (_disposed)
         {
             return;
         }
 
         bool changed = false;
+        if (Interlocked.Exchange(ref _remountPending, false))
+        {
+            lock (_mountGate)
+            {
+                if (_slotAttachment is not null || _fallbackWindow is not null)
+                {
+                    TeardownOverlay();
+                    EnsureOverlayMounted();
+                    changed = true;
+                }
+            }
+        }
+
         lock (_gate)
         {
-            for (int i = _active.Count - 1; i >= 0; i--)
+            for (int i = _active.Count - 1; deltaSeconds > 0f && i >= 0; i--)
             {
                 _active[i].RemainingSeconds -= deltaSeconds;
                 if (_active[i].RemainingSeconds <= 0f)
@@ -309,29 +334,34 @@ public sealed class ToastService : IToastService, IDisposable
 
     private void EnsureOverlayMounted()
     {
-        if (_disposed)
+        // Serialised so concurrent Show calls and the Tick remount can't register the slot twice.
+        lock (_mountGate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        if (_slotAttachment is null)
-        {
-            _slotAttachment = _screens.RegisterSlot(
-                ScreenSlot.HudTopRight,
-                "nativemods_toasts",
-                OverlayVirtualPath,
-                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: OverlayHeight(MaxVisibleToasts), Spacing: 8f));
-        }
+            if (_slotAttachment is null)
+            {
+                Volatile.Write(ref _mountedCards, MaxVisibleToasts);
+                _slotAttachment = _screens.RegisterSlot(
+                    ScreenSlot.HudTopRight,
+                    "nativemods_toasts",
+                    OverlayVirtualPath,
+                    new SlotAttachmentOptions(Order: -100, Width: 360f, Height: OverlayHeight(_mountedCards), Spacing: 8f));
+            }
 
-        if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))
-        {
-            _fallbackWindow = _ui.Load(OverlayVirtualPath, "nativemods_toasts_overlay");
-            _fallbackWindow.SetSize(360f, OverlayHeight(MaxVisibleToasts));
-        }
-        else if (_slotAttachment.Control is not null && _fallbackWindow is { IsOpen: true })
-        {
-            _fallbackWindow.Close();
-            _fallbackWindow = null;
+            if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))
+            {
+                _fallbackWindow = _ui.Load(OverlayVirtualPath, "nativemods_toasts_overlay");
+                _fallbackWindow.SetSize(360f, OverlayHeight(_mountedCards));
+            }
+            else if (_slotAttachment.Control is not null && _fallbackWindow is { IsOpen: true })
+            {
+                _fallbackWindow.Close();
+                _fallbackWindow = null;
+            }
         }
     }
 
@@ -350,8 +380,8 @@ public sealed class ToastService : IToastService, IDisposable
 
         ToastMessage[] snapshot = ActiveToasts.ToArray();
         root.Visible = snapshot.Length > 0;
-        int maxVisible = MaxVisibleToasts;
-        float overlayHeight = OverlayHeight(maxVisible);
+        int mountedCards = Volatile.Read(ref _mountedCards);
+        float overlayHeight = OverlayHeight(mountedCards);
 
         for (int i = 0; i < MaxSupportedSlots; i++)
         {
@@ -361,12 +391,13 @@ public sealed class ToastService : IToastService, IDisposable
                 continue;
             }
 
-            // Toasts left active after MaxVisibleToasts was lowered stay hidden so no card hangs below the overlay.
-            if (i < snapshot.Length && i < maxVisible)
+            // Until Tick remounts after MaxVisibleToasts was raised, cards past the mounted height stay hidden.
+            if (i < snapshot.Length && i < mountedCards)
             {
                 ToastMessage toast = snapshot[i];
                 card.Visible = true;
-                // The game positions a child by its offset from the parent's centre, not by its top-left corner.
+                // SetPosition places a card by its offset from the overlay's centre, not by its top-left corner.
+                // The labels inside a card keep their top-left .ui locations (checked in game).
                 card.SetPosition(0f, (i * CardStride) - ((overlayHeight - CardHeight) / 2f));
                 if (card.Find<ILabel>("title") is { } titleLabel)
                 {
@@ -388,14 +419,17 @@ public sealed class ToastService : IToastService, IDisposable
 
     private void TeardownOverlay()
     {
-        _slotAttachment?.Dispose();
-        _slotAttachment = null;
-        if (_fallbackWindow is { IsOpen: true })
+        lock (_mountGate)
         {
-            _fallbackWindow.Close();
-        }
+            _slotAttachment?.Dispose();
+            _slotAttachment = null;
+            if (_fallbackWindow is { IsOpen: true })
+            {
+                _fallbackWindow.Close();
+            }
 
-        _fallbackWindow = null;
+            _fallbackWindow = null;
+        }
     }
 
     /// <summary>Height of an overlay that fits <paramref name="cards"/> cards, with no gap below the last one.</summary>

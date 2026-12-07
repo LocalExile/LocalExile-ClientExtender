@@ -76,6 +76,50 @@ public sealed class ToastOnScreenTests
     }
 
     [Fact]
+    public void Changing_MaxVisibleToasts_after_showing_requeues_the_excess_and_remounts_on_tick()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        EnterInGame(bridge, host);
+        for (int i = 0; i < 6; i++)
+        {
+            host.Toasts.Show($"T{i}", "body");
+        }
+
+        host.TickFrame();
+        IUiControl oldOverlay = host.Toasts.OverlayControl!;
+
+        host.Toasts.MaxVisibleToasts = 2;
+
+        // Requeued at once, in front of the toast that was already waiting; the native remount waits for the tick.
+        Assert.Equal(["T0", "T1"], host.Toasts.ActiveToasts.Select(t => t.Title));
+        Assert.Equal(4, host.Toasts.QueuedCount);
+        Assert.Same(oldOverlay, host.Toasts.OverlayControl);
+
+        host.TickFrame();
+        AssertMountedFor(2);
+        Assert.False(((IUiWindow)oldOverlay).IsOpen);
+
+        host.Toasts.MaxVisibleToasts = 8;
+        host.TickFrame();
+        Assert.Equal(["T0", "T1", "T2", "T3", "T4", "T5"], host.Toasts.ActiveToasts.Select(t => t.Title));
+        Assert.Equal(0, host.Toasts.QueuedCount);
+        AssertMountedFor(8);
+
+        void AssertMountedFor(int cards)
+        {
+            ISlotAttachment slot = Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight));
+            Assert.Same(slot.Control, host.Toasts.OverlayControl);
+            Assert.Equal(ToastService.OverlayHeight(cards), slot.ComputedRect.Height);
+            int shown = host.Toasts.ActiveToasts.Count;
+            var last = (UiControlNode)slot.Control!.Find($"toast_{shown - 1}")!;
+            Assert.True(last.Visible);
+            float bottom = ParsePair(last.GetProperty("location")!).Y + (slot.ComputedRect.Height / 2f) + (ParsePair(last.GetProperty("size")!).Y / 2f);
+            Assert.True(bottom <= slot.ComputedRect.Height, $"card {shown - 1} ends at {bottom}");
+        }
+    }
+
+    [Fact]
     public void Raw_attachments_and_panel_slots_keep_their_xy_while_the_hud_slot_gets_the_offset()
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };

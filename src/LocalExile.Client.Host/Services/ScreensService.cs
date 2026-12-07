@@ -145,7 +145,8 @@ public static class SlotFlowLayoutEngine
     /// <summary>
     /// Returns the <c>SetPosition</c> offset that puts a HUD control's top-left corner at <paramref name="rect"/>.
     /// The game positions a control by its offset from where its layout centres it, and the live HUD is as wide as
-    /// the window's aspect (2844 at 16:9), so the rect keeps its distance from the right edge.
+    /// the window's aspect (2844 at 16:9), so the rect keeps its distance from the right edge. It assumes the live HUD
+    /// is 1600 high at every aspect, so the Y term is a plain difference.
     /// </summary>
     /// <param name="rect">Target rect on the <see cref="HudLayoutWidth"/>-wide HUD.</param>
     /// <param name="centred">The control's live rect at offset (0, 0).</param>
@@ -243,6 +244,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         public Action? ButtonClickCallback { get; }
         public IDisposable? GeneratedOverlay { get; }
         public bool IsRawAttachment => RawParentHandle != nint.Zero;
+        public bool MeasureFailed { get; set; }
         public int Order => Options.Order;
         public bool IsAttached { get; internal set; }
         public IUiControl? Control { get; internal set; }
@@ -987,6 +989,8 @@ public sealed class ScreensService : IScreensService, IDisposable
     private void Place(IUiControl control, ManagedSlotAttachment attachment, UiRect rect)
     {
         // shortcut: only the HUD slot is measured; the panel slots keep their old placement until checked in game.
+        // The offset is measured on mount and on minimap/panel toggles only; a window resize or UI-scale change keeps
+        // the old offset until the next zone change, because the host has no resize event.
         // Raw AttachToControl attachments also use HudTopRight but keep the caller's x, y.
         if (attachment.Slot == ScreenSlot.HudTopRight && !attachment.IsRawAttachment
             && control is UiControlNode { NativeControlHandle: not 0 } node)
@@ -997,10 +1001,16 @@ public sealed class ScreensService : IScreensService, IDisposable
             {
                 (float x, float y) = SlotFlowLayoutEngine.HudOffset(rect, centred);
                 control.SetPosition(x, y);
+                attachment.MeasureFailed = false;
                 return;
             }
 
-            _log?.Invoke("WARN", "screens", $"Could not measure HUD attachment '{attachment.Id}'; placing it at ({rect.X}, {rect.Y}), which may be off-screen.");
+            // Logged once per failure streak, not on every relayout.
+            if (!attachment.MeasureFailed)
+            {
+                attachment.MeasureFailed = true;
+                _log?.Invoke("WARN", "screens", $"Could not measure HUD attachment '{attachment.Id}'; placing it at ({rect.X}, {rect.Y}), which may be off-screen.");
+            }
         }
 
         control.SetPosition(rect.X, rect.Y);
