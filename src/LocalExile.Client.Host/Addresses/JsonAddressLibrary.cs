@@ -42,8 +42,10 @@ public sealed class JsonAddressLibrary : IAddressLibrary
 
     private readonly Dictionary<string, AddressEntry> _entries;
     private readonly Dictionary<string, StructOffsetEntry> _offsets;
+    private readonly Dictionary<string, uint> _offsetValues;
     private readonly Dictionary<string, string> _constants;
     private readonly List<KnownBuildRecord> _builds;
+    private readonly INativeBridge? _bridge;
 
     /// <inheritdoc/>
     public ClientBuildId Build { get; }
@@ -63,6 +65,8 @@ public sealed class JsonAddressLibrary : IAddressLibrary
     /// <summary>Struct field offsets declared in the database.</summary>
     public IReadOnlyCollection<StructOffsetEntry> Offsets => _offsets.Values;
 
+    IReadOnlyDictionary<string, uint> IAddressLibrary.Offsets => _offsetValues;
+
     /// <summary>Protocol and engine constants declared in the database.</summary>
     public IReadOnlyDictionary<string, string> Constants => _constants;
 
@@ -78,12 +82,14 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         string? executableSha256 = null,
         IEnumerable<StructOffsetEntry>? offsets = null,
         IDictionary<string, string>? constants = null,
-        IEnumerable<KnownBuildRecord>? knownBuilds = null)
+        IEnumerable<KnownBuildRecord>? knownBuilds = null,
+        INativeBridge? bridge = null)
     {
         Build = build;
         BuildVersion = buildVersion;
         ImageBase = imageBase;
         ExecutableSha256 = executableSha256;
+        _bridge = bridge;
         _entries = new Dictionary<string, AddressEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (AddressEntry entry in entries)
         {
@@ -91,11 +97,13 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         }
 
         _offsets = new Dictionary<string, StructOffsetEntry>(StringComparer.OrdinalIgnoreCase);
+        _offsetValues = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
         if (offsets is not null)
         {
             foreach (StructOffsetEntry off in offsets)
             {
                 _offsets[off.Name] = off;
+                _offsetValues[off.Name] = unchecked((uint)off.Offset);
             }
         }
 
@@ -114,7 +122,8 @@ public sealed class JsonAddressLibrary : IAddressLibrary
             bridge.BuildVersion,
             bridge.ImageBase,
             bridge.EnumerateSymbols(),
-            bridge.ExecutableSha256);
+            bridge.ExecutableSha256,
+            bridge: bridge);
     }
 
     /// <summary>Loads an address library from a JSON file conforming to <c>address-library.schema.json</c>.</summary>
@@ -323,6 +332,113 @@ public sealed class JsonAddressLibrary : IAddressLibrary
     /// <summary>Attempts to retrieve a struct field offset entry by canonical name.</summary>
     public bool TryGetOffset(string offsetName, out StructOffsetEntry? offset) =>
         _offsets.TryGetValue(offsetName, out offset);
+
+    /// <inheritdoc/>
+    public bool TryGetOffset(string offsetName, out uint offset)
+    {
+        offset = 0;
+        if (string.IsNullOrWhiteSpace(offsetName))
+        {
+            return false;
+        }
+
+        if (_offsetValues.TryGetValue(offsetName, out offset))
+        {
+            return true;
+        }
+
+        return _bridge is not null && _bridge.LookupOffset(offsetName, out offset);
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetIntConstant(string constantName, out long value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(constantName))
+        {
+            return false;
+        }
+
+        if (_constants.TryGetValue(constantName, out string? raw) && !string.IsNullOrWhiteSpace(raw))
+        {
+            string s = raw.Trim();
+            if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                return long.TryParse(s[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+            }
+
+            if (long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+            {
+                return true;
+            }
+        }
+
+        if (_bridge is not null && _bridge.LookupConstant(constantName, out long iv, out string? sv, out bool isStr))
+        {
+            if (!isStr)
+            {
+                value = iv;
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(sv))
+            {
+                string s = sv.Trim();
+                return s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                    ? long.TryParse(s[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value)
+                    : long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetStringConstant(string constantName, out string value)
+    {
+        value = string.Empty;
+        if (string.IsNullOrWhiteSpace(constantName))
+        {
+            return false;
+        }
+
+        if (_constants.TryGetValue(constantName, out string? raw))
+        {
+            value = raw;
+            return true;
+        }
+
+        if (_bridge is not null && _bridge.LookupConstant(constantName, out long iv, out string? sv, out bool isStr))
+        {
+            value = isStr ? (sv ?? string.Empty) : iv.ToString(CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool VerifyExpectedBytes(string symbolName)
+    {
+        if (_bridge is null || string.IsNullOrWhiteSpace(symbolName))
+        {
+            return false;
+        }
+
+        if (!TryGetEntry(symbolName, out AddressEntry? entry) || entry is null ||
+            string.IsNullOrWhiteSpace(entry.ExpectedBytes) ||
+            !TryResolveAddress(symbolName, out nint addr))
+        {
+            return false;
+        }
+
+        return _bridge.VerifyExpectedBytes(addr, entry.ExpectedBytes);
+    }
+
+    /// <inheritdoc/>
+    public bool VerifyExpectedBytes(nint address, string expectedBytesHex) =>
+        _bridge is not null && address != nint.Zero && !string.IsNullOrWhiteSpace(expectedBytesHex) &&
+        _bridge.VerifyExpectedBytes(address, expectedBytesHex);
 
     /// <inheritdoc/>
     public bool TryGetEntry(string symbolName, out AddressEntry? entry) =>

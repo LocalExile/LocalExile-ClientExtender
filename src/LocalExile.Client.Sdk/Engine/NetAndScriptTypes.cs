@@ -341,6 +341,9 @@ public interface IScriptService
     /// <summary>Returns all built-in names currently registered in the client VM (stock + mod extensions).</summary>
     IReadOnlyCollection<string> GetRegisteredBuiltins();
 
+    /// <summary>Returns all live stock GEAL client built-in names queried from the engine's factory table (SDK 1.6.0+).</summary>
+    IReadOnlyList<string> GetStockBuiltins() => [];
+
     /// <summary>Registers a custom GEAL built-in function returning a <see cref="GealValue"/>.</summary>
     IDisposable Register(string name, Func<uint, GealArguments, GealValue> callback);
 

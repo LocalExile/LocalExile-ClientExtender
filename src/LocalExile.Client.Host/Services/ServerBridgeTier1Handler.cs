@@ -12,7 +12,7 @@ namespace LocalExile.Client.Host.Services;
 /// <see cref="GameLifecycle"/>, <see cref="ItemFilterService"/>, and <see cref="CameraService"/> on the game thread,
 /// and tears down all server-owned client resources cleanly on session disconnect or host disposal.
 /// </summary>
-public sealed class ServerBridgeTier1Handler : IDisposable
+public sealed partial class ServerBridgeTier1Handler : IDisposable
 {
     private const string ServerBridgeModOwner = "server-bridge";
 
@@ -205,6 +205,11 @@ public sealed class ServerBridgeTier1Handler : IDisposable
     private readonly ChatService? _chat;
     private readonly FileOverlayService? _files;
     private readonly ScriptService? _scripts;
+    private readonly InventoryService? _inventory;
+    private readonly BuffsService? _buffs;
+    private readonly PlayerService? _player;
+    private readonly TerrainService? _terrain;
+    private readonly PassiveTreeService? _passiveTree;
     private readonly Action<string, string, string>? _log;
     private readonly Dictionary<(ScreenSlot Slot, string Id), ISlotAttachment> _slotButtons = new(SlotButtonKeyComparer.Instance);
     private readonly Dictionary<string, IDisposable> _hotkeys = new(StringComparer.OrdinalIgnoreCase);
@@ -393,11 +398,16 @@ public sealed class ServerBridgeTier1Handler : IDisposable
             chat: null,
             files: null,
             scripts: null,
+            inventory: null,
+            buffs: null,
+            player: null,
+            terrain: null,
+            passiveTree: null,
             log: log)
     {
     }
 
-    /// <summary>Creates and wires a new <see cref="ServerBridgeTier1Handler"/> onto <paramref name="systemChannel"/> with full 1.6.0 services.</summary>
+    /// <summary>Creates and wires a new <see cref="ServerBridgeTier1Handler"/> onto <paramref name="systemChannel"/> with full 1.6.0 Stage 1 services.</summary>
     public ServerBridgeTier1Handler(
         INetChannel systemChannel,
         IModScheduler scheduler,
@@ -421,6 +431,66 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         FileOverlayService? files,
         ScriptService? scripts,
         Action<string, string, string>? log = null)
+        : this(
+            systemChannel,
+            scheduler,
+            screens,
+            input,
+            hover,
+            toasts,
+            world,
+            stats,
+            lifecycle,
+            itemFilter,
+            camera,
+            ui,
+            tooltips,
+            stashAffinity,
+            audio,
+            stackExtension,
+            overlay,
+            clipboard,
+            chat,
+            files,
+            scripts,
+            inventory: null,
+            buffs: null,
+            player: null,
+            terrain: null,
+            passiveTree: null,
+            log: log)
+    {
+    }
+
+    /// <summary>Creates and wires a new <see cref="ServerBridgeTier1Handler"/> onto <paramref name="systemChannel"/> with full 1.6.0 Stage 1 + Stage 2 services.</summary>
+    public ServerBridgeTier1Handler(
+        INetChannel systemChannel,
+        IModScheduler scheduler,
+        ScreensService screens,
+        InputService input,
+        HoverService hover,
+        ToastService toasts,
+        WorldService? world,
+        StatsService? stats,
+        GameLifecycle? lifecycle,
+        ItemFilterService? itemFilter,
+        CameraService? camera,
+        UiService? ui,
+        TooltipService? tooltips,
+        StashAffinityService? stashAffinity,
+        AudioService? audio,
+        StackExtensionService? stackExtension,
+        OverlayService? overlay,
+        ClipboardService? clipboard,
+        ChatService? chat,
+        FileOverlayService? files,
+        ScriptService? scripts,
+        InventoryService? inventory,
+        BuffsService? buffs,
+        PlayerService? player,
+        TerrainService? terrain,
+        PassiveTreeService? passiveTree,
+        Action<string, string, string>? log = null)
     {
         _systemChannel = systemChannel ?? throw new ArgumentNullException(nameof(systemChannel));
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
@@ -443,6 +513,11 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         _chat = chat;
         _files = files;
         _scripts = scripts;
+        _inventory = inventory;
+        _buffs = buffs;
+        _player = player;
+        _terrain = terrain;
+        _passiveTree = passiveTree;
         _log = log;
 
         // Phase 1 (0.3.0)
@@ -538,6 +613,8 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         _channelSubs.Add(_systemChannel.On<ShowToastWithIdDto>(HandleShowToastWithId, MsgShowToastWithId));
         _channelSubs.Add(_systemChannel.On<DismissToastDto>(HandleDismissToast, MsgDismissToast));
         _channelSubs.Add(_systemChannel.On<ClearToastsDto>(HandleClearToasts, MsgClearToasts));
+
+        RegisterGameState160Handlers();
 
         if (_ui is not null)
         {
@@ -3659,6 +3736,8 @@ public sealed class ServerBridgeTier1Handler : IDisposable
                 // Best-effort camera zoom restore on disconnect/dispose.
             }
         }
+
+        ClearGameState160ResourcesCore();
 
         foreach (Action detach in gridClickDetaches)
         {

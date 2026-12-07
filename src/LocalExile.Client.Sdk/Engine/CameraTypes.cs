@@ -247,7 +247,65 @@ public interface ICameraService
         swapY = clientY;
         return state.ViewportWidth > 0f && state.ViewportHeight > 0f;
     }
+
+    /// <summary>
+    /// Reads extended camera state (rotation, offset, focus world, near/far planes, and separate view/projection/unshaken matrices) (SDK 1.6.0+).
+    /// </summary>
+    CameraStateEx GetStateEx() => CameraStateEx.Invalid;
+
+    /// <summary>
+    /// Applies or clears persistent per-mod camera overrides (Z rotation, world offset, shake suppression) (SDK 1.6.0+).
+    /// Passing <c>null</c> clears this mod's overrides. Automatically cleared when the owning mod unloads.
+    /// </summary>
+    void SetOverrides(CameraOverrides? overrides) { }
+
+    /// <summary>
+    /// Raycasts a 2D screen pixel coordinate into 3D world and grid coordinates using the active camera's inverse view-projection matrix (SDK 1.6.0+).
+    /// </summary>
+    bool TryScreenToWorld(float screenX, float screenY, out WorldPosition3D worldPosition, out int gridX, out int gridY)
+    {
+        worldPosition = default;
+        gridX = 0;
+        gridY = 0;
+        return false;
+    }
 }
+
+/// <summary>
+/// Extended snapshot of <c>CameraController</c> and <c>FollowCamera</c> matrices, rotation, offset, and clip planes matching <c>nm_camera_state_ex_t</c> (SDK 1.6.0+).
+/// </summary>
+public sealed record CameraStateEx(
+    bool IsValid,
+    WorldPosition3D Offset,
+    float ZRotationRadians,
+    WorldPosition3D FocusWorld,
+    float NearPlane,
+    float FarPlane,
+    IReadOnlyList<float> ViewMatrix,
+    IReadOnlyList<float> ProjectionMatrix,
+    IReadOnlyList<float> ViewNoShakeMatrix)
+{
+    private static readonly float[] Identity =
+    [
+        1f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 0f, 0f, 1f,
+    ];
+
+    /// <summary>Default invalid extended camera state snapshot.</summary>
+    public static CameraStateEx Invalid { get; } = new(false, default, 0f, default, 0f, 0f, Identity, Identity, Identity);
+}
+
+/// <summary>
+/// Per-mod persistent camera rotation, offset, and shake override settings matching <c>nm_camera_override_t</c> (SDK 1.6.0+).
+/// </summary>
+public sealed record CameraOverrides(
+    float? ZRotationRadians = null,
+    float? OffsetX = null,
+    float? OffsetY = null,
+    float? OffsetZ = null,
+    bool? DisableShake = null);
 
 /// <summary>
 /// Pure coordinate conversion helpers between client window pixels, PoE's 1600p virtual UI space, and graphics swapchain pixels (SDK 1.6.0+).

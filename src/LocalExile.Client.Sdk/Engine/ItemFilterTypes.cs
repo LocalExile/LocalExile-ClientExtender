@@ -116,4 +116,33 @@ public interface IItemFilterService
 
     /// <summary>Raised on the game thread whenever the client completes an item-filter load, reload, or clear.</summary>
     event Action<ItemFilterReloadedEventArgs>? FilterReloaded;
+
+    /// <summary>Lists all local and subscribed online item filters installed in the client (SDK 1.6.0+).</summary>
+    IReadOnlyList<ItemFilterEntry> ListInstalledFilters() => [];
+
+    /// <summary>Selects and loads an installed item filter by display name or file path (SDK 1.6.0+).</summary>
+    /// <param name="nameOrPath">Installed filter name or path.</param>
+    /// <param name="filterKind">Filter mode (<c>1</c> = Normal, <c>2</c> = Ruthless).</param>
+    bool SelectFilter(string nameOrPath, uint filterKind = 1) => false;
+
+    /// <summary>Parses an ad-hoc item filter text snippet and evaluates it against <paramref name="entityId"/> (SDK 1.6.0+).</summary>
+    ItemFilterResult ParseAndEvaluate(string filterText, uint entityId, out string? customSound)
+    {
+        customSound = null;
+        return ItemFilterResult.Unevaluated;
+    }
+
+    /// <summary>Reads the custom alert sound path configured by the active filter for ground item <paramref name="entityId"/>, or <c>null</c> (SDK 1.6.0+).</summary>
+    string? GetWorldItemCustomSound(uint entityId) => null;
 }
+
+/// <summary>
+/// Metadata describing an installed local or online item filter matching <c>nm_item_filter_entry_t</c> (SDK 1.6.0+).
+/// </summary>
+public sealed record ItemFilterEntry(
+    uint Index,
+    string Name,
+    string Path,
+    uint FilterKind,
+    bool IsActive,
+    bool IsOnline);

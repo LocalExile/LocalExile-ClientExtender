@@ -538,6 +538,18 @@ public interface INativeBridge : IDisposable
         Action<float> onFrame,
         Action onAreaLeft) => NoopDisposable.Instance;
 
+    /// <summary>Registers a native ruleset proxy with full 7-callback vtable wiring (<c>OnCreated</c>/<c>OnScriptEvent</c>/<c>OnTick</c>) (SDK 1.6.0+).</summary>
+    IDisposable RegisterNativeRuleset(
+        byte rulesetId,
+        Action<AreaEventArgs> onAreaEntered,
+        Action<ReadOnlyMemory<byte>> onRulesetUpdate,
+        Action<float> onFrame,
+        Action onAreaLeft,
+        Action<nint>? onCreated,
+        Action<uint, string>? onScriptEvent,
+        Action<float>? onTick) =>
+        RegisterNativeRuleset(rulesetId, onAreaEntered, onRulesetUpdate, onFrame, onAreaLeft);
+
     /// <summary>Registers a custom UI control kind directly in <c>g_uiControlFactoryMap</c>.</summary>
     IDisposable RegisterNativeCustomUiControlKind(
         string controlTypeName,
@@ -619,13 +631,195 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Posts a synthetic keyboard or mouse event onto the game window.</summary>
     bool OverlaySendInput(OverlaySyntheticInputKind kind, uint code, int x, int y, int delta) => false;
+
+    // ── Phase 8 (ABI 0.9.0 / SDK 1.6.0): Allocator, Raw HookAt, Address Lookup, UI Completeness, 3D Audio, Inventory, Buffs, Player, Terrain, Passives, Packet Observer ──
+
+    /// <summary>Allocates memory using the native Win64 game allocator (<c>nm_game_alloc</c>) (SDK 1.6.0+).</summary>
+    nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = NativeShimConstants.DefaultAllocTag) =>
+        throw new NotSupportedException("GameAlloc is not supported by this bridge.");
+
+    /// <summary>Releases memory allocated via <see cref="GameAlloc"/> (<c>nm_game_free</c>) (SDK 1.6.0+).</summary>
+    void GameFree(nint ptr, nuint alignment = 16) =>
+        throw new NotSupportedException("GameFree is not supported by this bridge.");
+
+    /// <summary>Installs a byte-verified inline detour at an explicit runtime address (<c>nm_install_inline_hook_at</c>) (SDK 1.6.0+).</summary>
+    ulong InstallInlineHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint trampoline)
+    {
+        trampoline = nint.Zero;
+        throw new NotSupportedException("InstallInlineHookAt is not supported by this bridge.");
+    }
+
+    /// <summary>Looks up a verified struct field byte offset by canonical name (<c>lookup_offset</c>) (SDK 1.6.0+).</summary>
+    bool LookupOffset(string name, out uint offset)
+    {
+        offset = 0;
+        return false;
+    }
+
+    /// <summary>Looks up a protocol or engine constant by name (<c>lookup_constant</c>) (SDK 1.6.0+).</summary>
+    bool LookupConstant(string name, out long intValue, out string? stringValue, out bool isString)
+    {
+        intValue = 0;
+        stringValue = null;
+        isString = false;
+        return false;
+    }
+
+    /// <summary>Sets a native <c>Label</c> control's foreground color using a packed <c>0xRRGGBBAA</c> value (SDK 1.6.0+).</summary>
+    bool SetNativeUiLabelColor(nint labelControl, uint rgba) => false;
+
+    /// <summary>Reads the UTF-8 display text of a native <c>Label</c>, <c>Button</c>, or <c>TextBox</c> control (SDK 1.6.0+).</summary>
+    string? GetNativeUiText(nint control) => null;
+
+    /// <summary>Classifies a native <c>UI::Control*</c> via its vtable into a <see cref="UiControlKind"/> (SDK 1.6.0+).</summary>
+    UiControlKind ClassifyNativeUiControl(nint control) => UiControlKind.Unknown;
+
+    /// <summary>Attaches <paramref name="childControl"/> to <paramref name="parentControl"/> at <paramref name="index"/> (<c>-1</c> appends) (SDK 1.6.0+).</summary>
+    bool AddNativeUiChild(nint parentControl, nint childControl, int index = -1) => false;
+
+    /// <summary>Closes all currently open in-game panels (<c>ui_ingame_close_all_panels</c>) (SDK 1.6.0+).</summary>
+    bool CloseAllInGamePanels() => false;
+
+    /// <summary>Opens the native stack-split window (<c>ui_split_window_show</c>) (SDK 1.6.0+).</summary>
+    bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0) => false;
+
+    /// <summary>Switches the inventory panel between main inventory and cosmetics tab (SDK 1.6.0+).</summary>
+    bool SetInventoryCosmeticsTab(bool showCosmetics) => false;
+
+    /// <summary>Plays a 3D world-positioned <c>.ogg</c> sound via native FMOD spatializer (SDK 1.6.0+).</summary>
+    int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop) => 0;
+
+    /// <summary>Updates the 3D world position and attenuation range of an active audio channel (SDK 1.6.0+).</summary>
+    bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance) => false;
+
+    /// <summary>Updates the FMOD 3D listener position and orthogonal forward/up vectors (SDK 1.6.0+).</summary>
+    bool SetAudioListener3d(float posX, float posY, float posZ, float fwdX, float fwdY, float fwdZ, float upX, float upY, float upZ) => false;
+
+    /// <summary>Reads header metadata and dimensions for an inventory (<c>inv_get_info</c>) (SDK 1.6.0+).</summary>
+    InventoryInfo? GetInventoryInfo(uint inventoryId) => null;
+
+    /// <summary>Enumerates all items in an inventory (<c>inv_list_items</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<HoveredItemInfo> GetInventoryItems(uint inventoryId) => [];
+
+    /// <summary>Reads fast enriched metadata for an item entity pointer (<c>item_get_extra</c>) (SDK 1.6.0+).</summary>
+    ItemExtraInfo? GetItemExtra(nint itemEntityHandle) => null;
+
+    /// <summary>Reads deep inspection details for an item entity pointer (<c>item_get_details</c> + mods + sockets) (SDK 1.6.0+).</summary>
+    ItemDetails? GetItemDetails(nint itemEntityHandle, HoveredItemInfo? baseSnapshot = null) => null;
+
+    /// <summary>Enumerates modifier records on an item entity pointer (<c>item_list_mods</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<ItemModInfo> GetItemMods(nint itemEntityHandle, ItemModKindMask mask = ItemModKindMask.All) => [];
+
+    /// <summary>Reads socket layout and gem handles for an item entity pointer (<c>item_get_sockets</c>) (SDK 1.6.0+).</summary>
+    ItemSocketsInfo? GetItemSockets(nint itemEntityHandle, bool inspectGems = true) => null;
+
+    /// <summary>Enumerates stash tabs for the specified stash mode (<c>stash_list_tabs</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<StashTabInfo> GetStashTabs(StashMode mode = StashMode.Personal) => [];
+
+    /// <summary>Selects a stash tab by index (<c>stash_select_tab</c>) (SDK 1.6.0+).</summary>
+    bool SelectStashTab(StashMode mode, int tabIndex) => false;
+
+    /// <summary>Reads stock stash tab affinity entries (<c>stash_get_affinities</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<StashAffinityEntry> GetStashAffinities(StashMode mode = StashMode.Personal) => [];
+
+    /// <summary>Reads enriched world entity metadata (<c>world_get_entity_extra</c>) (SDK 1.6.0+).</summary>
+    WorldEntityExtraInfo? GetWorldEntityExtra(uint entityId) => null;
+
+    /// <summary>Reads live <c>WorldLabelManager</c> hover and highlight state (<c>world_get_label_state</c>) (SDK 1.6.0+).</summary>
+    WorldLabelStateInfo GetWorldLabelState() => new(0, nint.Zero, nint.Zero, false);
+
+    /// <summary>Registers a native world entity spawn/remove lifecycle callback (SDK 1.6.0+).</summary>
+    IDisposable RegisterEntityLifecycleCallback(Action<EntityLifecycleEventArgs> callback) => NoopDisposable.Instance;
+
+    /// <summary>Reads extended camera matrices, rotation, offset, and clip planes (<c>camera_get_state_ex</c>) (SDK 1.6.0+).</summary>
+    CameraStateEx GetCameraStateEx() => CameraStateEx.Invalid;
+
+    /// <summary>Applies or clears native camera overrides (<c>camera_set_overrides</c>) (SDK 1.6.0+).</summary>
+    bool SetCameraOverrides(CameraOverrides? overrides) => false;
+
+    /// <summary>Lists all installed local and online item filters (<c>filter_list_installed</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<ItemFilterEntry> ListInstalledItemFilters() => [];
+
+    /// <summary>Selects an installed item filter (<c>filter_select</c>) (SDK 1.6.0+).</summary>
+    bool SelectItemFilter(string nameOrPath, uint filterKind = 1) => false;
+
+    /// <summary>Parses an ad-hoc filter snippet and evaluates it against an entity (<c>filter_parse_and_evaluate</c>) (SDK 1.6.0+).</summary>
+    ItemFilterResult ParseAndEvaluateItemFilter(string filterText, uint entityId, out string? customSound)
+    {
+        customSound = null;
+        return ItemFilterResult.Unevaluated;
+    }
+
+    /// <summary>Reads the custom alert sound path for a ground world item (<c>filter_get_world_item_custom_sound</c>) (SDK 1.6.0+).</summary>
+    string? GetWorldItemCustomSound(uint entityId) => null;
+
+    /// <summary>Registers a live native stat-change callback (<c>stats_set_changed_callback</c>) (SDK 1.6.0+).</summary>
+    IDisposable RegisterStatChangedCallback(Action<uint, int, int> callback) => NoopDisposable.Instance;
+
+    /// <summary>Enumerates all stock GEAL client built-in names from the native engine (<c>geal_get_stock_builtin_*</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<string> GetStockGealBuiltins() => [];
+
+    /// <summary>Enumerates all active buffs on an entity (<c>world_list_entity_buffs</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<ActiveBuffInfo> GetEntityBuffs(uint entityId = 0) => [];
+
+    /// <summary>Registers a native buff added/removed callback (<c>world_set_buff_callback</c>) (SDK 1.6.0+).</summary>
+    IDisposable RegisterBuffCallback(Action<BuffChangedEventArgs> callback) => NoopDisposable.Instance;
+
+    /// <summary>Reads player identity metadata (<c>world_get_player_identity</c>) (SDK 1.6.0+).</summary>
+    PlayerIdentityInfo? GetPlayerIdentity(uint entityId = 0) => null;
+
+    /// <summary>Registers a native player death/respawn/level-up lifecycle callback (<c>world_set_player_lifecycle_callback</c>) (SDK 1.6.0+).</summary>
+    IDisposable RegisterPlayerLifecycleCallback(Action<int, uint, uint, uint> callback) => NoopDisposable.Instance;
+
+    /// <summary>Reads live actor action/animation state (<c>world_get_actor_state</c>) (SDK 1.6.0+).</summary>
+    ActorStateInfo? GetActorState(uint entityId = 0) => null;
+
+    /// <summary>Enumerates actor skills, cooldowns, and Vaal soul counts (<c>world_list_actor_skills</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<ActorSkillInfo> GetActorSkills(uint entityId = 0) => [];
+
+    /// <summary>Enumerates active deployed objects for an actor (<c>world_list_deployed_objects</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<DeployedObjectInfo> GetDeployedObjects(uint entityId = 0) => [];
+
+    /// <summary>Reads terrain grid dimensions and tile hash (<c>world_get_terrain_info</c>) (SDK 1.6.0+).</summary>
+    TerrainInfo? GetTerrainInfo() => null;
+
+    /// <summary>Reads nibble-packed terrain walkability bytes for <paramref name="layer"/> (<c>0</c>=ground, <c>1</c>=projectile) (SDK 1.6.0+).</summary>
+    byte[]? ReadTerrainWalkability(uint layer = 0) => null;
+
+    /// <summary>Queries terrain elevation height at grid or world coordinates (<c>world_get_terrain_height</c>) (SDK 1.6.0+).</summary>
+    bool TryGetTerrainHeight(float x, float y, bool isGridCoords, out float height)
+    {
+        height = 0f;
+        return false;
+    }
+
+    /// <summary>Enumerates live minimap icons in the active area (<c>world_list_minimap_icons</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<MinimapIconInfo> GetMinimapIcons() => [];
+
+    /// <summary>Reads character or Atlas passive tree summary state (<c>passive_get_tree_state</c>) (SDK 1.6.0+).</summary>
+    PassiveTreeStateInfo? GetPassiveTreeState(bool atlasTree = false) => null;
+
+    /// <summary>Lists allocated node ids for the character or Atlas passive tree (<c>passive_list_allocated</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<ushort> GetAllocatedPassives(bool atlasTree = false, bool includeClusters = true) => [];
+
+    /// <summary>Sets the passive or Atlas tree search box highlight query (<c>passive_set_search_text</c>) (SDK 1.6.0+).</summary>
+    bool SetPassiveSearchText(bool atlasTree, string query) => false;
+
+    /// <summary>Enumerates modifiers rolled on a world monster entity (<c>world_list_monster_mods</c>) (SDK 1.6.0+).</summary>
+    IReadOnlyList<ItemModInfo> GetMonsterMods(uint entityId, ItemModKindMask mask = ItemModKindMask.All) => [];
+
+    /// <summary>Reads <c>GroundEffect</c> metadata for a world entity (<c>world_get_ground_effect</c>) (SDK 1.6.0+).</summary>
+    GroundEffectInfo? GetGroundEffect(uint entityId) => null;
+
+    /// <summary>Registers a read-only native stock packet/ruleset observer (<c>net_register_packet_observer</c>) (SDK 1.6.0+).</summary>
+    IDisposable RegisterPacketObserver(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback) => NoopDisposable.Instance;
 }
 
 /// <summary>
 /// Native bridge bound to <c>LocalExile.ClientHost.dll</c> via the <see cref="NmAbiTable"/> function-pointer table
 /// defined in <c>src/native-shim/include/nativemods_abi.h</c>.
 /// </summary>
-public sealed unsafe class NativeShimBridge : INativeBridge
+public sealed unsafe partial class NativeShimBridge : INativeBridge
 {
     private enum CallbackKind : byte
     {
@@ -645,6 +839,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         GealBuiltin = 13,
         NativeRuleset = 14,
         CustomUiControl = 15,
+        PacketObserver = 16,
     }
 
     private sealed class UiIntEventWrapper(NativeShimBridge bridge, Action<int> callback)
@@ -665,13 +860,19 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         Action<AreaEventArgs> onAreaEntered,
         Action<ReadOnlyMemory<byte>> onRulesetUpdate,
         Action<float> onFrame,
-        Action onAreaLeft)
+        Action onAreaLeft,
+        Action<nint>? onCreated = null,
+        Action<uint, string>? onScriptEvent = null,
+        Action<float>? onTick = null)
     {
         public readonly NativeShimBridge Bridge = bridge;
         public readonly Action<AreaEventArgs> OnAreaEntered = onAreaEntered;
         public readonly Action<ReadOnlyMemory<byte>> OnRulesetUpdate = onRulesetUpdate;
         public readonly Action<float> OnFrame = onFrame;
         public readonly Action OnAreaLeft = onAreaLeft;
+        public readonly Action<nint>? OnCreated = onCreated;
+        public readonly Action<uint, string>? OnScriptEvent = onScriptEvent;
+        public readonly Action<float>? OnTick = onTick;
     }
 
     private sealed class CustomUiControlWrapper(
@@ -2311,6 +2512,15 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public void SetNativeUiAutoWidth(nint control, bool enabled)
+    {
+        if (_table->UiSetAutoWidth is not null && control != nint.Zero)
+        {
+            _table->UiSetAutoWidth((void*)control, enabled ? 1 : 0);
+        }
+    }
+
+    /// <inheritdoc/>
     public void UpdateNativeUiLayout(nint control)
     {
         if (_table->UiLayoutUpdate is not null && control != nint.Zero)
@@ -2432,45 +2642,142 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public GamePanel GetActivePanels()
     {
-        if (!TryGetNativeScreensState(out NmScreensState state))
+        GamePanel result = GamePanel.None;
+        if (TryGetNativeScreensState(out NmScreensState state))
         {
-            return GamePanel.None;
+            result |= MapNmPanelFlags((NmPanelFlags)state.VisiblePanels);
         }
 
-        var flags = (NmPanelFlags)state.VisiblePanels;
+        if (_table->ScreensGetPanelHandles is not null)
+        {
+            NmScreensPanelsEx ex = default;
+            ex.StructSize = (uint)sizeof(NmScreensPanelsEx);
+            if (_table->ScreensGetPanelHandles(&ex) == NmStatus.Ok)
+            {
+                result |= MapNmPanelFlags((NmPanelFlags)ex.VisiblePanels);
+            }
+        }
+
+        if (_table->ScreensGetP2Panels is not null)
+        {
+            NmScreensPanelsP2 p2 = default;
+            p2.StructSize = (uint)sizeof(NmScreensPanelsP2);
+            if (_table->ScreensGetP2Panels(&p2) == NmStatus.Ok)
+            {
+                var p2Flags = (NmPanelP2Flags)p2.VisibleP2Panels;
+                if (p2Flags.HasFlag(NmPanelP2Flags.DeathScreen)) result |= GamePanel.DeathScreen;
+                if (p2Flags.HasFlag(NmPanelP2Flags.CharacterPanel)) result |= GamePanel.CharacterSheet;
+                if (p2Flags.HasFlag(NmPanelP2Flags.HideoutMapDevice)) result |= GamePanel.MapDevice;
+                if (p2Flags.HasFlag(NmPanelP2Flags.MapReceptacle)) result |= GamePanel.MapReceptacle;
+                if (p2Flags.HasFlag(NmPanelP2Flags.CraftingBench)) result |= GamePanel.CraftingBench;
+                if (p2Flags.HasFlag(NmPanelP2Flags.DynamicCraftBench)) result |= GamePanel.DynamicCraftingBench;
+                if (p2Flags.HasFlag(NmPanelP2Flags.TradeMarket)) result |= GamePanel.TradeMarket;
+                if (p2Flags.HasFlag(NmPanelP2Flags.CurrencyExchange)) result |= GamePanel.CurrencyExchange;
+            }
+        }
+
+        return result;
+    }
+
+    private static GamePanel MapNmPanelFlags(NmPanelFlags flags)
+    {
         GamePanel result = GamePanel.None;
         if (flags.HasFlag(NmPanelFlags.Hud)) result |= GamePanel.Hud;
         if (flags.HasFlag(NmPanelFlags.Inventory)) result |= GamePanel.Inventory;
         if (flags.HasFlag(NmPanelFlags.Stash) || flags.HasFlag(NmPanelFlags.GuildStash) || flags.HasFlag(NmPanelFlags.TradeStash)) result |= GamePanel.Stash;
+        if (flags.HasFlag(NmPanelFlags.GuildStash)) result |= GamePanel.GuildStash;
+        if (flags.HasFlag(NmPanelFlags.TradeStash)) result |= GamePanel.TradeStash;
         if (flags.HasFlag(NmPanelFlags.MapStash)) result |= GamePanel.MapStash;
         if (flags.HasFlag(NmPanelFlags.BlightStash)) result |= GamePanel.BlightStash;
         if (flags.HasFlag(NmPanelFlags.PassiveTree)) result |= GamePanel.PassiveTree;
         if (flags.HasFlag(NmPanelFlags.AtlasTree)) result |= GamePanel.AtlasPassiveTree;
         if (flags.HasFlag(NmPanelFlags.VendorBuy) || flags.HasFlag(NmPanelFlags.VendorSell)) result |= GamePanel.Vendor;
+        if (flags.HasFlag(NmPanelFlags.VendorBuy)) result |= GamePanel.VendorBuy;
+        if (flags.HasFlag(NmPanelFlags.VendorSell)) result |= GamePanel.VendorSell;
         if (flags.HasFlag(NmPanelFlags.NpcDialogue)) result |= GamePanel.NpcDialogue;
         if (flags.HasFlag(NmPanelFlags.PlayerTrade)) result |= GamePanel.PlayerTrade;
+        if (flags.HasFlag(NmPanelFlags.Cosmetics)) result |= GamePanel.Cosmetics;
+        if (flags.HasFlag(NmPanelFlags.Minimap)) result |= GamePanel.Minimap;
+        if (flags.HasFlag(NmPanelFlags.LeftSide)) result |= GamePanel.LeftSide;
+        if (flags.HasFlag(NmPanelFlags.RightSide)) result |= GamePanel.RightSide;
+        if (flags.HasFlag(NmPanelFlags.EscapeMenu)) result |= GamePanel.EscapeMenu;
         return result;
     }
 
     /// <inheritdoc/>
     public nint GetPanelControlHandle(GamePanel panel)
     {
-        if (!TryGetNativeScreensState(out NmScreensState state))
+        if (TryGetNativeScreensState(out NmScreensState state))
         {
-            return nint.Zero;
+            nint direct = panel switch
+            {
+                GamePanel.Hud => (nint)state.HudRoot,
+                GamePanel.Inventory => (nint)state.InventoryPanel,
+                GamePanel.Stash => (nint)state.StashPanel,
+                GamePanel.MapStash => (nint)state.MapStashPage,
+                GamePanel.BlightStash => (nint)state.BlightStashPage,
+                GamePanel.PassiveTree => (nint)state.PassivePanel,
+                GamePanel.Vendor => (nint)state.VendorPanel,
+                _ => nint.Zero,
+            };
+            if (direct != nint.Zero)
+            {
+                return direct;
+            }
         }
 
-        return panel switch
+        if (_table->ScreensGetPanelHandles is not null)
         {
-            GamePanel.Hud => (nint)state.HudRoot,
-            GamePanel.Inventory => (nint)state.InventoryPanel,
-            GamePanel.Stash => (nint)state.StashPanel,
-            GamePanel.MapStash => (nint)state.MapStashPage,
-            GamePanel.BlightStash => (nint)state.BlightStashPage,
-            GamePanel.PassiveTree => (nint)state.PassivePanel,
-            GamePanel.Vendor => (nint)state.VendorPanel,
-            _ => nint.Zero,
-        };
+            NmScreensPanelsEx ex = default;
+            ex.StructSize = (uint)sizeof(NmScreensPanelsEx);
+            if (_table->ScreensGetPanelHandles(&ex) == NmStatus.Ok)
+            {
+                nint extended = panel switch
+                {
+                    GamePanel.AtlasPassiveTree => (nint)ex.AtlasPassivePanel,
+                    GamePanel.NpcDialogue => (nint)ex.NpcDialoguePanel,
+                    GamePanel.PlayerTrade => (nint)ex.PlayerTradePanel,
+                    GamePanel.VendorBuy => (nint)ex.VendorBuyPanel,
+                    GamePanel.VendorSell => (nint)ex.VendorSellPanel,
+                    GamePanel.Cosmetics => (nint)ex.CosmeticsPanel,
+                    GamePanel.Minimap => (nint)ex.MinimapPanel,
+                    GamePanel.LeftSide => (nint)ex.LeftSidePanel,
+                    GamePanel.RightSide => (nint)ex.RightSidePanel,
+                    GamePanel.GuildStash => (nint)ex.GuildStashPanel,
+                    GamePanel.TradeStash => (nint)ex.TradeStashPanel,
+                    GamePanel.EscapeMenu => (nint)ex.EscapeMenuPanel,
+                    GamePanel.ChatBox => (nint)ex.ChatBoxPanel,
+                    _ => nint.Zero,
+                };
+                if (extended != nint.Zero)
+                {
+                    return extended;
+                }
+            }
+        }
+
+        if (_table->ScreensGetP2Panels is not null)
+        {
+            NmScreensPanelsP2 p2 = default;
+            p2.StructSize = (uint)sizeof(NmScreensPanelsP2);
+            if (_table->ScreensGetP2Panels(&p2) == NmStatus.Ok)
+            {
+                return panel switch
+                {
+                    GamePanel.DeathScreen => (nint)p2.DeathScreen,
+                    GamePanel.CharacterSheet => (nint)p2.CharacterPanel,
+                    GamePanel.MapDevice => (nint)p2.HideoutMapDevice,
+                    GamePanel.MapReceptacle => (nint)p2.MapReceptacle,
+                    GamePanel.CraftingBench => (nint)p2.CraftingBench,
+                    GamePanel.DynamicCraftingBench => (nint)p2.DynamicCraftBench,
+                    GamePanel.TradeMarket => (nint)p2.TradeMarket,
+                    GamePanel.CurrencyExchange => (nint)p2.CurrencyExchange,
+                    _ => nint.Zero,
+                };
+            }
+        }
+
+        return nint.Zero;
     }
 
     /// <inheritdoc/>
@@ -3747,7 +4054,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public void SetNativeUiPictureTexture(nint pictureControl, string texturePath, bool resizeToImage = false)
     {
-        if (pictureControl == nint.Zero || string.IsNullOrWhiteSpace(texturePath) || _table->UiPictureSetTexture is null)
+        if (pictureControl == nint.Zero || string.IsNullOrWhiteSpace(texturePath))
         {
             return;
         }
@@ -3755,7 +4062,14 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         byte[] utf8 = ToNullTerminatedUtf8(texturePath.Trim());
         fixed (byte* pPath = utf8)
         {
-            _table->UiPictureSetTexture((void*)pictureControl, pPath);
+            if (_table->UiPictureSetTextureEx is not null)
+            {
+                _table->UiPictureSetTextureEx((void*)pictureControl, pPath, resizeToImage ? 1 : 0);
+            }
+            else if (_table->UiPictureSetTexture is not null)
+            {
+                _table->UiPictureSetTexture((void*)pictureControl, pPath);
+            }
         }
     }
 
@@ -3793,20 +4107,50 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public void SetNativeUiScrollRange(nint scrollableControl, float minOffset, float maxOffset)
+    {
+        if (scrollableControl != nint.Zero && _table->UiScrollableSetRange is not null)
+        {
+            _table->UiScrollableSetRange((void*)scrollableControl, minOffset, maxOffset);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void UpdateNativeUiScrollContentBounds(nint scrollableControl)
+    {
+        if (scrollableControl != nint.Zero && _table->UiScrollableUpdateBounds is not null)
+        {
+            _table->UiScrollableUpdateBounds((void*)scrollableControl);
+        }
+    }
+
+    /// <inheritdoc/>
     public nint AddNativeUiTab(nint tabContainerControl, string title, string? iconPath = null, bool hidden = false)
     {
-        if (tabContainerControl == nint.Zero || string.IsNullOrWhiteSpace(title) || _table->UiTabContainerAddTab is null)
+        if (tabContainerControl == nint.Zero || string.IsNullOrWhiteSpace(title))
         {
             return nint.Zero;
         }
 
         byte[] utf8 = ToNullTerminatedUtf8(title);
+        byte[]? iconUtf8 = string.IsNullOrWhiteSpace(iconPath) ? null : ToNullTerminatedUtf8(iconPath.Trim());
         void* outPage = null;
         fixed (byte* pLabel = utf8)
+        fixed (byte* pIcon = iconUtf8)
         {
-            if (_table->UiTabContainerAddTab((void*)tabContainerControl, pLabel, 0u, hidden ? 1 : 0, &outPage) == NmStatus.Ok)
+            if (_table->UiTabContainerAddTabEx is not null)
             {
-                return (nint)outPage;
+                if (_table->UiTabContainerAddTabEx((void*)tabContainerControl, pLabel, pIcon, 0u, hidden ? 1 : 0, &outPage) == NmStatus.Ok)
+                {
+                    return (nint)outPage;
+                }
+            }
+            else if (_table->UiTabContainerAddTab is not null)
+            {
+                if (_table->UiTabContainerAddTab((void*)tabContainerControl, pLabel, 0u, hidden ? 1 : 0, &outPage) == NmStatus.Ok)
+                {
+                    return (nint)outPage;
+                }
             }
         }
 
@@ -3822,6 +4166,15 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
 
         _table->UiTabContainerSelect((void*)tabContainerControl, index);
+    }
+
+    /// <inheritdoc/>
+    public void ClearNativeUiTabs(nint tabContainerControl)
+    {
+        if (tabContainerControl != nint.Zero && _table->UiTabContainerClearTabs is not null)
+        {
+            _table->UiTabContainerClearTabs((void*)tabContainerControl);
+        }
     }
 
     /// <inheritdoc/>
@@ -3907,6 +4260,11 @@ public sealed unsafe class NativeShimBridge : INativeBridge
 
         count = checked((int)c);
         selectedIndex = sel;
+        if (sel >= 0 && _table->UiComboBoxGetSelectedText is not null)
+        {
+            selectedText = ReadNativeControlUtf8String(comboBoxControl, _table->UiComboBoxGetSelectedText);
+        }
+
         return true;
     }
 
@@ -4170,7 +4528,19 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         Action<AreaEventArgs> onAreaEntered,
         Action<ReadOnlyMemory<byte>> onRulesetUpdate,
         Action<float> onFrame,
-        Action onAreaLeft)
+        Action onAreaLeft) =>
+        RegisterNativeRuleset(rulesetId, onAreaEntered, onRulesetUpdate, onFrame, onAreaLeft, null, null, null);
+
+    /// <inheritdoc/>
+    public IDisposable RegisterNativeRuleset(
+        byte rulesetId,
+        Action<AreaEventArgs> onAreaEntered,
+        Action<ReadOnlyMemory<byte>> onRulesetUpdate,
+        Action<float> onFrame,
+        Action onAreaLeft,
+        Action<nint>? onCreated,
+        Action<uint, string>? onScriptEvent,
+        Action<float>? onTick)
     {
         ArgumentNullException.ThrowIfNull(onAreaEntered);
         ArgumentNullException.ThrowIfNull(onRulesetUpdate);
@@ -4182,11 +4552,15 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             return RegisterRulesetReceiver(rulesetId, onRulesetUpdate);
         }
 
-        GCHandle gcHandle = GCHandle.Alloc(new NativeRulesetWrapper(this, onAreaEntered, onRulesetUpdate, onFrame, onAreaLeft));
+        GCHandle gcHandle = GCHandle.Alloc(new NativeRulesetWrapper(
+            this, onAreaEntered, onRulesetUpdate, onFrame, onAreaLeft, onCreated, onScriptEvent, onTick));
         NmNativeRulesetCallbacks cbs = default;
         cbs.StructSize = (uint)sizeof(NmNativeRulesetCallbacks);
+        cbs.OnCreated = onCreated is not null ? &OnNativeRulesetCreated : null;
         cbs.OnAreaEntered = &OnNativeRulesetAreaEntered;
+        cbs.OnScriptEvent = onScriptEvent is not null ? &OnNativeRulesetScriptEvent : null;
         cbs.OnFrame = &OnNativeRulesetFrame;
+        cbs.OnTick = onTick is not null ? &OnNativeRulesetTick : null;
         cbs.OnRulesetUpdate = &OnNativeRulesetUpdate;
         cbs.OnAreaLeft = &OnNativeRulesetAreaLeft;
 
@@ -4595,6 +4969,8 @@ public sealed unsafe class NativeShimBridge : INativeBridge
                 _table->AffinitySetRouterCallback(null, null);
                 _affinityNativeHooked = false;
             }
+
+            DisposeAbi090Locked();
 
             _leagueFillCallbacks.Clear();
             _keyCallbacks.Clear();
@@ -5641,6 +6017,55 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         {
             return NmStatus.ErrGameException;
         }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnNativeRulesetCreated(uint rulesetId, void* instanceClient, void* userData)
+    {
+        try
+        {
+            if (userData is null) return;
+            GCHandle handle = GCHandle.FromIntPtr((nint)userData);
+            if (handle.Target is NativeRulesetWrapper wrapper && !Volatile.Read(ref wrapper.Bridge._disposed))
+            {
+                using var _ = wrapper.Bridge.EnterNativeGameThreadScope(captureGameThreadId: true);
+                wrapper.OnCreated?.Invoke((nint)instanceClient);
+            }
+        }
+        catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnNativeRulesetScriptEvent(uint rulesetId, uint sourceEntityId, byte* eventNameUtf8, void* userData)
+    {
+        try
+        {
+            if (userData is null) return;
+            GCHandle handle = GCHandle.FromIntPtr((nint)userData);
+            if (handle.Target is NativeRulesetWrapper wrapper && !Volatile.Read(ref wrapper.Bridge._disposed))
+            {
+                using var _ = wrapper.Bridge.EnterNativeGameThreadScope(captureGameThreadId: true);
+                string evt = eventNameUtf8 is not null ? Marshal.PtrToStringUTF8((nint)eventNameUtf8) ?? string.Empty : string.Empty;
+                wrapper.OnScriptEvent?.Invoke(sourceEntityId, evt);
+            }
+        }
+        catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnNativeRulesetTick(uint rulesetId, float fixedDt, void* userData)
+    {
+        try
+        {
+            if (userData is null) return;
+            GCHandle handle = GCHandle.FromIntPtr((nint)userData);
+            if (handle.Target is NativeRulesetWrapper wrapper && !Volatile.Read(ref wrapper.Bridge._disposed))
+            {
+                using var _ = wrapper.Bridge.EnterNativeGameThreadScope(captureGameThreadId: true);
+                wrapper.OnTick?.Invoke(fixedDt);
+            }
+        }
+        catch { }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

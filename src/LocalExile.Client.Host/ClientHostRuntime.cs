@@ -247,6 +247,24 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Read-only runtime <c>.datc64</c>, <c>ClientStrings</c>, and PoE localization lookup service.</summary>
     public DatTableService DatTables { get; }
 
+    /// <summary>Inventory, stash tabs, and deep item inspection service (SDK 1.6.0+).</summary>
+    public InventoryService Inventory { get; }
+
+    /// <summary>Live entity buffs, debuffs, and active flasks service (SDK 1.6.0+).</summary>
+    public BuffsService Buffs { get; }
+
+    /// <summary>Player identity, lifecycle events, and actor skills/cooldowns service (SDK 1.6.0+).</summary>
+    public PlayerService Player { get; }
+
+    /// <summary>Terrain walkability grid, height queries, and minimap icons service (SDK 1.6.0+).</summary>
+    public TerrainService Terrain { get; }
+
+    /// <summary>Character and Atlas passive skill tree allocation and search service (SDK 1.6.0+).</summary>
+    public PassiveTreeService PassiveTree { get; }
+
+    /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
+    public PacketObserverService PacketObserver { get; }
+
     /// <summary>Most recent <see cref="ServerHandshake"/> received from the LocalExile server, if negotiated.</summary>
     public ServerHandshake? LastServerHandshake { get; private set; }
 
@@ -300,6 +318,12 @@ public sealed class ClientHostRuntime : IDisposable
         PreGame = new PreGameService(_bridge, Log);
         World = new WorldService(_bridge, Lifecycle);
         ItemFilter = new ItemFilterService(_bridge, World, Log);
+        Inventory = new InventoryService(_bridge);
+        Buffs = new BuffsService(_bridge, Log);
+        Player = new PlayerService(_bridge, Lifecycle, Log);
+        Terrain = new TerrainService(_bridge, Lifecycle);
+        PassiveTree = new PassiveTreeService(_bridge);
+        PacketObserver = new PacketObserverService(_bridge, Log);
         Rulesets = new RulesetRegistry(_bridge);
         Opcodes = new OpcodeRegistry(_bridge);
         Content = new ContentRegistry(FileOverlayService);
@@ -358,6 +382,11 @@ public sealed class ClientHostRuntime : IDisposable
             Chat,
             FileOverlayService,
             Scripts,
+            Inventory,
+            Buffs,
+            Player,
+            Terrain,
+            PassiveTree,
             Log);
 
         // Passive S->C ##NM chat fallback listener when HostRuleset is primary so servers
@@ -1117,6 +1146,10 @@ public sealed class ClientHostRuntime : IDisposable
         Tooltips.Dispose();
         Camera.Dispose();
         ItemFilter.Dispose();
+        Player.Dispose();
+        Buffs.Dispose();
+        World.Dispose();
+        Stats.Dispose();
         Toasts.Dispose();
         Screens.Dispose();
         _inputOptionsRows?.Dispose();

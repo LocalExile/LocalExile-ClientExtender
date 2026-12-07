@@ -1,0 +1,1180 @@
+using System.Numerics;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using LocalExile.Client.Host;
+using LocalExile.Client.Host.Addresses;
+using LocalExile.Client.Host.Loading;
+using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
+using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Addresses;
+using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Extend;
+using LocalExile.Client.Sdk.Protocol;
+using LocalExile.Client.Sdk.Raw;
+using Xunit;
+
+namespace LocalExile.Client.Tests;
+
+/// <summary>
+/// Comprehensive LECE 1.6.0 Stage 2 verification suite covering C ABI 0.9.0 binary layout &amp; slot round-trips
+/// (<c>162..222</c>), <see cref="IAddressLibrary"/> / <see cref="IRawMemory"/> additions, UI completeness &amp;
+/// <see cref="IUiService.WrapControl"/> classification, 3D spatial audio, all P0/P2 game-state services,
+/// Stage 2 Tier 1 ServerBridge handlers, and collectible ALC zero-pinning unload.
+/// </summary>
+public sealed class Phase7Abi090AndGameState160Tests
+{
+    // =========================================================================
+    // 1. Exact C ABI 0.9.0 Struct Sizes, Field Offsets & Slot Indices (0..222)
+    // =========================================================================
+
+    [Fact]
+    public unsafe void Abi090StructsAndTableMatchNativeHeaderLayoutByteForByte()
+    {
+        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1792, sizeof(NmAbiTable));
+
+        // Verify zero-hidden-padding sizes of every ABI 0.9.0 Stage 1 & Stage 2 struct
+        Assert.Equal(24, sizeof(NmInventoryInfo));
+        Assert.Equal(32, sizeof(NmItemExtra));
+        Assert.Equal(160, sizeof(NmStashTabInfo));
+        Assert.Equal(168, sizeof(NmWorldEntityExtra));
+        Assert.Equal(32, sizeof(NmWorldLabelState));
+        Assert.Equal(112, sizeof(NmScreensPanelsEx));
+        Assert.Equal(240, sizeof(NmCameraStateEx));
+        Assert.Equal(32, sizeof(NmCameraOverride));
+        Assert.Equal(400, sizeof(NmItemFilterEntry));
+
+        Assert.Equal(320, sizeof(NmItemDetails));
+        Assert.Equal(192, sizeof(NmItemMod));
+        Assert.Equal(80, sizeof(NmItemSockets));
+        Assert.Equal(240, sizeof(NmBuffInfo));
+        Assert.Equal(104, sizeof(NmPlayerIdentity));
+        Assert.Equal(64, sizeof(NmActorState));
+        Assert.Equal(112, sizeof(NmActorSkill));
+        Assert.Equal(16, sizeof(NmDeployedObject));
+        Assert.Equal(40, sizeof(NmTerrainInfo));
+        Assert.Equal(112, sizeof(NmMinimapIcon));
+        Assert.Equal(48, sizeof(NmPassiveTreeState));
+        Assert.Equal(40, sizeof(NmGroundEffect));
+        Assert.Equal(88, sizeof(NmScreensPanelsP2));
+
+        // Verify exact slot byte offsets in NmAbiTable (slot i lives at 8 + i * 8)
+        static nint SlotOffset(int slot) => 8 + (slot * 8);
+        Assert.Equal(SlotOffset(0), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.GetHostInfo)));
+        Assert.Equal(SlotOffset(161), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.OverlaySendInput)));
+        Assert.Equal(SlotOffset(162), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.UiPictureSetTextureEx)));
+        Assert.Equal(SlotOffset(175), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.UiInventorySetCosmetics)));
+        Assert.Equal(SlotOffset(176), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.AudioPlayOgg3d)));
+        Assert.Equal(SlotOffset(178), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.AudioSetListener3d)));
+        Assert.Equal(SlotOffset(179), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.InvGetInfo)));
+        Assert.Equal(SlotOffset(184), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.StashGetAffinities)));
+        Assert.Equal(SlotOffset(185), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldGetEntityExtra)));
+        Assert.Equal(SlotOffset(187), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldSetEntityLifecycleCallback)));
+        Assert.Equal(SlotOffset(188), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.ScreensGetPanelHandles)));
+        Assert.Equal(SlotOffset(189), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.ChatAddLocal)));
+        Assert.Equal(SlotOffset(190), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.CameraGetStateEx)));
+        Assert.Equal(SlotOffset(192), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.FilterListInstalled)));
+        Assert.Equal(SlotOffset(196), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.StatsSetChangedCallback)));
+        Assert.Equal(SlotOffset(199), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.LookupOffset)));
+        Assert.Equal(SlotOffset(200), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.LookupConstant)));
+        Assert.Equal(SlotOffset(201), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.ItemGetDetails)));
+        Assert.Equal(SlotOffset(204), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldListEntityBuffs)));
+        Assert.Equal(SlotOffset(206), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldGetPlayerIdentity)));
+        Assert.Equal(SlotOffset(211), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldGetTerrainInfo)));
+        Assert.Equal(SlotOffset(215), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.PassiveGetTreeState)));
+        Assert.Equal(SlotOffset(219), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldGetGroundEffect)));
+        Assert.Equal(SlotOffset(220), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.ScreensGetP2Panels)));
+        Assert.Equal(SlotOffset(221), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.NetRegisterPacketObserver)));
+        Assert.Equal(SlotOffset(222), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.NetUnregisterPacketObserver)));
+
+        // Key critical internal struct offsets
+        Assert.Equal(0x20, Marshal.OffsetOf<NmItemSockets>(nameof(NmItemSockets.SocketedGems)));
+        Assert.Equal(0x90, Marshal.OffsetOf<NmItemDetails>(nameof(NmItemDetails.ItemName)));
+        Assert.Equal(0x40, Marshal.OffsetOf<NmItemMod>(nameof(NmItemMod.Id)));
+        Assert.Equal(0x80, Marshal.OffsetOf<NmItemMod>(nameof(NmItemMod.Name)));
+        Assert.Equal(0x28, Marshal.OffsetOf<NmBuffInfo>(nameof(NmBuffInfo.Id)));
+        Assert.Equal(0x88, Marshal.OffsetOf<NmBuffInfo>(nameof(NmBuffInfo.Name)));
+        Assert.Equal(0x18, Marshal.OffsetOf<NmPlayerIdentity>(nameof(NmPlayerIdentity.CharacterName)));
+        Assert.Equal(0x30, Marshal.OffsetOf<NmActorSkill>(nameof(NmActorSkill.InternalId)));
+        Assert.Equal(0x28, Marshal.OffsetOf<NmMinimapIcon>(nameof(NmMinimapIcon.IconId)));
+    }
+
+    // =========================================================================
+    // 2. NativeShimBridge Live Function-Pointer Round-Trips (Slots 162..222)
+    // =========================================================================
+
+    private static readonly Lock MockGate = new();
+    private static int s_mockPictureResizeFlag;
+    private static float s_mockScrollMin;
+    private static float s_mockScrollMax;
+    private static int s_mockScrollBoundsUpdated;
+    private static int s_mockTabsCleared;
+    private static string? s_mockTabIcon;
+    private static uint s_mockLabelColor;
+    private static int s_mockCloseAllPanels;
+    private static string? s_mockLocalChatText;
+    private static uint s_mockLocalChatArgb;
+    private static int s_mockAudio3dCalls;
+    private static ulong s_mockNextObserverToken;
+    private static unsafe delegate* unmanaged[Cdecl]<int, ushort, uint, byte*, uint, void*, void> s_mockPacketCb;
+    private static unsafe void* s_mockPacketUd;
+    private static unsafe delegate* unmanaged[Cdecl]<uint, void*, void*, void> s_mockRulesetCreated;
+    private static unsafe delegate* unmanaged[Cdecl]<uint, uint, byte*, void*, void> s_mockRulesetScriptEvt;
+    private static unsafe delegate* unmanaged[Cdecl]<uint, float, void*, void> s_mockRulesetTick;
+    private static unsafe void* s_mockRulesetUd;
+
+    [Fact]
+    public unsafe void NativeShimBridgeRoundTripsAbi090Stage1AndStage2Slots()
+    {
+        lock (MockGate)
+        {
+            s_mockPictureResizeFlag = -1;
+            s_mockScrollMin = 0f;
+            s_mockScrollMax = 0f;
+            s_mockScrollBoundsUpdated = 0;
+            s_mockTabsCleared = 0;
+            s_mockTabIcon = null;
+            s_mockLabelColor = 0u;
+            s_mockCloseAllPanels = 0;
+            s_mockLocalChatText = null;
+            s_mockLocalChatArgb = 0u;
+            s_mockAudio3dCalls = 0;
+            s_mockNextObserverToken = 100u;
+            s_mockPacketCb = null;
+            s_mockPacketUd = null;
+            s_mockRulesetCreated = null;
+            s_mockRulesetScriptEvt = null;
+            s_mockRulesetTick = null;
+            s_mockRulesetUd = null;
+
+            NmAbiTable table = default;
+            table.StructSize = (uint)sizeof(NmAbiTable);
+            table.AbiVersion = NativeShimConstants.AbiVersion;
+            table.GetHostInfo = &MockGetHostInfo;
+            table.UiPictureSetTextureEx = &MockUiPictureSetTextureEx;
+            table.UiScrollableSetRange = &MockUiScrollableSetRange;
+            table.UiScrollableUpdateBounds = &MockUiScrollableUpdateBounds;
+            table.UiTabContainerAddTabEx = &MockUiTabContainerAddTabEx;
+            table.UiTabContainerClearTabs = &MockUiTabContainerClearTabs;
+            table.UiComboBoxGetCount = &MockUiComboGetCount;
+            table.UiComboBoxGetSelected = &MockUiComboGetSelected;
+            table.UiComboBoxGetSelectedText = &MockUiComboGetSelectedText;
+            table.UiLabelSetColor = &MockUiLabelSetColor;
+            table.UiGetText = &MockUiGetText;
+            table.UiClassifyControl = &MockUiClassifyControl;
+            table.UiAddChild = &MockUiAddChild;
+            table.UiInGameCloseAllPanels = &MockUiCloseAllPanels;
+            table.AudioPlayOgg3d = &MockAudioPlayOgg3d;
+            table.ChatAddLocal = &MockChatAddLocal;
+            table.LookupOffset = &MockLookupOffset;
+            table.LookupConstant = &MockLookupConstant;
+            table.ScreensGetPanelHandles = &MockScreensGetPanelHandles;
+            table.ScreensGetP2Panels = &MockScreensGetP2Panels;
+            table.ItemGetDetails = &MockItemGetDetails;
+            table.ItemListMods = &MockItemListMods;
+            table.ItemGetSockets = &MockItemGetSockets;
+            table.WorldListEntityBuffs = &MockWorldListEntityBuffs;
+            table.WorldGetPlayerIdentity = &MockWorldGetPlayerIdentity;
+            table.WorldGetTerrainInfo = &MockWorldGetTerrainInfo;
+            table.WorldReadTerrainWalkability = &MockWorldReadTerrainWalkability;
+            table.PassiveGetTreeState = &MockPassiveGetTreeState;
+            table.PassiveListAllocated = &MockPassiveListAllocated;
+            table.NetRegisterPacketObserver = &MockNetRegisterPacketObserver;
+            table.NetUnregisterPacketObserver = &MockNetUnregisterPacketObserver;
+            table.RulesetRegisterNative = &MockRulesetRegisterNative;
+            table.RulesetUnregisterNative = &MockRulesetUnregisterNative;
+
+            using var bridge = new NativeShimBridge((nint)(&table));
+
+            // Previously no-op UI slots + new ABI 0.9.0 UI slots
+            bridge.SetNativeUiPictureTexture(0x1001, "Art/Icons/Test.dds", resizeToImage: true);
+            Assert.Equal(1, s_mockPictureResizeFlag);
+
+            bridge.SetNativeUiScrollRange(0x1002, 5f, 420f);
+            Assert.Equal(5f, s_mockScrollMin);
+            Assert.Equal(420f, s_mockScrollMax);
+
+            bridge.UpdateNativeUiScrollContentBounds(0x1002);
+            Assert.Equal(1, s_mockScrollBoundsUpdated);
+
+            nint tabPage = bridge.AddNativeUiTab(0x1003, "Settings", iconPath: "Art/TabIcon.dds", hidden: false);
+            Assert.Equal((nint)0x9001, tabPage);
+            Assert.Equal("Art/TabIcon.dds", s_mockTabIcon);
+
+            bridge.ClearNativeUiTabs(0x1003);
+            Assert.Equal(1, s_mockTabsCleared);
+
+            Assert.True(bridge.TryGetNativeUiComboBoxState(0x1004, out int cCount, out int cSel, out string? cText));
+            Assert.Equal(3, cCount);
+            Assert.Equal(1, cSel);
+            Assert.Equal("Chaos Orb", cText);
+
+            Assert.True(bridge.SetNativeUiLabelColor(0x1005, 0xFF8040FFu));
+            Assert.Equal(0xFF8040FFu, s_mockLabelColor);
+            Assert.Equal("NativeLabelText", bridge.GetNativeUiText(0x1005));
+            Assert.Equal(UiControlKind.Label, bridge.ClassifyNativeUiControl(0x1005));
+            Assert.True(bridge.AddNativeUiChild(0x1001, 0x1005, index: 2));
+
+            Assert.True(bridge.CloseAllInGamePanels());
+            Assert.Equal(1, s_mockCloseAllPanels);
+
+            // Local chat & 3D audio
+            bridge.AddLocalChatMessage("Welcome to LECE 1.6.0", "LECE", 0xFFAAEEFFu);
+            Assert.Equal("Welcome to LECE 1.6.0", s_mockLocalChatText);
+            Assert.Equal(0xFFAAEEFFu, s_mockLocalChatArgb);
+
+            Assert.Equal(42, bridge.PlayAudio3d("Audio/Ping.ogg", 10f, 20f, 30f, 0.8f, 5f, 500f, false));
+            Assert.Equal(1, s_mockAudio3dCalls);
+
+            // Address library offsets & constants
+            Assert.True(bridge.LookupOffset("items.inventory.cols", out uint offVal));
+            Assert.Equal(0x148u, offVal);
+            Assert.True(bridge.LookupConstant("protocol.ruleset_max_payload", out long intVal, out _, out bool isStr));
+            Assert.False(isStr);
+            Assert.Equal(65535L, intVal);
+
+            // Expanded Stage 1 + Stage 2 panels
+            GamePanel activePanels = bridge.GetActivePanels();
+            Assert.True(activePanels.HasFlag(GamePanel.EscapeMenu));
+            Assert.True(activePanels.HasFlag(GamePanel.DeathScreen));
+            Assert.True(activePanels.HasFlag(GamePanel.CharacterSheet));
+            Assert.True(activePanels.HasFlag(GamePanel.CurrencyExchange));
+            Assert.Equal((nint)0xE5CA, bridge.GetPanelControlHandle(GamePanel.EscapeMenu));
+            Assert.Equal((nint)0xDEAD, bridge.GetPanelControlHandle(GamePanel.DeathScreen));
+            Assert.Equal((nint)0xC01A, bridge.GetPanelControlHandle(GamePanel.CurrencyExchange));
+
+            // Deep item inspection (details + mods + sockets)
+            ItemDetails? details = bridge.GetItemDetails(0x7001);
+            Assert.NotNull(details);
+            Assert.Equal("Headhunter", details.ItemName);
+            Assert.Equal(20, details.Quality);
+            Assert.Equal(86, details.ItemLevel);
+            Assert.True(details.IsSynthesised);
+            Assert.True(details.Influences.HasFlag(ItemInfluenceFlags.Shaper | ItemInfluenceFlags.SearingExarch));
+            Assert.Single(details.ImplicitMods);
+            Assert.Single(details.CraftedMods);
+            Assert.Single(details.FracturedMods);
+            Assert.Equal(3, details.Sockets.SocketCount);
+            Assert.Equal(3, details.Sockets.MaxLinkCount);
+            Assert.Equal("R", details.Sockets.Sockets[0].ColorCode);
+            Assert.Equal("G", details.Sockets.Sockets[1].ColorCode);
+            Assert.Equal("B", details.Sockets.Sockets[2].ColorCode);
+
+            // Buffs, Player, Terrain, Passives
+            IReadOnlyList<ActiveBuffInfo> buffs = bridge.GetEntityBuffs(0);
+            Assert.Single(buffs);
+            Assert.Equal("flask_utility_quicksilver", buffs[0].BuffId);
+            Assert.True(buffs[0].IsFlask);
+
+            PlayerIdentityInfo? pid = bridge.GetPlayerIdentity(0);
+            Assert.NotNull(pid);
+            Assert.Equal("ExileOne", pid.CharacterName);
+            Assert.Equal("Witch", pid.ClassName);
+            Assert.Equal("Necromancer", pid.AscendancyName);
+            Assert.Equal(97, pid.Level);
+
+            TerrainInfo? terrain = bridge.GetTerrainInfo();
+            Assert.NotNull(terrain);
+            Assert.Equal(46, terrain.Width);
+            byte[]? walk = bridge.ReadTerrainWalkability(0);
+            Assert.NotNull(walk);
+            Assert.Equal(0x52, walk[0]);
+
+            PassiveTreeStateInfo? pState = bridge.GetPassiveTreeState(atlasTree: true);
+            Assert.NotNull(pState);
+            Assert.True(pState.IsAtlasTree);
+            Assert.Equal(12, pState.UnspentPoints);
+            IReadOnlyList<ushort> allocNodes = bridge.GetAllocatedPassives(atlasTree: true);
+            Assert.Equal(new ushort[] { 101, 202, 303 }, allocNodes);
+
+            // Read-only Packet Observer round-trip
+            ObservedPacketEventArgs? observed = null;
+            using (bridge.RegisterPacketObserver(PacketObserverFlags.ServerToClientRuleset, e => observed = e))
+            {
+                Assert.True(s_mockPacketCb is not null);
+                byte[] wire = [0xAA, 0xBB, 0xCC];
+                fixed (byte* pWire = wire)
+                {
+                    s_mockPacketCb((int)NmPacketDir.S2c, 0x02C9, 0xA0, pWire, (uint)wire.Length, s_mockPacketUd);
+                }
+            }
+
+            Assert.NotNull(observed);
+            Assert.Equal(PacketDirection.ServerToClient, observed.Direction);
+            Assert.Equal((ushort)0x02C9, observed.Opcode);
+            Assert.Equal(0xA0u, observed.RulesetId);
+            Assert.Equal(new byte[] { 0xAA, 0xBB, 0xCC }, observed.Payload.ToArray());
+
+            // All 7 IClientRuleset callbacks including OnCreated, OnScriptEvent, OnTick
+            nint createdInst = 0;
+            (uint Src, string Evt)? scriptEvt = null;
+            float tickDt = 0f;
+            using (bridge.RegisterNativeRuleset(
+                IRulesetRegistry.FirstFreeNativeRulesetId,
+                _ => { }, _ => { }, _ => { }, () => { },
+                inst => createdInst = inst,
+                (src, ev) => scriptEvt = (src, ev),
+                dt => tickDt = dt))
+            {
+                Assert.True(s_mockRulesetCreated is not null);
+                Assert.True(s_mockRulesetScriptEvt is not null);
+                Assert.True(s_mockRulesetTick is not null);
+                s_mockRulesetCreated(0xAE, (void*)0x5555, s_mockRulesetUd);
+                byte[] evUtf8 = "OnShrineClicked\0"u8.ToArray();
+                fixed (byte* pEv = evUtf8)
+                {
+                    s_mockRulesetScriptEvt(0xAE, 77u, pEv, s_mockRulesetUd);
+                }
+
+                s_mockRulesetTick(0xAE, 0.033f, s_mockRulesetUd);
+            }
+
+            Assert.Equal((nint)0x5555, createdInst);
+            Assert.Equal((77u, "OnShrineClicked"), scriptEvt);
+            Assert.Equal(0.033f, tickDt, precision: 4);
+        }
+    }
+
+    // =========================================================================
+    // 3. Managed Host Services, AddressLibrary, IRawMemory, UI WrapControl, 3D Audio
+    // =========================================================================
+
+    [Fact]
+    public void AddressLibraryAndRawMemoryExposeOffsetsConstantsVerifyAndGameAlloc()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        bridge.SetSimulatedOffset("items.inventory.cols", 0x148u);
+        bridge.SetSimulatedIntConstant("protocol.max_payload", 65535L);
+        bridge.SetSimulatedStringConstant("protocol.prefix", "##NM ");
+
+        nint codeBuf = bridge.AllocateSimulatedMemory(16);
+        bridge.WriteMemory(codeBuf, new byte[] { 0x48, 0x89, 0x5C, 0x24, 0x08 });
+        bridge.RegisterSymbol(new AddressEntry(
+            "test.hook_target",
+            Rva: (ulong)(codeBuf - bridge.ImageBase),
+            Category: "test",
+            Status: "live_verified",
+            ExpectedBytes: "48 89 5c 24 ??"));
+
+        using var runtime = new ClientHostRuntime(bridge);
+
+        Assert.True(runtime.Addresses.TryGetOffset("items.inventory.cols", out uint off));
+        Assert.Equal(0x148u, off);
+        Assert.True(runtime.Addresses.TryGetIntConstant("protocol.max_payload", out long maxPayload));
+        Assert.Equal(65535L, maxPayload);
+        Assert.True(runtime.Addresses.TryGetStringConstant("protocol.prefix", out string prefix));
+        Assert.Equal("##NM ", prefix);
+        Assert.True(runtime.Addresses.VerifyExpectedBytes("test.hook_target"));
+        Assert.True(runtime.Addresses.VerifyExpectedBytes(codeBuf, "48 89 ?? 24 08"));
+        Assert.False(runtime.Addresses.VerifyExpectedBytes(codeBuf, "90 90 90"));
+
+        // IRawMemory GameAlloc / GameFree / InstallHookAt
+        nint mem = runtime.RawMemory.GameAlloc(64, alignment: 16, tag: 0x0500);
+        Assert.NotEqual(nint.Zero, mem);
+        runtime.RawMemory.Write(mem, 0x12345678u);
+        Assert.Equal(0x12345678u, runtime.RawMemory.Read<uint>(mem));
+        runtime.RawMemory.GameFree(mem);
+
+        using (IDisposable hook = runtime.RawMemory.InstallHookAt(codeBuf, "48 89 5c 24 ??", 0xCAFE, out nint tramp))
+        {
+            Assert.Equal(codeBuf, tramp);
+            Assert.Equal(1, bridge.ActiveHookCount);
+        }
+
+        Assert.Equal(0, bridge.ActiveHookCount);
+    }
+
+    [Fact]
+    public void UiWrapControlClassifiesVtableAndSupportsTextColorAndAddChild()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var runtime = new ClientHostRuntime(bridge);
+
+        SimulatedNativeBridge.SimulatedNativeUiControl stockRoot = bridge.RegisterSimulatedStockControl("root_frame");
+        stockRoot.ControlKind = UiControlKind.Frame;
+        SimulatedNativeBridge.SimulatedNativeUiControl stockLabel = bridge.RegisterSimulatedStockControl("title_lbl", stockRoot.Handle);
+        stockLabel.ControlKind = UiControlKind.Label;
+        stockLabel.Text = "Stock Title";
+        SimulatedNativeBridge.SimulatedNativeUiControl stockBtn = bridge.RegisterSimulatedStockControl("ok_btn", stockRoot.Handle);
+        stockBtn.ControlKind = UiControlKind.Button;
+        stockBtn.Text = "Accept";
+        SimulatedNativeBridge.SimulatedNativeUiControl stockCombo = bridge.RegisterSimulatedStockControl("league_dd", stockRoot.Handle);
+        stockCombo.ControlKind = UiControlKind.ComboBox;
+
+        IUiControl? wrappedLabel = runtime.Ui.WrapControl(stockLabel.Handle);
+        ILabel label = Assert.IsAssignableFrom<ILabel>(wrappedLabel);
+        Assert.Equal("Stock Title", label.Text);
+        label.ForegroundColor = "rgb(255, 128, 64)";
+        Assert.Equal(0xFF8040FFu, stockLabel.LabelColorRgba);
+
+        IButton button = Assert.IsAssignableFrom<IButton>(runtime.Ui.WrapControl(stockBtn.Handle));
+        Assert.Equal("Accept", button.Text);
+
+        Assert.IsAssignableFrom<IComboBox>(runtime.Ui.WrapControl(stockCombo.Handle));
+
+        // AddChild reparents native handle
+        IUiControl wrappedRoot = Assert.IsAssignableFrom<IUiControl>(runtime.Ui.WrapControl(stockRoot.Handle));
+        SimulatedNativeBridge.SimulatedNativeUiControl orphan = bridge.RegisterSimulatedStockControl("orphan_lbl");
+        orphan.ControlKind = UiControlKind.Label;
+        IUiControl wrappedOrphan = Assert.IsAssignableFrom<IUiControl>(runtime.Ui.WrapControl(orphan.Handle));
+        wrappedRoot.AddChild(wrappedOrphan, index: 0);
+        Assert.Equal(stockRoot.Handle, orphan.ParentHandle);
+    }
+
+    [Fact]
+    public void Audio3dUpdatesOrthogonalListenerAndCameraScreenToWorldRaycastsAccurately()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        // Build an exact perspective ViewProjection matrix looking from (0, -200, 200) at (0, 0, 0) with world up (0, 0, 1)
+        var eye = new Vector3(0f, -200f, 200f);
+        var target = new Vector3(0f, 0f, 0f);
+        Matrix4x4 view = Matrix4x4.CreateLookAtLeftHanded(eye, target, Vector3.UnitZ);
+        Matrix4x4 proj = Matrix4x4.CreatePerspectiveFieldOfViewLeftHanded(MathF.PI / 4f, 16f / 9f, 1f, 2000f);
+        Matrix4x4 vp = view * proj;
+        float[] vpArr =
+        [
+            vp.M11, vp.M12, vp.M13, vp.M14,
+            vp.M21, vp.M22, vp.M23, vp.M24,
+            vp.M31, vp.M32, vp.M33, vp.M34,
+            vp.M41, vp.M42, vp.M43, vp.M44,
+        ];
+        bridge.SimulatedCameraState = new CameraState(
+            IsValid: true,
+            Position: new WorldPosition3D(eye.X, eye.Y, eye.Z),
+            Target: new WorldPosition3D(target.X, target.Y, target.Z),
+            Zoom: 1f,
+            ZoomOverride: -1f,
+            ZoomTarget: 1f,
+            Fov: MathF.PI / 4f,
+            ViewportWidth: 1920f,
+            ViewportHeight: 1080f,
+            ViewProjectionMatrix: vpArr);
+
+        using var runtime = new ClientHostRuntime(bridge);
+
+        // 3D spatial audio + orthogonal listener check on TickFrame
+        AudioChannelHandle ch = runtime.Audio.PlaySoundAtPosition("Audio/Portal.ogg", 100f, 0f, 0f, volume: 1f, maxDistance: 1000f, loop: true);
+        Assert.True(ch.IsValid);
+        runtime.TickFrame();
+        Assert.NotNull(bridge.LastAudioListener3d);
+        var l = bridge.LastAudioListener3d.Value;
+        float dot = (l.FwdX * l.UpX) + (l.FwdY * l.UpY) + (l.FwdZ * l.UpZ);
+        Assert.InRange(MathF.Abs(dot), 0f, 1e-4f);
+
+        // ScreenToWorld raycast of exact viewport center hits camera target (0, 0, 0)
+        Assert.True(runtime.Camera.TryScreenToWorld(960f, 540f, out WorldPosition3D hitPos, out int gx, out int gy));
+        Assert.InRange(hitPos.X, -0.5f, 0.5f);
+        Assert.InRange(hitPos.Y, -0.5f, 0.5f);
+        Assert.InRange(hitPos.Z, -0.5f, 0.5f);
+        Assert.Equal(0, gx);
+        Assert.Equal(0, gy);
+
+        // Extended camera overrides
+        runtime.Camera.SetOverrides(new CameraOverrides(ZRotationRadians: 0.75f, OffsetX: 10f, DisableShake: true));
+        Assert.Equal(0.75f, bridge.LastCameraOverrides?.ZRotationRadians);
+        Assert.Equal(true, bridge.LastCameraOverrides?.DisableShake);
+    }
+
+    [Fact]
+    public void GameStateServicesExposeInventoryBuffsPlayerTerrainPassivesStatsBuiltinsAndPacketObserver()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        bridge.SetSimulatedInventory(
+            new InventoryInfo(1, 0, 12, 5, 1),
+            [new HoveredItemInfo(0x5001, 0, 44, 1, 2, 3, 2, 3, "Metadata/Items/Armours/BodyArmours/BodyInt1", "Simple Robe", 1, 1, ItemRarity.Unique, true, false, 84, 24)]);
+        bridge.SetSimulatedItemDetails(0x5001, new ItemDetails
+        {
+            EntityHandle = 0x5001,
+            ItemName = "Tabula Rasa",
+            Quality = 20,
+            ItemLevel = 84,
+            Rarity = ItemRarity.Unique,
+            IsIdentified = true,
+            Sockets = new ItemSocketsInfo(6, [6], [
+                new ItemSocketInfo(0, 0, ItemSocketColor.White),
+                new ItemSocketInfo(1, 0, ItemSocketColor.White),
+                new ItemSocketInfo(2, 0, ItemSocketColor.White),
+                new ItemSocketInfo(3, 0, ItemSocketColor.White),
+                new ItemSocketInfo(4, 0, ItemSocketColor.White),
+                new ItemSocketInfo(5, 0, ItemSocketColor.White),
+            ]),
+        });
+        bridge.SetSimulatedStashTabs(StashMode.Personal, [new StashTabInfo(0, 900, StashTabType.Currency, "Currency")]);
+        bridge.SetSimulatedStashTabs(StashMode.Guild, [new StashTabInfo(0, 901, StashTabType.Normal, "Guild Dump", IsGuild: true)]);
+        bridge.SetSimulatedEntityBuffs(0, [new ActiveBuffInfo("grace_aura", "Grace", 0, 0f, 0f, 1f, 100u, 1, 7, 12, 0, false, false, false, false)]);
+        bridge.SetSimulatedPlayerIdentity(0, new PlayerIdentityInfo(100u, "ShadowRunner", 6, "Shadow", 2, "Trickster", 95, 2900000000u, false, 777u));
+        bridge.SetSimulatedActor(
+            100u,
+            new ActorStateInfo(100u, 12u, 10u, 0x82, 0x08, 4096, 1, 0, 505u, 40, 50, 0, 1, 1),
+            [new ActorSkillInfo(4096, 1, "frostblink", 3000, 2200, 1, 0, 0f, 2.2f, 0, 0, false, false)],
+            [new DeployedObjectInfo(888u, 4096u, 5)]);
+        bridge.SetSimulatedTerrain(
+            new TerrainInfo(1, 1, 4, 2, 2, 4, 4, 10, 0x12345678u),
+            layer0: [0x51, 0x30, 0x24, 0x00],
+            minimapIcons: [new MinimapIconInfo(200u, "Waypoint", 100f, 200f, 9, 18, 12, 24, false, false)],
+            heightResolver: (_, _, _) => (true, 42.5f));
+        bridge.SetSimulatedPassiveTree(false, new PassiveTreeStateInfo(false, 2, 0, 3, 2, 1, 8, 6, 0, 6, 2, 95), [1001, 2002]);
+        bridge.SetSimulatedStockGealBuiltins(["PlayEffect", "SetAnimation", "SpawnMonster"]);
+        bridge.SetSimulatedInstalledFilters([new ItemFilterEntry(0, "NeverSink Strict", "NeverSink.filter", 1, true, false)]);
+
+        using var runtime = new ClientHostRuntime(bridge);
+
+        // Inventory & Stash
+        InventorySnapshot? inv = runtime.Inventory.GetInventory(1);
+        Assert.NotNull(inv);
+        Assert.Single(inv.Items);
+        ItemDetails? det = runtime.Inventory.GetItemDetails(1, 44);
+        Assert.NotNull(det);
+        Assert.Equal("Tabula Rasa", det.ItemName);
+        Assert.Equal(6, det.Sockets.MaxLinkCount);
+        Assert.Equal(2, runtime.Inventory.GetStashTabs(includeGuild: true).Count);
+        Assert.True(runtime.Inventory.SelectStashTab(0, StashMode.Guild));
+        Assert.Equal((StashMode.Guild, 0), bridge.LastSelectedStashTab);
+
+        // Buffs & events
+        Assert.True(runtime.Buffs.HasBuff("grace_aura"));
+        BuffChangedEventArgs? buffEvt = null;
+        runtime.Buffs.BuffAdded += e => buffEvt = e;
+        bridge.SimulateBuffEvent(100u, 9, isAdded: true, new ActiveBuffInfo("onslaught", "Onslaught", 1, 4f, 4f, 1f, 100u, 1, 9, 0, 0, false, false, false, true));
+        Assert.Equal("onslaught", buffEvt?.Buff?.BuffId);
+
+        // Player & Actor/Skills & lifecycle
+        PlayerIdentityInfo? pid = runtime.Player.GetIdentity();
+        Assert.Equal("Trickster", pid?.AscendancyName);
+        ActorSkillsSnapshot? actor = runtime.Player.GetActorSkills(100u);
+        Assert.NotNull(actor);
+        Assert.True(actor.State.IsMoving);
+        Assert.True(actor.State.CanDetonateMines);
+        Assert.Single(actor.Skills);
+        Assert.Single(actor.DeployedObjects);
+
+        PlayerDiedEventArgs? diedEvt = null;
+        PlayerLevelUpEventArgs? lvlEvt = null;
+        runtime.Player.PlayerDied += e => diedEvt = e;
+        runtime.Player.LevelUp += e => lvlEvt = e;
+        bridge.SimulatePlayerLifecycle((int)NmPlayerLifecycleEvent.Died, 100u, 505u, 0u);
+        bridge.SimulatePlayerLifecycle((int)NmPlayerLifecycleEvent.LevelUp, 100u, 96u, 95u);
+        Assert.Equal(100u, diedEvt?.EntityId);
+        Assert.Equal(505u, diedEvt?.KillerEntityId);
+        Assert.Equal(96, lvlEvt?.NewLevel);
+
+        // Terrain nibble walkability & minimap icons
+        TerrainGridSnapshot? grid = runtime.Terrain.GetTerrainGrid();
+        Assert.NotNull(grid);
+        Assert.Equal((byte)1, grid.GetWalkabilityNibble(0, 0));
+        Assert.Equal((byte)5, grid.GetWalkabilityNibble(1, 0));
+        Assert.Equal((byte)0, grid.GetWalkabilityNibble(2, 0));
+        Assert.Equal((byte)3, grid.GetWalkabilityNibble(3, 0));
+        Assert.Equal((byte)4, runtime.Terrain.GetWalkability(0, 1));
+        Assert.True(runtime.Terrain.TryGetHeight(10f, 20f, out float h));
+        Assert.Equal(42.5f, h);
+        Assert.Single(grid.MinimapIcons);
+
+        // Passive tree
+        Assert.True(runtime.PassiveTree.IsNodeAllocated(2002));
+        Assert.False(runtime.PassiveTree.IsNodeAllocated(9999));
+        Assert.True(runtime.PassiveTree.SetSearchText("maximum life", atlasTree: false));
+        Assert.Equal((false, "maximum life"), bridge.LastPassiveSearchText);
+
+        // Live stats callback
+        int? observedStatVal = null;
+        using (runtime.Stats.OnStatChanged(100u, 42, v => observedStatVal = v))
+        {
+            bridge.SimulateStatChanged(100u, 42, 1337);
+        }
+
+        Assert.Equal(1337, observedStatVal);
+
+        // Stock GEAL builtins & ItemFilter listing/selecting
+        Assert.Contains("SpawnMonster", runtime.Scripts.GetStockBuiltins());
+        Assert.Contains("SpawnMonster", runtime.Scripts.GetRegisteredBuiltins());
+        Assert.Single(runtime.ItemFilter.ListInstalledFilters());
+        Assert.True(runtime.ItemFilter.SelectFilter("NeverSink Strict"));
+
+        // Read-only Packet Observer
+        var observedOps = new List<ushort>();
+        using (runtime.PacketObserver.ObserveServerPackets(0x0123, e => observedOps.Add(e.Opcode)))
+        {
+            bridge.SimulateObservedPacket(PacketDirection.ServerToClient, 0x0123, new byte[] { 1, 2 });
+            bridge.SimulateObservedPacket(PacketDirection.ServerToClient, 0x0124, new byte[] { 3, 4 });
+        }
+
+        Assert.Equal(new ushort[] { 0x0123 }, observedOps);
+    }
+
+    // =========================================================================
+    // 4. Stage 2 Tier 1 ServerBridge Wire Parity Round-Trips
+    // =========================================================================
+
+    [Fact]
+    public void ServerBridgeTier1HandlerHandlesAllStage2GameStateAndPhase5Messages()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        bridge.SetSimulatedLocalPlayer(new WorldEntitySnapshot(
+            100u, 0x100, WorldEntityKind.Player | WorldEntityKind.LocalPlayer | WorldEntityKind.Alive,
+            "Metadata/Characters/Witch/Witch", 10, 20, new WorldPosition3D(108.7f, 217.4f, 0f), 1000, 1000));
+        bridge.SetSimulatedInventory(
+            new InventoryInfo(1, 0, 12, 5, 1),
+            [new HoveredItemInfo(0x5001, 0, 77, 1, 0, 0, 1, 1, "Metadata/Items/Currency/CurrencyRerollRare", "Chaos Orb", 10, 20, ItemRarity.Normal, true, false)]);
+        bridge.SetSimulatedItemDetails(0x5001, new ItemDetails { EntityHandle = 0x5001, ItemName = "", Quality = 0, BaseName = "Chaos Orb" });
+        bridge.SetSimulatedStashTabs(StashMode.Personal, [new StashTabInfo(0, 11, StashTabType.Currency, "Currency")]);
+        bridge.SetSimulatedEntityBuffs(0, [new ActiveBuffInfo("haste", "Haste", 0, 0f, 0f, 1f, 100u, 1, 1, 2, 0, false, false, false, false)]);
+        bridge.SetSimulatedPlayerIdentity(0, new PlayerIdentityInfo(100u, "ArcWitch", 3, "Witch", 2, "Elementalist", 90, 1000u, false, 55u));
+        bridge.SetSimulatedActor(100u, new ActorStateInfo(100u, 7u, 0u, 0x02, 0, 123, 1, 0, 0, 0, 0, 0, 1, 0),
+            [new ActorSkillInfo(123, 1, "arc", 0, 0, 1, 0, 0f, 0f, 0, 0, false, false)]);
+        bridge.SetSimulatedTerrain(new TerrainInfo(1, 1, 2, 2, 1, 2, 2, 10, 0xCAFEu), [0x11, 0x11]);
+        bridge.SetSimulatedPassiveTree(false, new PassiveTreeStateInfo(false, 2, 0, 4, 0, 0, 0, 0, 0, 3, 2, 90), [10, 20]);
+        bridge.SetSimulatedInstalledFilters([new ItemFilterEntry(0, "UberStrict", "uber.filter", 1, true, false)]);
+
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { AutoMountMergedCache = false });
+        var captured = new Dictionary<string, string>(StringComparer.Ordinal);
+        bridge.OnOutgoingRulesetPacket = (_, payload) =>
+        {
+            ModEnvelope env = MessageCodec.DecodeEnvelope(payload.Span);
+            captured[env.MessageType] = env.PayloadJson;
+        };
+
+        void SendToClient(string msgType, string json)
+        {
+            byte[] frame = MessageCodec.EncodeEnvelope(new ModEnvelope(MessageCodec.SystemChannel, msgType, json));
+            bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, frame);
+            runtime.TickFrame();
+        }
+
+        SendToClient("Tier1QueryInventoryItems", """{"requestId":"r1","inventoryId":1}""");
+        SendToClient("Tier1QueryStashTabs", """{"requestId":"r2","includeGuild":false}""");
+        SendToClient("Tier1SelectStashTab", """{"requestId":"r3","tabIndex":0,"isGuild":false}""");
+        SendToClient("Tier1QueryItemDetails", """{"requestId":"r4","inventoryId":1,"itemId":77}""");
+        SendToClient("Tier1QueryEntityBuffs", """{"requestId":"r5","entityId":0}""");
+        SendToClient("Tier1QueryPlayerIdentity", """{"requestId":"r6","entityId":0}""");
+        SendToClient("Tier1QueryActorSkills", """{"requestId":"r7","entityId":0}""");
+        SendToClient("Tier1QueryTerrainGrid", """{"requestId":"r8","includeMinimapIcons":true}""");
+        SendToClient("Tier1QueryAllocatedPassives", """{"requestId":"r9","atlasTree":false}""");
+        SendToClient("Tier1QueryHoveredWorldEntity", """{"requestId":"r10"}""");
+        SendToClient("Tier1CloseAllPanels", """{}""");
+        SendToClient("Tier1ListItemFilters", """{"requestId":"r11"}""");
+        SendToClient("Tier1SelectItemFilter", """{"requestId":"r12","filterNameOrPath":"UberStrict"}""");
+        SendToClient("Tier1SetCameraRotation", """{"zRotationRadians":0.5,"offsetX":12.0}""");
+        SendToClient("Tier1ScreenToWorld", """{"requestId":"r13","screenX":960,"screenY":540}""");
+
+        Assert.Contains("Tier1InventoryItemsResponse", captured.Keys);
+        Assert.Contains("Chaos Orb", captured["Tier1InventoryItemsResponse"]);
+        Assert.Contains("Tier1StashTabsResponse", captured.Keys);
+        Assert.Contains("Tier1SelectStashTabResponse", captured.Keys);
+        Assert.Contains("Tier1ItemDetailsResponse", captured.Keys);
+        Assert.Contains("Tier1EntityBuffsResponse", captured.Keys);
+        Assert.Contains("haste", captured["Tier1EntityBuffsResponse"]);
+        Assert.Contains("Tier1PlayerIdentityResponse", captured.Keys);
+        Assert.Contains("ArcWitch", captured["Tier1PlayerIdentityResponse"]);
+        Assert.Contains("Tier1ActorSkillsResponse", captured.Keys);
+        Assert.Contains("Tier1TerrainGridResponse", captured.Keys);
+        Assert.Contains("Tier1AllocatedPassivesResponse", captured.Keys);
+        Assert.Contains("Tier1HoveredWorldEntityResponse", captured.Keys);
+        Assert.Contains("Tier1ListItemFiltersResponse", captured.Keys);
+        Assert.Contains("UberStrict", captured["Tier1ListItemFiltersResponse"]);
+        Assert.Contains("Tier1SelectItemFilterResponse", captured.Keys);
+        Assert.Contains("Tier1ScreenToWorldResponse", captured.Keys);
+        Assert.Equal(1, bridge.CloseAllPanelsCallCount);
+        Assert.Equal(0.5f, bridge.LastCameraOverrides?.ZRotationRadians);
+
+        // Lifecycle opt-in subscriptions + disconnect cleanup
+        SendToClient("Tier1SetPlayerLifecycleSubscription", """{"enabled":true}""");
+        SendToClient("Tier1SetEntityLifecycleSubscription", """{"enabled":true}""");
+        Assert.True(runtime.Tier1Handler.IsPlayerLifecycleSubscriptionActive);
+        Assert.True(runtime.Tier1Handler.IsEntityLifecycleSubscriptionActive);
+
+        bridge.SimulatePlayerLifecycle((int)NmPlayerLifecycleEvent.Died, 100u, 0u, 0u);
+        bridge.SimulateEntityLifecycle(333u, isSpawned: false, new WorldEntitySnapshot(333u, 0, WorldEntityKind.Monster, "Metadata/Monsters/Boss", 1, 1, default));
+        Assert.Contains("Tier1PlayerDied", captured.Keys);
+        Assert.Contains("Tier1EntityRemoved", captured.Keys);
+
+        runtime.Tier1Handler.HandleDisconnected();
+        runtime.TickFrame();
+        Assert.False(runtime.Tier1Handler.IsPlayerLifecycleSubscriptionActive);
+        Assert.False(runtime.Tier1Handler.IsEntityLifecycleSubscriptionActive);
+        Assert.Null(bridge.LastCameraOverrides);
+    }
+
+    // =========================================================================
+    // 5. Collectible ALC Zero-Pinning Test Across Stage 2 Services
+    // =========================================================================
+
+    [Fact]
+    public async Task CollectibleModUsingStage2ServicesUnloadsCleanlyWithoutPinning()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"lece-160-s2-alc-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string modDir = Path.Combine(tempRoot, "stage2_probe");
+            Directory.CreateDirectory(modDir);
+            string dllPath = Path.Combine(modDir, "Stage2Probe.dll");
+            BuildStage2ProbeModAssembly(dllPath);
+            File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+                {
+                  "id": "stage2_probe",
+                  "name": "Stage 2 Probe",
+                  "version": "1.0.0",
+                  "sdkVersionRange": ">=1.6.0 <2.0.0",
+                  "assembly": "Stage2Probe.dll"
+                }
+                """);
+
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                ModsRootDirectory = tempRoot,
+                ShadowCopyRoot = Path.Combine(tempRoot, ".shadow"),
+                AutoMountMergedCache = false,
+            });
+
+            ModUnloadResult unloaded = await LoadExerciseAndUnloadStage2ModAsync(runtime, bridge, modDir);
+            Assert.True(unloaded.WasLoaded);
+            Assert.True(unloaded.UnloadedCleanly, $"Collectible AssemblyLoadContext was pinned after {unloaded.GcPasses} GC passes.");
+            Assert.Null(bridge.LastCameraOverrides);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<ModUnloadResult> LoadExerciseAndUnloadStage2ModAsync(ClientHostRuntime runtime, SimulatedNativeBridge bridge, string modDir)
+    {
+        LoadAndExerciseStage2Mod(runtime, bridge, modDir);
+        return await runtime.Loader.UnloadModAsync("stage2_probe", maxGcPasses: 12);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LoadAndExerciseStage2Mod(ClientHostRuntime runtime, SimulatedNativeBridge bridge, string modDir)
+    {
+        LoadedClientMod loaded = runtime.Loader.LoadModFromDirectory(modDir);
+        Assert.Equal("stage2_probe", loaded.Manifest.Id);
+        Assert.NotNull(bridge.LastCameraOverrides);
+
+        // Fire events while mod is loaded
+        bridge.SimulateBuffEvent(100u, 1, true, new ActiveBuffInfo("test", "Test", 1, 1f, 1f, 1f, 100u, 1, 1, 0, 0, false, false, false, false));
+        bridge.SimulatePlayerLifecycle((int)NmPlayerLifecycleEvent.LevelUp, 100u, 50u, 49u);
+        bridge.SimulateEntityLifecycle(55u, true, new WorldEntitySnapshot(55u, 0, WorldEntityKind.Monster, "Metadata/Monsters/M", 1, 1, default));
+        bridge.SimulateStatChanged(100u, 1, 99);
+        bridge.SimulateObservedPacket(PacketDirection.ServerToClient, 0x0044, new byte[] { 1 });
+    }
+
+    private static void BuildStage2ProbeModAssembly(string outputPath)
+    {
+        var asmName = new AssemblyName("Stage2Probe");
+        PersistedAssemblyBuilder ab = new(asmName, typeof(object).Assembly);
+        ModuleBuilder mb = ab.DefineDynamicModule("Stage2Probe.dll");
+        TypeBuilder tb = mb.DefineType("Stage2ProbeMod", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class);
+        tb.AddInterfaceImplementation(typeof(IClientMod));
+
+        // Private callback methods on the collectible mod type to verify subscriptions don't pin the ALC after unload!
+        MethodBuilder onBuff = tb.DefineMethod("OnBuff", MethodAttributes.Private, typeof(void), [typeof(BuffChangedEventArgs)]);
+        onBuff.GetILGenerator().Emit(OpCodes.Ret);
+
+        MethodBuilder onLvl = tb.DefineMethod("OnLevelUp", MethodAttributes.Private, typeof(void), [typeof(PlayerLevelUpEventArgs)]);
+        onLvl.GetILGenerator().Emit(OpCodes.Ret);
+
+        MethodBuilder onSpawn = tb.DefineMethod("OnSpawn", MethodAttributes.Private, typeof(void), [typeof(EntityLifecycleEventArgs)]);
+        onSpawn.GetILGenerator().Emit(OpCodes.Ret);
+
+        MethodBuilder onStat = tb.DefineMethod("OnStat", MethodAttributes.Private, typeof(void), [typeof(int)]);
+        onStat.GetILGenerator().Emit(OpCodes.Ret);
+
+        MethodBuilder onPkt = tb.DefineMethod("OnPkt", MethodAttributes.Private, typeof(void), [typeof(ObservedPacketEventArgs)]);
+        onPkt.GetILGenerator().Emit(OpCodes.Ret);
+
+        MethodBuilder load = tb.DefineMethod(nameof(IClientMod.Load), MethodAttributes.Public | MethodAttributes.Virtual, typeof(void), [typeof(IClientContext)]);
+        ILGenerator il = load.GetILGenerator();
+
+        // ctx.Game.Camera.SetOverrides(new CameraOverrides(0.25f, null, null, null, true))
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, typeof(IClientContext).GetProperty(nameof(IClientContext.Game))!.GetMethod!);
+        il.Emit(OpCodes.Callvirt, typeof(IGameServices).GetProperty(nameof(IGameServices.Camera))!.GetMethod!);
+        il.Emit(OpCodes.Ldc_R4, 0.25f);
+        il.Emit(OpCodes.Newobj, typeof(float?).GetConstructor([typeof(float)])!);
+        LocalBuilder nullF = il.DeclareLocal(typeof(float?));
+        il.Emit(OpCodes.Ldloca, nullF);
+        il.Emit(OpCodes.Initobj, typeof(float?));
+        il.Emit(OpCodes.Ldloc, nullF);
+        il.Emit(OpCodes.Ldloc, nullF);
+        il.Emit(OpCodes.Ldloc, nullF);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Newobj, typeof(bool?).GetConstructor([typeof(bool)])!);
+        il.Emit(OpCodes.Newobj, typeof(CameraOverrides).GetConstructors()[0]);
+        il.Emit(OpCodes.Callvirt, typeof(ICameraService).GetMethod(nameof(ICameraService.SetOverrides))!);
+
+        // ctx.Game.Buffs.BuffAdded += this.OnBuff
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, typeof(IClientContext).GetProperty(nameof(IClientContext.Game))!.GetMethod!);
+        il.Emit(OpCodes.Callvirt, typeof(IGameServices).GetProperty(nameof(IGameServices.Buffs))!.GetMethod!);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldftn, onBuff);
+        il.Emit(OpCodes.Newobj, typeof(Action<BuffChangedEventArgs>).GetConstructor([typeof(object), typeof(nint)])!);
+        il.Emit(OpCodes.Callvirt, typeof(IBuffsService).GetEvent(nameof(IBuffsService.BuffAdded))!.AddMethod!);
+
+        // ctx.Game.Player.LevelUp += this.OnLevelUp
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, typeof(IClientContext).GetProperty(nameof(IClientContext.Game))!.GetMethod!);
+        il.Emit(OpCodes.Callvirt, typeof(IGameServices).GetProperty(nameof(IGameServices.Player))!.GetMethod!);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldftn, onLvl);
+        il.Emit(OpCodes.Newobj, typeof(Action<PlayerLevelUpEventArgs>).GetConstructor([typeof(object), typeof(nint)])!);
+        il.Emit(OpCodes.Callvirt, typeof(IPlayerService).GetEvent(nameof(IPlayerService.LevelUp))!.AddMethod!);
+
+        // ctx.Game.World.EntitySpawned += this.OnSpawn
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, typeof(IClientContext).GetProperty(nameof(IClientContext.Game))!.GetMethod!);
+        il.Emit(OpCodes.Callvirt, typeof(IGameServices).GetProperty(nameof(IGameServices.World))!.GetMethod!);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldftn, onSpawn);
+        il.Emit(OpCodes.Newobj, typeof(Action<EntityLifecycleEventArgs>).GetConstructor([typeof(object), typeof(nint)])!);
+        il.Emit(OpCodes.Callvirt, typeof(IWorldService).GetEvent(nameof(IWorldService.EntitySpawned))!.AddMethod!);
+
+        // ctx.Game.Stats.OnStatChanged(100u, 1, this.OnStat)
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, typeof(IClientContext).GetProperty(nameof(IClientContext.Game))!.GetMethod!);
+        il.Emit(OpCodes.Callvirt, typeof(IGameServices).GetProperty(nameof(IGameServices.Stats))!.GetMethod!);
+        il.Emit(OpCodes.Ldc_I4, 100);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldftn, onStat);
+        il.Emit(OpCodes.Newobj, typeof(Action<int>).GetConstructor([typeof(object), typeof(nint)])!);
+        il.Emit(OpCodes.Callvirt, typeof(IStatsService).GetMethod(nameof(IStatsService.OnStatChanged), [typeof(uint), typeof(int), typeof(Action<int>)])!);
+        il.Emit(OpCodes.Pop);
+
+        // ctx.Game.PacketObserver.ObservePackets(PacketObserverFlags.All, this.OnPkt)
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, typeof(IClientContext).GetProperty(nameof(IClientContext.Game))!.GetMethod!);
+        il.Emit(OpCodes.Callvirt, typeof(IGameServices).GetProperty(nameof(IGameServices.PacketObserver))!.GetMethod!);
+        il.Emit(OpCodes.Ldc_I4, (int)PacketObserverFlags.All);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldftn, onPkt);
+        il.Emit(OpCodes.Newobj, typeof(Action<ObservedPacketEventArgs>).GetConstructor([typeof(object), typeof(nint)])!);
+        il.Emit(OpCodes.Callvirt, typeof(IPacketObserverService).GetMethod(nameof(IPacketObserverService.ObservePackets))!);
+        il.Emit(OpCodes.Pop);
+
+        il.Emit(OpCodes.Ret);
+
+        tb.CreateType();
+        ab.Save(outputPath);
+    }
+
+    // =========================================================================
+    // Unmanaged Mock Callbacks for NativeShimBridge ABI 0.9.0 Tests
+    // =========================================================================
+
+    private static unsafe void CopyUtf8(byte* dst, int cap, string text)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        int len = Math.Min(bytes.Length, cap - 1);
+        for (int i = 0; i < len; i++) dst[i] = bytes[i];
+        dst[len] = 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockGetHostInfo(NmHostInfo* outInfo)
+    {
+        outInfo->StructSize = (uint)sizeof(NmHostInfo);
+        outInfo->AbiVersion = NativeShimConstants.AbiVersion;
+        outInfo->BuildId = NmBuildId.Build3293d328228;
+        outInfo->ImageBase = NativeShimConstants.NominalImageBase;
+        CopyUtf8(outInfo->BuildVersion, 16, "3.29.3d");
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiPictureSetTextureEx(void* ctrl, byte* path, int resizeToImage)
+    {
+        s_mockPictureResizeFlag = resizeToImage;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiScrollableSetRange(void* ctrl, float minOff, float maxOff)
+    {
+        s_mockScrollMin = minOff;
+        s_mockScrollMax = maxOff;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiScrollableUpdateBounds(void* ctrl)
+    {
+        s_mockScrollBoundsUpdated++;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiTabContainerAddTabEx(void* ctrl, byte* label, byte* iconPath, uint style, int hidden, void** outPage)
+    {
+        s_mockTabIcon = iconPath is not null ? Marshal.PtrToStringUTF8((nint)iconPath) : null;
+        *outPage = (void*)0x9001;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiTabContainerClearTabs(void* ctrl)
+    {
+        s_mockTabsCleared++;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiComboGetCount(void* ctrl, uint* outCount) { *outCount = 3; return NmStatus.Ok; }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiComboGetSelected(void* ctrl, int* outIdx) { *outIdx = 1; return NmStatus.Ok; }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiComboGetSelectedText(void* ctrl, byte* buf, nuint cap, nuint* outLen)
+    {
+        byte[] text = "Chaos Orb"u8.ToArray();
+        *outLen = (nuint)text.Length;
+        if (buf is null || cap <= (nuint)text.Length) return NmStatus.ErrBufferTooSmall;
+        for (int i = 0; i < text.Length; i++) buf[i] = text[i];
+        buf[text.Length] = 0;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiLabelSetColor(void* ctrl, uint rgba)
+    {
+        s_mockLabelColor = rgba;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiGetText(void* ctrl, byte* buf, nuint cap, nuint* outLen)
+    {
+        byte[] text = "NativeLabelText"u8.ToArray();
+        *outLen = (nuint)text.Length;
+        if (buf is null || cap <= (nuint)text.Length) return NmStatus.ErrBufferTooSmall;
+        for (int i = 0; i < text.Length; i++) buf[i] = text[i];
+        buf[text.Length] = 0;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiClassifyControl(void* ctrl, int* outKind)
+    {
+        *outKind = (int)NmUiControlKind.Label;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiAddChild(void* parent, void* child, int index) => NmStatus.Ok;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static NmStatus MockUiCloseAllPanels() { s_mockCloseAllPanels++; return NmStatus.Ok; }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockAudioPlayOgg3d(byte* path, float x, float y, float z, float vol, float minD, float maxD, int loop, int* outHandle)
+    {
+        s_mockAudio3dCalls++;
+        *outHandle = 42;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockChatAddLocal(byte* sender, byte* text, uint argb)
+    {
+        s_mockLocalChatText = text is not null ? Marshal.PtrToStringUTF8((nint)text) : null;
+        s_mockLocalChatArgb = argb;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockLookupOffset(byte* name, uint* outOffset)
+    {
+        string key = Marshal.PtrToStringUTF8((nint)name) ?? string.Empty;
+        if (key == "items.inventory.cols") { *outOffset = 0x148u; return NmStatus.Ok; }
+        return NmStatus.ErrNotFound;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockLookupConstant(byte* name, long* outInt, byte* outStr, nuint cap, nuint* outLen, int* outIsStr)
+    {
+        string key = Marshal.PtrToStringUTF8((nint)name) ?? string.Empty;
+        if (key == "protocol.ruleset_max_payload") { *outInt = 65535L; *outIsStr = 0; *outLen = 0; return NmStatus.Ok; }
+        return NmStatus.ErrNotFound;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockScreensGetPanelHandles(NmScreensPanelsEx* outPanels)
+    {
+        outPanels->VisiblePanels = (uint)NmPanelFlags.EscapeMenu;
+        outPanels->EscapeMenuPanel = (void*)0xE5CA;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockScreensGetP2Panels(NmScreensPanelsP2* outPanels)
+    {
+        outPanels->VisibleP2Panels = (uint)(NmPanelP2Flags.DeathScreen | NmPanelP2Flags.CharacterPanel | NmPanelP2Flags.CurrencyExchange);
+        outPanels->DeathScreen = (void*)0xDEAD;
+        outPanels->CurrencyExchange = (void*)0xC01A;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockItemGetDetails(void* itemEnt, NmItemDetails* outDetails)
+    {
+        outDetails->StructSize = (uint)sizeof(NmItemDetails);
+        outDetails->Quality = 20;
+        outDetails->ItemLevel = 86;
+        outDetails->ReqLevel = 40;
+        outDetails->Rarity = 3;
+        outDetails->Identified = 1;
+        outDetails->Synthesised = 1;
+        outDetails->InfluencesMask = (byte)(ItemInfluenceFlags.Shaper | ItemInfluenceFlags.SearingExarch);
+        outDetails->FracturedCount = 1;
+        CopyUtf8(outDetails->ItemName, 176, "Headhunter");
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockItemListMods(void* itemEnt, uint mask, NmItemMod* buf, uint cap, uint* outCount, uint* outTotal)
+    {
+        *outTotal = 3;
+        if (cap < 3) return NmStatus.ErrBufferTooSmall;
+        buf[0].ModKind = (uint)NmItemModKind.Implicit;
+        buf[0].ValueCount = 1;
+        buf[0].Values[0] = 40;
+        CopyUtf8(buf[0].Id, 64, "StrengthImplicit");
+        buf[1].ModKind = (uint)NmItemModKind.Explicit;
+        buf[1].Domain = 9;
+        buf[1].IsCrafted = 1;
+        CopyUtf8(buf[1].Id, 64, "CraftedRes");
+        buf[2].ModKind = (uint)NmItemModKind.Explicit;
+        buf[2].IsFractured = 1;
+        CopyUtf8(buf[2].Id, 64, "FracturedLife");
+        *outCount = 3;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockItemGetSockets(void* itemEnt, NmItemSockets* outSockets)
+    {
+        outSockets->StructSize = (uint)sizeof(NmItemSockets);
+        outSockets->SocketCount = 3;
+        outSockets->LinkGroupCount = 1;
+        outSockets->LinkGroups[0] = 3;
+        outSockets->Colors[0] = 1;
+        outSockets->Colors[1] = 2;
+        outSockets->Colors[2] = 3;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockWorldListEntityBuffs(uint entityId, NmBuffInfo* buf, uint cap, uint* outCount, uint* outTotal)
+    {
+        *outTotal = 1;
+        if (cap < 1) return NmStatus.ErrBufferTooSmall;
+        buf[0].IsFlask = 1;
+        buf[0].Duration = 4.5f;
+        buf[0].TimeLeft = 3.2f;
+        CopyUtf8(buf[0].Id, 96, "flask_utility_quicksilver");
+        CopyUtf8(buf[0].Name, 104, "Quicksilver Flask");
+        *outCount = 1;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockWorldGetPlayerIdentity(uint entityId, NmPlayerIdentity* outId)
+    {
+        outId->StructSize = (uint)sizeof(NmPlayerIdentity);
+        outId->EntityId = 100u;
+        outId->ClassId = 3;
+        outId->AscendancyId = 3;
+        outId->Level = 97;
+        CopyUtf8(outId->CharacterName, 80, "ExileOne");
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockWorldGetTerrainInfo(NmTerrainInfo* outInfo)
+    {
+        outInfo->StructSize = (uint)sizeof(NmTerrainInfo);
+        outInfo->TilesX = 2;
+        outInfo->TilesY = 2;
+        outInfo->CellsX = 46;
+        outInfo->CellsY = 46;
+        outInfo->RowStrideBytes = 23;
+        outInfo->Layer0ByteLen = 2;
+        outInfo->TileHash = 0xABCDu;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockWorldReadTerrainWalkability(uint layer, byte* buf, uint cap, uint* outLen)
+    {
+        *outLen = 2;
+        if (buf is null || cap < 2) return NmStatus.ErrBufferTooSmall;
+        buf[0] = 0x52;
+        buf[1] = 0x10;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockPassiveGetTreeState(int isAtlas, NmPassiveTreeState* outState)
+    {
+        outState->StructSize = (uint)sizeof(NmPassiveTreeState);
+        outState->IsAtlas = (uint)isAtlas;
+        outState->AllocatedCount = 3;
+        outState->UnspentPoints = 12;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockPassiveListAllocated(int isAtlas, int includeClusters, ushort* buf, uint cap, uint* outCount, uint* outTotal)
+    {
+        *outTotal = 3;
+        if (cap < 3) return NmStatus.ErrBufferTooSmall;
+        buf[0] = 101;
+        buf[1] = 202;
+        buf[2] = 303;
+        *outCount = 3;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockNetRegisterPacketObserver(
+        uint flags,
+        delegate* unmanaged[Cdecl]<int, ushort, uint, byte*, uint, void*, void> cb,
+        void* ud,
+        ulong* outToken)
+    {
+        s_mockPacketCb = cb;
+        s_mockPacketUd = ud;
+        *outToken = ++s_mockNextObserverToken;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockNetUnregisterPacketObserver(ulong token)
+    {
+        s_mockPacketCb = null;
+        s_mockPacketUd = null;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockRulesetRegisterNative(uint rulesetId, NmNativeRulesetCallbacks* cbs, void* ud, ulong* outHandle)
+    {
+        s_mockRulesetCreated = cbs->OnCreated;
+        s_mockRulesetScriptEvt = cbs->OnScriptEvent;
+        s_mockRulesetTick = cbs->OnTick;
+        s_mockRulesetUd = ud;
+        *outHandle = 500u;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static NmStatus MockRulesetUnregisterNative(ulong handle) => NmStatus.Ok;
+}

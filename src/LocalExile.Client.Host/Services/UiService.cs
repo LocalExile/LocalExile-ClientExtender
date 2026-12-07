@@ -333,6 +333,18 @@ public class UiControlNode : IUiControl
         get
         {
             ThrowIfDestroyed();
+            if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+                (IsNativeStockControl || SupportsNativeButtonCaption(ControlType) || string.Equals(ControlType, "Label", StringComparison.OrdinalIgnoreCase)))
+            {
+                string? nativeText = NativeBridge.GetNativeUiText(NativeControlHandle);
+                if (nativeText is not null)
+                {
+                    _text = nativeText;
+                    _properties["text"] = nativeText;
+                    return nativeText;
+                }
+            }
+
             return _text;
         }
         set
@@ -728,7 +740,10 @@ public class UiControlNode : IUiControl
     }
 
     /// <inheritdoc/>
-    public void AddChild(IUiControl child)
+    public void AddChild(IUiControl child) => AddChild(child, -1);
+
+    /// <inheritdoc/>
+    public void AddChild(IUiControl child, int index)
     {
         ArgumentNullException.ThrowIfNull(child);
         ThrowIfDestroyed();
@@ -739,7 +754,26 @@ public class UiControlNode : IUiControl
 
         node.ThrowIfDestroyed();
         node.Parent?.RemoveChild(node);
-        AddChild(node);
+        node.Parent = this;
+        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
+        if (owner is not null)
+        {
+            AssignOwningWindowRecursive(node, owner);
+        }
+
+        if (index >= 0 && index < _children.Count)
+        {
+            _children.Insert(index, node);
+        }
+        else
+        {
+            _children.Add(node);
+        }
+
+        if (NativeControlHandle != nint.Zero && node.NativeControlHandle != nint.Zero && NativeBridge is not null)
+        {
+            NativeBridge.AddNativeUiChild(NativeControlHandle, node.NativeControlHandle, index);
+        }
     }
 
     /// <inheritdoc/>
@@ -1016,8 +1050,105 @@ public sealed class UiLabelNode(string id, UiControlNode? parent) : UiControlNod
             if (value is not null)
             {
                 SetProperty("foreground_colour", value);
+                if (TryParseColorRgba(value, out uint rgba))
+                {
+                    SetForegroundColorRgba(rgba);
+                }
             }
         }
+    }
+
+    /// <inheritdoc/>
+    public void SetForegroundColorRgba(uint rgba)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null)
+        {
+            NativeBridge.SetNativeUiLabelColor(NativeControlHandle, rgba);
+        }
+    }
+
+    internal static bool TryParseColorRgba(string raw, out uint rgba)
+    {
+        rgba = 0;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        string s = raw.Trim();
+        if (s.StartsWith("Colours.", StringComparison.OrdinalIgnoreCase))
+        {
+            string named = s[8..].Trim();
+            rgba = named.ToLowerInvariant() switch
+            {
+                "white" => 0xFFFFFFFFu,
+                "black" => 0x000000FFu,
+                "red" => 0xFF4040FFu,
+                "green" => 0x60FF60FFu,
+                "blue" => 0x6090FFFFu,
+                "yellow" => 0xFFFF60FFu,
+                "gold" => 0xDFCF99FFu,
+                "orange" => 0xFFA030FFu,
+                "cyan" => 0x50FFFFFFu,
+                "purple" => 0xC060FFFFu,
+                "grey" or "gray" => 0x999999FFu,
+                _ => 0u,
+            };
+            return rgba != 0u;
+        }
+
+        if (s.StartsWith('#'))
+        {
+            string hex = s[1..];
+            if (hex.Length == 6 && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
+            {
+                rgba = (rgb << 8) | 0xFFu;
+                return true;
+            }
+
+            if (hex.Length == 8 && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint full))
+            {
+                rgba = full;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return uint.TryParse(s[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgba);
+        }
+
+        if ((s.StartsWith("rgb(", StringComparison.OrdinalIgnoreCase) || s.StartsWith("rgba(", StringComparison.OrdinalIgnoreCase)) && s.EndsWith(')'))
+        {
+            int open = s.IndexOf('(');
+            string[] parts = s[(open + 1)..^1].Split(',', StringSplitOptions.TrimEntries);
+            if ((parts.Length == 3 || parts.Length == 4) &&
+                byte.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte r) &&
+                byte.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte g) &&
+                byte.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte b))
+            {
+                byte a = 255;
+                if (parts.Length == 4)
+                {
+                    if (byte.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte ab))
+                    {
+                        a = ab;
+                    }
+                    else if (float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float af))
+                    {
+                        a = (byte)Math.Clamp((int)MathF.Round(af * 255f), 0, 255);
+                    }
+                }
+
+                rgba = ((uint)r << 24) | ((uint)g << 16) | ((uint)b << 8) | a;
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 
@@ -1412,13 +1543,33 @@ public sealed class UiService : IUiService
         }
 
         string id = _bridge.GetNativeUiId(nativeHandle) ?? string.Empty;
-        return new UiControlNode(id, "Control", null)
+        UiControlKind kind = _bridge.ClassifyNativeUiControl(nativeHandle);
+        UiControlNode node = kind switch
         {
-            NativeBridge = _bridge,
-            NativeControlHandle = nativeHandle,
-            OwningUiService = this,
-            IsNativeStockControl = true,
+            UiControlKind.Label => new UiLabelNode(id, null),
+            UiControlKind.Button => new UiButtonNode(id, null),
+            UiControlKind.TextBox => new UiTextBoxNode(id, null),
+            UiControlKind.CheckBox => new UiCheckBoxNode(id, null),
+            UiControlKind.Picture => new UiPictureNode(id, null),
+            UiControlKind.ScrollableFrame => new UiScrollableFrameNode(id, null),
+            UiControlKind.TabContainer => new UiTabContainerNode(id, null),
+            UiControlKind.ComboBox => new UiComboBoxNode(id, null),
+            UiControlKind.ListBox => new UiListBoxNode(id, null),
+            UiControlKind.Frame => new UiControlNode(id, "Frame", null),
+            UiControlKind.StackLayout => new UiControlNode(id, "StackLayout", null),
+            UiControlKind.ScrollBar => new UiControlNode(id, "ScrollBar", null),
+            UiControlKind.FlowLayout => new UiControlNode(id, "FlowLayout", null),
+            UiControlKind.ItemPopup => new UiControlNode(id, "ItemPopup", null),
+            UiControlKind.TooltipBubble => new UiControlNode(id, "TooltipBubble", null),
+            UiControlKind.WorldItemLabel => new UiControlNode(id, "WorldItemLabel", null),
+            _ => new UiControlNode(id, "Control", null),
         };
+
+        node.NativeBridge = _bridge;
+        node.NativeControlHandle = nativeHandle;
+        node.OwningUiService = this;
+        node.IsNativeStockControl = true;
+        return node;
     }
 
     /// <inheritdoc/>
@@ -2051,16 +2202,16 @@ public sealed class UiService : IUiService
                 if (child is UiButtonNode button)
                 {
                     if (UiControlNode.SupportsNativeButtonCaption(child.ControlType) &&
-                        (child.Properties.ContainsKey("text") || !string.IsNullOrEmpty(child.Text)))
+                        (child.Properties.ContainsKey("text") || !string.IsNullOrEmpty(child.RawBaseText)))
                     {
-                        _bridge.SetNativeUiText(nativeChild, child.Text, isButton: true);
+                        _bridge.SetNativeUiText(nativeChild, child.RawBaseText, isButton: true);
                     }
 
                     window.TrackNativeSubscription(_bridge.SubscribeNativeUiClick(nativeChild, button.Click));
                 }
-                else if (child is UiLabelNode && (child.Properties.ContainsKey("text") || !string.IsNullOrEmpty(child.Text)))
+                else if (child is UiLabelNode && (child.Properties.ContainsKey("text") || !string.IsNullOrEmpty(child.RawBaseText)))
                 {
-                    _bridge.SetNativeUiText(nativeChild, child.Text, isButton: false);
+                    _bridge.SetNativeUiText(nativeChild, child.RawBaseText, isButton: false);
                 }
                 else if (child is UiTextBoxNode textBox)
                 {

@@ -2077,6 +2077,19 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
     public NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false) =>
         inner.CallEx(targetAddress, args, returnIsFloat);
 
+    public nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500) =>
+        inner.GameAlloc(size, alignment, tag);
+
+    public void GameFree(nint ptr, nuint alignment = 16) =>
+        inner.GameFree(ptr, alignment);
+
+    public IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)
+    {
+        IDisposable sub = inner.InstallHookAt(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        track(sub);
+        return sub;
+    }
+
     public IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType = HookType.InlineDetour)
     {
         IDisposable sub = inner.InstallHook(symbolName, detourTarget, out originalTrampoline, hookType);
@@ -2149,9 +2162,16 @@ internal sealed class ScopedGameServices : IGameServices
         track(audio);
         Audio = audio;
         Stats = new TrackedStatsService(runtime.Stats, loader, mod.Manifest.Id, track);
-        var world = new TrackedWorldService(runtime.World);
+        var world = new TrackedWorldService(runtime.World, loader, mod.Manifest.Id);
         track(world);
         World = world;
+        var buffs = new TrackedBuffsService(runtime.Buffs, loader, mod.Manifest.Id);
+        track(buffs);
+        Buffs = buffs;
+        var player = new TrackedPlayerService(runtime.Player, loader, mod.Manifest.Id);
+        track(player);
+        Player = player;
+        PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2220,6 +2240,12 @@ internal sealed class ScopedGameServices : IGameServices
     public IModEventBus Events { get; }
     public IModRegistryService Mods => _runtime.Mods;
     public IDatTableService DatTables => _runtime.DatTables;
+    public IInventoryService Inventory => _runtime.Inventory;
+    public IBuffsService Buffs { get; }
+    public IPlayerService Player { get; }
+    public ITerrainService Terrain => _runtime.Terrain;
+    public IPassiveTreeService PassiveTree => _runtime.PassiveTree;
+    public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
     {
@@ -2409,6 +2435,7 @@ internal sealed class ScopedGameServices : IGameServices
         public GealInvocationResult InvokeEvent(uint objectId, string eventName, params GealValue[] arguments) => inner.InvokeEvent(objectId, eventName, arguments);
         public IReadOnlyList<GealScriptDiagnostic> ValidateScript(string gealSource) => inner.ValidateScript(gealSource);
         public IReadOnlyCollection<string> GetRegisteredBuiltins() => inner.GetRegisteredBuiltins();
+        public IReadOnlyList<string> GetStockBuiltins() => inner.GetStockBuiltins();
         public IDisposable Register(string name, Func<uint, GealArguments, GealValue> callback) { IDisposable d = inner.Register(name, callback); track(d); return d; }
         public IDisposable Register(string name, Action<uint, GealArguments> callback) { IDisposable d = inner.Register(name, callback); track(d); return d; }
         public IDisposable RegisterChatInterceptor(Func<string, string, bool> interceptor)
@@ -2504,10 +2531,12 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedWorldService(IWorldService inner) : IWorldService, IDisposable
+    private sealed class TrackedWorldService(IWorldService inner, ClientModLoader loader, string modId) : IWorldService, IDisposable
     {
         private readonly HashSet<uint> _ownedObjects = [];
+        private readonly List<(bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)> _lifecycleSubs = [];
         private readonly Lock _gate = new();
+        private bool _disposed;
 
         public string CurrentAreaId => inner.CurrentAreaId;
         public IReadOnlyCollection<WorldObjectInfo> Objects => inner.Objects;
@@ -2544,14 +2573,82 @@ internal sealed class ScopedGameServices : IGameServices
         public EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0) => inner.GetEntityLifePools(entityId);
         public bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0) => inner.HasPlayerQuestFlag(flagId, isLeagueFlag, entityId);
         public IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) => inner.GetPlayerQuestFlags(isLeagueFlag, entityId);
+        public WorldEntityExtraInfo? GetEntityExtra(uint entityId) => inner.GetEntityExtra(entityId);
+        public WorldLabelStateInfo GetWorldLabelState() => inner.GetWorldLabelState();
+        public WorldEntitySnapshot? GetHoveredWorldEntity() => inner.GetHoveredWorldEntity();
+        public IReadOnlyList<ItemModInfo> GetMonsterMods(uint entityId, ItemModKindMask mask = ItemModKindMask.All) => inner.GetMonsterMods(entityId, mask);
+        public GroundEffectInfo? GetGroundEffect(uint entityId) => inner.GetGroundEffect(entityId);
+
+        public event Action<EntityLifecycleEventArgs>? EntitySpawned
+        {
+            add
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((true, value, wrapped)); }
+                inner.EntitySpawned += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs>? wrapped = RemoveLifecycleSub(true, value);
+                if (wrapped is not null) inner.EntitySpawned -= wrapped;
+            }
+        }
+
+        public event Action<EntityLifecycleEventArgs>? EntityRemoved
+        {
+            add
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((false, value, wrapped)); }
+                inner.EntityRemoved += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs>? wrapped = RemoveLifecycleSub(false, value);
+                if (wrapped is not null) inner.EntityRemoved -= wrapped;
+            }
+        }
+
+        private Action<EntityLifecycleEventArgs>? RemoveLifecycleSub(bool isSpawned, Action<EntityLifecycleEventArgs> original)
+        {
+            lock (_gate)
+            {
+                for (int i = _lifecycleSubs.Count - 1; i >= 0; i--)
+                {
+                    if (_lifecycleSubs[i].IsSpawned == isSpawned && _lifecycleSubs[i].Original.Equals(original))
+                    {
+                        Action<EntityLifecycleEventArgs> w = _lifecycleSubs[i].Wrapped;
+                        _lifecycleSubs.RemoveAt(i);
+                        return w;
+                    }
+                }
+            }
+
+            return null;
+        }
 
         public void Dispose()
         {
             uint[] ids;
+            (bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)[] subs;
             lock (_gate)
             {
+                if (_disposed) return;
+                _disposed = true;
                 ids = [.. _ownedObjects];
                 _ownedObjects.Clear();
+                subs = [.. _lifecycleSubs];
+                _lifecycleSubs.Clear();
+            }
+
+            foreach (var sub in subs)
+            {
+                if (sub.IsSpawned) inner.EntitySpawned -= sub.Wrapped;
+                else inner.EntityRemoved -= sub.Wrapped;
             }
 
             foreach (uint id in ids)
@@ -2559,6 +2656,223 @@ internal sealed class ScopedGameServices : IGameServices
                 try { inner.RemoveClientObject(id); }
                 catch { }
             }
+        }
+    }
+
+    private sealed class TrackedBuffsService(BuffsService inner, ClientModLoader loader, string modId) : IBuffsService, IDisposable
+    {
+        private readonly List<(bool IsAdded, Action<BuffChangedEventArgs> Original, Action<BuffChangedEventArgs> Wrapped)> _subs = [];
+        private readonly Lock _gate = new();
+        private bool _disposed;
+
+        public IReadOnlyList<ActiveBuffInfo> GetBuffs(uint entityId = 0) => inner.GetBuffs(entityId);
+        public bool HasBuff(string buffId, uint entityId = 0) => inner.HasBuff(buffId, entityId);
+
+        public event Action<BuffChangedEventArgs>? BuffAdded
+        {
+            add
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((true, value, wrapped)); }
+                inner.BuffAdded += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs>? wrapped = RemoveSub(true, value);
+                if (wrapped is not null) inner.BuffAdded -= wrapped;
+            }
+        }
+
+        public event Action<BuffChangedEventArgs>? BuffRemoved
+        {
+            add
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((false, value, wrapped)); }
+                inner.BuffRemoved += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs>? wrapped = RemoveSub(false, value);
+                if (wrapped is not null) inner.BuffRemoved -= wrapped;
+            }
+        }
+
+        private Action<BuffChangedEventArgs>? RemoveSub(bool isAdded, Action<BuffChangedEventArgs> original)
+        {
+            lock (_gate)
+            {
+                for (int i = _subs.Count - 1; i >= 0; i--)
+                {
+                    if (_subs[i].IsAdded == isAdded && _subs[i].Original.Equals(original))
+                    {
+                        Action<BuffChangedEventArgs> w = _subs[i].Wrapped;
+                        _subs.RemoveAt(i);
+                        return w;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        public void Dispose()
+        {
+            (bool IsAdded, Action<BuffChangedEventArgs> Original, Action<BuffChangedEventArgs> Wrapped)[] snapshot;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                snapshot = [.. _subs];
+                _subs.Clear();
+            }
+
+            foreach (var s in snapshot)
+            {
+                if (s.IsAdded) inner.BuffAdded -= s.Wrapped;
+                else inner.BuffRemoved -= s.Wrapped;
+            }
+        }
+    }
+
+    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, string modId) : IPlayerService, IDisposable
+    {
+        private enum PlayerEvtKind : byte { Died, Respawned, LevelUp }
+        private readonly List<(PlayerEvtKind Kind, Delegate Original, Delegate Wrapped)> _subs = [];
+        private readonly Lock _gate = new();
+        private bool _disposed;
+
+        public PlayerIdentityInfo? GetIdentity(uint entityId = 0) => inner.GetIdentity(entityId);
+        public ActorStateInfo? GetActorState(uint entityId = 0) => inner.GetActorState(entityId);
+        public ActorSkillsSnapshot? GetActorSkills(uint entityId = 0) => inner.GetActorSkills(entityId);
+        public IReadOnlyList<ActorSkillInfo> GetSkills(uint entityId = 0) => inner.GetSkills(entityId);
+        public IReadOnlyList<DeployedObjectInfo> GetDeployedObjects(uint entityId = 0) => inner.GetDeployedObjects(entityId);
+
+        public event Action<PlayerDiedEventArgs>? PlayerDied
+        {
+            add
+            {
+                if (value is null) return;
+                Action<PlayerDiedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((PlayerEvtKind.Died, value, wrapped)); }
+                inner.PlayerDied += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSub(PlayerEvtKind.Died, value) is Action<PlayerDiedEventArgs> w) inner.PlayerDied -= w;
+            }
+        }
+
+        public event Action<PlayerRespawnedEventArgs>? PlayerRespawned
+        {
+            add
+            {
+                if (value is null) return;
+                Action<PlayerRespawnedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((PlayerEvtKind.Respawned, value, wrapped)); }
+                inner.PlayerRespawned += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSub(PlayerEvtKind.Respawned, value) is Action<PlayerRespawnedEventArgs> w) inner.PlayerRespawned -= w;
+            }
+        }
+
+        public event Action<PlayerLevelUpEventArgs>? LevelUp
+        {
+            add
+            {
+                if (value is null) return;
+                Action<PlayerLevelUpEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((PlayerEvtKind.LevelUp, value, wrapped)); }
+                inner.LevelUp += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSub(PlayerEvtKind.LevelUp, value) is Action<PlayerLevelUpEventArgs> w) inner.LevelUp -= w;
+            }
+        }
+
+        private Delegate? RemoveSub(PlayerEvtKind kind, Delegate original)
+        {
+            lock (_gate)
+            {
+                for (int i = _subs.Count - 1; i >= 0; i--)
+                {
+                    if (_subs[i].Kind == kind && _subs[i].Original.Equals(original))
+                    {
+                        Delegate w = _subs[i].Wrapped;
+                        _subs.RemoveAt(i);
+                        return w;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        public void Dispose()
+        {
+            (PlayerEvtKind Kind, Delegate Original, Delegate Wrapped)[] snapshot;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                snapshot = [.. _subs];
+                _subs.Clear();
+            }
+
+            foreach (var s in snapshot)
+            {
+                switch (s.Kind)
+                {
+                    case PlayerEvtKind.Died: inner.PlayerDied -= (Action<PlayerDiedEventArgs>)s.Wrapped; break;
+                    case PlayerEvtKind.Respawned: inner.PlayerRespawned -= (Action<PlayerRespawnedEventArgs>)s.Wrapped; break;
+                    case PlayerEvtKind.LevelUp: inner.LevelUp -= (Action<PlayerLevelUpEventArgs>)s.Wrapped; break;
+                }
+            }
+        }
+    }
+
+    private sealed class TrackedPacketObserverService(PacketObserverService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IPacketObserverService
+    {
+        public IDisposable ObservePackets(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObservePackets(flags, args => loader.ExecuteFaultIsolated(modId, () => callback(args)));
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable ObserveServerPackets(ushort? opcodeFilter, Action<ObservedPacketEventArgs> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObserveServerPackets(opcodeFilter, args => loader.ExecuteFaultIsolated(modId, () => callback(args)));
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable ObserveClientPackets(ushort? opcodeFilter, Action<ObservedPacketEventArgs> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObserveClientPackets(opcodeFilter, args => loader.ExecuteFaultIsolated(modId, () => callback(args)));
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable ObserveRulesetPackets(byte? rulesetIdFilter, Action<ObservedPacketEventArgs> callback, bool includeClientToServer = false)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObserveRulesetPackets(rulesetIdFilter, args => loader.ExecuteFaultIsolated(modId, () => callback(args)), includeClientToServer);
+            track(sub);
+            return sub;
         }
     }
 
@@ -2779,6 +3093,15 @@ internal sealed class ScopedGameServices : IGameServices
 
         public void OnAreaLeft() =>
             loader.ExecuteFaultIsolated(modId, inner.OnAreaLeft);
+
+        public void OnCreated(nint instanceClientHandle) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnCreated(instanceClientHandle));
+
+        public void OnScriptEvent(uint sourceEntityId, string eventName) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnScriptEvent(sourceEntityId, eventName));
+
+        public void OnTick(float fixedDeltaSeconds) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnTick(fixedDeltaSeconds));
     }
 
     private sealed class TrackedStatsService(IStatsService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IStatsService
@@ -2801,6 +3124,22 @@ internal sealed class ScopedGameServices : IGameServices
         public int ReadLocalPlayerStat(int statId) => inner.ReadLocalPlayerStat(statId);
         public bool TryReadLocalPlayerStat(int statId, out int value) => inner.TryReadLocalPlayerStat(statId, out value);
         public IReadOnlyDictionary<int, int> GetLocalPlayerStats() => inner.GetLocalPlayerStats();
+
+        public IDisposable OnStatChanged(uint entityId, int statId, Action<int> listener)
+        {
+            ArgumentNullException.ThrowIfNull(listener);
+            IDisposable d = inner.OnStatChanged(entityId, statId, val => loader.ExecuteFaultIsolated(modId, () => listener(val)));
+            track(d);
+            return d;
+        }
+
+        public IDisposable OnAnyStatChanged(Action<uint, int, int> listener)
+        {
+            ArgumentNullException.ThrowIfNull(listener);
+            IDisposable d = inner.OnAnyStatChanged((e, s, v) => loader.ExecuteFaultIsolated(modId, () => listener(e, s, v)));
+            track(d);
+            return d;
+        }
     }
 
     private sealed class FaultIsolatedCustomUiControlProxy(ICustomUiControl inner, ClientModLoader loader, string modId) : ICustomUiControl
@@ -2978,6 +3317,10 @@ internal sealed class ScopedGameServices : IGameServices
         public StashTabInfo? ActiveStashTab => inner.ActiveStashTab;
         public IReadOnlyList<LeagueCardInfo> ActiveLeagueCards => inner.ActiveLeagueCards;
         public IReadOnlyList<ISlotAttachment> GetSlotAttachments(ScreenSlot slot) => inner.GetSlotAttachments(slot);
+        public bool CloseAllPanels() => inner.CloseAllPanels();
+        public bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0) =>
+            inner.OpenSplitStackDialog(inventoryId, itemId, maxStack, flags, extra);
+        public bool SetInventoryCosmeticsTab(bool showCosmetics) => inner.SetInventoryCosmeticsTab(showCosmetics);
 
         public ISlotAttachment RegisterSlot(ScreenSlot slot, string id, string virtualUiPath, SlotAttachmentOptions? options = null)
         {
@@ -3565,6 +3908,11 @@ internal sealed class ScopedGameServices : IGameServices
         public ItemFilterResult GetWorldItemResult(uint entityId) => inner.GetWorldItemResult(entityId);
         public IReadOnlyList<WorldEntitySnapshot> GetVisibleGroundItems(float? maxDistance = null) => inner.GetVisibleGroundItems(maxDistance);
         public ItemFilterResult EvaluateItem(uint entityId) => inner.EvaluateItem(entityId);
+        public IReadOnlyList<ItemFilterEntry> ListInstalledFilters() => inner.ListInstalledFilters();
+        public bool SelectFilter(string nameOrPath, uint filterKind = 1) => inner.SelectFilter(nameOrPath, filterKind);
+        public ItemFilterResult ParseAndEvaluate(string filterText, uint entityId, out string? customSound) =>
+            inner.ParseAndEvaluate(filterText, entityId, out customSound);
+        public string? GetWorldItemCustomSound(uint entityId) => inner.GetWorldItemCustomSound(entityId);
 
         public event Action<ItemFilterReloadedEventArgs>? FilterReloaded
         {
@@ -3643,6 +3991,21 @@ internal sealed class ScopedGameServices : IGameServices
         public bool TryClientPixelsToSwapchain(float clientX, float clientY, out float swapX, out float swapY) =>
             inner.TryClientPixelsToSwapchain(clientX, clientY, out swapX, out swapY);
 
+        public CameraStateEx GetStateEx() => inner.GetStateEx();
+
+        public void SetOverrides(CameraOverrides? overrides)
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            inner.SetOverridesForOwner(modId, overrides);
+        }
+
+        public bool TryScreenToWorld(float screenX, float screenY, out WorldPosition3D worldPosition, out int gridX, out int gridY) =>
+            inner.TryScreenToWorld(screenX, screenY, out worldPosition, out gridX, out gridY);
+
         public void SetZoomOverride(float? zoomOverride)
         {
             if (Volatile.Read(ref _disposed))
@@ -3661,6 +4024,7 @@ internal sealed class ScopedGameServices : IGameServices
             }
 
             inner.ClearZoomOverrideForOwner(modId);
+            inner.ClearOverridesForOwner(modId);
         }
     }
 

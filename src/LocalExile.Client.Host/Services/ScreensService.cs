@@ -1131,6 +1131,23 @@ public sealed class ScreensService : IScreensService, IDisposable
             GamePanel.NpcDialogue,
             GamePanel.PlayerTrade,
             GamePanel.EscapeMenu,
+            GamePanel.DeathScreen,
+            GamePanel.CharacterSheet,
+            GamePanel.MapDevice,
+            GamePanel.CraftingBench,
+            GamePanel.TradeMarket,
+            GamePanel.CurrencyExchange,
+            GamePanel.VendorBuy,
+            GamePanel.VendorSell,
+            GamePanel.Cosmetics,
+            GamePanel.Minimap,
+            GamePanel.LeftSide,
+            GamePanel.RightSide,
+            GamePanel.GuildStash,
+            GamePanel.TradeStash,
+            GamePanel.ChatBox,
+            GamePanel.MapReceptacle,
+            GamePanel.DynamicCraftingBench,
         ];
 
         List<GamePanel> list = [];
@@ -1161,6 +1178,16 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         return len > 0 ? new string(buffer[..len]) : "item";
     }
+
+    /// <inheritdoc/>
+    public bool CloseAllPanels() => _bridge.CloseAllInGamePanels();
+
+    /// <inheritdoc/>
+    public bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0) =>
+        _bridge.OpenSplitStackDialog(inventoryId, itemId, maxStack, flags, extra);
+
+    /// <inheritdoc/>
+    public bool SetInventoryCosmeticsTab(bool showCosmetics) => _bridge.SetInventoryCosmeticsTab(showCosmetics);
 
     /// <inheritdoc/>
     public void Dispose()

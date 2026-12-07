@@ -15,7 +15,7 @@ namespace LocalExile.Client.Host.Native;
 /// frame ticking, file overlay resolution, GEAL script/event invocation, audio/stats/world state,
 /// and bidirectional packet/chat loopback for automated tests without a Windows client process.
 /// </summary>
-public sealed class SimulatedNativeBridge : INativeBridge
+public sealed partial class SimulatedNativeBridge : INativeBridge
 {
     private const int MaxQueueCapacity = 4096;
 
@@ -107,6 +107,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private bool _simulatedCompactSocketsEnabled;
     private readonly Dictionary<(uint ObjectId, string EntryName, bool IsEvent), Func<GealArguments, GealValue>> _gealObjectHandlers = [];
     private readonly List<nint> _allocatedBuffers = [];
+    private readonly List<(nint Base, int Size)> _allocatedBufferRanges = [];
     private readonly Dictionary<string, nint> _nativeUiWindowsByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<(nint Parent, string Key), nint> _nativeUiChildren = [];
     private readonly Dictionary<nint, SimulatedNativeUiControl> _nativeUiControls = [];
@@ -205,6 +206,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
         public Action<int>? ActiveComboSelectionChangedHandler { get; set; }
         public List<(nint ChildHandle, ulong UserData)> ListBoxItems { get; } = [];
         public Action<int>? ActiveListBoxSelectionChangedHandler { get; set; }
+        public uint? LabelColorRgba { get; set; }
         public bool Destroyed { get; set; }
     }
 
@@ -409,11 +411,13 @@ public sealed class SimulatedNativeBridge : INativeBridge
     /// <summary>Allocates a real unmanaged memory buffer tracked and freed on disposal (for safe <c>IRawMemory</c> tests).</summary>
     public unsafe nint AllocateSimulatedMemory(int byteCount)
     {
-        void* ptr = NativeMemory.AllocZeroed((nuint)Math.Max(1, byteCount));
+        int actualSize = Math.Max(1, byteCount);
+        void* ptr = NativeMemory.AllocZeroed((nuint)actualSize);
         nint addr = (nint)ptr;
         lock (_gate)
         {
             _allocatedBuffers.Add(addr);
+            _allocatedBufferRanges.Add((addr, actualSize));
         }
 
         return addr;
@@ -637,8 +641,14 @@ public sealed class SimulatedNativeBridge : INativeBridge
         }
 
         // If the address points into one of our real simulated allocations, compare actual bytes.
+        int byteCount = cleaned.Length / 2;
         lock (_gate)
         {
+            if (TryMatchAllocatedBytesLocked(address, cleaned, byteCount, out bool matched))
+            {
+                return matched;
+            }
+
             foreach (AddressEntry sym in _symbols.Values)
             {
                 if (sym.IsVerified && sym.Rva.HasValue && unchecked((nint)((ulong)ImageBase + sym.Rva.Value)) == address)
@@ -653,6 +663,76 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
         }
 
+        return false;
+    }
+
+    private unsafe bool TryMatchAllocatedBytesLocked(nint address, string cleanedHex, int byteCount, out bool matched)
+    {
+        matched = false;
+        ulong target = unchecked((ulong)address);
+
+        bool inBounds = false;
+        foreach ((nint basePtr, int size) in _allocatedBufferRanges)
+        {
+            ulong start = unchecked((ulong)basePtr);
+            if (target >= start && target - start + (ulong)byteCount <= (ulong)size)
+            {
+                inBounds = true;
+                break;
+            }
+        }
+
+        if (!inBounds)
+        {
+            foreach ((nint basePtr, (nuint Size, nuint Alignment, ushort Tag) info) in _simGameAllocs)
+            {
+                ulong start = unchecked((ulong)basePtr);
+                if (target >= start && target - start + (ulong)byteCount <= info.Size)
+                {
+                    inBounds = true;
+                    break;
+                }
+            }
+        }
+
+        if (!inBounds)
+        {
+            return false;
+        }
+
+        byte* p = (byte*)address;
+        for (int i = 0; i < byteCount; i++)
+        {
+            char hi = cleanedHex[i * 2];
+            char lo = cleanedHex[i * 2 + 1];
+            if (hi == '?' && lo == '?')
+            {
+                continue;
+            }
+
+            if (!TryParseHexNibble(hi, out int h) || !TryParseHexNibble(lo, out int l))
+            {
+                matched = false;
+                return true;
+            }
+
+            if (p[i] != (byte)((h << 4) | l))
+            {
+                matched = false;
+                return true;
+            }
+        }
+
+        matched = true;
+        return true;
+    }
+
+    private static bool TryParseHexNibble(char c, out int value)
+    {
+        if (c is >= '0' and <= '9') { value = c - '0'; return true; }
+        if (c is >= 'a' and <= 'f') { value = c - 'a' + 10; return true; }
+        if (c is >= 'A' and <= 'F') { value = c - 'A' + 10; return true; }
+        value = 0;
         return false;
     }
 
@@ -4052,6 +4132,16 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
 
             _allocatedBuffers.Clear();
+            _allocatedBufferRanges.Clear();
+            foreach (nint ptr in _simGameAllocs.Keys)
+            {
+                if (ptr != nint.Zero)
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+
+            _simGameAllocs.Clear();
         }
     }
 

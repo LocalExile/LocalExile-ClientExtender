@@ -168,6 +168,23 @@ public interface IStatsService
 
     /// <summary>Enumerates all numeric stats on the local player entity (convenience alias for <see cref="GetAllStats(uint)"/> with <c>entityId = 0</c>).</summary>
     IReadOnlyDictionary<int, int> GetLocalPlayerStats() => GetAllStats(0u);
+
+    /// <summary>
+    /// Subscribes to live native stat changes on <paramref name="entityId"/> (<c>0</c> = local player or any entity when paired with <see cref="OnAnyStatChanged"/>)
+    /// for <paramref name="statId"/> (SDK 1.6.0+).
+    /// </summary>
+    IDisposable OnStatChanged(uint entityId, int statId, Action<int> listener) => StatsNullDisposable.Instance;
+
+    /// <summary>
+    /// Subscribes to all live native stat changes across all entities (<c>(entityId, statId, newValue)</c>) (SDK 1.6.0+).
+    /// </summary>
+    IDisposable OnAnyStatChanged(Action<uint, int, int> listener) => StatsNullDisposable.Instance;
+}
+
+internal sealed class StatsNullDisposable : IDisposable
+{
+    public static readonly StatsNullDisposable Instance = new();
+    public void Dispose() { }
 }
 
 /// <summary>
@@ -291,7 +308,95 @@ public sealed record WorldEntitySnapshot(
 
     /// <summary>Gets whether this entity was spawned locally on the client.</summary>
     public bool IsClientOnly => (Kind & WorldEntityKind.ClientOnly) != 0 || EntityId >= 0x4000_0000u;
+
+    /// <summary>Whether the entity has a <c>Transitionable</c> component (SDK 1.6.0+).</summary>
+    public bool HasTransitionable { get; init; }
+
+    /// <summary>Current <c>Transitionable+0x121</c> state byte (SDK 1.6.0+).</summary>
+    public byte TransitionableState { get; init; }
+
+    /// <summary>Entity team/allegiance bitflags from <c>Positioned+0x1e0</c> (SDK 1.6.0+).</summary>
+    public uint TeamFlags { get; init; }
+
+    /// <summary>Entity yaw rotation in radians (<c>[0, 2π)</c>) from <c>Positioned+0x29c</c> (SDK 1.6.0+).</summary>
+    public float Rotation { get; init; }
+
+    /// <summary>Optional localized display name from <c>Render+0x148</c> (SDK 1.6.0+).</summary>
+    public string? DisplayName { get; init; }
+
+    /// <summary>Render bounding box X extent (<c>Render+0x12c[0]</c>) (SDK 1.6.0+).</summary>
+    public float BoundsX { get; init; }
+
+    /// <summary>Render bounding box Y extent (<c>Render+0x12c[1]</c>) (SDK 1.6.0+).</summary>
+    public float BoundsY { get; init; }
+
+    /// <summary>Render bounding box Z extent (<c>Render+0x12c[2]</c>) (SDK 1.6.0+).</summary>
+    public float BoundsZ { get; init; }
+
+    /// <summary>Whether this chest entity is a Strongbox (<c>Chest+0x16b</c>) (SDK 1.6.0+).</summary>
+    public bool IsStrongbox { get; init; }
+
+    /// <summary>Whether this chest entity is locked (<c>Chest+0x16a</c>) (SDK 1.6.0+).</summary>
+    public bool IsLocked { get; init; }
+
+    /// <summary>Whether this chest entity is destroyed (<c>Chest+0x169</c>) (SDK 1.6.0+).</summary>
+    public bool IsDestroyed { get; init; }
+
+    /// <summary>Whether this targetable entity is currently hovered (<c>Targetable+0x52</c>) (SDK 1.6.0+).</summary>
+    public bool IsHovered { get; init; }
+
+    /// <summary>Area tile hash (<c>ClientWorld+0x114</c>) captured alongside extra metadata (SDK 1.6.0+).</summary>
+    public uint TileHash { get; init; }
 }
+
+/// <summary>
+/// Enriched per-entity world metadata matching <c>nm_world_entity_extra_t</c> (SDK 1.6.0+).
+/// </summary>
+public sealed record WorldEntityExtraInfo(
+    uint EntityId,
+    uint TeamFlags,
+    float Rotation,
+    float BoundsX,
+    float BoundsY,
+    float BoundsZ,
+    uint TileHash,
+    bool HasTransitionable,
+    byte TransitionableState,
+    bool IsHovered,
+    bool IsStrongbox,
+    bool IsLocked,
+    bool IsDestroyed,
+    string DisplayName);
+
+/// <summary>
+/// Live <c>WorldLabelManager</c> hover and always-highlight state matching <c>nm_world_label_state_t</c> (SDK 1.6.0+).
+/// </summary>
+public sealed record WorldLabelStateInfo(
+    uint HoveredEntityId,
+    nint HoveredEntityHandle,
+    nint HoveredLabelHandle,
+    bool AlwaysHighlightEnabled);
+
+/// <summary>
+/// Snapshot of an entity's <c>GroundEffect</c> component matching <c>nm_ground_effect_t</c> (SDK 1.6.0+).
+/// </summary>
+public sealed record GroundEffectInfo(
+    uint EntityId,
+    uint EffectKind,
+    float Scale,
+    bool IsHidden,
+    nint GroundEffectRowHandle);
+
+/// <summary>
+/// Event payload raised when a world entity is spawned into or removed from the active area (SDK 1.6.0+).
+/// </summary>
+/// <param name="EntityId">Affected world entity id.</param>
+/// <param name="IsSpawned"><c>true</c> if spawned; <c>false</c> if removed.</param>
+/// <param name="Snapshot">Entity snapshot when available.</param>
+public sealed record EntityLifecycleEventArgs(
+    uint EntityId,
+    bool IsSpawned,
+    WorldEntitySnapshot? Snapshot);
 
 /// <summary>
 /// Filter criteria for querying live entities from <see cref="IWorldService.GetEntities"/>.
@@ -529,6 +634,27 @@ public interface IWorldService
     /// <param name="isLeagueFlag"><c>false</c> to list <c>QuestFlags</c>; <c>true</c> to list <c>LeagueQuestFlags</c>.</param>
     /// <param name="entityId">World entity id, or <c>0</c> for the local player.</param>
     IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) => Array.Empty<uint>();
+
+    /// <summary>Reads enriched metadata (<c>Positioned</c>, <c>Render</c>, <c>Transitionable</c>, <c>Targetable</c>, <c>Chest</c>) for <paramref name="entityId"/> (SDK 1.6.0+).</summary>
+    WorldEntityExtraInfo? GetEntityExtra(uint entityId) => null;
+
+    /// <summary>Reads live <c>WorldLabelManager</c> hover and always-highlight state (SDK 1.6.0+).</summary>
+    WorldLabelStateInfo GetWorldLabelState() => new(0, nint.Zero, nint.Zero, false);
+
+    /// <summary>Returns the currently hovered world entity (label or targetable), or <c>null</c> if none (SDK 1.6.0+).</summary>
+    WorldEntitySnapshot? GetHoveredWorldEntity() => null;
+
+    /// <summary>Enumerates modifiers rolled on a monster/magic/rare entity (SDK 1.6.0+).</summary>
+    IReadOnlyList<ItemModInfo> GetMonsterMods(uint entityId, ItemModKindMask mask = ItemModKindMask.All) => [];
+
+    /// <summary>Reads <c>GroundEffect</c> metadata for <paramref name="entityId"/>, or <c>null</c> if absent (SDK 1.6.0+).</summary>
+    GroundEffectInfo? GetGroundEffect(uint entityId) => null;
+
+    /// <summary>Raised on the game thread when a world entity spawns in the active area (SDK 1.6.0+).</summary>
+    event Action<EntityLifecycleEventArgs>? EntitySpawned { add { } remove { } }
+
+    /// <summary>Raised on the game thread when a world entity is removed from the active area (SDK 1.6.0+).</summary>
+    event Action<EntityLifecycleEventArgs>? EntityRemoved { add { } remove { } }
 }
 
 /// <summary>

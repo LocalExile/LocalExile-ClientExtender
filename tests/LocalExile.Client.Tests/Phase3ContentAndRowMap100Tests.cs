@@ -28,7 +28,7 @@ public sealed class Phase3ContentAndRowMap100Tests
         Assert.Equal("1.6.0", SdkVersion.Current);
         Assert.Equal(new Version(1, 6, 0), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
-        Assert.Equal(0x00000800u, NativeShimConstants.AbiVersion);
+        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
 
         Assert.True(SdkVersion.IsCompatible(">=0.2.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible(">=0.3.0 <2.0.0"));

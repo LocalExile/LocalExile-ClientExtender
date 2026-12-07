@@ -86,6 +86,9 @@ public interface IUiControl
     /// <summary>Attaches a child control under this control.</summary>
     void AddChild(IUiControl child);
 
+    /// <summary>Attaches a child control under this control at <paramref name="index"/> (<c>-1</c> appends) (SDK 1.6.0+).</summary>
+    void AddChild(IUiControl child, int index) => AddChild(child);
+
     /// <summary>Detaches a child control from this control.</summary>
     bool RemoveChild(IUiControl child);
 
@@ -146,6 +149,9 @@ public interface ILabel : IUiControl
 {
     /// <summary>Gets or sets the label's foreground color expression (for example <c>Colours.White</c> or <c>rgb(164, 221, 124)</c>).</summary>
     string? ForegroundColor { get; set; }
+
+    /// <summary>Sets the label's foreground text color using a packed <c>0xRRGGBBAA</c> value (SDK 1.6.0+).</summary>
+    void SetForegroundColorRgba(uint rgba) { }
 }
 
 /// <summary>

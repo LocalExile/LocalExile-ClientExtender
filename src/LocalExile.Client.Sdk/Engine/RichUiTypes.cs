@@ -7,6 +7,9 @@ namespace LocalExile.Client.Sdk.Engine;
 /// </summary>
 public enum UiControlKind
 {
+    /// <summary>Unrecognized or unclassified native control kind (SDK 1.6.0+).</summary>
+    Unknown = -1,
+
     /// <summary>Generic container frame (<c>UI::Controls::Frame</c>).</summary>
     Frame = 0,
 
@@ -39,6 +42,21 @@ public enum UiControlKind
 
     /// <summary>Scrollable selectable control list (<c>UI::Controls::ControlListBox</c>).</summary>
     ListBox = 10,
+
+    /// <summary>Scroll bar control (<c>UI::Controls::ScrollBar</c>) (SDK 1.6.0+).</summary>
+    ScrollBar = 11,
+
+    /// <summary>Flow layout container (<c>Layout::FlowLayout</c>) (SDK 1.6.0+).</summary>
+    FlowLayout = 12,
+
+    /// <summary>Stock item hover popup (<c>UI::Controls::ItemPopup</c>) (SDK 1.6.0+).</summary>
+    ItemPopup = 13,
+
+    /// <summary>Stock tooltip bubble control (SDK 1.6.0+).</summary>
+    TooltipBubble = 14,
+
+    /// <summary>Ground world-item label control (SDK 1.6.0+).</summary>
+    WorldItemLabel = 15,
 }
 
 /// <summary>

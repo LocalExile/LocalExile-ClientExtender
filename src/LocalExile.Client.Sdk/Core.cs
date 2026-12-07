@@ -602,6 +602,24 @@ public interface IGameServices
     /// <summary>Read-only runtime <c>.datc64</c>, <c>ClientStrings</c>, and active PoE language service (SDK 1.6.0+).</summary>
     IDatTableService DatTables => NullDatTableService.Instance;
 
+    /// <summary>Inventory, stash tabs, and deep item inspection (mods, sockets, gems, defences) service (SDK 1.6.0+).</summary>
+    IInventoryService Inventory => NullInventoryService.Instance;
+
+    /// <summary>Live entity buffs, debuffs, and active flask tracking service (SDK 1.6.0+).</summary>
+    IBuffsService Buffs => NullBuffsService.Instance;
+
+    /// <summary>Player identity, class/ascendancy, death/respawn/level-up lifecycle, and actor skills/cooldowns service (SDK 1.6.0+).</summary>
+    IPlayerService Player => NullPlayerService.Instance;
+
+    /// <summary>Terrain walkability grid, elevation height, and world minimap icon service (SDK 1.6.0+).</summary>
+    ITerrainService Terrain => NullTerrainService.Instance;
+
+    /// <summary>Character and Atlas passive skill tree allocation and search highlight service (SDK 1.6.0+).</summary>
+    IPassiveTreeService PassiveTree => NullPassiveTreeService.Instance;
+
+    /// <summary>Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+).</summary>
+    IPacketObserverService PacketObserver => NullPacketObserverService.Instance;
+
     /// <summary>
     /// Raised once per game frame on the game thread with the elapsed frame delta in seconds.
     /// Convenience alias for <see cref="IGameLifecycle.Frame"/>.
