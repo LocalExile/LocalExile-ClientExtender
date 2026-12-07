@@ -35,9 +35,13 @@ public sealed class HostRulesetTransport : IClientTransport
     private readonly byte _rulesetId;
     private readonly IDisposable _subscription;
     private readonly EnvelopeChunkReassembler _reassembler = new();
+    private readonly NetTransportInfo _baseInfo;
 
     /// <inheritdoc/>
-    public NetTransportInfo Info { get; }
+    public NetTransportInfo Info =>
+        _bridge.SupportsConnectionToken
+            ? _baseInfo with { IsConnected = _bridge.GetActiveConnectionToken() != 0 }
+            : _baseInfo;
 
     /// <inheritdoc/>
     public event Action<ModEnvelope>? EnvelopeReceived;
@@ -53,7 +57,7 @@ public sealed class HostRulesetTransport : IClientTransport
 
         _bridge = bridge;
         _rulesetId = rulesetId;
-        Info = new NetTransportInfo(
+        _baseInfo = new NetTransportInfo(
             NetTransportKind.HostRuleset,
             IncomingOpcode: IOpcodeRegistry.ServerRulesetOpcode,
             OutgoingOpcode: IOpcodeRegistry.ClientRulesetOpcode,
@@ -104,9 +108,13 @@ public sealed class ChatFallbackTransport : IClientTransport
     private readonly INativeBridge _bridge;
     private readonly IDisposable _subscription;
     private readonly EnvelopeChunkReassembler _reassembler = new();
+    private readonly NetTransportInfo _baseInfo;
 
     /// <inheritdoc/>
-    public NetTransportInfo Info { get; }
+    public NetTransportInfo Info =>
+        _bridge.SupportsConnectionToken
+            ? _baseInfo with { IsConnected = _bridge.GetActiveConnectionToken() != 0 }
+            : _baseInfo;
 
     /// <inheritdoc/>
     public event Action<ModEnvelope>? EnvelopeReceived;
@@ -116,7 +124,7 @@ public sealed class ChatFallbackTransport : IClientTransport
     {
         ArgumentNullException.ThrowIfNull(bridge);
         _bridge = bridge;
-        Info = new NetTransportInfo(
+        _baseInfo = new NetTransportInfo(
             NetTransportKind.ChatFallback,
             IncomingOpcode: 0x0017,
             OutgoingOpcode: 0x0015,

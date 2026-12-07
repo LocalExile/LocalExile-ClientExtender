@@ -164,6 +164,9 @@ public static partial class UiLayoutLinter
     [GeneratedRegex(@"\b(?<fn>a?rgb)\s*\((?<args>[^)]*)\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ColorFuncRegex();
 
+    [GeneratedRegex(@"\brgba\s*\(", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex InvalidRgbaFuncRegex();
+
     [GeneratedRegex(@"\A(?<prop>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<val>.*)\z", RegexOptions.CultureInvariant)]
     private static partial Regex PropertyAssignmentRegex();
 
@@ -713,6 +716,17 @@ public static partial class UiLayoutLinter
                 DiagnosticSeverity.Error,
                 "UI023",
                 $"CSS hex color '{unquoted}' is not valid in PoE 3.29 .ui files; use rgb( r, g, b ), argb( a, r, g, b ), or Colours.<Name>.",
+                filePath,
+                lineNo));
+            return;
+        }
+
+        if (InvalidRgbaFuncRegex().IsMatch(unquoted))
+        {
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "UI023",
+                $"Color function 'rgba(...)' is not valid in PoE 3.29 .ui files (throws native RuntimeError); use 'argb( a, r, g, b )' or 'rgb( r, g, b )' instead (found '{unquoted}').",
                 filePath,
                 lineNo));
             return;

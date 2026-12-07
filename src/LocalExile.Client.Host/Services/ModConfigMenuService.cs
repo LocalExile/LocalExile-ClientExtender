@@ -473,17 +473,42 @@ public static class McmSettingsSchemaParser
         }
         else
         {
-            // Flat key -> default-value object fallback.
+            // Support both root-level schema descriptor maps (e.g. { "maxPlots": { "type": "int", "default": 6 } })
+            // and flat key -> default-value fallback objects.
             foreach (KeyValuePair<string, JsonNode?> kv in rootObj)
             {
                 if (string.IsNullOrWhiteSpace(kv.Key) ||
                     kv.Key.Equals("version", StringComparison.OrdinalIgnoreCase) ||
+                    kv.Key.Equals("title", StringComparison.OrdinalIgnoreCase) ||
                     kv.Key.Equals("renamed", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                fields.Add(InferFieldFromDefault(kv.Key, kv.Value));
+                if (kv.Value is JsonObject decl && LooksLikeFieldDescriptor(decl))
+                {
+                    string? rawType = ReadString(decl, "type");
+                    if (string.Equals(rawType, "group", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string groupLabel = ReadString(decl, "label") ?? HumanizeKey(kv.Key);
+                        if (decl["settings"] is JsonObject nested)
+                        {
+                            ParseGroup(nested, kv.Key, groupLabel, fields);
+                        }
+                        else if (decl["children"] is JsonObject children)
+                        {
+                            ParseGroup(children, kv.Key, groupLabel, fields);
+                        }
+                    }
+                    else
+                    {
+                        fields.Add(ParseDeclaration(kv.Key, kv.Key, decl, category: null));
+                    }
+                }
+                else
+                {
+                    fields.Add(InferFieldFromDefault(kv.Key, kv.Value));
+                }
             }
         }
 
@@ -1040,6 +1065,20 @@ public static class McmSettingsSchemaParser
         }
 
         return McmSettingKind.Number;
+    }
+
+    private static bool LooksLikeFieldDescriptor(JsonObject obj)
+    {
+        if (obj.ContainsKey("default"))
+        {
+            return true;
+        }
+
+        string? rawType = ReadString(obj, "type");
+        return rawType is not null && rawType.ToLowerInvariant() is
+            "bool" or "boolean" or "int" or "integer" or "number" or "float" or "double" or
+            "string" or "text" or "choice" or "enum" or "choices" or "multichoice" or
+            "range" or "list" or "map" or "json" or "group";
     }
 
     private static McmSettingField InferFieldFromDefault(string key, JsonNode? value, string? category = null)
@@ -4197,6 +4236,10 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    id = mcm_title;");
         sb.AppendLine("    location = 40, 28;");
         sb.AppendLine("    size = 1360, 44;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleLeft;");
+        sb.AppendLine("    font = Fonts.NormalSC;");
+        sb.AppendLine("    foreground_colour = rgb( 255, 224, 130 );");
         sb.AppendLine("    text = \"LECE Mod Configuration Menu\";");
         sb.AppendLine("  end");
         sb.AppendLine();
@@ -4211,6 +4254,11 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    id = mcm_search_box;");
         sb.AppendLine("    location = 40, 88;");
         sb.AppendLine("    size = 420, 44;");
+        sb.AppendLine("    font = Fonts.Normal;");
+        sb.AppendLine("    foreground_colour = rgb( 245, 245, 245 );");
+        sb.AppendLine("    caret_colour = Colours.White;");
+        sb.AppendLine("    background_colour = argb( 230, 8, 9, 13 );");
+        sb.AppendLine("    pixel_border_colour = rgb( 120, 96, 68 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
         sb.AppendLine();
@@ -4245,18 +4293,30 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    id = mcm_detail_name;");
         sb.AppendLine("    location = 500, 88;");
         sb.AppendLine("    size = 1050, 40;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleLeft;");
+        sb.AppendLine("    font = Fonts.NormalSC;");
+        sb.AppendLine("    foreground_colour = rgb( 255, 224, 130 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
         sb.AppendLine("  begin Label");
         sb.AppendLine("    id = mcm_detail_meta;");
         sb.AppendLine("    location = 500, 132;");
         sb.AppendLine("    size = 1050, 32;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleLeft;");
+        sb.AppendLine("    font = Fonts.SmallNormal;");
+        sb.AppendLine("    foreground_colour = rgb( 186, 198, 214 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
         sb.AppendLine("  begin Label");
         sb.AppendLine("    id = mcm_detail_desc;");
         sb.AppendLine("    location = 500, 170;");
         sb.AppendLine("    size = 1050, 54;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleLeft;");
+        sb.AppendLine("    font = Fonts.Normal;");
+        sb.AppendLine("    foreground_colour = rgb( 224, 222, 216 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
         sb.AppendLine();
@@ -4268,17 +4328,26 @@ public sealed class ModConfigMenuService : IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    id = mcm_setting_row_{i};"));
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 500, {y};"));
             sb.AppendLine("    size = 1050, 66;");
+            sb.AppendLine("    background_colour = argb( 185, 16, 18, 26 );");
+            sb.AppendLine("    pixel_border_colour = rgb( 92, 74, 54 );");
             sb.AppendLine("    visible = false;");
             sb.AppendLine("    begin Label");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"      id = mcm_set_lbl_{i};"));
-            sb.AppendLine("      location = 0, 14;");
-            sb.AppendLine("      size = 560, 38;");
+            sb.AppendLine("      location = 12, 14;");
+            sb.AppendLine("      size = 552, 38;");
+            sb.AppendLine("      auto_size = false;");
+            sb.AppendLine("      text_align = MiddleLeft;");
+            sb.AppendLine("      font = Fonts.Normal;");
+            sb.AppendLine("      foreground_colour = rgb( 236, 232, 224 );");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
             sb.AppendLine("    begin CheckBox");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"      id = mcm_set_chk_{i};"));
             sb.AppendLine("      location = 580, 10;");
             sb.AppendLine("      size = 440, 46;");
+            sb.AppendLine("      font = Fonts.NormalSC;");
+            sb.AppendLine("      foreground_colour = Colours.LabelTextColour;");
+            sb.AppendLine("      text_side = right;");
             sb.AppendLine("      visible = false;");
             sb.AppendLine("      text = \"Enabled\";");
             sb.AppendLine("    end");
@@ -4286,6 +4355,11 @@ public sealed class ModConfigMenuService : IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"      id = mcm_set_txt_{i};"));
             sb.AppendLine("      location = 580, 10;");
             sb.AppendLine("      size = 440, 46;");
+            sb.AppendLine("      font = Fonts.Normal;");
+            sb.AppendLine("      foreground_colour = rgb( 245, 245, 245 );");
+            sb.AppendLine("      caret_colour = Colours.White;");
+            sb.AppendLine("      background_colour = argb( 230, 8, 9, 13 );");
+            sb.AppendLine("      pixel_border_colour = rgb( 120, 96, 68 );");
             sb.AppendLine("      visible = false;");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
@@ -4316,12 +4390,20 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    id = mcm_keybinds_summary;");
         sb.AppendLine("    location = 500, 780;");
         sb.AppendLine("    size = 1050, 80;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleLeft;");
+        sb.AppendLine("    font = Fonts.SmallNormal;");
+        sb.AppendLine("    foreground_colour = rgb( 196, 210, 224 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
         sb.AppendLine("  begin Label");
         sb.AppendLine("    id = mcm_detail_status;");
         sb.AppendLine("    location = 500, 875;");
         sb.AppendLine("    size = 1050, 44;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleLeft;");
+        sb.AppendLine("    font = Fonts.Normal;");
+        sb.AppendLine("    foreground_colour = rgb( 168, 228, 176 );");
         sb.AppendLine("    text = \"Ready\";");
         sb.AppendLine("  end");
         sb.AppendLine();

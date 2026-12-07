@@ -60,6 +60,8 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
 
     // Event hook cleanup handles
     private Action<ushort>? _passthroughHandler;
+    private Action<LocalExile.Client.Sdk.Protocol.ServerHandshake>? _handshakeHandler;
+    private Action<AreaEventArgs>? _areaEnteredHandler;
 
     /// <summary>Gets whether click-through world-space markers are enabled.</summary>
     public bool ShowWorldMarkers => _showWorldMarkers;
@@ -139,10 +141,15 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
             "status",
             HandleStatusControlAction));
 
-        // 7. Request initial server snapshot when connected.
-        if (context.Net.Transport.IsConnected)
+        // 7. Defer server snapshot sync until handshake / area entry when live connection is ready
+        //    (avoids SendRulesetPacket failures while mods load on the pre-game Login screen).
+        _handshakeHandler = _ => TryRequestServerSync();
+        context.Net.HandshakeCompleted += _handshakeHandler;
+        _areaEnteredHandler = _ => TryRequestServerSync();
+        context.Game.Lifecycle.AreaEntered += _areaEnteredHandler;
+        if (context.Net.IsHandshakeComplete)
         {
-            context.Net.Send(new WorkbenchSyncRequest(32));
+            TryRequestServerSync();
         }
 
         context.Logger.Info("Overlay Workbench 1.6.0 loaded (BackgroundDrawList markers, always-on HUD, ImPlot charts, DDS icon loader).");
@@ -179,6 +186,18 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
                 _passthroughHandler = null;
             }
 
+            if (_handshakeHandler is not null)
+            {
+                _context.Net.HandshakeCompleted -= _handshakeHandler;
+                _handshakeHandler = null;
+            }
+
+            if (_areaEnteredHandler is not null)
+            {
+                _context.Game.Lifecycle.AreaEntered -= _areaEnteredHandler;
+                _areaEnteredHandler = null;
+            }
+
             if (_iconTexture.IsValid && !_iconLoadedFromGameArchive)
             {
                 _context.Game.Overlay.DestroyTexture(_iconTexture);
@@ -189,6 +208,24 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
         _iconLoadedFromGameArchive = false;
         _pins.Clear();
         _context = null;
+    }
+
+    private void TryRequestServerSync()
+    {
+        IClientContext? ctx = _context;
+        if (_unloading || ctx is null || !ctx.Net.Transport.IsConnected)
+        {
+            return;
+        }
+
+        try
+        {
+            ctx.Net.Send(new WorkbenchSyncRequest(32));
+        }
+        catch (InvalidOperationException ex)
+        {
+            ctx.Logger.Warn($"Overlay Workbench skipped server sync while socket was not ready: {ex.Message}");
+        }
     }
 
     private void SeedInitialData()
@@ -384,7 +421,7 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
         ui.BeginMenu("Actions");
         if (ui.MenuItem("Sync From Server"))
         {
-            _context?.Net.Send(new WorkbenchSyncRequest(32));
+            TryRequestServerSync();
             _lastContextAction = "Requested Server Sync";
         }
 

@@ -463,7 +463,7 @@ public sealed class ToastService : IToastService, IDisposable
         _ => "Colours.White",
     };
 
-    private static string BuildToastOverlayUi()
+    internal static string BuildToastOverlayUi()
     {
         var sb = new StringBuilder();
         // The game's .ui parser needs the <DEFINITIONS> line (not at byte 0), a semicolon after every property and
@@ -481,13 +481,17 @@ public sealed class ToastService : IToastService, IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    id = toast_{i};"));
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 0, {i * 68};"));
             sb.AppendLine("    size = 360, 62;");
-            sb.AppendLine("    background_colour = rgba(18, 18, 22, 235);");
-            sb.AppendLine("    border_colour = rgba(120, 105, 80, 220);");
+            sb.AppendLine("    background_colour = argb( 235, 18, 18, 22 );");
+            sb.AppendLine("    pixel_border_colour = argb( 220, 120, 105, 80 );");
             sb.AppendLine("    visible = false;");
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = title;");
             sb.AppendLine("      location = 10, 6;");
             sb.AppendLine("      size = 316, 22;");
+            sb.AppendLine("      auto_size = false;");
+            sb.AppendLine("      text_align = MiddleLeft;");
+            sb.AppendLine("      font = Fonts.NormalSC;");
+            sb.AppendLine("      foreground_colour = rgb( 255, 224, 130 );");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
             sb.AppendLine("    begin Button");
@@ -500,6 +504,10 @@ public sealed class ToastService : IToastService, IDisposable
             sb.AppendLine("      id = body;");
             sb.AppendLine("      location = 10, 30;");
             sb.AppendLine("      size = 340, 26;");
+            sb.AppendLine("      auto_size = false;");
+            sb.AppendLine("      text_align = MiddleLeft;");
+            sb.AppendLine("      font = Fonts.Normal;");
+            sb.AppendLine("      foreground_colour = rgb( 232, 230, 224 );");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
             sb.AppendLine("  end");

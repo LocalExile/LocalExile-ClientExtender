@@ -1449,6 +1449,106 @@ public sealed class ModConfigMenuAndBannerTests
         }
     }
 
+    [Fact]
+    public void McmSettingsSchemaParser_AndModSettingsService_ParseRootLevelFieldDescriptorsLikeHarvestGarden()
+    {
+        const string harvestGardenSchema = """
+            {
+              "maxPlots": {
+                "type": "int",
+                "default": 6,
+                "min": 1,
+                "max": 24,
+                "label": "Maximum Garden Plots"
+              },
+              "lifeforcePerSeed": {
+                "type": "int",
+                "default": 25,
+                "min": 1,
+                "max": 1000,
+                "label": "Lifeforce Per Harvested Seed"
+              },
+              "autoRipenOnPlant": {
+                "type": "bool",
+                "default": true,
+                "label": "Ripen Plots Automatically Over Time"
+              }
+            }
+            """;
+
+        McmSettingsSchema? mcmSchema = McmSettingsSchemaParser.Parse("harvest-garden", "Harvest Garden", harvestGardenSchema);
+        Assert.NotNull(mcmSchema);
+        Assert.Equal(3, mcmSchema!.Fields.Count);
+
+        McmSettingField maxPlots = Assert.Single(mcmSchema.Fields, static f => f.Key == "maxPlots");
+        Assert.Equal(McmSettingKind.Integer, maxPlots.Kind);
+        Assert.Equal("Maximum Garden Plots", maxPlots.Label);
+        Assert.Equal(6L, maxPlots.DefaultValue!.GetValue<long>());
+        Assert.Equal(1.0, maxPlots.Min);
+        Assert.Equal(24.0, maxPlots.Max);
+
+        McmSettingField lifeforce = Assert.Single(mcmSchema.Fields, static f => f.Key == "lifeforcePerSeed");
+        Assert.Equal(McmSettingKind.Integer, lifeforce.Kind);
+        Assert.Equal(25L, lifeforce.DefaultValue!.GetValue<long>());
+
+        McmSettingField autoRipen = Assert.Single(mcmSchema.Fields, static f => f.Key == "autoRipenOnPlant");
+        Assert.Equal(McmSettingKind.Bool, autoRipen.Kind);
+        Assert.True(autoRipen.DefaultValue!.GetValue<bool>());
+
+        // Plain flat key-value objects without descriptor keys ("type"/"default") still infer primitive + Json fields cleanly.
+        const string flatPlain = """{"retries": 3, "customMap": {"a": 1, "b": 2}}""";
+        McmSettingsSchema? plainSchema = McmSettingsSchemaParser.Parse("plain-mod", "Plain", flatPlain);
+        Assert.NotNull(plainSchema);
+        Assert.Equal(McmSettingKind.Integer, plainSchema!.Fields.Single(static f => f.Key == "retries").Kind);
+        Assert.Equal(McmSettingKind.Json, plainSchema.Fields.Single(static f => f.Key == "customMap").Kind);
+
+        // Verify ModSettingsService also parses root-level descriptor maps and skips optional root metadata keys.
+        string tempRoot = CreateTempDirectory();
+        try
+        {
+            string modDir = CreateDataModFolder(tempRoot, "harvest-garden", "Harvest Garden", "1.6.0", "Dev", "Garden", settingsJson: """
+                {
+                  "version": 1,
+                  "title": "Harvest Garden",
+                  "maxPlots": { "type": "int", "default": 6, "min": 1, "max": 24, "label": "Maximum Garden Plots" },
+                  "autoRipenOnPlant": { "type": "bool", "default": true, "label": "Auto Ripen" }
+                }
+                """);
+            var svc = new ModSettingsService("harvest-garden", "Harvest Garden", modDir, Path.Combine(tempRoot, ".data", "harvest-garden"));
+            Assert.NotNull(svc.Schema);
+            Assert.Equal(2, svc.Schema!.Fields.Count);
+            Assert.Equal(ModSettingKind.Int, svc.Schema.Fields.Single(static f => f.Key == "maxPlots").Kind);
+            Assert.Equal(ModSettingKind.Bool, svc.Schema.Fields.Single(static f => f.Key == "autoRipenOnPlant").Kind);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void HostRulesetAndChatTransports_ReflectLiveConnectionTokenDynamically()
+    {
+        using var sim = new SimulatedNativeBridge();
+        using var rulesetDefault = new LocalExile.Client.Host.Transport.HostRulesetTransport(sim);
+        using var chatDefault = new LocalExile.Client.Host.Transport.ChatFallbackTransport(sim);
+        Assert.True(rulesetDefault.Info.IsConnected);
+        Assert.True(chatDefault.Info.IsConnected);
+
+        sim.SimulateConnectionLifecycle = true;
+        sim.ActiveConnectionToken = 0;
+        Assert.False(rulesetDefault.Info.IsConnected);
+        Assert.False(chatDefault.Info.IsConnected);
+
+        sim.ActiveConnectionToken = 0xCAFE_BEEFul;
+        Assert.True(rulesetDefault.Info.IsConnected);
+        Assert.True(chatDefault.Info.IsConnected);
+
+        sim.ActiveConnectionToken = 0;
+        Assert.False(rulesetDefault.Info.IsConnected);
+        Assert.False(chatDefault.Info.IsConnected);
+    }
+
     /// <summary>Thin forwarding wrapper simulating DX11 where <see cref="IOverlayService.IsAvailable"/> is <c>false</c>.</summary>
     private sealed class OverlayUnavailableBridge(SimulatedNativeBridge inner) : INativeBridge
     {

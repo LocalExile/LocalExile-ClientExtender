@@ -133,6 +133,93 @@ public sealed class Lece160WaypointTests
     }
 
     [Fact]
+    public void UiLayoutLinter_RejectsRgbaAndBorderColour_AndHostGeneratedUiTemplatesPassStrictly()
+    {
+        // Regression test for live 3.29.3d crash: rgba(...) and border_colour throw native RuntimeError.
+        const string crashyUi = """
+        // Invalid syntax regression
+        <DEFINITIONS>
+        begin Frame
+            id = bad_toast;
+            background_colour = rgba(18, 18, 22, 235);
+            border_colour = rgb(120, 105, 80);
+        end
+        """;
+        var crashDiags = UiLayoutLinter.Lint(crashyUi, "crashy.ui");
+        Assert.Contains(crashDiags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI023" && d.Message.Contains("rgba", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(crashDiags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI013" && d.Message.Contains("border_colour", StringComparison.OrdinalIgnoreCase));
+
+        // Verify ALL host-generated virtual .ui templates pass strict UTF-16LE BOM + CRLF linting
+        // and declare explicit font + foreground_colour on every Label and TextBox.
+        using var bridge = new LocalExile.Client.Host.Native.SimulatedNativeBridge();
+        using var runtime = new LocalExile.Client.Host.ClientHostRuntime(bridge, new LocalExile.Client.Host.ClientHostOptions
+        {
+            AutoMountMergedCache = false,
+            EnableModConfigMenu = true,
+        });
+
+        string[] hostUiPaths =
+        [
+            LocalExile.Client.Host.Services.ToastService.OverlayVirtualPath,
+            LocalExile.Client.Host.Services.TooltipService.OverlayVirtualPath,
+            LocalExile.Client.Host.Services.ModConfigMenuService.NativeFallbackUiPath,
+            LocalExile.Client.Host.Services.ModConfigMenuService.FallbackModsButtonUiPath,
+        ];
+
+        foreach (string vpath in hostUiPaths)
+        {
+            byte[]? raw = runtime.FileOverlayService.ReadAllBytes(vpath);
+            Assert.NotNull(raw);
+            var diags = UiLayoutLinter.LintBytes(raw!, vpath, requireStrictPoeEncoding: true);
+            Assert.True(diags.Count == 0, $"Host template '{vpath}' failed UiLayoutLinter: {string.Join("; ", diags.Select(d => $"{d.Code}@L{d.Line}: {d.Message}"))}");
+
+            string text = runtime.FileOverlayService.ReadAllText(vpath)!;
+            Assert.DoesNotContain("rgba(", text, StringComparison.OrdinalIgnoreCase);
+            Assert.False(System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<![A-Za-z0-9_])border_colour\s*=", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+
+            // Every Label and TextBox block must declare explicit font and foreground_colour so PoE 3.29 renders visible text.
+            string[] lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+            var blockTypes = new Stack<string>();
+            var hasFont = new Stack<bool>();
+            var hasFg = new Stack<bool>();
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (line.StartsWith("begin ", StringComparison.Ordinal))
+                {
+                    blockTypes.Push(line[6..].Split(' ', StringSplitOptions.RemoveEmptyEntries)[0]);
+                    hasFont.Push(false);
+                    hasFg.Push(false);
+                }
+                else if (line.Equals("end", StringComparison.Ordinal) && blockTypes.Count > 0)
+                {
+                    string kind = blockTypes.Pop();
+                    bool sawFont = hasFont.Pop();
+                    bool sawFg = hasFg.Pop();
+                    if (kind is "Label" or "TextBox")
+                    {
+                        Assert.True(sawFont, $"{vpath}: {kind} block missing explicit 'font =' property.");
+                        Assert.True(sawFg, $"{vpath}: {kind} block missing explicit 'foreground_colour =' property.");
+                    }
+                }
+                else if (blockTypes.Count > 0)
+                {
+                    if (line.StartsWith("font =", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasFont.Pop();
+                        hasFont.Push(true);
+                    }
+                    else if (line.StartsWith("foreground_colour =", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasFg.Pop();
+                        hasFg.Push(true);
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void DualModPackageValidator_SupportsConfigurableLimitsAndDetectsModifyAndSpriteConflicts()
     {
         string tempDir = CreateTempDir("val-limits");

@@ -601,7 +601,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
         _ => "Colours.White",
     };
 
-    private static string BuildTooltipOverlayUi()
+    internal static string BuildTooltipOverlayUi()
     {
         var sb = new StringBuilder();
         // The game's .ui parser needs the <DEFINITIONS> line (not at byte 0), a semicolon after every property and
@@ -612,13 +612,17 @@ public sealed class TooltipService : ITooltipService, IDisposable
         sb.AppendLine("begin Frame");
         sb.AppendLine("  id = nativemods_custom_tooltip;");
         sb.AppendLine("  size = 340, 120;");
-        sb.AppendLine("  background_colour = rgba(14, 14, 18, 242);");
-        sb.AppendLine("  border_colour = rgba(155, 130, 88, 230);");
+        sb.AppendLine("  background_colour = argb( 242, 14, 14, 18 );");
+        sb.AppendLine("  pixel_border_colour = argb( 230, 155, 130, 88 );");
         sb.AppendLine("  visible = false;");
         sb.AppendLine("  begin Label");
         sb.AppendLine("    id = tooltip_title;");
         sb.AppendLine("    location = 10, 8;");
         sb.AppendLine("    size = 320, 24;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleLeft;");
+        sb.AppendLine("    font = Fonts.NormalSC;");
+        sb.AppendLine("    foreground_colour = rgb( 255, 224, 130 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
         for (int i = 0; i < MaxOverlayLines; i++)
@@ -628,6 +632,10 @@ public sealed class TooltipService : ITooltipService, IDisposable
             sb.AppendLine(CultureInfo.InvariantCulture, $"    id = line_{i};");
             sb.AppendLine(CultureInfo.InvariantCulture, $"    location = 10, {y};");
             sb.AppendLine("    size = 320, 18;");
+            sb.AppendLine("    auto_size = false;");
+            sb.AppendLine("    text_align = MiddleLeft;");
+            sb.AppendLine("    font = Fonts.Normal;");
+            sb.AppendLine("    foreground_colour = rgb( 232, 230, 224 );");
             sb.AppendLine("    visible = false;");
             sb.AppendLine("    text = \"\";");
             sb.AppendLine("  end");

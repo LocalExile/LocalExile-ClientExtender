@@ -625,17 +625,19 @@ DWORD WINAPI overlay_hook_discovery_thread(LPVOID param) {
 
     // 1. Arm Vulkan PE export-table patches early (harmless if PoE picks DX12).
     if (rt->should_stop_hook_thread() || !rt->is_enabled()) return 0;
-    bool vk_armed = vulkan_try_install_hooks();
+    (void)vulkan_try_install_hooks();
     bool dx12_armed = false;
 
-    // 2. Poll up to 90 s for dynamically loaded d3d12.dll (or vulkan-1.dll if loaded later).
+    // 2. Poll up to 90 s for dynamically loaded d3d12.dll, vulkan-1.dll, winevulkan.dll, and sl.interposer.dll.
     for (int i = 0; i < 900; ++i) {
         if (rt->should_stop_hook_thread() || !rt->is_enabled()) break;
         if (dx12_is_active() || vulkan_is_active()) break;
 
-        if (!vk_armed && GetModuleHandleW(L"vulkan-1.dll") != nullptr) {
+        if (GetModuleHandleW(L"vulkan-1.dll") != nullptr ||
+            GetModuleHandleW(L"winevulkan.dll") != nullptr ||
+            GetModuleHandleW(L"sl.interposer.dll") != nullptr) {
             if (rt->should_stop_hook_thread()) break;
-            vk_armed = vulkan_try_install_hooks();
+            (void)vulkan_try_install_hooks();
         }
         if (!dx12_armed && GetModuleHandleW(L"d3d12.dll") != nullptr && GetModuleHandleW(L"dxgi.dll") != nullptr) {
             // Brief settle pause so PoE finishes initializing its DXGI/D3D12 modules.
@@ -646,7 +648,6 @@ DWORD WINAPI overlay_hook_discovery_thread(LPVOID param) {
                 logger_logf("INFO", "[OVERLAY] DX12 swapchain hooks armed; awaiting first Present()");
             }
         }
-        if (dx12_armed && vk_armed) break;
         Sleep(100);
     }
     return 0;

@@ -261,6 +261,59 @@ public sealed class OverlayWorkbenchTests
     }
 
     [Fact]
+    public async Task LoadsCleanlyWhileDisconnectedOnLoginScreen_AndSyncsOnAreaEntry()
+    {
+        string stageDir = StageWorkbenchModDirectory();
+        try
+        {
+            using var bridge = new SimulatedNativeBridge
+            {
+                SimulateConnectionLifecycle = true,
+                ActiveConnectionToken = 0, // Login screen: no InstanceClient socket yet!
+            };
+            var sentPayloads = new List<byte[]>();
+            bridge.OnOutgoingRulesetPacket = (_, payload) =>
+            {
+                if (bridge.ActiveConnectionToken == 0)
+                {
+                    throw new InvalidOperationException("Native shim call SendRulesetPacket failed with status ErrNotSupportedOnPlatform (-14).");
+                }
+
+                sentPayloads.Add(payload.ToArray());
+            };
+
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { AutoMountMergedCache = false });
+            runtime.Start();
+
+            Assert.False(runtime.Router.TransportInfo.IsConnected);
+
+            // Must load cleanly on the Login screen without throwing SendRulesetPacket!
+            var loaded = runtime.Loader.LoadModFromDirectory(stageDir);
+            Assert.Equal(WorkbenchProtocol.ModId, loaded.Manifest.Id);
+            Assert.False(loaded.IsDisabled);
+            Assert.Equal(0, loaded.FaultCount);
+            Assert.Empty(sentPayloads);
+
+            // Once connected to an instance and entering town, WorkbenchSyncRequest is sent cleanly.
+            bridge.ActiveConnectionToken = 0x1001UL;
+            Assert.True(runtime.Router.TransportInfo.IsConnected);
+            runtime.NotifyAreaEntered("1_1_town");
+            Assert.NotEmpty(sentPayloads);
+
+            var unload = await runtime.Loader.UnloadModAsync(WorkbenchProtocol.ModId);
+            Assert.True(unload.WasLoaded);
+            Assert.True(unload.UnloadedCleanly);
+        }
+        finally
+        {
+            if (Directory.Exists(stageDir))
+            {
+                Directory.Delete(stageDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void WorkbenchJsonRoundTripsRequestAndResponseWithoutReflectionSerializer()
     {
         string reqJson = WorkbenchJson.SerializeSyncRequest(new WorkbenchSyncRequest(48));

@@ -354,7 +354,7 @@ public sealed class ModSettingsService : IModSettingsService
             // Format 3: flat schema { "<key>": { "type": "int", "default": 6, ... } }
             else if (LooksLikeFlatSchemaMap(root))
             {
-                ParseSchemaObjectEntries(root, category: null, keyPrefix: null, fields, defaults);
+                ParseSchemaObjectEntries(root, category: null, keyPrefix: null, fields, defaults, skipRootMetadata: true);
             }
             // Format 4: flat key-value defaults { "autoLoot": true, "maxDistance": 500 }
             else
@@ -404,10 +404,20 @@ public sealed class ModSettingsService : IModSettingsService
         string? category,
         string? keyPrefix,
         List<ModSettingField> fields,
-        Dictionary<string, object?> defaults)
+        Dictionary<string, object?> defaults,
+        bool skipRootMetadata = false)
     {
         foreach (JsonProperty prop in container.EnumerateObject())
         {
+            if (skipRootMetadata &&
+                string.IsNullOrEmpty(keyPrefix) &&
+                (prop.Name.Equals("version", StringComparison.OrdinalIgnoreCase) ||
+                 prop.Name.Equals("title", StringComparison.OrdinalIgnoreCase) ||
+                 prop.Name.Equals("renamed", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
             if (prop.Value.ValueKind != JsonValueKind.Object)
             {
                 object? scalarVal = JsonElementToRawObject(prop.Value);

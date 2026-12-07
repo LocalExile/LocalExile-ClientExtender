@@ -72,6 +72,11 @@ struct PatchedExport {
     void*     stub = nullptr;
 };
 
+struct PatchedIat {
+    void** slot = nullptr;
+    void*  orig = nullptr;
+};
+
 struct VkUserTexture {
     VkImage         image = VK_NULL_HANDLE;
     VkDeviceMemory  memory = VK_NULL_HANDLE;
@@ -131,10 +136,14 @@ struct VkProcs {
 struct VkOverlayState {
     std::mutex mutex;
     bool exports_patched = false;
+    bool winevulkan_exports_patched = false;
+    bool exe_iat_patched = false;
+    bool streamline_iat_patched = false;
     bool initialized = false;
     bool failed = false;
     bool imgui_vk_inited = false;
     bool logged_unknown_queue = false;
+    bool logged_init_wait = false;
 
     // Tracked game Vulkan handles
     VkInstance       instance = VK_NULL_HANDLE;
@@ -158,6 +167,7 @@ struct VkOverlayState {
     std::unordered_map<uint64_t, VkDeviceDispatch> device_dispatch;
     std::unordered_map<uint64_t, VkDevice>         queue_devices;
     std::vector<PatchedExport>                     patched_exports;
+    std::vector<PatchedIat>                        patched_iat;
 
     // Real original pointers captured when game resolves functions
     std::atomic<void*> real_gipa{nullptr};
@@ -199,6 +209,74 @@ VkOverlayState g_vk;
 std::atomic<bool> g_vk_active{false};
 std::atomic<bool> g_vk_wrappers_handed_out{false};
 std::once_flag    g_vk_pin_once;
+
+constexpr size_t kMaxTrackedStubs = 64;
+std::atomic<uintptr_t> g_vk_stubs[kMaxTrackedStubs]{};
+std::atomic<size_t>    g_vk_stub_count{0};
+
+std::atomic<bool> g_vk_logged_gipa{false};
+std::atomic<bool> g_vk_logged_create_inst{false};
+std::atomic<bool> g_vk_logged_create_dev{false};
+std::atomic<bool> g_vk_logged_queue{false};
+std::atomic<bool> g_vk_logged_surface{false};
+std::atomic<bool> g_vk_logged_swapchain{false};
+std::atomic<bool> g_vk_logged_present{false};
+
+void track_stub_address(uintptr_t stub) noexcept {
+    const size_t idx = g_vk_stub_count.fetch_add(1, std::memory_order_acq_rel);
+    if (idx < kMaxTrackedStubs) {
+        g_vk_stubs[idx].store(stub, std::memory_order_release);
+    }
+}
+
+bool is_tracked_stub(const void* addr) noexcept {
+    if (!addr) return false;
+    const auto p = reinterpret_cast<uintptr_t>(addr);
+    const size_t count = std::min(g_vk_stub_count.load(std::memory_order_acquire), kMaxTrackedStubs);
+    for (size_t i = 0; i < count; ++i) {
+        const uintptr_t s = g_vk_stubs[i].load(std::memory_order_acquire);
+        if (s != 0 && p >= s && p < s + 16u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct MainHwndSearch {
+    DWORD pid = 0;
+    HWND  best = nullptr;
+    int   best_area = 0;
+};
+
+BOOL CALLBACK enum_process_windows_cb(HWND hwnd, LPARAM lparam) {
+    auto* ctx = reinterpret_cast<MainHwndSearch*>(lparam);
+    DWORD wpid = 0;
+    GetWindowThreadProcessId(hwnd, &wpid);
+    if (wpid != ctx->pid || !IsWindowVisible(hwnd)) return TRUE;
+    if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+    RECT r{};
+    if (!GetClientRect(hwnd, &r)) return TRUE;
+    const int w = r.right - r.left;
+    const int h = r.bottom - r.top;
+    if (w >= 64 && h >= 64 && w * h > ctx->best_area) {
+        ctx->best_area = w * h;
+        ctx->best = hwnd;
+    }
+    return TRUE;
+}
+
+HWND find_process_main_hwnd() noexcept {
+    MainHwndSearch ctx{};
+    ctx.pid = GetCurrentProcessId();
+    EnumWindows(enum_process_windows_cb, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.best;
+}
+
+void store_real_if_null(std::atomic<void*>& slot, void* candidate) noexcept {
+    if (!candidate || is_tracked_stub(candidate)) return;
+    void* expected = nullptr;
+    slot.compare_exchange_strong(expected, candidate, std::memory_order_acq_rel, std::memory_order_acquire);
+}
 
 void pin_self_module_once() noexcept {
     g_vk_wrappers_handed_out.store(true, std::memory_order_release);
@@ -533,7 +611,19 @@ bool create_swapchain_targets_locked() {
 
 bool ensure_initialized_locked(VkQueue queue) {
     if (g_vk.failed || dx12_is_active()) return false;
-    if (!g_vk.instance || !g_vk.phys_dev || !g_vk.device || !g_vk.swapchain || !g_vk.hwnd) return false;
+    if (!g_vk.instance || !g_vk.phys_dev || !g_vk.device || !g_vk.swapchain || !g_vk.hwnd) {
+        if (!g_vk.logged_init_wait) {
+            g_vk.logged_init_wait = true;
+            logger_logf("WARN",
+                        "[OVERLAY] Vulkan init waiting on missing handles: inst=%d phys=%d dev=%d sc=%d hwnd=%d",
+                        g_vk.instance ? 1 : 0,
+                        g_vk.phys_dev ? 1 : 0,
+                        g_vk.device ? 1 : 0,
+                        g_vk.swapchain ? 1 : 0,
+                        g_vk.hwnd ? 1 : 0);
+        }
+        return false;
+    }
     if (g_vk.extent.width < 16 || g_vk.extent.height < 16) return false;
 
     auto qit = g_vk.queue_families.find(handle_key(queue));
@@ -1017,6 +1107,7 @@ bool capture_swapchain_image_locked(
 
 VkResult VKAPI_CALL wrap_create_instance(const VkInstanceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkInstance* out) {
     auto fn = reinterpret_cast<PFN_vkCreateInstance>(g_vk.real_create_instance.load(std::memory_order_acquire));
+    if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
     const VkResult res = fn(ci, alloc, out);
     if (res == VK_SUCCESS && out && *out) {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
@@ -1024,16 +1115,27 @@ VkResult VKAPI_CALL wrap_create_instance(const VkInstanceCreateInfo* ci, const V
         if (ci && ci->pApplicationInfo && ci->pApplicationInfo->apiVersion != 0) {
             g_vk.api_version = ci->pApplicationInfo->apiVersion;
         }
+        if (!g_vk_logged_create_inst.exchange(true, std::memory_order_acq_rel)) {
+            logger_logf("INFO", "[OVERLAY] Vulkan vkCreateInstance captured (inst=0x%llX, api=0x%X)",
+                        static_cast<unsigned long long>(handle_key(*out)),
+                        g_vk.api_version);
+        }
     }
     return res;
 }
 
 VkResult VKAPI_CALL wrap_create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkDevice* out) {
     auto fn = reinterpret_cast<PFN_vkCreateDevice>(g_vk.real_create_device.load(std::memory_order_acquire));
+    if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
     const VkResult res = fn(pd, ci, alloc, out);
     if (res == VK_SUCCESS && out && *out) {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         g_vk.device_phys[handle_key(*out)] = pd;
+        if (!g_vk_logged_create_dev.exchange(true, std::memory_order_acq_rel)) {
+            logger_logf("INFO", "[OVERLAY] Vulkan vkCreateDevice captured (pd=0x%llX, dev=0x%llX)",
+                        static_cast<unsigned long long>(handle_key(pd)),
+                        static_cast<unsigned long long>(handle_key(*out)));
+        }
     }
     return res;
 }
@@ -1074,6 +1176,7 @@ void VKAPI_CALL wrap_get_device_queue(VkDevice dev, uint32_t qfam, uint32_t qidx
         if (it != g_vk.device_dispatch.end()) fn = it->second.get_queue;
     }
     if (!fn) fn = reinterpret_cast<PFN_vkGetDeviceQueue>(g_vk.real_get_device_queue.load(std::memory_order_acquire));
+    if (!fn) return;
     fn(dev, qfam, qidx, out);
     if (out && *out) {
         {
@@ -1082,6 +1185,12 @@ void VKAPI_CALL wrap_get_device_queue(VkDevice dev, uint32_t qfam, uint32_t qidx
         }
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         g_vk.queue_families[handle_key(*out)] = qfam;
+        if (!g_vk_logged_queue.exchange(true, std::memory_order_acq_rel)) {
+            logger_logf("INFO", "[OVERLAY] Vulkan vkGetDeviceQueue captured (dev=0x%llX, queue=0x%llX, qfam=%u)",
+                        static_cast<unsigned long long>(handle_key(dev)),
+                        static_cast<unsigned long long>(handle_key(*out)),
+                        qfam);
+        }
     }
 }
 
@@ -1093,6 +1202,7 @@ void VKAPI_CALL wrap_get_device_queue2(VkDevice dev, const VkDeviceQueueInfo2* i
         if (it != g_vk.device_dispatch.end()) fn = it->second.get_queue2;
     }
     if (!fn) fn = reinterpret_cast<PFN_vkGetDeviceQueue2>(g_vk.real_get_device_queue2.load(std::memory_order_acquire));
+    if (!fn) return;
     fn(dev, info, out);
     if (out && *out && info) {
         {
@@ -1101,15 +1211,30 @@ void VKAPI_CALL wrap_get_device_queue2(VkDevice dev, const VkDeviceQueueInfo2* i
         }
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         g_vk.queue_families[handle_key(*out)] = info->queueFamilyIndex;
+        if (!g_vk_logged_queue.exchange(true, std::memory_order_acq_rel)) {
+            logger_logf("INFO", "[OVERLAY] Vulkan vkGetDeviceQueue2 captured (dev=0x%llX, queue=0x%llX, qfam=%u)",
+                        static_cast<unsigned long long>(handle_key(dev)),
+                        static_cast<unsigned long long>(handle_key(*out)),
+                        info->queueFamilyIndex);
+        }
     }
 }
 
 VkResult VKAPI_CALL wrap_create_win32_surface(VkInstance inst, const VkWin32SurfaceCreateInfoKHR* ci, const VkAllocationCallbacks* alloc, VkSurfaceKHR* out) {
     auto fn = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(g_vk.real_create_win32_surface.load(std::memory_order_acquire));
+    if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
     const VkResult res = fn(inst, ci, alloc, out);
     if (res == VK_SUCCESS && out && *out && ci) {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
+        if (g_vk.instance == VK_NULL_HANDLE && inst != VK_NULL_HANDLE) {
+            g_vk.instance = inst;
+        }
         g_vk.surface_hwnds[nd_handle_key(*out)] = ci->hwnd;
+        if (!g_vk_logged_surface.exchange(true, std::memory_order_acq_rel)) {
+            logger_logf("INFO", "[OVERLAY] Vulkan vkCreateWin32SurfaceKHR captured (surf=0x%llX, hwnd=0x%llX)",
+                        static_cast<unsigned long long>(nd_handle_key(*out)),
+                        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(ci->hwnd)));
+        }
     }
     return res;
 }
@@ -1131,6 +1256,7 @@ VkResult VKAPI_CALL wrap_create_swapchain(VkDevice dev, const VkSwapchainCreateI
         if (it != g_vk.device_dispatch.end()) fn = it->second.create_swapchain;
     }
     if (!fn) fn = reinterpret_cast<PFN_vkCreateSwapchainKHR>(g_vk.real_create_swapchain.load(std::memory_order_acquire));
+    if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
     VkSwapchainCreateInfoKHR patched{};
     const VkSwapchainCreateInfoKHR* use_ci = ci;
     if (ci) {
@@ -1176,6 +1302,7 @@ VkResult VKAPI_CALL wrap_create_swapchain(VkDevice dev, const VkSwapchainCreateI
         if (pit != g_vk.device_phys.end()) g_vk.phys_dev = pit->second;
         auto sit = g_vk.surface_hwnds.find(nd_handle_key(use_ci->surface));
         if (sit != g_vk.surface_hwnds.end()) g_vk.hwnd = sit->second;
+        if (!g_vk.hwnd) g_vk.hwnd = find_process_main_hwnd();
         g_vk.swapchain = *out;
         g_vk.format = use_ci->imageFormat;
         g_vk.extent = use_ci->imageExtent;
@@ -1183,6 +1310,19 @@ VkResult VKAPI_CALL wrap_create_swapchain(VkDevice dev, const VkSwapchainCreateI
         g_vk.swapchain_usage = use_ci->imageUsage;
         g_vk.swapchain_devices[nd_handle_key(*out)] = dev;
         g_vk.failed = false;
+        g_vk.logged_init_wait = false;
+        if (!g_vk_logged_swapchain.exchange(true, std::memory_order_acq_rel)) {
+            logger_logf("INFO",
+                        "[OVERLAY] Vulkan vkCreateSwapchainKHR captured (dev=0x%llX, sc=0x%llX, %ux%u, fmt=%d, hwnd=0x%llX, pd=0x%llX, inst=0x%llX)",
+                        static_cast<unsigned long long>(handle_key(dev)),
+                        static_cast<unsigned long long>(nd_handle_key(*out)),
+                        g_vk.extent.width,
+                        g_vk.extent.height,
+                        static_cast<int>(g_vk.format),
+                        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_vk.hwnd)),
+                        static_cast<unsigned long long>(handle_key(g_vk.phys_dev)),
+                        static_cast<unsigned long long>(handle_key(g_vk.instance)));
+        }
     }
     return res;
 }
@@ -1217,6 +1357,12 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
         }
     }
     if (!fn) fn = reinterpret_cast<PFN_vkQueuePresentKHR>(g_vk.real_queue_present.load(std::memory_order_acquire));
+    if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!g_vk_logged_present.exchange(true, std::memory_order_acq_rel)) {
+        logger_logf("INFO", "[OVERLAY] Vulkan vkQueuePresentKHR first hit (queue=0x%llX, scCount=%u)",
+                    static_cast<unsigned long long>(handle_key(queue)),
+                    info ? info->swapchainCount : 0u);
+    }
     auto& rt = OverlayRuntime::instance();
     if (!info || info->swapchainCount == 0 || !rt.is_enabled() || dx12_is_active()) {
         return fn(queue, info);
@@ -1346,20 +1492,42 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
 PFN_vkVoidFunction VKAPI_CALL wrap_gdpa(VkDevice dev, const char* name);
 PFN_vkVoidFunction VKAPI_CALL wrap_gipa(VkInstance inst, const char* name);
 
+bool is_our_wrapper(const void* addr) noexcept {
+    if (!addr) return false;
+    return addr == reinterpret_cast<const void*>(&wrap_gipa) ||
+           addr == reinterpret_cast<const void*>(&wrap_gdpa) ||
+           addr == reinterpret_cast<const void*>(&wrap_create_instance) ||
+           addr == reinterpret_cast<const void*>(&wrap_create_device) ||
+           addr == reinterpret_cast<const void*>(&wrap_destroy_device) ||
+           addr == reinterpret_cast<const void*>(&wrap_get_device_queue) ||
+           addr == reinterpret_cast<const void*>(&wrap_get_device_queue2) ||
+           addr == reinterpret_cast<const void*>(&wrap_create_win32_surface) ||
+           addr == reinterpret_cast<const void*>(&wrap_destroy_surface) ||
+           addr == reinterpret_cast<const void*>(&wrap_create_swapchain) ||
+           addr == reinterpret_cast<const void*>(&wrap_destroy_swapchain) ||
+           addr == reinterpret_cast<const void*>(&wrap_queue_present) ||
+           is_tracked_stub(addr);
+}
+
 PFN_vkVoidFunction maybe_wrap(VkDevice dev, const char* name, PFN_vkVoidFunction real) {
     if (!name || !real) return real;
-    auto bind = [real](std::atomic<void*>& slot, PFN_vkVoidFunction wrapper) -> PFN_vkVoidFunction {
-        slot.store(reinterpret_cast<void*>(real), std::memory_order_release);
+    const bool real_is_ours = is_our_wrapper(reinterpret_cast<const void*>(real));
+    auto bind = [real, real_is_ours](std::atomic<void*>& slot, PFN_vkVoidFunction wrapper) -> PFN_vkVoidFunction {
+        if (!real_is_ours) {
+            slot.store(reinterpret_cast<void*>(real), std::memory_order_release);
+        }
         pin_self_module_once();
         return wrapper;
     };
-    auto bind_dev = [dev, real](auto member_ptr, std::atomic<void*>& fallback, PFN_vkVoidFunction wrapper) -> PFN_vkVoidFunction {
-        if (dev != VK_NULL_HANDLE) {
-            std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
-            g_vk.device_dispatch[handle_key(dev)].*member_ptr =
-                reinterpret_cast<std::remove_reference_t<decltype(g_vk.device_dispatch[0].*member_ptr)>>(real);
-        } else {
-            fallback.store(reinterpret_cast<void*>(real), std::memory_order_release);
+    auto bind_dev = [dev, real, real_is_ours](auto member_ptr, std::atomic<void*>& fallback, PFN_vkVoidFunction wrapper) -> PFN_vkVoidFunction {
+        if (!real_is_ours) {
+            if (dev != VK_NULL_HANDLE) {
+                std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+                g_vk.device_dispatch[handle_key(dev)].*member_ptr =
+                    reinterpret_cast<std::remove_reference_t<decltype(g_vk.device_dispatch[0].*member_ptr)>>(real);
+            } else {
+                fallback.store(reinterpret_cast<void*>(real), std::memory_order_release);
+            }
         }
         pin_self_module_once();
         return wrapper;
@@ -1372,7 +1540,9 @@ PFN_vkVoidFunction maybe_wrap(VkDevice dev, const char* name, PFN_vkVoidFunction
     if (std::strcmp(name, "vkCreateWin32SurfaceKHR") == 0) return bind(g_vk.real_create_win32_surface, reinterpret_cast<PFN_vkVoidFunction>(&wrap_create_win32_surface));
     if (std::strcmp(name, "vkDestroySurfaceKHR") == 0) return bind(g_vk.real_destroy_surface, reinterpret_cast<PFN_vkVoidFunction>(&wrap_destroy_surface));
     if (std::strcmp(name, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") == 0) {
-        g_vk.real_surface_caps.store(reinterpret_cast<void*>(real), std::memory_order_release);
+        if (!real_is_ours) {
+            g_vk.real_surface_caps.store(reinterpret_cast<void*>(real), std::memory_order_release);
+        }
         return real;
     }
     if (std::strcmp(name, "vkCreateSwapchainKHR") == 0) return bind_dev(&VkDeviceDispatch::create_swapchain, g_vk.real_create_swapchain, reinterpret_cast<PFN_vkVoidFunction>(&wrap_create_swapchain));
@@ -1387,8 +1557,21 @@ PFN_vkVoidFunction maybe_wrap(VkDevice dev, const char* name, PFN_vkVoidFunction
 }
 
 PFN_vkVoidFunction VKAPI_CALL wrap_gipa(VkInstance inst, const char* name) {
+    if (inst != VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lock(g_vk.mutex);
+        if (g_vk.instance == VK_NULL_HANDLE) {
+            g_vk.instance = inst;
+        }
+    }
     auto fn = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_vk.real_gipa.load(std::memory_order_acquire));
-    return fn ? maybe_wrap(VK_NULL_HANDLE, name, fn(inst, name)) : nullptr;
+    PFN_vkVoidFunction res = fn ? maybe_wrap(VK_NULL_HANDLE, name, fn(inst, name)) : nullptr;
+    if (res && name && is_our_wrapper(reinterpret_cast<const void*>(res)) &&
+        !g_vk_logged_gipa.exchange(true, std::memory_order_acq_rel)) {
+        logger_logf("INFO", "[OVERLAY] Vulkan wrap_gipa active (inst=0x%llX, first=%s)",
+                    static_cast<unsigned long long>(handle_key(inst)),
+                    name);
+    }
+    return res;
 }
 
 PFN_vkVoidFunction VKAPI_CALL wrap_gdpa(VkDevice dev, const char* name) {
@@ -1458,6 +1641,10 @@ void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
             logger_logf("INFO", "[OVERLAY] Vulkan forwarder %s -> 0x%llX", fwd.c_str(), static_cast<unsigned long long>(original));
         }
 
+        if (is_our_wrapper(reinterpret_cast<const void*>(original))) {
+            return nullptr;
+        }
+
         const uintptr_t stub = alloc_near_stub_above(base, reinterpret_cast<uintptr_t>(replacement));
         if (!stub || stub <= base || (stub - base) > 0xFFFFFFFFull) return nullptr;
         const auto rva = static_cast<uint32_t>(stub - base);
@@ -1467,6 +1654,8 @@ void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
             VirtualFree(reinterpret_cast<void*>(stub), 0, MEM_RELEASE);
             return nullptr;
         }
+        // Record stub before publishing the RVA so concurrent resolvers recognize it immediately.
+        track_stub_address(stub);
         *slot = rva;
         DWORD ignored = 0;
         VirtualProtect(slot, sizeof(uint32_t), old_prot, &ignored);
@@ -1478,35 +1667,174 @@ void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
     return nullptr;
 }
 
+struct VkHookSpec {
+    const char*        name;
+    void*              wrapper;
+    std::atomic<void*>* real_slot;
+};
+
+const std::vector<VkHookSpec>& vk_hook_specs() {
+    static const std::vector<VkHookSpec> specs = {
+        {"vkGetInstanceProcAddr", reinterpret_cast<void*>(&wrap_gipa),                 &g_vk.real_gipa},
+        {"vkGetDeviceProcAddr",   reinterpret_cast<void*>(&wrap_gdpa),                 &g_vk.real_gdpa},
+        {"vkCreateInstance",      reinterpret_cast<void*>(&wrap_create_instance),      &g_vk.real_create_instance},
+        {"vkCreateDevice",        reinterpret_cast<void*>(&wrap_create_device),        &g_vk.real_create_device},
+        {"vkDestroyDevice",       reinterpret_cast<void*>(&wrap_destroy_device),       &g_vk.real_destroy_device},
+        {"vkGetDeviceQueue",      reinterpret_cast<void*>(&wrap_get_device_queue),     &g_vk.real_get_device_queue},
+        {"vkGetDeviceQueue2",     reinterpret_cast<void*>(&wrap_get_device_queue2),    &g_vk.real_get_device_queue2},
+        {"vkCreateWin32SurfaceKHR", reinterpret_cast<void*>(&wrap_create_win32_surface), &g_vk.real_create_win32_surface},
+        {"vkDestroySurfaceKHR",   reinterpret_cast<void*>(&wrap_destroy_surface),      &g_vk.real_destroy_surface},
+        {"vkCreateSwapchainKHR",  reinterpret_cast<void*>(&wrap_create_swapchain),     &g_vk.real_create_swapchain},
+        {"vkDestroySwapchainKHR", reinterpret_cast<void*>(&wrap_destroy_swapchain),    &g_vk.real_destroy_swapchain},
+        {"vkQueuePresentKHR",     reinterpret_cast<void*>(&wrap_queue_present),        &g_vk.real_queue_present},
+    };
+    return specs;
+}
+
+size_t patch_all_vulkan_exports(HMODULE mod, const char* label) {
+    size_t count = 0;
+    for (const auto& spec : vk_hook_specs()) {
+        if (void* orig = patch_pe_export(mod, spec.name, spec.wrapper)) {
+            if (!is_our_wrapper(orig)) {
+                store_real_if_null(*spec.real_slot, orig);
+            }
+            ++count;
+        }
+    }
+    if (count > 0) {
+        logger_logf("INFO", "[OVERLAY] Vulkan PE export-table hooks armed (%s base=0x%llX, exports=%zu)",
+                    label,
+                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mod)),
+                    count);
+    }
+    return count;
+}
+
+bool eq_ignore_case(const char* a, const char* b) noexcept {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        const char ca = (*a >= 'A' && *a <= 'Z') ? static_cast<char>(*a + ('a' - 'A')) : *a;
+        const char cb = (*b >= 'A' && *b <= 'Z') ? static_cast<char>(*b + ('a' - 'A')) : *b;
+        if (ca != cb) return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+size_t patch_module_vulkan_iat(HMODULE mod, const char* label) {
+    if (!mod) return 0;
+    const auto base = reinterpret_cast<uintptr_t>(mod);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<size_t>(dos->e_lfanew));
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (dir.VirtualAddress == 0 || dir.Size == 0) return 0;
+
+    size_t patched = 0;
+    const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
+    for (; desc->Name != 0; ++desc) {
+        const auto* dll_name = reinterpret_cast<const char*>(base + desc->Name);
+        if (!eq_ignore_case(dll_name, "vulkan-1.dll") && !eq_ignore_case(dll_name, "winevulkan.dll")) {
+            continue;
+        }
+        const uint32_t orig_rva = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
+        if (orig_rva == 0 || desc->FirstThunk == 0) continue;
+        const auto* int_thunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + orig_rva);
+        auto* iat_thunk = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->FirstThunk);
+        for (; int_thunk->u1.AddressOfData != 0; ++int_thunk, ++iat_thunk) {
+            if (IMAGE_SNAP_BY_ORDINAL64(int_thunk->u1.Ordinal)) continue;
+            const auto* ibn = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + int_thunk->u1.AddressOfData);
+            const auto* fn_name = reinterpret_cast<const char*>(ibn->Name);
+            for (const auto& spec : vk_hook_specs()) {
+                if (std::strcmp(fn_name, spec.name) != 0) continue;
+                auto** slot = reinterpret_cast<void**>(&iat_thunk->u1.Function);
+                void* cur = *slot;
+                if (is_our_wrapper(cur)) break;
+                DWORD old_prot = 0;
+                if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_prot)) {
+                    store_real_if_null(*spec.real_slot, cur);
+                    *slot = spec.wrapper;
+                    DWORD ignored = 0;
+                    VirtualProtect(slot, sizeof(void*), old_prot, &ignored);
+                    pin_self_module_once();
+                    g_vk.patched_iat.push_back(PatchedIat{slot, cur});
+                    ++patched;
+                }
+                break;
+            }
+        }
+    }
+    if (patched > 0) {
+        logger_logf("INFO", "[OVERLAY] Vulkan IAT hooks armed (%s, entries=%zu)", label, patched);
+    }
+    return patched;
+}
+
 } // namespace
 
 bool vulkan_try_install_hooks() {
     std::lock_guard<std::mutex> lock(g_vk.mutex);
-    if (g_vk.exports_patched) return true;
 
-    // Load vulkan-1.dll proactively only if present on system (harmless when PoE chooses DX12).
-    HMODULE mod = GetModuleHandleW(L"vulkan-1.dll");
-    if (!mod) {
-        mod = LoadLibraryW(L"vulkan-1.dll");
+    if (!g_vk.exports_patched) {
+        // Load vulkan-1.dll proactively only if present on system (harmless when PoE chooses DX12).
+        HMODULE mod = GetModuleHandleW(L"vulkan-1.dll");
+        if (!mod) {
+            mod = LoadLibraryW(L"vulkan-1.dll");
+        }
+        if (!mod) return false;
+
+        if (void* caps = reinterpret_cast<void*>(GetProcAddress(mod, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))) {
+            store_real_if_null(g_vk.real_surface_caps, caps);
+        }
+
+        const size_t n = patch_all_vulkan_exports(mod, "vulkan-1.dll");
+        if (n == 0 || g_vk.real_gipa.load(std::memory_order_acquire) == nullptr) {
+            return false;
+        }
+        g_vk.exports_patched = true;
     }
-    if (!mod) return false;
 
-    void* orig_gipa = patch_pe_export(mod, "vkGetInstanceProcAddr", reinterpret_cast<void*>(&wrap_gipa));
-    if (!orig_gipa) return false;
-    g_vk.real_gipa.store(orig_gipa, std::memory_order_release);
-
-    if (void* orig_gdpa = patch_pe_export(mod, "vkGetDeviceProcAddr", reinterpret_cast<void*>(&wrap_gdpa))) {
-        g_vk.real_gdpa.store(orig_gdpa, std::memory_order_release);
+    // Patch winevulkan.dll exports too (after vulkan-1.dll captured the true originals) so direct
+    // GetProcAddress(winevulkan.dll, ...) calls are also intercepted without double-hooking.
+    if (!g_vk.winevulkan_exports_patched) {
+        if (HMODULE wv = GetModuleHandleW(L"winevulkan.dll")) {
+            patch_all_vulkan_exports(wv, "winevulkan.dll");
+            g_vk.winevulkan_exports_patched = true;
+        }
     }
 
-    g_vk.exports_patched = true;
-    logger_logf("INFO", "[OVERLAY] Vulkan PE export-table hooks armed (vulkan-1.dll base=0x%llX)",
-                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mod)));
-    return true;
+    if (!g_vk.exe_iat_patched) {
+        patch_module_vulkan_iat(GetModuleHandleW(nullptr), "Game.exe");
+        g_vk.exe_iat_patched = true;
+    }
+
+    if (!g_vk.streamline_iat_patched) {
+        if (HMODULE sl = GetModuleHandleW(L"sl.interposer.dll")) {
+            logger_logf("INFO", "[OVERLAY] Detected NVIDIA Streamline sl.interposer.dll (base=0x%llX)",
+                        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(sl)));
+            patch_module_vulkan_iat(sl, "sl.interposer.dll");
+            g_vk.streamline_iat_patched = true;
+        }
+    }
+
+    return g_vk.exports_patched;
 }
 
 void vulkan_shutdown() {
     std::lock_guard<std::mutex> lock(g_vk.mutex);
+    for (const auto& iat : g_vk.patched_iat) {
+        if (iat.slot) {
+            DWORD old_prot = 0;
+            if (VirtualProtect(iat.slot, sizeof(void*), PAGE_READWRITE, &old_prot)) {
+                *iat.slot = iat.orig;
+                DWORD ignored = 0;
+                VirtualProtect(iat.slot, sizeof(void*), old_prot, &ignored);
+            }
+        }
+    }
+    g_vk.patched_iat.clear();
     for (const auto& pe : g_vk.patched_exports) {
         if (pe.slot) {
             DWORD old_prot = 0;
@@ -1520,7 +1848,18 @@ void vulkan_shutdown() {
     }
     g_vk.patched_exports.clear();
     g_vk.exports_patched = false;
+    g_vk.winevulkan_exports_patched = false;
+    g_vk.exe_iat_patched = false;
+    g_vk.streamline_iat_patched = false;
     g_vk.logged_unknown_queue = false;
+    g_vk.logged_init_wait = false;
+    g_vk_logged_gipa.store(false, std::memory_order_release);
+    g_vk_logged_create_inst.store(false, std::memory_order_release);
+    g_vk_logged_create_dev.store(false, std::memory_order_release);
+    g_vk_logged_queue.store(false, std::memory_order_release);
+    g_vk_logged_surface.store(false, std::memory_order_release);
+    g_vk_logged_swapchain.store(false, std::memory_order_release);
+    g_vk_logged_present.store(false, std::memory_order_release);
     teardown_device_locked(false);
     g_vk.device = VK_NULL_HANDLE;
     g_vk.phys_dev = VK_NULL_HANDLE;
