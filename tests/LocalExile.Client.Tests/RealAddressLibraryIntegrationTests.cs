@@ -202,6 +202,59 @@ public sealed class RealAddressLibraryIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData(NmBuildId.Build3293c327984, "3.29.3c", Sha3293cBuild327984, 327984)]
+    [InlineData(NmBuildId.Build3293c328126, "3.29.3c", Sha3293cBuild328126, 328126)]
+    [InlineData(NmBuildId.Build3293d328228, "3.29.3d", Sha3293dBuild328228, 328228)]
+    public void HostLoadsTheExactBuildForStockAndPatchedExecutables(NmBuildId id, string version, string sha, int number)
+    {
+        string directory = FindAddressesDirectory();
+        foreach (string executableSha in new[] { sha, new string('f', 64) })
+        {
+            var loaded = NativeEntryPoint.LoadAddressLibraryFromDirectory(directory, version, id, 0, executableSha);
+            Assert.NotNull(loaded);
+            Assert.Equal(number, Assert.Single(loaded.KnownBuilds).BuildNumber);
+            Assert.All(loaded.Entries, entry => Assert.True(entry.IsVerified));
+        }
+    }
+
+    [Fact]
+    public void HostRejectsAmbiguousOrWrongHotfixTablesAndHonorsCustomExactHashes()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("lece-hotfix-catalog-");
+        try
+        {
+            var release = new { buildNumber = 327984, executableSha256 = Sha3293cBuild327984 };
+            var hotfix = new { buildNumber = 328126, executableSha256 = Sha3293cBuild328126 };
+            void Write(string name, object[] builds) =>
+                File.WriteAllText(Path.Combine(directory.FullName, name), System.Text.Json.JsonSerializer.Serialize(new { gameVersion = "3.29.3c", builds }));
+            JsonAddressLibrary? Load(string sha) => NativeEntryPoint.LoadAddressLibraryFromDirectory(
+                directory.FullName, "3.29.3c", NmBuildId.Build3293c328126, 0, sha);
+
+            Write("3.29.3c.json", [release, hotfix]); // Legacy combined file claims both stock hashes.
+            Write("3.29.3c-328126.json", [release]); // Wrong table under the expected filename.
+            Assert.Null(Load(Sha3293cBuild328126));
+            Assert.Null(Load(new string('f', 64)));
+
+            string patchedSha = new('f', 64);
+            Write("custom.json", [new { buildNumber = 328126, executableSha256 = patchedSha }]);
+            Write("3.29.3c-328126.json", [hotfix]);
+            var custom = Load(patchedSha);
+            Assert.NotNull(custom);
+            Assert.Equal(patchedSha, Assert.Single(custom.KnownBuilds).ExecutableSha256);
+
+            File.WriteAllText(Path.Combine(directory.FullName, "3.29.3c-328126.json"), """{"builds":[42]}""");
+            var warnings = new List<string>();
+            Assert.Null(NativeEntryPoint.LoadAddressLibraryFromDirectory(directory.FullName, "3.29.3c",
+                NmBuildId.Build3293c328126, 0, null, (_, _, message) => warnings.Add(message)));
+            Assert.Contains("3.29.3c-328126.json", Assert.Single(warnings), StringComparison.Ordinal);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static string FindAddressesDirectory()
     {
         string? dir = AppContext.BaseDirectory;
