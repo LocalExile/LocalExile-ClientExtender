@@ -2061,6 +2061,8 @@ internal sealed class TrackedNetChannel(INetChannel inner, ClientModLoader loade
         {
             inner.HandshakeCompleted -= wrapped;
         }
+
+        (inner as IDisposable)?.Dispose();
     }
 }
 

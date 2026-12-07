@@ -156,21 +156,30 @@ public sealed class ModSettingsService : IModSettingsService
     /// <inheritdoc/>
     public T Load<T>() where T : new()
     {
-        string mergedJson;
+        string? mergedJson = null;
+        bool schemaInferred = false;
         lock (_gate)
         {
             if (_schema is null)
             {
-                TryInferSchemaFromTypeLocked<T>();
+                schemaInferred = TryInferSchemaFromTypeLocked<T>();
             }
 
             Dictionary<string, object?> merged = BuildMergedMapLocked();
-            if (merged.Count == 0)
+            if (merged.Count > 0)
             {
-                return new T();
+                mergedJson = SerializeRawMapToJson(merged, indented: false);
             }
+        }
 
-            mergedJson = SerializeRawMapToJson(merged, indented: false);
+        if (schemaInferred)
+        {
+            _onSchemaAvailable?.Invoke();
+        }
+
+        if (mergedJson is null)
+        {
+            return new T();
         }
 
         try
@@ -192,15 +201,21 @@ public sealed class ModSettingsService : IModSettingsService
         string json = CollectibleJsonCodec.Serialize(settings, CollectibleJsonOptions.Indented);
         Dictionary<string, object?> parsed = ParseRawObjectMap(json);
 
+        bool schemaInferred = false;
         lock (_gate)
         {
             if (_schema is null)
             {
-                TryInferSchemaFromTypeLocked(settings.GetType(), settings);
+                schemaInferred = TryInferSchemaFromTypeLocked(settings.GetType(), settings);
             }
 
             _userOverrides = parsed;
             WriteAtomicFile(UserSettingsPath, json);
+        }
+
+        if (schemaInferred)
+        {
+            _onSchemaAvailable?.Invoke();
         }
 
         Changed?.Invoke();
@@ -554,10 +569,10 @@ public sealed class ModSettingsService : IModSettingsService
         }
     }
 
-    private void TryInferSchemaFromTypeLocked<T>() where T : new() =>
+    private bool TryInferSchemaFromTypeLocked<T>() where T : new() =>
         TryInferSchemaFromTypeLocked(typeof(T), new T());
 
-    private void TryInferSchemaFromTypeLocked(Type settingsType, object? sample)
+    private bool TryInferSchemaFromTypeLocked(Type settingsType, object? sample)
     {
         // IMPORTANT: Extract pure string/primitive ModSettingField records without retaining ANY Type/PropertyInfo references
         // so collectible AssemblyLoadContext unloading is never pinned!
@@ -569,13 +584,13 @@ public sealed class ModSettingsService : IModSettingsService
             }
             catch
             {
-                return;
+                return false;
             }
         }
 
         if (sample is null)
         {
-            return;
+            return false;
         }
 
         var fields = new List<ModSettingField>();
@@ -648,8 +663,10 @@ public sealed class ModSettingsService : IModSettingsService
         {
             _defaults = defaults;
             _schema = new ModSettingsSchema(ModId, ModId, fields, SerializeRawMapToJson(defaults, indented: false));
-            _onSchemaAvailable?.Invoke();
+            return true;
         }
+
+        return false;
     }
 
     private void LoadUserOverridesFromDisk()

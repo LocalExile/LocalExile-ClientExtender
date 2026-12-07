@@ -1178,7 +1178,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         float Z,
         float BaseVolume,
         float MaxDistance,
-        float LastAppliedVolume);
+        float LastAppliedVolume,
+        bool IsNative3d);
+
+    private static float ComputeNativeMinDistance(float maxDistance) =>
+        MathF.Min(10f, maxDistance * 0.1f);
 
     private readonly HashSet<int> _activeChannels = [];
     private readonly Dictionary<int, SpatialChannelState> _spatialChannels = [];
@@ -1240,18 +1244,23 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         ValidateSpatialParams(x, y, z, maxDistance);
 
         float baseVolume = Math.Clamp(float.IsNaN(volume) ? 0f : volume, 0f, 1f);
-        float attenuated = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
         bool isFmodEvent = !pathOrEvent.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
 
         int handle = 0;
+        bool isNative3d = false;
         if (!isFmodEvent)
         {
-            handle = bridge.PlayAudio3d(pathOrEvent, x, y, z, attenuated, minDistance: 10f, maxDistance, loop);
+            PushNativeListener3d();
+            float minDist = ComputeNativeMinDistance(maxDistance);
+            handle = bridge.PlayAudio3d(pathOrEvent, x, y, z, baseVolume, minDist, maxDistance, loop);
+            isNative3d = handle > 0;
         }
 
-        if (handle <= 0)
+        float initialVolume = baseVolume;
+        if (!isNative3d)
         {
-            handle = bridge.PlayAudio(pathOrEvent, isFmodEvent, attenuated, loop);
+            initialVolume = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
+            handle = bridge.PlayAudio(pathOrEvent, isFmodEvent, initialVolume, loop);
         }
 
         if (handle > 0)
@@ -1259,7 +1268,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             lock (_gate)
             {
                 _activeChannels.Add(handle);
-                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated);
+                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, initialVolume, isNative3d);
             }
         }
 
@@ -1277,21 +1286,41 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         }
 
         float baseVolume;
+        bool isNative3d;
         lock (_gate)
         {
-            baseVolume = _spatialChannels.TryGetValue(handle, out SpatialChannelState? existing)
-                ? existing.BaseVolume
-                : 1.0f;
+            if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? existing))
+            {
+                baseVolume = existing.BaseVolume;
+                isNative3d = existing.IsNative3d;
+            }
+            else
+            {
+                baseVolume = 1.0f;
+                isNative3d = false;
+            }
+        }
+
+        if (isNative3d)
+        {
+            lock (_gate)
+            {
+                _activeChannels.Add(handle);
+                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, baseVolume, IsNative3d: true);
+            }
+
+            PushNativeListener3d();
+            bridge.SetAudioChannel3d(handle, x, y, z, ComputeNativeMinDistance(maxDistance), maxDistance);
+            return;
         }
 
         float attenuated = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
         lock (_gate)
         {
             _activeChannels.Add(handle);
-            _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated);
+            _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated, IsNative3d: false);
         }
 
-        bridge.SetAudioChannel3d(handle, x, y, z, minDistance: 10f, maxDistance);
         bridge.SetAudioVolume(handle, attenuated);
     }
 
@@ -1307,6 +1336,20 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
         if (spatial is not null)
         {
+            if (spatial.IsNative3d)
+            {
+                lock (_gate)
+                {
+                    if (_spatialChannels.ContainsKey(channelHandle))
+                    {
+                        _spatialChannels[channelHandle] = spatial with { BaseVolume = clamped, LastAppliedVolume = clamped };
+                    }
+                }
+
+                bridge.SetAudioVolume(channelHandle, clamped);
+                return;
+            }
+
             float attenuated = ComputeAttenuatedVolume(spatial.X, spatial.Y, spatial.Z, clamped, spatial.MaxDistance);
             lock (_gate)
             {
@@ -1365,6 +1408,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             {
                 ended ??= [];
                 ended.Add(handle);
+                continue;
+            }
+
+            if (state.IsNative3d)
+            {
                 continue;
             }
 

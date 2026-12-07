@@ -381,16 +381,50 @@ public sealed class DatTableService : IDatTableService
             }
 
             ReadOnlySpan<byte> row = _fixedRows.AsSpan(rowIndex * RowStride, RowStride);
-            if (!col.IsInterval || col.Size < 8)
+            if (col.IsArray)
             {
-                int single = BinaryPrimitives.ReadInt32LittleEndian(row.Slice(col.Offset, Math.Min(4, col.Size)));
-                return (single, single);
+                return (0, 0);
             }
 
-            int min = BinaryPrimitives.ReadInt32LittleEndian(row.Slice(col.Offset, 4));
-            int max = BinaryPrimitives.ReadInt32LittleEndian(row.Slice(col.Offset + 4, 4));
-            return (min, max);
+            if (col.IsInterval)
+            {
+                if (col.Size >= 8 && col.Type is DatColumnType.I32 or DatColumnType.U32 or DatColumnType.EnumRow)
+                {
+                    int min = BinaryPrimitives.ReadInt32LittleEndian(row.Slice(col.Offset, 4));
+                    int max = BinaryPrimitives.ReadInt32LittleEndian(row.Slice(col.Offset + 4, 4));
+                    return (min, max);
+                }
+
+                int elemSize = col.Size / 2;
+                if (elemSize > 0 && col.Offset + (elemSize * 2) <= RowStride)
+                {
+                    int min = ConvertScalarToInt32(ReadScalarValue(row, col.Type, col.Offset));
+                    int max = ConvertScalarToInt32(ReadScalarValue(row, col.Type, col.Offset + elemSize));
+                    return (min, max);
+                }
+
+                return (0, 0);
+            }
+
+            int single = ConvertScalarToInt32(ReadScalarValue(row, col.Type, col.Offset));
+            return (single, single);
         }
+
+        private static int ConvertScalarToInt32(object? value) => value switch
+        {
+            int i => i,
+            uint u => unchecked((int)u),
+            short s => s,
+            ushort us => us,
+            sbyte sb => sb,
+            byte b => b,
+            bool bl => bl ? 1 : 0,
+            long l => unchecked((int)l),
+            ulong ul => unchecked((int)ul),
+            float f => (int)f,
+            double d => (int)d,
+            _ => 0,
+        };
 
         private object? ReadScalarValue(ReadOnlySpan<byte> row, DatColumnType type, int offset) => type switch
         {

@@ -1131,6 +1131,7 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         _systemSubs.Clear();
+        (_systemChannel as IDisposable)?.Dispose();
         _frameSub.Dispose();
         Interlocked.Exchange(ref _hotReloadWatcherHandle, null)?.Dispose();
         Interlocked.Exchange(ref _builtInModSettingsTabHandle, null)?.Dispose();

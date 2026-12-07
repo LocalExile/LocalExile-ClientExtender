@@ -1263,11 +1263,21 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public void SetAudioVolume(int channelHandle, float volume)
     {
+        float clamped = Math.Clamp(volume, 0f, 1f);
         lock (_gate)
         {
             if (_audioChannels.TryGetValue(channelHandle, out var entry))
             {
-                _audioChannels[channelHandle] = entry with { Volume = Math.Clamp(volume, 0f, 1f) };
+                if (_simAudio3d.TryGetValue(channelHandle, out var s3d))
+                {
+                    _simAudio3d[channelHandle] = s3d with { BaseVolume = clamped };
+                    float effVol = ComputeSimulated3dAttenuationLocked(clamped, s3d.X, s3d.Y, s3d.Z, s3d.MinDist, s3d.MaxDist);
+                    _audioChannels[channelHandle] = entry with { Volume = effVol };
+                }
+                else
+                {
+                    _audioChannels[channelHandle] = entry with { Volume = clamped };
+                }
             }
         }
     }
@@ -1314,6 +1324,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             {
                 _audioChannels[channelHandle] = entry with { Active = false };
             }
+
+            _simAudio3d.Remove(channelHandle);
         }
     }
 

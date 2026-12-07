@@ -473,6 +473,37 @@ public sealed class Phase7Abi090AndGameState160Tests
         Assert.Equal(0, gx);
         Assert.Equal(0, gy);
 
+        // Infinite reversed-Z projection ([1, 0], where ndcZ = 0 maps to infinity with W == 0):
+        // Left-handed infinite reversed-Z: z_clip = near, w_clip = z_view => ndcZ = near / z_view.
+        float f = 1f / MathF.Tan(MathF.PI / 8f);
+        float near = 10f;
+        var infRevZProj = new Matrix4x4(
+            f / (16f / 9f), 0f, 0f, 0f,
+            0f, f, 0f, 0f,
+            0f, 0f, 0f, 1f,
+            0f, 0f, near, 0f);
+        Matrix4x4 revVp = view * infRevZProj;
+        bridge.SimulatedCameraState = bridge.SimulatedCameraState with
+        {
+            ViewProjectionMatrix =
+            [
+                revVp.M11, revVp.M12, revVp.M13, revVp.M14,
+                revVp.M21, revVp.M22, revVp.M23, revVp.M24,
+                revVp.M31, revVp.M32, revVp.M33, revVp.M34,
+                revVp.M41, revVp.M42, revVp.M43, revVp.M44,
+            ],
+        };
+
+        Assert.True(runtime.Camera.TryScreenToWorld(960f, 540f, out WorldPosition3D revHit, out int revGx, out int revGy));
+        Assert.InRange(revHit.X, -0.5f, 0.5f);
+        Assert.InRange(revHit.Y, -0.5f, 0.5f);
+        Assert.InRange(revHit.Z, -0.5f, 0.5f);
+        Assert.Equal(0, revGx);
+        Assert.Equal(0, revGy);
+
+        // Ray angled above the horizon intersects planeZ=0 behind the camera -> must return false.
+        Assert.False(runtime.Camera.TryScreenToWorld(960f, -5000f, out _, out _, out _));
+
         // Extended camera overrides
         runtime.Camera.SetOverrides(new CameraOverrides(ZRotationRadians: 0.75f, OffsetX: 10f, DisableShake: true));
         Assert.Equal(0.75f, bridge.LastCameraOverrides?.ZRotationRadians);

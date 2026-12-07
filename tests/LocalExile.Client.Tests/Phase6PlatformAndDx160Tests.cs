@@ -1267,4 +1267,115 @@ public sealed class Phase6PlatformAndDx160Tests
         modType.CreateType();
         ab.Save(outputPath);
     }
+
+    private sealed class ImmutableNullAndJsonCtorDto
+    {
+        public ImmutableArray<int> Items { get; set; }
+        public string Tag { get; set; } = string.Empty;
+        public bool UsedJsonConstructor { get; }
+
+        public ImmutableNullAndJsonCtorDto()
+        {
+            UsedJsonConstructor = false;
+        }
+
+        [JsonConstructor]
+        public ImmutableNullAndJsonCtorDto(ImmutableArray<int> items, string tag)
+        {
+            Items = items;
+            Tag = tag;
+            UsedJsonConstructor = true;
+        }
+    }
+
+    private sealed class RpcCleanupTestMod : IClientMod
+    {
+        public Task<string>? PendingRpc { get; private set; }
+
+        public void Load(IClientContext context)
+        {
+            PendingRpc = context.Net.RequestAsync<string, string>("ping", timeout: TimeSpan.FromSeconds(30));
+        }
+    }
+
+    private sealed class ReentrantSchemaSettings
+    {
+        public bool Enabled { get; set; } = true;
+        public int Threshold { get; set; } = 42;
+    }
+
+    [Fact]
+    public async Task Regression64_ImmutableArrayNullJsonConstructorRpcUnloadDatSmallColsAndSettingsLockHygiene()
+    {
+        // 1. CollectibleJsonCodec: null ImmutableArray<T> returns ImmutableArray<T>.Empty (no NRE)
+        //    AND explicit [JsonConstructor] takes precedence over a parameterless constructor!
+        ImmutableNullAndJsonCtorDto? dto = CollectibleJsonCodec.Deserialize<ImmutableNullAndJsonCtorDto>(
+            """{"items": null, "tag": "alpha"}""");
+        Assert.NotNull(dto);
+        Assert.True(dto!.UsedJsonConstructor);
+        Assert.True(dto.Items.IsEmpty);
+        Assert.Equal("alpha", dto.Tag);
+
+        // 2. ClientNetChannel RPC subscriptions (__rpc_resp:*) and in-flight RPCs clean up cleanly on mod unload!
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        var rpcMod = new RpcCleanupTestMod();
+        runtime.Loader.LoadInProcessMod(new ClientModManifest("rpc-cleanup-mod", "RPC Cleanup", "1.0.0"), rpcMod);
+
+        Assert.NotNull(rpcMod.PendingRpc);
+        Assert.True(runtime.Router.GetSubscriptionCount("rpc-cleanup-mod", "__rpc_resp:") > 0);
+
+        await runtime.Loader.UnloadModAsync("rpc-cleanup-mod");
+        Assert.Equal(0, runtime.Router.GetSubscriptionCount("rpc-cleanup-mod", "__rpc_resp:"));
+        await Assert.ThrowsAsync<TaskCanceledException>(async () => await rpcMod.PendingRpc!);
+
+        // 3. DatTableService.TryReadInt32Interval handles < 4-byte columns (e.g., 1B Bool) without ArgumentOutOfRangeException!
+        DatTableSchemaInfo? statsSchema = runtime.DatTables.GetSchema("Stats");
+        Assert.NotNull(statsSchema);
+        DatColumnInfo boolCol = Assert.Single(statsSchema!.Columns.Where(c => !c.IsArray && !c.IsInterval && c.Size == 1).Take(1));
+        byte[] datBytes = new byte[4 + statsSchema.RowStride + 8];
+        BitConverter.GetBytes(1u).CopyTo(datBytes, 0); // 1 row
+        datBytes[4 + boolCol.Offset] = 1;
+        for (int i = 0; i < 8; i++) datBytes[4 + statsSchema.RowStride + i] = 0xBB; // 0xBB sentinel
+
+        using IDisposable datReg = runtime.FileOverlayService.RegisterVirtualFile("Data/Stats.datc64", datBytes);
+        IDatTable? statsTable = runtime.DatTables.GetTable("Stats");
+        Assert.NotNull(statsTable);
+        Assert.Equal((1, 1), statsTable!.Rows[0].GetInt32Interval(boolCol.Name));
+
+        // 4. ModSettingsService invokes onSchemaAvailable OUTSIDE _gate (re-entering from another thread cannot deadlock!).
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"lece-settings-lock-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ModSettingsService? svc = null;
+            bool callbackRan = false;
+            bool crossThreadReadOk = false;
+            svc = new ModSettingsService(
+                "lock-hygiene-mod",
+                "Lock Hygiene",
+                tempRoot,
+                Path.Combine(tempRoot, ".data"),
+                onSchemaAvailable: () =>
+                {
+                    callbackRan = true;
+                    // Acquire _gate on a worker thread and wait synchronously: would deadlock if _gate were held!
+                    Task t = Task.Run(() =>
+                    {
+                        ModSettingsSchema? s = svc!.Schema;
+                        crossThreadReadOk = s is not null && s.Fields.Count == 2;
+                    });
+                    Assert.True(t.Wait(TimeSpan.FromSeconds(5)), "Deadlock detected: onSchemaAvailable was invoked while holding _gate.");
+                });
+
+            ReentrantSchemaSettings loaded = svc.Load<ReentrantSchemaSettings>();
+            Assert.True(loaded.Enabled);
+            Assert.True(callbackRan);
+            Assert.True(crossThreadReadOk);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

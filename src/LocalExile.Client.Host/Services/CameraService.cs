@@ -175,16 +175,31 @@ public sealed class CameraService : ICameraService, IDisposable
         float ndcX = ((2.0f * screenX) / cam.ViewportWidth) - 1.0f;
         float ndcY = 1.0f - ((2.0f * screenY) / cam.ViewportHeight);
 
-        Vector4 nearClip = Vector4.Transform(new Vector4(ndcX, ndcY, 0.0f, 1.0f), invVp);
-        Vector4 farClip = Vector4.Transform(new Vector4(ndcX, ndcY, 1.0f, 1.0f), invVp);
-        if (MathF.Abs(nearClip.W) < 1e-6f || MathF.Abs(farClip.W) < 1e-6f)
+        // Unproject interior NDC depths (0.25 and 0.75) so standard Z [0,1], OpenGL [-1,1],
+        // and infinite reversed-Z [1,0] (where ndcZ = 0 maps to infinity with W = 0) all yield
+        // finite, well-conditioned world points.
+        Vector4 clipA = Vector4.Transform(new Vector4(ndcX, ndcY, 0.25f, 1.0f), invVp);
+        Vector4 clipB = Vector4.Transform(new Vector4(ndcX, ndcY, 0.75f, 1.0f), invVp);
+        if (MathF.Abs(clipA.W) < 1e-6f || MathF.Abs(clipB.W) < 1e-6f)
         {
             return false;
         }
 
-        Vector3 nearWorld = new(nearClip.X / nearClip.W, nearClip.Y / nearClip.W, nearClip.Z / nearClip.W);
-        Vector3 farWorld = new(farClip.X / farClip.W, farClip.Y / farClip.W, farClip.Z / farClip.W);
-        Vector3 dir = farWorld - nearWorld;
+        Vector3 worldA = new(clipA.X / clipA.W, clipA.Y / clipA.W, clipA.Z / clipA.W);
+        Vector3 worldB = new(clipB.X / clipB.W, clipB.Y / clipB.W, clipB.Z / clipB.W);
+        Vector3 camPos = new(cam.Position.X, cam.Position.Y, cam.Position.Z);
+        Vector3 camTarget = new(cam.Target.X, cam.Target.Y, cam.Target.Z);
+        Vector3 camFwd = camTarget - camPos;
+        bool hasCamFwd = camFwd.LengthSquared() > 1e-6f;
+
+        Vector3 rayOrigin = worldA;
+        Vector3 dir = worldB - worldA;
+        if (hasCamFwd && Vector3.Dot(dir, camFwd) < 0f)
+        {
+            // Reversed-Z projection maps larger NDC Z closer to the camera; orient ray forward.
+            rayOrigin = worldB;
+            dir = worldA - worldB;
+        }
 
         float planeZ = _bridge.GetLocalPlayerEntity()?.Position.Z ?? cam.Target.Z;
         if (MathF.Abs(dir.Z) < 1e-6f)
@@ -192,23 +207,32 @@ public sealed class CameraService : ICameraService, IDisposable
             return false;
         }
 
-        float t = (planeZ - nearWorld.Z) / dir.Z;
-        if (t < 0f || !float.IsFinite(t))
+        float t = (planeZ - rayOrigin.Z) / dir.Z;
+        if (!float.IsFinite(t))
         {
             return false;
         }
 
-        Vector3 hit = nearWorld + (dir * t);
+        Vector3 hit = rayOrigin + (dir * t);
+        if (hasCamFwd ? Vector3.Dot(hit - camPos, camFwd) <= 0f : t < 0f)
+        {
+            return false;
+        }
+
         // Refine elevation against live terrain heightmap when available (up to 2 iterations).
         if (_bridge.TryGetTerrainHeight(hit.X, hit.Y, isGridCoords: false, out float terrainZ) && float.IsFinite(terrainZ))
         {
-            float t2 = (terrainZ - nearWorld.Z) / dir.Z;
-            if (t2 >= 0f && float.IsFinite(t2))
+            float t2 = (terrainZ - rayOrigin.Z) / dir.Z;
+            if (float.IsFinite(t2))
             {
-                hit = nearWorld + (dir * t2);
-                if (_bridge.TryGetTerrainHeight(hit.X, hit.Y, isGridCoords: false, out float refinedZ) && float.IsFinite(refinedZ))
+                Vector3 candidate = rayOrigin + (dir * t2);
+                if (hasCamFwd ? Vector3.Dot(candidate - camPos, camFwd) > 0f : t2 >= 0f)
                 {
-                    hit.Z = refinedZ;
+                    hit = candidate;
+                    if (_bridge.TryGetTerrainHeight(hit.X, hit.Y, isGridCoords: false, out float refinedZ) && float.IsFinite(refinedZ))
+                    {
+                        hit.Z = refinedZ;
+                    }
                 }
             }
         }

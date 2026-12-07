@@ -232,9 +232,11 @@ public static class CollectibleJsonCodec
 
         ConstructorInfo[] ctors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
         ConstructorInfo? jsonCtor = ctors.FirstOrDefault(c => c.GetCustomAttribute<JsonConstructorAttribute>() is not null);
-        ConstructorInfo? parameterless = ctors.FirstOrDefault(c => c.GetParameters().Length == 0);
-        ConstructorInfo? preferredParam = jsonCtor is not null && jsonCtor.GetParameters().Length > 0
-            ? jsonCtor
+        ConstructorInfo? parameterless = jsonCtor is not null
+            ? (jsonCtor.GetParameters().Length == 0 ? jsonCtor : null)
+            : ctors.FirstOrDefault(c => c.GetParameters().Length == 0);
+        ConstructorInfo? preferredParam = jsonCtor is not null
+            ? (jsonCtor.GetParameters().Length > 0 ? jsonCtor : null)
             : ctors.Where(c => c.GetParameters().Length > 0)
                    .OrderByDescending(c => c.GetParameters().Length)
                    .FirstOrDefault();
@@ -269,7 +271,7 @@ public static class CollectibleJsonCodec
         {
             Properties = [.. propMetas],
             WritableByName = writableByName,
-            ParameterlessCtor = jsonCtor is not null && jsonCtor.GetParameters().Length == 0 ? jsonCtor : parameterless,
+            ParameterlessCtor = parameterless,
             PreferredParameterizedCtor = preferredParam,
             PreferredCtorParameters = paramMetas,
             TypeUseStringEnum = typeStringEnum,
@@ -1030,8 +1032,8 @@ public static class CollectibleJsonCodec
 
     private static object CreateEmptyImmutableArray(Type elemType)
     {
-        PropertyInfo emptyProp = typeof(ImmutableArray<>).MakeGenericType(elemType).GetProperty("Empty")!;
-        return emptyProp.GetValue(null)!;
+        FieldInfo emptyField = typeof(ImmutableArray<>).MakeGenericType(elemType).GetField("Empty", BindingFlags.Public | BindingFlags.Static)!;
+        return emptyField.GetValue(null)!;
     }
 
     private static object ReadComplexObject(JsonElement element, Type targetType, TypeReflectionMetadata meta, CollectibleJsonOptions options)

@@ -240,6 +240,28 @@ public sealed class ClientChannelRouter : IDisposable
     public INetChannel CreateChannel(string channelId, Action<string, Action>? faultGuard = null) =>
         new ClientNetChannel(this, _bridge, _opcodes, channelId, faultGuard);
 
+    internal int GetSubscriptionCount(string channelId, string? messageTypePrefix = null)
+    {
+        lock (_gate)
+        {
+            int count = 0;
+            foreach (KeyValuePair<(string Channel, string MessageType), List<Action<ModEnvelope>>> kvp in _typedHandlers)
+            {
+                if (!string.Equals(kvp.Key.Channel, channelId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (messageTypePrefix is null || kvp.Key.MessageType.StartsWith(messageTypePrefix, StringComparison.Ordinal))
+                {
+                    count += kvp.Value.Count;
+                }
+            }
+
+            return count;
+        }
+    }
+
     internal void SendTyped<T>(string channelId, T payload, string? messageType)
     {
         long seq = Interlocked.Increment(ref _sequence);
@@ -308,16 +330,17 @@ internal sealed class ClientNetChannel(
     INativeBridge bridge,
     IOpcodeRegistry opcodes,
     string channelId,
-    Action<string, Action>? faultGuard) : INetChannel
+    Action<string, Action>? faultGuard) : INetChannel, IDisposable
 {
     private const string RpcRequestPrefix = "__rpc_req:";
     private const string RpcResponsePrefix = "__rpc_resp:";
     private static readonly TimeSpan DefaultRpcTimeout = TimeSpan.FromSeconds(10);
 
-    private readonly ConcurrentDictionary<string, Action<string>> _pendingRpcs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (Action<string> OnResponse, Action Cancel)> _pendingRpcs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IDisposable> _rpcRespSubs = new(StringComparer.Ordinal);
     private readonly Lock _rpcGate = new();
     private long _rpcCounter;
+    private bool _disposed;
 
     public string ChannelId => channelId;
 
@@ -397,6 +420,8 @@ internal sealed class ClientNetChannel(
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+
         string reqType = typeof(TReq).Name;
         string respType = typeof(TResp).Name;
         string respMsgType = RpcResponsePrefix + respType;
@@ -405,7 +430,7 @@ internal sealed class ClientNetChannel(
         string corrId = $"{channelId}-{Interlocked.Increment(ref _rpcCounter)}-{Guid.NewGuid():N}";
         var tcs = new TaskCompletionSource<TResp>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        _pendingRpcs[corrId] = rawEnvJson =>
+        Action<string> onResponse = rawEnvJson =>
         {
             try
             {
@@ -438,6 +463,13 @@ internal sealed class ClientNetChannel(
                 tcs.TrySetException(ex);
             }
         };
+
+        _pendingRpcs[corrId] = (onResponse, () => tcs.TrySetCanceled());
+        if (Volatile.Read(ref _disposed))
+        {
+            _pendingRpcs.TryRemove(corrId, out _);
+            throw new ObjectDisposedException(nameof(ClientNetChannel));
+        }
 
         // Wire format matching ServerBridge 1.6.0 (#11):
         // MessageType = "__rpc_req:" + reqType, JSON {"correlationId","requestType","responseType","payload":<TReq>}
@@ -544,6 +576,7 @@ internal sealed class ClientNetChannel(
     {
         lock (_rpcGate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_rpcRespSubs.ContainsKey(respMsgType))
             {
                 return;
@@ -565,12 +598,41 @@ internal sealed class ClientNetChannel(
                     return;
                 }
 
-                if (!string.IsNullOrEmpty(corrId) && _pendingRpcs.TryRemove(corrId, out Action<string>? callback))
+                if (!string.IsNullOrEmpty(corrId) && _pendingRpcs.TryRemove(corrId, out var pending))
                 {
-                    callback(env.PayloadJson);
+                    pending.OnResponse(env.PayloadJson);
                 }
             });
             _rpcRespSubs[respMsgType] = sub;
+        }
+    }
+
+    public void Dispose()
+    {
+        IDisposable[] subs;
+        lock (_rpcGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _disposed, true);
+            subs = [.. _rpcRespSubs.Values];
+            _rpcRespSubs.Clear();
+        }
+
+        foreach (IDisposable sub in subs)
+        {
+            try { sub.Dispose(); } catch { }
+        }
+
+        foreach (string key in _pendingRpcs.Keys.ToArray())
+        {
+            if (_pendingRpcs.TryRemove(key, out var pending))
+            {
+                try { pending.Cancel(); } catch { }
+            }
         }
     }
 

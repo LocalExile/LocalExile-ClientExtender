@@ -8,7 +8,7 @@ public sealed partial class SimulatedNativeBridge
     private readonly Dictionary<string, uint> _simOffsets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (long IntValue, string? StringValue, bool IsString)> _simConstants = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, (nuint Size, nuint Alignment, ushort Tag)> _simGameAllocs = [];
-    private readonly Dictionary<int, (float X, float Y, float Z, float MinDist, float MaxDist)> _simAudio3d = [];
+    private readonly Dictionary<int, (float X, float Y, float Z, float MinDist, float MaxDist, float BaseVolume)> _simAudio3d = [];
     private readonly Dictionary<uint, InventoryInfo> _simInventoryInfos = [];
     private readonly Dictionary<uint, List<HoveredItemInfo>> _simInventoryItems = [];
     private readonly Dictionary<nint, ItemExtraInfo> _simItemExtras = [];
@@ -521,26 +521,48 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop)
     {
-        int ch = PlayAudio(virtualOrDiskPath, isFmodEvent: false, volume, loop);
-        lock (_gate)
+        if (string.IsNullOrWhiteSpace(virtualOrDiskPath) ||
+            !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || !float.IsFinite(volume) ||
+            !float.IsFinite(minDistance) || !float.IsFinite(maxDistance) ||
+            minDistance < 0f || maxDistance < 0f ||
+            (maxDistance > 0f && minDistance > 0f && maxDistance <= minDistance))
         {
-            _simAudio3d[ch] = (x, y, z, minDistance, maxDistance);
+            return 0;
         }
 
-        return ch;
+        float baseVol = Math.Clamp(volume, 0f, 1f);
+        lock (_gate)
+        {
+            float effVol = ComputeSimulated3dAttenuationLocked(baseVol, x, y, z, minDistance, maxDistance);
+            int ch = _nextAudioChannel++;
+            _audioChannels[ch] = (virtualOrDiskPath, false, effVol, loop, true);
+            _simAudio3d[ch] = (x, y, z, minDistance, maxDistance, baseVol);
+            return ch;
+        }
     }
 
     /// <inheritdoc/>
     public bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance)
     {
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) ||
+            !float.IsFinite(minDistance) || !float.IsFinite(maxDistance) ||
+            minDistance < 0f || maxDistance < 0f ||
+            (maxDistance > 0f && minDistance > 0f && maxDistance <= minDistance))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
-            if (!_audioChannels.ContainsKey(channelHandle))
+            if (!_audioChannels.TryGetValue(channelHandle, out var entry))
             {
                 return false;
             }
 
-            _simAudio3d[channelHandle] = (x, y, z, minDistance, maxDistance);
+            float baseVol = _simAudio3d.TryGetValue(channelHandle, out var existing) ? existing.BaseVolume : entry.Volume;
+            _simAudio3d[channelHandle] = (x, y, z, minDistance, maxDistance, baseVol);
+            float effVol = ComputeSimulated3dAttenuationLocked(baseVol, x, y, z, minDistance, maxDistance);
+            _audioChannels[channelHandle] = entry with { Volume = effVol };
             return true;
         }
     }
@@ -548,8 +570,55 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public bool SetAudioListener3d(float posX, float posY, float posZ, float fwdX, float fwdY, float fwdZ, float upX, float upY, float upZ)
     {
-        LastAudioListener3d = (posX, posY, posZ, fwdX, fwdY, fwdZ, upX, upY, upZ);
+        lock (_gate)
+        {
+            LastAudioListener3d = (posX, posY, posZ, fwdX, fwdY, fwdZ, upX, upY, upZ);
+            foreach (KeyValuePair<int, (float X, float Y, float Z, float MinDist, float MaxDist, float BaseVolume)> kvp in _simAudio3d)
+            {
+                if (_audioChannels.TryGetValue(kvp.Key, out var entry) && entry.Active)
+                {
+                    var s = kvp.Value;
+                    float effVol = ComputeSimulated3dAttenuationLocked(s.BaseVolume, s.X, s.Y, s.Z, s.MinDist, s.MaxDist);
+                    _audioChannels[kvp.Key] = entry with { Volume = effVol };
+                }
+            }
+        }
+
         return true;
+    }
+
+    private float ComputeSimulated3dAttenuationLocked(
+        float baseVolume,
+        float srcX, float srcY, float srcZ,
+        float minDistance, float maxDistance)
+    {
+        float vol = Math.Clamp(baseVolume, 0f, 1f);
+        if (vol <= 0f)
+        {
+            return 0f;
+        }
+
+        float mn = float.IsFinite(minDistance) && minDistance > 0f ? minDistance : 100f;
+        float mx = float.IsFinite(maxDistance) && maxDistance > mn ? maxDistance : (mn * 10f);
+        float lx = LastAudioListener3d?.PosX ?? 0f;
+        float ly = LastAudioListener3d?.PosY ?? 0f;
+        float lz = LastAudioListener3d?.PosZ ?? 0f;
+        float dx = srcX - lx;
+        float dy = srcY - ly;
+        float dz = srcZ - lz;
+        float dist = MathF.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+        if (!float.IsFinite(dist) || dist <= mn)
+        {
+            return vol;
+        }
+
+        if (dist >= mx)
+        {
+            return 0f;
+        }
+
+        float t = (dist - mn) / (mx - mn);
+        return Math.Clamp(vol * (1f - t), 0f, 1f);
     }
 
     /// <inheritdoc/>
