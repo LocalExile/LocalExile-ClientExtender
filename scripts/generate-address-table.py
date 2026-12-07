@@ -80,10 +80,20 @@ def validate_against_schema(doc: dict[str, Any], schema: dict[str, Any], path: P
     name_re = re.compile(sym_schema["properties"]["name"]["pattern"])
     hex_re = re.compile(sym_schema["properties"]["rva"]["pattern"])
     bytes_re = re.compile(sym_schema["properties"]["expectedBytes"]["pattern"])
-    sha_re = re.compile(schema["properties"]["builds"]["items"]["properties"]["executableSha256"]["pattern"])
+    build_props = schema["properties"]["builds"]["items"]["properties"]
+    sha_re = re.compile(build_props["executableSha256"]["pattern"])
+    ts_re = re.compile(build_props["peTimeDateStamp"]["pattern"])
+    app_rva_re = re.compile(build_props["appGlobalRva"]["pattern"])
+    build_req = set(schema["properties"]["builds"]["items"]["required"])
+    build_allowed = set(build_props.keys())
 
     seen_builds: set[int] = set()
     for b in doc["builds"]:
+        bk = set(b.keys())
+        if build_req - bk:
+            raise ValueError(f"{path}: build {b.get('buildNumber')} missing keys {sorted(build_req - bk)}")
+        if bk - build_allowed:
+            raise ValueError(f"{path}: build {b.get('buildNumber')} unexpected keys {sorted(bk - build_allowed)}")
         bn = b["buildNumber"]
         if bn in seen_builds:
             raise ValueError(f"{path}: duplicate buildNumber {bn}")
@@ -92,6 +102,10 @@ def validate_against_schema(doc: dict[str, Any], schema: dict[str, Any], path: P
             raise ValueError(f"{path}: unknown buildNumber {bn} (not mapped to nm_build_id_t)")
         if not sha_re.match(b["executableSha256"]):
             raise ValueError(f"{path}: invalid executableSha256 for build {bn}")
+        if b.get("peTimeDateStamp") is not None and not ts_re.match(b["peTimeDateStamp"]):
+            raise ValueError(f"{path}: invalid peTimeDateStamp for build {bn}")
+        if b.get("appGlobalRva") is not None and not app_rva_re.match(b["appGlobalRva"]):
+            raise ValueError(f"{path}: invalid appGlobalRva for build {bn}")
 
     seen_syms: set[str] = set()
     for s in doc["symbols"]:
@@ -173,11 +187,15 @@ def format_offset_row(off: dict[str, Any]) -> str:
 def generate_cpp(doc_3d: dict[str, Any], doc_c: dict[str, Any]) -> str:
     builds: list[dict[str, Any]] = []
     for b in doc_c["builds"] + doc_3d["builds"]:
+        ts_raw = b.get("peTimeDateStamp")
+        app_raw = b.get("appGlobalRva")
         builds.append({
             "enum": BUILD_ID_MAP[b["buildNumber"]],
             "version": doc_c["gameVersion"] if b in doc_c["builds"] else doc_3d["gameVersion"],
             "sha256": b["executableSha256"].lower(),
             "build_number": b["buildNumber"],
+            "pe_time_date_stamp": int(ts_raw, 16) if ts_raw else 0,
+            "app_global_rva": int(app_raw, 16) if app_raw else 0,
         })
     builds.sort(key=lambda x: x["build_number"])
 
@@ -198,6 +216,7 @@ def generate_cpp(doc_3d: dict[str, Any], doc_c: dict[str, Any]) -> str:
         "#include <array>",
         "#include <cctype>",
         "#include <cstring>",
+        "#include <limits>",
         "#include <mutex>",
         "#include <unordered_map>",
         "",
@@ -209,7 +228,8 @@ def generate_cpp(doc_3d: dict[str, Any], doc_c: dict[str, Any]) -> str:
     ]
     for b in builds:
         lines.append(
-            f'    {{{b["enum"]}, {c_escape(b["version"])}, {c_escape(b["sha256"])}, {b["build_number"]}}},'
+            f'    {{{b["enum"]}, {c_escape(b["version"])}, {c_escape(b["sha256"])}, {b["build_number"]}, '
+            f'0x{b["pe_time_date_stamp"]:08x}u, 0x{b["app_global_rva"]:07x}ull}},'
         )
     lines.extend([
         "}};",
@@ -267,6 +287,70 @@ def generate_cpp(doc_3d: dict[str, Any], doc_c: dict[str, Any]) -> str:
         "            return b.build_id;",
         "        }",
         "    }",
+        "    return NM_BUILD_UNKNOWN;",
+        "}",
+        "",
+        "bool decode_rip_relative_target_rva(",
+        "    uint64_t       instr_rva,",
+        "    const uint8_t* bytes,",
+        "    size_t         len,",
+        "    uint64_t&      out_target_rva) {",
+        "    out_target_rva = 0;",
+        "    if (!bytes || len < 7u || instr_rva > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 7u) {",
+        "        return false;",
+        "    }",
+        "    const uint32_t raw_disp =",
+        "        static_cast<uint32_t>(bytes[3]) |",
+        "        (static_cast<uint32_t>(bytes[4]) << 8) |",
+        "        (static_cast<uint32_t>(bytes[5]) << 16) |",
+        "        (static_cast<uint32_t>(bytes[6]) << 24);",
+        "    int32_t disp32 = 0;",
+        "    std::memcpy(&disp32, &raw_disp, sizeof(disp32));",
+        "    const int64_t target = static_cast<int64_t>(instr_rva + 7u) + static_cast<int64_t>(disp32);",
+        "    if (target < 0) {",
+        "        return false;",
+        "    }",
+        "    out_target_rva = static_cast<uint64_t>(target);",
+        "    return true;",
+        "}",
+        "",
+        "nm_build_id_t identify_build_by_signature(",
+        "    uint32_t     pe_time_date_stamp,",
+        "    uint64_t     app_global_rva,",
+        "    bool         core_signatures_ok,",
+        "    const char** out_match_source) {",
+        '    auto set_src = [&](const char* s) { if (out_match_source) *out_match_source = s; };',
+        "    if (!core_signatures_ok) {",
+        '        set_src("none");',
+        "        return NM_BUILD_UNKNOWN;",
+        "    }",
+        "    if (pe_time_date_stamp != 0u) {",
+        "        for (const auto& b : kKnownBuilds) {",
+        "            if (b.pe_time_date_stamp != pe_time_date_stamp) {",
+        "                continue;",
+        "            }",
+        "            if (b.app_global_rva != 0ull && app_global_rva != b.app_global_rva) {",
+        '                set_src("signature-timestamp-mismatch");',
+        "                return NM_BUILD_UNKNOWN;",
+        "            }",
+        "            switch (b.build_id) {",
+        "                case NM_BUILD_3_29_3C_327984:",
+        '                    set_src("signature-match-3.29.3c-327984");',
+        "                    break;",
+        "                case NM_BUILD_3_29_3C_328126:",
+        '                    set_src("signature-match-3.29.3c-328126");',
+        "                    break;",
+        "                case NM_BUILD_3_29_3D_328228:",
+        '                    set_src("signature-match-3.29.3d");',
+        "                    break;",
+        "                default:",
+        '                    set_src("signature-match");',
+        "                    break;",
+        "            }",
+        "            return b.build_id;",
+        "        }",
+        "    }",
+        '    set_src("signature-unknown-timestamp");',
         "    return NM_BUILD_UNKNOWN;",
         "}",
         "",

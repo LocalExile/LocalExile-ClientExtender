@@ -1,3 +1,4 @@
+using LocalExile.Client.Host;
 using LocalExile.Client.Host.Addresses;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Addresses;
@@ -161,6 +162,32 @@ public sealed class RealAddressLibraryIntegrationTests
         Assert.Equal(ClientBuildId.Build3293c, lib3cHotfix!.Build);
 
         Assert.Null(unknown);
+    }
+
+    [Fact]
+    public void ResolveAddressLibraryFilePath_DoesNotFallBackTo3293dFor3293c()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "lece-addr-fallback-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string file3d = Path.Combine(tempDir, "3.29.3d.json");
+            File.WriteAllText(file3d, "{}");
+
+            Assert.Equal(file3d, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3d"));
+            Assert.Equal(file3d, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "synthetic"));
+            Assert.Null(NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c"));
+            Assert.Null(NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "unknown"));
+
+            string file3c = Path.Combine(tempDir, "3.29.3c.json");
+            File.WriteAllText(file3c, "{}");
+            Assert.Equal(file3c, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     private static string FindAddressesDirectory()

@@ -321,13 +321,8 @@ public static class NativeEntryPoint
                 }
             }
 
-            string versionFile = Path.Combine(dir, $"{bridge.BuildVersion}.json");
-            if (!File.Exists(versionFile))
-            {
-                versionFile = Path.Combine(dir, "3.29.3d.json");
-            }
-
-            if (File.Exists(versionFile))
+            string? versionFile = ResolveAddressLibraryFilePath(dir, bridge.BuildVersion);
+            if (versionFile is not null)
             {
                 try
                 {
@@ -343,6 +338,30 @@ public static class NativeEntryPoint
         }
 
         log("INFO", "addresses", "No external JSON address library found; using embedded shim symbol table.");
+        return null;
+    }
+
+    internal static string? ResolveAddressLibraryFilePath(string directory, string? buildVersion)
+    {
+        if (!string.IsNullOrWhiteSpace(buildVersion))
+        {
+            string exact = Path.Combine(directory, $"{buildVersion}.json");
+            if (File.Exists(exact))
+            {
+                return exact;
+            }
+        }
+
+        // Never cross-load 3.29.3d.json for another real game build such as 3.29.3c.
+        if (string.Equals(buildVersion, "synthetic", StringComparison.OrdinalIgnoreCase))
+        {
+            string synth = Path.Combine(directory, "3.29.3d.json");
+            if (File.Exists(synth))
+            {
+                return synth;
+            }
+        }
+
         return null;
     }
 

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Text;
 using LocalExile.Client.Patcher;
 using Xunit;
 
@@ -17,16 +19,22 @@ public sealed class AddressLibraryTests
         Assert.NotNull(doc3d);
         Assert.NotNull(doc3c);
 
-        // Verified SHA-256 build hashes from LocalExile ClientBuilds.cs / Waypoint ClientLocator.cs
+        // Verified SHA-256 build hashes, PE TimeDateStamps, and app_global_ref target RVAs
         Assert.Single(doc3d!.Builds);
         Assert.Equal("e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", doc3d.Builds[0].ExecutableSha256);
         Assert.Equal(328228, doc3d.Builds[0].BuildNumber);
+        Assert.Equal(0x6af26d5eu, doc3d.Builds[0].PeTimeDateStampValue);
+        Assert.Equal(0x45d6fe8UL, doc3d.Builds[0].AppGlobalRvaValue);
 
         Assert.Equal(2, doc3c!.Builds.Count);
         Assert.Contains(doc3c.Builds, b => b.BuildNumber == 327984 &&
-            b.ExecutableSha256 == "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c");
+            b.ExecutableSha256 == "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c" &&
+            b.PeTimeDateStampValue == 0x6aed1652u &&
+            b.AppGlobalRvaValue == 0x45d6fd8UL);
         Assert.Contains(doc3c.Builds, b => b.BuildNumber == 328126 &&
-            b.ExecutableSha256 == "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf");
+            b.ExecutableSha256 == "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf" &&
+            b.PeTimeDateStampValue == 0x6af1219eu &&
+            b.AppGlobalRvaValue == 0x45d6fd8UL);
 
         // All required categories must be covered
         string[] requiredCategories =
@@ -81,5 +89,118 @@ public sealed class AddressLibraryTests
         var hnc3c = doc3c.Symbols.Single(s => s.Name == "network.hnc_mask");
         Assert.Equal(0x2feaeb0UL, hnc3d.RvaValue);
         Assert.Equal(0x2feaed0UL, hnc3c.RvaValue);
+    }
+
+    [Theory]
+    [InlineData(0x6aed1652u, 0x45d6fd8UL, "3.29.3c")] // patched 3.29.3c release (327984)
+    [InlineData(0x6af1219eu, 0x45d6fd8UL, "3.29.3c")] // patched 3.29.3c hotfix (328126)
+    [InlineData(0x6af26d5eu, 0x45d6fe8UL, "3.29.3d")] // patched 3.29.3d release (328228)
+    [InlineData(0x6af26d5eu, 0x45d6fd8UL, null)]      // conflicting timestamp vs app_global_rva
+    [InlineData(0x6aed1652u, 0x45d6fe8UL, null)]      // conflicting timestamp vs app_global_rva
+    [InlineData(0x6b000000u, 0x45d6fe8UL, null)]      // unknown future build timestamp
+    [InlineData(0u,          0x45d6fe8UL, null)]      // zeroed timestamp
+    public void MatchByVerifiedCodeSignatures_DistinguishesPatched3293cAnd3293d(
+        uint timeDateStamp,
+        ulong appGlobalTargetRva,
+        string? expectedVersion)
+    {
+        string? dir = AddressLibraryCatalog.LocateDefaultDirectory();
+        Assert.NotNull(dir);
+        var catalog = AddressLibraryCatalog.LoadFromDirectory(dir!);
+        var doc3d = catalog.GetByGameVersion("3.29.3d")!;
+
+        byte[] peBytes = BuildSparseAnchorPe(doc3d, timeDateStamp, appGlobalTargetRva);
+        var image = Pe32PlusImage.Parse(peBytes);
+        Assert.Equal(timeDateStamp, image.TimeDateStamp);
+
+        var matched = catalog.MatchByVerifiedCodeSignatures(image);
+        Assert.Equal(expectedVersion, matched?.GameVersion);
+    }
+
+    private static byte[] BuildSparseAnchorPe(AddressLibraryDocument doc3d, uint timeDateStamp, ulong appGlobalTargetRva)
+    {
+        string[] anchorNames =
+        [
+            "frame.state_stack_pass_a",
+            "frame.state_stack_pass_a_hook",
+            "network.app_global_ref",
+            "ui.control_load",
+            "files.text_stream_open",
+            "allocator.alloc",
+            "runtime.wstring_assign",
+        ];
+
+        // Group anchors by 4 KiB page so all shared code signatures fit in a compact sparse PE32+.
+        var pages = new SortedDictionary<uint, List<(uint OffsetInPage, byte[] Bytes)>>();
+        foreach (string name in anchorNames)
+        {
+            var sym = doc3d.Symbols.Single(s => s.Name == name);
+            uint rva = (uint)sym.RvaValue!.Value;
+            uint pageRva = rva & ~0xFFFu;
+            byte[] data = ParseConcreteBytes(sym.ExpectedBytes!);
+            if (name == "network.app_global_ref")
+            {
+                int disp = checked((int)((long)appGlobalTargetRva - (long)(rva + 7UL)));
+                BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(3, 4), disp);
+            }
+            if (!pages.TryGetValue(pageRva, out var list))
+                pages[pageRva] = list = [];
+            list.Add((rva - pageRva, data));
+        }
+
+        const int peOffset = 0x80;
+        const int optSize = 0xF0;
+        const int sizeOfHeaders = 0x400;
+        const int rawPageSize = 0x1000;
+        byte[] img = new byte[sizeOfHeaders + pages.Count * rawPageSize];
+
+        BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(0, 2), Pe32PlusImage.DosMagic);
+        BinaryPrimitives.WriteInt32LittleEndian(img.AsSpan(0x3C, 4), peOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(peOffset, 4), Pe32PlusImage.PeSignature);
+
+        int fileHdr = peOffset + 4;
+        BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(fileHdr + 0, 2), Pe32PlusImage.MachineAmd64);
+        BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(fileHdr + 2, 2), (ushort)pages.Count);
+        BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(fileHdr + 4, 4), timeDateStamp);
+        BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(fileHdr + 16, 2), optSize);
+
+        int opt = peOffset + 24;
+        BinaryPrimitives.WriteUInt16LittleEndian(img.AsSpan(opt + 0, 2), Pe32PlusImage.Pe32PlusMagic);
+        BinaryPrimitives.WriteUInt64LittleEndian(img.AsSpan(opt + 24, 8), 0x140000000UL);
+        BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(opt + 32, 4), 0x1000);
+        BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(opt + 36, 4), 0x200);
+        BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(opt + 56, 4), pages.Keys.Max() + 0x1000u);
+        BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(opt + 60, 4), sizeOfHeaders);
+        BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(opt + 108, 4), 16);
+
+        int secTable = opt + optSize;
+        int idx = 0;
+        foreach (var (pageRva, entries) in pages)
+        {
+            int rawOff = sizeOfHeaders + idx * rawPageSize;
+            int sh = secTable + idx * Pe32PlusImage.SectionHeaderSize;
+            Encoding.ASCII.GetBytes($".p{idx}").CopyTo(img, sh);
+            BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(sh + 8, 4), rawPageSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(sh + 12, 4), pageRva);
+            BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(sh + 16, 4), rawPageSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(sh + 20, 4), (uint)rawOff);
+            BinaryPrimitives.WriteUInt32LittleEndian(img.AsSpan(sh + 36, 4), 0x60000020);
+            foreach (var (offInPage, bytes) in entries)
+                bytes.CopyTo(img, rawOff + (int)offInPage);
+            idx++;
+        }
+
+        return img;
+    }
+
+    private static byte[] ParseConcreteBytes(string hexPattern)
+    {
+        byte[] result = new byte[hexPattern.Length / 2];
+        for (int i = 0; i < result.Length; i++)
+        {
+            string pair = hexPattern.Substring(i * 2, 2);
+            result[i] = pair == "??" ? (byte)0 : Convert.ToByte(pair, 16);
+        }
+        return result;
     }
 }

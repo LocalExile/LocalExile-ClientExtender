@@ -10,6 +10,8 @@
       "executableSha256": "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c",
       "executableSize": 79394136,
       "steamIndexSha256": "60264b4fc9182a442d95c29d49c0bb5097586b5081ac8f8b3032b74cdcbf19ac",
+      "peTimeDateStamp": "0x6aed1652",
+      "appGlobalRva": "0x45d6fd8",
       "source": "LocalExile ClientBuilds.cs; Waypoint ClientLocator.cs"
     },
     {
@@ -18,6 +20,8 @@
       "executableSha256": "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf",
       "executableSize": 79394136,
       "steamIndexSha256": "d23c78997206716586041a3e47a89dde0eb516f1488df4a1ccf39b0d51be54d0",
+      "peTimeDateStamp": "0x6af1219e",
+      "appGlobalRva": "0x45d6fd8",
       "source": "LocalExile ClientBuilds.cs; Waypoint ClientLocator.cs"
     }
   ],
@@ -28,7 +32,7 @@
       "kind": "code",
       "rva": "0x1528f40",
       "va": "0x141528f40",
-      "expectedBytes": null,
+      "expectedBytes": "48895c241048896c24184889742420",
       "status": "code_shared_3_29_3c",
       "callingConvention": "win64",
       "signature": "void StateStack::PassA(void* this)",

@@ -66,6 +66,16 @@
             "type": ["string", "null"],
             "pattern": "^[0-9a-f]{64}$"
           },
+          "peTimeDateStamp": {
+            "type": ["string", "null"],
+            "pattern": "^0x[0-9a-fA-F]{8}$",
+            "description": "PE COFF IMAGE_FILE_HEADER.TimeDateStamp preserved across login-key, loose-files, and .nmimp patches."
+          },
+          "appGlobalRva": {
+            "type": ["string", "null"],
+            "pattern": "^0x[0-9a-fA-F]+$",
+            "description": "RIP-relative target RVA encoded by network.app_global_ref (mov rax, [rip+disp32] at 0x0f3b30)."
+          },
           "source": {
             "type": "string",
             "minLength": 1

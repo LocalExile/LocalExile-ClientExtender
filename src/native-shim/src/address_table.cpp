@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 
@@ -17,9 +18,9 @@ namespace nativemods {
 namespace {
 
 constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
-    {NM_BUILD_3_29_3C_327984, "3.29.3c", "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c", 327984},
-    {NM_BUILD_3_29_3C_328126, "3.29.3c", "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf", 328126},
-    {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228},
+    {NM_BUILD_3_29_3C_327984, "3.29.3c", "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c", 327984, 0x6aed1652u, 0x45d6fd8ull},
+    {NM_BUILD_3_29_3C_328126, "3.29.3c", "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf", 328126, 0x6af1219eu, 0x45d6fd8ull},
+    {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
 constexpr std::array<EmbeddedSymbol, 455> kSymbols3293d = {{
@@ -481,7 +482,7 @@ constexpr std::array<EmbeddedSymbol, 455> kSymbols3293d = {{
 }};
 
 constexpr std::array<EmbeddedSymbol, 455> kSymbols3293c = {{
-    {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x1528f40ull,  nullptr},
+    {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x0d54a00ull,  nullptr},
     {"frame.ingame_update_body",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x0d54c50ull,  nullptr},
@@ -1757,6 +1758,70 @@ nm_build_id_t identify_build_by_sha256(std::string_view sha256_hex) {
             return b.build_id;
         }
     }
+    return NM_BUILD_UNKNOWN;
+}
+
+bool decode_rip_relative_target_rva(
+    uint64_t       instr_rva,
+    const uint8_t* bytes,
+    size_t         len,
+    uint64_t&      out_target_rva) {
+    out_target_rva = 0;
+    if (!bytes || len < 7u || instr_rva > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 7u) {
+        return false;
+    }
+    const uint32_t raw_disp =
+        static_cast<uint32_t>(bytes[3]) |
+        (static_cast<uint32_t>(bytes[4]) << 8) |
+        (static_cast<uint32_t>(bytes[5]) << 16) |
+        (static_cast<uint32_t>(bytes[6]) << 24);
+    int32_t disp32 = 0;
+    std::memcpy(&disp32, &raw_disp, sizeof(disp32));
+    const int64_t target = static_cast<int64_t>(instr_rva + 7u) + static_cast<int64_t>(disp32);
+    if (target < 0) {
+        return false;
+    }
+    out_target_rva = static_cast<uint64_t>(target);
+    return true;
+}
+
+nm_build_id_t identify_build_by_signature(
+    uint32_t     pe_time_date_stamp,
+    uint64_t     app_global_rva,
+    bool         core_signatures_ok,
+    const char** out_match_source) {
+    auto set_src = [&](const char* s) { if (out_match_source) *out_match_source = s; };
+    if (!core_signatures_ok) {
+        set_src("none");
+        return NM_BUILD_UNKNOWN;
+    }
+    if (pe_time_date_stamp != 0u) {
+        for (const auto& b : kKnownBuilds) {
+            if (b.pe_time_date_stamp != pe_time_date_stamp) {
+                continue;
+            }
+            if (b.app_global_rva != 0ull && app_global_rva != b.app_global_rva) {
+                set_src("signature-timestamp-mismatch");
+                return NM_BUILD_UNKNOWN;
+            }
+            switch (b.build_id) {
+                case NM_BUILD_3_29_3C_327984:
+                    set_src("signature-match-3.29.3c-327984");
+                    break;
+                case NM_BUILD_3_29_3C_328126:
+                    set_src("signature-match-3.29.3c-328126");
+                    break;
+                case NM_BUILD_3_29_3D_328228:
+                    set_src("signature-match-3.29.3d");
+                    break;
+                default:
+                    set_src("signature-match");
+                    break;
+            }
+            return b.build_id;
+        }
+    }
+    set_src("signature-unknown-timestamp");
     return NM_BUILD_UNKNOWN;
 }
 

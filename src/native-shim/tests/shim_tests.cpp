@@ -202,6 +202,39 @@ int test_abi_table_and_build_recognition() {
     CHECK(nativemods::identify_build_by_sha256("0000000000000000000000000000000000000000000000000000000000000000")
           == NM_BUILD_UNKNOWN);
 
+    // RIP-relative decoder & patched-executable signature fallback (issue #12: 3.29.3c must not match 3.29.3d)
+    const uint8_t app_ref_3c[7] = {0x48, 0x8b, 0x05, 0xa1, 0x34, 0x4e, 0x04}; // 0x0f3b37 + 0x44e34a1 = 0x45d6fd8
+    const uint8_t app_ref_3d[7] = {0x48, 0x8b, 0x05, 0xb1, 0x34, 0x4e, 0x04}; // 0x0f3b37 + 0x44e34b1 = 0x45d6fe8
+    uint64_t decoded_rva = 0;
+    CHECK(nativemods::decode_rip_relative_target_rva(0x00f3b30ull, app_ref_3c, sizeof(app_ref_3c), decoded_rva));
+    CHECK(decoded_rva == 0x45d6fd8ull);
+    CHECK(nativemods::decode_rip_relative_target_rva(0x00f3b30ull, app_ref_3d, sizeof(app_ref_3d), decoded_rva));
+    CHECK(decoded_rva == 0x45d6fe8ull);
+    CHECK(!nativemods::decode_rip_relative_target_rva(0x00f3b30ull, app_ref_3c, 6u, decoded_rva));
+
+    const char* match_src = nullptr;
+    CHECK(nativemods::identify_build_by_signature(0x6aed1652u, 0x45d6fd8ull, true, &match_src)
+          == NM_BUILD_3_29_3C_327984);
+    CHECK(std::strcmp(match_src, "signature-match-3.29.3c-327984") == 0);
+    CHECK(nativemods::identify_build_by_signature(0x6af1219eu, 0x45d6fd8ull, true, &match_src)
+          == NM_BUILD_3_29_3C_328126);
+    CHECK(std::strcmp(match_src, "signature-match-3.29.3c-328126") == 0);
+    CHECK(nativemods::identify_build_by_signature(0x6af26d5eu, 0x45d6fe8ull, true, &match_src)
+          == NM_BUILD_3_29_3D_328228);
+    CHECK(std::strcmp(match_src, "signature-match-3.29.3d") == 0);
+    // Timestamp / app_global_rva conflict or unknown future build timestamp must refuse rather than guess 3.29.3d
+    CHECK(nativemods::identify_build_by_signature(0x6af26d5eu, 0x45d6fd8ull, true, &match_src)
+          == NM_BUILD_UNKNOWN);
+    CHECK(std::strcmp(match_src, "signature-timestamp-mismatch") == 0);
+    CHECK(nativemods::identify_build_by_signature(0x6b000000u, 0x45d6fe8ull, true, &match_src)
+          == NM_BUILD_UNKNOWN);
+    CHECK(std::strcmp(match_src, "signature-unknown-timestamp") == 0);
+    CHECK(nativemods::identify_build_by_signature(0u, 0x45d6fe8ull, true, &match_src)
+          == NM_BUILD_UNKNOWN);
+    CHECK(nativemods::identify_build_by_signature(0x6af26d5eu, 0x45d6fe8ull, false, &match_src)
+          == NM_BUILD_UNKNOWN);
+    CHECK(std::strcmp(match_src, "none") == 0);
+
     // Refuses NM_BUILD_UNKNOWN
     CHECK(nm_initialize_for_build(NM_BUILD_UNKNOWN, 0x140000000ull, 0x4d9a000u, nullptr) == NM_ERR_UNSUPPORTED_BUILD);
 
@@ -226,6 +259,11 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.symbol_count == 455u);
 
     nm_symbol_info_t sym{};
+    CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
+    CHECK(sym.rva == 0x1528f40ull);
+    CHECK(sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
+    CHECK(sym.expected_bytes_hex != nullptr && std::strcmp(sym.expected_bytes_hex, "48895c241048896c24184889742420") == 0);
+
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a_hook", &sym) == NM_OK);
     CHECK(sym.rva == 0x1528fbfull);
     CHECK(sym.runtime_address == kRebased + 0x1528fbfull);
@@ -399,6 +437,11 @@ int test_address_table_3293d_and_3293c() {
     CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
     CHECK(nm_lookup_symbol("ui.vtable_pc_hud", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
     CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
+
+    CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
+    CHECK(sym.rva == 0x1528f40ull);
+    CHECK(sym.status == NM_SYM_STATUS_CODE_SHARED);
+    CHECK(sym.expected_bytes_hex != nullptr && std::strcmp(sym.expected_bytes_hex, "48895c241048896c24184889742420") == 0);
 
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a_hook", &sym) == NM_OK);
     CHECK(sym.rva == 0x1528fbfull);
@@ -4784,6 +4827,12 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {
         if (test_abi_080_overlay_runtime() != 0) return 1;
         std::printf("OVERLAY C++20 SHIM TEST PASSED!\n");
+        return 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--build-id") == 0) {
+        if (test_abi_table_and_build_recognition() != 0) return 1;
+        if (test_address_table_3293d_and_3293c() != 0) return 1;
+        std::printf("BUILD-ID C++20 SHIM TESTS PASSED!\n");
         return 0;
     }
     if (test_abi_table_and_build_recognition() != 0) return 1;

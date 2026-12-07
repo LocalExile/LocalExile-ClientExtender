@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -51,8 +52,22 @@ public sealed class ClientBuildRecord
     [JsonPropertyName("steamIndexSha256")]
     public string? SteamIndexSha256 { get; init; }
 
+    [JsonPropertyName("peTimeDateStamp")]
+    public string? PeTimeDateStamp { get; init; }
+
+    [JsonPropertyName("appGlobalRva")]
+    public string? AppGlobalRva { get; init; }
+
     [JsonPropertyName("source")]
     public string Source { get; init; } = "";
+
+    public uint? PeTimeDateStampValue => string.IsNullOrWhiteSpace(PeTimeDateStamp)
+        ? null
+        : checked((uint)HexParsers.ParseHexUInt64(PeTimeDateStamp));
+
+    public ulong? AppGlobalRvaValue => string.IsNullOrWhiteSpace(AppGlobalRva)
+        ? null
+        : HexParsers.ParseHexUInt64(AppGlobalRva);
 }
 
 public sealed class AddressSymbolRecord
@@ -278,9 +293,12 @@ public sealed class AddressLibraryCatalog
         if (image.ImageBase != 0x140000000UL)
             return null;
 
-        // Require all core anchor signatures to match to avoid false positives.
+        // Require all core anchor signatures to match, plus per-build PE TimeDateStamp and
+        // network.app_global_ref RIP-relative target RVA when declared in data/addresses/*.json,
+        // so patched 3.29.3c executables are never misclassified as 3.29.3d (shared .text code).
         string[] anchors =
         [
+            "frame.state_stack_pass_a",
             "frame.state_stack_pass_a_hook",
             "network.app_global_ref",
             "ui.control_load",
@@ -296,6 +314,9 @@ public sealed class AddressLibraryCatalog
 
             int matched = 0;
             int required = 0;
+            bool hasAppGlobalRva = false;
+            ulong decodedAppGlobalRva = 0;
+
             foreach (var anchorName in anchors)
             {
                 var sym = doc.Symbols.FirstOrDefault(s => s.Name == anchorName);
@@ -307,12 +328,38 @@ public sealed class AddressLibraryCatalog
                 if (!image.TryRvaToFileOffset((uint)sym.RvaValue.Value, byteLen, out int fileOffset))
                     break;
 
-                if (HexParsers.MatchesPattern(image.RawBytes.AsSpan(fileOffset, byteLen), sym.ExpectedBytes))
-                    matched++;
+                ReadOnlySpan<byte> slice = image.RawBytes.AsSpan(fileOffset, byteLen);
+                if (!HexParsers.MatchesPattern(slice, sym.ExpectedBytes))
+                    break;
+
+                matched++;
+                if (anchorName == "network.app_global_ref" && byteLen >= 7)
+                {
+                    int disp32 = BinaryPrimitives.ReadInt32LittleEndian(slice.Slice(3, 4));
+                    long target = (long)(sym.RvaValue.Value + 7UL) + disp32;
+                    if (target >= 0)
+                    {
+                        decodedAppGlobalRva = (ulong)target;
+                        hasAppGlobalRva = true;
+                    }
+                }
             }
 
-            if (required >= 2 && matched == required)
+            if (required < 2 || matched != required)
+                continue;
+
+            bool hasBuildDiscriminators = doc.Builds.Any(b => b.PeTimeDateStampValue.HasValue || b.AppGlobalRvaValue.HasValue);
+            if (!hasBuildDiscriminators)
                 return doc;
+
+            foreach (var build in doc.Builds)
+            {
+                if (build.PeTimeDateStampValue is { } expTs && image.TimeDateStamp != expTs)
+                    continue;
+                if (build.AppGlobalRvaValue is { } expApp && (!hasAppGlobalRva || decodedAppGlobalRva != expApp))
+                    continue;
+                return doc;
+            }
         }
 
         return null;

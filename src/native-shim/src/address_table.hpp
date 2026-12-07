@@ -27,10 +27,28 @@ struct BuildDescriptor {
     const char*   version;
     const char*   sha256;
     uint32_t      build_number;
+    uint32_t      pe_time_date_stamp;
+    uint64_t      app_global_rva;
 };
 
 // Known 3.29.3c / 3.29.3d unpatched executable builds (from LocalExile ClientBuilds.cs).
 nm_build_id_t identify_build_by_sha256(std::string_view sha256_hex);
+
+// Decodes the target RVA from a 7-byte x64 RIP-relative instruction (3-byte opcode + little-endian int32 disp32).
+bool decode_rip_relative_target_rva(
+    uint64_t       instr_rva,
+    const uint8_t* bytes,
+    size_t         len,
+    uint64_t&      out_target_rva);
+
+// Fallback build recognition for key-patched / loose-files / .nmimp executables whose SHA-256 differs per install.
+// Requires verified shared 3.29 code anchors plus matching PE TimeDateStamp and network.app_global_ref target RVA.
+nm_build_id_t identify_build_by_signature(
+    uint32_t     pe_time_date_stamp,
+    uint64_t     app_global_rva,
+    bool         core_signatures_ok,
+    const char** out_match_source = nullptr);
+
 const char*   build_version_string(nm_build_id_t build_id);
 
 // Address table accessors for the active build.

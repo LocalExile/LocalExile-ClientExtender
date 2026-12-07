@@ -10,6 +10,8 @@
       "executableSha256": "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d",
       "executableSize": 79394136,
       "steamIndexSha256": "53560cc6391d2b11276f480ce5ebe86eb75a26935064c846aa99499f376bac29",
+      "peTimeDateStamp": "0x6af26d5e",
+      "appGlobalRva": "0x45d6fe8",
       "source": "LocalExile ClientBuilds.cs; Waypoint ClientLocator.cs; Game.exe SHA-256 verified"
     }
   ],
