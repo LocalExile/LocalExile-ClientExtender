@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
+using Microsoft.Win32.SafeHandles;
 
 namespace LocalExile.Client.Host.Services;
 
@@ -33,7 +34,8 @@ public sealed class OverlayControlServer : IDisposable
     private readonly byte[] _tokenUtf8;
     private readonly string? _tokenFilePath;
     private readonly string? _screenshotDir;
-    private bool _disposed;
+    private int _activeWorkers;
+    private int _disposed;
 
     /// <summary>Bound loopback TCP port (useful when started with port <c>0</c> in tests).</summary>
     public int Port { get; }
@@ -135,6 +137,7 @@ public sealed class OverlayControlServer : IDisposable
 
                 TcpClient accepted = client;
                 client = null;
+                Interlocked.Increment(ref _activeWorkers);
                 _ = Task.Run(async () =>
                 {
                     try
@@ -143,6 +146,7 @@ public sealed class OverlayControlServer : IDisposable
                     }
                     finally
                     {
+                        Interlocked.Decrement(ref _activeWorkers);
                         try { _connGate.Release(); } catch (ObjectDisposedException) { }
                     }
                 });
@@ -215,8 +219,7 @@ public sealed class OverlayControlServer : IDisposable
                 }
 
                 if (string.Equals(head.Method, "POST", StringComparison.OrdinalIgnoreCase) &&
-                    (!head.Headers.TryGetValue("content-type", out string? ct) ||
-                     !ct.Contains("application/json", StringComparison.OrdinalIgnoreCase)))
+                    (!head.Headers.TryGetValue("content-type", out string? ct) || !IsJsonContentType(ct)))
                 {
                     await WriteJsonAsync(stream, 415, "Unsupported Media Type", """{"error":"json_required"}""", ioCts.Token).ConfigureAwait(false);
                     return;
@@ -608,7 +611,12 @@ public sealed class OverlayControlServer : IDisposable
 
         if (root.TryGetProperty("scale", out JsonElement sc) && sc.ValueKind == JsonValueKind.Number)
         {
-            _runtime.Overlay.SetConfig(_runtime.Overlay.Config with { ScaleOverride = sc.GetSingle() });
+            if (!sc.TryGetSingle(out float scaleVal) || !float.IsFinite(scaleVal))
+            {
+                return (400, "Bad Request", """{"error":"invalid_scale"}""");
+            }
+
+            _runtime.Overlay.SetConfig(_runtime.Overlay.Config with { ScaleOverride = scaleVal });
         }
 
         if (root.TryGetProperty("page", out JsonElement pg) && pg.ValueKind == JsonValueKind.String)
@@ -771,6 +779,11 @@ public sealed class OverlayControlServer : IDisposable
         if (resolvedPath is not null)
         {
             Directory.CreateDirectory(_screenshotDir!);
+            if (IsReparsePoint(_screenshotDir!) || IsReparsePoint(resolvedPath))
+            {
+                return (403, "Forbidden", """{"ok":false,"error":"reparse_point_rejected"}""");
+            }
+
             await File.WriteAllBytesAsync(resolvedPath, png, ct).ConfigureAwait(false);
             return (200, "OK", WriteJson(w =>
             {
@@ -807,35 +820,83 @@ public sealed class OverlayControlServer : IDisposable
             : 10_000;
 
         long deadline = Environment.TickCount64 + timeoutMs;
-        while (Environment.TickCount64 <= deadline)
+        string wantLower = want.ToLowerInvariant();
+        while (true)
         {
+            long remaining = deadline - Environment.TickCount64;
+            if (remaining < 0) break;
             ct.ThrowIfCancellationRequested();
-            bool matched = want.ToLowerInvariant() switch
+
+            bool matched;
+            if (wantLower is "in_game" or "area" or "mod_loaded")
             {
-                "in_game" => _runtime.Screens.CurrentPreGameScreen == PreGameScreen.InGame,
-                "overlay_ready" => _runtime.Overlay.IsAvailable,
-                "overlay_visible" => _runtime.Overlay.IsVisible,
-                "overlay_hidden" => !_runtime.Overlay.IsVisible,
-                "handshake" => _runtime.LastServerHandshake is not null,
-                "area" => !string.IsNullOrEmpty(arg) && string.Equals(_runtime.Bridge.GetAreaInfo()?.AreaId, arg, StringComparison.OrdinalIgnoreCase),
-                "mod_loaded" => !string.IsNullOrEmpty(arg) && _runtime.Loader.LoadedMods.Any(m => string.Equals(m.Manifest.Id, arg, StringComparison.OrdinalIgnoreCase)),
-                _ => false,
-            };
+                using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                stepCts.CancelAfter((int)Math.Clamp(remaining, 1, IoTimeoutMs));
+                try
+                {
+                    matched = await OnGameThreadAsync(() => wantLower switch
+                    {
+                        "in_game" => _runtime.Screens.CurrentPreGameScreen == PreGameScreen.InGame,
+                        "area" => !string.IsNullOrEmpty(arg) && string.Equals(_runtime.Bridge.GetAreaInfo()?.AreaId, arg, StringComparison.OrdinalIgnoreCase),
+                        "mod_loaded" => !string.IsNullOrEmpty(arg) && _runtime.Loader.LoadedMods.Any(m => string.Equals(m.Manifest.Id, arg, StringComparison.OrdinalIgnoreCase)),
+                        _ => false,
+                    }, stepCts.Token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    matched = false;
+                }
+            }
+            else
+            {
+                matched = wantLower switch
+                {
+                    "overlay_ready" => _runtime.Overlay.IsAvailable,
+                    "overlay_visible" => _runtime.Overlay.IsVisible,
+                    "overlay_hidden" => !_runtime.Overlay.IsVisible,
+                    "handshake" => _runtime.LastServerHandshake is not null,
+                    _ => false,
+                };
+            }
+
             if (matched)
             {
                 return (200, "OK", """{"ok":true,"matched":true}""");
             }
 
+            if (deadline - Environment.TickCount64 <= 0) break;
             await Task.Delay(50, ct).ConfigureAwait(false);
         }
 
         return (200, "OK", """{"ok":false,"matched":false,"error":"timeout"}""");
     }
 
-    private static JsonDocument ParseJsonBody(string body) =>
-        string.IsNullOrWhiteSpace(body)
+    private static bool IsJsonContentType(string contentType)
+    {
+        int semi = contentType.IndexOf(';');
+        string media = (semi >= 0 ? contentType[..semi] : contentType).Trim();
+        return string.Equals(media, "application/json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) return false;
+        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    }
+
+    private static JsonDocument ParseJsonBody(string body)
+    {
+        JsonDocument doc = string.IsNullOrWhiteSpace(body)
             ? JsonDocument.Parse("{}")
             : JsonDocument.Parse(body);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            doc.Dispose();
+            throw new JsonException("Expected a JSON object body.");
+        }
+
+        return doc;
+    }
 
     private static int ParseIntQuery(string query, string key, int defaultValue)
     {
@@ -893,8 +954,21 @@ public sealed class OverlayControlServer : IDisposable
         for (int i = 1; i < lines.Length; i++)
         {
             int colon = lines[i].IndexOf(':');
-            if (colon <= 0) continue;
-            headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+            if (colon <= 0) return null;
+            string name = lines[i][..colon].Trim();
+            string value = lines[i][(colon + 1)..].Trim();
+            // Reject ambiguous HTTP framing (Transfer-Encoding or duplicate Content-Length).
+            if (string.Equals(name, "transfer-encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (string.Equals(name, "content-length", StringComparison.OrdinalIgnoreCase) && headers.ContainsKey(name))
+            {
+                return null;
+            }
+
+            headers[name] = value;
         }
 
         return new ParsedHeaders(parts[0], parts[1], headers, buf, total, headerEnd);
@@ -961,54 +1035,111 @@ public sealed class OverlayControlServer : IDisposable
 
     private static void WriteOwnerOnlyTokenFile(string path, string token)
     {
-        // Create empty file first and restrict permissions before writing token bytes.
-        using (new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-        }
-
+        byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(token);
         if (OperatingSystem.IsWindows())
         {
-            TryApplyWindowsOwnerOnlyDacl(path);
-        }
-        else
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            WriteOwnerOnlyTokenFileWindows(path, bytes);
+            return;
         }
 
-        File.WriteAllText(path, token, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        var opts = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        };
+        using var fs = new FileStream(path, opts);
+        fs.Write(bytes);
+        fs.Flush();
     }
 
-    private static void TryApplyWindowsOwnerOnlyDacl(string path)
+    private static void WriteOwnerOnlyTokenFileWindows(string path, byte[] bytes)
     {
         const uint TokenQuery = 0x0008;
         const int TokenUserClass = 1;
         const uint SddlRevision1 = 1;
-        const uint DaclSecurityInformation = 0x00000004;
+        const uint GenericWrite = 0x40000000;
+        const uint CreateNew = 1;
+        const uint FileAttributeNormal = 0x00000080;
+
+        if (File.Exists(path))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException($"Refusing to overwrite reparse point token file '{path}'.");
+            }
+
+            File.Delete(path);
+        }
 
         if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out nint tok))
         {
-            return;
+            throw new IOException($"OpenProcessToken failed (win32={Marshal.GetLastWin32Error()}).");
         }
 
         nint infoBuf = 0;
         nint sidStrPtr = 0;
         nint sdPtr = 0;
+        bool created = false;
         try
         {
             _ = GetTokenInformation(tok, TokenUserClass, 0, 0, out uint needed);
-            if (needed == 0 || needed > 4096) return;
-            infoBuf = Marshal.AllocHGlobal((int)needed);
-            if (!GetTokenInformation(tok, TokenUserClass, infoBuf, needed, out _)) return;
-            nint pSid = Marshal.ReadIntPtr(infoBuf);
-            if (!ConvertSidToStringSidW(pSid, out sidStrPtr) || sidStrPtr == 0) return;
-            string? sid = Marshal.PtrToStringUni(sidStrPtr);
-            if (string.IsNullOrEmpty(sid)) return;
-            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW($"D:P(A;;FA;;;{sid})", SddlRevision1, out sdPtr, out _))
+            if (needed == 0 || needed > 4096)
             {
-                return;
+                throw new IOException("GetTokenInformation returned invalid buffer size.");
             }
 
-            _ = SetFileSecurityW(path, DaclSecurityInformation, sdPtr);
+            infoBuf = Marshal.AllocHGlobal((int)needed);
+            if (!GetTokenInformation(tok, TokenUserClass, infoBuf, needed, out _))
+            {
+                throw new IOException($"GetTokenInformation failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            nint pSid = Marshal.ReadIntPtr(infoBuf);
+            if (!ConvertSidToStringSidW(pSid, out sidStrPtr) || sidStrPtr == 0)
+            {
+                throw new IOException($"ConvertSidToStringSidW failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            string? sid = Marshal.PtrToStringUni(sidStrPtr);
+            if (string.IsNullOrEmpty(sid))
+            {
+                throw new IOException("Current user SID string was empty.");
+            }
+
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW($"D:P(A;;FA;;;{sid})", SddlRevision1, out sdPtr, out _))
+            {
+                throw new IOException($"ConvertStringSecurityDescriptorToSecurityDescriptorW failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            var sa = new SECURITY_ATTRIBUTES
+            {
+                nLength = (uint)Marshal.SizeOf<SECURITY_ATTRIBUTES>(),
+                lpSecurityDescriptor = sdPtr,
+                bInheritHandle = false,
+            };
+
+            nint hFile = CreateFileW(path, GenericWrite, 0, ref sa, CreateNew, FileAttributeNormal, 0);
+            if (hFile == 0 || hFile == -1)
+            {
+                throw new IOException($"CreateFileW with owner-only DACL failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            created = true;
+            using var sfh = new SafeFileHandle(hFile, ownsHandle: true);
+            using var fs = new FileStream(sfh, FileAccess.Write);
+            fs.Write(bytes);
+            fs.Flush();
+        }
+        catch
+        {
+            if (created)
+            {
+                try { File.Delete(path); } catch { }
+            }
+
+            throw;
         }
         finally
         {
@@ -1019,8 +1150,27 @@ public sealed class OverlayControlServer : IDisposable
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_ATTRIBUTES
+    {
+        public uint nLength;
+        public nint lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bInheritHandle;
+    }
+
     [DllImport("kernel32.dll")]
     private static extern nint GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern nint CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        ref SECURITY_ATTRIBUTES lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        nint hTemplateFile);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1045,25 +1195,29 @@ public sealed class OverlayControlServer : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string stringSecurityDescriptor, uint stringSDRevision, out nint securityDescriptor, out uint securityDescriptorSize);
 
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetFileSecurityW(string lpFileName, uint securityInformation, nint pSecurityDescriptor);
-
     /// <inheritdoc/>
     public void Dispose()
     {
-        if (Volatile.Read(ref _disposed))
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        Volatile.Write(ref _disposed, true);
         _runtime.Overlay.SetControlPort(0);
         _cts.Cancel();
         try { _listener.Stop(); } catch { }
-        try { _acceptTask.Wait(TimeSpan.FromMilliseconds(250)); } catch { }
-        _cts.Dispose();
-        _connGate.Dispose();
+        try { _acceptTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        long waitEnd = Environment.TickCount64 + 1500;
+        while (Volatile.Read(ref _activeWorkers) > 0 && Environment.TickCount64 < waitEnd)
+        {
+            Thread.Sleep(10);
+        }
+
+        if (Volatile.Read(ref _activeWorkers) == 0)
+        {
+            _cts.Dispose();
+            _connGate.Dispose();
+        }
         if (!string.IsNullOrEmpty(_tokenFilePath))
         {
             try { File.Delete(_tokenFilePath); } catch { }

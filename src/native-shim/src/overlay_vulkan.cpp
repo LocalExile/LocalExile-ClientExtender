@@ -134,6 +134,7 @@ struct VkOverlayState {
     bool initialized = false;
     bool failed = false;
     bool imgui_vk_inited = false;
+    bool logged_unknown_queue = false;
 
     // Tracked game Vulkan handles
     VkInstance       instance = VK_NULL_HANDLE;
@@ -450,12 +451,8 @@ void teardown_device_locked(bool device_lost) {
 
     if (g_vk.imgui_vk_inited) {
         g_vk.imgui_vk_inited = false;
-        if (!device_lost) {
-            ImGui_ImplVulkan_Shutdown();
-        } else {
-            // Reset ImGui context on device loss so BackendRendererUserData is clean for re-init.
-            OverlayRuntime::instance().destroy_imgui_context();
-        }
+        // Vulkan allows vkDestroy*/vkFree* after VK_ERROR_DEVICE_LOST; always run ImGui backend shutdown to avoid dangling BackendRendererUserData.
+        ImGui_ImplVulkan_Shutdown();
     }
 
     destroy_swapchain_targets_locked(device_lost);
@@ -540,7 +537,14 @@ bool ensure_initialized_locked(VkQueue queue) {
     if (g_vk.extent.width < 16 || g_vk.extent.height < 16) return false;
 
     auto qit = g_vk.queue_families.find(handle_key(queue));
-    if (qit == g_vk.queue_families.end()) return false;
+    if (qit == g_vk.queue_families.end()) {
+        if (!g_vk.logged_unknown_queue) {
+            g_vk.logged_unknown_queue = true;
+            logger_logf("WARN", "[OVERLAY] Vulkan queue 0x%llX not captured via vkGetDeviceQueue; skipping overlay init",
+                        static_cast<unsigned long long>(handle_key(queue)));
+        }
+        return false;
+    }
 
     if (g_vk.initialized) {
         if (qit->second != g_vk.queue_family) return false;
@@ -699,11 +703,16 @@ bool ensure_initialized_locked(VkQueue queue) {
 }
 
 void process_pending_textures_locked(VkQueue queue) {
+    if (!g_vk.initialized) return;
     auto ops = OverlayRuntime::instance().take_pending_textures();
-    if (ops.empty() || !g_vk.initialized) return;
+    if (ops.empty()) return;
 
-    if (g_vk.procs.queue_wait_idle(queue) != VK_SUCCESS) return;
-    for (const auto& op : ops) {
+    if (g_vk.procs.queue_wait_idle(queue) != VK_SUCCESS) {
+        OverlayRuntime::instance().requeue_pending_textures(std::move(ops));
+        return;
+    }
+    for (size_t oi = 0; oi < ops.size(); ++oi) {
+        const auto& op = ops[oi];
         auto it = g_vk.textures.find(op.texture_id);
         if (op.destroy) {
             if (it != g_vk.textures.end()) {
@@ -716,7 +725,12 @@ void process_pending_textures_locked(VkQueue queue) {
             continue;
         }
         if (it == g_vk.textures.end() && g_vk.textures.size() >= kMaxTextureCount) continue;
-        if (!ensure_upload_resources_locked()) break;
+        if (!ensure_upload_resources_locked()) {
+            std::vector<PendingTextureOp> rem;
+            for (size_t r = oi; r < ops.size(); ++r) rem.push_back(std::move(ops[r]));
+            OverlayRuntime::instance().requeue_pending_textures(std::move(rem));
+            break;
+        }
         const VkDeviceSize byte_sz = static_cast<VkDeviceSize>(op.width) * op.height * 4ull;
         if (op.rgba.size() < static_cast<size_t>(byte_sz)) continue;
 
@@ -1456,6 +1470,8 @@ void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
         *slot = rva;
         DWORD ignored = 0;
         VirtualProtect(slot, sizeof(uint32_t), old_prot, &ignored);
+        // Pin module immediately because GetProcAddress may hand out the stub before any wrapper executes.
+        pin_self_module_once();
         g_vk.patched_exports.push_back(PatchedExport{slot, orig_rva, reinterpret_cast<void*>(stub)});
         return reinterpret_cast<void*>(original);
     }
@@ -1491,7 +1507,6 @@ bool vulkan_try_install_hooks() {
 
 void vulkan_shutdown() {
     std::lock_guard<std::mutex> lock(g_vk.mutex);
-    const bool keep_stubs = g_vk_wrappers_handed_out.load(std::memory_order_acquire);
     for (const auto& pe : g_vk.patched_exports) {
         if (pe.slot) {
             DWORD old_prot = 0;
@@ -1501,12 +1516,11 @@ void vulkan_shutdown() {
                 VirtualProtect(pe.slot, sizeof(uint32_t), old_prot, &ignored);
             }
         }
-        if (!keep_stubs && pe.stub) {
-            VirtualFree(pe.stub, 0, MEM_RELEASE);
-        }
+        // Keep stub pages alive: callers that already resolved GetProcAddress may still jump through them.
     }
     g_vk.patched_exports.clear();
     g_vk.exports_patched = false;
+    g_vk.logged_unknown_queue = false;
     teardown_device_locked(false);
     g_vk.device = VK_NULL_HANDLE;
     g_vk.phys_dev = VK_NULL_HANDLE;

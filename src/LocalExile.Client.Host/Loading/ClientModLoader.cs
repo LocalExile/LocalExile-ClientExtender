@@ -2904,7 +2904,13 @@ internal sealed class ScopedGameServices : IGameServices
             ArgumentNullException.ThrowIfNull(onDraw);
             IDisposable sub = inner.RegisterRenderer(
                 $"{modId}:{id}",
-                ui => loader.ExecuteFaultIsolated(modId, () => onDraw(ui)),
+                ui =>
+                {
+                    if (!loader.ExecuteFaultIsolated(modId, () => onDraw(ui)))
+                    {
+                        OverlayService.MarkDrawFaulted(ui);
+                    }
+                },
                 priority,
                 drawWhenHidden);
             track(sub);
@@ -2916,7 +2922,13 @@ internal sealed class ScopedGameServices : IGameServices
             ArgumentNullException.ThrowIfNull(descriptor);
             ArgumentNullException.ThrowIfNull(onDraw);
             OverlayTabDescriptor owned = descriptor with { OwnerModId = string.IsNullOrWhiteSpace(descriptor.OwnerModId) ? modId : descriptor.OwnerModId };
-            IDisposable sub = inner.RegisterTab(owned, ui => loader.ExecuteFaultIsolated(modId, () => onDraw(ui)));
+            IDisposable sub = inner.RegisterTab(owned, ui =>
+            {
+                if (!loader.ExecuteFaultIsolated(modId, () => onDraw(ui)))
+                {
+                    OverlayService.MarkDrawFaulted(ui);
+                }
+            });
             track(sub);
             return sub;
         }

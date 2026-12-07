@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using LocalExile.Client.Host;
@@ -209,6 +210,47 @@ public sealed class OverlayAndControlPlane150Tests
             using HttpResponseMessage badJson = await http.PostAsync("/overlay", new StringContent("{not-json", Encoding.UTF8, "application/json"));
             Assert.Equal(HttpStatusCode.BadRequest, badJson.StatusCode);
 
+            // Non-object JSON body, disguised Content-Type parameter, and non-finite scale
+            using HttpResponseMessage arrJson = await http.PostAsync("/overlay", new StringContent("[1,2,3]", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.BadRequest, arrJson.StatusCode);
+
+            using (var badParamReq = new HttpRequestMessage(HttpMethod.Post, "/overlay"))
+            {
+                badParamReq.Content = new ByteArrayContent("{}"u8.ToArray());
+                badParamReq.Content.Headers.TryAddWithoutValidation("Content-Type", "text/plain; charset=application/json");
+                using HttpResponseMessage badParamResp = await http.SendAsync(badParamReq);
+                Assert.Equal(HttpStatusCode.UnsupportedMediaType, badParamResp.StatusCode);
+            }
+
+            using HttpResponseMessage infScale = await http.PostAsync("/overlay", new StringContent("""{"scale":1e309}""", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.BadRequest, infScale.StatusCode);
+
+            // Raw HTTP framing checks: Transfer-Encoding and duplicate Content-Length must be rejected with 400
+            static async Task<string> SendRawAsync(int port, string raw)
+            {
+                using var tcp = new TcpClient();
+                await tcp.ConnectAsync(IPAddress.Loopback, port);
+                using NetworkStream ns = tcp.GetStream();
+                byte[] reqBytes = Encoding.ASCII.GetBytes(raw);
+                await ns.WriteAsync(reqBytes);
+                await ns.FlushAsync();
+                byte[] buf = new byte[512];
+                int n = await ns.ReadAsync(buf);
+                return Encoding.ASCII.GetString(buf, 0, n);
+            }
+
+            string teResp = await SendRawAsync(ctl.Port,
+                $"POST /overlay HTTP/1.1\r\nHost: 127.0.0.1:{ctl.Port}\r\nAuthorization: Bearer {ctl.BearerToken}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{{}}\r\n0\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400 ", teResp, StringComparison.Ordinal);
+
+            string dupClResp = await SendRawAsync(ctl.Port,
+                $"POST /overlay HTTP/1.1\r\nHost: 127.0.0.1:{ctl.Port}\r\nAuthorization: Bearer {ctl.BearerToken}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{{}}");
+            Assert.StartsWith("HTTP/1.1 400 ", dupClResp, StringComparison.Ordinal);
+
+            string badHdrResp = await SendRawAsync(ctl.Port,
+                $"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{ctl.Port}\r\nAuthorization: Bearer {ctl.BearerToken}\r\nMalformedHeaderLine\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 400 ", badHdrResp, StringComparison.Ordinal);
+
             // POST /screenshot rejects traversal / absolute paths and writes bare .png inside screenshots/
             bridge.SetSimulatedOverlayScreenshot(1, 1, [255, 0, 0, 255]);
             using HttpResponseMessage travResp = await http.PostAsync("/screenshot", new StringContent("""{"path":"../escape.png"}""", Encoding.UTF8, "application/json"));
@@ -296,24 +338,66 @@ public sealed class OverlayAndControlPlane150Tests
         runtime.TickFrame();
         Assert.Equal(countAfterClear, bridge.OverlayGetState().RenderedFrames);
 
-        // 4. ### ID hashing matches ImGui (ignores prefix before ###) and hashes UTF-8 bytes.
+        // 4. ### ID hashing matches ImGui (ignores prefix before last ###) and hashes UTF-8 bytes.
         Assert.Equal(
             OverlayService.ComputeWidgetIdForTest("Title A###shared"),
             OverlayService.ComputeWidgetIdForTest("Title B###shared"));
+        Assert.Equal(
+            OverlayService.ComputeWidgetIdForTest("A###x###\u00e9"),
+            OverlayService.ComputeWidgetIdForTest("B###\u00e9"));
         Assert.NotEqual(
             OverlayService.ComputeWidgetIdForTest("A##one"),
             OverlayService.ComputeWidgetIdForTest("B##one"));
 
-        // 5. Multiple CanvasInput events for the same widget coalesce across Present() ticks.
+        // 4b. Unbalanced group/style and tab scope underflow roll back without corrupting outer window.
+        using IDisposable badGroup = runtime.Overlay.RegisterRenderer("bad-group", ui =>
+        {
+            ui.BeginWindow("GrpWin");
+            ui.BeginGroup();
+            ui.EndWindow();
+        }, priority: 10);
+        using IDisposable badColor = runtime.Overlay.RegisterRenderer("bad-color", ui =>
+        {
+            ui.BeginWindow("ColWin");
+            ui.PushStyleColor(0, OverlayColors.Ok);
+            ui.EndWindow();
+        }, priority: 11);
+        using IDisposable underflowTab = runtime.Overlay.RegisterTab(new("bad-tab", "Bad", "MODS", Order: 1), ui =>
+        {
+            ui.Text("should rollback");
+            ui.EndWindow();
+            ui.EndChild();
+            ui.PopId();
+        });
+        using IDisposable hostWin = runtime.Overlay.RegisterRenderer("host-win", ui =>
+        {
+            ui.BeginWindow("Host");
+            runtime.Overlay.RegisteredTabs[0].OnDraw(ui);
+            ui.Text("after");
+            ui.EndWindow();
+        }, priority: 12);
+        runtime.TickFrame();
+        byte[] hf = bridge.LastSubmittedOverlayFrame;
+        // Host only: PushId + BeginWindow + Text("after") + EndWindow + PopId = 5 commands (badGroup, badColor, underflowTab all rolled back).
+        Assert.Equal(5u, BinaryPrimitives.ReadUInt32LittleEndian(hf.AsSpan(4, 4)));
+        uint winSkip = BinaryPrimitives.ReadUInt32LittleEndian(hf.AsSpan(8 + 8 + 4, 4));
+        Assert.Equal((uint)(hf.Length - 4), winSkip); // Skip lands right after EndWindow (before 4-byte outer PopId)
+        hostWin.Dispose();
+        underflowTab.Dispose();
+        badColor.Dispose();
+        badGroup.Dispose();
+
+        // 5. Multiple CanvasInput events for the same widget coalesce across Present() ticks,
+        //    preserving click coordinates when a later non-click event moves the pointer.
         uint cvId = 0x12345678u;
-        byte[] MakeCanvasEvt(float dx, float dy, float wheel, byte lclick, byte rclick, byte dragging)
+        byte[] MakeCanvasEvt(float mx, float my, float dx, float dy, float wheel, byte lclick, byte rclick, byte dragging)
         {
             byte[] e = new byte[40];
             e[0] = 0x0B; // CanvasInput
             BinaryPrimitives.WriteUInt16LittleEndian(e.AsSpan(2, 2), 32);
             BinaryPrimitives.WriteUInt32LittleEndian(e.AsSpan(4, 4), cvId);
-            BinaryPrimitives.WriteSingleLittleEndian(e.AsSpan(8, 4), 10f);
-            BinaryPrimitives.WriteSingleLittleEndian(e.AsSpan(12, 4), 20f);
+            BinaryPrimitives.WriteSingleLittleEndian(e.AsSpan(8, 4), mx);
+            BinaryPrimitives.WriteSingleLittleEndian(e.AsSpan(12, 4), my);
             BinaryPrimitives.WriteSingleLittleEndian(e.AsSpan(16, 4), dx);
             BinaryPrimitives.WriteSingleLittleEndian(e.AsSpan(20, 4), dy);
             BinaryPrimitives.WriteSingleLittleEndian(e.AsSpan(24, 4), wheel);
@@ -346,15 +430,17 @@ public sealed class OverlayAndControlPlane150Tests
         runtime.TickFrame();
         byte[] cf = bridge.LastSubmittedOverlayFrame;
         cvId = BinaryPrimitives.ReadUInt32LittleEndian(cf.AsSpan(8 + 8 + 20 + 8, 4));
-        byte[] combined = [.. MakeCanvasEvt(2.5f, -1f, 1f, 1, 0, 1), .. MakeCanvasEvt(3.5f, 4f, -0.5f, 0, 1, 0)];
+        byte[] combined = [.. MakeCanvasEvt(12f, 34f, 2.5f, -1f, 1f, 1, 0, 1), .. MakeCanvasEvt(99f, 88f, 3.5f, 4f, -0.5f, 0, 0, 0)];
         bridge.EnqueueSimulatedOverlayEvents(combined);
         runtime.TickFrame();
         Assert.NotNull(merged);
-        Assert.Equal(6.0f, merged!.Value.DragDeltaX, 3);
+        Assert.Equal(12f, merged!.Value.MouseX, 3);
+        Assert.Equal(34f, merged.Value.MouseY, 3);
+        Assert.Equal(6.0f, merged.Value.DragDeltaX, 3);
         Assert.Equal(3.0f, merged.Value.DragDeltaY, 3);
         Assert.Equal(0.5f, merged.Value.Wheel, 3);
         Assert.True(merged.Value.LeftClicked);
-        Assert.True(merged.Value.RightClicked);
+        Assert.False(merged.Value.RightClicked);
         Assert.True(merged.Value.IsDragging);
     }
 

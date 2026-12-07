@@ -70,14 +70,17 @@ int input_text_callback(ImGuiInputTextCallbackData* data) {
     auto* st = static_cast<InputTextCbState*>(data->UserData);
     if (!st) return 0;
 
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways && st->apply_force) {
+    // Apply pending force_set independently of EventFlag because ImGui dispatches Completion/History/Always exclusively.
+    if (st->apply_force) {
         st->apply_force = false;
         st->applied_force = true;
         data->DeleteChars(0, data->BufTextLen);
         if (st->force_text && st->force_text_len > 0) {
             data->InsertChars(0, st->force_text, st->force_text + st->force_text_len);
         }
-    } else if (data->EventFlag == ImGuiInputTextFlags_CallbackCompletion) {
+    }
+
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackCompletion) {
         const uint16_t n = static_cast<uint16_t>(std::min<int>(std::max(0, data->BufTextLen), 0xFFFF));
         st->runtime->push_event(EvtKind::TextTab, 0, st->widget_id, data->Buf, n);
     } else if (data->EventFlag == ImGuiInputTextFlags_CallbackHistory) {
@@ -1045,6 +1048,10 @@ void OverlayRuntime::destroy_imgui_context() {
     }
     applied_scale_ = 0.0f;
     render_ini_path_.clear();
+    {
+        std::lock_guard<std::mutex> lock(config_mutex_);
+        if (!ini_path_.empty()) ini_path_dirty_ = true;
+    }
     input_text_buffers_.clear();
     canvas_sizes_.clear();
     active_input_widget_id_ = 0;
@@ -1067,6 +1074,25 @@ std::vector<PendingTextureOp> OverlayRuntime::take_pending_textures() {
     std::vector<PendingTextureOp> out;
     out.swap(pending_textures_);
     return out;
+}
+
+void OverlayRuntime::requeue_pending_textures(std::vector<PendingTextureOp>&& ops) {
+    if (ops.empty()) return;
+    std::lock_guard<std::mutex> lock(tex_mutex_);
+    // Preserve newer queued ops for the same texture_id; prepend older unprocessed ones.
+    std::vector<PendingTextureOp> merged;
+    merged.reserve(ops.size() + pending_textures_.size());
+    for (auto& old_op : ops) {
+        const uint32_t tid = old_op.texture_id;
+        const bool superseded = std::any_of(
+            pending_textures_.begin(), pending_textures_.end(),
+            [tid](const PendingTextureOp& newer) { return newer.texture_id == tid; });
+        if (!superseded) merged.push_back(std::move(old_op));
+    }
+    for (auto& newer : pending_textures_) {
+        merged.push_back(std::move(newer));
+    }
+    pending_textures_.swap(merged);
 }
 
 bool OverlayRuntime::try_take_screenshot_request(ScreenshotRequest& out_req) {
@@ -1878,9 +1904,8 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 auto& buf = input_text_buffers_[id];
                 const bool is_active = (active_input_widget_id_ == id);
                 const bool do_force = (force_set != 0 && fresh_frame);
-                size_t copy_len = 0;
-                if (buf.empty() || do_force || !is_active) {
-                    copy_len = utf8_clamp_len(s3, max_len);
+                const size_t copy_len = utf8_clamp_len(s3, max_len);
+                if (buf.empty() || !is_active) {
                     if (buf.size() != fixed_cap) {
                         buf.assign(fixed_cap, '\0');
                     }
@@ -1895,13 +1920,14 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 }
 
                 // Fixed pre-sized buffer: strip CallbackResize so ImGui enforces max_len strictly without overflow.
+                // When forcing an active widget, leave `buf` untouched and feed `s3` via callback (avoids TextSrc revert & ReadOnly aliasing).
                 auto final_flags = static_cast<ImGuiInputTextFlags>(iflags) &
                     ~(ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackAlways);
                 InputTextCbState cb_state{};
                 cb_state.runtime = this;
                 cb_state.widget_id = id;
                 if (do_force && is_active) {
-                    cb_state.force_text = buf.data();
+                    cb_state.force_text = s3.data();
                     cb_state.force_text_len = static_cast<int>(copy_len);
                     cb_state.apply_force = true;
                     final_flags |= ImGuiInputTextFlags_CallbackAlways;
@@ -1911,7 +1937,13 @@ uint32_t OverlayRuntime::replay_command_buffer(
                     ? ImGui::InputText(s1.c_str(), buf.data(), buf.size(), final_flags, input_text_callback, &cb_state)
                     : ImGui::InputTextWithHint(s1.c_str(), s2.c_str(), buf.data(), buf.size(), final_flags, input_text_callback, &cb_state);
 
-                if (ImGui::IsItemActive()) {
+                const bool now_active = ImGui::IsItemActive();
+                if (do_force && !cb_state.applied_force && !now_active) {
+                    if (copy_len > 0) std::memcpy(buf.data(), s3.data(), copy_len);
+                    buf[copy_len] = '\0';
+                }
+
+                if (now_active) {
                     active_input_widget_id_ = id;
                     active_input_seen = true;
                 } else if (active_input_widget_id_ == id) {

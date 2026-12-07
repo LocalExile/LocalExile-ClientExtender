@@ -21,7 +21,30 @@ public sealed class OverlayService : IOverlayService, IDisposable
         public long RequestedBytes { get; } = requestedBytes;
     }
 
-    private readonly record struct WriterCheckpoint(int Pos, uint CmdCount, int SkipDepth, int IdDepth);
+    private readonly record struct WriterCheckpoint(
+        int Pos,
+        uint CmdCount,
+        int SkipDepth,
+        int IdDepth,
+        int GroupDepth,
+        int DisabledDepth,
+        int ColorDepth,
+        int VarDepth,
+        int PrevMinSkip,
+        int PrevMinId,
+        int PrevMinGroup,
+        int PrevMinDisabled,
+        int PrevMinColor,
+        int PrevMinVar,
+        bool PrevScopeFault);
+
+    internal static void MarkDrawFaulted(IOverlayDraw draw)
+    {
+        if (draw is OverlayDrawWriter w)
+        {
+            w.MarkFaulted();
+        }
+    }
 
     private enum CmdOp : byte
     {
@@ -279,7 +302,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 return;
             }
 
-            WriterCheckpoint cp = w.Checkpoint();
+            WriterCheckpoint cp = w.EnterGuardedScope();
             try
             {
                 onDraw(ui);
@@ -292,10 +315,14 @@ public sealed class OverlayService : IOverlayService, IDisposable
                         _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes; rolling back tab '{normalized.Id}'.");
                     }
                 }
-                else if (w.SkipDepth != cp.SkipDepth || w.IdDepth != cp.IdDepth)
+                else if (w.HasScopeMismatch(cp))
                 {
-                    _log("WARN", "overlay", $"Tab '{normalized.Id}' left unbalanced stacks (skip {w.SkipDepth - cp.SkipDepth}, id {w.IdDepth - cp.IdDepth}); rolling back tab.");
+                    _log("WARN", "overlay", $"Tab '{normalized.Id}' faulted or left unbalanced scopes; rolling back tab.");
                     w.Rollback(cp);
+                }
+                else
+                {
+                    w.LeaveGuardedScope(cp);
                 }
             }
             catch (FrameOverflowException)
@@ -558,9 +585,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         if (snapshot.Length == 0)
         {
-            if (_lastSubmittedNonEmpty)
+            if (_lastSubmittedNonEmpty && _bridge.OverlaySubmitFrame([], ++_frameSeq))
             {
-                _bridge.OverlaySubmitFrame([], ++_frameSeq);
                 _lastSubmittedNonEmpty = false;
             }
 
@@ -579,28 +605,37 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 continue;
             }
 
-            WriterCheckpoint cp = _writer.Checkpoint();
+            WriterCheckpoint cp = _writer.EnterGuardedScope();
             try
             {
                 _writer.PushId(entry.Id);
+                WriterCheckpoint innerCp = _writer.EnterGuardedScope();
                 entry.OnDraw(_writer);
-                _writer.PopId();
-                if (_writer.Overflowed)
+                bool innerBad = _writer.Overflowed || _writer.HasScopeMismatch(innerCp);
+                if (innerBad)
                 {
+                    bool wasOverflow = _writer.Overflowed;
                     _writer.Rollback(cp);
-                    if (!_loggedOverflow)
+                    if (wasOverflow)
                     {
-                        _loggedOverflow = true;
-                        _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes; dropping renderer '{entry.Id}'.");
+                        if (!_loggedOverflow)
+                        {
+                            _loggedOverflow = true;
+                            _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes; dropping renderer '{entry.Id}'.");
+                        }
                     }
+                    else
+                    {
+                        _log("WARN", "overlay", $"Renderer '{entry.Id}' faulted or left unbalanced scopes; rolling back.");
+                    }
+                    continue;
                 }
-                else if (_writer.SkipDepth != cp.SkipDepth || _writer.IdDepth != cp.IdDepth)
+
+                _writer.LeaveGuardedScope(innerCp);
+                _writer.PopId();
+                if (_writer.CmdCount > cp.CmdCount + 2)
                 {
-                    _log("WARN", "overlay", $"Renderer '{entry.Id}' left unbalanced stacks (skip {_writer.SkipDepth - cp.SkipDepth}, id {_writer.IdDepth - cp.IdDepth}); rolling back.");
-                    _writer.Rollback(cp);
-                }
-                else if (_writer.CmdCount > cp.CmdCount + 2)
-                {
+                    _writer.LeaveGuardedScope(cp);
                     drewAny = true;
                 }
                 else
@@ -639,16 +674,14 @@ public sealed class OverlayService : IOverlayService, IDisposable
                     _log("ERROR", "overlay", $"Native overlay rejected frame ({payload.Length} bytes); clearing display.");
                 }
 
-                if (_lastSubmittedNonEmpty)
+                if (_lastSubmittedNonEmpty && _bridge.OverlaySubmitFrame([], ++_frameSeq))
                 {
-                    _bridge.OverlaySubmitFrame([], ++_frameSeq);
                     _lastSubmittedNonEmpty = false;
                 }
             }
         }
-        else if (_lastSubmittedNonEmpty)
+        else if (_lastSubmittedNonEmpty && _bridge.OverlaySubmitFrame([], ++_frameSeq))
         {
-            _bridge.OverlaySubmitFrame([], ++_frameSeq);
             _lastSubmittedNonEmpty = false;
         }
     }
@@ -730,8 +763,13 @@ public sealed class OverlayService : IOverlayService, IDisposable
                         IsDragging: p[31] != 0);
                     if (_events.CanvasInputs.TryGetValue(widgetId, out OverlayCanvasInput prev))
                     {
+                        bool prevClicked = prev.LeftClicked || prev.RightClicked;
+                        bool curClicked = incoming.LeftClicked || incoming.RightClicked;
                         incoming = incoming with
                         {
+                            // Keep exact click coordinates when the pointer moves on a later Present() before Tick().
+                            MouseX = prevClicked && !curClicked ? prev.MouseX : incoming.MouseX,
+                            MouseY = prevClicked && !curClicked ? prev.MouseY : incoming.MouseY,
                             DragDeltaX = prev.DragDeltaX + incoming.DragDeltaX,
                             DragDeltaY = prev.DragDeltaY + incoming.DragDeltaY,
                             Wheel = prev.Wheel + incoming.Wheel,
@@ -927,17 +965,63 @@ public sealed class OverlayService : IOverlayService, IDisposable
         private uint _cmdCount;
         private readonly Stack<int> _skipPatchStack = new(32);
         private readonly Stack<uint> _idStack = new(32);
+        private int _groupDepth;
+        private int _disabledDepth;
+        private int _colorDepth;
+        private int _varDepth;
+        private int _minSkipDepth;
+        private int _minIdDepth = 1;
+        private int _minGroupDepth;
+        private int _minDisabledDepth;
+        private int _minColorDepth;
+        private int _minVarDepth;
+        private bool _scopeFault;
         private FrameEventMap _events = new();
         private OverlayState _state = OverlayState.Empty;
 
         public OverlayState State => _state;
         public float Scale => _state.EffectiveScale > 0.01f ? _state.EffectiveScale : 1.0f;
         public uint CmdCount => _cmdCount;
-        public int SkipDepth => _skipPatchStack.Count;
-        public int IdDepth => _idStack.Count;
         public bool Overflowed { get; private set; }
 
-        public WriterCheckpoint Checkpoint() => new(_pos, _cmdCount, _skipPatchStack.Count, _idStack.Count);
+        public void MarkFaulted() => _scopeFault = true;
+
+        public WriterCheckpoint EnterGuardedScope()
+        {
+            var cp = new WriterCheckpoint(
+                _pos, _cmdCount,
+                _skipPatchStack.Count, _idStack.Count, _groupDepth, _disabledDepth, _colorDepth, _varDepth,
+                _minSkipDepth, _minIdDepth, _minGroupDepth, _minDisabledDepth, _minColorDepth, _minVarDepth,
+                _scopeFault);
+            _minSkipDepth = _skipPatchStack.Count;
+            _minIdDepth = _idStack.Count;
+            _minGroupDepth = _groupDepth;
+            _minDisabledDepth = _disabledDepth;
+            _minColorDepth = _colorDepth;
+            _minVarDepth = _varDepth;
+            _scopeFault = false;
+            return cp;
+        }
+
+        public bool HasScopeMismatch(WriterCheckpoint cp) =>
+            _scopeFault ||
+            _skipPatchStack.Count != cp.SkipDepth ||
+            _idStack.Count != cp.IdDepth ||
+            _groupDepth != cp.GroupDepth ||
+            _disabledDepth != cp.DisabledDepth ||
+            _colorDepth != cp.ColorDepth ||
+            _varDepth != cp.VarDepth;
+
+        public void LeaveGuardedScope(WriterCheckpoint cp)
+        {
+            _minSkipDepth = cp.PrevMinSkip;
+            _minIdDepth = cp.PrevMinId;
+            _minGroupDepth = cp.PrevMinGroup;
+            _minDisabledDepth = cp.PrevMinDisabled;
+            _minColorDepth = cp.PrevMinColor;
+            _minVarDepth = cp.PrevMinVar;
+            _scopeFault = cp.PrevScopeFault;
+        }
 
         public void Rollback(WriterCheckpoint cp)
         {
@@ -953,6 +1037,12 @@ public sealed class OverlayService : IOverlayService, IDisposable
             {
                 _idStack.Pop();
             }
+
+            _groupDepth = cp.GroupDepth;
+            _disabledDepth = cp.DisabledDepth;
+            _colorDepth = cp.ColorDepth;
+            _varDepth = cp.VarDepth;
+            LeaveGuardedScope(cp);
         }
 
         public void BeginFrame(OverlayState state, FrameEventMap events)
@@ -965,6 +1055,17 @@ public sealed class OverlayService : IOverlayService, IDisposable
             _skipPatchStack.Clear();
             _idStack.Clear();
             _idStack.Push(2166136261u); // FNV-1a offset basis
+            _groupDepth = 0;
+            _disabledDepth = 0;
+            _colorDepth = 0;
+            _varDepth = 0;
+            _minSkipDepth = 0;
+            _minIdDepth = 1;
+            _minGroupDepth = 0;
+            _minDisabledDepth = 0;
+            _minColorDepth = 0;
+            _minVarDepth = 0;
+            _scopeFault = false;
             WriteU32(CmdMagic);
             WriteU32(0); // patched in FinishFrame
         }
@@ -1081,13 +1182,31 @@ public sealed class OverlayService : IOverlayService, IDisposable
             BinaryPrimitives.WriteUInt32LittleEndian(_buf.AsSpan(off, 4), (uint)_pos);
         }
 
-        private void PopAndPatchSkip()
+        private bool TryPopId()
         {
-            if (_skipPatchStack.Count > 0)
+            if (_idStack.Count > _minIdDepth)
+            {
+                _idStack.Pop();
+                return true;
+            }
+
+            _scopeFault = true;
+            return false;
+        }
+
+        private bool TryPopAndPatchSkip()
+        {
+            if (_skipPatchStack.Count > _minSkipDepth)
             {
                 PatchSkip(_skipPatchStack.Pop());
+                return true;
             }
+
+            _scopeFault = true;
+            return false;
         }
+
+        private void PopAndPatchSkip() => _ = TryPopAndPatchSkip();
 
         internal uint HashId(string label)
         {
@@ -1097,7 +1216,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 return h;
             }
 
-            int triple = label.IndexOf("###", StringComparison.Ordinal);
+            int triple = label.LastIndexOf("###", StringComparison.Ordinal);
             ReadOnlySpan<char> slice = triple >= 0 ? label.AsSpan(triple) : label.AsSpan();
             int byteCount = Encoding.UTF8.GetByteCount(slice);
             Span<byte> utf8 = byteCount <= 256 ? stackalloc byte[byteCount] : new byte[byteCount];
@@ -1210,7 +1329,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void EndWindow()
         {
-            if (_idStack.Count > 1) _idStack.Pop();
+            if (_skipPatchStack.Count <= _minSkipDepth || _idStack.Count <= _minIdDepth) { _scopeFault = true; return; }
+            _idStack.Pop();
             WriteHdr(CmdOp.EndWindow);
             PopAndPatchSkip();
         }
@@ -1231,7 +1351,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void EndChild()
         {
-            if (_idStack.Count > 1) _idStack.Pop();
+            if (_skipPatchStack.Count <= _minSkipDepth || _idStack.Count <= _minIdDepth) { _scopeFault = true; return; }
+            _idStack.Pop();
             WriteHdr(CmdOp.EndChild);
             PopAndPatchSkip();
         }
@@ -1248,7 +1369,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void EndTabBar()
         {
-            if (_idStack.Count > 1) _idStack.Pop();
+            if (_skipPatchStack.Count <= _minSkipDepth || _idStack.Count <= _minIdDepth) { _scopeFault = true; return; }
+            _idStack.Pop();
             WriteHdr(CmdOp.EndTabBar);
             PopAndPatchSkip();
         }
@@ -1267,7 +1389,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void EndTabItem()
         {
-            if (_idStack.Count > 1) _idStack.Pop();
+            if (_skipPatchStack.Count <= _minSkipDepth || _idStack.Count <= _minIdDepth) { _scopeFault = true; return; }
+            _idStack.Pop();
             WriteHdr(CmdOp.EndTabItem);
             PopAndPatchSkip();
         }
@@ -1320,7 +1443,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void EndTable()
         {
-            if (_idStack.Count > 1) _idStack.Pop();
+            if (_skipPatchStack.Count <= _minSkipDepth || _idStack.Count <= _minIdDepth) { _scopeFault = true; return; }
+            _idStack.Pop();
             WriteHdr(CmdOp.EndTable);
             PopAndPatchSkip();
         }
@@ -1343,8 +1467,13 @@ public sealed class OverlayService : IOverlayService, IDisposable
             PopAndPatchSkip();
         }
 
-        public void BeginGroup() => WriteHdr(CmdOp.BeginGroup);
-        public void EndGroup() => WriteHdr(CmdOp.EndGroup);
+        public void BeginGroup() { _groupDepth++; WriteHdr(CmdOp.BeginGroup); }
+        public void EndGroup()
+        {
+            if (_groupDepth <= _minGroupDepth) { _scopeFault = true; return; }
+            _groupDepth--;
+            WriteHdr(CmdOp.EndGroup);
+        }
 
         public bool BeginPopupModal(string title, bool openNow = false, OverlayWindowFlags flags = OverlayWindowFlags.AlwaysAutoResize)
         {
@@ -1363,7 +1492,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void EndPopup()
         {
-            if (_idStack.Count > 1) _idStack.Pop();
+            if (_skipPatchStack.Count <= _minSkipDepth || _idStack.Count <= _minIdDepth) { _scopeFault = true; return; }
+            _idStack.Pop();
             WriteHdr(CmdOp.EndPopup);
             PopAndPatchSkip();
         }
@@ -1382,11 +1512,17 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void BeginDisabled(bool disabled = true)
         {
+            _disabledDepth++;
             WriteHdr(CmdOp.BeginDisabled);
             WriteU8(disabled ? (byte)1 : (byte)0);
         }
 
-        public void EndDisabled() => WriteHdr(CmdOp.EndDisabled);
+        public void EndDisabled()
+        {
+            if (_disabledDepth <= _minDisabledDepth) { _scopeFault = true; return; }
+            _disabledDepth--;
+            WriteHdr(CmdOp.EndDisabled);
+        }
 
         public void SameLine(float offsetFromStartX = 0f, float spacing = -1f)
         {
@@ -1442,12 +1578,13 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void PopId()
         {
-            if (_idStack.Count > 1) _idStack.Pop();
+            if (!TryPopId()) return;
             WriteHdr(CmdOp.PopId);
         }
 
         public void PushStyleColor(int imguiColIndex, uint abgr)
         {
+            _colorDepth++;
             WriteHdr(CmdOp.PushStyleColor);
             WriteI32(imguiColIndex);
             WriteU32(abgr);
@@ -1455,12 +1592,15 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void PopStyleColor(int count = 1)
         {
+            if (count < 0 || _colorDepth - count < _minColorDepth) { _scopeFault = true; return; }
+            _colorDepth -= count;
             WriteHdr(CmdOp.PopStyleColor);
             WriteI32(count);
         }
 
         public void PushStyleVar(int imguiStyleVarIndex, float value)
         {
+            _varDepth++;
             WriteHdr(CmdOp.PushStyleVarFloat);
             WriteI32(imguiStyleVarIndex);
             WriteF32(value);
@@ -1468,6 +1608,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void PushStyleVar(int imguiStyleVarIndex, float x, float y)
         {
+            _varDepth++;
             WriteHdr(CmdOp.PushStyleVarVec2);
             WriteI32(imguiStyleVarIndex);
             WriteF32(x);
@@ -1476,6 +1617,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void PopStyleVar(int count = 1)
         {
+            if (count < 0 || _varDepth - count < _minVarDepth) { _scopeFault = true; return; }
+            _varDepth -= count;
             WriteHdr(CmdOp.PopStyleVar);
             WriteI32(count);
         }

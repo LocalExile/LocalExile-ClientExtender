@@ -202,6 +202,39 @@ void clear_queue_map(std::unordered_map<uintptr_t, ID3D12CommandQueue*>& map) no
     map.clear();
 }
 
+uintptr_t queue_device_identity(ID3D12CommandQueue* q) noexcept {
+    if (!q) return 0;
+    ID3D12Device* d = nullptr;
+    if (SUCCEEDED(q->GetDevice(IID_PPV_ARGS(&d))) && d) {
+        IUnknown* unk = nullptr;
+        uintptr_t id = reinterpret_cast<uintptr_t>(d);
+        if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&unk))) && unk) {
+            id = reinterpret_cast<uintptr_t>(unk);
+            unk->Release();
+        }
+        d->Release();
+        return id;
+    }
+    return 0;
+}
+
+void purge_queues_for_device(uintptr_t dev_id) noexcept {
+    if (dev_id == 0) return;
+    std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
+    if (auto dit = g_dx12.direct_queues.find(dev_id); dit != g_dx12.direct_queues.end()) {
+        if (dit->second) dit->second->Release();
+        g_dx12.direct_queues.erase(dit);
+    }
+    for (auto it = g_dx12.swapchain_queues.begin(); it != g_dx12.swapchain_queues.end(); ) {
+        if (!it->second || queue_device_identity(it->second) == dev_id) {
+            if (it->second) it->second->Release();
+            it = g_dx12.swapchain_queues.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 uintptr_t com_identity(IUnknown* obj) noexcept {
     if (!obj) return 0;
     IUnknown* unk = nullptr;
@@ -383,8 +416,12 @@ void teardown_device_locked(bool device_lost) {
     }
     g_dx12.fence_value = 0;
     g_dx12.upload_fence_value = 0;
+    const uintptr_t old_dev_id = (device_lost && g_dx12.device) ? com_identity(g_dx12.device) : 0;
     safe_release(g_dx12.queue);
     safe_release(g_dx12.device);
+    if (old_dev_id != 0) {
+        purge_queues_for_device(old_dev_id);
+    }
     g_dx12.swapchain = nullptr;
     g_dx12.hwnd = nullptr;
     g_dx12.width = 0;
@@ -398,16 +435,18 @@ void teardown_device_locked(bool device_lost) {
 void process_pending_textures_locked() {
     if (!g_dx12.device || !g_dx12.queue || !g_dx12.upload_alloc || !g_dx12.cmd_list) return;
     if (!wait_for_fence_value(g_dx12.upload_fence_value)) return;
+
     auto ops = OverlayRuntime::instance().take_pending_textures();
     if (ops.empty()) return;
 
     UINT64 idle_fv = 0;
     if (!wait_for_gpu_idle(&idle_fv)) {
-        // Leave existing textures intact when GPU has not finished prior frames.
+        OverlayRuntime::instance().requeue_pending_textures(std::move(ops));
         return;
     }
 
-    for (const auto& op : ops) {
+    for (size_t oi = 0; oi < ops.size(); ++oi) {
+        const auto& op = ops[oi];
         auto it = g_dx12.textures.find(op.texture_id);
         if (op.destroy) {
             if (it != g_dx12.textures.end()) {
@@ -498,6 +537,9 @@ void process_pending_textures_locked() {
             upload_buf->Release();
             tex->Release();
             if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            std::vector<PendingTextureOp> rem;
+            for (size_t r = oi; r < ops.size(); ++r) rem.push_back(std::move(ops[r]));
+            OverlayRuntime::instance().requeue_pending_textures(std::move(rem));
             break;
         }
 
@@ -535,10 +577,13 @@ void process_pending_textures_locked() {
         const bool completed = wait_for_gpu_idle(&up_fv);
         g_dx12.upload_fence_value = up_fv;
         if (!completed) {
-            // Defer release until GPU finishes or device teardown.
+            // Defer release until GPU finishes or device teardown; requeue this and remaining ops.
             g_dx12.pending_releases.push_back(PendingRelease{upload_buf, up_fv});
             g_dx12.pending_releases.push_back(PendingRelease{tex, up_fv});
             if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            std::vector<PendingTextureOp> rem;
+            for (size_t r = oi; r < ops.size(); ++r) rem.push_back(std::move(ops[r]));
+            OverlayRuntime::instance().requeue_pending_textures(std::move(rem));
             break;
         }
         upload_buf->Release();
@@ -718,9 +763,22 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
     {
         std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
         if (auto sit = g_dx12.swapchain_queues.find(sc_id); sit != g_dx12.swapchain_queues.end()) {
-            chosen_queue = sit->second;
-        } else if (auto dit = g_dx12.direct_queues.find(dev_id); dit != g_dx12.direct_queues.end()) {
-            chosen_queue = dit->second;
+            if (sit->second && queue_device_identity(sit->second) == dev_id) {
+                chosen_queue = sit->second;
+            } else {
+                if (sit->second) sit->second->Release();
+                g_dx12.swapchain_queues.erase(sit);
+            }
+        }
+        if (!chosen_queue) {
+            if (auto dit = g_dx12.direct_queues.find(dev_id); dit != g_dx12.direct_queues.end()) {
+                if (dit->second && queue_device_identity(dit->second) == dev_id) {
+                    chosen_queue = dit->second;
+                } else {
+                    if (dit->second) dit->second->Release();
+                    g_dx12.direct_queues.erase(dit);
+                }
+            }
         }
         if (chosen_queue) chosen_queue->AddRef();
     }
@@ -1179,6 +1237,7 @@ bool dx12_try_install_hooks(HookEngine* hooks) {
     if (!hooks) return false;
     std::lock_guard<std::mutex> lock(g_dx12.mutex);
     if (g_dx12.hooks_installed) return true;
+    if (OverlayRuntime::instance().should_stop_hook_thread()) return false;
     g_dx12_stopping.store(false, std::memory_order_release);
 
     HMODULE dxgi_mod = GetModuleHandleW(L"dxgi.dll");

@@ -91,6 +91,7 @@ public:
     void set_texture_count(uint32_t count);
 
     std::vector<PendingTextureOp> take_pending_textures();
+    void requeue_pending_textures(std::vector<PendingTextureOp>&& ops);
     bool try_take_screenshot_request(ScreenshotRequest& out_req);
     void complete_screenshot(uint64_t request_id, uint32_t width, uint32_t height, std::vector<uint8_t> rgba, bool ok);
 
