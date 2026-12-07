@@ -16,8 +16,13 @@ public sealed class AddressLibraryTests
 
         var doc3d = catalog.GetByGameVersion("3.29.3d");
         var doc3c = catalog.GetByGameVersion("3.29.3c");
+        var doc3cHotfix = catalog.GetByBuildNumber(328126);
         Assert.NotNull(doc3d);
         Assert.NotNull(doc3c);
+        Assert.NotNull(doc3cHotfix);
+        Assert.Equal(3, catalog.Documents.Count);
+        Assert.Same(doc3c, catalog.GetByBuildNumber(327984));
+        Assert.Equal("3.29.3c", doc3cHotfix!.GameVersion);
 
         // Verified SHA-256 build hashes, PE TimeDateStamps, and app_global_ref target RVAs
         Assert.Single(doc3d!.Builds);
@@ -26,15 +31,17 @@ public sealed class AddressLibraryTests
         Assert.Equal(0x6af26d5eu, doc3d.Builds[0].PeTimeDateStampValue);
         Assert.Equal(0x45d6fe8UL, doc3d.Builds[0].AppGlobalRvaValue);
 
-        Assert.Equal(2, doc3c!.Builds.Count);
-        Assert.Contains(doc3c.Builds, b => b.BuildNumber == 327984 &&
-            b.ExecutableSha256 == "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c" &&
-            b.PeTimeDateStampValue == 0x6aed1652u &&
-            b.AppGlobalRvaValue == 0x45d6fd8UL);
-        Assert.Contains(doc3c.Builds, b => b.BuildNumber == 328126 &&
-            b.ExecutableSha256 == "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf" &&
-            b.PeTimeDateStampValue == 0x6af1219eu &&
-            b.AppGlobalRvaValue == 0x45d6fd8UL);
+        Assert.Single(doc3c!.Builds);
+        Assert.Equal(327984, doc3c.Builds[0].BuildNumber);
+        Assert.Equal("cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c", doc3c.Builds[0].ExecutableSha256);
+        Assert.Equal(0x6aed1652u, doc3c.Builds[0].PeTimeDateStampValue);
+        Assert.Equal(0x45d6fd8UL, doc3c.Builds[0].AppGlobalRvaValue);
+
+        Assert.Single(doc3cHotfix.Builds);
+        Assert.Equal(328126, doc3cHotfix.Builds[0].BuildNumber);
+        Assert.Equal("01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf", doc3cHotfix.Builds[0].ExecutableSha256);
+        Assert.Equal(0x6af1219eu, doc3cHotfix.Builds[0].PeTimeDateStampValue);
+        Assert.Equal(0x45d6fd8UL, doc3cHotfix.Builds[0].AppGlobalRvaValue);
 
         // All required categories must be covered
         string[] requiredCategories =
@@ -65,44 +72,51 @@ public sealed class AddressLibraryTests
         Assert.Equal(724, doc3d.Constants.GealClientBuiltinCount);
         Assert.Equal(1000, doc3d.Constants.GealWhileIterationCap);
 
-        // Every symbol on 3.29.3d has consistent VA = ImageBase + RVA
-        foreach (var s in doc3d.Symbols)
+        // All three builds carry full verified coverage with consistent VA = ImageBase + RVA and ASLR-safe vtables.
+        foreach (var doc in new[] { doc3d, doc3c, doc3cHotfix })
         {
-            Assert.NotNull(s.RvaValue);
-            Assert.NotNull(s.VaValue);
-            Assert.Equal(doc3d.ImageBaseValue + s.RvaValue!.Value, s.VaValue!.Value);
+            Assert.Equal(doc3d.Symbols.Count, doc.Symbols.Count);
+            foreach (var s in doc.Symbols)
+            {
+                Assert.True(s.IsVerified, $"Expected verified symbol '{s.Name}' in build {doc.Builds[0].BuildNumber}.");
+                Assert.NotNull(s.RvaValue);
+                Assert.NotNull(s.VaValue);
+                Assert.Equal(doc.ImageBaseValue + s.RvaValue!.Value, s.VaValue!.Value);
+                if (s.Kind is "vtable" or "data" or "import_slot")
+                    Assert.Null(s.ExpectedBytes);
+            }
         }
 
-        // On 3.29.3c, unverified data/vtable/import_slot entries MUST be explicitly unverified_3_29_3c with null RVA
-        var unverified3c = doc3c.Symbols.Where(s => s.Status == "unverified_3_29_3c").ToList();
-        Assert.NotEmpty(unverified3c);
-        foreach (var s in unverified3c)
-        {
-            Assert.Null(s.Rva);
-            Assert.Null(s.Va);
-            Assert.Null(s.ExpectedBytes);
-            Assert.False(s.IsVerified);
-        }
-
-        // HncMask IS verified on both builds (LocalExile ClientBuilds.cs)
-        var hnc3d = doc3d.Symbols.Single(s => s.Name == "network.hnc_mask");
-        var hnc3c = doc3c.Symbols.Single(s => s.Name == "network.hnc_mask");
-        Assert.Equal(0x2feaeb0UL, hnc3d.RvaValue);
-        Assert.Equal(0x2feaed0UL, hnc3c.RvaValue);
+        // Exact per-build shifted data/vtable RVAs (including 24 entries that differ between 327984 and 328126).
+        Assert.Equal(0x2feaeb0UL, doc3d.Symbols.Single(s => s.Name == "network.hnc_mask").RvaValue);
+        Assert.Equal(0x2feaed0UL, doc3c.Symbols.Single(s => s.Name == "network.hnc_mask").RvaValue);
+        Assert.Equal(0x2feaed0UL, doc3cHotfix.Symbols.Single(s => s.Name == "network.hnc_mask").RvaValue);
+        Assert.Equal(0x475dc70UL, doc3d.Symbols.Single(s => s.Name == "rulesets.creator_table").RvaValue);
+        Assert.Equal(0x475dc70UL, doc3c.Symbols.Single(s => s.Name == "rulesets.creator_table").RvaValue);
+        Assert.Equal(0x475dc80UL, doc3cHotfix.Symbols.Single(s => s.Name == "rulesets.creator_table").RvaValue);
+        Assert.Equal(0x363f638UL, doc3d.Symbols.Single(s => s.Name == "items.vtable_stack").RvaValue);
+        Assert.Equal(0x363f6e8UL, doc3c.Symbols.Single(s => s.Name == "items.vtable_stack").RvaValue);
+        Assert.Equal(0x363f6b8UL, doc3cHotfix.Symbols.Single(s => s.Name == "items.vtable_stack").RvaValue);
+        Assert.Equal(0x475e990UL, doc3c.Symbols.Single(s => s.Name == "ui.control_factory_map_global").RvaValue);
+        Assert.Equal(0x475e9a0UL, doc3cHotfix.Symbols.Single(s => s.Name == "ui.control_factory_map_global").RvaValue);
+        Assert.Equal(0x317d300UL, doc3c.Symbols.Single(s => s.Name == "ui.vtable_input_binding_row").RvaValue);
+        Assert.Equal(0x32210e8UL, doc3c.Symbols.Single(s => s.Name == "world.vtable_camera_follow").RvaValue);
+        Assert.Equal(24, doc3c.Symbols.Zip(doc3cHotfix.Symbols).Count(p => p.First.RvaValue != p.Second.RvaValue));
     }
 
     [Theory]
-    [InlineData(0x6aed1652u, 0x45d6fd8UL, "3.29.3c")] // patched 3.29.3c release (327984)
-    [InlineData(0x6af1219eu, 0x45d6fd8UL, "3.29.3c")] // patched 3.29.3c hotfix (328126)
-    [InlineData(0x6af26d5eu, 0x45d6fe8UL, "3.29.3d")] // patched 3.29.3d release (328228)
-    [InlineData(0x6af26d5eu, 0x45d6fd8UL, null)]      // conflicting timestamp vs app_global_rva
-    [InlineData(0x6aed1652u, 0x45d6fe8UL, null)]      // conflicting timestamp vs app_global_rva
-    [InlineData(0x6b000000u, 0x45d6fe8UL, null)]      // unknown future build timestamp
-    [InlineData(0u,          0x45d6fe8UL, null)]      // zeroed timestamp
+    [InlineData(0x6aed1652u, 0x45d6fd8UL, "3.29.3c", 327984)] // patched 3.29.3c release (327984)
+    [InlineData(0x6af1219eu, 0x45d6fd8UL, "3.29.3c", 328126)] // patched 3.29.3c hotfix (328126)
+    [InlineData(0x6af26d5eu, 0x45d6fe8UL, "3.29.3d", 328228)] // patched 3.29.3d release (328228)
+    [InlineData(0x6af26d5eu, 0x45d6fd8UL, null, null)]        // conflicting timestamp vs app_global_rva
+    [InlineData(0x6aed1652u, 0x45d6fe8UL, null, null)]        // conflicting timestamp vs app_global_rva
+    [InlineData(0x6b000000u, 0x45d6fe8UL, null, null)]        // unknown future build timestamp
+    [InlineData(0u,          0x45d6fe8UL, null, null)]        // zeroed timestamp
     public void MatchByVerifiedCodeSignatures_DistinguishesPatched3293cAnd3293d(
         uint timeDateStamp,
         ulong appGlobalTargetRva,
-        string? expectedVersion)
+        string? expectedVersion,
+        int? expectedBuildNumber)
     {
         string? dir = AddressLibraryCatalog.LocateDefaultDirectory();
         Assert.NotNull(dir);
@@ -115,6 +129,7 @@ public sealed class AddressLibraryTests
 
         var matched = catalog.MatchByVerifiedCodeSignatures(image);
         Assert.Equal(expectedVersion, matched?.GameVersion);
+        Assert.Equal(expectedBuildNumber, matched?.Builds.Single().BuildNumber);
     }
 
     [Theory]

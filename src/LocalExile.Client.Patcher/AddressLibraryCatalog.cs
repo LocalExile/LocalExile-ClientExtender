@@ -204,9 +204,11 @@ public sealed class AddressLibraryCatalog
         ReadCommentHandling = JsonCommentHandling.Skip,
     };
 
+    private readonly List<AddressLibraryDocument> _documents = [];
     private readonly Dictionary<string, AddressLibraryDocument> _byVersion = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, AddressLibraryDocument> _byBuildNumber = [];
 
-    public IReadOnlyCollection<AddressLibraryDocument> Documents => _byVersion.Values;
+    public IReadOnlyCollection<AddressLibraryDocument> Documents => _documents;
 
     public static AddressLibraryCatalog LoadFromDirectory(string directoryPath)
     {
@@ -214,7 +216,8 @@ public sealed class AddressLibraryCatalog
             throw new DirectoryNotFoundException($"Address library directory not found: {directoryPath}");
 
         var catalog = new AddressLibraryCatalog();
-        foreach (var file in Directory.EnumerateFiles(directoryPath, "*.json", SearchOption.TopDirectoryOnly))
+        foreach (var file in Directory.EnumerateFiles(directoryPath, "*.json", SearchOption.TopDirectoryOnly)
+            .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
         {
             if (file.EndsWith(".schema.json", StringComparison.OrdinalIgnoreCase))
                 continue;
@@ -226,10 +229,16 @@ public sealed class AddressLibraryCatalog
             if (doc.SchemaVersion != 1)
                 throw new InvalidDataException($"Unsupported address library schemaVersion {doc.SchemaVersion} in {file}");
 
-            catalog._byVersion[doc.GameVersion] = doc;
+            catalog._documents.Add(doc);
+            if (string.Equals(Path.GetFileName(file), $"{doc.GameVersion}.json", StringComparison.OrdinalIgnoreCase)
+                || !catalog._byVersion.ContainsKey(doc.GameVersion))
+                catalog._byVersion[doc.GameVersion] = doc;
+
+            foreach (var build in doc.Builds)
+                catalog._byBuildNumber[build.BuildNumber] = doc;
         }
 
-        if (catalog._byVersion.Count == 0)
+        if (catalog._documents.Count == 0)
             throw new InvalidDataException($"No address library JSON files found in: {directoryPath}");
 
         return catalog;
@@ -269,9 +278,12 @@ public sealed class AddressLibraryCatalog
     public AddressLibraryDocument? GetByGameVersion(string gameVersion) =>
         _byVersion.TryGetValue(gameVersion, out var doc) ? doc : null;
 
+    public AddressLibraryDocument? GetByBuildNumber(int buildNumber) =>
+        _byBuildNumber.TryGetValue(buildNumber, out var doc) ? doc : null;
+
     public (AddressLibraryDocument Document, ClientBuildRecord Build)? MatchExecutableSha256(string sha256Hex)
     {
-        foreach (var doc in _byVersion.Values)
+        foreach (var doc in _documents)
         {
             foreach (var build in doc.Builds)
             {
@@ -307,10 +319,8 @@ public sealed class AddressLibraryCatalog
             ("runtime.wstring_assign", false),
         ];
 
-        foreach (var version in new[] { "3.29.3d", "3.29.3c" })
+        foreach (var doc in _documents)
         {
-            if (!_byVersion.TryGetValue(version, out var doc))
-                continue;
 
             bool anchorsMatch = true;
             ulong decodedAppGlobalRva = 0;

@@ -416,7 +416,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.world_item.filter_style")->offset == 0x70u);
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "nonexistent.offset") == nullptr);
 
-    // 3.29.3c: code RVAs resolve, HNC mask resolves to 0x2feaed0, unverified data returns NM_ERR_SYMBOL_UNVERIFIED
+    // 3.29.3c build 328126 (hotfix): all 455 symbols verified with hotfix-specific data/vtable RVAs
     CHECK(nm_initialize_for_build(
               NM_BUILD_3_29_3C_328126,
               kRebased,
@@ -424,50 +424,75 @@ int test_address_table_3293d_and_3293c() {
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
 
     CHECK(nm_get_host_info(&host) == NM_OK);
+    CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
     CHECK(host.symbol_count == 455u);
-    CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
-    CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
-    CHECK(nm_lookup_symbol("items.filter_notify_loaded", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
-    CHECK(nm_lookup_symbol("ui.vtable_world_label_mgr", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
-    CHECK(nm_lookup_symbol("network.login_write_create_char_0x12", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
-    CHECK(nm_lookup_symbol("ui.vtable_pc_hud", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull && sym.status == NM_SYM_STATUS_UNVERIFIED);
+    CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
+    CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
+    CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
+    CHECK(sym.rva == 0x475e9a0ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
+    CHECK(nm_lookup_symbol("items.filter_notify_loaded", &sym) == NM_OK);
+    CHECK(sym.rva == 0x1935130ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
+    CHECK(nm_lookup_symbol("ui.vtable_world_label_mgr", &sym) == NM_OK);
+    CHECK(sym.rva == 0x31e7f50ull && sym.expected_bytes_hex == nullptr);
+    CHECK(nm_lookup_symbol("network.login_write_create_char_0x12", &sym) == NM_OK);
+    CHECK(sym.rva == 0x2146de0ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
+    CHECK(nm_lookup_symbol("ui.vtable_pc_hud", &sym) == NM_OK);
+    CHECK(sym.rva == 0x31fbf20ull && sym.expected_bytes_hex == nullptr);
+    CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK);
+    CHECK(sym.rva == 0x363f6b8ull && sym.expected_bytes_hex == nullptr);
 
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
-    CHECK(sym.rva == 0x1528f40ull);
-    CHECK(sym.status == NM_SYM_STATUS_CODE_SHARED);
+    CHECK(sym.rva == 0x1528f40ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(sym.expected_bytes_hex != nullptr && std::strcmp(sym.expected_bytes_hex, "48895c241048896c24184889742420") == 0);
 
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a_hook", &sym) == NM_OK);
-    CHECK(sym.rva == 0x1528fbfull);
-    CHECK(sym.status == NM_SYM_STATUS_CODE_SHARED);
+    CHECK(sym.rva == 0x1528fbfull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
 
     CHECK(nm_lookup_symbol("files.hash_to_wstring_view", &sym) == NM_OK);
-    CHECK(sym.rva == 0x0e40af0ull);
-    CHECK(sym.status == NM_SYM_STATUS_CODE_SHARED);
+    CHECK(sym.rva == 0x0e40af0ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
 
     CHECK(nm_lookup_symbol("runtime.wstring_destroy", &sym) == NM_OK);
-    CHECK(sym.rva == 0x134500ull && sym.status == NM_SYM_STATUS_CODE_SHARED);
+    CHECK(sym.rva == 0x134500ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(sym.expected_bytes_hex != nullptr && std::strcmp(sym.expected_bytes_hex, "40534883ec20488b5118488bd94883fa") == 0);
 
     CHECK(nm_lookup_symbol("network.hnc_mask", &sym) == NM_OK);
     CHECK(sym.rva == 0x2feaed0ull);
 
-    CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym.rva == 0ull);
-    CHECK(sym.runtime_address == 0ull);
-    CHECK(sym.status == NM_SYM_STATUS_UNVERIFIED);
+    CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK);
+    CHECK(sym.rva == 0x475dc80ull && sym.runtime_address == kRebased + 0x475dc80ull);
+    CHECK(sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
 
     const nativemods::EmbeddedOffset* off_flags_3c =
         nativemods::find_offset(NM_BUILD_3_29_3C_328126, "ui.control.flags");
     CHECK(off_flags_3c != nullptr);
     CHECK(off_flags_3c->offset == 0x1e8u);
+    CHECK(nm_shutdown() == NM_OK);
 
+    // 3.29.3c build 327984 (release): distinct table for the 24 RVAs that differ from build 328126
+    CHECK(nm_initialize_for_build(
+              NM_BUILD_3_29_3C_327984,
+              kRebased,
+              0x4d9a000u,
+              "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
+    CHECK(nm_get_host_info(&host) == NM_OK);
+    CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
+    CHECK(host.symbol_count == 455u);
+    CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
+    CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
+    CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
+    CHECK(nm_lookup_symbol("ui.vtable_input_binding_row", &sym) == NM_OK && sym.rva == 0x317d300ull);
+    CHECK(nm_lookup_symbol("world.vtable_camera_follow", &sym) == NM_OK && sym.rva == 0x32210e8ull);
+    for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
+        uint32_t cnt = 0;
+        const auto* tbl = nativemods::get_symbol_table(bid, cnt);
+        CHECK(tbl != nullptr && cnt == 455u);
+        for (uint32_t i = 0; i < cnt; ++i) {
+            CHECK(tbl[i].status != NM_SYM_STATUS_UNVERIFIED && tbl[i].rva != 0ull);
+            if (tbl[i].kind == NM_SYM_VTABLE) {
+                CHECK(tbl[i].expected_bytes_hex == nullptr);
+            }
+        }
+    }
     CHECK(nm_shutdown() == NM_OK);
 
     // Synthetic mode: ui_get_enabled returns INVALID_ARG / NOT_SUPPORTED_ON_PLATFORM cleanly
@@ -3708,7 +3733,7 @@ int test_phase5_prologues_and_address_table() {
         CHECK(stolen == expected_stolen);
     }
 
-    // Also confirm 3.29.3c mirrors all 455 symbols & 373 offsets with Phase 5 marked unverified_3_29_3c.
+    // Also confirm 3.29.3c resolves Phase 5 symbols with ASLR-safe vtable expectedBytes == nullptr.
     CHECK(nm_initialize_for_build(
               NM_BUILD_3_29_3C_328126,
               kRebased,
@@ -3717,10 +3742,10 @@ int test_phase5_prologues_and_address_table() {
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(host.symbol_count == 455u);
     nm_symbol_info_t sym3c{};
-    CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym3c.rva == 0ull && sym3c.status == NM_SYM_STATUS_UNVERIFIED);
-    CHECK(nm_lookup_symbol("ui.vtable_socket_overlay", &sym3c) == NM_ERR_SYMBOL_UNVERIFIED);
-    CHECK(sym3c.rva == 0ull && sym3c.expected_bytes_hex == nullptr);
+    CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
+    CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
+    CHECK(nm_lookup_symbol("ui.vtable_socket_overlay", &sym3c) == NM_OK);
+    CHECK(sym3c.rva == 0x3483288ull && sym3c.expected_bytes_hex == nullptr);
 
     CHECK(nm_shutdown() == NM_OK);
     ++g_tests_passed;

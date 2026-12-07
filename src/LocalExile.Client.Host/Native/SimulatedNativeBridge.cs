@@ -4026,63 +4026,61 @@ public sealed class SimulatedNativeBridge : INativeBridge
     }
 
     /// <summary>
-    /// Built-in ground-truth verified 3.29 symbol subset from <c>08-deep-analysis.md</c>, <c>10-verification.md</c>, and <c>spikes/agent.js</c>.
-    /// Data symbols are explicitly left unverified (<c>null</c> RVA) on 3.29.3c.
+    /// Built-in ground-truth verified 3.29 symbol subset matching <c>3.29.3d.json</c> (build 328228)
+    /// and <c>3.29.3c.json</c> (build 327984).
     /// </summary>
     public static IReadOnlyList<AddressEntry> CreateDefaultSymbols(ClientBuildId build)
     {
         bool is3c = build == ClientBuildId.Build3293c;
-        string codeStatus = is3c ? "code_shared_3_29_3c" : "live_verified";
-        string staticCodeStatus = is3c ? "code_shared_3_29_3c" : "static_verified";
-        string status3dOnly = is3c ? "unverified_3_29_3c" : "static_verified";
-        string live3dOnly = is3c ? "unverified_3_29_3c" : "live_verified";
+        string liveStatus = is3c ? "static_verified" : "live_verified";
+        const string staticStatus = "static_verified";
 
         return
         [
-            new("frame.state_stack_pass_a_hook", 0x1528FBFul, "frame", codeStatus, "488b5d284883eb10", SourceDoc: "spikes/agent.js"),
-            new("ui.control_load", 0x18B08D0ul, "ui", codeStatus, "48895c240848897c241055488dac24b0feffff", SourceDoc: "spikes/agent.js"),
-            new("ui.set_visible", 0x18B0A30ul, "ui", codeStatus, "40534883ec20488b", SourceDoc: "spikes/agent.js"),
-            new("ui.find_child", 0x18B6420ul, "ui", codeStatus, "48896c2418488974", SourceDoc: "spikes/agent.js"),
-            new("ui.vtable_frame", is3c ? null : 0x3033598ul, "ui", live3dOnly, SourceDoc: "07-spike-results.md", Kind: "vtable"),
-            new("ui.vtable_label", is3c ? null : 0x34AE300ul, "ui", live3dOnly, SourceDoc: "07-spike-results.md", Kind: "vtable"),
-            new("ui.vtable_button", is3c ? null : 0x34B0E88ul, "ui", live3dOnly, SourceDoc: "07-spike-results.md", Kind: "vtable"),
-            new("ui.vtable_textbox", is3c ? null : 0x30321A0ul, "ui", live3dOnly, SourceDoc: "07-spike-results.md", Kind: "vtable"),
-            new("ui.vtable_checkbox", is3c ? null : 0x34AFE98ul, "ui", live3dOnly, SourceDoc: "07-spike-results.md", Kind: "vtable"),
-            new("ui.vtable_stack_layout", is3c ? null : 0x3051F80ul, "ui", live3dOnly, SourceDoc: "07-spike-results.md", Kind: "vtable"),
-            new("ui.vtable_picture", is3c ? null : 0x30418B0ul, "ui", live3dOnly, SourceDoc: "07-spike-results.md", Kind: "vtable"),
-            new("ui.control_set_position", is3c ? null : 0x18B1080ul, "ui", status3dOnly, "48895c240848896c2410488974241857", SourceDoc: "Game.exe 3.29.3d"),
-            new("ui.control_set_size", is3c ? null : 0x1906A30ul, "ui", status3dOnly, "4883ec380f2e89680200004c8bc97509", SourceDoc: "Game.exe 3.29.3d"),
-            new("ui.control_get_abs_pos", is3c ? null : 0x18B1250ul, "ui", status3dOnly, "405356574883ec20488bb9e001000048", SourceDoc: "Game.exe 3.29.3d"),
-            new("ui.control_detach", is3c ? null : 0x18B5A00ul, "ui", status3dOnly, "4883ec384885c90f84cf0000004c8b89", SourceDoc: "Game.exe 3.29.3d"),
-            new("ui.children_remove_at", is3c ? null : 0x18B6720ul, "ui", status3dOnly, "48895c240848896c2410488974241857", SourceDoc: "Game.exe 3.29.3d"),
-            new("ui.event_list_get_ctrl", is3c ? null : 0x055AE30ul, "ui", status3dOnly, "48895c24184889742420488954241055", SourceDoc: "Game.exe 3.29.3d"),
-            new("files.read_whole_file", 0x0E564D0ul, "files", staticCodeStatus, "48895c241848895424105556574156", SourceDoc: "08-deep-analysis.md §1"),
-            new("files.text_stream_open", 0x21D5B50ul, "files", codeStatus, "48895c241048896c", SourceDoc: "spikes/agent.js"),
-            new("files.hot_reload_invalidate_ext", 0x1010560ul, "files", staticCodeStatus, "488bc44889581048", SourceDoc: "10-verification.md §2"),
-            new("files.hash_to_wstring_view", 0x0E40AF0ul, "files", staticCodeStatus, "48895c24184889742420574883ec30", SourceDoc: "Game.exe 3.29.3d"),
-            new("files.hash_and_register_path", is3c ? null : 0x0E40A90ul, "files", status3dOnly, "48895c2408574883ec3048837a0800", SourceDoc: "Game.exe 3.29.3d"),
-            new("files.filesystem_holder_get", is3c ? null : 0x0E571D0ul, "files", status3dOnly, "48895c2410574883ec3033db65488b04", SourceDoc: "Game.exe 3.29.3d"),
-            new("files.hot_reload_singleton", is3c ? null : 0x10062A0ul, "files", status3dOnly, "4883ec2865488b042558000000b91000", SourceDoc: "Game.exe 3.29.3d"),
-            new("geal.interpreter", 0x1DF0D70ul, "geal", staticCodeStatus, "488bc44c8948204c", SourceDoc: "08-deep-analysis.md §4"),
-            new("rulesets.create", 0x15A6800ul, "rulesets", staticCodeStatus, "48895c2408555657", SourceDoc: "10-verification.md §3"),
-            new("rulesets.s2c_0x2c9_filter", 0x15A6B50ul, "rulesets", staticCodeStatus, "48895c24085556574154415541564157", SourceDoc: "10-verification.md §3"),
-            new("rulesets.c2s_0x2ca_writer", 0x1FA7C10ul, "rulesets", staticCodeStatus, "48895c2410574883", SourceDoc: "10-verification.md §3"),
-            new("rulesets.creator_table", is3c ? null : 0x475DC70ul, "rulesets", status3dOnly, SourceDoc: "10-verification.md §3", Kind: "data"),
-            new("geal.builtin_factory_table", is3c ? null : 0x45C50F8ul, "geal", status3dOnly, SourceDoc: "12-ceiling.md §4", Kind: "data"),
-            new("allocator.alloc", 0x2C8CF60ul, "allocator", codeStatus, "48895c2408488974", SourceDoc: "08-deep-analysis.md §6"),
-            new("allocator.free", 0x2C8CA30ul, "allocator", staticCodeStatus, "4c8bd14c8d49ff49", SourceDoc: "08-deep-analysis.md §6"),
-            new("runtime.wstring_assign", 0x0144010ul, "runtime", codeStatus, "48895c241048896c", SourceDoc: "spikes/agent.js"),
-            new("runtime.wstring_destroy", 0x0134500ul, "runtime", staticCodeStatus, "40534883ec20488b5118488bd94883fa", SourceDoc: "Game.exe 3.29.3c and 3.29.3d"),
-            new("runtime.string_destroy", is3c ? null : 0x0134810ul, "runtime", status3dOnly, "40534883ec20488b5118488bd94883fa", SourceDoc: "Game.exe 3.29.3d"),
-            new("runtime.deadlock_detector", 0x0E3ED10ul, "runtime", staticCodeStatus, "4055535657415441", SourceDoc: "10-verification.md §6"),
-            new("runtime.cxx_throw_exception", 0x2CE6A40ul, "runtime", codeStatus, "48895c2418488974", SourceDoc: "spikes/agent.js"),
-            new("network.chat_panel_listener", 0x017A270ul, "network", codeStatus, "48895c2408488974241855574156", SourceDoc: "spikes/agent.js"),
-            new("network.register_handler_group", 0x29A7710ul, "network", staticCodeStatus, "48895c2410574883", SourceDoc: "08-deep-analysis.md §2"),
-            new("network.stream_reader", is3c ? null : 0x0DF9ED0ul, "network", status3dOnly, "48895c240848896c2410488974241857", SourceDoc: "Game.exe 3.29.3d"),
-            new("audio.submit_request", 0x0FF86E0ul, "audio", staticCodeStatus, "48895c2410555657", SourceDoc: "08-deep-analysis.md §6"),
-            new("stats.set_local", 0x24D65C0ul, "stats", staticCodeStatus, "48895c241848896c", SourceDoc: "08-deep-analysis.md §6"),
-            new("stats.read", 0x24D6510ul, "stats", staticCodeStatus, "4c8b99f800000044", SourceDoc: "08-deep-analysis.md §6"),
-            new("world.create_client_object", 0x1EC47E0ul, "world", staticCodeStatus, "48895c241848894c", SourceDoc: "08-deep-analysis.md §5"),
+            new("frame.state_stack_pass_a_hook", 0x1528FBFul, "frame", liveStatus, "488b5d284883eb10", SourceDoc: "spikes/agent.js"),
+            new("ui.control_load", 0x18B08D0ul, "ui", liveStatus, "48895c240848897c241055488dac24b0feffff", SourceDoc: "spikes/agent.js"),
+            new("ui.set_visible", 0x18B0A30ul, "ui", liveStatus, "40534883ec20488b", SourceDoc: "spikes/agent.js"),
+            new("ui.find_child", 0x18B6420ul, "ui", liveStatus, "48896c2418488974", SourceDoc: "spikes/agent.js"),
+            new("ui.vtable_frame", is3c ? 0x30335B8ul : 0x3033598ul, "ui", liveStatus, SourceDoc: "07-spike-results.md", Kind: "vtable"),
+            new("ui.vtable_label", is3c ? 0x34AE3A0ul : 0x34AE300ul, "ui", liveStatus, SourceDoc: "07-spike-results.md", Kind: "vtable"),
+            new("ui.vtable_button", is3c ? 0x34B0F28ul : 0x34B0E88ul, "ui", liveStatus, SourceDoc: "07-spike-results.md", Kind: "vtable"),
+            new("ui.vtable_textbox", is3c ? 0x30321C0ul : 0x30321A0ul, "ui", liveStatus, SourceDoc: "07-spike-results.md", Kind: "vtable"),
+            new("ui.vtable_checkbox", is3c ? 0x34AFF38ul : 0x34AFE98ul, "ui", liveStatus, SourceDoc: "07-spike-results.md", Kind: "vtable"),
+            new("ui.vtable_stack_layout", is3c ? 0x3051FA0ul : 0x3051F80ul, "ui", liveStatus, SourceDoc: "07-spike-results.md", Kind: "vtable"),
+            new("ui.vtable_picture", is3c ? 0x30418D0ul : 0x30418B0ul, "ui", liveStatus, SourceDoc: "07-spike-results.md", Kind: "vtable"),
+            new("ui.control_set_position", 0x18B1080ul, "ui", staticStatus, "48895c240848896c2410488974241857", SourceDoc: "Game.exe 3.29.3d"),
+            new("ui.control_set_size", 0x1906A30ul, "ui", staticStatus, "4883ec380f2e89680200004c8bc97509", SourceDoc: "Game.exe 3.29.3d"),
+            new("ui.control_get_abs_pos", 0x18B1250ul, "ui", staticStatus, "405356574883ec20488bb9e001000048", SourceDoc: "Game.exe 3.29.3d"),
+            new("ui.control_detach", 0x18B5A00ul, "ui", staticStatus, "4883ec384885c90f84cf0000004c8b89", SourceDoc: "Game.exe 3.29.3d"),
+            new("ui.children_remove_at", 0x18B6720ul, "ui", staticStatus, "48895c240848896c2410488974241857", SourceDoc: "Game.exe 3.29.3d"),
+            new("ui.event_list_get_ctrl", 0x055AE30ul, "ui", staticStatus, "48895c24184889742420488954241055", SourceDoc: "Game.exe 3.29.3d"),
+            new("files.read_whole_file", 0x0E564D0ul, "files", staticStatus, "48895c241848895424105556574156", SourceDoc: "08-deep-analysis.md §1"),
+            new("files.text_stream_open", 0x21D5B50ul, "files", liveStatus, "48895c241048896c", SourceDoc: "spikes/agent.js"),
+            new("files.hot_reload_invalidate_ext", 0x1010560ul, "files", staticStatus, "488bc44889581048", SourceDoc: "10-verification.md §2"),
+            new("files.hash_to_wstring_view", 0x0E40AF0ul, "files", staticStatus, "48895c24184889742420574883ec30", SourceDoc: "Game.exe 3.29.3d"),
+            new("files.hash_and_register_path", 0x0E40A90ul, "files", staticStatus, "48895c2408574883ec3048837a0800", SourceDoc: "Game.exe 3.29.3d"),
+            new("files.filesystem_holder_get", 0x0E571D0ul, "files", staticStatus, "48895c2410574883ec3033db65488b04", SourceDoc: "Game.exe 3.29.3d"),
+            new("files.hot_reload_singleton", 0x10062A0ul, "files", staticStatus, "4883ec2865488b042558000000b91000", SourceDoc: "Game.exe 3.29.3d"),
+            new("geal.interpreter", 0x1DF0D70ul, "geal", staticStatus, "488bc44c8948204c", SourceDoc: "08-deep-analysis.md §4"),
+            new("rulesets.create", 0x15A6800ul, "rulesets", staticStatus, "48895c2408555657", SourceDoc: "10-verification.md §3"),
+            new("rulesets.s2c_0x2c9_filter", 0x15A6B50ul, "rulesets", staticStatus, "48895c24085556574154415541564157", SourceDoc: "10-verification.md §3"),
+            new("rulesets.c2s_0x2ca_writer", 0x1FA7C10ul, "rulesets", staticStatus, "48895c2410574883", SourceDoc: "10-verification.md §3"),
+            new("rulesets.creator_table", 0x475DC70ul, "rulesets", staticStatus, SourceDoc: "10-verification.md §3", Kind: "data"),
+            new("geal.builtin_factory_table", 0x45C50F8ul, "geal", staticStatus, SourceDoc: "12-ceiling.md §4", Kind: "data"),
+            new("allocator.alloc", 0x2C8CF60ul, "allocator", liveStatus, "48895c2408488974", SourceDoc: "08-deep-analysis.md §6"),
+            new("allocator.free", 0x2C8CA30ul, "allocator", staticStatus, "4c8bd14c8d49ff49", SourceDoc: "08-deep-analysis.md §6"),
+            new("runtime.wstring_assign", 0x0144010ul, "runtime", liveStatus, "48895c241048896c", SourceDoc: "spikes/agent.js"),
+            new("runtime.wstring_destroy", 0x0134500ul, "runtime", staticStatus, "40534883ec20488b5118488bd94883fa", SourceDoc: "Game.exe 3.29.3c and 3.29.3d"),
+            new("runtime.string_destroy", 0x0134810ul, "runtime", staticStatus, "40534883ec20488b5118488bd94883fa", SourceDoc: "Game.exe 3.29.3d"),
+            new("runtime.deadlock_detector", 0x0E3ED10ul, "runtime", staticStatus, "4055535657415441", SourceDoc: "10-verification.md §6"),
+            new("runtime.cxx_throw_exception", 0x2CE6A40ul, "runtime", liveStatus, "48895c2418488974", SourceDoc: "spikes/agent.js"),
+            new("network.chat_panel_listener", 0x017A270ul, "network", liveStatus, "48895c2408488974241855574156", SourceDoc: "spikes/agent.js"),
+            new("network.register_handler_group", 0x29A7710ul, "network", staticStatus, "48895c2410574883", SourceDoc: "08-deep-analysis.md §2"),
+            new("network.stream_reader", 0x0DF9ED0ul, "network", staticStatus, "48895c240848896c2410488974241857", SourceDoc: "Game.exe 3.29.3d"),
+            new("audio.submit_request", 0x0FF86E0ul, "audio", staticStatus, "48895c2410555657", SourceDoc: "08-deep-analysis.md §6"),
+            new("stats.set_local", 0x24D65C0ul, "stats", staticStatus, "48895c241848896c", SourceDoc: "08-deep-analysis.md §6"),
+            new("stats.read", 0x24D6510ul, "stats", staticStatus, "4c8b99f800000044", SourceDoc: "08-deep-analysis.md §6"),
+            new("world.create_client_object", 0x1EC47E0ul, "world", staticStatus, "48895c241848894c", SourceDoc: "08-deep-analysis.md §5"),
         ];
     }
 

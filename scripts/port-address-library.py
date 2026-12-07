@@ -83,7 +83,7 @@ class Pe64Image:
             raise ValueError(f"{path}: invalid PE signature")
 
         coff_off = e_lfanew + 4
-        machine, num_sections, _, _, _, opt_size, _ = struct.unpack_from(
+        machine, num_sections, self.time_date_stamp, _, _, opt_size, _ = struct.unpack_from(
             "<HHIIIHH", self.data, coff_off
         )
         if machine != 0x8664:
@@ -481,11 +481,13 @@ def build_masked_sig(img: Pe64Image, rva: int, max_len: int = 48) -> MaskedSig |
     """Build a masked-RIP x64 signature starting at rva (respecting .pdata function end)."""
     fn = img.find_pdata_function(rva)
     limit = max_len
+    fn_avail = img.size
     if fn is not None and fn[1] > rva:
-        limit = min(max_len, max(16, fn[1] - rva))
+        fn_avail = fn[1] - rva
+        limit = min(max_len, max(16, fn_avail))
         # Clamp strictly to function end if the function is very short (< 16B) so padding doesn't vary.
-        if fn[1] - rva < 16:
-            limit = fn[1] - rva
+        if fn_avail < 16:
+            limit = fn_avail
 
     off = img.rva_to_offset(rva)
     if off is None or off + limit > img.size:
@@ -493,9 +495,11 @@ def build_masked_sig(img: Pe64Image, rva: int, max_len: int = 48) -> MaskedSig |
     chunk = img.data[off : off + limit]
     mask = [True] * limit
 
+    # Decode up to one x64 instruction past `limit` so a straddling RIP-relative/rel32 disp32 is still masked.
+    decode_end = min(img.size, off + min(fn_avail, limit + 15))
     pos = 0
     while pos < limit:
-        insn = decode_x64_insn(chunk, pos, limit)
+        insn = decode_x64_insn(img.data, off + pos, decode_end)
         if insn.length <= 0:
             break
         if (insn.is_rip_rel or insn.is_rel_branch) and insn.disp_size == 4:
@@ -1121,22 +1125,35 @@ def build_output_json(
     if game_version:
         out["gameVersion"] = game_version
 
+    res_map = {r.name: r for r in results}
+    app_global_res = res_map.get("network.app_global")
+    app_global_rva_hex = (
+        f"0x{app_global_res.dst_rva:x}"
+        if app_global_res is not None and app_global_res.dst_rva is not None
+        else None
+    )
+
     if existing_out_doc is not None and build_number is None:
         out["builds"] = existing_out_doc["builds"]
     elif build_number is not None:
+        prev = next(
+            (b for b in (existing_out_doc or {}).get("builds", []) if b.get("buildNumber") == build_number),
+            {},
+        )
         out["builds"] = [
             {
                 "buildNumber": build_number,
-                "label": label or f"ported build {build_number}",
+                "label": label or prev.get("label") or f"ported build {build_number}",
                 "executableSha256": dst_img.sha256,
                 "executableSize": dst_img.size,
-                "steamIndexSha256": None,
-                "source": f"scripts/port-address-library.py ({dst_img.path.name})",
+                "steamIndexSha256": prev.get("steamIndexSha256"),
+                "peTimeDateStamp": f"0x{dst_img.time_date_stamp:08x}",
+                "appGlobalRva": app_global_rva_hex or prev.get("appGlobalRva"),
+                "source": prev.get("source") or f"scripts/port-address-library.py ({dst_img.path.name})",
             }
         ]
 
     image_base = int(out["imageBase"], 16)
-    res_map = {r.name: r for r in results}
 
     for sym in out["symbols"]:
         r = res_map[sym["name"]]

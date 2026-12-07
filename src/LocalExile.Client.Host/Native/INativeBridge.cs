@@ -815,6 +815,8 @@ public sealed unsafe class NativeShimBridge : INativeBridge
 
     internal int PendingWorkHandleCount => _pendingWorkHandles.Count;
 
+    internal NmBuildId NativeBuildId { get; }
+
     /// <inheritdoc/>
     public ClientBuildId DetectedBuild { get; }
 
@@ -850,6 +852,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         info.StructSize = (uint)sizeof(NmHostInfo);
         if (_table->GetHostInfo is not null && _table->GetHostInfo(&info) == NmStatus.Ok)
         {
+            NativeBuildId = info.BuildId;
             DetectedBuild = info.ToClientBuildId();
             BuildVersion = string.IsNullOrWhiteSpace(info.GetBuildVersion()) ? "unknown" : info.GetBuildVersion();
             string sha = info.GetExeSha256();
@@ -858,6 +861,7 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
         else
         {
+            NativeBuildId = NmBuildId.Unknown;
             DetectedBuild = ClientBuildId.Unknown;
             BuildVersion = "unknown";
             ImageBase = unchecked((nint)NativeShimConstants.NominalImageBase);

@@ -321,7 +321,7 @@ public static class NativeEntryPoint
                 }
             }
 
-            string? versionFile = ResolveAddressLibraryFilePath(dir, bridge.BuildVersion);
+            string? versionFile = ResolveAddressLibraryFilePath(dir, bridge.BuildVersion, bridge.NativeBuildId);
             if (versionFile is not null)
             {
                 try
@@ -341,8 +341,18 @@ public static class NativeEntryPoint
         return null;
     }
 
-    internal static string? ResolveAddressLibraryFilePath(string directory, string? buildVersion)
+    internal static string? ResolveAddressLibraryFilePath(
+        string directory,
+        string? buildVersion,
+        NmBuildId nativeBuildId = NmBuildId.Unknown)
     {
+        // Build 328126 (3.29.3.5 hotfix) shifts 24 data/vtable RVAs vs build 327984; never cross-load 3.29.3c.json.
+        if (nativeBuildId == NmBuildId.Build3293c328126)
+        {
+            string hotfix = Path.Combine(directory, "3.29.3c-328126.json");
+            return File.Exists(hotfix) ? hotfix : null;
+        }
+
         if (!string.IsNullOrWhiteSpace(buildVersion))
         {
             string exact = Path.Combine(directory, $"{buildVersion}.json");
