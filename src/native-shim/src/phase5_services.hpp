@@ -128,6 +128,7 @@ public:
 
     static std::string normalize_effect_path(const char* raw_path_utf8);
     static bool        looks_like_metadata_path(const std::string& normalized_path) noexcept;
+    static bool        is_effect_asset_path(const std::string& normalized_path) noexcept;
 
 private:
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;

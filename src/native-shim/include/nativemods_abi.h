@@ -36,7 +36,7 @@ extern "C" {
 
 /* Semantic ABI version encoded as (major << 16) | (minor << 8) | patch. */
 #define NM_ABI_VERSION_MAJOR 0u
-#define NM_ABI_VERSION_MINOR 8u
+#define NM_ABI_VERSION_MINOR 9u
 #define NM_ABI_VERSION_PATCH 0u
 #define NM_ABI_VERSION ((NM_ABI_VERSION_MAJOR << 16) | (NM_ABI_VERSION_MINOR << 8) | NM_ABI_VERSION_PATCH)
 
@@ -280,7 +280,8 @@ typedef enum nm_panel_flags_t {
     NM_PANEL_COSMETICS    = 1u << 13,
     NM_PANEL_MINIMAP      = 1u << 14,
     NM_PANEL_RIGHT_SIDE   = 1u << 15,
-    NM_PANEL_LEFT_SIDE    = 1u << 16
+    NM_PANEL_LEFT_SIDE    = 1u << 16,
+    NM_PANEL_ESCAPE_MENU  = 1u << 17
 } nm_panel_flags_t;
 
 typedef enum nm_screen_event_kind_t {
@@ -602,6 +603,7 @@ typedef void (NM_CALL *nm_filter_reload_callback_t)(
 /* --- ABI 0.5.0: Rich Dynamic UI, Tooltips, Stash Affinity & Native Extend Registries --- */
 
 typedef enum nm_ui_control_kind_t {
+    NM_UI_CTRL_UNKNOWN          = -1,
     NM_UI_CTRL_FRAME            = 0,
     NM_UI_CTRL_LABEL            = 1,
     NM_UI_CTRL_BUTTON           = 2,
@@ -612,7 +614,12 @@ typedef enum nm_ui_control_kind_t {
     NM_UI_CTRL_SCROLLABLE_FRAME = 7,
     NM_UI_CTRL_TAB_CONTAINER    = 8,
     NM_UI_CTRL_COMBOBOX         = 9,
-    NM_UI_CTRL_LISTBOX          = 10
+    NM_UI_CTRL_LISTBOX          = 10,
+    NM_UI_CTRL_SCROLLBAR        = 11,
+    NM_UI_CTRL_FLOW_LAYOUT      = 12,
+    NM_UI_CTRL_ITEM_POPUP       = 13,
+    NM_UI_CTRL_TOOLTIP_BUBBLE   = 14,
+    NM_UI_CTRL_WORLD_ITEM_LABEL = 15
 } nm_ui_control_kind_t;
 
 typedef void (NM_CALL *nm_ui_int_event_callback_t)(
@@ -831,6 +838,493 @@ typedef struct nm_overlay_config_t {
     uint32_t    reserved1;          /* +0x14 */
     const char* ini_path_utf8;      /* +0x18 optional imgui.ini path (NULL = unchanged) */
 } nm_overlay_config_t;
+
+/* --- ABI 0.9.0: LECE 1.6.0 Stage 1 — Zero-RE Data Exposure, UI Completeness, 3D Audio & Local Chat --- */
+
+typedef enum nm_entity_lifecycle_event_t {
+    NM_ENTITY_EVT_SPAWNED = 1,
+    NM_ENTITY_EVT_REMOVED = 2
+} nm_entity_lifecycle_event_t;
+
+typedef enum nm_camera_override_mask_t {
+    NM_CAM_OVERRIDE_NONE          = 0u,
+    NM_CAM_OVERRIDE_Z_ROTATION    = 1u << 0,
+    NM_CAM_OVERRIDE_OFFSET        = 1u << 1,
+    NM_CAM_OVERRIDE_DISABLE_SHAKE = 1u << 2
+} nm_camera_override_mask_t;
+
+/* Inventory header & grid dimensions (24 bytes, zero hidden padding). */
+typedef struct nm_inventory_info_t {
+    uint32_t struct_size;    /* +0x00 (24) */
+    uint32_t inventory_id;   /* +0x04 */
+    uint32_t inv_type;       /* +0x08 items.inventory.inv_type */
+    uint32_t cols;           /* +0x0c items.inventory.cols */
+    uint32_t rows;           /* +0x10 items.inventory.rows */
+    uint32_t item_count;     /* +0x14 slot_map._Mysize */
+} nm_inventory_info_t;
+
+/* Enriched ItemEntity metadata (32 bytes, zero hidden padding). */
+typedef struct nm_item_extra_t {
+    uint32_t struct_size;     /* +0x00 (32) */
+    int32_t  quality;         /* +0x04 QualityComponent+0x18 (0 if absent) */
+    uint32_t req_level;       /* +0x08 ModsComponent+0x2bc */
+    uint32_t socket_count;    /* +0x0c items.sockets_get_count */
+    uint32_t base_hash32;     /* +0x10 BaseStatic+0x8c */
+    uint8_t  account_bound;   /* +0x14 BaseComponent+0xc7 & 0x08 */
+    uint8_t  corrupted;       /* +0x15 BaseComponent+0xc7 & 0x01 */
+    uint8_t  influences_mask; /* +0x16 BaseComponent+0xc6 */
+    uint8_t  has_quality;     /* +0x17 non-zero if QualityComponent present */
+    uint8_t  has_sockets;     /* +0x18 non-zero if SocketsComponent present */
+    uint8_t  mirrored;        /* +0x19 ModsComponent+0x2df */
+    uint8_t  split;           /* +0x1a ModsComponent+0x2e0 */
+    uint8_t  synthesised;     /* +0x1b ModsComponent+0x2e5 */
+    uint8_t  foil;            /* +0x1c ModsComponent+0x2e3 */
+    uint8_t  reserved[3];     /* +0x1d */
+} nm_item_extra_t;
+
+/* Stash tab metadata entry from InstanceClient tab vectors (160 bytes, zero hidden padding). */
+typedef struct nm_stash_tab_info_t {
+    uint32_t struct_size;         /* +0x00 (160) */
+    uint32_t tab_index;           /* +0x04 server index in tab vector */
+    uint32_t tab_id;              /* +0x08 StashTabInfo+0x28 */
+    uint32_t colour;              /* +0x0c StashTabInfo+0x2c RGB */
+    uint32_t stash_type;          /* +0x10 StashTabInfo+0x34 */
+    int32_t  parent_folder_index; /* +0x14 StashTabInfo+0x3a (-1 if none / 0xFFFF) */
+    uint32_t flags;               /* +0x18 StashTabInfo+0x3d (0x08 remove-only, 0x20 hidden child) */
+    uint32_t stash_mode;          /* +0x1c 0=personal, 1=guild, 2=trade */
+    char     name[128];           /* +0x20 StashTabInfo+0x08 UTF-8 */
+} nm_stash_tab_info_t;
+
+/* Extended WorldEntity snapshot fields (168 bytes, zero hidden padding). */
+typedef struct nm_world_entity_extra_t {
+    uint32_t struct_size;          /* +0x00 (168) */
+    uint32_t entity_id;            /* +0x04 */
+    uint32_t team_flags;           /* +0x08 Positioned+0x1e0 */
+    float    rotation;             /* +0x0c Positioned+0x29c radians [0, 2pi) */
+    float    bounds_x;             /* +0x10 Render+0x12c[0] */
+    float    bounds_y;             /* +0x14 Render+0x12c[1] */
+    float    bounds_z;             /* +0x18 Render+0x12c[2] */
+    uint32_t tile_hash;            /* +0x1c ClientWorld+0x114 */
+    uint8_t  has_transitionable;   /* +0x20 */
+    uint8_t  transitionable_state; /* +0x21 Transitionable+0x121 */
+    uint8_t  is_hovered;           /* +0x22 Targetable+0x52 */
+    uint8_t  is_strongbox;         /* +0x23 Chest+0x16b */
+    uint8_t  is_locked;            /* +0x24 Chest+0x16a */
+    uint8_t  is_destroyed;         /* +0x25 Chest+0x169 */
+    uint8_t  reserved[2];          /* +0x26 */
+    char     render_name[128];     /* +0x28 Render+0x148 UTF-8 */
+} nm_world_entity_extra_t;
+
+/* WorldLabelManager live hover & highlight state (32 bytes, zero hidden padding). */
+typedef struct nm_world_label_state_t {
+    uint32_t struct_size;             /* +0x00 (32) */
+    uint32_t hovered_entity_id;       /* +0x04 Entity+0x88 (0 if none) */
+    void*    hovered_entity_ptr;      /* +0x08 WorldLabelManager+0x4d8 */
+    void*    hovered_label_ptr;       /* +0x10 WorldLabelManager+0x4d0 */
+    uint8_t  always_highlight_toggle; /* +0x18 WorldLabelManager+0x6b8 */
+    uint8_t  reserved[7];             /* +0x19 */
+} nm_world_label_state_t;
+
+/* Expanded InGameUI & EscapeState panel control handles (112 bytes, zero hidden padding). */
+typedef struct nm_screens_panels_ex_t {
+    uint32_t struct_size;         /* +0x00 (112) */
+    uint32_t visible_panels;      /* +0x04 full bitmask of nm_panel_flags_t (all 17 + EscapeMenu) */
+    void*    atlas_passive_panel; /* +0x08 InGameUI+0x668 */
+    void*    npc_dialogue_panel;  /* +0x10 InGameUI+0x790 */
+    void*    player_trade_panel;  /* +0x18 InGameUI+0x7c0 */
+    void*    vendor_buy_panel;    /* +0x20 InGameUI+0x7b8 */
+    void*    vendor_sell_panel;   /* +0x28 InGameUI+0x7c8 */
+    void*    cosmetics_panel;     /* +0x30 InventoryPanel+0x520 */
+    void*    minimap_panel;       /* +0x38 InGameUI+0x6e0 */
+    void*    left_side_panel;     /* +0x40 InGameUI+0x608 */
+    void*    right_side_panel;    /* +0x48 InGameUI+0x610 */
+    void*    guild_stash_panel;   /* +0x50 InGameUI+0x638 */
+    void*    trade_stash_panel;   /* +0x58 InGameUI+0x640 */
+    void*    escape_menu_panel;   /* +0x60 EscapeState+0x7b0 - 0x298 */
+    void*    chat_box_panel;      /* +0x68 InGameUI+0x540 */
+} nm_screens_panels_ex_t;
+
+/* Extended CameraController / FollowCamera matrices & planes (240 bytes, zero hidden padding). */
+typedef struct nm_camera_state_ex_t {
+    uint32_t struct_size;       /* +0x00 (240) */
+    uint8_t  valid;             /* +0x04 */
+    uint8_t  reserved[3];       /* +0x05 */
+    float    offset[3];         /* +0x08 CameraController+0x45c */
+    float    z_rotation;        /* +0x14 CameraController+0x46c radians */
+    float    focus_world[3];    /* +0x18 CameraController+0x478 */
+    float    near_plane;        /* +0x24 FollowCamera+0x260 */
+    float    far_plane;         /* +0x28 FollowCamera+0x264 */
+    float    reserved_f;        /* +0x2c */
+    float    view_matrix[16];   /* +0x30 FollowCamera+0x2a8 */
+    float    proj_matrix[16];   /* +0x70 FollowCamera+0x2e8 */
+    float    view_no_shake[16]; /* +0xb0 FollowCamera+0x200 */
+} nm_camera_state_ex_t;
+
+/* Persistent camera rotation / offset / shake override (32 bytes, zero hidden padding). */
+typedef struct nm_camera_override_t {
+    uint32_t struct_size;   /* +0x00 (32) */
+    uint32_t mask;          /* +0x04 bitmask of nm_camera_override_mask_t (0 clears all) */
+    float    z_rotation;    /* +0x08 radians */
+    float    offset_x;      /* +0x0c */
+    float    offset_y;      /* +0x10 */
+    float    offset_z;      /* +0x14 */
+    uint8_t  disable_shake; /* +0x18 non-zero suppresses camera shake */
+    uint8_t  reserved[7];   /* +0x19 */
+} nm_camera_override_t;
+
+/* Installed item filter metadata from ItemFilterManager.entries (400 bytes, zero hidden padding). */
+typedef struct nm_item_filter_entry_t {
+    uint32_t struct_size; /* +0x00 (400) */
+    uint32_t index;       /* +0x04 */
+    uint32_t filter_kind; /* +0x08 0=None, 1=Normal, 2=Ruthless */
+    uint8_t  is_active;   /* +0x0c */
+    uint8_t  is_online;   /* +0x0d */
+    uint8_t  reserved[2]; /* +0x0e */
+    char     name[128];   /* +0x10 UTF-8 display name */
+    char     path[256];   /* +0x90 UTF-8 file/source path */
+} nm_item_filter_entry_t;
+
+typedef void (NM_CALL *nm_entity_lifecycle_callback_t)(
+    int32_t                           event_kind,
+    uint32_t                          entity_id,
+    const nm_world_entity_snapshot_t* snapshot,
+    void*                             user_data);
+
+typedef void (NM_CALL *nm_stat_changed_callback_t)(
+    uint32_t entity_id,
+    int32_t  stat_id,
+    int32_t  new_value,
+    void*    user_data);
+
+/* --- ABI 0.9.0 Stage 2: Deep Game-State Integration (Batches 1..5) --- */
+
+typedef enum nm_item_mod_kind_t {
+    NM_ITEM_MOD_IMPLICIT = 0,
+    NM_ITEM_MOD_EXPLICIT = 1,
+    NM_ITEM_MOD_ENCHANT  = 2,
+    NM_ITEM_MOD_SCOURGE  = 3,
+    NM_ITEM_MOD_HIDDEN   = 4
+} nm_item_mod_kind_t;
+
+typedef enum nm_item_mod_mask_t {
+    NM_ITEM_MOD_MASK_ALL      = 0u,
+    NM_ITEM_MOD_MASK_IMPLICIT = 1u << 0,
+    NM_ITEM_MOD_MASK_EXPLICIT = 1u << 1,
+    NM_ITEM_MOD_MASK_ENCHANT  = 1u << 2,
+    NM_ITEM_MOD_MASK_SCOURGE  = 1u << 3,
+    NM_ITEM_MOD_MASK_HIDDEN   = 1u << 4
+} nm_item_mod_mask_t;
+
+typedef enum nm_item_details_has_flags_t {
+    NM_ITEM_HAS_NONE    = 0u,
+    NM_ITEM_HAS_MODS    = 1u << 0,
+    NM_ITEM_HAS_SOCKETS = 1u << 1,
+    NM_ITEM_HAS_QUALITY = 1u << 2,
+    NM_ITEM_HAS_GEM     = 1u << 3,
+    NM_ITEM_HAS_MAP     = 1u << 4,
+    NM_ITEM_HAS_ARMOUR  = 1u << 5,
+    NM_ITEM_HAS_WEAPON  = 1u << 6,
+    NM_ITEM_HAS_CHARGES = 1u << 7
+} nm_item_details_has_flags_t;
+
+typedef enum nm_buff_event_kind_t {
+    NM_BUFF_EVT_ADDED   = 1,
+    NM_BUFF_EVT_REMOVED = 2
+} nm_buff_event_kind_t;
+
+typedef enum nm_player_lifecycle_event_t {
+    NM_PLAYER_EVT_DIED      = 1,
+    NM_PLAYER_EVT_RESPAWNED = 2,
+    NM_PLAYER_EVT_LEVEL_UP  = 3
+} nm_player_lifecycle_event_t;
+
+typedef enum nm_panel_p2_flags_t {
+    NM_PANEL_P2_NONE                = 0u,
+    NM_PANEL_P2_DEATH_SCREEN        = 1u << 0,
+    NM_PANEL_P2_CHARACTER_PANEL     = 1u << 1,
+    NM_PANEL_P2_HIDEOUT_MAP_DEVICE  = 1u << 2,
+    NM_PANEL_P2_MAP_RECEPTACLE      = 1u << 3,
+    NM_PANEL_P2_CRAFTING_BENCH      = 1u << 4,
+    NM_PANEL_P2_DYNAMIC_CRAFT_BENCH = 1u << 5,
+    NM_PANEL_P2_TRADE_MARKET        = 1u << 6,
+    NM_PANEL_P2_CURRENCY_EXCHANGE   = 1u << 7
+} nm_panel_p2_flags_t;
+
+typedef enum nm_packet_dir_t {
+    NM_PKT_DIR_S2C = 0,
+    NM_PKT_DIR_C2S = 1
+} nm_packet_dir_t;
+
+typedef enum nm_packet_observer_flags_t {
+    NM_PKT_OBS_NONE        = 0u,
+    NM_PKT_OBS_S2C_RAW     = 1u << 0,
+    NM_PKT_OBS_C2S_RAW     = 1u << 1,
+    NM_PKT_OBS_RULESET_S2C = 1u << 2,
+    NM_PKT_OBS_RULESET_C2S = 1u << 3,
+    NM_PKT_OBS_ALL         = 0x0Fu
+} nm_packet_observer_flags_t;
+
+/* Deep ItemEntity inspection snapshot (320 bytes, zero hidden padding). */
+typedef struct nm_item_details_t {
+    uint32_t struct_size;     /* +0x00 (320) */
+    int32_t  quality;         /* +0x04 QualityComponent+0x18 */
+    uint32_t item_level;      /* +0x08 Mods+0x2b8 or Base+0xc5 */
+    uint32_t req_level;       /* +0x0c Mods+0x2bc */
+    uint32_t rarity;          /* +0x10 Mods+0xb4 */
+    uint32_t base_hash32;     /* +0x14 BaseStatic+0x8c */
+    uint8_t  identified;      /* +0x18 Mods+0xb0 */
+    uint8_t  corrupted;       /* +0x19 Base+0xc7 & 0x01 */
+    uint8_t  account_bound;   /* +0x1a Base+0xc7 & 0x08 */
+    uint8_t  influences_mask; /* +0x1b bits 0..5 Base+0xc6; bit 6=Exarch, bit 7=Eater */
+    uint8_t  mirrored;        /* +0x1c Mods+0x2df */
+    uint8_t  split;           /* +0x1d Mods+0x2e0 */
+    uint8_t  synthesised;     /* +0x1e Mods+0x2e5 */
+    uint8_t  foil;            /* +0x1f Mods+0x2e3 */
+    uint8_t  fractured_count; /* +0x20 Mods+0xb2 */
+    uint8_t  cannot_use;      /* +0x21 Mods+0x2de */
+    uint8_t  gem_flags;       /* +0x22 SkillGem+0x10 */
+    uint8_t  has_flags;       /* +0x23 bitmask of nm_item_details_has_flags_t */
+    uint32_t gem_level;       /* +0x24 SkillGem+0x2c */
+    uint32_t gem_max_level;   /* +0x28 SkillGemStatic+0x28 */
+    uint32_t gem_experience;  /* +0x2c SkillGem+0x28 */
+    int32_t  map_tier;        /* +0x30 items.map_get_tier / MapKey */
+    int32_t  armour;          /* +0x34 items.armour_get_armour */
+    int32_t  evasion;         /* +0x38 items.armour_get_evasion */
+    int32_t  energy_shield;   /* +0x3c items.armour_get_energy_shield */
+    int32_t  ward;            /* +0x40 items.armour_get_ward */
+    int32_t  block_chance;    /* +0x44 items.shield_get_block */
+    int32_t  phys_min;        /* +0x48 Weapon+0x10 weapon_get_phys_min */
+    int32_t  phys_max;        /* +0x4c */
+    int32_t  fire_min;        /* +0x50 */
+    int32_t  fire_max;        /* +0x54 */
+    int32_t  cold_min;        /* +0x58 */
+    int32_t  cold_max;        /* +0x5c */
+    int32_t  lightning_min;   /* +0x60 */
+    int32_t  lightning_max;   /* +0x64 */
+    int32_t  chaos_min;       /* +0x68 */
+    int32_t  chaos_max;       /* +0x6c */
+    int32_t  crit_chance;     /* +0x70 weapon_get_crit (basis points) */
+    int32_t  attack_time_ms;  /* +0x74 weapon_get_attack_time */
+    int32_t  weapon_range;    /* +0x78 weapon_get_range / WeaponStatic+0x18 */
+    int32_t  current_charges; /* +0x7c Charges+0x18 */
+    int32_t  max_charges;     /* +0x80 items.charges_get_max */
+    int32_t  charges_per_use; /* +0x84 items.charges_get_per_use */
+    uint32_t memory_strands;  /* +0x88 Mods+0x2db */
+    uint32_t reserved0;       /* +0x8c */
+    char     item_name[176];  /* +0x90 UTF-8 rare/unique/custom name */
+} nm_item_details_t;
+
+/* Single item or monster ModRecord snapshot (192 bytes, zero hidden padding). */
+typedef struct nm_item_mod_t {
+    uint32_t struct_size;     /* +0x00 (192) */
+    uint32_t mod_kind;        /* +0x04 nm_item_mod_kind_t */
+    int32_t  domain;          /* +0x08 ModsRow+0x5e (9 = Crafted) */
+    int32_t  generation_type; /* +0x0c ModsRow+0x6a (1=Prefix,2=Suffix,3=Unique,5=Corrupted,10=Enchant,0x1c=Exarch,0x1d=Eater) */
+    uint32_t hash32;          /* +0x10 ModsRow+0x265 */
+    uint16_t hash16;          /* +0x14 ModsRow+0x08 */
+    uint8_t  is_crafted;      /* +0x16 non-zero when domain == 9 */
+    uint8_t  is_fractured;    /* +0x17 non-zero for fractured explicit mod */
+    uint32_t value_count;     /* +0x18 number of rolled values copied (0..8) */
+    int32_t  values[8];       /* +0x1c rolled stat values */
+    uint32_t reserved0;       /* +0x3c */
+    char     id[64];          /* +0x40 ModsRow+0x00 UTF-8 */
+    char     name[64];        /* +0x80 ModsRow+0x62 UTF-8 */
+} nm_item_mod_t;
+
+/* Item SocketsComponent layout (80 bytes, zero hidden padding). */
+typedef struct nm_item_sockets_t {
+    uint32_t struct_size;      /* +0x00 (80) */
+    uint32_t socket_count;     /* +0x04 0..6 */
+    uint32_t link_group_count; /* +0x08 0..6 */
+    uint8_t  link_groups[6];   /* +0x0c sizes of each linked group */
+    uint8_t  colors[6];        /* +0x12 1=R,2=G,3=B,4=W,5=Abyss,6=Delve */
+    uint8_t  hidden_sockets;   /* +0x18 Sockets+0x78 */
+    uint8_t  reserved[7];      /* +0x19 */
+    void*    socketed_gems[6]; /* +0x20 nullable Entity* per socket 0..5 */
+} nm_item_sockets_t;
+
+/* Active Buff / Debuff / Flask snapshot (240 bytes, zero hidden padding). */
+typedef struct nm_buff_info_t {
+    uint32_t struct_size;      /* +0x00 (240) */
+    uint32_t source_entity_id; /* +0x04 Buff+0x28 */
+    float    duration;         /* +0x08 Buff+0x18 seconds */
+    float    time_left;        /* +0x0c remaining seconds */
+    float    time_rate;        /* +0x10 Buff+0x20 */
+    int32_t  charges;          /* +0x14 stacks/charges */
+    int32_t  buff_category;    /* +0x18 BuffDef+0x67 */
+    uint16_t instance_id;      /* +0x1c Buff+0x9c */
+    uint16_t skill_id;         /* +0x1e Buff+0x3e */
+    uint16_t flask_slot;       /* +0x20 Buff+0x42 (0..4 when is_flask) */
+    uint8_t  is_debuff;        /* +0x22 category in {2,5,11,14} */
+    uint8_t  is_flask;         /* +0x23 category in {4,17} */
+    uint8_t  is_invisible;     /* +0x24 BuffDef+0x10 */
+    uint8_t  is_removable;     /* +0x25 BuffDef+0x11 */
+    uint8_t  display_mode;     /* +0x26 Buff+0x118 */
+    uint8_t  flags;            /* +0x27 Buff+0xd0 */
+    char     id[96];           /* +0x28 BuffDef+0x00 UTF-8 */
+    char     name[104];        /* +0x88 BuffDef+0x12 UTF-8 */
+} nm_buff_info_t;
+
+/* Player identity & death-state snapshot (104 bytes, zero hidden padding). */
+typedef struct nm_player_identity_t {
+    uint32_t struct_size;       /* +0x00 (104) */
+    uint32_t entity_id;         /* +0x04 */
+    uint32_t allocation_key;    /* +0x08 Player+0x188 */
+    uint32_t experience;        /* +0x0c Player+0x18c */
+    uint8_t  level;             /* +0x10 Player+0x1ac */
+    uint8_t  class_id;          /* +0x11 PlayerClass+0x158 & 0x1f */
+    uint8_t  ascendancy_id;     /* +0x12 (b >> 6) | ((b >> 3) & 4) */
+    uint8_t  is_dead;           /* +0x13 Life.die_processed || cur_hp<=0 || Actor.flags&0x40 */
+    uint16_t portrait_frame;    /* +0x14 Player+0x1a8 */
+    uint16_t portrait_id;       /* +0x16 Player+0x1aa */
+    char     character_name[80];/* +0x18 Player+0x168 UTF-8 */
+} nm_player_identity_t;
+
+/* Actor action / animation / flags state (64 bytes, zero hidden padding). */
+typedef struct nm_actor_state_t {
+    uint32_t struct_size;              /* +0x00 (64) */
+    uint32_t entity_id;                /* +0x04 */
+    uint32_t current_animation_id;     /* +0x08 Actor+0x248 */
+    uint32_t prev_animation_id;        /* +0x0c Actor+0x274 */
+    uint8_t  flags;                    /* +0x10 Actor+0x218 (0x02=exec,0x40=dead,0x80=moving) */
+    uint8_t  flags2;                   /* +0x11 Actor+0x219 (0x08=can_detonate_mines) */
+    uint16_t current_skill_id;         /* +0x12 CurrentAction+0x118 */
+    uint16_t current_action_seq;       /* +0x14 CurrentAction+0x11a */
+    uint16_t current_action_flags;     /* +0x16 CurrentAction+0x122 */
+    uint32_t current_target_entity_id; /* +0x18 CurrentAction+0x128 -> Entity+0x88 */
+    int32_t  current_target_grid_x;    /* +0x1c CurrentAction+0x130 */
+    int32_t  current_target_grid_y;    /* +0x20 CurrentAction+0x134 */
+    uint16_t queued_skill_id;          /* +0x24 QueuedAction+0x118 */
+    uint16_t reserved0;                /* +0x26 */
+    uint32_t skill_count;              /* +0x28 */
+    uint32_t deployed_count;           /* +0x2c */
+    uint64_t reserved1[2];             /* +0x30 */
+} nm_actor_state_t;
+
+/* Actor skill + cooldown + Vaal soul entry (112 bytes, zero hidden padding). */
+typedef struct nm_actor_skill_t {
+    uint32_t struct_size;               /* +0x00 (112) */
+    uint16_t skill_id;                  /* +0x04 ActorSkill+0x40 */
+    uint16_t action_type_id;            /* +0x06 ActorSkill+0x42 */
+    int32_t  base_cooldown_ms;          /* +0x08 ActorSkill+0xc8 */
+    int32_t  cooldown_ms;               /* +0x0c SkillCooldown+0x34 */
+    int32_t  max_uses;                  /* +0x10 SkillCooldown+0x30 */
+    int32_t  active_uses;               /* +0x14 count of recharging uses */
+    float    next_charge_remaining_sec; /* +0x18 uses[0].remaining_sec */
+    float    next_charge_total_sec;     /* +0x1c uses[0].total_sec */
+    uint32_t vaal_souls_current;        /* +0x20 VaalSoulEntry+0x14 */
+    uint32_t vaal_souls_capacity;       /* +0x24 VaalSoulEntry+0x10 */
+    uint8_t  is_vaal;                   /* +0x28 ActorSkill+0xec != 0 */
+    uint8_t  on_cooldown;               /* +0x29 active_uses >= max_uses && max_uses > 0 */
+    uint8_t  reserved[6];               /* +0x2a */
+    char     internal_id[64];           /* +0x30 ActiveSkills/GrantedEffects id UTF-8 */
+} nm_actor_skill_t;
+
+/* Actor deployed object entry (16 bytes, zero hidden padding). */
+typedef struct nm_deployed_object_t {
+    uint32_t entity_id;      /* +0x00 */
+    uint32_t skill_id;       /* +0x04 */
+    uint16_t object_type_id; /* +0x08 */
+    uint16_t reserved[3];    /* +0x0a */
+} nm_deployed_object_t;
+
+/* Terrain grid dimensions & buffer sizes (40 bytes, zero hidden padding). */
+typedef struct nm_terrain_info_t {
+    uint32_t struct_size;      /* +0x00 (40) */
+    uint32_t tiles_x;          /* +0x04 TerrainGrid+0x18 */
+    uint32_t tiles_y;          /* +0x08 TerrainGrid+0x20 */
+    uint32_t cells_x;          /* +0x0c tiles_x * 23 */
+    uint32_t cells_y;          /* +0x10 tiles_y * 23 */
+    uint32_t row_stride_bytes; /* +0x14 TerrainGrid+0x100 */
+    uint32_t layer0_byte_len;  /* +0x18 walk/ground nibble-packed byte length */
+    uint32_t layer1_byte_len;  /* +0x1c projectile/fly nibble-packed byte length */
+    int16_t  height_step;      /* +0x20 TerrainGrid+0x104 */
+    uint16_t reserved0;        /* +0x22 */
+    uint32_t tile_hash;        /* +0x24 ClientWorld+0x114 */
+} nm_terrain_info_t;
+
+/* World entity MinimapIcon entry (112 bytes, zero hidden padding). */
+typedef struct nm_minimap_icon_t {
+    uint32_t struct_size;      /* +0x00 (112) */
+    uint32_t entity_id;        /* +0x04 */
+    float    world_x;          /* +0x08 */
+    float    world_y;          /* +0x0c */
+    int32_t  grid_x;           /* +0x10 */
+    int32_t  grid_y;           /* +0x14 */
+    int32_t  minimap_radius;   /* +0x18 MinimapIconsRow+0x08 */
+    int32_t  largemap_radius;  /* +0x1c MinimapIconsRow+0x0c */
+    uint8_t  is_hidden;        /* +0x20 MinimapIcon+0x3c */
+    uint8_t  has_vis_override; /* +0x21 MinimapIcon+0x3d */
+    uint8_t  reserved[6];      /* +0x22 */
+    char     icon_id[72];      /* +0x28 MinimapIconsRow+0x00 UTF-8 */
+} nm_minimap_icon_t;
+
+/* Character or Atlas Passive Tree state summary (48 bytes, zero hidden padding). */
+typedef struct nm_passive_tree_state_t {
+    uint32_t struct_size;          /* +0x00 (48) */
+    uint32_t is_atlas;             /* +0x04 0=Character, 1=Atlas */
+    uint32_t allocated_count;      /* +0x08 */
+    uint32_t cluster_count;        /* +0x0c character cluster/expansion nodes */
+    uint32_t unspent_points;       /* +0x10 */
+    uint32_t unspent_ascendancy;   /* +0x14 */
+    uint32_t refund_points;        /* +0x18 */
+    uint32_t ascendancy_total;     /* +0x1c */
+    uint32_t ascendancy_allocated; /* +0x20 */
+    uint32_t atlas_preset_index;   /* +0x24 0..2 */
+    uint8_t  class_id;             /* +0x28 */
+    uint8_t  ascendancy_id;        /* +0x29 */
+    uint16_t reserved0;            /* +0x2a */
+    uint32_t level;                /* +0x2c */
+} nm_passive_tree_state_t;
+
+/* GroundEffect component snapshot (40 bytes, zero hidden padding). */
+typedef struct nm_ground_effect_t {
+    uint32_t struct_size;       /* +0x00 (40) */
+    uint32_t entity_id;         /* +0x04 */
+    uint32_t effect_kind;       /* +0x08 GroundEffect+0x38 */
+    float    scale;             /* +0x0c GroundEffect+0x44 */
+    uint8_t  is_hidden;         /* +0x10 GroundEffect+0x48 */
+    uint8_t  reserved[7];       /* +0x11 */
+    void*    ground_effect_row; /* +0x18 GroundEffect+0x28 */
+    uint64_t reserved1;         /* +0x20 */
+} nm_ground_effect_t;
+
+/* Batch 5 InGameUI P2 panel control handles & visibility bitmask (88 bytes, zero hidden padding). */
+typedef struct nm_screens_panels_p2_t {
+    uint32_t struct_size;         /* +0x00 (88) */
+    uint32_t visible_p2_panels;   /* +0x04 bitmask of nm_panel_p2_flags_t */
+    void*    death_screen;        /* +0x08 InGameUI+0xb78 */
+    void*    character_panel;     /* +0x10 InGameUI+0x670 */
+    void*    hideout_map_device;  /* +0x18 InGameUI+0x908 */
+    void*    map_receptacle;      /* +0x20 InGameUI+0x7d8 */
+    void*    crafting_bench;      /* +0x28 InGameUI+0x880 */
+    void*    dynamic_craft_bench; /* +0x30 InGameUI+0xa88 */
+    void*    trade_market;        /* +0x38 InGameUI+0xb50 */
+    void*    currency_exchange;   /* +0x40 InGameUI+0xa78 */
+    uint64_t reserved[2];         /* +0x48 */
+} nm_screens_panels_p2_t;
+
+typedef void (NM_CALL *nm_buff_event_callback_t)(
+    int32_t               event_kind,
+    uint32_t              entity_id,
+    uint16_t              instance_id,
+    const nm_buff_info_t* buff_or_null,
+    void*                 user_data);
+
+typedef void (NM_CALL *nm_player_lifecycle_callback_t)(
+    int32_t  event_kind,
+    uint32_t entity_id,
+    uint32_t param0,
+    uint32_t param1,
+    void*    user_data);
+
+typedef void (NM_CALL *nm_packet_observer_callback_t)(
+    int32_t        direction,
+    uint16_t       opcode,
+    uint32_t       ruleset_id,
+    const uint8_t* payload,
+    uint32_t       payload_len,
+    void*          user_data);
 
 /*
  * Versioned function-pointer table passed to the managed host entry point:
@@ -1395,6 +1889,270 @@ typedef struct nm_abi_table_t {
         int32_t  x,
         int32_t  y,
         int32_t  delta);
+
+    /* ABI 0.9.0 Stage 1: UI Completeness (14; slots 162..175) */
+    nm_status_t (NM_CALL *ui_picture_set_texture_ex)(
+        void*       picture_control,
+        const char* texture_path_utf8,
+        int32_t     resize_to_image);
+    nm_status_t (NM_CALL *ui_scrollable_set_range)(
+        void* ctrl,
+        float min_offset,
+        float max_offset);
+    nm_status_t (NM_CALL *ui_scrollable_update_bounds)(void* ctrl);
+    nm_status_t (NM_CALL *ui_tab_container_add_tab_ex)(
+        void*       ctrl,
+        const char* label_utf8,
+        const char* icon_path_utf8,
+        uint32_t    style,
+        int32_t     hidden,
+        void**      out_page);
+    nm_status_t (NM_CALL *ui_tab_container_clear_tabs)(void* ctrl);
+    nm_status_t (NM_CALL *ui_combobox_get_selected_text)(
+        void*   ctrl,
+        char*   out_utf8,
+        size_t  capacity,
+        size_t* out_len);
+    nm_status_t (NM_CALL *ui_set_auto_width)(
+        void*   ctrl,
+        int32_t enabled);
+    nm_status_t (NM_CALL *ui_label_set_color)(
+        void*    label_ctrl,
+        uint32_t rgba);
+    nm_status_t (NM_CALL *ui_get_text)(
+        void*   ctrl,
+        char*   out_utf8,
+        size_t  capacity,
+        size_t* out_len);
+    nm_status_t (NM_CALL *ui_classify_control)(
+        void*    ctrl,
+        int32_t* out_kind);
+    nm_status_t (NM_CALL *ui_add_child)(
+        void*   parent_ctrl,
+        void*   child_ctrl,
+        int32_t index);
+    nm_status_t (NM_CALL *ui_ingame_close_all_panels)(void);
+    nm_status_t (NM_CALL *ui_split_window_show)(
+        uint32_t inv_id,
+        uint32_t item_id,
+        uint32_t max_stack,
+        uint16_t flags,
+        uint16_t extra);
+    nm_status_t (NM_CALL *ui_inventory_set_cosmetics)(int32_t cosmetics_tab);
+
+    /* ABI 0.9.0 Stage 1: 3D Spatial Audio (3; slots 176..178) */
+    nm_status_t (NM_CALL *audio_play_ogg_3d)(
+        const char* virtual_or_disk_path_utf8,
+        float       x,
+        float       y,
+        float       z,
+        float       volume,
+        float       min_distance,
+        float       max_distance,
+        int32_t     loop,
+        int32_t*    out_handle);
+    nm_status_t (NM_CALL *audio_set_channel_3d)(
+        int32_t channel_handle,
+        float   x,
+        float   y,
+        float   z,
+        float   min_distance,
+        float   max_distance);
+    nm_status_t (NM_CALL *audio_set_listener_3d)(
+        float pos_x, float pos_y, float pos_z,
+        float fwd_x, float fwd_y, float fwd_z,
+        float up_x,  float up_y,  float up_z);
+
+    /* ABI 0.9.0 Stage 1: Inventory, Stash & Enriched Item Snapshot (6; slots 179..184) */
+    nm_status_t (NM_CALL *inv_get_info)(
+        uint32_t             inv_id,
+        nm_inventory_info_t* out_info);
+    nm_status_t (NM_CALL *inv_list_items)(
+        uint32_t            inv_id,
+        nm_item_snapshot_t* out_buf,
+        uint32_t            capacity,
+        uint32_t*           out_count,
+        uint32_t*           out_total);
+    nm_status_t (NM_CALL *item_get_extra)(
+        void*            item_entity,
+        nm_item_extra_t* out_extra);
+    nm_status_t (NM_CALL *stash_list_tabs)(
+        uint32_t             stash_mode,
+        nm_stash_tab_info_t* out_buf,
+        uint32_t             capacity,
+        uint32_t*            out_count,
+        uint32_t*            out_total);
+    nm_status_t (NM_CALL *stash_select_tab)(
+        uint32_t stash_mode,
+        uint32_t tab_index);
+    nm_status_t (NM_CALL *stash_get_affinities)(
+        uint32_t              stash_mode,
+        nm_affinity_target_t* out_buf,
+        uint32_t              capacity,
+        uint32_t*             out_count,
+        uint32_t*             out_total);
+
+    /* ABI 0.9.0 Stage 1: Enriched WorldEntity, WorldLabel & Entity Lifecycle (3; slots 185..187) */
+    nm_status_t (NM_CALL *world_get_entity_extra)(
+        uint32_t                 entity_id,
+        nm_world_entity_extra_t* out_extra);
+    nm_status_t (NM_CALL *world_get_label_state)(nm_world_label_state_t* out_state);
+    nm_status_t (NM_CALL *world_set_entity_lifecycle_callback)(
+        nm_entity_lifecycle_callback_t cb,
+        void*                          user_data);
+
+    /* ABI 0.9.0 Stage 1: Extended Screens Panels & Local Chat (#14) (2; slots 188..189) */
+    nm_status_t (NM_CALL *screens_get_panel_handles)(nm_screens_panels_ex_t* out_panels);
+    nm_status_t (NM_CALL *chat_add_local)(
+        const char* sender_utf8,
+        const char* text_utf8,
+        uint32_t    argb_color);
+
+    /* ABI 0.9.0 Stage 1: Extended Camera & Overrides (2; slots 190..191) */
+    nm_status_t (NM_CALL *camera_get_state_ex)(nm_camera_state_ex_t* out_state);
+    nm_status_t (NM_CALL *camera_set_overrides)(const nm_camera_override_t* overrides);
+
+    /* ABI 0.9.0 Stage 1: Extended Item Filter (4; slots 192..195) */
+    nm_status_t (NM_CALL *filter_list_installed)(
+        nm_item_filter_entry_t* out_buf,
+        uint32_t                capacity,
+        uint32_t*               out_count,
+        uint32_t*               out_total);
+    nm_status_t (NM_CALL *filter_select)(
+        const char* name_or_path_utf8,
+        uint32_t    filter_kind);
+    nm_status_t (NM_CALL *filter_parse_and_evaluate)(
+        const char*              filter_text_utf8,
+        uint32_t                 entity_id,
+        nm_item_filter_result_t* out_result,
+        char*                    out_custom_sound_utf8,
+        size_t                   sound_capacity,
+        size_t*                  out_sound_len);
+    nm_status_t (NM_CALL *filter_get_world_item_custom_sound)(
+        uint32_t entity_id,
+        char*    out_utf8,
+        size_t   capacity,
+        size_t*  out_len);
+
+    /* ABI 0.9.0 Stage 1: Live Stats Callback, GEAL Builtins & Address Library Lookup (5; slots 196..200) */
+    nm_status_t (NM_CALL *stats_set_changed_callback)(
+        nm_stat_changed_callback_t cb,
+        void*                      user_data);
+    nm_status_t (NM_CALL *geal_get_stock_builtin_count)(uint32_t* out_count);
+    nm_status_t (NM_CALL *geal_get_stock_builtin_at)(
+        uint32_t index,
+        char*    out_name_utf8,
+        size_t   capacity,
+        size_t*  out_len);
+    nm_status_t (NM_CALL *lookup_offset)(
+        const char* name,
+        uint32_t*   out_offset);
+    nm_status_t (NM_CALL *lookup_constant)(
+        const char* name,
+        int64_t*    out_int,
+        char*       out_str_utf8,
+        size_t      capacity,
+        size_t*     out_len,
+        int32_t*    out_is_string);
+
+    /* ABI 0.9.0 Stage 2 Batch 1: Deep Item Inspection (3; slots 201..203) */
+    nm_status_t (NM_CALL *item_get_details)(
+        void*              item_entity,
+        nm_item_details_t* out_details);
+    nm_status_t (NM_CALL *item_list_mods)(
+        void*          item_entity,
+        uint32_t       mod_kind_mask,
+        nm_item_mod_t* out_buf,
+        uint32_t       capacity,
+        uint32_t*      out_count,
+        uint32_t*      out_total);
+    nm_status_t (NM_CALL *item_get_sockets)(
+        void*              item_entity,
+        nm_item_sockets_t* out_sockets);
+
+    /* ABI 0.9.0 Stage 2 Batch 2: Active Buffs / Debuffs / Flasks (2; slots 204..205) */
+    nm_status_t (NM_CALL *world_list_entity_buffs)(
+        uint32_t        entity_id,
+        nm_buff_info_t* out_buf,
+        uint32_t        capacity,
+        uint32_t*       out_count,
+        uint32_t*       out_total);
+    nm_status_t (NM_CALL *world_set_buff_callback)(
+        nm_buff_event_callback_t cb,
+        void*                    user_data);
+
+    /* ABI 0.9.0 Stage 2 Batch 3: Player Identity, Lifecycle & Actor/Skills (5; slots 206..210) */
+    nm_status_t (NM_CALL *world_get_player_identity)(
+        uint32_t              entity_id,
+        nm_player_identity_t* out_identity);
+    nm_status_t (NM_CALL *world_set_player_lifecycle_callback)(
+        nm_player_lifecycle_callback_t cb,
+        void*                          user_data);
+    nm_status_t (NM_CALL *world_get_actor_state)(
+        uint32_t          entity_id,
+        nm_actor_state_t* out_state);
+    nm_status_t (NM_CALL *world_list_actor_skills)(
+        uint32_t          entity_id,
+        nm_actor_skill_t* out_buf,
+        uint32_t          capacity,
+        uint32_t*         out_count,
+        uint32_t*         out_total);
+    nm_status_t (NM_CALL *world_list_deployed_objects)(
+        uint32_t              entity_id,
+        nm_deployed_object_t* out_buf,
+        uint32_t              capacity,
+        uint32_t*             out_count,
+        uint32_t*             out_total);
+
+    /* ABI 0.9.0 Stage 2 Batch 4: Terrain/Minimap, Passive/Atlas Tree, Monster Mods & GroundEffect (9; slots 211..219) */
+    nm_status_t (NM_CALL *world_get_terrain_info)(nm_terrain_info_t* out_info);
+    nm_status_t (NM_CALL *world_read_terrain_walkability)(
+        uint32_t  layer,
+        uint8_t*  out_buf,
+        uint32_t  capacity,
+        uint32_t* out_len);
+    nm_status_t (NM_CALL *world_get_terrain_height)(
+        float   coord_x,
+        float   coord_y,
+        int32_t is_grid_coords,
+        float*  out_height);
+    nm_status_t (NM_CALL *world_list_minimap_icons)(
+        nm_minimap_icon_t* out_buf,
+        uint32_t           capacity,
+        uint32_t*          out_count,
+        uint32_t*          out_total);
+    nm_status_t (NM_CALL *passive_get_tree_state)(
+        int32_t                  is_atlas,
+        nm_passive_tree_state_t* out_state);
+    nm_status_t (NM_CALL *passive_list_allocated)(
+        int32_t   is_atlas,
+        int32_t   include_clusters,
+        uint16_t* out_node_ids,
+        uint32_t  capacity,
+        uint32_t* out_count,
+        uint32_t* out_total);
+    nm_status_t (NM_CALL *passive_set_search_text)(
+        int32_t     is_atlas,
+        const char* query_utf8);
+    nm_status_t (NM_CALL *world_list_monster_mods)(
+        uint32_t       entity_id,
+        uint32_t       mod_kind_mask,
+        nm_item_mod_t* out_buf,
+        uint32_t       capacity,
+        uint32_t*      out_count,
+        uint32_t*      out_total);
+    nm_status_t (NM_CALL *world_get_ground_effect)(
+        uint32_t            entity_id,
+        nm_ground_effect_t* out_effect);
+
+    /* ABI 0.9.0 Stage 2 Batch 5: Missing InGameUI P2 Panels & Read-Only Stock Packet Observer (3; slots 220..222) */
+    nm_status_t (NM_CALL *screens_get_p2_panels)(nm_screens_panels_p2_t* out_panels);
+    nm_status_t (NM_CALL *net_register_packet_observer)(
+        uint32_t                      flags_mask,
+        nm_packet_observer_callback_t cb,
+        void*                         user_data,
+        uint64_t*                     out_token);
+    nm_status_t (NM_CALL *net_unregister_packet_observer)(uint64_t token);
 } nm_abi_table_t;
 
 /* Exported C ABI functions. */
@@ -1959,6 +2717,266 @@ NM_API nm_status_t NM_CALL nm_overlay_send_input(
     int32_t  x,
     int32_t  y,
     int32_t  delta);
+
+/* ABI 0.9.0 exported functions: Stage 1 UI Completeness, 3D Audio, Inventory/Stash, World/Stats/GEAL & Local Chat. */
+NM_API nm_status_t NM_CALL nm_ui_picture_set_texture_ex(
+    void*       picture_control,
+    const char* texture_path_utf8,
+    int32_t     resize_to_image);
+NM_API nm_status_t NM_CALL nm_ui_scrollable_set_range(
+    void* ctrl,
+    float min_offset,
+    float max_offset);
+NM_API nm_status_t NM_CALL nm_ui_scrollable_update_bounds(void* ctrl);
+NM_API nm_status_t NM_CALL nm_ui_tab_container_add_tab_ex(
+    void*       ctrl,
+    const char* label_utf8,
+    const char* icon_path_utf8,
+    uint32_t    style,
+    int32_t     hidden,
+    void**      out_page);
+NM_API nm_status_t NM_CALL nm_ui_tab_container_clear_tabs(void* ctrl);
+NM_API nm_status_t NM_CALL nm_ui_combobox_get_selected_text(
+    void*   ctrl,
+    char*   out_utf8,
+    size_t  capacity,
+    size_t* out_len);
+NM_API nm_status_t NM_CALL nm_ui_set_auto_width(void* ctrl, int32_t enabled);
+NM_API nm_status_t NM_CALL nm_ui_label_set_color(void* label_ctrl, uint32_t rgba);
+NM_API nm_status_t NM_CALL nm_ui_get_text(
+    void*   ctrl,
+    char*   out_utf8,
+    size_t  capacity,
+    size_t* out_len);
+NM_API nm_status_t NM_CALL nm_ui_classify_control(void* ctrl, int32_t* out_kind);
+NM_API nm_status_t NM_CALL nm_ui_add_child(void* parent_ctrl, void* child_ctrl, int32_t index);
+NM_API nm_status_t NM_CALL nm_ui_ingame_close_all_panels(void);
+NM_API nm_status_t NM_CALL nm_ui_split_window_show(
+    uint32_t inv_id,
+    uint32_t item_id,
+    uint32_t max_stack,
+    uint16_t flags,
+    uint16_t extra);
+NM_API nm_status_t NM_CALL nm_ui_inventory_set_cosmetics(int32_t cosmetics_tab);
+
+NM_API nm_status_t NM_CALL nm_audio_play_ogg_3d(
+    const char* virtual_or_disk_path_utf8,
+    float       x,
+    float       y,
+    float       z,
+    float       volume,
+    float       min_distance,
+    float       max_distance,
+    int32_t     loop,
+    int32_t*    out_handle);
+NM_API nm_status_t NM_CALL nm_audio_set_channel_3d(
+    int32_t channel_handle,
+    float   x,
+    float   y,
+    float   z,
+    float   min_distance,
+    float   max_distance);
+NM_API nm_status_t NM_CALL nm_audio_set_listener_3d(
+    float pos_x, float pos_y, float pos_z,
+    float fwd_x, float fwd_y, float fwd_z,
+    float up_x,  float up_y,  float up_z);
+
+NM_API nm_status_t NM_CALL nm_inv_get_info(uint32_t inv_id, nm_inventory_info_t* out_info);
+NM_API nm_status_t NM_CALL nm_inv_list_items(
+    uint32_t            inv_id,
+    nm_item_snapshot_t* out_buf,
+    uint32_t            capacity,
+    uint32_t*           out_count,
+    uint32_t*           out_total);
+NM_API nm_status_t NM_CALL nm_item_get_extra(void* item_entity, nm_item_extra_t* out_extra);
+NM_API nm_status_t NM_CALL nm_stash_list_tabs(
+    uint32_t             stash_mode,
+    nm_stash_tab_info_t* out_buf,
+    uint32_t             capacity,
+    uint32_t*            out_count,
+    uint32_t*            out_total);
+NM_API nm_status_t NM_CALL nm_stash_select_tab(uint32_t stash_mode, uint32_t tab_index);
+NM_API nm_status_t NM_CALL nm_stash_get_affinities(
+    uint32_t              stash_mode,
+    nm_affinity_target_t* out_buf,
+    uint32_t              capacity,
+    uint32_t*             out_count,
+    uint32_t*             out_total);
+
+NM_API nm_status_t NM_CALL nm_world_get_entity_extra(
+    uint32_t                 entity_id,
+    nm_world_entity_extra_t* out_extra);
+NM_API nm_status_t NM_CALL nm_world_get_label_state(nm_world_label_state_t* out_state);
+NM_API nm_status_t NM_CALL nm_world_set_entity_lifecycle_callback(
+    nm_entity_lifecycle_callback_t cb,
+    void*                          user_data);
+
+NM_API nm_status_t NM_CALL nm_screens_get_panel_handles(nm_screens_panels_ex_t* out_panels);
+NM_API nm_status_t NM_CALL nm_chat_add_local(
+    const char* sender_utf8,
+    const char* text_utf8,
+    uint32_t    argb_color);
+
+NM_API nm_status_t NM_CALL nm_camera_get_state_ex(nm_camera_state_ex_t* out_state);
+NM_API nm_status_t NM_CALL nm_camera_set_overrides(const nm_camera_override_t* overrides);
+
+NM_API nm_status_t NM_CALL nm_filter_list_installed(
+    nm_item_filter_entry_t* out_buf,
+    uint32_t                capacity,
+    uint32_t*               out_count,
+    uint32_t*               out_total);
+NM_API nm_status_t NM_CALL nm_filter_select(
+    const char* name_or_path_utf8,
+    uint32_t    filter_kind);
+NM_API nm_status_t NM_CALL nm_filter_parse_and_evaluate(
+    const char*              filter_text_utf8,
+    uint32_t                 entity_id,
+    nm_item_filter_result_t* out_result,
+    char*                    out_custom_sound_utf8,
+    size_t                   sound_capacity,
+    size_t*                  out_sound_len);
+NM_API nm_status_t NM_CALL nm_filter_get_world_item_custom_sound(
+    uint32_t entity_id,
+    char*    out_utf8,
+    size_t   capacity,
+    size_t*  out_len);
+
+NM_API nm_status_t NM_CALL nm_stats_set_changed_callback(
+    nm_stat_changed_callback_t cb,
+    void*                      user_data);
+NM_API nm_status_t NM_CALL nm_geal_get_stock_builtin_count(uint32_t* out_count);
+NM_API nm_status_t NM_CALL nm_geal_get_stock_builtin_at(
+    uint32_t index,
+    char*    out_name_utf8,
+    size_t   capacity,
+    size_t*  out_len);
+NM_API nm_status_t NM_CALL nm_lookup_offset(const char* name, uint32_t* out_offset);
+NM_API nm_status_t NM_CALL nm_lookup_constant(
+    const char* name,
+    int64_t*    out_int,
+    char*       out_str_utf8,
+    size_t      capacity,
+    size_t*     out_len,
+    int32_t*    out_is_string);
+
+/* Deterministic test dispatch helpers for ABI 0.9.0 callbacks. */
+NM_API void NM_CALL nm_dispatch_entity_lifecycle(
+    int32_t                           event_kind,
+    uint32_t                          entity_id,
+    const nm_world_entity_snapshot_t* snapshot);
+NM_API void NM_CALL nm_dispatch_stat_changed(
+    uint32_t entity_id,
+    int32_t  stat_id,
+    int32_t  new_value);
+
+/* ABI 0.9.0 Stage 2 exported functions: Deep Item Inspection, Buffs, Player/Actor/Skills, Terrain/Passives/Mods & P2 Panels/Packets. */
+NM_API nm_status_t NM_CALL nm_item_get_details(void* item_entity, nm_item_details_t* out_details);
+NM_API nm_status_t NM_CALL nm_item_list_mods(
+    void*          item_entity,
+    uint32_t       mod_kind_mask,
+    nm_item_mod_t* out_buf,
+    uint32_t       capacity,
+    uint32_t*      out_count,
+    uint32_t*      out_total);
+NM_API nm_status_t NM_CALL nm_item_get_sockets(void* item_entity, nm_item_sockets_t* out_sockets);
+
+NM_API nm_status_t NM_CALL nm_world_list_entity_buffs(
+    uint32_t        entity_id,
+    nm_buff_info_t* out_buf,
+    uint32_t        capacity,
+    uint32_t*       out_count,
+    uint32_t*       out_total);
+NM_API nm_status_t NM_CALL nm_world_set_buff_callback(
+    nm_buff_event_callback_t cb,
+    void*                    user_data);
+
+NM_API nm_status_t NM_CALL nm_world_get_player_identity(
+    uint32_t              entity_id,
+    nm_player_identity_t* out_identity);
+NM_API nm_status_t NM_CALL nm_world_set_player_lifecycle_callback(
+    nm_player_lifecycle_callback_t cb,
+    void*                          user_data);
+NM_API nm_status_t NM_CALL nm_world_get_actor_state(
+    uint32_t          entity_id,
+    nm_actor_state_t* out_state);
+NM_API nm_status_t NM_CALL nm_world_list_actor_skills(
+    uint32_t          entity_id,
+    nm_actor_skill_t* out_buf,
+    uint32_t          capacity,
+    uint32_t*         out_count,
+    uint32_t*         out_total);
+NM_API nm_status_t NM_CALL nm_world_list_deployed_objects(
+    uint32_t              entity_id,
+    nm_deployed_object_t* out_buf,
+    uint32_t              capacity,
+    uint32_t*             out_count,
+    uint32_t*             out_total);
+
+NM_API nm_status_t NM_CALL nm_world_get_terrain_info(nm_terrain_info_t* out_info);
+NM_API nm_status_t NM_CALL nm_world_read_terrain_walkability(
+    uint32_t  layer,
+    uint8_t*  out_buf,
+    uint32_t  capacity,
+    uint32_t* out_len);
+NM_API nm_status_t NM_CALL nm_world_get_terrain_height(
+    float   coord_x,
+    float   coord_y,
+    int32_t is_grid_coords,
+    float*  out_height);
+NM_API nm_status_t NM_CALL nm_world_list_minimap_icons(
+    nm_minimap_icon_t* out_buf,
+    uint32_t           capacity,
+    uint32_t*          out_count,
+    uint32_t*          out_total);
+NM_API nm_status_t NM_CALL nm_passive_get_tree_state(
+    int32_t                  is_atlas,
+    nm_passive_tree_state_t* out_state);
+NM_API nm_status_t NM_CALL nm_passive_list_allocated(
+    int32_t   is_atlas,
+    int32_t   include_clusters,
+    uint16_t* out_node_ids,
+    uint32_t  capacity,
+    uint32_t* out_count,
+    uint32_t* out_total);
+NM_API nm_status_t NM_CALL nm_passive_set_search_text(
+    int32_t     is_atlas,
+    const char* query_utf8);
+NM_API nm_status_t NM_CALL nm_world_list_monster_mods(
+    uint32_t       entity_id,
+    uint32_t       mod_kind_mask,
+    nm_item_mod_t* out_buf,
+    uint32_t       capacity,
+    uint32_t*      out_count,
+    uint32_t*      out_total);
+NM_API nm_status_t NM_CALL nm_world_get_ground_effect(
+    uint32_t            entity_id,
+    nm_ground_effect_t* out_effect);
+
+NM_API nm_status_t NM_CALL nm_screens_get_p2_panels(nm_screens_panels_p2_t* out_panels);
+NM_API nm_status_t NM_CALL nm_net_register_packet_observer(
+    uint32_t                      flags_mask,
+    nm_packet_observer_callback_t cb,
+    void*                         user_data,
+    uint64_t*                     out_token);
+NM_API nm_status_t NM_CALL nm_net_unregister_packet_observer(uint64_t token);
+
+/* Deterministic test dispatch helpers for ABI 0.9.0 Stage 2 callbacks. */
+NM_API void NM_CALL nm_dispatch_buff_event(
+    int32_t               event_kind,
+    uint32_t              entity_id,
+    uint16_t              instance_id,
+    const nm_buff_info_t* buff_or_null);
+NM_API void NM_CALL nm_dispatch_player_lifecycle(
+    int32_t  event_kind,
+    uint32_t entity_id,
+    uint32_t param0,
+    uint32_t param1);
+NM_API void NM_CALL nm_dispatch_packet_observed(
+    int32_t        direction,
+    uint16_t       opcode,
+    uint32_t       ruleset_id,
+    const uint8_t* payload,
+    uint32_t       payload_len);
 
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(

@@ -14,6 +14,7 @@
 #include "phase2_services.hpp"
 #include "phase4_services.hpp"
 #include "phase5_services.hpp"
+#include "phase6_services.hpp"
 #include "shim_logger.hpp"
 
 #include <atomic>
@@ -50,6 +51,7 @@ struct ShimState {
     Phase2Services      phase2;
     Phase4Services      phase4;
     Phase5Services      phase5;
+    Phase6Services      phase6;
     CoreClrBootstrapper clr;
 
     nm_hook_handle_t    frame_hook_handle = NM_HOOK_INVALID;
@@ -226,6 +228,69 @@ const nm_abi_table_t kAbiTable = {
     &nm_overlay_read_logs,
     &nm_overlay_set_window_mode,
     &nm_overlay_send_input,
+    /* ABI 0.9.0 Stage 1: slots 162..200 */
+    &nm_ui_picture_set_texture_ex,
+    &nm_ui_scrollable_set_range,
+    &nm_ui_scrollable_update_bounds,
+    &nm_ui_tab_container_add_tab_ex,
+    &nm_ui_tab_container_clear_tabs,
+    &nm_ui_combobox_get_selected_text,
+    &nm_ui_set_auto_width,
+    &nm_ui_label_set_color,
+    &nm_ui_get_text,
+    &nm_ui_classify_control,
+    &nm_ui_add_child,
+    &nm_ui_ingame_close_all_panels,
+    &nm_ui_split_window_show,
+    &nm_ui_inventory_set_cosmetics,
+    &nm_audio_play_ogg_3d,
+    &nm_audio_set_channel_3d,
+    &nm_audio_set_listener_3d,
+    &nm_inv_get_info,
+    &nm_inv_list_items,
+    &nm_item_get_extra,
+    &nm_stash_list_tabs,
+    &nm_stash_select_tab,
+    &nm_stash_get_affinities,
+    &nm_world_get_entity_extra,
+    &nm_world_get_label_state,
+    &nm_world_set_entity_lifecycle_callback,
+    &nm_screens_get_panel_handles,
+    &nm_chat_add_local,
+    &nm_camera_get_state_ex,
+    &nm_camera_set_overrides,
+    &nm_filter_list_installed,
+    &nm_filter_select,
+    &nm_filter_parse_and_evaluate,
+    &nm_filter_get_world_item_custom_sound,
+    &nm_stats_set_changed_callback,
+    &nm_geal_get_stock_builtin_count,
+    &nm_geal_get_stock_builtin_at,
+    &nm_lookup_offset,
+    &nm_lookup_constant,
+    /* ABI 0.9.0 Stage 2: slots 201..222 */
+    &nm_item_get_details,
+    &nm_item_list_mods,
+    &nm_item_get_sockets,
+    &nm_world_list_entity_buffs,
+    &nm_world_set_buff_callback,
+    &nm_world_get_player_identity,
+    &nm_world_set_player_lifecycle_callback,
+    &nm_world_get_actor_state,
+    &nm_world_list_actor_skills,
+    &nm_world_list_deployed_objects,
+    &nm_world_get_terrain_info,
+    &nm_world_read_terrain_walkability,
+    &nm_world_get_terrain_height,
+    &nm_world_list_minimap_icons,
+    &nm_passive_get_tree_state,
+    &nm_passive_list_allocated,
+    &nm_passive_set_search_text,
+    &nm_world_list_monster_mods,
+    &nm_world_get_ground_effect,
+    &nm_screens_get_p2_panels,
+    &nm_net_register_packet_observer,
+    &nm_net_unregister_packet_observer,
 };
 
 #if defined(_WIN32)
@@ -454,6 +519,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
+    s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
     s.phase4.reset(&s.hooks);
@@ -523,6 +589,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
 #else
     s.audio.configure(std::string{}, image_base, build_id, &s.channels);
 #endif
+    s.phase6.configure(build_id, image_base);
 
     s.initialized = true;
     logger_logf("INFO", "nm_initialize_for_build: build=%s (%d) image_base=0x%llX image_size=0x%X sha256=%s",
@@ -537,6 +604,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
 NM_API nm_status_t NM_CALL nm_shutdown(void) {
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
+    s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
     s.phase4.reset(&s.hooks);
@@ -1697,8 +1765,8 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
 
 static_assert(sizeof(nm_overlay_state_t) == 64u, "nm_overlay_state_t must be 64 bytes");
 static_assert(sizeof(nm_overlay_config_t) == 32u, "nm_overlay_config_t must be 32 bytes");
-static_assert(NM_ABI_VERSION == 0x00000800u, "NM_ABI_VERSION must be 0.8.0");
-static_assert(sizeof(nm_abi_table_t) == 1304u, "nm_abi_table_t must be 1304 bytes (8 + 162*8)");
+static_assert(NM_ABI_VERSION == 0x00000900u, "NM_ABI_VERSION must be 0.9.0");
+static_assert(sizeof(nm_abi_table_t) == 1792u, "nm_abi_table_t must be 1792 bytes (8 + 223*8)");
 
 NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
@@ -1793,6 +1861,518 @@ NM_API nm_status_t NM_CALL nm_overlay_send_input(
     int32_t  delta) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return overlay::OverlayRuntime::instance().send_input(kind, code, x, y, delta);
+}
+
+/* --- ABI 0.9.0 exports: Stage 1 UI Completeness, 3D Audio, Inventory/Stash, World/Stats/GEAL & Local Chat --- */
+
+NM_API nm_status_t NM_CALL nm_ui_picture_set_texture_ex(
+    void*       picture_control,
+    const char* texture_path_utf8,
+    int32_t     resize_to_image) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_picture_set_texture_ex(picture_control, texture_path_utf8, resize_to_image);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_scrollable_set_range(
+    void* ctrl,
+    float min_offset,
+    float max_offset) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_scrollable_set_range(ctrl, min_offset, max_offset);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_scrollable_update_bounds(void* ctrl) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_scrollable_update_bounds(ctrl);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_tab_container_add_tab_ex(
+    void*       ctrl,
+    const char* label_utf8,
+    const char* icon_path_utf8,
+    uint32_t    style,
+    int32_t     hidden,
+    void**      out_page) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_tab_container_add_tab_ex(ctrl, label_utf8, icon_path_utf8, style, hidden, out_page);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_tab_container_clear_tabs(void* ctrl) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_tab_container_clear_tabs(ctrl);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_combobox_get_selected_text(
+    void*   ctrl,
+    char*   out_utf8,
+    size_t  capacity,
+    size_t* out_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_combobox_get_selected_text(ctrl, out_utf8, capacity, out_len);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_set_auto_width(void* ctrl, int32_t enabled) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_set_auto_width(ctrl, enabled);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_label_set_color(void* label_ctrl, uint32_t rgba) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_label_set_color(label_ctrl, rgba);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_get_text(
+    void*   ctrl,
+    char*   out_utf8,
+    size_t  capacity,
+    size_t* out_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_get_text(ctrl, out_utf8, capacity, out_len);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_classify_control(void* ctrl, int32_t* out_kind) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_classify_control(ctrl, out_kind);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_add_child(void* parent_ctrl, void* child_ctrl, int32_t index) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_add_child(parent_ctrl, child_ctrl, index);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_ingame_close_all_panels(void) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_ingame_close_all_panels();
+}
+
+NM_API nm_status_t NM_CALL nm_ui_split_window_show(
+    uint32_t inv_id,
+    uint32_t item_id,
+    uint32_t max_stack,
+    uint16_t flags,
+    uint16_t extra) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_split_window_show(inv_id, item_id, max_stack, flags, extra);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_inventory_set_cosmetics(int32_t cosmetics_tab) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.ui_inventory_set_cosmetics(cosmetics_tab);
+}
+
+NM_API nm_status_t NM_CALL nm_audio_play_ogg_3d(
+    const char* virtual_or_disk_path_utf8,
+    float       x,
+    float       y,
+    float       z,
+    float       volume,
+    float       min_distance,
+    float       max_distance,
+    int32_t     loop,
+    int32_t*    out_handle) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().audio.play_ogg_3d(
+        virtual_or_disk_path_utf8, x, y, z, volume, min_distance, max_distance, loop, out_handle);
+}
+
+NM_API nm_status_t NM_CALL nm_audio_set_channel_3d(
+    int32_t channel_handle,
+    float   x,
+    float   y,
+    float   z,
+    float   min_distance,
+    float   max_distance) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().audio.set_channel_3d_attributes(channel_handle, x, y, z, min_distance, max_distance);
+}
+
+NM_API nm_status_t NM_CALL nm_audio_set_listener_3d(
+    float pos_x, float pos_y, float pos_z,
+    float fwd_x, float fwd_y, float fwd_z,
+    float up_x,  float up_y,  float up_z) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().audio.set_listener_3d_attributes(
+        pos_x, pos_y, pos_z, fwd_x, fwd_y, fwd_z, up_x, up_y, up_z);
+}
+
+NM_API nm_status_t NM_CALL nm_inv_get_info(uint32_t inv_id, nm_inventory_info_t* out_info) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.inv_get_info(inv_id, out_info);
+}
+
+NM_API nm_status_t NM_CALL nm_inv_list_items(
+    uint32_t            inv_id,
+    nm_item_snapshot_t* out_buf,
+    uint32_t            capacity,
+    uint32_t*           out_count,
+    uint32_t*           out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.inv_list_items(inv_id, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_item_get_extra(void* item_entity, nm_item_extra_t* out_extra) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.item_get_extra(item_entity, out_extra);
+}
+
+NM_API nm_status_t NM_CALL nm_stash_list_tabs(
+    uint32_t             stash_mode,
+    nm_stash_tab_info_t* out_buf,
+    uint32_t             capacity,
+    uint32_t*            out_count,
+    uint32_t*            out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.stash_list_tabs(stash_mode, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_stash_select_tab(uint32_t stash_mode, uint32_t tab_index) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.stash_select_tab(stash_mode, tab_index);
+}
+
+NM_API nm_status_t NM_CALL nm_stash_get_affinities(
+    uint32_t              stash_mode,
+    nm_affinity_target_t* out_buf,
+    uint32_t              capacity,
+    uint32_t*             out_count,
+    uint32_t*             out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.stash_get_affinities(stash_mode, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_entity_extra(
+    uint32_t                 entity_id,
+    nm_world_entity_extra_t* out_extra) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_get_entity_extra(entity_id, out_extra);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_label_state(nm_world_label_state_t* out_state) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_get_label_state(out_state);
+}
+
+NM_API nm_status_t NM_CALL nm_world_set_entity_lifecycle_callback(
+    nm_entity_lifecycle_callback_t cb,
+    void*                          user_data) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_set_entity_lifecycle_callback(cb, user_data);
+}
+
+NM_API nm_status_t NM_CALL nm_screens_get_panel_handles(nm_screens_panels_ex_t* out_panels) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.screens_get_panel_handles(out_panels);
+}
+
+NM_API nm_status_t NM_CALL nm_chat_add_local(
+    const char* sender_utf8,
+    const char* text_utf8,
+    uint32_t    argb_color) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.chat_add_local(sender_utf8, text_utf8, argb_color);
+}
+
+NM_API nm_status_t NM_CALL nm_camera_get_state_ex(nm_camera_state_ex_t* out_state) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.camera_get_state_ex(out_state);
+}
+
+NM_API nm_status_t NM_CALL nm_camera_set_overrides(const nm_camera_override_t* overrides) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.camera_set_overrides(overrides);
+}
+
+NM_API nm_status_t NM_CALL nm_filter_list_installed(
+    nm_item_filter_entry_t* out_buf,
+    uint32_t                capacity,
+    uint32_t*               out_count,
+    uint32_t*               out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.filter_list_installed(out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_filter_select(
+    const char* name_or_path_utf8,
+    uint32_t    filter_kind) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.filter_select(name_or_path_utf8, filter_kind);
+}
+
+NM_API nm_status_t NM_CALL nm_filter_parse_and_evaluate(
+    const char*              filter_text_utf8,
+    uint32_t                 entity_id,
+    nm_item_filter_result_t* out_result,
+    char*                    out_custom_sound_utf8,
+    size_t                   sound_capacity,
+    size_t*                  out_sound_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.filter_parse_and_evaluate(
+        filter_text_utf8, entity_id, out_result, out_custom_sound_utf8, sound_capacity, out_sound_len);
+}
+
+NM_API nm_status_t NM_CALL nm_filter_get_world_item_custom_sound(
+    uint32_t entity_id,
+    char*    out_utf8,
+    size_t   capacity,
+    size_t*  out_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.filter_get_world_item_custom_sound(entity_id, out_utf8, capacity, out_len);
+}
+
+NM_API nm_status_t NM_CALL nm_stats_set_changed_callback(
+    nm_stat_changed_callback_t cb,
+    void*                      user_data) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.stats_set_changed_callback(cb, user_data);
+}
+
+NM_API nm_status_t NM_CALL nm_geal_get_stock_builtin_count(uint32_t* out_count) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.geal_get_stock_builtin_count(out_count);
+}
+
+NM_API nm_status_t NM_CALL nm_geal_get_stock_builtin_at(
+    uint32_t index,
+    char*    out_name_utf8,
+    size_t   capacity,
+    size_t*  out_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.geal_get_stock_builtin_at(index, out_name_utf8, capacity, out_len);
+}
+
+NM_API nm_status_t NM_CALL nm_lookup_offset(const char* name, uint32_t* out_offset) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.lookup_offset(name, out_offset);
+}
+
+NM_API nm_status_t NM_CALL nm_lookup_constant(
+    const char* name,
+    int64_t*    out_int,
+    char*       out_str_utf8,
+    size_t      capacity,
+    size_t*     out_len,
+    int32_t*    out_is_string) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.lookup_constant(name, out_int, out_str_utf8, capacity, out_len, out_is_string);
+}
+
+NM_API void NM_CALL nm_dispatch_entity_lifecycle(
+    int32_t                           event_kind,
+    uint32_t                          entity_id,
+    const nm_world_entity_snapshot_t* snapshot) {
+    if (!state().initialized) return;
+    state().phase6.dispatch_entity_lifecycle(event_kind, entity_id, snapshot);
+}
+
+NM_API void NM_CALL nm_dispatch_stat_changed(
+    uint32_t entity_id,
+    int32_t  stat_id,
+    int32_t  new_value) {
+    if (!state().initialized) return;
+    state().phase6.dispatch_stat_changed(entity_id, stat_id, new_value);
+}
+
+/* --- ABI 0.9.0 Stage 2 exports: Batches 1..5 Deep Game-State Integration --- */
+
+NM_API nm_status_t NM_CALL nm_item_get_details(void* item_entity, nm_item_details_t* out_details) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.item_get_details(item_entity, out_details);
+}
+
+NM_API nm_status_t NM_CALL nm_item_list_mods(
+    void*          item_entity,
+    uint32_t       mod_kind_mask,
+    nm_item_mod_t* out_buf,
+    uint32_t       capacity,
+    uint32_t*      out_count,
+    uint32_t*      out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.item_list_mods(item_entity, mod_kind_mask, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_item_get_sockets(void* item_entity, nm_item_sockets_t* out_sockets) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.item_get_sockets(item_entity, out_sockets);
+}
+
+NM_API nm_status_t NM_CALL nm_world_list_entity_buffs(
+    uint32_t        entity_id,
+    nm_buff_info_t* out_buf,
+    uint32_t        capacity,
+    uint32_t*       out_count,
+    uint32_t*       out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_list_entity_buffs(entity_id, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_world_set_buff_callback(
+    nm_buff_event_callback_t cb,
+    void*                    user_data) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_set_buff_callback(cb, user_data);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_player_identity(
+    uint32_t              entity_id,
+    nm_player_identity_t* out_identity) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_get_player_identity(entity_id, out_identity);
+}
+
+NM_API nm_status_t NM_CALL nm_world_set_player_lifecycle_callback(
+    nm_player_lifecycle_callback_t cb,
+    void*                          user_data) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_set_player_lifecycle_callback(cb, user_data);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_actor_state(
+    uint32_t          entity_id,
+    nm_actor_state_t* out_state) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_get_actor_state(entity_id, out_state);
+}
+
+NM_API nm_status_t NM_CALL nm_world_list_actor_skills(
+    uint32_t          entity_id,
+    nm_actor_skill_t* out_buf,
+    uint32_t          capacity,
+    uint32_t*         out_count,
+    uint32_t*         out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_list_actor_skills(entity_id, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_world_list_deployed_objects(
+    uint32_t              entity_id,
+    nm_deployed_object_t* out_buf,
+    uint32_t              capacity,
+    uint32_t*             out_count,
+    uint32_t*             out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_list_deployed_objects(entity_id, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_terrain_info(nm_terrain_info_t* out_info) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_get_terrain_info(out_info);
+}
+
+NM_API nm_status_t NM_CALL nm_world_read_terrain_walkability(
+    uint32_t  layer,
+    uint8_t*  out_buf,
+    uint32_t  capacity,
+    uint32_t* out_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_read_terrain_walkability(layer, out_buf, capacity, out_len);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_terrain_height(
+    float   coord_x,
+    float   coord_y,
+    int32_t is_grid_coords,
+    float*  out_height) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_get_terrain_height(coord_x, coord_y, is_grid_coords, out_height);
+}
+
+NM_API nm_status_t NM_CALL nm_world_list_minimap_icons(
+    nm_minimap_icon_t* out_buf,
+    uint32_t           capacity,
+    uint32_t*          out_count,
+    uint32_t*          out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_list_minimap_icons(out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_passive_get_tree_state(
+    int32_t                  is_atlas,
+    nm_passive_tree_state_t* out_state) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.passive_get_tree_state(is_atlas, out_state);
+}
+
+NM_API nm_status_t NM_CALL nm_passive_list_allocated(
+    int32_t   is_atlas,
+    int32_t   include_clusters,
+    uint16_t* out_node_ids,
+    uint32_t  capacity,
+    uint32_t* out_count,
+    uint32_t* out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.passive_list_allocated(is_atlas, include_clusters, out_node_ids, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_passive_set_search_text(
+    int32_t     is_atlas,
+    const char* query_utf8) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.passive_set_search_text(is_atlas, query_utf8);
+}
+
+NM_API nm_status_t NM_CALL nm_world_list_monster_mods(
+    uint32_t       entity_id,
+    uint32_t       mod_kind_mask,
+    nm_item_mod_t* out_buf,
+    uint32_t       capacity,
+    uint32_t*      out_count,
+    uint32_t*      out_total) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_list_monster_mods(entity_id, mod_kind_mask, out_buf, capacity, out_count, out_total);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_ground_effect(
+    uint32_t            entity_id,
+    nm_ground_effect_t* out_effect) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.world_get_ground_effect(entity_id, out_effect);
+}
+
+NM_API nm_status_t NM_CALL nm_screens_get_p2_panels(nm_screens_panels_p2_t* out_panels) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.screens_get_p2_panels(out_panels);
+}
+
+NM_API nm_status_t NM_CALL nm_net_register_packet_observer(
+    uint32_t                      flags_mask,
+    nm_packet_observer_callback_t cb,
+    void*                         user_data,
+    uint64_t*                     out_token) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.net_register_packet_observer(flags_mask, cb, user_data, out_token);
+}
+
+NM_API nm_status_t NM_CALL nm_net_unregister_packet_observer(uint64_t token) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase6.net_unregister_packet_observer(token);
+}
+
+NM_API void NM_CALL nm_dispatch_buff_event(
+    int32_t               event_kind,
+    uint32_t              entity_id,
+    uint16_t              instance_id,
+    const nm_buff_info_t* buff_or_null) {
+    if (!state().initialized) return;
+    state().phase6.dispatch_buff_event(event_kind, entity_id, instance_id, buff_or_null);
+}
+
+NM_API void NM_CALL nm_dispatch_player_lifecycle(
+    int32_t  event_kind,
+    uint32_t entity_id,
+    uint32_t param0,
+    uint32_t param1) {
+    if (!state().initialized) return;
+    state().phase6.dispatch_player_lifecycle(event_kind, entity_id, param0, param1);
+}
+
+NM_API void NM_CALL nm_dispatch_packet_observed(
+    int32_t        direction,
+    uint16_t       opcode,
+    uint32_t       ruleset_id,
+    const uint8_t* payload,
+    uint32_t       payload_len) {
+    if (!state().initialized) return;
+    state().phase6.dispatch_packet_observed(direction, opcode, ruleset_id, payload, payload_len);
 }
 
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
@@ -1971,6 +2551,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         s.phase2.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         s.phase4.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         s.phase5.install_live_hooks(detected_build, base, s.hooks, s.allocator, s.phase4);
+        s.phase6.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         overlay::OverlayRuntime::instance().start_live_hooks(&s.hooks);
     }
 

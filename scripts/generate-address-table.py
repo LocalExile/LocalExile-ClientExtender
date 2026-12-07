@@ -186,6 +186,25 @@ def format_offset_row(off: dict[str, Any]) -> str:
     return f"    {{{name_lit:<37} 0x{off_val:x}u}},"
 
 
+def format_constant_row(name: str, value: Any) -> str:
+    name_lit = c_escape(name) + ","
+    if isinstance(value, int):
+        int_lit = f"{value}ll,"
+        str_lit = c_escape(str(value)) + ","
+        is_str_lit = "false"
+    elif isinstance(value, str) and value.lower().startswith("0x"):
+        int_val = int(value, 16)
+        int_lit = f"{int_val}ll,"
+        str_lit = c_escape(value) + ","
+        is_str_lit = "false"
+    else:
+        sval = str(value)
+        int_lit = "0ll,"
+        str_lit = c_escape(sval) + ","
+        is_str_lit = "true"
+    return f"    {{{name_lit:<28} {int_lit:<16} {str_lit:<16} {is_str_lit}}},"
+
+
 def generate_cpp(
     doc_3d: dict[str, Any],
     doc_c_327984: dict[str, Any],
@@ -217,6 +236,9 @@ def generate_cpp(
     offs_3d = doc_3d["offsets"]
     offs_3c_79 = doc_c_327984["offsets"]
     offs_3c_81 = doc_c_328126["offsets"]
+    consts_3d = sorted(doc_3d["constants"].items())
+    consts_3c_79 = sorted(doc_c_327984["constants"].items())
+    consts_3c_81 = sorted(doc_c_328126["constants"].items())
 
     lines: list[str] = [
         "// GENERATED FILE — DO NOT EDIT MANUALLY.",
@@ -288,6 +310,27 @@ def generate_cpp(
     ])
     for off in offs_3c_81:
         lines.append(format_offset_row(off))
+    lines.extend([
+        "}};",
+        "",
+        f"constexpr std::array<EmbeddedConstant, {len(consts_3d)}> kConstants3293d = {{{{",
+    ])
+    for cname, cval in consts_3d:
+        lines.append(format_constant_row(cname, cval))
+    lines.extend([
+        "}};",
+        "",
+        f"constexpr std::array<EmbeddedConstant, {len(consts_3c_79)}> kConstants3293c327984 = {{{{",
+    ])
+    for cname, cval in consts_3c_79:
+        lines.append(format_constant_row(cname, cval))
+    lines.extend([
+        "}};",
+        "",
+        f"constexpr std::array<EmbeddedConstant, {len(consts_3c_81)}> kConstants3293c328126 = {{{{",
+    ])
+    for cname, cval in consts_3c_81:
+        lines.append(format_constant_row(cname, cval))
     lines.extend([
         "}};",
         "",
@@ -462,6 +505,33 @@ def generate_cpp(
         "const EmbeddedOffset* find_offset(nm_build_id_t build_id, std::string_view name) {",
         "    uint32_t count = 0;",
         "    const EmbeddedOffset* table = get_offset_table(build_id, count);",
+        "    if (!table) {",
+        "        return nullptr;",
+        "    }",
+        "    return find_by_name(table, count, name);",
+        "}",
+        "",
+        "const EmbeddedConstant* get_constant_table(nm_build_id_t build_id, uint32_t& out_count) {",
+        "    switch (build_id) {",
+        "        case NM_BUILD_3_29_3D_328228:",
+        "        case NM_BUILD_SYNTHETIC:",
+        "            out_count = static_cast<uint32_t>(kConstants3293d.size());",
+        "            return kConstants3293d.data();",
+        "        case NM_BUILD_3_29_3C_327984:",
+        "            out_count = static_cast<uint32_t>(kConstants3293c327984.size());",
+        "            return kConstants3293c327984.data();",
+        "        case NM_BUILD_3_29_3C_328126:",
+        "            out_count = static_cast<uint32_t>(kConstants3293c328126.size());",
+        "            return kConstants3293c328126.data();",
+        "        default:",
+        "            out_count = 0;",
+        "            return nullptr;",
+        "    }",
+        "}",
+        "",
+        "const EmbeddedConstant* find_constant(nm_build_id_t build_id, std::string_view name) {",
+        "    uint32_t count = 0;",
+        "    const EmbeddedConstant* table = get_constant_table(build_id, count);",
         "    if (!table) {",
         "        return nullptr;",
         "    }",

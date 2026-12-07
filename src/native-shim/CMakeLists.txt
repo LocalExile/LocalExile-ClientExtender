@@ -98,6 +98,7 @@ set(SHIM_SOURCES
     src/phase2_services.cpp
     src/phase4_services.cpp
     src/phase5_services.cpp
+    src/phase6_services.cpp
     src/coreclr_bootstrap.cpp
     src/shim_logger.cpp
     src/client_host_shim.cpp
@@ -174,6 +175,7 @@ if(BUILD_TESTING)
             src/phase2_services.cpp
             src/phase4_services.cpp
             src/phase5_services.cpp
+            src/phase6_services.cpp
             src/coreclr_bootstrap.cpp
             src/shim_logger.cpp
             src/client_host_shim.cpp

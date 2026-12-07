@@ -5,6 +5,7 @@
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
 #include "overlay_and_channels.hpp"
+#include "phase6_services.hpp"
 #include "shim_logger.hpp"
 
 #include <algorithm>
@@ -151,7 +152,7 @@ using FsReadWholeFn       = FsReadResult*(NM_CALL*)(void* fs, FsReadResult* out,
 using UiControlLoadFn     = void(NM_CALL*)(void* control, const void* wstring_path);
 using ChatListenerFn      = void(NM_CALL*)(void* panel, void* message);
 using RulesetS2cFilterFn  = uint8_t(NM_CALL*)(void* client, void** msg_ptr_ptr);
-using MessagePumpFn       = void(NM_CALL*)(void* pump, void* stream);
+using MessagePumpFn       = uint8_t(NM_CALL*)(void* pump, void* stream);
 using RegisterGroupFn     = void(NM_CALL*)(void* pump, void* handler_group);
 using TbTextChangedFn     = void(NM_CALL*)(void* textbox);
 using TbKeyDownFn         = void(NM_CALL*)(void* textbox, void* input_event);
@@ -613,7 +614,7 @@ struct NmMessageHandlerGroup {
     void** vtable;
 } g_nm_handler_group{g_nm_handler_group_vtable};
 
-void NM_CALL detour_network_message_pump(void* pump, void* stream) {
+uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
     if (pump && g_last_registered_pump.load(std::memory_order_acquire) != pump) {
         auto reg_fn = g_register_handler_group.load(std::memory_order_acquire);
         if (reg_fn) {
@@ -631,10 +632,55 @@ void NM_CALL detour_network_message_pump(void* pump, void* stream) {
             g_last_registered_pump.store(pump, std::memory_order_release);
         }
     }
-    auto orig = g_orig_message_pump.load(std::memory_order_acquire);
-    if (orig) {
-        orig(pump, stream);
+
+    const bool obs_raw = Phase6Services::has_packet_observers(NM_PKT_OBS_S2C_RAW);
+    size_t rx_head0 = 0;
+    size_t rx_avail0 = 0;
+    const uint8_t* ring_begin0 = nullptr;
+    const uint8_t* ring_end0 = nullptr;
+    bool snap_ok = false;
+    const nm_build_id_t bid = g_live_build_id.load(std::memory_order_acquire);
+    size_t off_head = 0x268u;
+    size_t off_avail = 0x270u;
+    size_t off_ring_begin = 0x298u;
+    size_t off_ring_end = 0x2A0u;
+    size_t off_last_op = 0x1A0u;
+    if (obs_raw && stream && ptr_readable_cached(stream, 0x2A8u)) {
+        off_head       = resolve_offset_or(bid, "network.socket_stream.rx_head", 0x268u);
+        off_avail      = resolve_offset_or(bid, "network.socket_stream.rx_avail", 0x270u);
+        off_ring_begin = resolve_offset_or(bid, "network.socket_stream.rx_ring_begin", 0x298u);
+        off_ring_end   = resolve_offset_or(bid, "network.socket_stream.rx_ring_end", 0x2A0u);
+        off_last_op    = resolve_offset_or(bid, "network.socket_stream.last_rx_opcode", 0x1A0u);
+        const auto* sb = static_cast<const uint8_t*>(stream);
+        std::memcpy(&rx_head0, sb + off_head, sizeof(rx_head0));
+        std::memcpy(&rx_avail0, sb + off_avail, sizeof(rx_avail0));
+        std::memcpy(&ring_begin0, sb + off_ring_begin, sizeof(ring_begin0));
+        std::memcpy(&ring_end0, sb + off_ring_end, sizeof(ring_end0));
+        snap_ok = (ring_begin0 != nullptr && ring_end0 > ring_begin0);
     }
+
+    auto orig = g_orig_message_pump.load(std::memory_order_acquire);
+    const uint8_t ret = orig ? orig(pump, stream) : 0u;
+
+    if (ret != 0u && snap_ok && stream && ptr_readable_cached(stream, 0x2A8u)) {
+        const auto* sb = static_cast<const uint8_t*>(stream);
+        size_t rx_avail1 = 0;
+        const uint8_t* ring_begin = nullptr;
+        const uint8_t* ring_end = nullptr;
+        uint32_t last_op = 0;
+        std::memcpy(&rx_avail1, sb + off_avail, sizeof(rx_avail1));
+        std::memcpy(&ring_begin, sb + off_ring_begin, sizeof(ring_begin));
+        std::memcpy(&ring_end, sb + off_ring_end, sizeof(ring_end));
+        std::memcpy(&last_op, sb + off_last_op, sizeof(last_op));
+        // Guard against mid-message ring reallocation inside socket_read before indexing with rx_head0.
+        if (rx_avail0 > rx_avail1 && ring_begin == ring_begin0 && ring_end == ring_end0) {
+            const size_t wire_len = rx_avail0 - rx_avail1;
+            const size_t ring_cap = static_cast<size_t>(ring_end - ring_begin);
+            Phase6Services::notify_s2c_raw_ring_observed(
+                ring_begin, ring_cap, rx_head0, wire_len, static_cast<uint16_t>(last_op & 0xFFFFu));
+        }
+    }
+    return ret;
 }
 
 // --- Ruleset S->C 0x2c9 Filter Detour ---
@@ -643,18 +689,21 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     // Runs for every server message. The game hands the message in and keeps it alive for the call, so the cached
     // readable check is enough here.
-    if (ov && msg_ptr_ptr && ptr_readable_cached(msg_ptr_ptr, sizeof(void*))) {
+    if (msg_ptr_ptr && ptr_readable_cached(msg_ptr_ptr, sizeof(void*))) {
         const auto* msg = static_cast<const uint8_t*>(*msg_ptr_ptr);
         if (msg && ptr_readable_cached(msg, 0x98)) {
             const uint16_t opcode = *reinterpret_cast<const uint16_t*>(msg + 0x08);
             if (opcode == NM_OPCODE_RULESET_S2C) {
                 const uint32_t ruleset_id = *reinterpret_cast<const uint32_t*>(msg + 0x90);
-                if (ov->has_ruleset_handler(ruleset_id)) {
-                    const auto* begin = *reinterpret_cast<const uint8_t* const*>(msg + 0x10);
-                    const auto* end   = *reinterpret_cast<const uint8_t* const*>(msg + 0x18);
-                    const uint32_t len = (begin && end && end >= begin)
-                                             ? static_cast<uint32_t>(end - begin)
-                                             : 0u;
+                const auto* begin = *reinterpret_cast<const uint8_t* const*>(msg + 0x10);
+                const auto* end   = *reinterpret_cast<const uint8_t* const*>(msg + 0x18);
+                const uint32_t len = (begin && end && end >= begin)
+                                         ? static_cast<uint32_t>(end - begin)
+                                         : 0u;
+                if (Phase6Services::has_packet_observers(NM_PKT_OBS_RULESET_S2C)) {
+                    Phase6Services::notify_s2c_ruleset_observed(ruleset_id, begin, len);
+                }
+                if (ov && ov->has_ruleset_handler(ruleset_id)) {
                     logger_logf("INFO", "[NET] Dispatched S->C 0x2c9 ruleset=0x%02X (%u bytes)", ruleset_id, len);
                     (void)ov->dispatch_ruleset_rx(ruleset_id, begin, len);
                     return 1;

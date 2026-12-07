@@ -5,6 +5,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "phase6_services.hpp"
 #include "phase1_services.hpp"
 #include "shim_logger.hpp"
 
@@ -2078,6 +2079,13 @@ nm_status_t Phase4Services::ui_create_control(
 }
 
 nm_status_t Phase4Services::ui_picture_set_texture(void* picture_control, const char* texture_path_utf8) const {
+    return ui_picture_set_texture_ex(picture_control, texture_path_utf8, 0);
+}
+
+nm_status_t Phase4Services::ui_picture_set_texture_ex(
+    void*       picture_control,
+    const char* texture_path_utf8,
+    int32_t     resize_to_image) const {
     if (!picture_control || !texture_path_utf8 || texture_path_utf8[0] == '\0') return NM_ERR_INVALID_ARG;
 #if defined(_WIN32)
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
@@ -2095,6 +2103,7 @@ nm_status_t Phase4Services::ui_picture_set_texture(void* picture_control, const 
         uint64_t     rel_img;
         uint64_t     img_vt;
         std::wstring path_w;
+        uint8_t      resize_flag;
     } ctx{
         picture_control,
         off_or_p4(build_id_, "ui.picture.image_iface", 0x220u),
@@ -2103,6 +2112,7 @@ nm_status_t Phase4Services::ui_picture_set_texture(void* picture_control, const 
         rel_addr,
         img_vt,
         utf8_to_wide_p4(texture_path_utf8),
+        static_cast<uint8_t>(resize_to_image ? 1u : 0u),
     };
 
     auto fn = [](void* raw) -> int64_t {
@@ -2113,9 +2123,9 @@ nm_status_t Phase4Services::ui_picture_set_texture(void* picture_control, const 
         using SetImgFn   = void(NM_CALL*)(void*, ImageHandle16*, uint8_t);
         using RelFn      = void(NM_CALL*)(void*);
         reinterpret_cast<FromPathFn>(static_cast<uintptr_t>(c->from_path))(&h, c->path_w.c_str());
-        // NOTE #129: Picture::SetImage expects rcx = pic + 0x220 (image interface subobject)!
+        // NOTE #129: Picture::SetImage expects rcx = pic + 0x220 (image interface subobject), r8b = resize_to_image!
         reinterpret_cast<SetImgFn>(static_cast<uintptr_t>(c->set_img))(
-            static_cast<uint8_t*>(c->pic) + c->iface_off, &h, 0u);
+            static_cast<uint8_t*>(c->pic) + c->iface_off, &h, c->resize_flag);
         if (h.img_obj != nullptr && c->rel_img != 0) {
             reinterpret_cast<RelFn>(static_cast<uintptr_t>(c->rel_img))(h.img_obj);
         }
@@ -2127,6 +2137,7 @@ nm_status_t Phase4Services::ui_picture_set_texture(void* picture_control, const 
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
     return (st == NM_OK && rc == 0) ? NM_OK : ((st != NM_OK) ? st : NM_ERR_GAME_EXCEPTION);
 #else
+    (void)resize_to_image;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }
@@ -2323,12 +2334,23 @@ nm_status_t Phase4Services::ui_tab_container_add_tab(
     uint32_t    style,
     int32_t     hidden,
     void**      out_page) const {
+    return ui_tab_container_add_tab_ex(ctrl, label_utf8, nullptr, style, hidden, out_page);
+}
+
+nm_status_t Phase4Services::ui_tab_container_add_tab_ex(
+    void*       ctrl,
+    const char* label_utf8,
+    const char* icon_path_utf8,
+    uint32_t    style,
+    int32_t     hidden,
+    void**      out_page) const {
     if (!ctrl || !label_utf8 || !out_page) return NM_ERR_INVALID_ARG;
     *out_page = nullptr;
 #if defined(_WIN32)
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
-    const uint64_t add_addr = sym_addr_p4(build_id_, image_base_, "ui.tab_container_add_tab");
-    const uint64_t img_vt   = sym_addr_p4(build_id_, image_base_, "ui.vtable_image_handle");
+    const uint64_t add_addr       = sym_addr_p4(build_id_, image_base_, "ui.tab_container_add_tab");
+    const uint64_t img_vt         = sym_addr_p4(build_id_, image_base_, "ui.vtable_image_handle");
+    const uint64_t from_path_addr = sym_addr_p4(build_id_, image_base_, "ui.image_handle_from_path");
     if (add_addr == 0 || img_vt == 0) return NM_ERR_SYMBOL_NOT_FOUND;
 
     struct Ctx {
@@ -2337,7 +2359,9 @@ nm_status_t Phase4Services::ui_tab_container_add_tab(
         void*         ctrl;
         uint64_t      add_addr;
         uint64_t      img_vt;
+        uint64_t      from_path_addr;
         std::wstring  label_w;
+        std::wstring  icon_w;
         uint32_t      style;
         uint8_t       hidden;
         void*         page = nullptr;
@@ -2347,7 +2371,9 @@ nm_status_t Phase4Services::ui_tab_container_add_tab(
         ctrl,
         add_addr,
         img_vt,
+        from_path_addr,
         utf8_to_wide_p4(label_utf8),
+        (icon_path_utf8 && icon_path_utf8[0] != '\0') ? utf8_to_wide_p4(icon_path_utf8) : std::wstring{},
         style,
         static_cast<uint8_t>(hidden ? 1 : 0),
         nullptr,
@@ -2362,8 +2388,12 @@ nm_status_t Phase4Services::ui_tab_container_add_tab(
 
         // CRITICAL #131 6-arg Win64 ABI:
         //   rcx = tc, rdx = &label_ws (destroyed by callee!), r8d = style, r9 = 0 (unused),
-        //   [rsp+0x20] = non-null 16B ImageHandle { vtable_image_handle, nullptr }, [rsp+0x28] = hidden
+        //   [rsp+0x20] = non-null 16B ImageHandle (released by callee at 0x18de7dc!), [rsp+0x28] = hidden
         ImageHandle16 opt_img{c->img_vt, nullptr};
+        if (!c->icon_w.empty() && c->from_path_addr != 0) {
+            using FromPathFn = ImageHandle16*(NM_CALL*)(ImageHandle16*, const wchar_t*);
+            reinterpret_cast<FromPathFn>(static_cast<uintptr_t>(c->from_path_addr))(&opt_img, c->icon_w.c_str());
+        }
         using AddTabFn = void*(NM_CALL*)(void*, MsvcWString*, uint32_t, uint64_t, ImageHandle16*, uint8_t);
         c->page = reinterpret_cast<AddTabFn>(static_cast<uintptr_t>(c->add_addr))(
             c->ctrl, &label_ws, c->style, 0ull, &opt_img, c->hidden);
@@ -2377,6 +2407,7 @@ nm_status_t Phase4Services::ui_tab_container_add_tab(
     *out_page = ctx.page;
     return NM_OK;
 #else
+    (void)icon_path_utf8;
     (void)style;
     (void)hidden;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
@@ -2823,6 +2854,8 @@ nm_status_t Phase4Services::tooltip_add_item_section(
     const uint64_t layout_fn = sym_addr_p4(build_id_, image_base_, "ui.layout_update");
     if (lbl_fac == 0) return NM_ERR_SYMBOL_NOT_FOUND;
 
+    const std::string colored_utf8 = format_label_rich_text_color(text_utf8, rgba);
+
     struct Ctx {
         nm_build_id_t bid;
         uint64_t      base;
@@ -2831,7 +2864,6 @@ nm_status_t Phase4Services::tooltip_add_item_section(
         uint64_t      sep_fn;
         uint64_t      layout_fn;
         std::wstring  text_w;
-        uint32_t      rgba;
         int32_t       add_sep;
     } ctx{
         build_id_,
@@ -2840,8 +2872,7 @@ nm_status_t Phase4Services::tooltip_add_item_section(
         lbl_fac,
         sep_fn,
         layout_fn,
-        utf8_to_wide_p4(text_utf8),
-        rgba,
+        utf8_to_wide_p4(colored_utf8.c_str()),
         add_separator,
     };
 
@@ -2860,7 +2891,8 @@ nm_status_t Phase4Services::tooltip_add_item_section(
         void* lbl = reinterpret_cast<Factory0Fn>(static_cast<uintptr_t>(c->lbl_fac))(nullptr);
         if (!lbl) return -2;
 
-        // Label text interface at +0x298 (vtbl[2](sub, &ws), destroys ws internally)
+        // Label text interface at +0x298 (vtbl[2](sub, &ws), destroys ws internally).
+        // Color is applied via PoE native rich-text <rgb(r,g,b)>{text} markup when rgba != 0.
         const size_t text_iface_off = off_or_p4(c->bid, "ui.label.text_interface", 0x298u);
         void* sub = static_cast<uint8_t*>(lbl) + text_iface_off;
         void** svt = nullptr;
@@ -2870,7 +2902,6 @@ nm_status_t Phase4Services::tooltip_add_item_section(
             using SetTextFn = void(NM_CALL*)(void*, const void*);
             reinterpret_cast<SetTextFn>(svt[2])(sub, &ws);
         }
-        (void)c->rgba;
         attach_child_unguarded(c->bid, c->base, body, lbl);
 
         if (c->layout_fn != 0) {
@@ -3101,26 +3132,45 @@ nm_status_t Phase4Services::geal_invoke_function(
     const uint64_t get_ic_addr   = sym_addr_p4(build_id_, image_base_, "world.get_instance_client");
     const uint64_t find_ent_addr = sym_addr_p4(build_id_, image_base_, "world.entity_mgr_find_by_id");
     const uint64_t get_ot_addr   = sym_addr_p4(build_id_, image_base_, "items.entity_get_object_type");
-    const uint64_t map_lk_addr   = sym_addr_p4(build_id_, image_base_, "components.map_lookup");
     const uint64_t fn_find_addr  = sym_addr_p4(build_id_, image_base_, "geal.functions_find_by_name");
-    if (get_ic_addr == 0 || find_ent_addr == 0 || get_ot_addr == 0 || map_lk_addr == 0 || fn_find_addr == 0) {
+    if (get_ic_addr == 0 || find_ent_addr == 0 || get_ot_addr == 0 || fn_find_addr == 0) {
         return NM_ERR_SYMBOL_NOT_FOUND;
     }
 
+    std::vector<std::string> parsed_args;
+    split_json_array_elements(args_json_utf8, parsed_args);
+
     struct InvokeCtx {
-        nm_build_id_t bid;
-        uint64_t      base;
-        uint32_t      entity_id;
-        std::string   fn_name;
-        uint64_t      get_ic_addr;
-        uint64_t      find_ent_addr;
-        uint64_t      get_ot_addr;
-        uint64_t      map_lk_addr;
-        uint64_t      fn_find_addr;
-        std::string   result_json;
+        nm_build_id_t            bid;
+        uint64_t                 base;
+        uint32_t                 entity_id;
+        std::string              fn_name;
+        std::vector<std::string> args;
+        uint64_t                 get_ic_addr;
+        uint64_t                 find_ent_addr;
+        uint64_t                 get_ot_addr;
+        uint64_t                 fn_find_addr;
+        uint64_t                 vt_call_frame;
+        uint64_t                 vt_call_locals;
+        uint64_t                 arg_hashes;
+        uint64_t                 locals_set_var;
+        uint64_t                 locals_clear;
+        uint64_t                 locals_free;
+        uint64_t                 vec_dtor;
+        uint64_t                 val_dtor;
+        std::string              result_json;
     } ictx{
-        build_id_, image_base_, entity_id, std::string(script_or_fn_utf8),
-        get_ic_addr, find_ent_addr, get_ot_addr, map_lk_addr, fn_find_addr, "null",
+        build_id_, image_base_, entity_id, std::string(script_or_fn_utf8), std::move(parsed_args),
+        get_ic_addr, find_ent_addr, get_ot_addr, fn_find_addr,
+        sym_addr_p4(build_id_, image_base_, "geal.vtable_call_frame"),
+        sym_addr_p4(build_id_, image_base_, "geal.vtable_call_locals"),
+        sym_addr_p4(build_id_, image_base_, "geal.arg_name_hash_table"),
+        sym_addr_p4(build_id_, image_base_, "geal.locals_set_var"),
+        sym_addr_p4(build_id_, image_base_, "geal.locals_clear"),
+        sym_addr_p4(build_id_, image_base_, "geal.locals_free"),
+        sym_addr_p4(build_id_, image_base_, "geal.value_vec_dtor"),
+        sym_addr_p4(build_id_, image_base_, "geal.value_dtor"),
+        "null",
     };
 
     auto fn = [](void* raw) -> int64_t {
@@ -3130,7 +3180,7 @@ nm_status_t Phase4Services::geal_invoke_function(
         if (!ic) return -1;
 
         void* world = nullptr;
-        if (!read_mem_p4(ic, off_or_p4(c->bid, "world.instance_client.client_world", 0xC878u), world) || !world) {
+        if (!read_mem_p4(ic, off_or_p4(c->bid, "network.instance_client.world", 0xC278u), world) || !world) {
             return -1;
         }
         const size_t em_off = off_or_p4(c->bid, "world.client_world.entity_manager", 0xA18u);
@@ -3144,23 +3194,16 @@ nm_status_t Phase4Services::geal_invoke_function(
             static_cast<uint8_t*>(ent) + 0x08u);
         if (!obj_type) return -3;
 
-        // Build SSO MSVC std::string("Functions")
-        alignas(16) MsvcStdString comp_key{};
-        std::memset(&comp_key, 0, sizeof(comp_key));
-        std::memcpy(comp_key.buf, "Functions", 9u);
-        comp_key.size = 9u;
-        comp_key.cap = 15u;
-
-        void* it_node = nullptr;
-        using MapLookupFn = void*(NM_CALL*)(void*, void**, const void*);
-        reinterpret_cast<MapLookupFn>(static_cast<uintptr_t>(c->map_lk_addr))(
-            static_cast<uint8_t*>(obj_type) + 0x28u, &it_node, &comp_key);
-        void* map_head = nullptr;
-        if (!it_node || !read_mem_p4(static_cast<uint8_t*>(obj_type) + 0x28u, 0, map_head) || it_node == map_head) {
+        // Scan flat 16-byte ComponentMap array at [obj_type+0x28]..[obj_type+0x30] by strcmp
+        // (components.map_lookup hashes const char* pointer identity against Game.exe .rdata!).
+        const void* comp_tbl_begin = nullptr;
+        const void* comp_tbl_end = nullptr;
+        if (!read_mem_p4(obj_type, 0x28u, comp_tbl_begin) || !read_mem_p4(obj_type, 0x30u, comp_tbl_end)) {
             return -4;
         }
-        int32_t comp_idx = -1;
-        if (!read_mem_p4(it_node, 0x40u, comp_idx) || comp_idx < 0) return -4;
+        const int32_t comp_idx =
+            Phase6Services::find_component_index_in_flat_table(comp_tbl_begin, comp_tbl_end, "Functions");
+        if (comp_idx < 0) return -4;
 
         void** comp_arr = nullptr;
         if (!read_mem_p4(ent, 0x10u, comp_arr) || !comp_arr ||
@@ -3188,20 +3231,93 @@ nm_status_t Phase4Services::geal_invoke_function(
         }
         void* fn_it = nullptr;
         void* fn_head = nullptr;
-        reinterpret_cast<MapLookupFn>(static_cast<uintptr_t>(c->fn_find_addr))(
+        using FnFindFn = void**(NM_CALL*)(void*, void**, const void*);
+        reinterpret_cast<FnFindFn>(static_cast<uintptr_t>(c->fn_find_addr))(
             static_cast<uint8_t*>(fn_table_obj) + 0x10u, &fn_it, &fn_key);
         if (!fn_it || !read_mem_p4(static_cast<uint8_t*>(fn_table_obj) + 0x10u, 0, fn_head) || fn_it == fn_head) {
             return -6;
         }
 
-        // Invoke fnComp->vtable[0](fnComp, entry + 0x20, nullptr)
         void** vtbl = nullptr;
         if (!read_mem_p4(fn_comp, 0, vtbl) || !vtbl || !ptr_readable_p4(vtbl, sizeof(void*)) || !vtbl[0]) {
             return -7;
         }
         using FnInvokeFn = void(NM_CALL*)(void*, void*, void*);
-        reinterpret_cast<FnInvokeFn>(vtbl[0])(fn_comp, static_cast<uint8_t*>(fn_it) + 0x20u, nullptr);
-        c->result_json = "true";
+
+        // Build full GEAL call frame matching geal.functions_call_invoke (0x2086c90) when all
+        // call-frame symbols are present so arg1..arg8 bindings & return values work cleanly.
+        const bool can_bind_frame =
+            c->vt_call_frame != 0 && c->vt_call_locals != 0 && c->arg_hashes != 0 &&
+            c->locals_set_var != 0 && c->locals_clear != 0 && c->locals_free != 0 &&
+            c->vec_dtor != 0 && c->val_dtor != 0;
+
+        if (can_bind_frame) {
+            struct alignas(16) GealCallFrameRaw {
+                uint64_t           frame_vtable;        // +0x00 (geal.vtable_call_frame)
+                uint8_t            outer_locals[0x28];  // +0x08..+0x2f
+                GealValueRaw       scratch_val;         // +0x30..+0x57
+                uint8_t            tls_state[0x18];     // +0x58..+0x6f
+                GealValueVectorRaw return_vec;          // +0x70..+0xaf
+                uint64_t           pad_b0;              // +0xb0
+                uint64_t           locals_vtable;       // +0xb8 (geal.vtable_call_locals)
+                uint8_t            inner_locals[0x28];  // +0xc0..+0xe7
+            };
+            static_assert(offsetof(GealCallFrameRaw, scratch_val) == 0x30u, "scratch_val at +0x30");
+            static_assert(offsetof(GealCallFrameRaw, return_vec) == 0x70u, "return_vec at +0x70");
+            static_assert(offsetof(GealCallFrameRaw, locals_vtable) == 0xB8u, "locals_vtable at +0xb8");
+            static_assert(offsetof(GealCallFrameRaw, inner_locals) == 0xC0u, "inner_locals at +0xc0");
+
+            GealCallFrameRaw frame{};
+            std::memset(&frame, 0, sizeof(frame));
+            frame.frame_vtable = c->vt_call_frame;
+            frame.locals_vtable = c->vt_call_locals;
+            frame.return_vec.begin = &frame.return_vec.inline0;
+            frame.return_vec.end   = &frame.return_vec.inline0;
+            frame.return_vec.cap   = &frame.return_vec.inline0 + 1;
+            frame.return_vec.inline0.tag = -1;
+
+            using SetVarFn = void(NM_CALL*)(void*, uint32_t, const GealValueVectorRaw*, uint32_t);
+            using ClearLocFn = void(NM_CALL*)(void*);
+            using FreeLocFn  = void(NM_CALL*)(void*);
+            using VecDtorFn  = void(NM_CALL*)(void*);
+            using ValDtorFn  = void(NM_CALL*)(void*);
+
+            const size_t arg_count = std::min<size_t>(c->args.size(), 8u);
+            const auto* hash_tbl = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(c->arg_hashes));
+            if (arg_count > 0 && ptr_readable_p4(hash_tbl, arg_count * sizeof(uint32_t))) {
+                auto set_var = reinterpret_cast<SetVarFn>(static_cast<uintptr_t>(c->locals_set_var));
+                auto vec_dtor = reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(c->vec_dtor));
+                for (size_t i = 0; i < arg_count; ++i) {
+                    alignas(16) GealValueVectorRaw arg_vec{};
+                    write_json_to_geal_vec_unguarded(c->bid, c->base, c->args[i], &arg_vec);
+                    set_var(&frame.locals_vtable, hash_tbl[i], &arg_vec, 0u);
+                    vec_dtor(&arg_vec);
+                }
+            }
+
+            reinterpret_cast<FnInvokeFn>(vtbl[0])(fn_comp, static_cast<uint8_t*>(fn_it) + 0x20u, &frame);
+
+            if (frame.return_vec.begin && frame.return_vec.end && frame.return_vec.end > frame.return_vec.begin &&
+                ptr_readable_p4(frame.return_vec.begin, sizeof(GealValueRaw))) {
+                c->result_json = encode_geal_value_json(*frame.return_vec.begin);
+            } else {
+                c->result_json = "true";
+            }
+
+            auto clear_loc = reinterpret_cast<ClearLocFn>(static_cast<uintptr_t>(c->locals_clear));
+            auto free_loc  = reinterpret_cast<FreeLocFn>(static_cast<uintptr_t>(c->locals_free));
+            auto vec_dtor  = reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(c->vec_dtor));
+            auto val_dtor  = reinterpret_cast<ValDtorFn>(static_cast<uintptr_t>(c->val_dtor));
+            clear_loc(&frame.inner_locals);
+            free_loc(&frame.inner_locals);
+            vec_dtor(&frame.return_vec);
+            val_dtor(&frame.scratch_val);
+            clear_loc(&frame.outer_locals);
+            free_loc(&frame.outer_locals);
+        } else {
+            reinterpret_cast<FnInvokeFn>(vtbl[0])(fn_comp, static_cast<uint8_t*>(fn_it) + 0x20u, nullptr);
+            c->result_json = "true";
+        }
         return 0;
     };
 
@@ -3631,6 +3747,84 @@ bool Phase4Services::simulate_custom_ui_destroyed(void* control) {
         (void)invoke_guarded(fn, &ctx, nullptr, &ex);
     }
     return true;
+}
+
+std::string Phase4Services::format_label_rich_text_color(const char* text_utf8, uint32_t rgba) {
+    if (!text_utf8 || text_utf8[0] == '\0') return {};
+    if (rgba == 0u || text_utf8[0] == '<') {
+        return std::string(text_utf8);
+    }
+    const uint32_t r = (rgba >> 24) & 0xFFu;
+    const uint32_t g = (rgba >> 16) & 0xFFu;
+    const uint32_t b = (rgba >> 8)  & 0xFFu;
+    std::string body(text_utf8);
+    for (char& ch : body) {
+        if (ch == '{') ch = '(';
+        else if (ch == '}') ch = ')';
+    }
+    char prefix[32];
+    std::snprintf(prefix, sizeof(prefix), "<rgb(%u, %u, %u)>{", r, g, b);
+    std::string out(prefix);
+    out += body;
+    out.push_back('}');
+    return out;
+}
+
+void Phase4Services::split_json_array_elements(const char* args_json_utf8, std::vector<std::string>& out_elements) {
+    out_elements.clear();
+    if (!args_json_utf8) return;
+    std::string s(args_json_utf8);
+    size_t a = 0;
+    size_t b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    if (a >= b) return;
+    if (s[a] == '[' && s[b - 1] == ']') {
+        ++a;
+        --b;
+    } else {
+        out_elements.push_back(s.substr(a, b - a));
+        return;
+    }
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    if (a >= b) return;
+
+    bool in_str = false;
+    bool esc = false;
+    int depth = 0;
+    size_t elem_start = a;
+    for (size_t i = a; i < b; ++i) {
+        const char ch = s[i];
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (ch == '\\') {
+                esc = true;
+            } else if (ch == '"') {
+                in_str = false;
+            }
+            continue;
+        }
+        if (ch == '"') {
+            in_str = true;
+        } else if (ch == '[' || ch == '{') {
+            ++depth;
+        } else if (ch == ']' || ch == '}') {
+            if (depth > 0) --depth;
+        } else if (ch == ',' && depth == 0) {
+            size_t ea = elem_start;
+            size_t eb = i;
+            while (ea < eb && std::isspace(static_cast<unsigned char>(s[ea]))) ++ea;
+            while (eb > ea && std::isspace(static_cast<unsigned char>(s[eb - 1]))) --eb;
+            if (ea < eb) out_elements.push_back(s.substr(ea, eb - ea));
+            elem_start = i + 1;
+        }
+    }
+    size_t ea = elem_start;
+    size_t eb = b;
+    while (ea < eb && std::isspace(static_cast<unsigned char>(s[ea]))) ++ea;
+    while (eb > ea && std::isspace(static_cast<unsigned char>(s[eb - 1]))) --eb;
+    if (ea < eb) out_elements.push_back(s.substr(ea, eb - ea));
 }
 
 } // namespace nativemods

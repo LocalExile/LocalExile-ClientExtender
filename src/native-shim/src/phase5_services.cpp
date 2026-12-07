@@ -812,12 +812,15 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
     const std::string normalized = normalize_effect_path(effect_path_utf8);
     if (normalized.empty()) return NM_ERR_INVALID_ARG;
 
-    // Validate metadata-like paths up front so non-.ot asset paths (.ao, .epk, .pet, .ogg, etc.)
-    // are rejected with NM_ERR_INVALID_ARG before ever touching ResourceManager or EntityManager.
+    // Validate metadata/asset paths up front:
+    //  - .ao / .epk paths route through world.effect_task_vtable (NEVER ResourceManager::GetObjectType!).
+    //  - .ot / extensionless paths route through world_create_client_object_ex (strict .ot-only guard).
+    //  - Other non-effect asset extensions (.pet, .act, .dds, .ogg, etc.) are rejected with NM_ERR_INVALID_ARG.
     const bool is_metadata_path = looks_like_metadata_path(normalized);
+    const bool is_ao_epk_effect = is_metadata_path && is_effect_asset_path(normalized);
     std::string canonical_key;
     std::string ot_file_path;
-    if (is_metadata_path &&
+    if (is_metadata_path && !is_ao_epk_effect &&
         !Phase2Services::canonicalize_object_type_path(effect_path_utf8, canonical_key, ot_file_path)) {
         return NM_ERR_INVALID_ARG;
     }
@@ -825,6 +828,147 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
 #if defined(_WIN32)
     if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+
+    // 0. Dedicated .ao / .epk effect path via world.effect_task_vtable (NEVER calls create_client_object!).
+    if (is_ao_epk_effect) {
+        const std::wstring eff_w = utf8_to_wide_p5(normalized.c_str());
+        if (eff_w.empty()) return NM_ERR_INVALID_ARG;
+
+        size_t overlay_sz = 0;
+        const bool in_overlay = (nm_has_file_overlay(normalized.c_str(), &overlay_sz) == NM_OK);
+
+        struct AoEffectCtx {
+            nm_build_id_t  bid;
+            uint64_t       base;
+            uint32_t       req_entity_id;
+            const wchar_t* eff_ptr;
+            uint64_t       eff_len;
+            bool           in_overlay;
+            nm_status_t    status = NM_ERR_GAME_EXCEPTION;
+        } ectx{
+            build_id_, image_base_, target_entity_id,
+            eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, NM_ERR_GAME_EXCEPTION,
+        };
+
+        auto run_effect_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<AoEffectCtx*>(raw);
+            void* world = resolve_client_world_unguarded(c->bid, c->base);
+            if (!world) { c->status = NM_ERR_NOT_INITIALIZED; return -1; }
+            void* ent = resolve_entity_unguarded(c->bid, world, c->req_entity_id);
+            if (!ent) { c->status = NM_ERR_NOT_FOUND; return -2; }
+
+            const uint64_t vt_addr      = sym_addr_p5(c->bid, c->base, "world.effect_task_vtable");
+            const uint64_t fn_assign    = sym_addr_p5(c->bid, c->base, "runtime.wstring_assign");
+            const uint64_t fn_vec_dtor  = sym_addr_p5(c->bid, c->base, "geal.value_vec_dtor");
+            const uint64_t fn_fs_holder = sym_addr_p5(c->bid, c->base, "files.filesystem_holder_get");
+            const uint64_t fn_fs_exists = sym_addr_p5(c->bid, c->base, "files.exists_query");
+            if (vt_addr == 0 || fn_assign == 0) {
+                c->status = NM_ERR_SYMBOL_NOT_FOUND;
+                return -3;
+            }
+
+            if (!c->in_overlay) {
+                if (fn_fs_holder == 0 || fn_fs_exists == 0) {
+                    c->status = NM_ERR_SYMBOL_NOT_FOUND;
+                    return -3;
+                }
+                using HolderGetFn = void*(NM_CALL*)();
+                void* holder = reinterpret_cast<HolderGetFn>(static_cast<uintptr_t>(fn_fs_holder))();
+                void* fs = nullptr;
+                if (!holder || !read_mem_p5(holder, 0x08u, fs) || !fs) {
+                    c->status = NM_ERR_NOT_INITIALIZED;
+                    return -1;
+                }
+                WStringViewP5 wsv{c->eff_ptr, c->eff_len};
+                using FsExistsFn = uint8_t(NM_CALL*)(void*, const WStringViewP5*);
+                if (reinterpret_cast<FsExistsFn>(static_cast<uintptr_t>(fn_fs_exists))(fs, &wsv) == 0u) {
+                    c->status = NM_ERR_NOT_FOUND;
+                    return -2;
+                }
+            }
+
+            auto** vtbl = reinterpret_cast<void**>(static_cast<uintptr_t>(vt_addr));
+            if (!ptr_readable_p5(vtbl, 5 * sizeof(void*)) || !vtbl[2] || !vtbl[4]) {
+                c->status = NM_ERR_SYMBOL_NOT_FOUND;
+                return -3;
+            }
+
+            // EffectTask layout (0xA8 bytes, verified at 0x208f338 / 0x208f9f1 / 0x20f2390 / 0x20f2400):
+            //   +0x00: vtable (world.effect_task_vtable)
+            //   +0x08: mode = 0 (at target entity)
+            //   +0x40: cached ResourceHandle* = nullptr (triggers lazy ResourceManager load from +0x48)
+            //   +0x48: MsvcWString effect_path (.ao / .epk)
+            //   +0x68: secondary ResourceHandle* = nullptr
+            struct EffectTaskRaw {
+                uint64_t vtable;
+                uint8_t  payload[0xA0];
+            };
+            static_assert(sizeof(EffectTaskRaw) == 0xA8u, "EffectTaskRaw must be 0xA8 bytes");
+
+            struct MsvcWStringRaw {
+                union {
+                    wchar_t  buf[8];
+                    wchar_t* ptr;
+                };
+                uint64_t size;
+                uint64_t cap;
+            };
+            static_assert(sizeof(MsvcWStringRaw) == 32u, "MsvcWStringRaw must be 32 bytes");
+
+            struct GealValRaw {
+                uint8_t data[0x20];
+                int8_t  tag;
+                uint8_t pad[7];
+            };
+            static_assert(sizeof(GealValRaw) == 0x28u, "GealValRaw must be 0x28 bytes");
+
+            struct GealValVecRaw {
+                GealValRaw* begin;
+                GealValRaw* end;
+                GealValRaw* cap;
+                GealValRaw  inline0;
+            };
+            static_assert(sizeof(GealValVecRaw) == 0x40u, "GealValVecRaw must be 0x40 bytes");
+
+            alignas(16) EffectTaskRaw task{};
+            std::memset(&task, 0, sizeof(task));
+            task.vtable = vt_addr;
+            auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(task.payload + 0x40u); // task + 0x48
+            path_ws->cap = 7u;
+            using WAssignFn = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
+            reinterpret_cast<WAssignFn>(static_cast<uintptr_t>(fn_assign))(path_ws, c->eff_ptr, c->eff_len);
+
+            alignas(16) GealValRaw target_val{};
+            std::memset(&target_val, 0, sizeof(target_val));
+            std::memcpy(target_val.data, &ent, sizeof(ent));
+            target_val.tag = 1; // Entity* tag (verified in geal.exec_ctx_get_entity 0x17ca9df)
+
+            alignas(16) GealValVecRaw out_vec{};
+            std::memset(&out_vec, 0, sizeof(out_vec));
+            out_vec.begin = &out_vec.inline0;
+            out_vec.end   = &out_vec.inline0;
+            out_vec.cap   = &out_vec.inline0 + 1;
+            out_vec.inline0.tag = -1;
+
+            using ExecTaskFn = void*(NM_CALL*)(void*, void*, void*);
+            using DtorTaskFn = void(NM_CALL*)(void*, uint8_t);
+            reinterpret_cast<ExecTaskFn>(vtbl[2])(&task, &out_vec, &target_val);
+
+            if (fn_vec_dtor != 0) {
+                using VecDtorFn = void(NM_CALL*)(void*);
+                reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(fn_vec_dtor))(&out_vec);
+            }
+            reinterpret_cast<DtorTaskFn>(vtbl[4])(&task, 0u);
+
+            c->status = NM_OK;
+            return 0;
+        };
+
+        int64_t erc = 0;
+        nm_exception_info_t eex{};
+        const nm_status_t est = invoke_guarded(run_effect_fn, &ectx, &erc, &eex);
+        return (est == NM_OK) ? ectx.status : est;
     }
 
     // Resolve target entity (0 => local player) and its live world coordinates inside invoke_guarded.
@@ -1187,6 +1331,41 @@ std::string Phase5Services::normalize_effect_path(const char* raw_path_utf8) {
 
 bool Phase5Services::looks_like_metadata_path(const std::string& normalized_path) noexcept {
     return normalized_path.find('/') != std::string::npos || normalized_path.find('.') != std::string::npos;
+}
+
+bool Phase5Services::is_effect_asset_path(const std::string& normalized_path) noexcept {
+    if (normalized_path.empty() || normalized_path.back() == '/') return false;
+    // Reject traversal or empty segments
+    size_t seg_begin = 0;
+    while (seg_begin <= normalized_path.size()) {
+        const size_t slash = normalized_path.find('/', seg_begin);
+        const size_t seg_end = (slash == std::string::npos) ? normalized_path.size() : slash;
+        const size_t seg_len = seg_end - seg_begin;
+        if (seg_len == 0u) return false;
+        if ((seg_len == 1u && normalized_path[seg_begin] == '.') ||
+            (seg_len == 2u && normalized_path[seg_begin] == '.' && normalized_path[seg_begin + 1u] == '.')) {
+            return false;
+        }
+        if (slash == std::string::npos) break;
+        seg_begin = slash + 1u;
+    }
+    const size_t last_slash = normalized_path.find_last_of('/');
+    const size_t last_seg = (last_slash == std::string::npos) ? 0u : (last_slash + 1u);
+    const size_t dot = normalized_path.find_last_of('.');
+    if (dot == std::string::npos || dot <= last_seg) return false;
+    const size_t ext_len = normalized_path.size() - dot;
+    if (ext_len == 3u) {
+        const char c1 = normalized_path[dot + 1u];
+        const char c2 = normalized_path[dot + 2u];
+        return (c1 == 'a' || c1 == 'A') && (c2 == 'o' || c2 == 'O');
+    }
+    if (ext_len == 4u) {
+        const char c1 = normalized_path[dot + 1u];
+        const char c2 = normalized_path[dot + 2u];
+        const char c3 = normalized_path[dot + 3u];
+        return (c1 == 'e' || c1 == 'E') && (c2 == 'p' || c2 == 'P') && (c3 == 'k' || c3 == 'K');
+    }
+    return false;
 }
 
 } // namespace nativemods
