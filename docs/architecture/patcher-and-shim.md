@@ -25,23 +25,23 @@ verify <exe> [--dll <name>] [--addresses <dir>]
 verify --proxy-dll --client-dir <dir>
 unpatch <exe> [--output <out>]
 unpatch --proxy-dll --client-dir <dir>
-dump-addresses [--build <3.29.3d|3.29.3c>] [--category <cat>] [--addresses <dir>] [--json]
+dump-addresses [--build <version|build-number>] [--category <cat>] [--addresses <dir>] [--json]
 ```
 
 | Command | Behavior |
 |---|---|
-| `check` | Parses PE32+ headers (`Pe32PlusImage`), identifies build via `BuildMatchKind` (`ExactStockSha256`, `LocalExileKeyPatched329` via 6 verified code anchors, or `SyntheticAllowed`), inspects section count, header slack, existing imports, and Authenticode signature (`SecurityDir`). |
+| `check` | Parses PE32+ headers (`Pe32PlusImage`), identifies build via `BuildMatchKind` (`ExactStockSha256`, `LocalExileKeyPatched329` via code signatures, the PE timestamp and the application global address, or `SyntheticAllowed`), inspects section count, header slack, existing imports, and Authenticode signature (`SecurityDir`). |
 | `patch` | Appends a new `.nmimp` section relocating and extending the import descriptor array with `LocalExile.ClientHost.dll` (`LocalExileClientHost_ImportAnchor`), recomputes PE checksum, and embeds an `NMUNPAT1` reversible metadata record. Idempotent if the DLL is already imported. With `--proxy-dll`, deploys `version.dll` + `.nativemods-proxy.json` manifest instead. |
 | `verify` | Confirms PE32+ validity, presence of the `LocalExile.ClientHost.dll` import descriptor, and `NMUNPAT1` unpatch metadata (or verifies `.nativemods-proxy.json` SHA-256 hashes in `--proxy-dll` mode). |
 | `unpatch` | Reads the embedded `NMUNPAT1` record inside `.nmimp` and restores the executable **byte-for-byte** to its exact original SHA-256 (including any trailing EOF Authenticode signature bytes), requiring no external `.bak` file. |
-| `dump-addresses` | Loads `data/addresses/` via `AddressLibraryCatalog` and dumps symbols filtered by `--build` (`3.29.3d` or `3.29.3c`) and optional `--category` (table or `--json`). |
+| `dump-addresses` | Loads `data/addresses/` via `AddressLibraryCatalog` and dumps symbols for a game version or a numeric build, with an optional `--category` filter and `--json` output. Use `--build 328126` for the hotfix. Both `--build 3.29.3c` and `--build 327984` select the initial release. |
 
 ### Library API (`LocalExile.Client.Patcher`)
 
 | Type | Key Members |
 |---|---|
 | `ClientPatcher` | `CheckBytes`, `PatchBytes`, `PatchFile`, `VerifyBytes`, `UnpatchFile`, `DeployProxyDll`, `VerifyProxyDll`, `RemoveProxyDll`; constants `DefaultHostDllName = "LocalExile.ClientHost.dll"`, `DefaultImportAnchorSymbol = "LocalExileClientHost_ImportAnchor"`, `DefaultProxyDllName = "version.dll"`, `PatchSectionName = ".nmimp"`, `ProxyManifestFileName = ".nativemods-proxy.json"`. |
-| `AddressLibraryCatalog` | `LoadFromDirectory`, `LocateDefaultDirectory`, `GetByGameVersion`, `MatchExecutableSha256`, `MatchByVerifiedCodeSignatures`. |
+| `AddressLibraryCatalog` | `LoadFromDirectory`, `LocateDefaultDirectory`, `GetByGameVersion`, `GetByBuildNumber`, `MatchExecutableSha256`, `MatchByVerifiedCodeSignatures`. |
 | `Pe32PlusImage` | `Parse`, `ReadImportDescriptors`, `TryRvaToFileOffset`, `HeaderSlackBytes`, `SecurityDirectory`, `Sha256Hex`. |
 | Result Records | `CheckResult`, `PatchOptions`, `PatchResult`, `VerifyResult`, `UnpatchResult`, `ProxyDeploymentManifest`. |
 
