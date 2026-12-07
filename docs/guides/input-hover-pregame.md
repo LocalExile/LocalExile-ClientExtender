@@ -1,6 +1,6 @@
 # Input, Keybinds, Hover & Pre-Game
 
-Intercept and suppress keyboard/mouse chords, register player-remappable keybinds persisted in `Client/Mods/keybinds.json`, inspect hovered and cursor-held items, and inject custom character-creation options into `LeagueOverlay` and `C→S 0x12`.
+Intercept and suppress keyboard/mouse chords, register player-remappable keybinds persisted in `Client/Mods/keybinds.json` and automatically rendered as native rebindable rows in **Options → Input** (`1.4.0`), inspect hovered and cursor-held items, and inject custom character-creation options into `LeagueOverlay` and `C→S 0x12`.
 
 [← Documentation Home](../README.md) · [Input, Hover & Pre-Game API Reference](../api/sdk-input-hover-pregame.md) · [UI & Screens Guide](ui-and-screens.md)
 
@@ -10,9 +10,9 @@ Intercept and suppress keyboard/mouse chords, register player-remappable keybind
 
 `context.Game.Input` hooks PoE's Win32 message dispatch (`WndProc` + keyboard/mouse handlers) and exposes:
 
-- **Priority-ordered low-level hooks:** `OnKey` / `OnMouse` handlers that can set `args.Handled = true` to suppress both button-down and the matching button-up event from reaching Path of Exile.
+- **Priority-ordered low-level hooks & live state queries (`1.6.0`):** `OnKey` / `OnMouse` / `OnChar` (`CharEventArgs`) handlers that can set `args.Handled = true` to suppress both button-down and the matching button-up event from reaching Path of Exile (with strict KeyDown→KeyUp suppression parity and `WM_MOUSEWHEEL` `ScreenToClient` client-pixel parity in `1.6.0`), plus synchronous `IsKeyDown(vk)` and `IsMouseButtonDown(button)` polling.
 - **Text-input focus guard:** `IsTextInputFocused` inspects PoE's live focus control via `TextBox::AsTextInput` (vtable slot 6 `0x14015f2b0`) so hotkeys never fire while the player is typing in chat, stash search, or a mod `TextBox`.
-- **Centralized `KeybindRegistry` (`Client/Mods/keybinds.json`):** Supports both keyboard chords (`Alt+M`, `Ctrl+Shift+F`) and mouse chords (`Ctrl+Shift+RMB`), persists user overrides to `Client/Mods/keybinds.json` (outside `Mods/Binaries`, so zero `ModHost` reload hazard), and exposes live `KeybindConflict` warnings when two mods claim the same chord.
+- **Centralized `KeybindRegistry` (`Client/Mods/keybinds.json`):** Supports keyboard chords (including OEM/numpad keys), mouse chords (`Ctrl+Shift+RMB`, `MouseButton.WheelUp` / `WheelDown`), `KeybindTriggerMode` (`Press`, `Release`, `Hold` with `HoldDuration`), conditional suppression (`Register(..., Func<bool> onTriggered)` returning `true` to suppress), atomic `Save()` persistence to `Client/Mods/keybinds.json`, live `KeybindConflict` warnings (including `IsStockConflict` against stock PoE bindings), and automatic native rows in **Options → Input** (`1.4.0`).
 
 ### Pattern: `Ctrl+Shift+RMB` Bulk Currency Use (With Input Suppression)
 
@@ -54,6 +54,18 @@ context.TrackDisposable(context.Game.Input.OnKey(args =>
     }
 }, priority: 10));
 ```
+
+### Native Options → Input Mod Keybind Rows (`1.4.0`)
+
+Since LECE **`1.4.0`** (PR #7), every keybind registered through `context.Game.Input.Keybinds.Register(...)` is **automatically displayed as a native rebindable row** at the bottom of Path of Exile's **Options → Input** panel — no extra UI code required from the mod author:
+
+- **How it works (`InputOptionsKeybindRows`):** PoE 3.29's stock `g_Actions` table holds exactly `69` built-in actions. While `ui.input_panel_build_rows` constructs the Options → Input list, LECE appends every registered `KeybindEntry` (ordered by `Id`) as virtual action rows `69+`, populates each row's label from `KeybindEntry.DisplayName`, and enables rebinding on those rows.
+- **In-game rebinding & persistence:** Clicking a mod row in Options → Input and pressing a new key/mouse chord calls `KeybindRegistry.Rebind(...)`, persists the override immediately to `Client/Mods/keybinds.json` (never modifying PoE's own `production_Config.ini`), and refreshes the panel.
+- **Reset to Defaults:** Clicking PoE's stock **Reset to Defaults** button in Options → Input also calls `KeybindRegistry.ResetBinding(...)` for every registered mod keybind.
+- **Modifier & key rules:**
+  - Stock PoE's Options → Input row format stores **one primary key or mouse button** (`LMB`, `RMB`, `MMB`, `Mouse4`/`X1`, `Mouse5`/`X2`, or any Win32 virtual key) plus **at most one modifier** (`Ctrl`, `Shift`, or `Alt`).
+  - Forbidden stock bindings (`Escape`, bare `LMB` without a modifier, `Alt+F4`, `Alt+Enter`, `Shift+F10`) are ignored during in-panel capture, matching retail behavior.
+- **Build coverage:** All `10` Address Library symbols required by `InputOptionsKeybindRows` (`items.input_actions_table`, `items.input_action_label`, `ui.input_panel_build_rows`, `patch.input_panel_row_bounds_check`, `ui.input_panel_capture_key`, `ui.input_panel_reset_defaults`, `ui.input_panel_refresh_rows`, `ui.vtable_input_binding_row`, `items.options_singleton_get`, `runtime.wstring_assign`) are verified across **`3.29.3d`** (build `328228`) and **both `3.29.3c` builds** (`327984` and `328126`). On simulated bridges or builds missing any symbol, the feature degrades gracefully to `keybinds.json`-only operation.
 
 ---
 

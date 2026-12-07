@@ -112,11 +112,14 @@ amountBox.TextChanged += text => statusLabel.SetProperty("draft", text);
 amountBox.Submitted += text => statusLabel.Text = $"Submitted: {text}";
 autoCheck.CheckedChanged += isChecked => statusLabel.SetProperty("auto_enabled", isChecked.ToString());
 
-// Geometry, enable state (Control::SetEnabled bit 13 0x2000), child attach, and Win32 CF_UNICODETEXT clipboard:
+// Geometry, enable state (Control::SetEnabled bit 13 0x2000), foreground color (1.6.0), indexed child reparenting, and Win32 CF_UNICODETEXT clipboard:
 UiRect rect = applyButton.Rect;
 applyButton.SetPosition(rect.X, rect.Y + 4f);
 applyButton.SetSize(220f, 44f);
 applyButton.IsEnabled = true;
+statusLabel.SetForegroundColorRgba(0x88CCFFFFu); // 1.6.0 native ILabel foreground color setter
+// 1.6.0: WrapControl vtable dispatch (UiControlKind incl. ScrollBar/FlowLayout/ItemPopup/TooltipBubble/WorldItemLabel),
+// native Control.Text getter, and IUiControl.AddChild(child, index) reparenting!
 
 IUiControl? uiRoot = context.Game.Ui.GetRootControl();
 if (uiRoot is not null)
@@ -237,11 +240,17 @@ grid.PlaceItem(new UiGridItem(
     TooltipLines: [new TooltipLine("+12% chance for Sacred Grove", Color: "rgb(136,136,255)")]));
 
 grid.CellClicked += e => context.Logger.Info($"Clicked ({e.Col},{e.Row}): {e.Item?.Title ?? "empty"}");
+
+// 1.6.0: Blocked cells, in-place UpdateItem, drag-and-drop events, and fixed client-px -> 1600p virtual UI hit-testing:
+grid.SetCellBlocked(0, 0, blocked: true);
+grid.UpdateItem(updatedItem);
+grid.DragStarted += e => context.Logger.Debug($"Drag started from ({e.Col},{e.Row})");
+grid.ItemDropped += e => context.Logger.Debug($"Dropped onto ({e.TargetCol},{e.TargetRow})");
 ```
 
 ### Stock Item Tooltip Augmentation & Anchored Tooltips (`ITooltipService`)
 
-`context.Game.Tooltips` hooks `ui.item_popup_build_sections` (`0x16c5740`) to append styled lines/separators to stock hovered item tooltips (including Alt-held Advanced Mod Descriptions) and renders NativeMods-owned custom anchored tooltips (`ShowTooltip` / `HideTooltip` / `AttachTooltip`):
+`context.Game.Tooltips` hooks `ui.item_popup_build_sections` (`0x16c5740`) to append, prepend, or replace (`TooltipAugmentMode.Append | Prepend | Replace` in `1.6.0`) styled lines/separators on stock hovered item tooltips (emitting native `<rgb(r, g, b)>{text}` color markup in `1.6.0`, including Alt-held Advanced Mod Descriptions) and renders NativeMods-owned custom anchored tooltips (`ShowTooltip` / `HideTooltip` / `AttachTooltip` with text wrapping, screen-edge clamping, and background/border/line colors):
 
 ```csharp
 context.TrackDisposable(context.Game.Tooltips.RegisterItemTooltipAugmenter(ctx =>
@@ -308,12 +317,19 @@ context.TrackDisposable(context.Game.Screens.RegisterSlotButton(
     onClick: () => context.Net.Send(new DepositAllRequest()),
     options: new SlotAttachmentOptions(Order: 10, Width: 118f, Height: 30f)));
 
-// Observe stock panel open/close (Inventory, Stash, MapStash, BlightStash, PassiveTree, Vendor, etc.):
+// Observe stock panel open/close (1.6.0 expands GamePanel with 18 new flags: EscapeMenu, DeathScreen,
+// CharacterSheet, MapDevice, CraftingBench, TradeMarket, CurrencyExchange, VendorBuy/Sell, Cosmetics,
+// Minimap, LeftSide/RightSide, GuildStash, TradeStash, ChatBox, MapReceptacle, DynamicCraftingBench):
 context.Game.Screens.ScreenChanged += ev =>
 {
     if (ev.Panel == GamePanel.Vendor && ev.IsOpen)
         context.Logger.Info("Vendor window opened.");
 };
+
+// 1.6.0: Native panel helpers & slot attachment lifecycle (SlotAttachmentOptions.Tooltip, MaxSpan, Mounted/Unmounted):
+// context.Game.Screens.CloseAllPanels();
+// context.Game.Screens.OpenSplitStackDialog(inventoryId, itemId, maxStack);
+// context.Game.Screens.SetInventoryCosmeticsTab(showCosmetics: true);
 
 // Observe active stash tab & Map Stash tier (1–17) changes:
 context.Game.Screens.ActiveStashTabChanged += ev =>
@@ -329,7 +345,7 @@ context.Game.Screens.ActiveStashTabChanged += ev =>
 
 ## 5. Queued HUD Toasts (`IToastService`)
 
-`context.Game.Toasts` renders non-blocking, auto-dismissing notifications anchored to `ScreenSlot.HudTopRight` with severity styling (`Info`, `Success`, `Warning`, `Error`), FIFO queuing, configurable `MaxVisibleToasts` and `DefaultDuration`, and per-mod `Clear()` scoping:
+`context.Game.Toasts` renders non-blocking, auto-dismissing notifications anchored to `ScreenSlot.HudTopRight` with severity styling (`Info`, `Success`, `Warning`, `Error`), opaque background/border colors, click-to-dismiss, zero empty-state height reservation (`1.6.0`), FIFO queuing, configurable `MaxVisibleToasts` and `DefaultDuration`, and per-mod `Clear()` scoping:
 
 ```csharp
 using LocalExile.Client.Sdk.Engine;
@@ -341,6 +357,24 @@ context.Game.Toasts.Show(
 ```
 
 Tier 1 server-only mods can also emit client HUD toasts with zero client DLL via `await session.Phase1.ShowToastAsync(...)` (see [ServerBridge Guide](server-bridge.md)).
+
+---
+
+## 6. Pause Menu `'Mods'` Button, Centralized MCM and Startup Chat Banner (`1.6.0`)
+
+LECE `1.6.0` ships two built-in host UX services that give players immediate visibility and in-game configuration for all loaded mods:
+
+- **Startup World-Entry Chat Greeting (`StartupChatBannerService`):**
+  - Emits a single local client-side chat notice — `LECE v<SdkVersion> Initialized. <N> mod(s) loaded.` — on the first `IGameLifecycle.AreaEntered` of each connection session (resetting on `IGameLifecycle.Disconnected`).
+  - Strictly local via native `ChatBox::AddMessage` (`0x1796b0` on `InGameUI + 0x540`, zero `C→S 0x15` traffic), deferring cleanly across frames until `ChatBox` is initialized.
+  - Disable via environment variable **`LECE_STARTUP_CHAT_BANNER=0`** (`false`/`off`), `ClientHostOptions.StartupChatBannerEnabled = false`, or live inside the MCM `"LECE Host"` page (`startupChatBannerEnabled`, persisted across restarts in `<ModsRoot>/.data/lece.host/user-settings.json` unless overridden by env/option).
+- **Pause Menu (`EscapeMenu`) `'Mods'` Button & Centralized Mod Configuration Menu (`ModConfigMenuService`):**
+  - `EscapeMenuPatcher` composably patches `Metadata/UI/InGameState/EscapeMenu.ui` (and `HotCoolEscapeMenu.ui`) to insert a stock-styled **`Mods`** button (`id = lece_mods_button`) inside `escape_menu_inner > buttons_layout` right after `options` (falling back to dynamic injection via `Metadata/UI/Mods/LECE/EscapeModsButton.ui` if another mod replaces `EscapeMenu.ui`). Click handling rebinds cleanly across repeated Esc opens and area transitions via `GamePanel.EscapeMenu`.
+  - Clicking **`Mods`** opens a Skyrim-MCM-style two-pane configuration screen:
+    - **Left sidebar:** Searchable list of all loaded client mods showing version, author, enabled/disabled status, and fault badges.
+    - **Right pane:** Mod metadata, rebindable `IKeybindRegistry` hotkeys, and live editable controls auto-generated from each mod's `settings.json` schema (`bool`, `integer`, `number`, `string`/`text`, `choice`, multi-select `choices`, `range`, nested `group`, `when` visibility conditions, `renamed` migrations, Apply/Save, Discard, and Reset to Defaults). User overrides persist atomically to `<ModsRoot>/.data/<modId>/user-settings.json` using collectible-ALC-safe `JsonNode`/`Utf8JsonWriter`.
+  - **Dual rendering:** Opens as a Dear ImGui window (`"lece.mcm.window"`) + Mod-Tab Hub tab (`"lece.mod_settings"`) on DX12/Vulkan, and automatically falls back to a native `.ui` panel (`Metadata/UI/Mods/LECE/ModConfigMenu.ui`) when the overlay is unavailable (e.g., DX11 or headless tests).
+  - **Playtest control actions:** Exposes `mcm.state`, `mcm.open` (`{"modId":"..."}`), and `mcm.close` via `IOverlayService` / `LECE_CTL_PORT`.
 
 ---
 

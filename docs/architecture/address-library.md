@@ -2,7 +2,7 @@
 
 The **Address Library** (`data/addresses/`) decouples the NativeMods script extender, managed host, and client mods from hardcoded binary addresses. Because Path of Exile 3.29 is compiled with `DYNAMIC_BASE` (ASLR), every runtime address is computed from a verified **RVA** (`runtimeAddress = loadedImageBase + rva`) and checked against expected instruction bytes before any detour is installed.
 
-Each supported executable has a catalog under `data/addresses/` with 455 symbols, 394 struct offsets and 18 constants. The generator embeds those catalogs in `src/native-shim/src/address_table.cpp`. Run `python3 scripts/generate-address-table.py --check` to verify they agree.
+Each supported executable has a catalog under `data/addresses/` with **`528` symbols**, **`540` struct offsets**, and **`18` constants** (`1.6.0`). The generator embeds those catalogs in `src/native-shim/src/address_table.cpp`. Run `python3 scripts/generate-address-table.py --check` to verify they agree.
 
 ---
 
@@ -12,15 +12,15 @@ Official unpatched SHA-256 digests matching LocalExile's `ClientBuilds.cs`:
 
 | Game Version | Build Number | Executable SHA-256 (Unpatched) | Address File | Notes |
 |---|---|---|---|---|
-| **3.29.3d** | `328228` | `e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d` | `data/addresses/3.29.3d.json` | Primary live- and static-verified build (`79,394,136` bytes, `ImageBase = 0x140000000`, `455/455` verified; all `kind: "vtable"` entries store `expectedBytes: null` for `DYNAMIC_BASE` ASLR safety). |
-| **3.29.3c** | `327984` | `cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c` | `data/addresses/3.29.3c.json` | 455 statically verified symbols. |
-| **3.29.3c** (3.29.3.5 hotfix) | `328126` | `01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf` | `data/addresses/3.29.3c-328126.json` | 455 statically verified symbols. 24 data and vtable addresses differ from build 327984. |
+| **3.29.3d** | `328228` | `e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d` | `data/addresses/3.29.3d.json` | Primary live- and static-verified build (`79,394,136` bytes, `ImageBase = 0x140000000`, **`528/528`** verified; all `kind: "vtable"` entries store `expectedBytes: null` for `DYNAMIC_BASE` ASLR safety). |
+| **3.29.3c** | `327984` | `cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c` | `data/addresses/3.29.3c.json` | **`516/528`** verified symbols (all 455 pre-1.6.0 symbols + 61 shared `code_shared_3_29_3c` 1.6.0 code symbols; 12 new 1.6.0 P2/EscapeMenu vtables `rva: null` until ported against a `3.29.3c` binary) + `540` shared offsets. |
+| **3.29.3c** (3.29.3.5 hotfix) | `328126` | `01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf` | `data/addresses/3.29.3c-328126.json` | **`516/528`** verified symbols (24 pre-1.6.0 data/vtable addresses differ from build 327984; same 12 new 1.6.0 P2/EscapeMenu vtables `rva: null` until ported) + `540` shared offsets. |
 
 Both 3.29.3c builds use the same version string in mod manifests. To inspect the hotfix catalog, run `dotnet run --project src/LocalExile.Client.Patcher -- dump-addresses --build 328126 --addresses data/addresses`. The version selector `--build 3.29.3c` selects build 327984.
 
 ### Automated Cross-Build Porting (`scripts/port-address-library.py`)
 
-`scripts/port-address-library.py` ports all `455` symbols (`code`, `data`, `vtable`, `import_slot`, `global_ref`) from a verified source JSON + `Game.exe` onto any target 3.29 build using masked x86-64 signatures, `.pdata` enclosing-function boundaries, RIP-relative string/data xrefs, caller xrefs, and IAT thunk resolution:
+`scripts/port-address-library.py` ports symbols (`code`, `data`, `vtable`, `import_slot`, `global_ref`) from a verified source JSON + `Game.exe` onto any target 3.29 build using masked x86-64 signatures, `.pdata` enclosing-function boundaries, RIP-relative string/data xrefs, caller xrefs, and IAT thunk resolution:
 
 ```bash
 # Self-verify 100% blind parity on 3.29.3d (455/455 exact RVA & byte parity):
@@ -76,7 +76,7 @@ Every Address Library file conforms to `schemaVersion: 1` (`$id: https://localex
 
 ## 3. Core Verified Symbol Table (3.29.3d)
 
-*(Run `dotnet run --project src/LocalExile.Client.Patcher -- dump-addresses --build 3.29.3d --addresses data/addresses` to inspect all 455 symbols and their full expected byte signatures.)*
+*(Run `dotnet run --project src/LocalExile.Client.Patcher -- dump-addresses --build 3.29.3d --addresses data/addresses` to inspect all 528 symbols and their full expected byte signatures.)*
 
 | Symbol Name | Category | 3.29.3d VA | RVA | Kind | Status | Notes |
 |---|---|---|---|---|---|---|

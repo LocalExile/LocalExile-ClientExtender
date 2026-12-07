@@ -1,4 +1,4 @@
-**LECE (LocalExile Client Extender) Wiki (`1.3.0`)**
+**LECE (LocalExile Client Extender) Wiki (`1.6.0`)**
 
 - **Home**
   - [Documentation Home](README.md)
@@ -9,8 +9,10 @@
   - [Getting Started](guides/getting-started.md)
   - [Capabilities & Limits](guides/capabilities-and-limits.md)
   - [UI & Stock Screens](guides/ui-and-screens.md)
+  - [Dear ImGui + ImPlot Overlay](guides/imgui-overlay.md)
   - [Input, Hover & Pre-Game](guides/input-hover-pregame.md)
   - [World, Filter, Stats & Camera](guides/world-filter-stats-camera.md)
+  - [Platform DX & Deep Game-State](guides/platform-dx-and-gamestate.md)
   - [ServerBridge & Registries](guides/server-bridge.md)
   - [Content, Assets & Packaging](guides/content-and-assets.md)
   - [Testing & Live Proton](guides/testing-and-proton.md)

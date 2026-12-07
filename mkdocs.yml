@@ -27,8 +27,10 @@ nav:
   - Guides:
       - Getting Started: guides/getting-started.md
       - UI & Stock Screens: guides/ui-and-screens.md
+      - Dear ImGui + ImPlot Overlay: guides/imgui-overlay.md
       - Input, Hover & Pre-Game: guides/input-hover-pregame.md
       - World, Filter, Stats & Camera: guides/world-filter-stats-camera.md
+      - Platform DX & Deep Game-State: guides/platform-dx-and-gamestate.md
       - ServerBridge & Registries: guides/server-bridge.md
       - Content, Assets & Packaging: guides/content-and-assets.md
       - Testing & Live Proton: guides/testing-and-proton.md

@@ -1,6 +1,6 @@
 # ServerBridge, Networking & Extender Registries
 
-Wire bidirectional typed networking between LocalExile Gateway server mods and 3.29 client mods using **`LocalExile.Client.ServerBridge` (`1.2.0`)**, drive native client features from single-`.cs` Roslyn server mods with Tier 1 `IClientPhase1Session` / `IClientPhase2Session` / `IClientPhase4Session` (tooltips, stash affinity, rich UI / `IUiItemGrid`, 3D spatial audio, world VFX, and opt-in `u32` stacks), verify multi-mod `content-row-map.json` digests at handshake, register custom items/uniques/drop-pool/monster/NPC/buff overlays via LocalExile Part 2b & 2c, perform atomic Gateway item/affix transactions, and register custom GEAL built-ins, rulesets, opcodes, and raw hooks.
+Wire bidirectional typed networking between LocalExile Gateway server mods and 3.29 client mods using **`LocalExile.Client.ServerBridge` (`1.6.0`)** (or the zero-dependency embeddable **`ServerBridgeLite`**), transparently chunk payloads over `65,535` bytes (`NMCK`), issue correlated `RequestAsync<TReq, TResp>` RPCs, drive native client features from single-`.cs` Roslyn server mods with Tier 1 `IClientPhase1Session` / `IClientPhase2Session` / `IClientPhase4Session` / `IClientOverlaySession` / `IClientGameStateSession` / `IClientPhase5Session`, verify multi-mod `content-row-map.json` digests at handshake, register custom items/uniques/drop-pool/monster/NPC/buff overlays via LocalExile Part 2b & 2c, perform atomic Gateway item/affix transactions, and register custom GEAL built-ins, rulesets, opcodes, and raw hooks.
 
 [← Documentation Home](../README.md) · [ServerBridge API Reference](../api/server-bridge.md) · [SDK Net, Protocol, Extend & Raw API Reference](../api/sdk-net-files-raw-extend.md)
 
@@ -12,8 +12,47 @@ NativeMods negotiates its wire transport automatically via `ClientHandshake` / `
 
 | Transport | Wire Framing | Max Payload | Vanilla Client Safety |
 |---|---|---|---|
-| **`HostRuleset`** *(Primary)* | S→C `0x02C9` / C→S `0x02CA`: `[u8 rulesetId = 0xA0][CompactUInt length][NMOD envelope]` (PoE big-endian `CompactUInt`: 1B `<=0x7F`, 2B `<=0x3FFF`, 3B `<=0xFFFF`) | `65,535` bytes | **100% safe** — stock unmodded 3.29 clients silently drop `0x02C9` for unknown ruleset IDs (never disconnect). |
-| **`ChatFallback`** *(Fallback)* | S→C `##NM env <base64>` / C→S `/nm env <base64>` over chat (`0x0017` / `0x0015`) | Chat message limits | Requires zero custom packet hooks on the server. |
+| **`HostRuleset`** *(Primary)* | S→C `0x02C9` / C→S `0x02CA`: `[u8 rulesetId = 0xA0][CompactUInt length][NMOD or NMCK envelope]` (PoE big-endian `CompactUInt`: 1B `<=0x7F`, 2B `<=0x3FFF`, 3B `<=0xFFFF`) | `65,535` B per frame; up to **`16 MiB`** transparently chunked via `NMCK` (`1.6.0`, `60,000` B slices) | **100% safe** — stock unmodded 3.29 clients silently drop `0x02C9` for unknown ruleset IDs (never disconnect). |
+| **`ChatFallback`** *(Fallback)* | S→C `##NM env <base64>` / `##NM chk <base64>` · C→S `/nm env <base64>` / `/nm chk <base64>` over chat (`0x0017` / `0x0015`) | `1,200` B per `NMCK` chunk slice (`16 MiB` reassembly cap) | Requires zero custom packet hooks on the server. |
+
+### Transparent Chunking (`NMCK`) & Correlated RPC (`1.6.0`)
+
+Starting in **`1.6.0`**, envelopes larger than a single wire frame are automatically split and reassembled via `ServerBridgeChunkCodec` / `ServerBridgeChunkReassembler` (`NMCK` 22-byte big-endian header: magic `0x4E4D434B`, `u16 version = 1`, `u32 transferId`, `u16 chunkIndex`, `u16 totalChunks`, `u32 totalBytes`, `u32 chunkLen`; 16 MiB max payload, 32 pending transfers, 30 s stale eviction).
+
+For request/response flows, use **`IServerModChannel`** (`session.GetChannel("my-mod")` or `bridge.GetChannel(connId, "my-mod")`) and bidirectional correlated **`RequestAsync<TReq, TResp>`** / **`OnRequest<TReq, TResp>`** (`__rpc_req:` / `__rpc_resp:` envelopes with correlation IDs, timeouts, cancellation, and remote error propagation):
+
+```csharp
+IServerModChannel channel = session.GetChannel("my-feature");
+
+// Server -> Client RPC with timeout:
+InspectReply reply = await channel.RequestAsync<InspectRequest, InspectReply>(
+    new InspectRequest(entityId),
+    timeout: TimeSpan.FromSeconds(5),
+    cancellationToken: ct);
+
+// Handle Client -> Server RPCs:
+IDisposable rpcSub = channel.OnRequest<QuoteRequest, QuoteReply>(async (req, token) =>
+    new QuoteReply(await ComputeQuoteAsync(req.ItemId, token)));
+```
+
+### Zero-Dependency `ServerBridgeLite` (`1.6.0`)
+
+Single-file Roslyn server mods that cannot deploy external DLL dependencies (such as mods in `localExile-mods`) can drop custom `NativeBridgeProtocol.cs` boilerplate by embedding **`ServerBridgeLite.cs`** (`LocalExile.Client.ServerBridge.Lite`, also shipped inside the NuGet package at `content/lite/ServerBridgeLite.cs` and programmatically exported via `ServerBridgeLiteSource.GetSource(targetNamespace, makeInternal)` / `WriteToFile(...)`):
+
+- **Zero dependencies & collectible-ALC safe:** Uses `LiteJsonCodec` (`Utf8JsonWriter` / `JsonDocument`, never touching static `System.Text.Json.JsonSerializer` caches) so server mods unload cleanly on `/reload`.
+- **Full wire & multi-mod parity:** Handles `HostRuleset 0xA0` `NMOD` + `NMCK` chunking, `ChatFallback`, bidirectional `RequestAsync`/`OnRequest` RPC, shared `GatewayBridgeBus` (`LocalExile.NativeMods.GatewayBus.v1`) coexistence with full `ClientBridgeHost` mods, `ServerHandshake` deduplication, and cached handshake hydration.
+
+```csharp
+using LocalExile.Client.ServerBridge.Lite;
+
+using var lite = ServerBridgeLite.Create<Player>(
+    channel: "my-feature",
+    sendFullPacketAsync: (player, packet, log) => Program.Send(player, packet, log),
+    clientModId: "my-feature");
+
+lite.OnPluginReady((player, hs) => mod.Log($"LECE {hs.SdkVersion} ready for {player.Name}"));
+lite.On<ToggleEffectRequest>((player, req) => lite.SendAsync(player, new EffectStateSync(req.Enabled, req.Intensity, "OK")));
+```
 
 ### Shared Typed Records (`Shared/MyMessages.cs`)
 
@@ -109,9 +148,9 @@ if (session.HasNativeHost)
 
 ---
 
-## 4. Tier 1 Server-Only Parity (0.3.0, 0.4.0 and 1.2.0)
+## 4. Tier 1 Server-Only Parity
 
-Single-`.cs` Roslyn server mods (with **zero custom client DLL**) can drive Phase 1, Phase 2, Phase 4, and Phase 5 client capabilities automatically through `ServerBridgeTier1Handler` (with ref-counted multi-mod subscriptions and automatic disconnect/dispose cleanup):
+Single-`.cs` Roslyn server mods (with **zero custom client DLL**) can drive Phase 1, Phase 2, Phase 4, Phase 5, Overlay, and deep Game-State client capabilities automatically through `ServerBridgeTier1Handler` (with ref-counted multi-mod subscriptions and automatic disconnect/dispose cleanup):
 
 ### Phase 1 (`session.Phase1` — `IClientPhase1Session`)
 
@@ -153,21 +192,63 @@ Tier 1 server-only mods can push declarative stock tooltip rules (`tier1.tooltip
 
 ```csharp
 // 1. Declarative stock item tooltip augmentation rule & custom Ctrl+Click stash affinity route:
-await session.Phase4.RegisterTooltipRuleAsync(new ServerItemTooltipRule(
+await session.Phase4.RegisterItemTooltipRuleAsync(new ServerItemTooltipRule(
     Id: "league.alt_tag",
     Sections: [TooltipSection.SingleLine("[Custom League Relic]", rgbaColor: 0x88CCFFFFu)],
     RequireAltHeld: true), ct);
-await session.Phase4.RegisterAffinityRouteAsync(new ServerStashAffinityRouteRule(
+await session.Phase4.RegisterStashAffinityRouteAsync(new ServerStashAffinityRouteRule(
     Id: "league.fragments", TargetTabIndex: 12, MetadataPrefix: "Metadata/Items/Mods/MyLeague/", ReplaceStockTargets: true), ct);
 
 // 2. Dynamic IUiItemGrid & rich controls driven from the server:
 await session.Phase4.CreateItemGridAsync("my_win", "body", "relic_grid", new UiItemGridOptions(6, 6, 48f, 2f), ct);
-await session.Phase4.PlaceGridItemAsync("my_win", "relic_grid", new ServerGridItem("relic-1", Col: 0, Row: 0, Width: 2, Height: 2, Title: "Aether Relic"), ct);
+await session.Phase4.SetGridItemAsync("my_win", "relic_grid", new ServerGridItem("relic-1", Col: 0, Row: 0, Width: 2, Height: 2, Title: "Aether Relic"), ct);
 
-// 3. 3D spatial audio, live entity VFX & opt-in u32 stack extension (> 65,535 stacks):
-await session.Phase4.PlaySound3DAsync("Audio/Mods/MyLeague/hum.ogg", new WorldPosition3D(100f, 200f, 0f), cancellationToken: ct);
-await session.Phase4.PlayWorldEffectAsync(entityId, "Metadata/Effects/Mods/MyLeague/Burst.ao", ct);
-await session.Phase4.SetExtendedU32StacksEnabledAsync(enabled: true, formatMillions: true, cancellationToken: ct);
+// 3. 3D world-positioned audio, live entity VFX (.ot metadata path; in 1.6.0 PlayEffect also supports .ao/.epk via world.effect_task_vtable while SpawnClientObject remains .ot-only) & opt-in u32 stack extension (> 65,535 stacks):
+AudioChannelHandle hum = await session.Phase4.PlaySoundAtPositionAsync(
+    "Audio/Mods/MyLeague/hum.ogg", x: 100f, y: 200f, z: 0f, volume: 0.85f, maxDistance: 900f, loop: true, cancellationToken: ct);
+await session.Ui.PlayEffectAsync(entityId, "Metadata/Effects/Mods/MyLeague/Burst.ot", ct);
+await session.Phase4.SetExtendedU32StacksAsync(enabled: true, formatMillions: true, cancellationToken: ct);
+```
+
+### Overlay, Deep Game-State & Full Gap Parity (`1.6.0`)
+
+LECE `1.6.0` adds three new Tier 1 surfaces onto `IClientSession` (with default interface implementations for 100% backward compatibility) and advertises `transport.chunking`, `rpc.correlation`, `tier1.overlay`, `tier1.gamestate`, `tier1.inventory`, `tier1.clipboard`, `tier1.chat`, `tier1.files`, `tier1.scripts`, `tier1.ui-ex`, and `tier1.phase5` in `ServerCapabilities`:
+
+- **Declarative Remote ImGui Overlay (`session.Overlay` — `IClientOverlaySession`):**
+  - Register and live-update server-owned Mod-Tab Hub tabs using flat `ServerOverlayElement` trees (`CreateText`, `CreateButton`, `CreateCheckbox`, `CreateSliderFloat`, `CreateSliderInt`, `CreateInputText`, `CreateCombo`, `CreateTable`, `CreatePlot`, `CreateCanvas`), subscribe to `OnOverlayWidgetEventAsync`, control visibility (`SetOverlayVisibleAsync`), inspect `QueryOverlayStateAsync` / `QueryRecentLogsAsync`, capture PNG screenshots (`CaptureScreenshotAsync`), and invoke control actions (`InvokeControlActionAsync`).
+- **Inventory, Stash, Deep Items, Buffs, Player/Actor, Terrain & Passive Tree (`session.GameState` — `IClientGameStateSession`):**
+  - Queries: `QueryInventoryItemsAsync`, `QueryStashTabsAsync`, `SelectStashTabAsync`, `QueryItemDetailsAsync` (mods/rolls/sockets/links/gems/quality/influences/defences), `QueryEntityBuffsAsync`, `QueryPlayerIdentityAsync`, `QueryActorSkillsAsync`, `QueryTerrainGridAsync`, `QueryAllocatedPassivesAsync` (character or Atlas tree), `QueryHoveredWorldEntityAsync`, and `CloseAllPanelsAsync`.
+  - Ref-counted lifecycle events: `OnPlayerDiedAsync` (`PlayerDied`), `OnPlayerRespawnedAsync` (`PlayerRespawned`), `OnEntitySpawnedAsync` (`EntitySpawned`), and `OnEntityRemovedAsync` (`EntityRemoved`).
+- **Complete Gap Closure (`session.Phase5` — `IClientPhase5Session`):**
+  - **Clipboard:** `GetClipboardTextAsync`, `SetClipboardTextAsync`
+  - **Chat:** `SendChatLineAsync`, `RegisterChatFilterAsync` (`ServerChatFilterRule` / `ServerChatFilterHandle`), `RemoveChatFilterAsync`, `OnChatMessageMatchedAsync`
+  - **File Overlays:** `RegisterVirtualTextFileAsync` (`ServerVirtualFileHandle`), `RemoveVirtualFileAsync`, `ReadStockGameFileAsync`, `InvalidateAssetAsync`
+  - **GEAL Scripts:** `InvokeGealFunctionAsync` (`ClientGealValue`), `QueryGealBuiltinsAsync`
+  - **Dynamic UI:** `CreateControlAsync`, `SetControlPositionAsync`, `SetControlSizeAsync`, `SetControlEnabledAsync`, `DestroyControlAsync`, `AddComboBoxItemAsync`, `AddTabAsync`, `ClearTabsAsync`
+  - **Stats / Audio / Toasts / Filter / Camera:** `SetLocalStatAsync`, `SetAudioChannelVolumeAsync`, `QueryAudioChannelPlayingAsync`, `ShowToastWithIdAsync`, `DismissToastAsync`, `ClearToastsAsync`, `ListItemFiltersAsync`, `SelectItemFilterAsync`, `SetCameraRotationAsync`, and `ScreenToWorldAsync`.
+
+```csharp
+// 1. Register a server-driven ImGui tab inside the client Mod-Tab Hub (zero client DLL!):
+await using ServerOverlayTabHandle tab = await session.Overlay.RegisterOverlayTabAsync(new ServerOverlayTab(
+    Id: "league.status",
+    Label: "League Status",
+    Group: "MODS",
+    Elements:
+    [
+        ServerOverlayElement.CreateSeparatorText("Encounter"),
+        ServerOverlayElement.CreateText("Waiting for wave..."),
+        ServerOverlayElement.CreateButton("start_wave", "Start Wave"),
+    ]), ct);
+IDisposable btnSub = await session.Overlay.OnOverlayWidgetEventAsync(tab.TabId, async (s, ev, token) =>
+{
+    if (ev.ElementId == "start_wave")
+        await s.Phase5.ShowToastWithIdAsync("League", "Wave started!", ToastSeverity.Success, cancellationToken: token);
+}, ct);
+
+// 2. Query deep client game state (buffs, player identity, terrain grid, passive tree):
+ClientPlayerIdentitySnapshot? me = await session.GameState.QueryPlayerIdentityAsync(cancellationToken: ct);
+IReadOnlyList<ClientBuffSnapshot> buffs = await session.GameState.QueryEntityBuffsAsync(cancellationToken: ct);
+ClientPassiveTreeSnapshot atlas = await session.GameState.QueryAllocatedPassivesAsync(atlasTree: true, cancellationToken: ct);
 ```
 
 ---
@@ -276,23 +357,22 @@ if (gatewayHost.SupportsCatalogRegistration)
 ### Typed Client Messaging & Chat Interception (`INetChannel` / `IChatService`)
 
 ```csharp
-// Subscribe to S->C typed messages (marshal UI mutations onto game thread):
-context.TrackDisposable(context.Net.On<EffectStateSync>(sync =>
-{
-    if (context.Scheduler.IsOnGameThread)
-        statusLabel.Text = sync.Status;
-    else
-        context.Scheduler.RunOnGameThread(() => statusLabel.Text = sync.Status);
-}));
+// Subscribe to S->C typed messages (1.6.0 OnGameThread<T> marshals onto the game thread automatically!):
+context.TrackDisposable(context.Net.OnGameThread<EffectStateSync>(sync => statusLabel.Text = sync.Status));
 
-// Send typed C->S message (routes collectible-ALC types through CollectibleJsonCodec automatically):
+// Send typed C->S message (transparently chunked via NMCK when > 65,535 B; collectible-ALC safe):
 context.Net.Send(new ToggleEffectRequest(Enabled: true, Intensity: 0.85f));
 
-// Raw packet send/receive & S->C chat interception (return true to suppress):
+// 1.6.0: Correlated RPC request/response & HandshakeCompleted notification:
+context.Net.HandshakeCompleted += hs => context.Logger.Info($"Handshake ready: {hs.ServerVersion}");
+QuoteReply quote = await context.Net.RequestAsync<QuoteRequest, QuoteReply>(new QuoteRequest(itemId), TimeSpan.FromSeconds(5), ct);
+
+// Raw packet send/receive, S->C chat interception (return true to suppress), & local-only chat line (1.6.0):
 context.TrackDisposable(context.Net.OnRaw(1202, bytes => context.Logger.Debug($"Raw {bytes.Length} B")));
 context.Net.SendRaw(1202, [0x01, 0x02]);
 context.TrackDisposable(context.Game.Chat.RegisterInterceptor((sender, text) =>
     text.Contains("[SUPPRESS]", StringComparison.Ordinal)));
+context.Game.Chat.AddLocalMessage("Local diagnostic notice (zero C->S 0x15 traffic).", argbColor: 0xFF88CCFFu);
 ```
 
 ### Custom GEAL Built-Ins, Per-Area Rulesets & Custom Opcodes (Live Native `1.1.0`)
@@ -305,13 +385,17 @@ All registries live on `context.Game` and return `IDisposable` handles that **mu
 context.TrackDisposable(context.Game.GealBuiltins.Register("IdolBoardCount", (uint objectId, GealArguments args) =>
 {
     int boost = args.Count > 0 ? Math.Clamp(args.Int(0), 1, 8) : 1;
-    context.Game.World.PlayEffect(objectId, "Metadata/Pet/Mods/Maxwell/MaxwellPet.ao");
+    context.Game.World.PlayEffect(objectId, "Metadata/Pet/Mods/Maxwell/MaxwellPet.ot");
     return GealValue.FromInt(boost);
 }));
 // Validate .ot GEAL scripts statically: context.Game.Scripts.ValidateScript(source)
-// Invoke entity Functions{} entry live: context.Game.Scripts.InvokeFunction(entityId, "OnPulse", ...)
+// Invoke entity Functions{} entry live (1.6.0 fixes 0xC278 + arg1..arg8 call frame & flat 16B component scan):
+//   context.Game.Scripts.InvokeFunction(entityId, "OnPulse", ...)
+// Enumerate all 724 live stock GEAL built-in names (1.6.0):
+//   IReadOnlyList<string> stockBuiltins = context.Game.Scripts.GetStockBuiltins();
 
 // 2. Live Native Per-Area Ruleset (registers into rulesets.creator_table[0x00..0xAE] via RegisterNative;
+//    1.6.0 wires all 7 lifecycle callbacks incl. OnCreated, OnScriptEvent, and OnTick!
 //    IMPORTANT: 0xA0 is occupied by a stock ruleset on 3.29.3d and reserved solely for the 0x02C9 filter-hook host transport!
 //    Always pick a verified free slot such as IRulesetRegistry.FirstFreeNativeRulesetId (0xAE) or check IsNativeSlotFree(id))
 context.TrackDisposable(context.Game.Rulesets.RegisterNative<MyAreaRuleset>());
@@ -345,6 +429,13 @@ if (context.Addresses.TryResolveAddress("frame.state_stack_pass_a", out nint add
 {
     byte[] prologue = context.Raw.ReadBytes(addr, 16);
 }
+
+// 1.6.0 IAddressLibrary offset/constant lookup & live expected-byte check + IRawMemory game allocator & raw address detour:
+context.Addresses.TryGetOffset("InGameUI.chat_box", out uint chatBoxOff);
+context.Addresses.TryGetIntConstant("rulesetMaxPayload", out long maxRulesetPayload);
+bool bytesOk = context.Addresses.VerifyExpectedBytes("frame.state_stack_pass_a_hook");
+nint gameBuf = context.Raw.GameAlloc(size: 64, alignment: 16);
+context.Raw.GameFree(gameBuf, alignment: 16);
 
 // Native calls run inside nm_call_guarded (0xE06D7363 SEH/C++ exception wall):
 nint result = context.Raw.Call("audio.get_holder");
