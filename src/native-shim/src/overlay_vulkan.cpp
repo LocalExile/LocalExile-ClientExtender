@@ -25,6 +25,7 @@
 
 #  include <algorithm>
 #  include <atomic>
+#  include <cmath>
 #  include <cstring>
 #  include <mutex>
 #  include <string>
@@ -42,8 +43,33 @@ struct VkFrameSlot {
     VkCommandPool   pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence         fence = VK_NULL_HANDLE;
-    VkSemaphore     done_sem = VK_NULL_HANDLE;
     bool            submitted = false;
+    bool            fence_signaled = true;
+};
+
+struct VkPendingBuffer {
+    VkBuffer       buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkFence        fence = VK_NULL_HANDLE;
+    VkCommandPool  pool = VK_NULL_HANDLE;
+    VkImage        img = VK_NULL_HANDLE;
+    VkDeviceMemory img_mem = VK_NULL_HANDLE;
+};
+
+struct VkDeviceDispatch {
+    PFN_vkGetDeviceProcAddr     gdpa = nullptr;
+    PFN_vkDestroyDevice         destroy_device = nullptr;
+    PFN_vkGetDeviceQueue        get_queue = nullptr;
+    PFN_vkGetDeviceQueue2       get_queue2 = nullptr;
+    PFN_vkCreateSwapchainKHR    create_swapchain = nullptr;
+    PFN_vkDestroySwapchainKHR   destroy_swapchain = nullptr;
+    PFN_vkQueuePresentKHR       queue_present = nullptr;
+};
+
+struct PatchedExport {
+    uint32_t* slot = nullptr;
+    uint32_t  orig_rva = 0;
+    void*     stub = nullptr;
 };
 
 struct VkUserTexture {
@@ -60,6 +86,7 @@ struct VkProcs {
     PFN_vkGetInstanceProcAddr                    gipa = nullptr;
     PFN_vkGetDeviceProcAddr                      gdpa = nullptr;
     PFN_vkGetPhysicalDeviceMemoryProperties      get_mem_props = nullptr;
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties get_qfam_props = nullptr;
     PFN_vkGetSwapchainImagesKHR                  get_swapchain_images = nullptr;
     PFN_vkCreateImageView                        create_image_view = nullptr;
     PFN_vkDestroyImageView                       destroy_image_view = nullptr;
@@ -126,6 +153,11 @@ struct VkOverlayState {
     std::unordered_map<uint64_t, VkDevice> swapchain_devices;
     std::unordered_map<uint64_t, VkPhysicalDevice> device_phys;
 
+    std::mutex dispatch_mutex;
+    std::unordered_map<uint64_t, VkDeviceDispatch> device_dispatch;
+    std::unordered_map<uint64_t, VkDevice>         queue_devices;
+    std::vector<PatchedExport>                     patched_exports;
+
     // Real original pointers captured when game resolves functions
     std::atomic<void*> real_gipa{nullptr};
     std::atomic<void*> real_gdpa{nullptr};
@@ -144,15 +176,18 @@ struct VkOverlayState {
     VkProcs procs{};
 
     // Overlay GPU objects
-    VkRenderPass              render_pass = VK_NULL_HANDLE;
-    std::vector<VkImage>      swap_images;
-    std::vector<VkImageView>  swap_views;
+    VkRenderPass               render_pass = VK_NULL_HANDLE;
+    std::vector<VkImage>       swap_images;
+    std::vector<VkImageView>   swap_views;
     std::vector<VkFramebuffer> framebuffers;
-    VkFrameSlot               slots[kVkSlots]{};
-    uint32_t                  slot_cursor = 0;
-    VkCommandPool             upload_pool = VK_NULL_HANDLE;
-    VkCommandBuffer           upload_cmd = VK_NULL_HANDLE;
-    VkFence                   upload_fence = VK_NULL_HANDLE;
+    std::vector<VkSemaphore>   image_done_sems;
+    std::vector<VkSemaphore>   image_copy_sems;
+    VkFrameSlot                slots[kVkSlots]{};
+    uint32_t                   slot_cursor = 0;
+    VkCommandPool              upload_pool = VK_NULL_HANDLE;
+    VkCommandBuffer            upload_cmd = VK_NULL_HANDLE;
+    VkFence                    upload_fence = VK_NULL_HANDLE;
+    std::vector<VkPendingBuffer> pending_buffers;
     std::unordered_map<uint32_t, VkUserTexture> textures;
 
     LARGE_INTEGER qpc_freq{};
@@ -161,6 +196,51 @@ struct VkOverlayState {
 
 VkOverlayState g_vk;
 std::atomic<bool> g_vk_active{false};
+std::atomic<bool> g_vk_wrappers_handed_out{false};
+std::once_flag    g_vk_pin_once;
+
+void pin_self_module_once() noexcept {
+    g_vk_wrappers_handed_out.store(true, std::memory_order_release);
+    std::call_once(g_vk_pin_once, []() {
+        HMODULE self = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&pin_self_module_once),
+            &self);
+    });
+}
+
+uint8_t vk_half_to_srgb8(uint16_t h) noexcept {
+    const uint32_t sign = (h >> 15) & 1u;
+    const uint32_t exp  = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x3FFu;
+    if (sign != 0 || exp == 31u) return (sign == 0 && mant == 0) ? 255u : 0u;
+    float lin = 0.0f;
+    if (exp == 0u) {
+        lin = std::ldexp(static_cast<float>(mant), -24);
+    } else {
+        lin = std::ldexp(static_cast<float>(mant | 0x400u), static_cast<int>(exp) - 25);
+    }
+    lin = std::clamp(lin, 0.0f, 1.0f);
+    const float srgb = (lin <= 0.0031308f) ? (lin * 12.92f) : (1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f);
+    return static_cast<uint8_t>(std::clamp(std::lround(srgb * 255.0f), 0L, 255L));
+}
+
+uint32_t vk_shot_bpp(VkFormat fmt) noexcept {
+    switch (fmt) {
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_R8G8B8A8_SRGB:
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_SRGB:
+        case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+        case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+            return 4u;
+        case VK_FORMAT_R16G16B16A16_SFLOAT:
+            return 8u;
+        default:
+            return 0u;
+    }
+}
 
 uint64_t handle_key(const void* h) noexcept {
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h));
@@ -201,14 +281,24 @@ bool resolve_procs_locked() {
     auto& p = g_vk.procs;
     p = VkProcs{};
     p.gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_vk.real_gipa.load(std::memory_order_acquire));
-    p.gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_vk.real_gdpa.load(std::memory_order_acquire));
+    p.gdpa = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto it = g_vk.device_dispatch.find(handle_key(g_vk.device));
+        if (it != g_vk.device_dispatch.end()) p.gdpa = it->second.gdpa;
+    }
+    if (!p.gdpa) {
+        p.gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_vk.real_gdpa.load(std::memory_order_acquire));
+    }
     if (!p.gipa || !g_vk.instance || !g_vk.device) return false;
     if (!p.gdpa) {
         p.gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(p.gipa(g_vk.instance, "vkGetDeviceProcAddr"));
     }
     p.get_mem_props = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
         p.gipa(g_vk.instance, "vkGetPhysicalDeviceMemoryProperties"));
-    if (!p.gdpa || !p.get_mem_props) return false;
+    p.get_qfam_props = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        p.gipa(g_vk.instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+    if (!p.gdpa || !p.get_mem_props || !p.get_qfam_props) return false;
 
     return load_dev_proc(p.get_swapchain_images, "vkGetSwapchainImagesKHR") &&
            load_dev_proc(p.create_image_view, "vkCreateImageView") &&
@@ -262,6 +352,62 @@ uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props) {
     return UINT32_MAX;
 }
 
+void drain_pending_buffers_locked(bool force, bool device_lost) {
+    if (g_vk.pending_buffers.empty()) return;
+    auto& list = g_vk.pending_buffers;
+    size_t write = 0;
+    for (size_t i = 0; i < list.size(); ++i) {
+        auto& pb = list[i];
+        bool ready = force || device_lost;
+        if (!ready && g_vk.device && g_vk.procs.wait_fences && pb.fence) {
+            ready = (g_vk.procs.wait_fences(g_vk.device, 1, &pb.fence, VK_TRUE, 0) == VK_SUCCESS);
+        }
+        if (ready) {
+            if (!device_lost && g_vk.device) {
+                if (pb.buf && g_vk.procs.destroy_buffer) g_vk.procs.destroy_buffer(g_vk.device, pb.buf, nullptr);
+                if (pb.mem && g_vk.procs.free_mem) g_vk.procs.free_mem(g_vk.device, pb.mem, nullptr);
+                if (pb.img && g_vk.procs.destroy_image) g_vk.procs.destroy_image(g_vk.device, pb.img, nullptr);
+                if (pb.img_mem && g_vk.procs.free_mem) g_vk.procs.free_mem(g_vk.device, pb.img_mem, nullptr);
+                if (pb.fence && g_vk.procs.destroy_fence) g_vk.procs.destroy_fence(g_vk.device, pb.fence, nullptr);
+                if (pb.pool && g_vk.procs.destroy_cmd_pool) g_vk.procs.destroy_cmd_pool(g_vk.device, pb.pool, nullptr);
+            }
+        } else {
+            list[write++] = pb;
+        }
+    }
+    list.resize(write);
+}
+
+bool ensure_upload_resources_locked() {
+    if (g_vk.upload_pool && g_vk.upload_cmd && g_vk.upload_fence) return true;
+    if (!g_vk.device) return false;
+    VkCommandPoolCreateInfo upi{};
+    upi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    upi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    upi.queueFamilyIndex = g_vk.queue_family;
+    VkCommandBufferAllocateInfo uai{};
+    uai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    uai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    uai.commandBufferCount = 1;
+    VkFenceCreateInfo ufi{};
+    ufi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if (g_vk.procs.create_cmd_pool(g_vk.device, &upi, nullptr, &g_vk.upload_pool) != VK_SUCCESS) {
+        g_vk.upload_pool = VK_NULL_HANDLE;
+        return false;
+    }
+    uai.commandPool = g_vk.upload_pool;
+    if (g_vk.procs.alloc_cmd_bufs(g_vk.device, &uai, &g_vk.upload_cmd) != VK_SUCCESS ||
+        g_vk.procs.create_fence(g_vk.device, &ufi, nullptr, &g_vk.upload_fence) != VK_SUCCESS) {
+        if (g_vk.upload_fence) g_vk.procs.destroy_fence(g_vk.device, g_vk.upload_fence, nullptr);
+        g_vk.procs.destroy_cmd_pool(g_vk.device, g_vk.upload_pool, nullptr);
+        g_vk.upload_pool = VK_NULL_HANDLE;
+        g_vk.upload_cmd = VK_NULL_HANDLE;
+        g_vk.upload_fence = VK_NULL_HANDLE;
+        return false;
+    }
+    return true;
+}
+
 void destroy_swapchain_targets_locked(bool device_lost) {
     if (!device_lost && g_vk.device != VK_NULL_HANDLE) {
         if (g_vk.procs.device_wait_idle) g_vk.procs.device_wait_idle(g_vk.device);
@@ -271,16 +417,25 @@ void destroy_swapchain_targets_locked(bool device_lost) {
         for (VkImageView iv : g_vk.swap_views) {
             if (iv && g_vk.procs.destroy_image_view) g_vk.procs.destroy_image_view(g_vk.device, iv, nullptr);
         }
+        for (VkSemaphore sem : g_vk.image_done_sems) {
+            if (sem && g_vk.procs.destroy_semaphore) g_vk.procs.destroy_semaphore(g_vk.device, sem, nullptr);
+        }
+        for (VkSemaphore sem : g_vk.image_copy_sems) {
+            if (sem && g_vk.procs.destroy_semaphore) g_vk.procs.destroy_semaphore(g_vk.device, sem, nullptr);
+        }
     }
     g_vk.framebuffers.clear();
     g_vk.swap_views.clear();
     g_vk.swap_images.clear();
+    g_vk.image_done_sems.clear();
+    g_vk.image_copy_sems.clear();
 }
 
 void teardown_device_locked(bool device_lost) {
     if (!device_lost && g_vk.device != VK_NULL_HANDLE && g_vk.procs.device_wait_idle) {
         g_vk.procs.device_wait_idle(g_vk.device);
     }
+    drain_pending_buffers_locked(true, device_lost);
 
     if (!device_lost && g_vk.device != VK_NULL_HANDLE) {
         for (auto& kv : g_vk.textures) {
@@ -294,10 +449,13 @@ void teardown_device_locked(bool device_lost) {
     OverlayRuntime::instance().set_texture_count(0);
 
     if (g_vk.imgui_vk_inited) {
+        g_vk.imgui_vk_inited = false;
         if (!device_lost) {
             ImGui_ImplVulkan_Shutdown();
+        } else {
+            // Reset ImGui context on device loss so BackendRendererUserData is clean for re-init.
+            OverlayRuntime::instance().destroy_imgui_context();
         }
-        g_vk.imgui_vk_inited = false;
     }
 
     destroy_swapchain_targets_locked(device_lost);
@@ -307,7 +465,6 @@ void teardown_device_locked(bool device_lost) {
             g_vk.procs.destroy_render_pass(g_vk.device, g_vk.render_pass, nullptr);
         }
         for (auto& s : g_vk.slots) {
-            if (s.done_sem && g_vk.procs.destroy_semaphore) g_vk.procs.destroy_semaphore(g_vk.device, s.done_sem, nullptr);
             if (s.fence && g_vk.procs.destroy_fence) g_vk.procs.destroy_fence(g_vk.device, s.fence, nullptr);
             if (s.pool && g_vk.procs.destroy_cmd_pool) g_vk.procs.destroy_cmd_pool(g_vk.device, s.pool, nullptr);
         }
@@ -341,6 +498,8 @@ bool create_swapchain_targets_locked() {
 
     g_vk.swap_views.resize(count, VK_NULL_HANDLE);
     g_vk.framebuffers.resize(count, VK_NULL_HANDLE);
+    g_vk.image_done_sems.resize(count, VK_NULL_HANDLE);
+    g_vk.image_copy_sems.resize(count, VK_NULL_HANDLE);
     for (uint32_t i = 0; i < count; ++i) {
         VkImageViewCreateInfo vi{};
         vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -363,7 +522,11 @@ bool create_swapchain_targets_locked() {
         fi.width = g_vk.extent.width;
         fi.height = g_vk.extent.height;
         fi.layers = 1;
-        if (g_vk.procs.create_framebuffer(g_vk.device, &fi, nullptr, &g_vk.framebuffers[i]) != VK_SUCCESS) {
+        VkSemaphoreCreateInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        if (g_vk.procs.create_framebuffer(g_vk.device, &fi, nullptr, &g_vk.framebuffers[i]) != VK_SUCCESS ||
+            g_vk.procs.create_semaphore(g_vk.device, &si, nullptr, &g_vk.image_done_sems[i]) != VK_SUCCESS ||
+            g_vk.procs.create_semaphore(g_vk.device, &si, nullptr, &g_vk.image_copy_sems[i]) != VK_SUCCESS) {
             destroy_swapchain_targets_locked(false);
             return false;
         }
@@ -376,7 +539,11 @@ bool ensure_initialized_locked(VkQueue queue) {
     if (!g_vk.instance || !g_vk.phys_dev || !g_vk.device || !g_vk.swapchain || !g_vk.hwnd) return false;
     if (g_vk.extent.width < 16 || g_vk.extent.height < 16) return false;
 
+    auto qit = g_vk.queue_families.find(handle_key(queue));
+    if (qit == g_vk.queue_families.end()) return false;
+
     if (g_vk.initialized) {
+        if (qit->second != g_vk.queue_family) return false;
         if (g_vk.framebuffers.empty()) {
             return create_swapchain_targets_locked();
         }
@@ -385,8 +552,15 @@ bool ensure_initialized_locked(VkQueue queue) {
 
     if (!resolve_procs_locked()) return false;
 
-    auto qit = g_vk.queue_families.find(handle_key(queue));
-    g_vk.queue_family = (qit != g_vk.queue_families.end()) ? qit->second : 0u;
+    uint32_t qfam_count = 0;
+    g_vk.procs.get_qfam_props(g_vk.phys_dev, &qfam_count, nullptr);
+    if (qit->second >= qfam_count) return false;
+    std::vector<VkQueueFamilyProperties> qprops(qfam_count);
+    g_vk.procs.get_qfam_props(g_vk.phys_dev, &qfam_count, qprops.data());
+    if ((qprops[qit->second].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0) {
+        return false; // Present-only or compute/transfer queue cannot execute graphics render passes.
+    }
+    g_vk.queue_family = qit->second;
 
     // LOAD_OP_LOAD render pass preserving PRESENT_SRC_KHR before and after overlay draw.
     VkAttachmentDescription att{};
@@ -459,29 +633,16 @@ bool ensure_initialized_locked(VkQueue queue) {
         VkFenceCreateInfo fi{};
         fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        VkSemaphoreCreateInfo si{};
-        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        if (g_vk.procs.create_fence(g_vk.device, &fi, nullptr, &s.fence) != VK_SUCCESS ||
-            g_vk.procs.create_semaphore(g_vk.device, &si, nullptr, &s.done_sem) != VK_SUCCESS) {
+        if (g_vk.procs.create_fence(g_vk.device, &fi, nullptr, &s.fence) != VK_SUCCESS) {
             g_vk.failed = true;
             teardown_device_locked(false);
             return false;
         }
+        s.submitted = false;
+        s.fence_signaled = true;
     }
 
-    VkCommandPoolCreateInfo upi{};
-    upi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    upi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    upi.queueFamilyIndex = g_vk.queue_family;
-    VkCommandBufferAllocateInfo uai{};
-    uai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    uai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    uai.commandBufferCount = 1;
-    VkFenceCreateInfo ufi{};
-    ufi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    if (g_vk.procs.create_cmd_pool(g_vk.device, &upi, nullptr, &g_vk.upload_pool) != VK_SUCCESS ||
-        (uai.commandPool = g_vk.upload_pool, g_vk.procs.alloc_cmd_bufs(g_vk.device, &uai, &g_vk.upload_cmd) != VK_SUCCESS) ||
-        g_vk.procs.create_fence(g_vk.device, &ufi, nullptr, &g_vk.upload_fence) != VK_SUCCESS) {
+    if (!ensure_upload_resources_locked()) {
         g_vk.failed = true;
         teardown_device_locked(false);
         return false;
@@ -541,17 +702,21 @@ void process_pending_textures_locked(VkQueue queue) {
     auto ops = OverlayRuntime::instance().take_pending_textures();
     if (ops.empty() || !g_vk.initialized) return;
 
-    g_vk.procs.queue_wait_idle(queue);
+    if (g_vk.procs.queue_wait_idle(queue) != VK_SUCCESS) return;
     for (const auto& op : ops) {
         auto it = g_vk.textures.find(op.texture_id);
-        if (it != g_vk.textures.end()) {
-            if (it->second.desc_set) ImGui_ImplVulkan_RemoveTexture(it->second.desc_set);
-            if (it->second.view) g_vk.procs.destroy_image_view(g_vk.device, it->second.view, nullptr);
-            if (it->second.image) g_vk.procs.destroy_image(g_vk.device, it->second.image, nullptr);
-            if (it->second.memory) g_vk.procs.free_mem(g_vk.device, it->second.memory, nullptr);
-            g_vk.textures.erase(it);
+        if (op.destroy) {
+            if (it != g_vk.textures.end()) {
+                if (it->second.desc_set) ImGui_ImplVulkan_RemoveTexture(it->second.desc_set);
+                if (it->second.view) g_vk.procs.destroy_image_view(g_vk.device, it->second.view, nullptr);
+                if (it->second.image) g_vk.procs.destroy_image(g_vk.device, it->second.image, nullptr);
+                if (it->second.memory) g_vk.procs.free_mem(g_vk.device, it->second.memory, nullptr);
+                g_vk.textures.erase(it);
+            }
+            continue;
         }
-        if (op.destroy || g_vk.textures.size() >= kMaxTextureCount) continue;
+        if (it == g_vk.textures.end() && g_vk.textures.size() >= kMaxTextureCount) continue;
+        if (!ensure_upload_resources_locked()) break;
         const VkDeviceSize byte_sz = static_cast<VkDeviceSize>(op.width) * op.height * 4ull;
         if (op.rgba.size() < static_cast<size_t>(byte_sz)) continue;
 
@@ -603,6 +768,7 @@ void process_pending_textures_locked(VkQueue queue) {
                   g_vk.procs.alloc_mem(g_vk.device, &iai, nullptr, &ut.memory) == VK_SUCCESS &&
                   g_vk.procs.bind_img_mem(g_vk.device, ut.image, ut.memory, 0) == VK_SUCCESS);
         }
+        bool deferred = false;
         if (ok) {
             g_vk.procs.reset_cmd_pool(g_vk.device, g_vk.upload_pool, 0);
             VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
@@ -635,11 +801,26 @@ void process_pending_textures_locked(VkQueue queue) {
             sub.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             sub.commandBufferCount = 1;
             sub.pCommandBuffers = &g_vk.upload_cmd;
-            ok = (g_vk.procs.queue_submit(queue, 1, &sub, g_vk.upload_fence) == VK_SUCCESS);
-            if (ok) g_vk.procs.wait_fences(g_vk.device, 1, &g_vk.upload_fence, VK_TRUE, 2000000000ull);
+            if (g_vk.procs.queue_submit(queue, 1, &sub, g_vk.upload_fence) == VK_SUCCESS) {
+                const VkResult wr = g_vk.procs.wait_fences(g_vk.device, 1, &g_vk.upload_fence, VK_TRUE, 2000000000ull);
+                if (wr != VK_SUCCESS) {
+                    // Keep staging buffer, image, command pool, and fence alive until GPU completes.
+                    g_vk.pending_buffers.push_back(VkPendingBuffer{
+                        staging, staging_mem, g_vk.upload_fence, g_vk.upload_pool, ut.image, ut.memory});
+                    g_vk.upload_pool = VK_NULL_HANDLE;
+                    g_vk.upload_cmd = VK_NULL_HANDLE;
+                    g_vk.upload_fence = VK_NULL_HANDLE;
+                    deferred = true;
+                    ok = false;
+                }
+            } else {
+                ok = false;
+            }
         }
-        g_vk.procs.destroy_buffer(g_vk.device, staging, nullptr);
-        g_vk.procs.free_mem(g_vk.device, staging_mem, nullptr);
+        if (!deferred) {
+            g_vk.procs.destroy_buffer(g_vk.device, staging, nullptr);
+            g_vk.procs.free_mem(g_vk.device, staging_mem, nullptr);
+        }
 
         if (ok) {
             VkImageViewCreateInfo vi{};
@@ -650,12 +831,18 @@ void process_pending_textures_locked(VkQueue queue) {
             vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             if (g_vk.procs.create_image_view(g_vk.device, &vi, nullptr, &ut.view) == VK_SUCCESS) {
                 ut.desc_set = ImGui_ImplVulkan_AddTexture(ut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                if (it != g_vk.textures.end()) {
+                    if (it->second.desc_set) ImGui_ImplVulkan_RemoveTexture(it->second.desc_set);
+                    if (it->second.view) g_vk.procs.destroy_image_view(g_vk.device, it->second.view, nullptr);
+                    if (it->second.image) g_vk.procs.destroy_image(g_vk.device, it->second.image, nullptr);
+                    if (it->second.memory) g_vk.procs.free_mem(g_vk.device, it->second.memory, nullptr);
+                }
                 g_vk.textures[op.texture_id] = ut;
             } else {
                 g_vk.procs.destroy_image(g_vk.device, ut.image, nullptr);
                 g_vk.procs.free_mem(g_vk.device, ut.memory, nullptr);
             }
-        } else {
+        } else if (!deferred) {
             if (ut.image) g_vk.procs.destroy_image(g_vk.device, ut.image, nullptr);
             if (ut.memory) g_vk.procs.free_mem(g_vk.device, ut.memory, nullptr);
         }
@@ -663,22 +850,32 @@ void process_pending_textures_locked(VkQueue queue) {
     OverlayRuntime::instance().set_texture_count(static_cast<uint32_t>(g_vk.textures.size()));
 }
 
-void capture_swapchain_image_locked(VkQueue queue, VkImage image, uint64_t request_id) {
-    if ((g_vk.swapchain_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0 ||
-        g_vk.extent.width == 0 || g_vk.extent.height == 0) {
+// Returns true when `wait_sems` were consumed and `signal_sem` was submitted for signaling.
+bool capture_swapchain_image_locked(
+    VkQueue queue,
+    VkImage image,
+    uint64_t request_id,
+    uint32_t wait_count,
+    const VkSemaphore* wait_sems,
+    VkSemaphore signal_sem) {
+    const uint32_t bpp = vk_shot_bpp(g_vk.format);
+    if (bpp == 0 ||
+        (g_vk.swapchain_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0 ||
+        g_vk.extent.width == 0 || g_vk.extent.height == 0 ||
+        !ensure_upload_resources_locked()) {
         OverlayRuntime::instance().complete_screenshot(request_id, 0, 0, {}, false);
-        return;
+        return false;
     }
     const uint32_t w = g_vk.extent.width;
     const uint32_t h = g_vk.extent.height;
-    const VkDeviceSize byte_sz = static_cast<VkDeviceSize>(w) * h * 4ull;
+    const VkDeviceSize byte_sz = static_cast<VkDeviceSize>(w) * h * bpp;
 
     VkBuffer rb = VK_NULL_HANDLE;
     VkDeviceMemory rb_mem = VK_NULL_HANDLE;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, byte_sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
     if (g_vk.procs.create_buffer(g_vk.device, &bi, nullptr, &rb) != VK_SUCCESS) {
         OverlayRuntime::instance().complete_screenshot(request_id, 0, 0, {}, false);
-        return;
+        return false;
     }
     VkMemoryRequirements req{};
     g_vk.procs.get_buf_mem_req(g_vk.device, rb, &req);
@@ -689,10 +886,9 @@ void capture_swapchain_image_locked(VkQueue queue, VkImage image, uint64_t reque
         if (rb_mem) g_vk.procs.free_mem(g_vk.device, rb_mem, nullptr);
         g_vk.procs.destroy_buffer(g_vk.device, rb, nullptr);
         OverlayRuntime::instance().complete_screenshot(request_id, 0, 0, {}, false);
-        return;
+        return false;
     }
 
-    g_vk.procs.queue_wait_idle(queue);
     g_vk.procs.reset_cmd_pool(g_vk.device, g_vk.upload_pool, 0);
     VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
     g_vk.procs.begin_cmd_buf(g_vk.upload_cmd, &cbi);
@@ -719,38 +915,88 @@ void capture_swapchain_image_locked(VkQueue queue, VkImage image, uint64_t reque
 
     g_vk.procs.end_cmd_buf(g_vk.upload_cmd);
     g_vk.procs.reset_fences(g_vk.device, 1, &g_vk.upload_fence);
+
+    std::vector<VkPipelineStageFlags> stages(wait_count, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkSubmitInfo sub{};
     sub.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    sub.waitSemaphoreCount = wait_count;
+    sub.pWaitSemaphores = (wait_count > 0) ? wait_sems : nullptr;
+    sub.pWaitDstStageMask = stages.empty() ? nullptr : stages.data();
     sub.commandBufferCount = 1;
     sub.pCommandBuffers = &g_vk.upload_cmd;
+    if (signal_sem != VK_NULL_HANDLE) {
+        sub.signalSemaphoreCount = 1;
+        sub.pSignalSemaphores = &signal_sem;
+    }
+
     bool ok = false;
+    bool submitted = false;
+    bool deferred = false;
     std::vector<uint8_t> rgba;
-    if (g_vk.procs.queue_submit(queue, 1, &sub, g_vk.upload_fence) == VK_SUCCESS &&
-        g_vk.procs.wait_fences(g_vk.device, 1, &g_vk.upload_fence, VK_TRUE, 2000000000ull) == VK_SUCCESS) {
-        void* mapped = nullptr;
-        if (g_vk.procs.map_mem(g_vk.device, rb_mem, 0, byte_sz, 0, &mapped) == VK_SUCCESS) {
-            rgba.resize(static_cast<size_t>(byte_sz));
-            const auto* src = static_cast<const uint8_t*>(mapped);
-            const bool bgra = (g_vk.format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.format == VK_FORMAT_B8G8R8A8_SRGB);
-            const size_t pixels = static_cast<size_t>(w) * h;
-            if (bgra) {
-                for (size_t i = 0; i < pixels; ++i) {
-                    rgba[i * 4 + 0] = src[i * 4 + 2];
-                    rgba[i * 4 + 1] = src[i * 4 + 1];
-                    rgba[i * 4 + 2] = src[i * 4 + 0];
-                    rgba[i * 4 + 3] = 255;
+    if (g_vk.procs.queue_submit(queue, 1, &sub, g_vk.upload_fence) == VK_SUCCESS) {
+        submitted = true;
+        if (g_vk.procs.wait_fences(g_vk.device, 1, &g_vk.upload_fence, VK_TRUE, 2000000000ull) == VK_SUCCESS) {
+            void* mapped = nullptr;
+            if (g_vk.procs.map_mem(g_vk.device, rb_mem, 0, byte_sz, 0, &mapped) == VK_SUCCESS) {
+                const size_t pixels = static_cast<size_t>(w) * h;
+                rgba.resize(pixels * 4u);
+                const auto* src = static_cast<const uint8_t*>(mapped);
+                if (g_vk.format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.format == VK_FORMAT_B8G8R8A8_SRGB) {
+                    for (size_t i = 0; i < pixels; ++i) {
+                        rgba[i * 4 + 0] = src[i * 4 + 2];
+                        rgba[i * 4 + 1] = src[i * 4 + 1];
+                        rgba[i * 4 + 2] = src[i * 4 + 0];
+                        rgba[i * 4 + 3] = 255;
+                    }
+                } else if (g_vk.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) {
+                    for (size_t i = 0; i < pixels; ++i) {
+                        uint32_t p = 0;
+                        std::memcpy(&p, src + i * 4u, 4);
+                        rgba[i * 4 + 0] = static_cast<uint8_t>(((p >> 0) & 0x3FFu) >> 2);
+                        rgba[i * 4 + 1] = static_cast<uint8_t>(((p >> 10) & 0x3FFu) >> 2);
+                        rgba[i * 4 + 2] = static_cast<uint8_t>(((p >> 20) & 0x3FFu) >> 2);
+                        rgba[i * 4 + 3] = 255;
+                    }
+                } else if (g_vk.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
+                    for (size_t i = 0; i < pixels; ++i) {
+                        uint32_t p = 0;
+                        std::memcpy(&p, src + i * 4u, 4);
+                        rgba[i * 4 + 0] = static_cast<uint8_t>(((p >> 20) & 0x3FFu) >> 2);
+                        rgba[i * 4 + 1] = static_cast<uint8_t>(((p >> 10) & 0x3FFu) >> 2);
+                        rgba[i * 4 + 2] = static_cast<uint8_t>(((p >> 0) & 0x3FFu) >> 2);
+                        rgba[i * 4 + 3] = 255;
+                    }
+                } else if (g_vk.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+                    for (size_t i = 0; i < pixels; ++i) {
+                        uint16_t px[4]{};
+                        std::memcpy(px, src + i * 8u, 8);
+                        rgba[i * 4 + 0] = vk_half_to_srgb8(px[0]);
+                        rgba[i * 4 + 1] = vk_half_to_srgb8(px[1]);
+                        rgba[i * 4 + 2] = vk_half_to_srgb8(px[2]);
+                        rgba[i * 4 + 3] = 255;
+                    }
+                } else {
+                    std::memcpy(rgba.data(), src, pixels * 4u);
+                    for (size_t i = 0; i < pixels; ++i) rgba[i * 4 + 3] = 255;
                 }
-            } else {
-                std::memcpy(rgba.data(), src, static_cast<size_t>(byte_sz));
-                for (size_t i = 0; i < pixels; ++i) rgba[i * 4 + 3] = 255;
+                g_vk.procs.unmap_mem(g_vk.device, rb_mem);
+                ok = true;
             }
-            g_vk.procs.unmap_mem(g_vk.device, rb_mem);
-            ok = true;
+        } else {
+            g_vk.pending_buffers.push_back(VkPendingBuffer{
+                rb, rb_mem, g_vk.upload_fence, g_vk.upload_pool, VK_NULL_HANDLE, VK_NULL_HANDLE});
+            g_vk.upload_pool = VK_NULL_HANDLE;
+            g_vk.upload_cmd = VK_NULL_HANDLE;
+            g_vk.upload_fence = VK_NULL_HANDLE;
+            deferred = true;
         }
     }
-    g_vk.procs.destroy_buffer(g_vk.device, rb, nullptr);
-    g_vk.procs.free_mem(g_vk.device, rb_mem, nullptr);
+    if (!deferred) {
+        g_vk.procs.destroy_buffer(g_vk.device, rb, nullptr);
+        g_vk.procs.free_mem(g_vk.device, rb_mem, nullptr);
+    }
     OverlayRuntime::instance().complete_screenshot(request_id, w, h, std::move(rgba), ok);
+    return submitted && (signal_sem != VK_NULL_HANDLE);
 }
 
 // ── Wrapped Vulkan entry points ──────────────────────────────────────────────
@@ -779,6 +1025,19 @@ VkResult VKAPI_CALL wrap_create_device(VkPhysicalDevice pd, const VkDeviceCreate
 }
 
 void VKAPI_CALL wrap_destroy_device(VkDevice dev, const VkAllocationCallbacks* alloc) {
+    PFN_vkDestroyDevice fn = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto dit = g_vk.device_dispatch.find(handle_key(dev));
+        if (dit != g_vk.device_dispatch.end()) {
+            fn = dit->second.destroy_device;
+            g_vk.device_dispatch.erase(dit);
+        }
+        for (auto it = g_vk.queue_devices.begin(); it != g_vk.queue_devices.end(); ) {
+            if (it->second == dev) it = g_vk.queue_devices.erase(it);
+            else ++it;
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         if (dev == g_vk.device) {
@@ -789,23 +1048,43 @@ void VKAPI_CALL wrap_destroy_device(VkDevice dev, const VkAllocationCallbacks* a
         }
         g_vk.device_phys.erase(handle_key(dev));
     }
-    auto fn = reinterpret_cast<PFN_vkDestroyDevice>(g_vk.real_destroy_device.load(std::memory_order_acquire));
+    if (!fn) fn = reinterpret_cast<PFN_vkDestroyDevice>(g_vk.real_destroy_device.load(std::memory_order_acquire));
     if (fn) fn(dev, alloc);
 }
 
 void VKAPI_CALL wrap_get_device_queue(VkDevice dev, uint32_t qfam, uint32_t qidx, VkQueue* out) {
-    auto fn = reinterpret_cast<PFN_vkGetDeviceQueue>(g_vk.real_get_device_queue.load(std::memory_order_acquire));
+    PFN_vkGetDeviceQueue fn = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto it = g_vk.device_dispatch.find(handle_key(dev));
+        if (it != g_vk.device_dispatch.end()) fn = it->second.get_queue;
+    }
+    if (!fn) fn = reinterpret_cast<PFN_vkGetDeviceQueue>(g_vk.real_get_device_queue.load(std::memory_order_acquire));
     fn(dev, qfam, qidx, out);
     if (out && *out) {
+        {
+            std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+            g_vk.queue_devices[handle_key(*out)] = dev;
+        }
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         g_vk.queue_families[handle_key(*out)] = qfam;
     }
 }
 
 void VKAPI_CALL wrap_get_device_queue2(VkDevice dev, const VkDeviceQueueInfo2* info, VkQueue* out) {
-    auto fn = reinterpret_cast<PFN_vkGetDeviceQueue2>(g_vk.real_get_device_queue2.load(std::memory_order_acquire));
+    PFN_vkGetDeviceQueue2 fn = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto it = g_vk.device_dispatch.find(handle_key(dev));
+        if (it != g_vk.device_dispatch.end()) fn = it->second.get_queue2;
+    }
+    if (!fn) fn = reinterpret_cast<PFN_vkGetDeviceQueue2>(g_vk.real_get_device_queue2.load(std::memory_order_acquire));
     fn(dev, info, out);
     if (out && *out && info) {
+        {
+            std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+            g_vk.queue_devices[handle_key(*out)] = dev;
+        }
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         g_vk.queue_families[handle_key(*out)] = info->queueFamilyIndex;
     }
@@ -831,24 +1110,39 @@ void VKAPI_CALL wrap_destroy_surface(VkInstance inst, VkSurfaceKHR surf, const V
 }
 
 VkResult VKAPI_CALL wrap_create_swapchain(VkDevice dev, const VkSwapchainCreateInfoKHR* ci, const VkAllocationCallbacks* alloc, VkSwapchainKHR* out) {
-    auto fn = reinterpret_cast<PFN_vkCreateSwapchainKHR>(g_vk.real_create_swapchain.load(std::memory_order_acquire));
+    PFN_vkCreateSwapchainKHR fn = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto it = g_vk.device_dispatch.find(handle_key(dev));
+        if (it != g_vk.device_dispatch.end()) fn = it->second.create_swapchain;
+    }
+    if (!fn) fn = reinterpret_cast<PFN_vkCreateSwapchainKHR>(g_vk.real_create_swapchain.load(std::memory_order_acquire));
     VkSwapchainCreateInfoKHR patched{};
     const VkSwapchainCreateInfoKHR* use_ci = ci;
     if (ci) {
         patched = *ci;
-        VkImageUsageFlags extra = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        VkImageUsageFlags extra = 0;
         auto caps_fn = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
             g_vk.real_surface_caps.load(std::memory_order_acquire));
         VkPhysicalDevice pd = VK_NULL_HANDLE;
+        VkInstance inst = VK_NULL_HANDLE;
         {
             std::lock_guard<std::mutex> lock(g_vk.mutex);
             auto pit = g_vk.device_phys.find(handle_key(dev));
             if (pit != g_vk.device_phys.end()) pd = pit->second;
+            inst = g_vk.instance;
+        }
+        if (!caps_fn && inst != VK_NULL_HANDLE) {
+            auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_vk.real_gipa.load(std::memory_order_acquire));
+            if (gipa) {
+                caps_fn = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
+                    gipa(inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
+            }
         }
         if (caps_fn && pd != VK_NULL_HANDLE) {
             VkSurfaceCapabilitiesKHR caps{};
             if (caps_fn(pd, ci->surface, &caps) == VK_SUCCESS) {
-                extra &= caps.supportedUsageFlags;
+                extra = (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) & caps.supportedUsageFlags;
             }
         }
         patched.imageUsage |= extra;
@@ -859,7 +1153,7 @@ VkResult VKAPI_CALL wrap_create_swapchain(VkDevice dev, const VkSwapchainCreateI
     if (res == VK_SUCCESS && out && *out && use_ci) {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         if (g_vk.initialized && (g_vk.device != dev || g_vk.format != use_ci->imageFormat)) {
-            teardown_device_locked(g_vk.device != dev);
+            teardown_device_locked(false);
         } else if (g_vk.initialized) {
             destroy_swapchain_targets_locked(false);
         }
@@ -880,6 +1174,12 @@ VkResult VKAPI_CALL wrap_create_swapchain(VkDevice dev, const VkSwapchainCreateI
 }
 
 void VKAPI_CALL wrap_destroy_swapchain(VkDevice dev, VkSwapchainKHR sc, const VkAllocationCallbacks* alloc) {
+    PFN_vkDestroySwapchainKHR fn = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto it = g_vk.device_dispatch.find(handle_key(dev));
+        if (it != g_vk.device_dispatch.end()) fn = it->second.destroy_swapchain;
+    }
     {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         if (sc == g_vk.swapchain) {
@@ -888,29 +1188,50 @@ void VKAPI_CALL wrap_destroy_swapchain(VkDevice dev, VkSwapchainKHR sc, const Vk
         }
         g_vk.swapchain_devices.erase(nd_handle_key(sc));
     }
-    auto fn = reinterpret_cast<PFN_vkDestroySwapchainKHR>(g_vk.real_destroy_swapchain.load(std::memory_order_acquire));
+    if (!fn) fn = reinterpret_cast<PFN_vkDestroySwapchainKHR>(g_vk.real_destroy_swapchain.load(std::memory_order_acquire));
     if (fn) fn(dev, sc, alloc);
 }
 
 VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* info) {
-    auto fn = reinterpret_cast<PFN_vkQueuePresentKHR>(g_vk.real_queue_present.load(std::memory_order_acquire));
+    PFN_vkQueuePresentKHR fn = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto qit = g_vk.queue_devices.find(handle_key(queue));
+        if (qit != g_vk.queue_devices.end()) {
+            auto dit = g_vk.device_dispatch.find(handle_key(qit->second));
+            if (dit != g_vk.device_dispatch.end()) fn = dit->second.queue_present;
+        }
+    }
+    if (!fn) fn = reinterpret_cast<PFN_vkQueuePresentKHR>(g_vk.real_queue_present.load(std::memory_order_acquire));
     auto& rt = OverlayRuntime::instance();
     if (!info || info->swapchainCount == 0 || !rt.is_enabled() || dx12_is_active()) {
         return fn(queue, info);
     }
 
     VkPresentInfoKHR mod_info = *info;
-    VkSemaphore overlay_sem = VK_NULL_HANDLE;
+    VkSemaphore chained_sem = VK_NULL_HANDLE;
 
     {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
         if (info->pSwapchains[0] == g_vk.swapchain && ensure_initialized_locked(queue)) {
+            drain_pending_buffers_locked(false, false);
             const uint32_t img_idx = info->pImageIndices[0];
-            if (img_idx < g_vk.framebuffers.size() && img_idx < g_vk.swap_images.size()) {
+            if (img_idx < g_vk.framebuffers.size() && img_idx < g_vk.swap_images.size() &&
+                img_idx < g_vk.image_done_sems.size() && img_idx < g_vk.image_copy_sems.size()) {
+                uint32_t cur_wait_cnt = info->waitSemaphoreCount;
+                const VkSemaphore* cur_wait_ptr = info->pWaitSemaphores;
+
                 ScreenshotRequest shot{};
                 const bool want_shot = rt.try_take_screenshot_request(shot);
                 if (want_shot && !shot.include_overlay) {
-                    capture_swapchain_image_locked(queue, g_vk.swap_images[img_idx], shot.request_id);
+                    const VkSemaphore csem = g_vk.image_copy_sems[img_idx];
+                    if (capture_swapchain_image_locked(queue, g_vk.swap_images[img_idx], shot.request_id, cur_wait_cnt, cur_wait_ptr, csem)) {
+                        chained_sem = csem;
+                        cur_wait_cnt = 1;
+                        cur_wait_ptr = &chained_sem;
+                        mod_info.waitSemaphoreCount = 1;
+                        mod_info.pWaitSemaphores = &chained_sem;
+                    }
                 }
 
                 process_pending_textures_locked(queue);
@@ -936,10 +1257,15 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
 
                 if (draw_data && draw_data->CmdListsCount > 0) {
                     VkFrameSlot& slot = g_vk.slots[g_vk.slot_cursor];
-                    g_vk.slot_cursor = (g_vk.slot_cursor + 1u) % kVkSlots;
-                    if (g_vk.procs.wait_fences(g_vk.device, 1, &slot.fence, VK_TRUE, 2000000000ull) == VK_SUCCESS &&
-                        g_vk.procs.reset_fences(g_vk.device, 1, &slot.fence) == VK_SUCCESS &&
-                        g_vk.procs.reset_cmd_pool(g_vk.device, slot.pool, 0) == VK_SUCCESS) {
+                    bool slot_ready = !slot.submitted;
+                    if (slot.submitted &&
+                        g_vk.procs.wait_fences(g_vk.device, 1, &slot.fence, VK_TRUE, 2000000000ull) == VK_SUCCESS) {
+                        slot.submitted = false;
+                        slot.fence_signaled = true;
+                        slot_ready = true;
+                    }
+                    if (slot_ready && g_vk.procs.reset_cmd_pool(g_vk.device, slot.pool, 0) == VK_SUCCESS) {
+                        g_vk.slot_cursor = (g_vk.slot_cursor + 1u) % kVkSlots;
                         VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
                         g_vk.procs.begin_cmd_buf(slot.cmd, &cbi);
 
@@ -953,27 +1279,43 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
                         g_vk.procs.cmd_end_rp(slot.cmd);
                         g_vk.procs.end_cmd_buf(slot.cmd);
 
-                        std::vector<VkPipelineStageFlags> stages(info->waitSemaphoreCount, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-                        VkSubmitInfo sub{};
-                        sub.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                        sub.waitSemaphoreCount = info->waitSemaphoreCount;
-                        sub.pWaitSemaphores = info->pWaitSemaphores;
-                        sub.pWaitDstStageMask = stages.empty() ? nullptr : stages.data();
-                        sub.commandBufferCount = 1;
-                        sub.pCommandBuffers = &slot.cmd;
-                        sub.signalSemaphoreCount = 1;
-                        sub.pSignalSemaphores = &slot.done_sem;
-                        if (g_vk.procs.queue_submit(queue, 1, &sub, slot.fence) == VK_SUCCESS) {
-                            slot.submitted = true;
-                            overlay_sem = slot.done_sem;
-                            mod_info.waitSemaphoreCount = 1;
-                            mod_info.pWaitSemaphores = &overlay_sem;
+                        bool fence_ok = !slot.fence_signaled ||
+                            (g_vk.procs.reset_fences(g_vk.device, 1, &slot.fence) == VK_SUCCESS);
+                        if (fence_ok) {
+                            slot.fence_signaled = false;
+                            std::vector<VkPipelineStageFlags> stages(cur_wait_cnt, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+                            const VkSemaphore img_sem = g_vk.image_done_sems[img_idx];
+                            VkSubmitInfo sub{};
+                            sub.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                            sub.waitSemaphoreCount = cur_wait_cnt;
+                            sub.pWaitSemaphores = (cur_wait_cnt > 0) ? cur_wait_ptr : nullptr;
+                            sub.pWaitDstStageMask = stages.empty() ? nullptr : stages.data();
+                            sub.commandBufferCount = 1;
+                            sub.pCommandBuffers = &slot.cmd;
+                            sub.signalSemaphoreCount = 1;
+                            sub.pSignalSemaphores = &img_sem;
+                            if (g_vk.procs.queue_submit(queue, 1, &sub, slot.fence) == VK_SUCCESS) {
+                                slot.submitted = true;
+                                chained_sem = img_sem;
+                                cur_wait_cnt = 1;
+                                cur_wait_ptr = &chained_sem;
+                                mod_info.waitSemaphoreCount = 1;
+                                mod_info.pWaitSemaphores = &chained_sem;
+                            }
                         }
                     }
                 }
 
                 if (want_shot && shot.include_overlay) {
-                    capture_swapchain_image_locked(queue, g_vk.swap_images[img_idx], shot.request_id);
+                    const VkSemaphore post_sig =
+                        (cur_wait_cnt == 1 && cur_wait_ptr && cur_wait_ptr[0] == g_vk.image_done_sems[img_idx])
+                            ? g_vk.image_copy_sems[img_idx]
+                            : g_vk.image_done_sems[img_idx];
+                    if (capture_swapchain_image_locked(queue, g_vk.swap_images[img_idx], shot.request_id, cur_wait_cnt, cur_wait_ptr, post_sig)) {
+                        chained_sem = post_sig;
+                        mod_info.waitSemaphoreCount = 1;
+                        mod_info.pWaitSemaphores = &chained_sem;
+                    }
                 }
             }
         }
@@ -990,39 +1332,60 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
 PFN_vkVoidFunction VKAPI_CALL wrap_gdpa(VkDevice dev, const char* name);
 PFN_vkVoidFunction VKAPI_CALL wrap_gipa(VkInstance inst, const char* name);
 
-PFN_vkVoidFunction maybe_wrap(const char* name, PFN_vkVoidFunction real) {
+PFN_vkVoidFunction maybe_wrap(VkDevice dev, const char* name, PFN_vkVoidFunction real) {
     if (!name || !real) return real;
     auto bind = [real](std::atomic<void*>& slot, PFN_vkVoidFunction wrapper) -> PFN_vkVoidFunction {
         slot.store(reinterpret_cast<void*>(real), std::memory_order_release);
+        pin_self_module_once();
+        return wrapper;
+    };
+    auto bind_dev = [dev, real](auto member_ptr, std::atomic<void*>& fallback, PFN_vkVoidFunction wrapper) -> PFN_vkVoidFunction {
+        if (dev != VK_NULL_HANDLE) {
+            std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+            g_vk.device_dispatch[handle_key(dev)].*member_ptr =
+                reinterpret_cast<std::remove_reference_t<decltype(g_vk.device_dispatch[0].*member_ptr)>>(real);
+        } else {
+            fallback.store(reinterpret_cast<void*>(real), std::memory_order_release);
+        }
+        pin_self_module_once();
         return wrapper;
     };
     if (std::strcmp(name, "vkCreateInstance") == 0) return bind(g_vk.real_create_instance, reinterpret_cast<PFN_vkVoidFunction>(&wrap_create_instance));
     if (std::strcmp(name, "vkCreateDevice") == 0) return bind(g_vk.real_create_device, reinterpret_cast<PFN_vkVoidFunction>(&wrap_create_device));
-    if (std::strcmp(name, "vkDestroyDevice") == 0) return bind(g_vk.real_destroy_device, reinterpret_cast<PFN_vkVoidFunction>(&wrap_destroy_device));
-    if (std::strcmp(name, "vkGetDeviceQueue") == 0) return bind(g_vk.real_get_device_queue, reinterpret_cast<PFN_vkVoidFunction>(&wrap_get_device_queue));
-    if (std::strcmp(name, "vkGetDeviceQueue2") == 0) return bind(g_vk.real_get_device_queue2, reinterpret_cast<PFN_vkVoidFunction>(&wrap_get_device_queue2));
+    if (std::strcmp(name, "vkDestroyDevice") == 0) return bind_dev(&VkDeviceDispatch::destroy_device, g_vk.real_destroy_device, reinterpret_cast<PFN_vkVoidFunction>(&wrap_destroy_device));
+    if (std::strcmp(name, "vkGetDeviceQueue") == 0) return bind_dev(&VkDeviceDispatch::get_queue, g_vk.real_get_device_queue, reinterpret_cast<PFN_vkVoidFunction>(&wrap_get_device_queue));
+    if (std::strcmp(name, "vkGetDeviceQueue2") == 0) return bind_dev(&VkDeviceDispatch::get_queue2, g_vk.real_get_device_queue2, reinterpret_cast<PFN_vkVoidFunction>(&wrap_get_device_queue2));
     if (std::strcmp(name, "vkCreateWin32SurfaceKHR") == 0) return bind(g_vk.real_create_win32_surface, reinterpret_cast<PFN_vkVoidFunction>(&wrap_create_win32_surface));
     if (std::strcmp(name, "vkDestroySurfaceKHR") == 0) return bind(g_vk.real_destroy_surface, reinterpret_cast<PFN_vkVoidFunction>(&wrap_destroy_surface));
     if (std::strcmp(name, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") == 0) {
         g_vk.real_surface_caps.store(reinterpret_cast<void*>(real), std::memory_order_release);
         return real;
     }
-    if (std::strcmp(name, "vkCreateSwapchainKHR") == 0) return bind(g_vk.real_create_swapchain, reinterpret_cast<PFN_vkVoidFunction>(&wrap_create_swapchain));
-    if (std::strcmp(name, "vkDestroySwapchainKHR") == 0) return bind(g_vk.real_destroy_swapchain, reinterpret_cast<PFN_vkVoidFunction>(&wrap_destroy_swapchain));
-    if (std::strcmp(name, "vkQueuePresentKHR") == 0) return bind(g_vk.real_queue_present, reinterpret_cast<PFN_vkVoidFunction>(&wrap_queue_present));
-    if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) return bind(g_vk.real_gdpa, reinterpret_cast<PFN_vkVoidFunction>(&wrap_gdpa));
-    if (std::strcmp(name, "vkGetInstanceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&wrap_gipa);
+    if (std::strcmp(name, "vkCreateSwapchainKHR") == 0) return bind_dev(&VkDeviceDispatch::create_swapchain, g_vk.real_create_swapchain, reinterpret_cast<PFN_vkVoidFunction>(&wrap_create_swapchain));
+    if (std::strcmp(name, "vkDestroySwapchainKHR") == 0) return bind_dev(&VkDeviceDispatch::destroy_swapchain, g_vk.real_destroy_swapchain, reinterpret_cast<PFN_vkVoidFunction>(&wrap_destroy_swapchain));
+    if (std::strcmp(name, "vkQueuePresentKHR") == 0) return bind_dev(&VkDeviceDispatch::queue_present, g_vk.real_queue_present, reinterpret_cast<PFN_vkVoidFunction>(&wrap_queue_present));
+    if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) return bind_dev(&VkDeviceDispatch::gdpa, g_vk.real_gdpa, reinterpret_cast<PFN_vkVoidFunction>(&wrap_gdpa));
+    if (std::strcmp(name, "vkGetInstanceProcAddr") == 0) {
+        pin_self_module_once();
+        return reinterpret_cast<PFN_vkVoidFunction>(&wrap_gipa);
+    }
     return real;
 }
 
 PFN_vkVoidFunction VKAPI_CALL wrap_gipa(VkInstance inst, const char* name) {
     auto fn = reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_vk.real_gipa.load(std::memory_order_acquire));
-    return fn ? maybe_wrap(name, fn(inst, name)) : nullptr;
+    return fn ? maybe_wrap(VK_NULL_HANDLE, name, fn(inst, name)) : nullptr;
 }
 
 PFN_vkVoidFunction VKAPI_CALL wrap_gdpa(VkDevice dev, const char* name) {
-    auto fn = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_vk.real_gdpa.load(std::memory_order_acquire));
-    return fn ? maybe_wrap(name, fn(dev, name)) : nullptr;
+    PFN_vkGetDeviceProcAddr fn = nullptr;
+    {
+        std::lock_guard<std::mutex> dl(g_vk.dispatch_mutex);
+        auto it = g_vk.device_dispatch.find(handle_key(dev));
+        if (it != g_vk.device_dispatch.end()) fn = it->second.gdpa;
+    }
+    if (!fn) fn = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_vk.real_gdpa.load(std::memory_order_acquire));
+    return fn ? maybe_wrap(dev, name, fn(dev, name)) : nullptr;
 }
 
 // Allocates a `jmp [rip+0]; dq target` stub within +2 GB above `base` (PE export RVAs are 32-bit unsigned).
@@ -1063,7 +1426,8 @@ void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
         if (std::strcmp(n, export_name) != 0) continue;
 
         uint32_t* slot = &funcs[ordinals[i]];
-        uintptr_t original = base + *slot;
+        const uint32_t orig_rva = *slot;
+        uintptr_t original = base + orig_rva;
         const uintptr_t exp_start = base + dir.VirtualAddress;
         const uintptr_t exp_end = exp_start + dir.Size;
         if (original >= exp_start && original < exp_end) {
@@ -1085,10 +1449,14 @@ void* patch_pe_export(HMODULE mod, const char* export_name, void* replacement) {
         const auto rva = static_cast<uint32_t>(stub - base);
 
         DWORD old_prot = 0;
-        if (!VirtualProtect(slot, sizeof(uint32_t), PAGE_READWRITE, &old_prot)) return nullptr;
+        if (!VirtualProtect(slot, sizeof(uint32_t), PAGE_READWRITE, &old_prot)) {
+            VirtualFree(reinterpret_cast<void*>(stub), 0, MEM_RELEASE);
+            return nullptr;
+        }
         *slot = rva;
         DWORD ignored = 0;
         VirtualProtect(slot, sizeof(uint32_t), old_prot, &ignored);
+        g_vk.patched_exports.push_back(PatchedExport{slot, orig_rva, reinterpret_cast<void*>(stub)});
         return reinterpret_cast<void*>(original);
     }
     return nullptr;
@@ -1123,6 +1491,22 @@ bool vulkan_try_install_hooks() {
 
 void vulkan_shutdown() {
     std::lock_guard<std::mutex> lock(g_vk.mutex);
+    const bool keep_stubs = g_vk_wrappers_handed_out.load(std::memory_order_acquire);
+    for (const auto& pe : g_vk.patched_exports) {
+        if (pe.slot) {
+            DWORD old_prot = 0;
+            if (VirtualProtect(pe.slot, sizeof(uint32_t), PAGE_READWRITE, &old_prot)) {
+                *pe.slot = pe.orig_rva;
+                DWORD ignored = 0;
+                VirtualProtect(pe.slot, sizeof(uint32_t), old_prot, &ignored);
+            }
+        }
+        if (!keep_stubs && pe.stub) {
+            VirtualFree(pe.stub, 0, MEM_RELEASE);
+        }
+    }
+    g_vk.patched_exports.clear();
+    g_vk.exports_patched = false;
     teardown_device_locked(false);
     g_vk.device = VK_NULL_HANDLE;
     g_vk.phys_dev = VK_NULL_HANDLE;

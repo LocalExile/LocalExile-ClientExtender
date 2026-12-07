@@ -1721,7 +1721,11 @@ int test_concurrent_vtable_chain_install_remove_stress() {
     for (int t = 0; t < 3; ++t) {
         callers.emplace_back([&]() {
             while (!stop.load(std::memory_order_acquire)) {
+#if defined(__GNUC__) && !defined(_MSC_VER)
+                StressFn fn = __atomic_load_n(reinterpret_cast<StressFn*>(&vt[1]), __ATOMIC_ACQUIRE);
+#else
                 StressFn fn = std::atomic_ref<StressFn>(*reinterpret_cast<StressFn*>(&vt[1])).load(std::memory_order_acquire);
+#endif
                 const int64_t r = fn(7);
                 if (r != 22 && r != 52 && r != 122 && r != 152) {
                     bad_results.fetch_add(1, std::memory_order_relaxed);
@@ -4635,6 +4639,93 @@ int test_abi_080_overlay_runtime() {
     CHECK(ops >= 4u);
     // Truncated stream must never crash or leave ImGui stacks unbalanced
     CHECK(OverlayRuntime::instance().execute_commands_headless(1600u, 900u, cmd.data(), static_cast<uint32_t>(cmd.size() / 2u), &ops));
+
+    // Interleaved nested scopes truncated mid-stream must unwind strictly LIFO (BeginChild -> BeginTable -> PushId -> BeginGroup -> BeginCanvas)
+    {
+        std::vector<uint8_t> nested;
+        auto nv = [&](const auto& v) {
+            const auto* p = reinterpret_cast<const uint8_t*>(&v);
+            nested.insert(nested.end(), p, p + sizeof(v));
+        };
+        auto nh = [&](CmdOp op) { nv(static_cast<uint8_t>(op)); nv(uint8_t{0}); nv(uint16_t{0}); };
+        auto ns = [&](const char* s) {
+            const uint16_t n = static_cast<uint16_t>(std::strlen(s));
+            nv(n);
+            nested.insert(nested.end(), reinterpret_cast<const uint8_t*>(s), reinterpret_cast<const uint8_t*>(s) + n);
+        };
+        nv(kCmdMagic); nv(uint32_t{8});
+        nh(CmdOp::BeginWindow); nv(uint32_t{9999}); nv(uint32_t{201}); nv(uint32_t{0}); nv(uint8_t{0}); ns("NestedLifo##n");
+        nh(CmdOp::BeginChild);  nv(uint32_t{9999}); nv(uint32_t{202}); nv(300.0f); nv(200.0f); nv(uint32_t{0}); nv(uint32_t{0}); ns("ch##n");
+        nh(CmdOp::BeginTable);  nv(uint32_t{9999}); nv(uint32_t{203}); nv(int32_t{2}); nv(uint32_t{0}); nv(0.0f); nv(0.0f); ns("tb##n");
+        nh(CmdOp::TableNextRow); nv(uint32_t{0}); nv(0.0f);
+        nh(CmdOp::TableNextColumn);
+        nh(CmdOp::PushId); nv(uint32_t{42});
+        nh(CmdOp::BeginGroup);
+        nh(CmdOp::BeginCanvas); nv(uint32_t{9999}); nv(uint32_t{204}); nv(120.0f); nv(80.0f); nv(uint32_t{0xFF000000u});
+        // Intentionally omit ALL End* opcodes to exercise full LIFO unwind.
+        CHECK(OverlayRuntime::instance().execute_commands_headless(1600u, 900u, nested.data(), static_cast<uint32_t>(nested.size()), &ops));
+        CHECK(ops == 8u);
+        // Canvas size-change event should have been emitted once without hover.
+        uint8_t cev[256] = {};
+        uint32_t clen = 0;
+        CHECK(nm_overlay_poll_events(cev, sizeof(cev), &clen) == NM_OK && clen >= 8u);
+        CHECK(cev[0] == static_cast<uint8_t>(EvtKind::CanvasInput));
+    }
+
+    // InputText fixed-capacity & UTF-8 boundary truncation (strips CallbackResize, never overflows on >max_len)
+    {
+        std::vector<uint8_t> itcmd;
+        auto iv = [&](const auto& v) {
+            const auto* p = reinterpret_cast<const uint8_t*>(&v);
+            itcmd.insert(itcmd.end(), p, p + sizeof(v));
+        };
+        auto ih = [&](CmdOp op) { iv(static_cast<uint8_t>(op)); iv(uint8_t{0}); iv(uint16_t{0}); };
+        auto is = [&](const char* s) {
+            const uint16_t n = static_cast<uint16_t>(std::strlen(s));
+            iv(n);
+            itcmd.insert(itcmd.end(), reinterpret_cast<const uint8_t*>(s), reinterpret_cast<const uint8_t*>(s) + n);
+        };
+        iv(kCmdMagic); iv(uint32_t{3});
+        ih(CmdOp::BeginWindow); iv(uint32_t{9999}); iv(uint32_t{301}); iv(uint32_t{0}); iv(uint8_t{0}); is("InputWin##i");
+        ih(CmdOp::InputText);
+        iv(uint32_t{302});
+        iv(uint32_t{1u << 18}); // ImGuiInputTextFlags_CallbackResize attempt from caller must be stripped
+        iv(uint16_t{4});        // max_len = 4 bytes
+        iv(uint8_t{1});         // force_set = 1
+        is("##in_utf8");
+        is("hint");
+        is("abc\xE2\x82\xACxyz0123456789"); // euro sign spans bytes 3..5; must clamp cleanly to 3 bytes
+        ih(CmdOp::EndWindow);
+        CHECK(OverlayRuntime::instance().execute_commands_headless(1600u, 900u, itcmd.data(), static_cast<uint32_t>(itcmd.size()), &ops));
+        CHECK(ops == 3u);
+
+        // build_frame sequence dedup + empty submit clearing ghost frame
+        CHECK(nm_overlay_submit_frame(itcmd.data(), static_cast<uint32_t>(itcmd.size()), 77u) == NM_OK);
+        CHECK(OverlayRuntime::instance().build_frame(1600u, 900u, 1.0f / 60.0f, nullptr) != nullptr);
+        CHECK(OverlayRuntime::instance().build_frame(1600u, 900u, 1.0f / 60.0f, nullptr) != nullptr);
+        CHECK(nm_overlay_submit_frame(nullptr, 0u, 78u) == NM_OK);
+        CHECK(OverlayRuntime::instance().build_frame(1600u, 900u, 1.0f / 60.0f, nullptr) == nullptr);
+    }
+
+    // Golden LOV1 byte vector (matches managed OverlayAndControlPlane150Tests.GoldenLov1Bytes_MatchesNativeLayout):
+    // BeginWindow(id=1, flags=0, closable=0, title="G") + Text("hi") + EndWindow
+    {
+        const uint8_t golden[] = {
+            0x4C, 0x4F, 0x56, 0x31, 0x03, 0x00, 0x00, 0x00, // "LOV1", count=3
+            0x10, 0x00, 0x00, 0x00,                         // BeginWindow (0x10)
+            0x28, 0x00, 0x00, 0x00,                         // skip_to = 40 (after EndWindow)
+            0x01, 0x00, 0x00, 0x00,                         // id = 1
+            0x00, 0x00, 0x00, 0x00,                         // flags = 0
+            0x00,                                           // closable = 0
+            0x01, 0x00, 'G',                                // "G"
+            0x40, 0x00, 0x00, 0x00,                         // Text (0x40)
+            0x02, 0x00, 'h', 'i',                           // "hi"
+            0x11, 0x00, 0x00, 0x00,                         // EndWindow (0x11)
+        };
+        CHECK(sizeof(golden) == 40u);
+        CHECK(OverlayRuntime::instance().execute_commands_headless(800u, 600u, golden, static_cast<uint32_t>(sizeof(golden)), &ops));
+        CHECK(ops == 3u);
+    }
 
     // Texture upload coalescing + destroy
     const uint8_t px[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};

@@ -4180,13 +4180,20 @@ public sealed class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public void OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
+    public bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
     {
+        if (commandBytes.Length > 4 * 1024 * 1024)
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             _simLastOverlayFrame = commandBytes.ToArray();
             _simOverlayState = _simOverlayState with { RenderedFrames = _simOverlayState.RenderedFrames + 1ul };
         }
+
+        return true;
     }
 
     /// <inheritdoc/>

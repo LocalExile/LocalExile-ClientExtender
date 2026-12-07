@@ -579,7 +579,7 @@ public interface INativeBridge : IDisposable
     void OverlaySetConfig(OverlayConfig config) { }
 
     /// <summary>Submits the next validated <c>LOV1</c> binary command stream for native Present-thread replay.</summary>
-    void OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence) { }
+    bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence) => true;
 
     /// <summary>Polls queued native widget/hotkey events into <paramref name="buffer"/>, resizing if needed; returns bytes written.</summary>
     int OverlayPollEvents(ref byte[] buffer) => 0;
@@ -5883,16 +5883,16 @@ public sealed unsafe class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public void OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
+    public bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
     {
         if (_table->OverlaySubmitFrame is null)
         {
-            return;
+            return false;
         }
 
         fixed (byte* pCmd = commandBytes)
         {
-            _table->OverlaySubmitFrame(pCmd, (uint)commandBytes.Length, frameSequence);
+            return _table->OverlaySubmitFrame(pCmd, (uint)commandBytes.Length, frameSequence) == NmStatus.Ok;
         }
     }
 

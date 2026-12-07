@@ -19,6 +19,7 @@
 
 #  include <algorithm>
 #  include <atomic>
+#  include <cmath>
 #  include <cstring>
 #  include <mutex>
 #  include <unordered_map>
@@ -56,6 +57,11 @@ struct UserTexture {
     D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
     uint32_t                    width = 0;
     uint32_t                    height = 0;
+};
+
+struct PendingRelease {
+    ID3D12Resource* resource = nullptr;
+    UINT64          fence_value = 0;
 };
 
 struct SrvPool {
@@ -131,7 +137,7 @@ struct Dx12State {
     ExecuteCmdListsFn        orig_exec_alt = nullptr;
     CreateSwapChainForHwndFn orig_create_sc_hwnd = nullptr;
 
-    // Observed DIRECT command queues keyed by canonical COM IUnknown identity (non-owning until adopted).
+    // Observed DIRECT command queues keyed by canonical COM IUnknown identity (strong AddRef'd refs).
     std::mutex queue_mutex;
     std::unordered_map<uintptr_t, ID3D12CommandQueue*> direct_queues;
     std::unordered_map<uintptr_t, ID3D12CommandQueue*> swapchain_queues;
@@ -153,9 +159,11 @@ struct Dx12State {
     ID3D12Fence*                fence = nullptr;
     HANDLE                      fence_event = nullptr;
     UINT64                      fence_value = 0;
+    UINT64                      upload_fence_value = 0;
     bool                        imgui_dx12_inited = false;
 
-    std::vector<FrameSlot>                  frames;
+    std::vector<FrameSlot>                    frames;
+    std::vector<PendingRelease>               pending_releases;
     std::unordered_map<uint32_t, UserTexture> textures;
 
     LARGE_INTEGER qpc_freq{};
@@ -164,10 +172,35 @@ struct Dx12State {
 
 Dx12State g_dx12;
 std::atomic<bool> g_dx12_active{false};
+std::atomic<bool> g_dx12_stopping{false};
+std::atomic<int>  g_dx12_inflight{0};
 thread_local bool g_in_overlay_exec = false;
 thread_local bool g_in_overlay_present = false;
-thread_local ID3D12CommandQueue* g_tls_last_direct_queue = nullptr;
-thread_local uintptr_t           g_tls_last_direct_dev_id = 0;
+
+struct InflightGuard {
+    InflightGuard() noexcept { g_dx12_inflight.fetch_add(1, std::memory_order_acq_rel); }
+    ~InflightGuard() noexcept { g_dx12_inflight.fetch_sub(1, std::memory_order_release); }
+};
+
+void store_queue_ref(std::unordered_map<uintptr_t, ID3D12CommandQueue*>& map, uintptr_t key, ID3D12CommandQueue* q) noexcept {
+    if (!q) return;
+    auto it = map.find(key);
+    if (it != map.end()) {
+        if (it->second == q) return;
+        if (it->second) it->second->Release();
+        it->second = q;
+    } else {
+        map.emplace(key, q);
+    }
+    q->AddRef();
+}
+
+void clear_queue_map(std::unordered_map<uintptr_t, ID3D12CommandQueue*>& map) noexcept {
+    for (auto& kv : map) {
+        if (kv.second) kv.second->Release();
+    }
+    map.clear();
+}
 
 uintptr_t com_identity(IUnknown* obj) noexcept {
     if (!obj) return 0;
@@ -181,17 +214,15 @@ uintptr_t com_identity(IUnknown* obj) noexcept {
 }
 
 void record_direct_queue(ID3D12CommandQueue* queue) noexcept {
-    if (!queue) return;
+    if (!queue || g_dx12_stopping.load(std::memory_order_acquire)) return;
     const D3D12_COMMAND_QUEUE_DESC desc = queue->GetDesc();
     if (desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
     ID3D12Device* dev = nullptr;
     if (SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&dev))) && dev) {
         const uintptr_t dev_id = com_identity(dev);
-        g_tls_last_direct_queue = queue;
-        g_tls_last_direct_dev_id = dev_id;
         {
             std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
-            g_dx12.direct_queues[dev_id] = queue;
+            store_queue_ref(g_dx12.direct_queues, dev_id, queue);
         }
         dev->Release();
     }
@@ -229,19 +260,69 @@ void srv_free_cb(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D1
     g_dx12.srv_pool.free_by_cpu(cpu);
 }
 
-void wait_for_fence_value(UINT64 value) {
-    if (!g_dx12.fence || !g_dx12.fence_event || value == 0) return;
-    if (g_dx12.fence->GetCompletedValue() >= value) return;
-    if (SUCCEEDED(g_dx12.fence->SetEventOnCompletion(value, g_dx12.fence_event))) {
-        WaitForSingleObject(g_dx12.fence_event, 2000);
-    }
+bool wait_for_fence_value(UINT64 value) {
+    if (value == 0) return true;
+    if (!g_dx12.fence || !g_dx12.fence_event) return false;
+    UINT64 completed = g_dx12.fence->GetCompletedValue();
+    if (completed == UINT64_MAX) return false; // Device removed.
+    if (completed >= value) return true;
+    if (FAILED(g_dx12.fence->SetEventOnCompletion(value, g_dx12.fence_event))) return false;
+    if (WaitForSingleObject(g_dx12.fence_event, 2000) != WAIT_OBJECT_0) return false;
+    completed = g_dx12.fence->GetCompletedValue();
+    return completed != UINT64_MAX && completed >= value;
 }
 
-void wait_for_gpu_idle() {
-    if (!g_dx12.queue || !g_dx12.fence) return;
+bool wait_for_gpu_idle(UINT64* out_target = nullptr) {
+    if (!g_dx12.queue || !g_dx12.fence) return false;
     const UINT64 target = ++g_dx12.fence_value;
-    if (SUCCEEDED(g_dx12.queue->Signal(g_dx12.fence, target))) {
-        wait_for_fence_value(target);
+    if (out_target) *out_target = target;
+    if (FAILED(g_dx12.queue->Signal(g_dx12.fence, target))) return false;
+    return wait_for_fence_value(target);
+}
+
+void drain_pending_releases_locked(bool force) {
+    if (g_dx12.pending_releases.empty()) return;
+    const UINT64 completed = (!force && g_dx12.fence) ? g_dx12.fence->GetCompletedValue() : UINT64_MAX;
+    auto& list = g_dx12.pending_releases;
+    size_t write = 0;
+    for (size_t i = 0; i < list.size(); ++i) {
+        const bool ready = force || (completed != UINT64_MAX && completed >= list[i].fence_value);
+        if (ready) {
+            if (list[i].resource) list[i].resource->Release();
+        } else {
+            list[write++] = list[i];
+        }
+    }
+    list.resize(write);
+}
+
+uint8_t half_to_srgb8(uint16_t h) noexcept {
+    const uint32_t sign = (h >> 15) & 1u;
+    const uint32_t exp  = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x3FFu;
+    if (sign != 0 || exp == 31u) return (sign == 0 && mant == 0) ? 255u : 0u;
+    float lin = 0.0f;
+    if (exp == 0u) {
+        lin = std::ldexp(static_cast<float>(mant), -24);
+    } else {
+        lin = std::ldexp(static_cast<float>(mant | 0x400u), static_cast<int>(exp) - 25);
+    }
+    lin = std::clamp(lin, 0.0f, 1.0f);
+    const float srgb = (lin <= 0.0031308f) ? (lin * 12.92f) : (1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f);
+    return static_cast<uint8_t>(std::clamp(std::lround(srgb * 255.0f), 0L, 255L));
+}
+
+bool is_supported_dx12_shot_format(DXGI_FORMAT fmt) noexcept {
+    switch (fmt) {
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+            return true;
+        default:
+            return false;
     }
 }
 
@@ -274,6 +355,7 @@ void teardown_device_locked(bool device_lost) {
     if (!device_lost) {
         wait_for_gpu_idle();
     }
+    drain_pending_releases_locked(true);
     for (auto& kv : g_dx12.textures) {
         safe_release(kv.second.resource);
     }
@@ -299,6 +381,8 @@ void teardown_device_locked(bool device_lost) {
         CloseHandle(g_dx12.fence_event);
         g_dx12.fence_event = nullptr;
     }
+    g_dx12.fence_value = 0;
+    g_dx12.upload_fence_value = 0;
     safe_release(g_dx12.queue);
     safe_release(g_dx12.device);
     g_dx12.swapchain = nullptr;
@@ -312,10 +396,16 @@ void teardown_device_locked(bool device_lost) {
 }
 
 void process_pending_textures_locked() {
+    if (!g_dx12.device || !g_dx12.queue || !g_dx12.upload_alloc || !g_dx12.cmd_list) return;
+    if (!wait_for_fence_value(g_dx12.upload_fence_value)) return;
     auto ops = OverlayRuntime::instance().take_pending_textures();
-    if (ops.empty() || !g_dx12.device || !g_dx12.queue || !g_dx12.upload_alloc || !g_dx12.cmd_list) return;
+    if (ops.empty()) return;
 
-    wait_for_gpu_idle();
+    UINT64 idle_fv = 0;
+    if (!wait_for_gpu_idle(&idle_fv)) {
+        // Leave existing textures intact when GPU has not finished prior frames.
+        return;
+    }
 
     for (const auto& op : ops) {
         auto it = g_dx12.textures.find(op.texture_id);
@@ -331,11 +421,12 @@ void process_pending_textures_locked() {
         if (op.rgba.size() < static_cast<size_t>(op.width) * static_cast<size_t>(op.height) * 4u) continue;
         if (it == g_dx12.textures.end() && g_dx12.textures.size() >= kMaxTextureCount) continue;
 
+        const bool replacing = (it != g_dx12.textures.end());
         UINT srv_idx = UINT_MAX;
         D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
         D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
-        if (it != g_dx12.textures.end()) {
-            safe_release(it->second.resource);
+        if (replacing) {
+            // Keep existing resource alive until replacement succeeds.
             srv_idx = it->second.srv_index;
             cpu = it->second.cpu;
             gpu = it->second.gpu;
@@ -359,7 +450,7 @@ void process_pending_textures_locked() {
         if (FAILED(g_dx12.device->CreateCommittedResource(
                 &default_heap, D3D12_HEAP_FLAG_NONE, &tex_desc,
                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tex)))) {
-            if (it == g_dx12.textures.end()) g_dx12.srv_pool.free_index(srv_idx);
+            if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
             continue;
         }
 
@@ -384,23 +475,31 @@ void process_pending_textures_locked() {
                 &up_heap, D3D12_HEAP_FLAG_NONE, &up_desc,
                 D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload_buf)))) {
             tex->Release();
-            if (it == g_dx12.textures.end()) g_dx12.srv_pool.free_index(srv_idx);
+            if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
             continue;
         }
 
         void* mapped = nullptr;
         D3D12_RANGE zero_range{0, 0};
-        if (SUCCEEDED(upload_buf->Map(0, &zero_range, &mapped))) {
-            auto* dst = static_cast<uint8_t*>(mapped);
-            const size_t src_stride = static_cast<size_t>(op.width) * 4u;
-            for (uint32_t y = 0; y < op.height; ++y) {
-                std::memcpy(dst + static_cast<size_t>(y) * row_pitch, op.rgba.data() + static_cast<size_t>(y) * src_stride, src_stride);
-            }
-            upload_buf->Unmap(0, nullptr);
+        if (FAILED(upload_buf->Map(0, &zero_range, &mapped))) {
+            upload_buf->Release();
+            tex->Release();
+            if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            continue;
         }
+        auto* dst = static_cast<uint8_t*>(mapped);
+        const size_t src_stride = static_cast<size_t>(op.width) * 4u;
+        for (uint32_t y = 0; y < op.height; ++y) {
+            std::memcpy(dst + static_cast<size_t>(y) * row_pitch, op.rgba.data() + static_cast<size_t>(y) * src_stride, src_stride);
+        }
+        upload_buf->Unmap(0, nullptr);
 
-        g_dx12.upload_alloc->Reset();
-        g_dx12.cmd_list->Reset(g_dx12.upload_alloc, nullptr);
+        if (FAILED(g_dx12.upload_alloc->Reset()) || FAILED(g_dx12.cmd_list->Reset(g_dx12.upload_alloc, nullptr))) {
+            upload_buf->Release();
+            tex->Release();
+            if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            break;
+        }
 
         D3D12_TEXTURE_COPY_LOCATION src_loc{};
         src_loc.pResource = upload_buf;
@@ -431,9 +530,22 @@ void process_pending_textures_locked() {
         g_in_overlay_exec = true;
         g_dx12.queue->ExecuteCommandLists(1, lists);
         g_in_overlay_exec = false;
-        wait_for_gpu_idle();
+
+        UINT64 up_fv = 0;
+        const bool completed = wait_for_gpu_idle(&up_fv);
+        g_dx12.upload_fence_value = up_fv;
+        if (!completed) {
+            // Defer release until GPU finishes or device teardown.
+            g_dx12.pending_releases.push_back(PendingRelease{upload_buf, up_fv});
+            g_dx12.pending_releases.push_back(PendingRelease{tex, up_fv});
+            if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            break;
+        }
         upload_buf->Release();
 
+        if (replacing) {
+            safe_release(it->second.resource);
+        }
         D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc{};
         srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -455,7 +567,11 @@ void capture_backbuffer_locked(ID3D12Resource* backbuffer, uint64_t request_id) 
     const D3D12_RESOURCE_DESC bb_desc = backbuffer->GetDesc();
     const uint32_t w = static_cast<uint32_t>(bb_desc.Width);
     const uint32_t h = bb_desc.Height;
-    if (w == 0 || h == 0) {
+    if (w == 0 || h == 0 || !is_supported_dx12_shot_format(bb_desc.Format)) {
+        OverlayRuntime::instance().complete_screenshot(request_id, 0, 0, {}, false);
+        return;
+    }
+    if (!wait_for_fence_value(g_dx12.upload_fence_value) || !wait_for_gpu_idle()) {
         OverlayRuntime::instance().complete_screenshot(request_id, 0, 0, {}, false);
         return;
     }
@@ -485,9 +601,11 @@ void capture_backbuffer_locked(ID3D12Resource* backbuffer, uint64_t request_id) 
         return;
     }
 
-    wait_for_gpu_idle();
-    g_dx12.upload_alloc->Reset();
-    g_dx12.cmd_list->Reset(g_dx12.upload_alloc, nullptr);
+    if (FAILED(g_dx12.upload_alloc->Reset()) || FAILED(g_dx12.cmd_list->Reset(g_dx12.upload_alloc, nullptr))) {
+        rb->Release();
+        OverlayRuntime::instance().complete_screenshot(request_id, 0, 0, {}, false);
+        return;
+    }
 
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -516,7 +634,15 @@ void capture_backbuffer_locked(ID3D12Resource* backbuffer, uint64_t request_id) 
     g_in_overlay_exec = true;
     g_dx12.queue->ExecuteCommandLists(1, lists);
     g_in_overlay_exec = false;
-    wait_for_gpu_idle();
+
+    UINT64 rb_fv = 0;
+    const bool completed = wait_for_gpu_idle(&rb_fv);
+    g_dx12.upload_fence_value = rb_fv;
+    if (!completed) {
+        g_dx12.pending_releases.push_back(PendingRelease{rb, rb_fv});
+        OverlayRuntime::instance().complete_screenshot(request_id, 0, 0, {}, false);
+        return;
+    }
 
     std::vector<uint8_t> rgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
     void* mapped = nullptr;
@@ -526,6 +652,7 @@ void capture_backbuffer_locked(ID3D12Resource* backbuffer, uint64_t request_id) 
         const auto* src = static_cast<const uint8_t*>(mapped);
         const bool is_bgra = (bb_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || bb_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
         const bool is_r10  = (bb_desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
+        const bool is_fp16 = (bb_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
         for (uint32_t y = 0; y < h; ++y) {
             const uint8_t* row = src + fp.Offset + static_cast<size_t>(y) * fp.Footprint.RowPitch;
             uint8_t* out_row = rgba.data() + static_cast<size_t>(y) * w * 4u;
@@ -543,6 +670,15 @@ void capture_backbuffer_locked(ID3D12Resource* backbuffer, uint64_t request_id) 
                     out_row[x * 4 + 0] = static_cast<uint8_t>(((p >> 0) & 0x3FFu) >> 2);
                     out_row[x * 4 + 1] = static_cast<uint8_t>(((p >> 10) & 0x3FFu) >> 2);
                     out_row[x * 4 + 2] = static_cast<uint8_t>(((p >> 20) & 0x3FFu) >> 2);
+                    out_row[x * 4 + 3] = 255;
+                }
+            } else if (is_fp16) {
+                for (uint32_t x = 0; x < w; ++x) {
+                    uint16_t px[4]{};
+                    std::memcpy(px, row + static_cast<size_t>(x) * 8u, 8);
+                    out_row[x * 4 + 0] = half_to_srgb8(px[0]);
+                    out_row[x * 4 + 1] = half_to_srgb8(px[1]);
+                    out_row[x * 4 + 2] = half_to_srgb8(px[2]);
                     out_row[x * 4 + 3] = 255;
                 }
             } else {
@@ -583,11 +719,10 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
         std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
         if (auto sit = g_dx12.swapchain_queues.find(sc_id); sit != g_dx12.swapchain_queues.end()) {
             chosen_queue = sit->second;
-        } else if (g_tls_last_direct_queue != nullptr && g_tls_last_direct_dev_id == dev_id) {
-            chosen_queue = g_tls_last_direct_queue;
         } else if (auto dit = g_dx12.direct_queues.find(dev_id); dit != g_dx12.direct_queues.end()) {
             chosen_queue = dit->second;
         }
+        if (chosen_queue) chosen_queue->AddRef();
     }
     if (!chosen_queue) {
         // Games shipping DX12 Agility SDK load a private D3D12Core.dll whose ExecuteCommandLists
@@ -623,6 +758,7 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
     // Re-init cleanly if PoE replaced its swapchain or device.
     if (g_dx12.initialized) {
         if (g_dx12.swapchain == sc3 && g_dx12.device == dev && g_dx12.format == desc.Format && g_dx12.buffer_count == desc.BufferCount) {
+            chosen_queue->Release();
             dev->Release();
             sc3->Release();
             return true;
@@ -631,7 +767,7 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
         teardown_device_locked(lost);
     }
 
-    chosen_queue->AddRef();
+    // Transfers chosen_queue's AddRef taken under queue_mutex above.
     g_dx12.swapchain = sc3;
     g_dx12.device = dev;
     g_dx12.queue = chosen_queue;
@@ -735,7 +871,9 @@ void render_on_present(IDXGISwapChain* sc, UINT flags) {
     if (!rt.is_enabled()) return;
 
     std::lock_guard<std::mutex> lock(g_dx12.mutex);
+    if (g_dx12_stopping.load(std::memory_order_acquire)) return;
     if (!g_dx12.failed && try_init_for_swapchain_locked(sc)) {
+        drain_pending_releases_locked(false);
         const UINT bb_idx = g_dx12.swapchain->GetCurrentBackBufferIndex();
         if (bb_idx < g_dx12.frames.size()) {
             if (!g_dx12.frames[bb_idx].backbuffer) {
@@ -771,8 +909,9 @@ void render_on_present(IDXGISwapChain* sc, UINT flags) {
                     });
 
                 if (draw_data && draw_data->CmdListsCount > 0) {
-                    wait_for_fence_value(slot.fence_value);
-                    if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(g_dx12.cmd_list->Reset(slot.allocator, nullptr))) {
+                    if (wait_for_fence_value(slot.fence_value) &&
+                        SUCCEEDED(slot.allocator->Reset()) &&
+                        SUCCEEDED(g_dx12.cmd_list->Reset(slot.allocator, nullptr))) {
                         D3D12_RESOURCE_BARRIER b{};
                         b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
                         b.Transition.pResource = slot.backbuffer;
@@ -828,8 +967,9 @@ struct PresentReentryGuard {
 };
 
 HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* sc, UINT sync, UINT flags) {
+    InflightGuard inflight;
     PresentReentryGuard guard;
-    if (guard.entered) {
+    if (guard.entered && !g_dx12_stopping.load(std::memory_order_acquire)) {
         render_on_present(sc, flags);
     }
     const HRESULT hr = g_dx12.orig_present(sc, sync, flags);
@@ -843,8 +983,9 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* sc, UINT sync, UINT flags
 }
 
 HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
+    InflightGuard inflight;
     PresentReentryGuard guard;
-    if (guard.entered) {
+    if (guard.entered && !g_dx12_stopping.load(std::memory_order_acquire)) {
         render_on_present(sc, flags);
     }
     const HRESULT hr = g_dx12.orig_present1(sc, sync, flags, params);
@@ -858,6 +999,7 @@ HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1* sc, UINT sync, UINT fla
 }
 
 HRESULT STDMETHODCALLTYPE hook_resize_buffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+    InflightGuard inflight;
     {
         std::lock_guard<std::mutex> lock(g_dx12.mutex);
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
@@ -884,6 +1026,7 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers(IDXGISwapChain* sc, UINT count, UI
 HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
     IDXGISwapChain3* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags,
     const UINT* node_mask, IUnknown* const* present_queues) {
+    InflightGuard inflight;
     {
         std::lock_guard<std::mutex> lock(g_dx12.mutex);
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
@@ -894,10 +1037,44 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
     const HRESULT hr = g_dx12.orig_resize1(sc, count, w, h, fmt, flags, node_mask, present_queues);
     if (SUCCEEDED(hr)) {
         std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        const bool have_desc = sc && SUCCEEDED(sc->GetDesc1(&desc));
+        bool queue_changed = false;
+        if (present_queues != nullptr && have_desc) {
+            const UINT n = (count > 0) ? count : desc.BufferCount;
+            const uintptr_t sc_id = com_identity(sc);
+            ID3D12CommandQueue* first_q = nullptr;
+            bool multi_queue = false;
+            for (UINT i = 0; i < n; ++i) {
+                if (!present_queues[i]) continue;
+                ID3D12CommandQueue* q = nullptr;
+                if (SUCCEEDED(present_queues[i]->QueryInterface(IID_PPV_ARGS(&q))) && q) {
+                    if (!first_q) {
+                        first_q = q;
+                    } else {
+                        if (com_identity(first_q) != com_identity(q)) multi_queue = true;
+                        q->Release();
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
+                if (first_q && !multi_queue) {
+                    store_queue_ref(g_dx12.swapchain_queues, sc_id, first_q);
+                } else if (multi_queue) {
+                    if (auto sit = g_dx12.swapchain_queues.find(sc_id); sit != g_dx12.swapchain_queues.end()) {
+                        if (sit->second) sit->second->Release();
+                        g_dx12.swapchain_queues.erase(sit);
+                    }
+                }
+            }
+            if (g_dx12.initialized && g_dx12.swapchain == sc) {
+                queue_changed = multi_queue || (first_q != nullptr && com_identity(first_q) != com_identity(g_dx12.queue));
+            }
+            safe_release(first_q);
+        }
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
-            DXGI_SWAP_CHAIN_DESC1 desc{};
-            if (SUCCEEDED(g_dx12.swapchain->GetDesc1(&desc)) &&
-                (desc.BufferCount != g_dx12.buffer_count || desc.Format != g_dx12.format)) {
+            if (queue_changed || (have_desc && (desc.BufferCount != g_dx12.buffer_count || desc.Format != g_dx12.format))) {
                 teardown_device_locked(false);
             } else {
                 create_backbuffers_locked();
@@ -908,6 +1085,7 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
 }
 
 void STDMETHODCALLTYPE hook_execute_command_lists(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
+    InflightGuard inflight;
     if (!g_in_overlay_exec && queue != nullptr) {
         record_direct_queue(queue);
     }
@@ -915,6 +1093,7 @@ void STDMETHODCALLTYPE hook_execute_command_lists(ID3D12CommandQueue* queue, UIN
 }
 
 void STDMETHODCALLTYPE hook_execute_command_lists_alt(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
+    InflightGuard inflight;
     if (!g_in_overlay_exec && queue != nullptr) {
         record_direct_queue(queue);
     }
@@ -929,20 +1108,38 @@ HRESULT STDMETHODCALLTYPE hook_create_swapchain_for_hwnd(
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs_desc,
     IDXGIOutput* restrict_out,
     IDXGISwapChain1** out_sc) {
+    InflightGuard inflight;
     const HRESULT hr = g_dx12.orig_create_sc_hwnd(factory, device_or_queue, hwnd, desc, fs_desc, restrict_out, out_sc);
-    if (SUCCEEDED(hr) && device_or_queue && out_sc && *out_sc) {
+    if (SUCCEEDED(hr) && device_or_queue && out_sc && *out_sc && !g_dx12_stopping.load(std::memory_order_acquire)) {
         ID3D12CommandQueue* q = nullptr;
         if (SUCCEEDED(device_or_queue->QueryInterface(IID_PPV_ARGS(&q))) && q) {
             record_direct_queue(q);
             const uintptr_t sc_id = com_identity(*out_sc);
             {
                 std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
-                g_dx12.swapchain_queues[sc_id] = q;
+                store_queue_ref(g_dx12.swapchain_queues, sc_id, q);
             }
             q->Release();
         }
     }
     return hr;
+}
+
+void remove_all_hooks_locked(HookEngine* hooks) {
+    if (!hooks) return;
+    auto rm = [hooks](nm_hook_handle_t& h) {
+        if (h != NM_HOOK_INVALID) {
+            hooks->remove(h);
+            h = NM_HOOK_INVALID;
+        }
+    };
+    rm(g_dx12.h_present);
+    rm(g_dx12.h_present1);
+    rm(g_dx12.h_resize);
+    rm(g_dx12.h_resize1);
+    rm(g_dx12.h_exec);
+    rm(g_dx12.h_exec_alt);
+    rm(g_dx12.h_create_sc_hwnd);
 }
 
 template <typename FnPtr>
@@ -982,6 +1179,7 @@ bool dx12_try_install_hooks(HookEngine* hooks) {
     if (!hooks) return false;
     std::lock_guard<std::mutex> lock(g_dx12.mutex);
     if (g_dx12.hooks_installed) return true;
+    g_dx12_stopping.store(false, std::memory_order_release);
 
     HMODULE dxgi_mod = GetModuleHandleW(L"dxgi.dll");
     HMODULE d3d12_mod = GetModuleHandleW(L"d3d12.dll");
@@ -1048,6 +1246,11 @@ bool dx12_try_install_hooks(HookEngine* hooks) {
                     g_dx12.orig_resize1, g_dx12.h_resize1, "ResizeBuffers1");
 
                 ok = ok_exec && ok_pres && ok_res;
+                if (!ok) {
+                    remove_all_hooks_locked(hooks);
+                    g_dx12.hooks = nullptr;
+                    g_dx12.exec_addr = 0;
+                }
                 g_dx12.hooks_installed = ok;
             }
         }
@@ -1063,16 +1266,16 @@ bool dx12_try_install_hooks(HookEngine* hooks) {
 }
 
 void dx12_shutdown(HookEngine* hooks) {
-    std::lock_guard<std::mutex> lock(g_dx12.mutex);
-    if (hooks) {
-        if (g_dx12.h_present != NM_HOOK_INVALID) { hooks->remove(g_dx12.h_present); g_dx12.h_present = NM_HOOK_INVALID; }
-        if (g_dx12.h_present1 != NM_HOOK_INVALID) { hooks->remove(g_dx12.h_present1); g_dx12.h_present1 = NM_HOOK_INVALID; }
-        if (g_dx12.h_resize != NM_HOOK_INVALID) { hooks->remove(g_dx12.h_resize); g_dx12.h_resize = NM_HOOK_INVALID; }
-        if (g_dx12.h_resize1 != NM_HOOK_INVALID) { hooks->remove(g_dx12.h_resize1); g_dx12.h_resize1 = NM_HOOK_INVALID; }
-        if (g_dx12.h_exec != NM_HOOK_INVALID) { hooks->remove(g_dx12.h_exec); g_dx12.h_exec = NM_HOOK_INVALID; }
-        if (g_dx12.h_exec_alt != NM_HOOK_INVALID) { hooks->remove(g_dx12.h_exec_alt); g_dx12.h_exec_alt = NM_HOOK_INVALID; }
-        if (g_dx12.h_create_sc_hwnd != NM_HOOK_INVALID) { hooks->remove(g_dx12.h_create_sc_hwnd); g_dx12.h_create_sc_hwnd = NM_HOOK_INVALID; }
+    g_dx12_stopping.store(true, std::memory_order_release);
+    // Remove hooks first while letting in-flight detours finish before releasing resources.
+    {
+        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        remove_all_hooks_locked(hooks);
     }
+    for (int i = 0; i < 200 && g_dx12_inflight.load(std::memory_order_acquire) > 0; ++i) {
+        Sleep(1);
+    }
+    std::lock_guard<std::mutex> lock(g_dx12.mutex);
     teardown_device_locked(false);
     g_dx12.hooks = nullptr;
     g_dx12.hooks_installed = false;
@@ -1082,8 +1285,8 @@ void dx12_shutdown(HookEngine* hooks) {
     g_dx12.exec_addr = 0;
     {
         std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
-        g_dx12.direct_queues.clear();
-        g_dx12.swapchain_queues.clear();
+        clear_queue_map(g_dx12.direct_queues);
+        clear_queue_map(g_dx12.swapchain_queues);
     }
 }
 

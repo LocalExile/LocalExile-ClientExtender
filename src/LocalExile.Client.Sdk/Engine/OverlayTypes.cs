@@ -702,10 +702,10 @@ public interface IOverlayDraw
         OverlayInputTextFlags flags = OverlayInputTextFlags.None,
         bool forceSetBuffer = false);
 
-    /// <summary>Draws a floating-point slider.</summary>
+    /// <summary>Draws a floating-point slider. <paramref name="format"/> is passed to Dear ImGui as a C <c>printf</c> format string; pass only trusted literal format strings.</summary>
     bool SliderFloat(string label, ref float value, float min, float max, string format = "%.2f");
 
-    /// <summary>Draws an integer slider.</summary>
+    /// <summary>Draws an integer slider. <paramref name="format"/> is passed to Dear ImGui as a C <c>printf</c> format string; pass only trusted literal format strings.</summary>
     bool SliderInt(string label, ref int value, int min, int max, string format = "%d");
 
     /// <summary>Draws a numeric integer input with +/- step buttons.</summary>

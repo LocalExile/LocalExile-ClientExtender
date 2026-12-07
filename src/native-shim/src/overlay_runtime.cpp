@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
@@ -59,19 +60,23 @@ struct CmdReader {
 struct InputTextCbState {
     OverlayRuntime* runtime = nullptr;
     uint32_t        widget_id = 0;
-    std::string*    buf = nullptr;
-    uint16_t        max_len = 512;
+    const char*     force_text = nullptr;
+    int             force_text_len = 0;
+    bool            apply_force = false;
+    bool            applied_force = false;
 };
 
 int input_text_callback(ImGuiInputTextCallbackData* data) {
     auto* st = static_cast<InputTextCbState*>(data->UserData);
-    if (!st || !st->buf) return 0;
+    if (!st) return 0;
 
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        const size_t wanted = static_cast<size_t>(std::max(0, data->BufTextLen));
-        const size_t cap = std::min<size_t>(std::max<size_t>(wanted + 16, 64), static_cast<size_t>(st->max_len) + 1);
-        st->buf->resize(cap);
-        data->Buf = st->buf->data();
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways && st->apply_force) {
+        st->apply_force = false;
+        st->applied_force = true;
+        data->DeleteChars(0, data->BufTextLen);
+        if (st->force_text && st->force_text_len > 0) {
+            data->InsertChars(0, st->force_text, st->force_text + st->force_text_len);
+        }
     } else if (data->EventFlag == ImGuiInputTextFlags_CallbackCompletion) {
         const uint16_t n = static_cast<uint16_t>(std::min<int>(std::max(0, data->BufTextLen), 0xFFFF));
         st->runtime->push_event(EvtKind::TextTab, 0, st->widget_id, data->Buf, n);
@@ -81,6 +86,38 @@ int input_text_callback(ImGuiInputTextCallbackData* data) {
     }
     return 0;
 }
+
+size_t utf8_clamp_len(const std::string& s, size_t max_bytes) noexcept {
+    size_t n = std::min<size_t>(s.size(), max_bytes);
+    if (n < s.size()) {
+        while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0u) == 0x80u) {
+            --n;
+        }
+    }
+    return n;
+}
+
+enum class ScopeKind : uint8_t {
+    Window = 0,
+    Child,
+    TabBar,
+    TabItem,
+    Table,
+    Group,
+    Popup,
+    Tooltip,
+    Disabled,
+    Plot,
+    Id,
+    Color,
+    Var,
+    Canvas,
+};
+
+struct CanvasScope {
+    ImDrawList* dl = nullptr;
+    ImVec2      origin{0.0f, 0.0f};
+};
 
 ImVec4 abgr_to_vec4(uint32_t abgr) noexcept {
     return ImVec4(
@@ -114,13 +151,34 @@ struct KeyPressState {
     }
 };
 
-std::mutex g_wndproc_mutex;
-HWND       g_subclassed_hwnd = nullptr;
-WNDPROC    g_original_wndproc = nullptr;
+std::mutex                         g_wndproc_mutex;
+std::unordered_map<HWND, WNDPROC>  g_subclassed_wndprocs;
 
 thread_local std::array<KeyPressState, 256> g_presses{};
 thread_local std::array<KeyRoute, 512>      g_char_routes{};
 thread_local bool                           g_tracking_raw = false;
+thread_local uint8_t                        g_captured_buttons = 0;
+
+bool is_bare_modifier_vk(uint16_t vk) noexcept {
+    return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
+           vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+           vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
+           vk == VK_LWIN || vk == VK_RWIN;
+}
+
+LPCSTR imgui_cursor_to_idc(int32_t cursor) noexcept {
+    switch (cursor) {
+        case ImGuiMouseCursor_TextInput:  return IDC_IBEAM;
+        case ImGuiMouseCursor_ResizeAll:  return IDC_SIZEALL;
+        case ImGuiMouseCursor_ResizeNS:   return IDC_SIZENS;
+        case ImGuiMouseCursor_ResizeEW:   return IDC_SIZEWE;
+        case ImGuiMouseCursor_ResizeNESW: return IDC_SIZENESW;
+        case ImGuiMouseCursor_ResizeNWSE: return IDC_SIZENWSE;
+        case ImGuiMouseCursor_Hand:       return IDC_HAND;
+        case ImGuiMouseCursor_NotAllowed: return IDC_NO;
+        default:                          return IDC_ARROW;
+    }
+}
 
 ImGuiKey vk_to_imgui_key(WPARAM vk) noexcept {
     switch (vk) {
@@ -236,9 +294,23 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     WNDPROC orig = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_wndproc_mutex);
-        orig = g_original_wndproc;
+        auto it = g_subclassed_wndprocs.find(hwnd);
+        if (it != g_subclassed_wndprocs.end()) {
+            orig = it->second;
+            if (msg == WM_NCDESTROY) {
+                g_subclassed_wndprocs.erase(it);
+                if (GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(overlay_wndproc)) {
+                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
+                }
+            }
+        }
     }
     if (!orig) return DefWindowProcW(hwnd, msg, wparam, lparam);
+
+    if (msg == WM_NCDESTROY) {
+        g_captured_buttons = 0;
+        return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+    }
 
     if (msg == kWmLeceWindowCtl) {
         rt.handle_window_ctl_message(hwnd);
@@ -258,9 +330,23 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if (msg == WM_KILLFOCUS) {
         g_presses.fill(KeyPressState{});
         g_char_routes.fill(KeyRoute::Overlay);
+        if (g_captured_buttons != 0) {
+            g_captured_buttons = 0;
+            if (GetCapture() == hwnd) ReleaseCapture();
+        }
         InputEvent ev{};
         ev.kind = InputEvent::Kind::FocusLost;
         rt.push_input_event(ev);
+        return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+    }
+    if (msg == WM_SETFOCUS) {
+        InputEvent ev{};
+        ev.kind = InputEvent::Kind::FocusGained;
+        rt.push_input_event(ev);
+        return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+    }
+    if (msg == WM_CAPTURECHANGED) {
+        g_captured_buttons = 0;
         return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
     }
 
@@ -279,7 +365,14 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
         if (route == KeyRoute::Rebind) {
             if (key_down && !repeat) {
-                rt.push_event(EvtKind::CapturedHotkey, 0, 0, &vk, sizeof(vk));
+                if (vk == VK_ESCAPE) {
+                    const uint16_t sc = static_cast<uint16_t>(ShortcutId::Escape);
+                    rt.push_event(EvtKind::Shortcut, 0, 0, &sc, sizeof(sc));
+                } else if (!is_bare_modifier_vk(vk) &&
+                           vk != rt.toggle_vk() &&
+                           vk != rt.snapshot_vk()) {
+                    rt.push_event(EvtKind::CapturedHotkey, 0, 0, &vk, sizeof(vk));
+                }
             }
             if (key_down) return 0; // Key-up always passes so no game key sticks.
         }
@@ -309,7 +402,8 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
         // In-overlay shortcuts (Ctrl+P palette, Ctrl+F filter, Ctrl+PgUp/PgDn cycle tabs, Esc).
         if (active && key_down && !repeat && !pass_passthrough_key) {
-            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool alt  = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            const bool ctrl = ((GetKeyState(VK_CONTROL) & 0x8000) != 0) && !alt;
             uint16_t sc = 0;
             if (ctrl && vk == 'P') sc = static_cast<uint16_t>(ShortcutId::CommandPalette);
             else if (ctrl && vk == 'F') sc = static_cast<uint16_t>(ShortcutId::FocusFilter);
@@ -324,6 +418,10 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     }
 
     if (!active) {
+        if (g_captured_buttons != 0) {
+            g_captured_buttons = 0;
+            if (GetCapture() == hwnd) ReleaseCapture();
+        }
         return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
     }
 
@@ -331,6 +429,14 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     const bool want_kbd   = rt.want_keyboard();
 
     switch (msg) {
+        case WM_SETCURSOR: {
+            if (want_mouse && LOWORD(lparam) == HTCLIENT) {
+                const int32_t cur = rt.mouse_cursor();
+                SetCursor(cur == ImGuiMouseCursor_None ? nullptr : LoadCursorA(nullptr, imgui_cursor_to_idc(cur)));
+                return TRUE;
+            }
+            return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+        }
         case WM_MOUSEMOVE: {
             InputEvent ev{};
             ev.kind = InputEvent::Kind::MousePos;
@@ -351,6 +457,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK || msg == WM_RBUTTONUP) btn = 1;
             else if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK || msg == WM_MBUTTONUP) btn = 2;
             const bool down = (msg != WM_LBUTTONUP && msg != WM_RBUTTONUP && msg != WM_MBUTTONUP);
+            const auto bit = static_cast<uint8_t>(1u << btn);
 
             InputEvent pos{};
             pos.kind = InputEvent::Kind::MousePos;
@@ -362,8 +469,16 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             ev.code = btn;
             ev.down = down;
             rt.push_input_event(ev);
+            if (down && want_mouse) {
+                g_captured_buttons |= bit;
+                if (GetCapture() != hwnd) SetCapture(hwnd);
+                return 0;
+            }
+            if (!down && (g_captured_buttons & bit) != 0) {
+                g_captured_buttons &= static_cast<uint8_t>(~bit);
+                if (g_captured_buttons == 0 && GetCapture() == hwnd) ReleaseCapture();
+            }
             // Always pass mouse releases through to the game so drags never stick.
-            if (down && want_mouse) return 0;
             return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
         }
         case WM_XBUTTONDOWN:
@@ -371,12 +486,21 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         case WM_XBUTTONUP: {
             const int btn = (GET_XBUTTON_WPARAM(wparam) == XBUTTON1) ? 3 : 4;
             const bool down = (msg != WM_XBUTTONUP);
+            const auto bit = static_cast<uint8_t>(1u << btn);
             InputEvent ev{};
             ev.kind = InputEvent::Kind::MouseButton;
             ev.code = btn;
             ev.down = down;
             rt.push_input_event(ev);
-            if (down && want_mouse) return 0;
+            if (down && want_mouse) {
+                g_captured_buttons |= bit;
+                if (GetCapture() != hwnd) SetCapture(hwnd);
+                return 0;
+            }
+            if (!down && (g_captured_buttons & bit) != 0) {
+                g_captured_buttons &= static_cast<uint8_t>(~bit);
+                if (g_captured_buttons == 0 && GetCapture() == hwnd) ReleaseCapture();
+            }
             return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
         }
         case WM_MOUSEWHEEL: {
@@ -390,7 +514,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         case WM_MOUSEHWHEEL: {
             InputEvent ev{};
             ev.kind = InputEvent::Kind::MouseWheel;
-            ev.x = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
+            ev.x = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
             rt.push_input_event(ev);
             if (want_mouse) return 0;
             return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
@@ -439,14 +563,19 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
                 &sz,
                 sizeof(RAWINPUTHEADER));
             if (n >= sizeof(RAWINPUTHEADER) && n != static_cast<UINT>(-1)) {
-                if (raw.header.dwType == RIM_TYPEMOUSE && want_mouse) {
+                constexpr USHORT kMouseUpMask =
+                    RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP | RI_MOUSE_MIDDLE_BUTTON_UP |
+                    RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP;
+                if (raw.header.dwType == RIM_TYPEMOUSE && want_mouse &&
+                    (raw.data.mouse.usButtonFlags & kMouseUpMask) == 0) {
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
                 if (raw.header.dwType == RIM_TYPEKEYBOARD) {
                     const bool down = (raw.data.keyboard.Flags & RI_KEY_BREAK) == 0;
                     const uint16_t vk = raw.data.keyboard.VKey;
+                    const bool reserved = (vk != 0 && (vk == rt.toggle_vk() || vk == rt.snapshot_vk()));
                     const KeyRoute r = route_key(rt, vk, true, down, active);
-                    if (down && (r == KeyRoute::Rebind || (r == KeyRoute::Overlay && want_kbd))) {
+                    if (down && (reserved || r == KeyRoute::Rebind || (r == KeyRoute::Overlay && want_kbd))) {
                         return DefWindowProcW(hwnd, msg, wparam, lparam);
                     }
                 }
@@ -470,20 +599,23 @@ DWORD WINAPI overlay_hook_discovery_thread(LPVOID param) {
     delete args;
 
     // 1. Arm Vulkan PE export-table patches early (harmless if PoE picks DX12).
+    if (rt->should_stop_hook_thread() || !rt->is_enabled()) return 0;
     bool vk_armed = vulkan_try_install_hooks();
     bool dx12_armed = false;
 
     // 2. Poll up to 90 s for dynamically loaded d3d12.dll (or vulkan-1.dll if loaded later).
     for (int i = 0; i < 900; ++i) {
-        if (!rt->is_enabled()) break;
+        if (rt->should_stop_hook_thread() || !rt->is_enabled()) break;
         if (dx12_is_active() || vulkan_is_active()) break;
 
         if (!vk_armed && GetModuleHandleW(L"vulkan-1.dll") != nullptr) {
+            if (rt->should_stop_hook_thread()) break;
             vk_armed = vulkan_try_install_hooks();
         }
         if (!dx12_armed && GetModuleHandleW(L"d3d12.dll") != nullptr && GetModuleHandleW(L"dxgi.dll") != nullptr) {
             // Brief settle pause so PoE finishes initializing its DXGI/D3D12 modules.
             Sleep(250);
+            if (rt->should_stop_hook_thread() || !rt->is_enabled()) break;
             dx12_armed = dx12_try_install_hooks(hooks);
             if (dx12_armed) {
                 logger_logf("INFO", "[OVERLAY] DX12 swapchain hooks armed; awaiting first Present()");
@@ -567,8 +699,10 @@ nm_status_t OverlayRuntime::set_config(const nm_overlay_config_t* cfg) {
     has_modal_alerts_.store(cfg->has_modal_alerts != 0, std::memory_order_release);
     if (cfg->ini_path_utf8 != nullptr) {
         std::lock_guard<std::mutex> lock(config_mutex_);
-        ini_path_ = cfg->ini_path_utf8;
-        ini_path_dirty_ = true;
+        if (ini_path_ != cfg->ini_path_utf8) {
+            ini_path_ = cfg->ini_path_utf8;
+            ini_path_dirty_ = true;
+        }
     }
     return NM_OK;
 }
@@ -798,7 +932,7 @@ void OverlayRuntime::shutdown() {
 #if defined(_WIN32)
     if (hook_thread_ != nullptr) {
         HANDLE h = static_cast<HANDLE>(hook_thread_);
-        WaitForSingleObject(h, 500);
+        WaitForSingleObject(h, 5000);
         CloseHandle(h);
         hook_thread_ = nullptr;
     }
@@ -843,6 +977,7 @@ void OverlayRuntime::reset_for_tests() {
         submitted_cmds_.clear();
         render_cmds_.clear();
         submitted_seq_ = 0;
+        last_replayed_seq_ = UINT64_MAX;
     }
     {
         std::lock_guard<std::mutex> lock(evt_mutex_);
@@ -868,7 +1003,9 @@ void OverlayRuntime::reset_for_tests() {
         completed_shot_rgba_.clear();
     }
     input_text_buffers_.clear();
+    canvas_sizes_.clear();
     active_input_widget_id_ = 0;
+    mouse_cursor_.store(0, std::memory_order_relaxed);
 }
 
 void OverlayRuntime::ensure_imgui_context() {
@@ -907,8 +1044,11 @@ void OverlayRuntime::destroy_imgui_context() {
         imgui_ctx_ = nullptr;
     }
     applied_scale_ = 0.0f;
+    render_ini_path_.clear();
     input_text_buffers_.clear();
+    canvas_sizes_.clear();
     active_input_widget_id_ = 0;
+    last_replayed_seq_ = UINT64_MAX;
 }
 
 void OverlayRuntime::set_backend_info(nm_overlay_backend_t backend, uint64_t hwnd, bool initialized, bool failed) {
@@ -1006,6 +1146,13 @@ void OverlayRuntime::apply_theme_and_scale(float scale, bool opaque_bg) {
     style.ScrollbarRounding = 2.0f;
     style.TabRounding       = 2.0f;
     style.ScaleAllSizes(scale);
+    if (scale < 1.0f) {
+        if (style.WindowBorderSize > 0.0f) style.WindowBorderSize = std::max(style.WindowBorderSize, 1.0f);
+        if (style.ChildBorderSize > 0.0f)  style.ChildBorderSize  = std::max(style.ChildBorderSize, 1.0f);
+        if (style.PopupBorderSize > 0.0f)  style.PopupBorderSize  = std::max(style.PopupBorderSize, 1.0f);
+        if (style.FrameBorderSize > 0.0f)  style.FrameBorderSize  = std::max(style.FrameBorderSize, 1.0f);
+        if (style.TabBorderSize > 0.0f)    style.TabBorderSize    = std::max(style.TabBorderSize, 1.0f);
+    }
     style.FontScaleMain = scale;
 
     applied_scale_ = scale;
@@ -1040,14 +1187,21 @@ ImDrawData* OverlayRuntime::build_frame(
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     io.DeltaTime = clamped_dt;
 
-    // Apply optional imgui.ini path once configured from managed host.
+    // Apply optional imgui.ini path once configured from managed host (owned on render thread).
     {
-        std::lock_guard<std::mutex> lock(config_mutex_);
-        if (ini_path_dirty_) {
-            ini_path_dirty_ = false;
-            io.IniFilename = ini_path_.empty() ? nullptr : ini_path_.c_str();
-            if (!ini_path_.empty()) {
-                ImGui::LoadIniSettingsFromDisk(ini_path_.c_str());
+        bool dirty = false;
+        {
+            std::lock_guard<std::mutex> lock(config_mutex_);
+            if (ini_path_dirty_) {
+                ini_path_dirty_ = false;
+                render_ini_path_ = ini_path_;
+                dirty = true;
+            }
+        }
+        if (dirty) {
+            io.IniFilename = render_ini_path_.empty() ? nullptr : render_ini_path_.c_str();
+            if (!render_ini_path_.empty()) {
+                ImGui::LoadIniSettingsFromDisk(render_ini_path_.c_str());
             }
         }
     }
@@ -1081,31 +1235,40 @@ ImDrawData* OverlayRuntime::build_frame(
                 break;
             case InputEvent::Kind::FocusLost:
                 io.AddFocusEvent(false);
+                break;
+            case InputEvent::Kind::FocusGained:
                 io.AddFocusEvent(true);
                 break;
         }
     }
 
     // Grab snapshot of latest managed command stream.
+    uint64_t snap_seq = 0;
     {
         std::lock_guard<std::mutex> lock(cmd_mutex_);
         render_cmds_ = submitted_cmds_;
+        snap_seq = submitted_seq_;
     }
 
     if (render_cmds_.size() < 8) {
         want_mouse_.store(false, std::memory_order_release);
         want_keyboard_.store(false, std::memory_order_release);
         want_text_input_.store(false, std::memory_order_release);
+        mouse_cursor_.store(static_cast<int32_t>(ImGuiMouseCursor_Arrow), std::memory_order_relaxed);
         return nullptr;
     }
 
+    const bool fresh_frame = (snap_seq != last_replayed_seq_);
+    last_replayed_seq_ = snap_seq;
+
     ImGui::NewFrame();
-    replay_command_buffer(render_cmds_.data(), render_cmds_.size(), resolve_texture);
+    replay_command_buffer(render_cmds_.data(), render_cmds_.size(), fresh_frame, resolve_texture);
 
     const bool active = is_input_active();
     want_mouse_.store(active && io.WantCaptureMouse, std::memory_order_release);
     want_keyboard_.store(active && io.WantCaptureKeyboard, std::memory_order_release);
     want_text_input_.store(active && io.WantTextInput, std::memory_order_release);
+    mouse_cursor_.store(static_cast<int32_t>(ImGui::GetMouseCursor()), std::memory_order_relaxed);
 
     ImGui::Render();
     rendered_frames_.fetch_add(1u, std::memory_order_relaxed);
@@ -1135,7 +1298,7 @@ bool OverlayRuntime::execute_commands_headless(
     apply_theme_and_scale(target_s, opaque_bg_.load(std::memory_order_acquire));
 
     ImGui::NewFrame();
-    const uint32_t ops = replay_command_buffer(cmd_bytes, cmd_len, [](uint32_t id) -> uint64_t {
+    const uint32_t ops = replay_command_buffer(cmd_bytes, cmd_len, true, [](uint32_t id) -> uint64_t {
         return static_cast<uint64_t>(id);
     });
     ImGui::Render();
@@ -1146,36 +1309,81 @@ bool OverlayRuntime::execute_commands_headless(
 uint32_t OverlayRuntime::replay_command_buffer(
     const uint8_t* data,
     size_t         len,
+    bool           fresh_frame,
     const TextureLookupFn& resolve_texture) {
     CmdReader r{data, len, 0};
     uint32_t magic = 0;
     uint32_t declared_count = 0;
     if (!r.read(magic) || !r.read(declared_count) || magic != kCmdMagic) return 0;
 
-    std::string s1, s2, s3;
-    std::vector<std::string> combo_items;
-    std::vector<const char*> combo_ptrs;
-    std::vector<float> plot_xs, plot_ys;
+    std::string& s1 = replay_s1_;
+    std::string& s2 = replay_s2_;
+    std::string& s3 = replay_s3_;
+    std::vector<std::string>& combo_items = replay_combo_items_;
+    std::vector<const char*>& combo_ptrs = replay_combo_ptrs_;
+    std::vector<float>& plot_xs = replay_plot_xs_;
+    std::vector<float>& plot_ys = replay_plot_ys_;
+    std::vector<CanvasScope> canvas_stack;
 
-    // Active clipped DrawList canvas state (supports 1 active canvas at a time).
-    bool         in_canvas = false;
-    ImVec2       canvas_origin(0.0f, 0.0f);
-    ImDrawList*  canvas_dl = nullptr;
-
-    // Balance tracking so a truncated/malformed stream never leaves ImGui stacks open!
-    int open_windows = 0;
-    int open_children = 0;
-    int open_tab_bars = 0;
-    int open_tab_items = 0;
+    // LIFO scope stack so truncated or unbalanced streams always unwind in reverse push order.
+    std::vector<uint8_t>& scopes = replay_scopes_;
+    scopes.clear();
     int open_tables = 0;
-    int open_groups = 0;
     int open_popups = 0;
-    int open_tooltips = 0;
-    int open_disabled = 0;
     int open_plots = 0;
-    int pushed_ids = 0;
-    int pushed_colors = 0;
-    int pushed_vars = 0;
+    bool active_input_seen = false;
+
+    auto push_scope = [&](ScopeKind k) {
+        scopes.push_back(static_cast<uint8_t>(k));
+        if (k == ScopeKind::Table) ++open_tables;
+        else if (k == ScopeKind::Popup) ++open_popups;
+        else if (k == ScopeKind::Plot) ++open_plots;
+    };
+    auto close_scope = [&](ScopeKind k) {
+        switch (k) {
+            case ScopeKind::Window:   ImGui::End(); break;
+            case ScopeKind::Child:    ImGui::EndChild(); break;
+            case ScopeKind::TabBar:   ImGui::EndTabBar(); break;
+            case ScopeKind::TabItem:  ImGui::EndTabItem(); break;
+            case ScopeKind::Table:    ImGui::EndTable(); --open_tables; break;
+            case ScopeKind::Group:    ImGui::EndGroup(); break;
+            case ScopeKind::Popup:    ImGui::EndPopup(); --open_popups; break;
+            case ScopeKind::Tooltip:  ImGui::EndTooltip(); break;
+            case ScopeKind::Disabled: ImGui::EndDisabled(); break;
+            case ScopeKind::Plot:     ImPlot::EndPlot(); --open_plots; break;
+            case ScopeKind::Id:       ImGui::PopID(); break;
+            case ScopeKind::Color:    ImGui::PopStyleColor(); break;
+            case ScopeKind::Var:      ImGui::PopStyleVar(); break;
+            case ScopeKind::Canvas:
+                if (!canvas_stack.empty()) {
+                    if (canvas_stack.back().dl) canvas_stack.back().dl->PopClipRect();
+                    canvas_stack.pop_back();
+                }
+                break;
+        }
+    };
+    auto pop_scope = [&](ScopeKind expected) {
+        if (scopes.empty()) return;
+        const auto raw = static_cast<uint8_t>(expected);
+        if (scopes.back() == raw) {
+            close_scope(expected);
+            scopes.pop_back();
+            return;
+        }
+        auto it = std::find(scopes.rbegin(), scopes.rend(), raw);
+        if (it == scopes.rend()) return;
+        if (expected == ScopeKind::Color || expected == ScopeKind::Var) {
+            scopes.erase(std::next(it).base());
+            close_scope(expected);
+            return;
+        }
+        while (!scopes.empty()) {
+            const auto top = static_cast<ScopeKind>(scopes.back());
+            close_scope(top);
+            scopes.pop_back();
+            if (top == expected) break;
+        }
+    };
 
     uint32_t executed = 0;
     while (r.pos < r.len && executed < 200000u) {
@@ -1190,12 +1398,14 @@ uint32_t OverlayRuntime::replay_command_buffer(
             case CmdOp::SetPassthroughHotkeys: {
                 uint8_t count = 0;
                 if (!r.read(count)) goto done;
-                std::vector<uint16_t> vks(count);
+                replay_vks_.resize(count);
                 for (uint8_t i = 0; i < count; ++i) {
-                    if (!r.read(vks[i])) goto done;
+                    if (!r.read(replay_vks_[i])) goto done;
                 }
                 std::lock_guard<std::mutex> lock(hotkey_mutex_);
-                passthrough_vks_ = std::move(vks);
+                if (passthrough_vks_ != replay_vks_) {
+                    passthrough_vks_ = replay_vks_;
+                }
                 break;
             }
             case CmdOp::SetHotkeyCapture: {
@@ -1239,13 +1449,13 @@ uint32_t OverlayRuntime::replay_command_buffer(
             case CmdOp::SetKeyboardFocusHere: {
                 int32_t off = 0;
                 if (!r.read(off)) goto done;
-                ImGui::SetKeyboardFocusHere(off);
+                if (fresh_frame) ImGui::SetKeyboardFocusHere(off);
                 break;
             }
             case CmdOp::SetScrollHereY: {
                 float ratio = 1.0f;
                 if (!r.read(ratio)) goto done;
-                ImGui::SetScrollHereY(ratio);
+                if (fresh_frame) ImGui::SetScrollHereY(ratio);
                 break;
             }
 
@@ -1265,15 +1475,12 @@ uint32_t OverlayRuntime::replay_command_buffer(
                     ImGui::End();
                     if (!r.jump(skip_to)) goto done;
                 } else {
-                    ++open_windows;
+                    push_scope(ScopeKind::Window);
                 }
                 break;
             }
             case CmdOp::EndWindow:
-                if (open_windows > 0) {
-                    ImGui::End();
-                    --open_windows;
-                }
+                pop_scope(ScopeKind::Window);
                 break;
 
             case CmdOp::BeginChild: {
@@ -1291,39 +1498,33 @@ uint32_t OverlayRuntime::replay_command_buffer(
                     ImGui::EndChild();
                     if (!r.jump(skip_to)) goto done;
                 } else {
-                    ++open_children;
+                    push_scope(ScopeKind::Child);
                 }
                 break;
             }
             case CmdOp::EndChild:
-                if (open_children > 0) {
-                    ImGui::EndChild();
-                    --open_children;
-                }
+                pop_scope(ScopeKind::Child);
                 break;
 
             case CmdOp::BeginTabBar: {
                 uint32_t skip_to = 0, tflags = 0;
                 if (!r.read(skip_to) || !r.read(tflags) || !r.read_str(s1)) goto done;
                 if (ImGui::BeginTabBar(s1.c_str(), static_cast<ImGuiTabBarFlags>(tflags))) {
-                    ++open_tab_bars;
+                    push_scope(ScopeKind::TabBar);
                 } else if (!r.jump(skip_to)) {
                     goto done;
                 }
                 break;
             }
             case CmdOp::EndTabBar:
-                if (open_tab_bars > 0) {
-                    ImGui::EndTabBar();
-                    --open_tab_bars;
-                }
+                pop_scope(ScopeKind::TabBar);
                 break;
 
             case CmdOp::BeginTabItem: {
                 uint32_t skip_to = 0, id = 0, tflags = 0;
                 if (!r.read(skip_to) || !r.read(id) || !r.read(tflags) || !r.read_str(s1)) goto done;
                 if (ImGui::BeginTabItem(s1.c_str(), nullptr, static_cast<ImGuiTabItemFlags>(tflags))) {
-                    ++open_tab_items;
+                    push_scope(ScopeKind::TabItem);
                     if (ImGui::IsItemActivated()) {
                         push_event(EvtKind::TabSelected, 0, id);
                     }
@@ -1333,10 +1534,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 break;
             }
             case CmdOp::EndTabItem:
-                if (open_tab_items > 0) {
-                    ImGui::EndTabItem();
-                    --open_tab_items;
-                }
+                pop_scope(ScopeKind::TabItem);
                 break;
 
             case CmdOp::BeginTable: {
@@ -1348,17 +1546,14 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 (void)id;
                 if (cols > 0 && cols <= 64 &&
                     ImGui::BeginTable(s1.c_str(), cols, static_cast<ImGuiTableFlags>(tflags), ImVec2(ow, oh))) {
-                    ++open_tables;
+                    push_scope(ScopeKind::Table);
                 } else if (!r.jump(skip_to)) {
                     goto done;
                 }
                 break;
             }
             case CmdOp::EndTable:
-                if (open_tables > 0) {
-                    ImGui::EndTable();
-                    --open_tables;
-                }
+                pop_scope(ScopeKind::Table);
                 break;
 
             case CmdOp::TableSetupColumn: {
@@ -1416,23 +1611,20 @@ uint32_t OverlayRuntime::replay_command_buffer(
 
             case CmdOp::BeginGroup:
                 ImGui::BeginGroup();
-                ++open_groups;
+                push_scope(ScopeKind::Group);
                 break;
             case CmdOp::EndGroup:
-                if (open_groups > 0) {
-                    ImGui::EndGroup();
-                    --open_groups;
-                }
+                pop_scope(ScopeKind::Group);
                 break;
 
             case CmdOp::BeginPopupModal: {
                 uint32_t skip_to = 0, id = 0, pflags = 0;
                 uint8_t open_now = 0;
                 if (!r.read(skip_to) || !r.read(id) || !r.read(pflags) || !r.read(open_now) || !r.read_str(s1)) goto done;
-                if (open_now) ImGui::OpenPopup(s1.c_str());
+                if (open_now && fresh_frame) ImGui::OpenPopup(s1.c_str());
                 bool open = true;
                 if (ImGui::BeginPopupModal(s1.c_str(), &open, static_cast<ImGuiWindowFlags>(pflags))) {
-                    ++open_popups;
+                    push_scope(ScopeKind::Popup);
                     if (!open) {
                         ImGui::CloseCurrentPopup();
                         push_event(EvtKind::WindowClosed, 0, id);
@@ -1443,10 +1635,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 break;
             }
             case CmdOp::EndPopup:
-                if (open_popups > 0) {
-                    ImGui::EndPopup();
-                    --open_popups;
-                }
+                pop_scope(ScopeKind::Popup);
                 break;
             case CmdOp::CloseCurrentPopup:
                 if (open_popups > 0) ImGui::CloseCurrentPopup();
@@ -1456,31 +1645,25 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint32_t skip_to = 0;
                 if (!r.read(skip_to)) goto done;
                 if (ImGui::BeginItemTooltip()) {
-                    ++open_tooltips;
+                    push_scope(ScopeKind::Tooltip);
                 } else if (!r.jump(skip_to)) {
                     goto done;
                 }
                 break;
             }
             case CmdOp::EndTooltip:
-                if (open_tooltips > 0) {
-                    ImGui::EndTooltip();
-                    --open_tooltips;
-                }
+                pop_scope(ScopeKind::Tooltip);
                 break;
 
             case CmdOp::BeginDisabled: {
                 uint8_t dis = 0;
                 if (!r.read(dis)) goto done;
                 ImGui::BeginDisabled(dis != 0);
-                ++open_disabled;
+                push_scope(ScopeKind::Disabled);
                 break;
             }
             case CmdOp::EndDisabled:
-                if (open_disabled > 0) {
-                    ImGui::EndDisabled();
-                    --open_disabled;
-                }
+                pop_scope(ScopeKind::Disabled);
                 break;
 
             case CmdOp::SameLine: {
@@ -1521,14 +1704,11 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint32_t id = 0;
                 if (!r.read(id)) goto done;
                 ImGui::PushID(static_cast<int>(id));
-                ++pushed_ids;
+                push_scope(ScopeKind::Id);
                 break;
             }
             case CmdOp::PopId:
-                if (pushed_ids > 0) {
-                    ImGui::PopID();
-                    --pushed_ids;
-                }
+                pop_scope(ScopeKind::Id);
                 break;
             case CmdOp::PushStyleColor: {
                 int32_t idx = 0;
@@ -1536,18 +1716,15 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (!r.read(idx) || !r.read(abgr)) goto done;
                 if (idx >= 0 && idx < ImGuiCol_COUNT) {
                     ImGui::PushStyleColor(idx, abgr);
-                    ++pushed_colors;
+                    push_scope(ScopeKind::Color);
                 }
                 break;
             }
             case CmdOp::PopStyleColor: {
                 int32_t cnt = 1;
                 if (!r.read(cnt)) goto done;
-                cnt = std::clamp(cnt, 0, pushed_colors);
-                if (cnt > 0) {
-                    ImGui::PopStyleColor(cnt);
-                    pushed_colors -= cnt;
-                }
+                cnt = std::clamp<int32_t>(cnt, 0, static_cast<int32_t>(scopes.size()));
+                for (int32_t i = 0; i < cnt; ++i) pop_scope(ScopeKind::Color);
                 break;
             }
             case CmdOp::PushStyleVarFloat: {
@@ -1556,7 +1733,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (!r.read(idx) || !r.read(val)) goto done;
                 if (idx >= 0 && idx < ImGuiStyleVar_COUNT) {
                     ImGui::PushStyleVar(idx, val);
-                    ++pushed_vars;
+                    push_scope(ScopeKind::Var);
                 }
                 break;
             }
@@ -1566,18 +1743,15 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (!r.read(idx) || !r.read(x) || !r.read(y)) goto done;
                 if (idx >= 0 && idx < ImGuiStyleVar_COUNT) {
                     ImGui::PushStyleVar(idx, ImVec2(x, y));
-                    ++pushed_vars;
+                    push_scope(ScopeKind::Var);
                 }
                 break;
             }
             case CmdOp::PopStyleVar: {
                 int32_t cnt = 1;
                 if (!r.read(cnt)) goto done;
-                cnt = std::clamp(cnt, 0, pushed_vars);
-                if (cnt > 0) {
-                    ImGui::PopStyleVar(cnt);
-                    pushed_vars -= cnt;
-                }
+                cnt = std::clamp<int32_t>(cnt, 0, static_cast<int32_t>(scopes.size()));
+                for (int32_t i = 0; i < cnt; ++i) pop_scope(ScopeKind::Var);
                 break;
             }
             case CmdOp::SetCursorPosX: {
@@ -1700,17 +1874,38 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (max_len == 0) max_len = 256;
                 if (max_len > 16384) max_len = 16384;
 
+                const size_t fixed_cap = static_cast<size_t>(max_len) + 1u;
                 auto& buf = input_text_buffers_[id];
                 const bool is_active = (active_input_widget_id_ == id);
-                if (buf.empty() || force_set != 0 || !is_active) {
-                    const size_t copy_len = std::min<size_t>(s3.size(), max_len);
-                    buf.assign(std::max<size_t>(copy_len + 1, 64), '\0');
+                const bool do_force = (force_set != 0 && fresh_frame);
+                size_t copy_len = 0;
+                if (buf.empty() || do_force || !is_active) {
+                    copy_len = utf8_clamp_len(s3, max_len);
+                    if (buf.size() != fixed_cap) {
+                        buf.assign(fixed_cap, '\0');
+                    }
                     if (copy_len > 0) std::memcpy(buf.data(), s3.data(), copy_len);
                     buf[copy_len] = '\0';
+                } else if (buf.size() != fixed_cap) {
+                    const void* nul = std::memchr(buf.data(), '\0', buf.size());
+                    size_t existing = nul ? static_cast<size_t>(static_cast<const char*>(nul) - buf.data()) : buf.size();
+                    existing = std::min<size_t>(existing, max_len);
+                    buf.resize(fixed_cap, '\0');
+                    buf[existing] = '\0';
                 }
 
-                InputTextCbState cb_state{this, id, &buf, max_len};
-                const auto final_flags = static_cast<ImGuiInputTextFlags>(iflags) | ImGuiInputTextFlags_CallbackResize;
+                // Fixed pre-sized buffer: strip CallbackResize so ImGui enforces max_len strictly without overflow.
+                auto final_flags = static_cast<ImGuiInputTextFlags>(iflags) &
+                    ~(ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackAlways);
+                InputTextCbState cb_state{};
+                cb_state.runtime = this;
+                cb_state.widget_id = id;
+                if (do_force && is_active) {
+                    cb_state.force_text = buf.data();
+                    cb_state.force_text_len = static_cast<int>(copy_len);
+                    cb_state.apply_force = true;
+                    final_flags |= ImGuiInputTextFlags_CallbackAlways;
+                }
                 const bool has_enter = (final_flags & ImGuiInputTextFlags_EnterReturnsTrue) != 0;
                 const bool ret = s2.empty()
                     ? ImGui::InputText(s1.c_str(), buf.data(), buf.size(), final_flags, input_text_callback, &cb_state)
@@ -1718,15 +1913,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
 
                 if (ImGui::IsItemActive()) {
                     active_input_widget_id_ = id;
+                    active_input_seen = true;
                 } else if (active_input_widget_id_ == id) {
                     active_input_widget_id_ = 0;
                 }
 
-                const size_t cur_len = strnlen(buf.data(), buf.size());
+                const void* nul = std::memchr(buf.data(), '\0', buf.size());
+                const size_t cur_len = nul ? static_cast<size_t>(static_cast<const char*>(nul) - buf.data()) : (buf.size() - 1u);
                 const uint16_t emit_len = static_cast<uint16_t>(std::min<size_t>(cur_len, 0xFFFFu));
                 if (has_enter && ret) {
                     push_event(EvtKind::TextSubmit, 0, id, buf.data(), emit_len);
-                } else if (ImGui::IsItemEdited()) {
+                } else if (ImGui::IsItemEdited() && !cb_state.applied_force) {
                     push_event(EvtKind::TextChanged, 0, id, buf.data(), emit_len);
                 }
                 break;
@@ -1806,11 +2003,13 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 ImVec2 avail = ImGui::GetContentRegionAvail();
                 if (w <= 0.0f) w = std::max(1.0f, avail.x + w);
                 if (h <= 0.0f) h = std::max(1.0f, avail.y + h);
-                canvas_origin = ImGui::GetCursorScreenPos();
-                const ImVec2 p1(canvas_origin.x + w, canvas_origin.y + h);
-                canvas_dl = ImGui::GetWindowDrawList();
-                canvas_dl->AddRectFilled(canvas_origin, p1, bg);
-                canvas_dl->PushClipRect(canvas_origin, p1, true);
+                const ImVec2 origin = ImGui::GetCursorScreenPos();
+                const ImVec2 p1(origin.x + w, origin.y + h);
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(origin, p1, bg);
+                dl->PushClipRect(origin, p1, true);
+                canvas_stack.push_back(CanvasScope{dl, origin});
+                push_scope(ScopeKind::Canvas);
 
                 char cid[32];
                 std::snprintf(cid, sizeof(cid), "##cv_%u", id);
@@ -1823,26 +2022,32 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 const ImGuiIO& io = ImGui::GetIO();
                 const float wheel = hovered ? io.MouseWheel : 0.0f;
                 const ImVec2 delta = dragging ? io.MouseDelta : ImVec2(0.0f, 0.0f);
-                if (hovered || dragging || lclick || rclick || std::fabs(wheel) > 0.001f) {
+                const uint64_t size_key =
+                    (static_cast<uint64_t>(static_cast<uint32_t>(std::max(1L, std::lround(w)))) << 32) |
+                    static_cast<uint64_t>(static_cast<uint32_t>(std::max(1L, std::lround(h))));
+                auto cs_it = canvas_sizes_.find(id);
+                const bool size_changed = (cs_it == canvas_sizes_.end() || cs_it->second != size_key);
+                if (size_changed) canvas_sizes_[id] = size_key;
+
+                if (size_changed || hovered || dragging || lclick || rclick || std::fabs(wheel) > 0.001f) {
                     struct CanvasEvt {
                         float mx, my, dx, dy, wheel, cw, ch;
                         uint8_t hovered, lclick, rclick, dragging;
                     } ce{
-                        io.MousePos.x - canvas_origin.x,
-                        io.MousePos.y - canvas_origin.y,
+                        io.MousePos.x - origin.x,
+                        io.MousePos.y - origin.y,
                         delta.x,
                         delta.y,
                         wheel,
                         w,
                         h,
-                        hovered ? 1u : 0u,
-                        lclick ? 1u : 0u,
-                        rclick ? 1u : 0u,
-                        dragging ? 1u : 0u,
+                        static_cast<uint8_t>(hovered ? 1 : 0),
+                        static_cast<uint8_t>(lclick ? 1 : 0),
+                        static_cast<uint8_t>(rclick ? 1 : 0),
+                        static_cast<uint8_t>(dragging ? 1 : 0),
                     };
                     push_event(EvtKind::CanvasInput, 0, id, &ce, static_cast<uint16_t>(sizeof(ce)));
                 }
-                in_canvas = true;
                 (void)skip_to;
                 break;
             }
@@ -1851,13 +2056,14 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float x0 = 0, y0 = 0, x1 = 0, y1 = 0, u0 = 0, v0 = 0, u1 = 1, v1 = 1;
                 if (!r.read(tid) || !r.read(x0) || !r.read(y0) || !r.read(x1) || !r.read(y1) ||
                     !r.read(u0) || !r.read(v0) || !r.read(u1) || !r.read(v1) || !r.read(tint)) goto done;
-                if (in_canvas && canvas_dl) {
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
                     const uint64_t handle = resolve_texture ? resolve_texture(tid) : 0ull;
                     if (handle != 0ull) {
-                        canvas_dl->AddImage(
+                        cv.dl->AddImage(
                             ImTextureRef(static_cast<ImTextureID>(handle)),
-                            ImVec2(canvas_origin.x + x0, canvas_origin.y + y0),
-                            ImVec2(canvas_origin.x + x1, canvas_origin.y + y1),
+                            ImVec2(cv.origin.x + x0, cv.origin.y + y0),
+                            ImVec2(cv.origin.x + x1, cv.origin.y + y1),
                             ImVec2(u0, v0), ImVec2(u1, v1), tint);
                     }
                 }
@@ -1867,10 +2073,11 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float x0 = 0, y0 = 0, x1 = 0, y1 = 0, th = 1.0f;
                 uint32_t col = 0xFFFFFFFFu;
                 if (!r.read(x0) || !r.read(y0) || !r.read(x1) || !r.read(y1) || !r.read(col) || !r.read(th)) goto done;
-                if (in_canvas && canvas_dl) {
-                    canvas_dl->AddLine(
-                        ImVec2(canvas_origin.x + x0, canvas_origin.y + y0),
-                        ImVec2(canvas_origin.x + x1, canvas_origin.y + y1), col, th);
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    cv.dl->AddLine(
+                        ImVec2(cv.origin.x + x0, cv.origin.y + y0),
+                        ImVec2(cv.origin.x + x1, cv.origin.y + y1), col, th);
                 }
                 break;
             }
@@ -1879,11 +2086,12 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint32_t col = 0xFFFFFFFFu;
                 uint8_t filled = 0;
                 if (!r.read(x0) || !r.read(y0) || !r.read(x1) || !r.read(y1) || !r.read(col) || !r.read(filled) || !r.read(th)) goto done;
-                if (in_canvas && canvas_dl) {
-                    const ImVec2 a(canvas_origin.x + x0, canvas_origin.y + y0);
-                    const ImVec2 b(canvas_origin.x + x1, canvas_origin.y + y1);
-                    if (filled) canvas_dl->AddRectFilled(a, b, col);
-                    else canvas_dl->AddRect(a, b, col, 0.0f, 0, th);
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    const ImVec2 a(cv.origin.x + x0, cv.origin.y + y0);
+                    const ImVec2 b(cv.origin.x + x1, cv.origin.y + y1);
+                    if (filled) cv.dl->AddRectFilled(a, b, col);
+                    else cv.dl->AddRect(a, b, col, 0.0f, 0, th);
                 }
                 break;
             }
@@ -1892,10 +2100,11 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint32_t col = 0xFFFFFFFFu;
                 uint8_t filled = 0;
                 if (!r.read(cx) || !r.read(cy) || !r.read(rad) || !r.read(col) || !r.read(filled) || !r.read(th)) goto done;
-                if (in_canvas && canvas_dl) {
-                    const ImVec2 c(canvas_origin.x + cx, canvas_origin.y + cy);
-                    if (filled) canvas_dl->AddCircleFilled(c, rad, col);
-                    else canvas_dl->AddCircle(c, rad, col, 0, th);
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    const ImVec2 c(cv.origin.x + cx, cv.origin.y + cy);
+                    if (filled) cv.dl->AddCircleFilled(c, rad, col);
+                    else cv.dl->AddCircle(c, rad, col, 0, th);
                 }
                 break;
             }
@@ -1905,12 +2114,13 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint8_t filled = 1;
                 if (!r.read(x0) || !r.read(y0) || !r.read(x1) || !r.read(y1) || !r.read(x2) || !r.read(y2) ||
                     !r.read(col) || !r.read(filled)) goto done;
-                if (in_canvas && canvas_dl) {
-                    const ImVec2 a(canvas_origin.x + x0, canvas_origin.y + y0);
-                    const ImVec2 b(canvas_origin.x + x1, canvas_origin.y + y1);
-                    const ImVec2 c(canvas_origin.x + x2, canvas_origin.y + y2);
-                    if (filled) canvas_dl->AddTriangleFilled(a, b, c, col);
-                    else canvas_dl->AddTriangle(a, b, c, col, 1.5f);
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    const ImVec2 a(cv.origin.x + x0, cv.origin.y + y0);
+                    const ImVec2 b(cv.origin.x + x1, cv.origin.y + y1);
+                    const ImVec2 c(cv.origin.x + x2, cv.origin.y + y2);
+                    if (filled) cv.dl->AddTriangleFilled(a, b, c, col);
+                    else cv.dl->AddTriangle(a, b, c, col, 1.5f);
                 }
                 break;
             }
@@ -1918,17 +2128,14 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float x = 0, y = 0;
                 uint32_t col = 0xFFFFFFFFu;
                 if (!r.read(x) || !r.read(y) || !r.read(col) || !r.read_str(s1)) goto done;
-                if (in_canvas && canvas_dl) {
-                    canvas_dl->AddText(ImVec2(canvas_origin.x + x, canvas_origin.y + y), col, s1.data(), s1.data() + s1.size());
+                if (!canvas_stack.empty() && canvas_stack.back().dl) {
+                    const auto& cv = canvas_stack.back();
+                    cv.dl->AddText(ImVec2(cv.origin.x + x, cv.origin.y + y), col, s1.data(), s1.data() + s1.size());
                 }
                 break;
             }
             case CmdOp::EndCanvas:
-                if (in_canvas && canvas_dl) {
-                    canvas_dl->PopClipRect();
-                    in_canvas = false;
-                    canvas_dl = nullptr;
-                }
+                pop_scope(ScopeKind::Canvas);
                 break;
 
             case CmdOp::BeginPlot: {
@@ -1945,7 +2152,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
                     if (ymax > ymin) {
                         ImPlot::SetupAxisLimits(ImAxis_Y1, ymin, ymax, auto_fit ? ImPlotCond_Once : ImPlotCond_Always);
                     }
-                    ++open_plots;
+                    push_scope(ScopeKind::Plot);
                 } else if (!r.jump(skip_to)) {
                     goto done;
                 }
@@ -2011,10 +2218,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 break;
             }
             case CmdOp::EndPlot:
-                if (open_plots > 0) {
-                    ImPlot::EndPlot();
-                    --open_plots;
-                }
+                pop_scope(ScopeKind::Plot);
                 break;
 
             default:
@@ -2023,20 +2227,13 @@ uint32_t OverlayRuntime::replay_command_buffer(
     }
 
 done:
-    if (in_canvas && canvas_dl) canvas_dl->PopClipRect();
-    while (open_plots-- > 0) ImPlot::EndPlot();
-    while (open_disabled-- > 0) ImGui::EndDisabled();
-    while (open_tooltips-- > 0) ImGui::EndTooltip();
-    while (open_popups-- > 0) ImGui::EndPopup();
-    while (open_groups-- > 0) ImGui::EndGroup();
-    while (open_tables-- > 0) ImGui::EndTable();
-    while (open_tab_items-- > 0) ImGui::EndTabItem();
-    while (open_tab_bars-- > 0) ImGui::EndTabBar();
-    while (pushed_vars-- > 0) ImGui::PopStyleVar();
-    while (pushed_colors-- > 0) ImGui::PopStyleColor();
-    while (pushed_ids-- > 0) ImGui::PopID();
-    while (open_children-- > 0) ImGui::EndChild();
-    while (open_windows-- > 0) ImGui::End();
+    if (!active_input_seen) {
+        active_input_widget_id_ = 0;
+    }
+    while (!scopes.empty()) {
+        close_scope(static_cast<ScopeKind>(scopes.back()));
+        scopes.pop_back();
+    }
     return executed;
 }
 
@@ -2046,15 +2243,25 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
     auto* hwnd = static_cast<HWND>(hwnd_ptr);
     if (!hwnd || !IsWindow(hwnd)) return;
     std::lock_guard<std::mutex> lock(g_wndproc_mutex);
-    if (g_subclassed_hwnd == hwnd && g_original_wndproc != nullptr) return;
-    if (g_subclassed_hwnd != nullptr && g_original_wndproc != nullptr && IsWindow(g_subclassed_hwnd)) {
-        SetWindowLongPtrW(g_subclassed_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_original_wndproc));
+    if (g_subclassed_wndprocs.find(hwnd) != g_subclassed_wndprocs.end()) {
+        hwnd_.store(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)), std::memory_order_release);
+        return;
+    }
+    // Unhook any older window only if our WndProc is still at the top of its chain.
+    for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
+        if (!IsWindow(it->first)) {
+            it = g_subclassed_wndprocs.erase(it);
+        } else if (GetWindowLongPtrW(it->first, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(overlay_wndproc)) {
+            SetWindowLongPtrW(it->first, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second));
+            it = g_subclassed_wndprocs.erase(it);
+        } else {
+            ++it;
+        }
     }
     auto* prev = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(overlay_wndproc)));
-    if (prev) {
-        g_subclassed_hwnd = hwnd;
-        g_original_wndproc = prev;
+    if (prev && prev != overlay_wndproc) {
+        g_subclassed_wndprocs.emplace(hwnd, prev);
         hwnd_.store(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)), std::memory_order_release);
         logger_logf("INFO", "[OVERLAY] Subclassed game window HWND=0x%llX",
                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hwnd)));
@@ -2063,11 +2270,17 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
 
 void OverlayRuntime::detach_window() {
     std::lock_guard<std::mutex> lock(g_wndproc_mutex);
-    if (g_subclassed_hwnd != nullptr && g_original_wndproc != nullptr && IsWindow(g_subclassed_hwnd)) {
-        SetWindowLongPtrW(g_subclassed_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_original_wndproc));
+    for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
+        if (!IsWindow(it->first)) {
+            it = g_subclassed_wndprocs.erase(it);
+        } else if (GetWindowLongPtrW(it->first, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(overlay_wndproc)) {
+            SetWindowLongPtrW(it->first, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second));
+            it = g_subclassed_wndprocs.erase(it);
+        } else {
+            // Keep chain entry when a third-party overlay subclass sits above ours.
+            ++it;
+        }
     }
-    g_subclassed_hwnd = nullptr;
-    g_original_wndproc = nullptr;
 }
 
 void OverlayRuntime::handle_window_ctl_message(void* hwnd_ptr) {

@@ -42,6 +42,7 @@ struct InputEvent {
         Key,
         Char,
         FocusLost,
+        FocusGained,
     };
     Kind     kind = Kind::MousePos;
     int32_t  code = 0;
@@ -115,6 +116,8 @@ public:
 
     // Hotkey & input routing state
     bool is_enabled() const noexcept { return enabled_.load(std::memory_order_acquire); }
+    bool should_stop_hook_thread() const noexcept { return stop_hook_thread_.load(std::memory_order_acquire); }
+    int32_t mouse_cursor() const noexcept { return mouse_cursor_.load(std::memory_order_relaxed); }
     bool is_visible() const noexcept { return visible_.load(std::memory_order_acquire); }
     bool is_input_active() const noexcept {
         return enabled_.load(std::memory_order_acquire) &&
@@ -150,6 +153,7 @@ private:
     uint32_t replay_command_buffer(
         const uint8_t* data,
         size_t         len,
+        bool           fresh_frame,
         const TextureLookupFn& resolve_texture);
 
     // Atomics readable lock-free on WndProc / render / game threads
@@ -176,12 +180,14 @@ private:
     std::atomic<uint64_t> rendered_frames_{0};
     std::atomic<uint64_t> hwnd_{0};
     std::atomic<uint32_t> dropped_events_{0};
+    std::atomic<int32_t>  mouse_cursor_{0};
     std::atomic<bool>     stop_hook_thread_{false};
 
     mutable std::mutex    cmd_mutex_;
     std::vector<uint8_t>  submitted_cmds_;
     std::vector<uint8_t>  render_cmds_;
     uint64_t              submitted_seq_ = 0;
+    uint64_t              last_replayed_seq_ = UINT64_MAX;
 
     mutable std::mutex    evt_mutex_;
     std::vector<uint8_t>  event_buf_;
@@ -224,8 +230,21 @@ private:
     ImPlotContext*        implot_ctx_ = nullptr;
     float                 applied_scale_ = 0.0f;
     bool                  applied_opaque_bg_ = true;
+    std::string           render_ini_path_;
     std::unordered_map<uint32_t, std::string> input_text_buffers_;
+    std::unordered_map<uint32_t, uint64_t>    canvas_sizes_;
     uint32_t                                  active_input_widget_id_ = 0;
+
+    // Reusable render-thread replay scratch buffers (avoid per-frame heap churn).
+    std::string              replay_s1_;
+    std::string              replay_s2_;
+    std::string              replay_s3_;
+    std::vector<uint16_t>    replay_vks_;
+    std::vector<std::string> replay_combo_items_;
+    std::vector<const char*> replay_combo_ptrs_;
+    std::vector<float>       replay_plot_xs_;
+    std::vector<float>       replay_plot_ys_;
+    std::vector<uint8_t>     replay_scopes_;
 
     // Background hook discovery thread handle (Win32)
     void*                 hook_thread_ = nullptr;

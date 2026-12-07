@@ -1240,8 +1240,8 @@ public interface IOverlayDraw
 | `bool Checkbox(string label, ref bool value)` | Draws a toggle checkbox; updates `value` and returns `true` when toggled. |
 | `bool Selectable(string label, bool selected = false, OverlaySelectableFlags flags = OverlaySelectableFlags.None, float width = 0f, float height = 0f)` | Draws a selectable row/button; returns `true` on left-click. |
 | `OverlayInputTextResult InputText(string label, ref string value, string? hint = null, int maxLength = 512, OverlayInputTextFlags flags = OverlayInputTextFlags.None, bool forceSetBuffer = false)` | Draws an editable UTF-8 text input with native zero-lag editing, Tab completion, and Up/Down history. |
-| `bool SliderFloat(string label, ref float value, float min, float max, string format = "%.2f")` | Draws a floating-point slider. |
-| `bool SliderInt(string label, ref int value, int min, int max, string format = "%d")` | Draws an integer slider. |
+| `bool SliderFloat(string label, ref float value, float min, float max, string format = "%.2f")` | Draws a floating-point slider. `format` is passed to Dear ImGui as a C `printf` format string; pass only trusted literal format strings. |
+| `bool SliderInt(string label, ref int value, int min, int max, string format = "%d")` | Draws an integer slider. `format` is passed to Dear ImGui as a C `printf` format string; pass only trusted literal format strings. |
 | `bool InputInt(string label, ref int value, int step = 1)` | Draws a numeric integer input with +/- step buttons. |
 | `bool Combo(string label, ref int selectedIndex, IReadOnlyList<string> items)` | Draws a dropdown combo box. |
 | `void Image(OverlayTextureHandle texture, float width, float height, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws an uploaded dynamic RGBA32 texture. |

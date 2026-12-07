@@ -816,7 +816,6 @@ public struct NmLifePools
     public uint Reserved2;
 }
 
-/// <summary>
 /// <summary>Matches <c>nm_overlay_state_t</c> (64 bytes, zero hidden padding; ABI 0.8.0).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct NmOverlayState

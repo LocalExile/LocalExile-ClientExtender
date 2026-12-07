@@ -4,6 +4,16 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-07
+
+### Added
+- **C ABI `0.8.0` (`NM_ABI_VERSION = 0x00000800`, `162` slots `0..161`, `1304 B` `NmAbiTable`, `12` `nm_overlay_*` PE exports):**
+  - Vendored **Dear ImGui `1.92.9b`** (with embedded scalable `ProggyForever` vector font), **ImPlot `1.1 WIP`**, and Khronos **Vulkan-Headers `v1.4.304`**.
+  - Added `LOV1` binary command-stream overlay runtime (`OverlayRuntime`) with strict bounds-checked reader, LIFO scope unwinding, fixed-capacity UTF-8-safe `InputText`, dynamic RGBA texture queue, and chain-aware Win32 `WndProc` input routing (hotkey rebind, passthrough keys, raw input mouse-up pass-through, cursor shape, and capture pairing).
+  - Added **DX12** (with Agility SDK private `D3D12Core.dll` queue discovery, strong COM queue refs, HDR screenshot decode, and confirmed fence waits) and **Vulkan** (PE export-table hooks with restore/DLL pin, per-device dispatch, per-swapchain-image present semaphores, screenshot semaphore chaining, and deferred buffer teardown on timeout) rendering backends.
+  - Added managed SDK `IOverlayService`, `IOverlayDraw`, and shared `RegisterTab` Mod-Tab Hub with per-renderer fault/stack rollback, ghost-frame clearing, `CanvasInput` coalescing, and `###` UTF-8 ID hashing.
+  - Added opt-in loopback HTTP/JSON playtest control plane (`LECE_CTL_PORT`, default `0` = disabled) with CSPRNG bearer token, `Origin`/`Sec-Fetch-Site`/`Host` checks, header-first auth validation, game-thread marshaling, and sandboxed `<tokenDir>/screenshots/*.png` output.
+
 ## [1.4.1] - 2026-12-07
 
 ### Fixed

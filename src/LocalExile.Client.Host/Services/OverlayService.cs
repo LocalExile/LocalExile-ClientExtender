@@ -13,7 +13,15 @@ namespace LocalExile.Client.Host.Services;
 public sealed class OverlayService : IOverlayService, IDisposable
 {
     internal const uint CmdMagic = 0x31564F4Cu; // 'LOV1'
+    internal const int MaxFrameBytes = 4 * 1024 * 1024;
     private const int MaxLogEntries = 4096;
+
+    private sealed class FrameOverflowException(long requestedBytes) : Exception
+    {
+        public long RequestedBytes { get; } = requestedBytes;
+    }
+
+    private readonly record struct WriterCheckpoint(int Pos, uint CmdCount, int SkipDepth, int IdDepth);
 
     private enum CmdOp : byte
     {
@@ -151,6 +159,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
     private ulong _nativeLogCursor;
     private long _logSeq;
     private int _controlPort;
+    private bool _lastSubmittedNonEmpty;
+    private bool _loggedOverflow;
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="OverlayService"/> bound to <paramref name="bridge"/>.</summary>
@@ -261,10 +271,49 @@ public sealed class OverlayService : IOverlayService, IDisposable
             Group = string.IsNullOrWhiteSpace(descriptor.Group) ? "MODS" : descriptor.Group.Trim().ToUpperInvariant(),
         };
 
+        Action<IOverlayDraw> guarded = ui =>
+        {
+            if (ui is not OverlayDrawWriter w)
+            {
+                onDraw(ui);
+                return;
+            }
+
+            WriterCheckpoint cp = w.Checkpoint();
+            try
+            {
+                onDraw(ui);
+                if (w.Overflowed)
+                {
+                    w.Rollback(cp);
+                    if (!_loggedOverflow)
+                    {
+                        _loggedOverflow = true;
+                        _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes; rolling back tab '{normalized.Id}'.");
+                    }
+                }
+                else if (w.SkipDepth != cp.SkipDepth || w.IdDepth != cp.IdDepth)
+                {
+                    _log("WARN", "overlay", $"Tab '{normalized.Id}' left unbalanced stacks (skip {w.SkipDepth - cp.SkipDepth}, id {w.IdDepth - cp.IdDepth}); rolling back tab.");
+                    w.Rollback(cp);
+                }
+            }
+            catch (FrameOverflowException)
+            {
+                w.Rollback(cp);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _log("ERROR", "overlay", $"Tab '{normalized.Id}' threw {ex.GetType().Name}: {ex.Message}");
+                w.Rollback(cp);
+            }
+        };
+
         lock (_gate)
         {
             _tabs.RemoveAll(t => string.Equals(t.Tab.Descriptor.Id, normalized.Id, StringComparison.OrdinalIgnoreCase));
-            _tabs.Add(new TabEntry(token, new OverlayRegisteredTab(normalized, onDraw)));
+            _tabs.Add(new TabEntry(token, new OverlayRegisteredTab(normalized, guarded)));
             RebuildSortedTabsLocked();
         }
 
@@ -408,15 +457,15 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
     private void DrainNativeLogs()
     {
-        string? chunk = _bridge.OverlayReadLogs(ref _nativeLogCursor);
-        if (string.IsNullOrEmpty(chunk))
-        {
-            return;
-        }
-
-        string[] lines = chunk.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         lock (_logGate)
         {
+            string? chunk = _bridge.OverlayReadLogs(ref _nativeLogCursor);
+            if (string.IsNullOrEmpty(chunk))
+            {
+                return;
+            }
+
+            string[] lines = chunk.Split('\n', StringSplitOptions.RemoveEmptyEntries);
             foreach (string raw in lines)
             {
                 string line = raw.TrimEnd('\r');
@@ -509,6 +558,12 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         if (snapshot.Length == 0)
         {
+            if (_lastSubmittedNonEmpty)
+            {
+                _bridge.OverlaySubmitFrame([], ++_frameSeq);
+                _lastSubmittedNonEmpty = false;
+            }
+
             return;
         }
 
@@ -524,22 +579,78 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 continue;
             }
 
+            WriterCheckpoint cp = _writer.Checkpoint();
             try
             {
                 _writer.PushId(entry.Id);
                 entry.OnDraw(_writer);
                 _writer.PopId();
-                drewAny = true;
+                if (_writer.Overflowed)
+                {
+                    _writer.Rollback(cp);
+                    if (!_loggedOverflow)
+                    {
+                        _loggedOverflow = true;
+                        _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes; dropping renderer '{entry.Id}'.");
+                    }
+                }
+                else if (_writer.SkipDepth != cp.SkipDepth || _writer.IdDepth != cp.IdDepth)
+                {
+                    _log("WARN", "overlay", $"Renderer '{entry.Id}' left unbalanced stacks (skip {_writer.SkipDepth - cp.SkipDepth}, id {_writer.IdDepth - cp.IdDepth}); rolling back.");
+                    _writer.Rollback(cp);
+                }
+                else if (_writer.CmdCount > cp.CmdCount + 2)
+                {
+                    drewAny = true;
+                }
+                else
+                {
+                    _writer.Rollback(cp);
+                }
+            }
+            catch (FrameOverflowException ex)
+            {
+                _writer.Rollback(cp);
+                if (!_loggedOverflow)
+                {
+                    _loggedOverflow = true;
+                    _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes ({ex.RequestedBytes}); dropping renderer '{entry.Id}'.");
+                }
             }
             catch (Exception ex)
             {
                 _log("ERROR", "overlay", $"Renderer '{entry.Id}' threw {ex.GetType().Name}: {ex.Message}");
-                _writer.UnwindToRoot();
+                _writer.Rollback(cp);
             }
         }
 
-        ReadOnlySpan<byte> payload = drewAny ? _writer.FinishFrame() : [];
-        _bridge.OverlaySubmitFrame(payload, ++_frameSeq);
+        if (drewAny)
+        {
+            ReadOnlySpan<byte> payload = _writer.FinishFrame();
+            if (_bridge.OverlaySubmitFrame(payload, ++_frameSeq))
+            {
+                _lastSubmittedNonEmpty = true;
+            }
+            else
+            {
+                if (!_loggedOverflow)
+                {
+                    _loggedOverflow = true;
+                    _log("ERROR", "overlay", $"Native overlay rejected frame ({payload.Length} bytes); clearing display.");
+                }
+
+                if (_lastSubmittedNonEmpty)
+                {
+                    _bridge.OverlaySubmitFrame([], ++_frameSeq);
+                    _lastSubmittedNonEmpty = false;
+                }
+            }
+        }
+        else if (_lastSubmittedNonEmpty)
+        {
+            _bridge.OverlaySubmitFrame([], ++_frameSeq);
+            _lastSubmittedNonEmpty = false;
+        }
     }
 
     private void PollAndDispatchEvents()
@@ -571,7 +682,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             switch (kind)
             {
                 case EvtKind.Click:
-                    _events.Clicks[widgetId] = flags;
+                    _events.Clicks[widgetId] = (byte)(_events.Clicks.GetValueOrDefault(widgetId) | flags);
                     break;
                 case EvtKind.Bool when plen >= 1:
                     _events.Bools[widgetId] = p[0] != 0;
@@ -604,7 +715,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
                     _events.CollapsingStates[widgetId] = p[0] != 0;
                     break;
                 case EvtKind.CanvasInput when plen >= 32:
-                    _events.CanvasInputs[widgetId] = new OverlayCanvasInput(
+                {
+                    var incoming = new OverlayCanvasInput(
                         MouseX: BinaryPrimitives.ReadSingleLittleEndian(p.Slice(0, 4)),
                         MouseY: BinaryPrimitives.ReadSingleLittleEndian(p.Slice(4, 4)),
                         DragDeltaX: BinaryPrimitives.ReadSingleLittleEndian(p.Slice(8, 4)),
@@ -616,7 +728,22 @@ public sealed class OverlayService : IOverlayService, IDisposable
                         LeftClicked: p[29] != 0,
                         RightClicked: p[30] != 0,
                         IsDragging: p[31] != 0);
+                    if (_events.CanvasInputs.TryGetValue(widgetId, out OverlayCanvasInput prev))
+                    {
+                        incoming = incoming with
+                        {
+                            DragDeltaX = prev.DragDeltaX + incoming.DragDeltaX,
+                            DragDeltaY = prev.DragDeltaY + incoming.DragDeltaY,
+                            Wheel = prev.Wheel + incoming.Wheel,
+                            LeftClicked = prev.LeftClicked || incoming.LeftClicked,
+                            RightClicked = prev.RightClicked || incoming.RightClicked,
+                            IsDragging = prev.IsDragging || incoming.IsDragging,
+                        };
+                    }
+
+                    _events.CanvasInputs[widgetId] = incoming;
                     break;
+                }
                 case EvtKind.VisibilityChanged when plen >= 1:
                     bool vis = p[0] != 0;
                     SafeInvoke(() => VisibilityChanged?.Invoke(vis));
@@ -744,6 +871,23 @@ public sealed class OverlayService : IOverlayService, IDisposable
         }
     }
 
+    internal static byte[] BuildSingleWindowFrameForTest(string title, string text)
+    {
+        var w = new OverlayDrawWriter();
+        w.BeginFrame(OverlayState.Empty, new FrameEventMap());
+        w.BeginWindow(title);
+        w.Text(text);
+        w.EndWindow();
+        return w.FinishFrame().ToArray();
+    }
+
+    internal static uint ComputeWidgetIdForTest(string label)
+    {
+        var w = new OverlayDrawWriter();
+        w.BeginFrame(OverlayState.Empty, new FrameEventMap());
+        return w.HashId(label);
+    }
+
     private sealed class FrameEventMap
     {
         public readonly Dictionary<uint, byte> Clicks = [];
@@ -788,6 +932,28 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public OverlayState State => _state;
         public float Scale => _state.EffectiveScale > 0.01f ? _state.EffectiveScale : 1.0f;
+        public uint CmdCount => _cmdCount;
+        public int SkipDepth => _skipPatchStack.Count;
+        public int IdDepth => _idStack.Count;
+        public bool Overflowed { get; private set; }
+
+        public WriterCheckpoint Checkpoint() => new(_pos, _cmdCount, _skipPatchStack.Count, _idStack.Count);
+
+        public void Rollback(WriterCheckpoint cp)
+        {
+            _pos = cp.Pos;
+            _cmdCount = cp.CmdCount;
+            Overflowed = false;
+            while (_skipPatchStack.Count > cp.SkipDepth)
+            {
+                _skipPatchStack.Pop();
+            }
+
+            while (_idStack.Count > cp.IdDepth)
+            {
+                _idStack.Pop();
+            }
+        }
 
         public void BeginFrame(OverlayState state, FrameEventMap events)
         {
@@ -795,6 +961,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             _events = events;
             _pos = 0;
             _cmdCount = 0;
+            Overflowed = false;
             _skipPatchStack.Clear();
             _idStack.Clear();
             _idStack.Push(2166136261u); // FNV-1a offset basis
@@ -824,19 +991,31 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         private void Ensure(int extra)
         {
-            int needed = _pos + extra;
+            ArgumentOutOfRangeException.ThrowIfNegative(extra);
+            long needed = (long)_pos + extra;
             if (needed <= _buf.Length)
             {
                 return;
             }
 
-            int next = _buf.Length;
+            if (needed > MaxFrameBytes)
+            {
+                Overflowed = true;
+                throw new FrameOverflowException(needed);
+            }
+
+            long next = _buf.Length;
             while (next < needed)
             {
                 next *= 2;
             }
 
-            Array.Resize(ref _buf, next);
+            if (next > MaxFrameBytes)
+            {
+                next = MaxFrameBytes;
+            }
+
+            Array.Resize(ref _buf, (int)next);
         }
 
         private void WriteHdr(CmdOp op)
@@ -910,12 +1089,22 @@ public sealed class OverlayService : IOverlayService, IDisposable
             }
         }
 
-        private uint HashId(string label)
+        internal uint HashId(string label)
         {
             uint h = _idStack.Count > 0 ? _idStack.Peek() : 2166136261u;
-            foreach (char ch in label)
+            if (string.IsNullOrEmpty(label))
             {
-                h ^= ch;
+                return h;
+            }
+
+            int triple = label.IndexOf("###", StringComparison.Ordinal);
+            ReadOnlySpan<char> slice = triple >= 0 ? label.AsSpan(triple) : label.AsSpan();
+            int byteCount = Encoding.UTF8.GetByteCount(slice);
+            Span<byte> utf8 = byteCount <= 256 ? stackalloc byte[byteCount] : new byte[byteCount];
+            Encoding.UTF8.GetBytes(slice, utf8);
+            foreach (byte b in utf8)
+            {
+                h ^= b;
                 h *= 16777619u;
             }
 
