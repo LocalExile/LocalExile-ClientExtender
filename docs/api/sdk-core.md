@@ -41,7 +41,7 @@ public static class SdkVersion
 
 | Member | Summary |
 |---|---|
-| `public const string Current = "1.3.0"` | The current semantic version string of the Client SDK. |
+| `public const string Current = "1.5.0"` | The current semantic version string of the Client SDK. |
 | `public const int ProtocolVersion = 1` | The current binary/envelope wire protocol version. |
 
 **Properties:**
@@ -195,6 +195,7 @@ public interface IGameServices
 | `IRulesetRegistry Rulesets { get; }` | Registry for registering custom per-area client rulesets (0x2c9/0x2ca). |
 | `IOpcodeRegistry Opcodes { get; }` | Registry for custom reserved network opcode handlers (0x2fc+). |
 | `IContentRegistry Content { get; }` | Registry for append-only content declarations (dat rows, item bases, world objects, overlays). |
+| `IOverlayService Overlay { get; }` | Generic Dear ImGui + ImPlot in-game overlay and shared Mod-Tab Hub service (SDK 1.5.0+). |
 
 **Events:**
 

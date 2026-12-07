@@ -13,13 +13,13 @@ namespace LocalExile.Client.Sdk;
 public static class SdkVersion
 {
     /// <summary>The current semantic version string of the Client SDK.</summary>
-    public const string Current = "1.4.1";
+    public const string Current = "1.5.0";
 
     /// <summary>The current binary/envelope wire protocol version.</summary>
     public const int ProtocolVersion = 1;
 
     /// <summary>The parsed major.minor.patch version of the Client SDK.</summary>
-    public static Version Parsed { get; } = new(1, 4, 1);
+    public static Version Parsed { get; } = new(1, 5, 0);
 
     /// <summary>
     /// Evaluates whether <see cref="Current"/> satisfies a simplified SemVer range string
@@ -511,6 +511,9 @@ public interface IGameServices
 
     /// <summary>Registry for append-only content declarations (dat rows, item bases, world objects, overlays).</summary>
     IContentRegistry Content { get; }
+
+    /// <summary>Generic Dear ImGui + ImPlot in-game overlay and shared Mod-Tab Hub service (SDK 1.5.0+).</summary>
+    IOverlayService Overlay => NullOverlayService.Instance;
 
     /// <summary>
     /// Raised once per game frame on the game thread with the elapsed frame delta in seconds.

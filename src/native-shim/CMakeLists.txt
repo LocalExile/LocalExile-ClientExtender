@@ -47,6 +47,39 @@ add_custom_command(
 )
 add_custom_target(generate_address_table DEPENDS "${ADDRESS_STAMP}")
 
+# Vendored MIT third-party Dear ImGui 1.92.9b + ImPlot (compiled with warnings disabled so LECE keeps /WX / -Werror).
+set(IMGUI_SOURCES
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/implot/implot.cpp
+    third_party/implot/implot_items.cpp
+)
+if(WIN32)
+    list(APPEND IMGUI_SOURCES
+        third_party/imgui/backends/imgui_impl_dx12.cpp
+        third_party/imgui/backends/imgui_impl_vulkan.cpp
+    )
+endif()
+
+add_library(lece_imgui STATIC ${IMGUI_SOURCES})
+set_target_properties(lece_imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(lece_imgui PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/implot
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan
+)
+if(WIN32)
+    target_compile_definitions(lece_imgui PUBLIC IMGUI_IMPL_VULKAN_NO_PROTOTYPES VK_NO_PROTOTYPES)
+    target_link_libraries(lece_imgui PUBLIC dxgi d3dcompiler)
+endif()
+if(MSVC)
+    target_compile_options(lece_imgui PRIVATE /W0 /EHa)
+else()
+    target_compile_options(lece_imgui PRIVATE -w)
+endif()
+
 set(SHIM_SOURCES
     src/address_table.cpp
     src/hook_engine.cpp
@@ -54,6 +87,9 @@ set(SHIM_SOURCES
     src/game_allocator.cpp
     src/frame_queue.cpp
     src/overlay_and_channels.cpp
+    src/overlay_runtime.cpp
+    src/overlay_dx12.cpp
+    src/overlay_vulkan.cpp
     src/live_audio.cpp
     src/live_engine_hooks.cpp
     src/phase1_services.cpp
@@ -71,13 +107,17 @@ endif()
 
 add_library(LocalExile.ClientHost SHARED ${SHIM_SOURCES})
 add_dependencies(LocalExile.ClientHost generate_address_table)
+target_link_libraries(LocalExile.ClientHost PRIVATE lece_imgui)
+if(MINGW)
+    target_link_libraries(LocalExile.ClientHost PRIVATE d3dcompiler)
+endif()
 target_include_directories(LocalExile.ClientHost
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_compile_definitions(LocalExile.ClientHost PRIVATE NATIVEMODS_SHIM_EXPORTS)
+target_compile_definitions(LocalExile.ClientHost PRIVATE NATIVEMODS_SHIM_EXPORTS NOMINMAX)
 
 if(WIN32)
     set_target_properties(LocalExile.ClientHost PROPERTIES
@@ -126,6 +166,9 @@ if(BUILD_TESTING)
             src/game_allocator.cpp
             src/frame_queue.cpp
             src/overlay_and_channels.cpp
+            src/overlay_runtime.cpp
+            src/overlay_dx12.cpp
+            src/overlay_vulkan.cpp
             src/live_audio.cpp
             src/live_engine_hooks.cpp
             src/phase1_services.cpp
@@ -138,7 +181,11 @@ if(BUILD_TESTING)
         )
         add_executable(nativemods_shim_tests tests/shim_tests.cpp ${SHIM_CORE_SOURCES})
         add_dependencies(nativemods_shim_tests generate_address_table)
-        target_compile_definitions(nativemods_shim_tests PRIVATE NATIVEMODS_SHIM_STATIC)
+        target_compile_definitions(nativemods_shim_tests PRIVATE NATIVEMODS_SHIM_STATIC NOMINMAX)
+        target_link_libraries(nativemods_shim_tests PRIVATE lece_imgui)
+        if(MINGW)
+            target_link_libraries(nativemods_shim_tests PRIVATE d3dcompiler)
+        endif()
     else()
         add_executable(nativemods_shim_tests tests/shim_tests.cpp)
         add_dependencies(nativemods_shim_tests generate_address_table)
@@ -149,7 +196,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     if(MSVC)
-        target_compile_options(nativemods_shim_tests PRIVATE /W4 /WX)
+        target_compile_options(nativemods_shim_tests PRIVATE /W4 /WX /wd4324)
     else()
         target_compile_options(nativemods_shim_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()

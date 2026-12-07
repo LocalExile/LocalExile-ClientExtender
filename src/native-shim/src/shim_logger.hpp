@@ -19,6 +19,14 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen = false)
 // Appends one timestamped line "[+<ms>ms] [<level>] <msg>\n" and flushes immediately.
 void logger_logf(const char* level, const char* fmt, ...);
 
+// Copies native shim log lines with seq > since_seq as UTF-8 '\n'-delimited bytes.
+// Always sets *out_next_seq (if non-null) to the highest sequence copied (or current head when empty).
+size_t logger_read_since(
+    uint64_t  since_seq,
+    char*     out_buf,
+    size_t    capacity,
+    uint64_t* out_next_seq);
+
 // Flushes and closes the active log handle.
 void logger_close();
 

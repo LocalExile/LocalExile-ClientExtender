@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
 
 #if defined(_WIN32)
@@ -148,8 +149,17 @@ private:
     size_t   buf_len_ = 0;
 };
 
+struct LogRingEntry {
+    uint64_t    seq = 0;
+    std::string line;
+};
+
 struct LoggerState {
+    static constexpr size_t kMaxRingEntries = 2048;
+
     std::mutex mutex;
+    uint64_t   next_seq = 1;
+    std::deque<LogRingEntry> ring;
 #if defined(_WIN32)
     HANDLE     file_handle = INVALID_HANDLE_VALUE;
     LARGE_INTEGER qpc_freq{};
@@ -282,20 +292,51 @@ void logger_logf(const char* level, const char* fmt, ...) {
 
     auto& st = log_state();
     std::lock_guard<std::mutex> lock(st.mutex);
+    const size_t safe_len = (static_cast<size_t>(n) < sizeof(line)) ? static_cast<size_t>(n) : (sizeof(line) - 1);
+    if (st.ring.size() >= LoggerState::kMaxRingEntries) {
+        st.ring.pop_front();
+    }
+    st.ring.push_back(LogRingEntry{st.next_seq++, std::string(line, safe_len)});
 #if defined(_WIN32)
     if (st.file_handle != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
-        const DWORD len = static_cast<DWORD>((static_cast<size_t>(n) < sizeof(line)) ? static_cast<size_t>(n) : (sizeof(line) - 1));
+        const DWORD len = static_cast<DWORD>(safe_len);
         // No FlushFileBuffers here: the OS cache keeps the line if the game crashes, and a disk flush on the
         // game thread cost tens of ms (a hitch every time a line was logged).
         WriteFile(st.file_handle, line, len, &written, nullptr);
     }
 #else
     if (st.file_ptr != nullptr) {
-        std::fwrite(line, 1, static_cast<size_t>(n), st.file_ptr);
+        std::fwrite(line, 1, safe_len, st.file_ptr);
         std::fflush(st.file_ptr);
     }
 #endif
+}
+
+size_t logger_read_since(
+    uint64_t  since_seq,
+    char*     out_buf,
+    size_t    capacity,
+    uint64_t* out_next_seq) {
+    auto& st = log_state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    uint64_t highest = since_seq;
+    size_t written = 0;
+    for (const auto& entry : st.ring) {
+        if (entry.seq <= since_seq) continue;
+        if (out_buf && capacity > 0) {
+            if (written + entry.line.size() > capacity) {
+                break;
+            }
+            std::memcpy(out_buf + written, entry.line.data(), entry.line.size());
+        }
+        written += entry.line.size();
+        highest = entry.seq;
+    }
+    if (out_next_seq) {
+        *out_next_seq = highest;
+    }
+    return written;
 }
 
 void logger_close() {

@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `60`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `85`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -33,6 +33,31 @@
 | [`GealInvocationResult`](#gealinvocationresult) | `record` | `LocalExile.Client.Sdk.Engine` | Outcome of invoking a GEAL built-in, object function, or object event. |
 | [`IScriptService`](#iscriptservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Interacts with the client's GEAL script VM (724 stock client built-ins plus any mod-registered built-ins). |
 | [`IChatService`](#ichatservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Provides access to client chat interceptors and C→S chat line transmission. |
+| [`OverlayBackend`](#overlaybackend) | `enum` | `LocalExile.Client.Sdk.Engine` | Active graphics API rendering backend hosting the LECE Dear ImGui overlay. |
+| [`OverlayWindowMode`](#overlaywindowmode) | `enum` | `LocalExile.Client.Sdk.Engine` | Game window layout action dispatched onto the client window thread. |
+| [`OverlayShortcut`](#overlayshortcut) | `enum` | `LocalExile.Client.Sdk.Engine` | Built-in keyboard shortcuts emitted while the overlay is open. |
+| [`OverlaySyntheticInputKind`](#overlaysyntheticinputkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Synthetic input action kind for opt-in loopback playtest control. |
+| [`OverlayCond`](#overlaycond) | `enum` | `LocalExile.Client.Sdk.Engine` | Condition flags matching Dear ImGui `ImGuiCond_` (1.92.9b). |
+| [`OverlayWindowFlags`](#overlaywindowflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Window behavior flags matching Dear ImGui `ImGuiWindowFlags_` (1.92.9b). |
+| [`OverlayChildFlags`](#overlaychildflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Child region flags matching Dear ImGui `ImGuiChildFlags_` (1.92.9b). |
+| [`OverlayInputTextFlags`](#overlayinputtextflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Text input flags matching Dear ImGui `ImGuiInputTextFlags_` (1.92.9b). |
+| [`OverlayTreeNodeFlags`](#overlaytreenodeflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Collapsing-header flags matching Dear ImGui `ImGuiTreeNodeFlags_` (1.92.9b). |
+| [`OverlaySelectableFlags`](#overlayselectableflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Selectable flags matching Dear ImGui `ImGuiSelectableFlags_` (1.92.9b). |
+| [`OverlayTabItemFlags`](#overlaytabitemflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Tab item flags matching Dear ImGui `ImGuiTabItemFlags_` (1.92.9b). |
+| [`OverlayTableFlags`](#overlaytableflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Table flags matching Dear ImGui `ImGuiTableFlags_` (1.92.9b). |
+| [`OverlayTableColumnFlags`](#overlaytablecolumnflags) | `enum` | `LocalExile.Client.Sdk.Engine` | Table column flags matching Dear ImGui `ImGuiTableColumnFlags_` (1.92.9b). |
+| [`OverlayColors`](#overlaycolors) | `class` | `LocalExile.Client.Sdk.Engine` | Semantic U5 ABGR packed colors matching Dear ImGui `IM_COL32(r, g, b, a)`. |
+| [`OverlayState`](#overlaystate) | `record` | `LocalExile.Client.Sdk.Engine` | Read-only snapshot of the native Dear ImGui overlay backend state. |
+| [`OverlayConfig`](#overlayconfig) | `record` | `LocalExile.Client.Sdk.Engine` | Host-level configuration applied to the native overlay backend. |
+| [`OverlayTextureHandle`](#overlaytexturehandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Opaque handle to a dynamic RGBA32 overlay texture uploaded to the GPU backend. |
+| [`OverlayTabDescriptor`](#overlaytabdescriptor) | `record` | `LocalExile.Client.Sdk.Engine` | Metadata describing a sidebar tab contributed by any LECE mod to the Mod-Tab Hub. |
+| [`OverlayRegisteredTab`](#overlayregisteredtab) | `record` | `LocalExile.Client.Sdk.Engine` | Registered tab descriptor paired with its fault-isolated draw callback. |
+| [`OverlayCanvasInput`](#overlaycanvasinput) | `record struct` | `LocalExile.Client.Sdk.Engine` | Mouse interaction report for an interactive clipped DrawList canvas. |
+| [`OverlayInputTextResult`](#overlayinputtextresult) | `record struct` | `LocalExile.Client.Sdk.Engine` | Interaction flags returned from `InputText`. |
+| [`OverlayLogEntry`](#overlaylogentry) | `record struct` | `LocalExile.Client.Sdk.Engine` | Single unified native or managed log entry exposed to overlay Log tabs and control plane. |
+| [`IOverlayDraw`](#ioverlaydraw) | `interface` | `LocalExile.Client.Sdk.Engine` | Thread-safe, ALC-safe immediate-mode Dear ImGui + ImPlot writer passed to client mods on the game thread. Encodes a validated binary command stream replayed natively on the DX12/Vulkan `Present` thread. |
+| [`IOverlayService`](#ioverlayservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Generic, mod-agnostic Dear ImGui + ImPlot in-game overlay host service exposed on `Overlay`. Supports both top-level overlay shells (`RegisterRenderer`) and zero-dependency mod tab contributions (`RegisterTab`) for the shared Mod-Tab Hub. |
+| [`NullOverlayService`](#nulloverlayservice) | `class` | `LocalExile.Client.Sdk.Engine` | No-op default `IOverlayService` used only as an interface fallback for external test stubs. |
 | [`IStackExtensionService`](#istackextensionservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Controls Phase 5 (`1.2.0`) extended 32-bit stack size deserialization (`Stack::Deserialise` opt-in `0xFFFF + u32` wire sentinel), optional millions (`1M`/`1.2M`) stack-count UI formatting, and sideband per-entity stack size overrides (`Stack + 0x18`). All mod-owned toggles and overrides are tracked in `ScopedGameServices` and automatically disabled on mod unload or server disconnect. |
 | [`StashKind`](#stashkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Target stash container kind for Ctrl+Click affinity routing (`StashControl + 0x580`). |
 | [`StashAffinityItemContext`](#stashaffinityitemcontext) | `record` | `LocalExile.Client.Sdk.Engine` | Context supplied to `IStashAffinityService` routers and stock affinity rules when evaluating a Ctrl+Click stash transfer (`ui.stash_get_affinity_targets` / `items.compute_affinity_bitset`). |
@@ -570,6 +595,770 @@ public interface IChatService
 |---|---|
 | `IDisposable RegisterInterceptor(Func<string, string, bool> interceptor)` | Registers an S→C chat interceptor invoked on the game thread with `(sender, text)`. Returning `true` suppresses the chat message from reaching PoE's chat panel. |
 | `void SendLine(string text)` | Sends a C→S `0x15` chat line or slash command to the server. |
+
+---
+
+### `OverlayBackend`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Active graphics API rendering backend hosting the LECE Dear ImGui overlay.
+
+```csharp
+public enum OverlayBackend
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No graphics backend has attached to a swapchain yet. |
+| `Dx12 = 1` | DirectX 12 (`IDXGISwapChain3` + `ID3D12CommandQueue`). |
+| `Vulkan = 2` | Vulkan (`vkQueuePresentKHR` via PE export-table redirect). |
+
+---
+
+### `OverlayWindowMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Game window layout action dispatched onto the client window thread.
+
+```csharp
+public enum OverlayWindowMode
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Restore = 0` | Restores the window style and rectangle saved before the last change. |
+| `Windowed = 1` | Switches to a normal resizable overlapped window of the requested client size. |
+| `Fullscreen = 2` | Switches to borderless fullscreen covering the nearest monitor. |
+| `Focus = 3` | Restores from minimized state and brings the client window to the foreground. |
+
+---
+
+### `OverlayShortcut`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Built-in keyboard shortcuts emitted while the overlay is open.
+
+```csharp
+public enum OverlayShortcut: ushort
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `CommandPalette = 1` | `Ctrl+P` command & page palette. |
+| `FocusFilter = 2` | `Ctrl+F` focus active page filter. |
+| `PrevTab = 3` | `Ctrl+PageUp` cycle to previous tab/page. |
+| `NextTab = 4` | `Ctrl+PageDown` cycle to next tab/page. |
+| `Escape = 5` | `Escape` dismiss modal/palette or close capture. |
+
+---
+
+### `OverlaySyntheticInputKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Synthetic input action kind for opt-in loopback playtest control.
+
+```csharp
+public enum OverlaySyntheticInputKind: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `KeyDown = 1` | Virtual-key press down (`WM_KEYDOWN`). |
+| `KeyUp = 2` | Virtual-key release (`WM_KEYUP`). |
+| `KeyPress = 3` | Virtual-key down immediately followed by up. |
+| `Char = 4` | UTF-16 character message (`WM_CHAR`). |
+| `MouseMove = 5` | Mouse move in client coordinates (`WM_MOUSEMOVE`). |
+| `MouseDown = 6` | Mouse button down (`code`: 1=left, 2=right, 3=middle). |
+| `MouseUp = 7` | Mouse button up (`code`: 1=left, 2=right, 3=middle). |
+| `MouseClick = 8` | Mouse click (`code`: 1=left, 2=right, 3=middle). |
+| `MouseWheel = 9` | Vertical mouse wheel tick (`delta` in `WHEEL_DELTA`=120 units). |
+
+---
+
+### `OverlayCond`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Condition flags matching Dear ImGui `ImGuiCond_` (1.92.9b).
+
+```csharp
+public enum OverlayCond: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No condition (same as `Always`). |
+| `Always = 1 << 0` | Apply every frame. |
+| `Once = 1 << 1` | Apply once per runtime session. |
+| `FirstUseEver = 1 << 2` | Apply only when no saved `imgui.ini` entry exists. |
+| `Appearing = 1 << 3` | Apply each time the window becomes visible. |
+
+---
+
+### `OverlayWindowFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Window behavior flags matching Dear ImGui `ImGuiWindowFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayWindowFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default resizable, movable, titled window. |
+| `NoTitleBar = 1u << 0` | Disable title bar. |
+| `NoResize = 1u << 1` | Disable user resizing. |
+| `NoMove = 1u << 2` | Disable user dragging/moving. |
+| `NoScrollbar = 1u << 3` | Disable scrollbars. |
+| `NoScrollWithMouse = 1u << 4` | Disable mouse-wheel scrolling. |
+| `NoCollapse = 1u << 5` | Disable collapsing by double-clicking title bar. |
+| `AlwaysAutoResize = 1u << 6` | Automatically resize window to its content each frame. |
+| `NoBackground = 1u << 7` | Disable drawing window background. |
+| `NoSavedSettings = 1u << 8` | Do not load/save position and size from `imgui.ini`. |
+| `NoMouseInputs = 1u << 9` | Disable mouse interaction (click-through). |
+| `MenuBar = 1u << 10` | Include a menu bar. |
+| `HorizontalScrollbar = 1u << 11` | Allow horizontal scrollbar when content overflows. |
+| `NoFocusOnAppearing = 1u << 12` | Do not steal focus when appearing. |
+| `NoBringToFrontOnFocus = 1u << 13` | Do not bring window to front on focus. |
+| `AlwaysVerticalScrollbar = 1u << 14` | Always display vertical scrollbar. |
+| `AlwaysHorizontalScrollbar = 1u << 15` | Always display horizontal scrollbar. |
+| `NoNavInputs = 1u << 16` | Disable keyboard/gamepad navigation inputs. |
+| `NoNavFocus = 1u << 17` | Disable keyboard/gamepad navigation focus. |
+| `NoInputs = NoMouseInputs \| NoNavInputs \| NoNavFocus` | Convenience combination for click-through HUD badges/toasts. |
+| `HudStrip = NoTitleBar \| NoResize \| NoMove \| NoScrollbar \| NoSavedSettings \| NoFocusOnAppearing \| NoBringToFrontOnFocus \| NoInputs \| AlwaysAutoResize` | Convenience combination for frameless non-interactive HUD strips. |
+
+---
+
+### `OverlayChildFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Child region flags matching Dear ImGui `ImGuiChildFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayChildFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No border or auto-sizing. |
+| `Borders = 1u << 0` | Draw border around child region. |
+| `AlwaysUseWindowPadding = 1u << 1` | Always apply window padding inside child. |
+| `ResizeX = 1u << 2` | Allow user horizontal resize splitter. |
+| `ResizeY = 1u << 3` | Allow user vertical resize splitter. |
+| `AutoResizeX = 1u << 4` | Auto-resize width to fit contents. |
+| `AutoResizeY = 1u << 5` | Auto-resize height to fit contents. |
+| `FrameStyle = 1u << 7` | Style child with frame background/rounding. |
+
+---
+
+### `OverlayInputTextFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Text input flags matching Dear ImGui `ImGuiInputTextFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayInputTextFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default editable UTF-8 text box. |
+| `CharsDecimal = 1u << 0` | Allow digits and decimal characters only. |
+| `CharsHexadecimal = 1u << 1` | Allow hexadecimal characters only. |
+| `CharsNoBlank = 1u << 4` | Disallow whitespace. |
+| `EnterReturnsTrue = 1u << 6` | Return submitted on Enter key. |
+| `EscapeClearsAll = 1u << 7` | Clear text on Escape key. |
+| `ReadOnly = 1u << 9` | Prevent editing (allow selection/copy). |
+| `AutoSelectAll = 1u << 12` | Select all text when focused. |
+| `CallbackCompletion = 1u << 18` | Emit Tab completion event instead of cycling focus. |
+| `CallbackHistory = 1u << 19` | Emit Up/Down arrow history events. |
+
+---
+
+### `OverlayTreeNodeFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Collapsing-header flags matching Dear ImGui `ImGuiTreeNodeFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayTreeNodeFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default collapsed header. |
+| `Selected = 1u << 0` | Draw selected highlight. |
+| `Framed = 1u << 1` | Draw full frame box. |
+| `DefaultOpen = 1u << 5` | Start expanded by default. |
+| `SpanAvailWidth = 1u << 11` | Span available width. |
+
+---
+
+### `OverlaySelectableFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Selectable flags matching Dear ImGui `ImGuiSelectableFlags_` (1.92.9b).
+
+```csharp
+public enum OverlaySelectableFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default selectable. |
+| `NoAutoClosePopups = 1u << 0` | Keep parent popup open on click. |
+| `SpanAllColumns = 1u << 1` | Highlight across all table columns. |
+| `AllowDoubleClick = 1u << 2` | Enable double-click detection. |
+| `Disabled = 1u << 3` | Disable interaction. |
+
+---
+
+### `OverlayTabItemFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Tab item flags matching Dear ImGui `ImGuiTabItemFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayTabItemFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default tab item. |
+| `SetSelected = 1u << 1` | Programmatically activate this tab on the next frame. |
+| `NoCloseWithMiddleMouseButton = 1u << 2` | Prevent closing with middle-click. |
+
+---
+
+### `OverlayTableFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Table flags matching Dear ImGui `ImGuiTableFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayTableFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default table. |
+| `Resizable = 1u << 0` | Allow resizing columns. |
+| `Reorderable = 1u << 1` | Allow reordering columns. |
+| `RowBg = 1u << 6` | Alternate row background shading. |
+| `BordersInnerH = 1u << 7` | Horizontal borders between rows. |
+| `BordersOuterH = 1u << 8` | Horizontal borders at top and bottom. |
+| `BordersInnerV = 1u << 9` | Vertical borders between columns. |
+| `BordersOuterV = 1u << 10` | Vertical borders at left and right. |
+| `Borders = BordersInnerH \| BordersOuterH \| BordersInnerV \| BordersOuterV` | All inner and outer borders. |
+| `SizingFixedFit = 1u << 13` | Size columns to fit content. |
+| `SizingStretchProp = 3u << 13` | Proportional stretch columns. |
+| `SizingStretchSame = 4u << 13` | Equal stretch columns. |
+| `ScrollX = 1u << 24` | Enable horizontal scroll inside table. |
+| `ScrollY = 1u << 25` | Enable vertical scroll inside table. |
+| `DataTable = Resizable \| RowBg \| BordersInnerH \| BordersOuterH \| BordersInnerV \| BordersOuterV \| ScrollY \| SizingStretchProp` | Standard dense scrollable data table styling. |
+
+---
+
+### `OverlayTableColumnFlags`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs` · **Attributes:** `[Flags]`
+
+Table column flags matching Dear ImGui `ImGuiTableColumnFlags_` (1.92.9b).
+
+```csharp
+public enum OverlayTableColumnFlags: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Default column behavior. |
+| `WidthStretch = 1u << 3` | Stretch column proportionally using weight. |
+| `WidthFixed = 1u << 4` | Fixed pixel width column. |
+| `NoResize = 1u << 5` | Disable dragging column width. |
+| `NoHeaderLabel = 1u << 12` | Hide column header label text. |
+
+---
+
+### `OverlayColors`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Semantic U5 ABGR packed colors matching Dear ImGui `IM_COL32(r, g, b, a)`.
+
+```csharp
+public static class OverlayColors
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly uint Text = Rgba(238, 240, 244)` | Primary bright text. |
+| `public static readonly uint Muted = Rgba(163, 163, 163)` | Secondary muted text (matches U5 `TextDisabled = 0.64`). |
+| `public static readonly uint Ok = Rgba(102, 217, 102)` | Positive / connected / synced green. |
+| `public static readonly uint Warn = Rgba(255, 217, 64)` | Warning / changed / highlight yellow. |
+| `public static readonly uint Bad = Rgba(255, 102, 89)` | Error / disconnect / slow red. |
+| `public static readonly uint Accent = Rgba(106, 184, 255)` | Accent cyan/blue for headings and selections. |
+| `public static readonly uint Gold = Rgba(218, 178, 104)` | PoE gold accent for highlights and markers. |
+| `public static readonly uint ChipBg = Rgba(46, 52, 64)` | Neutral badge chip background. |
+| `public static readonly uint ChipOkBg = Rgba(30, 74, 40)` | Positive badge chip background. |
+| `public static readonly uint ChipWarnBg = Rgba(84, 68, 22)` | Warning badge chip background. |
+| `public static readonly uint ChipBadBg = Rgba(88, 30, 30)` | Error badge chip background. |
+| `public static readonly uint CanvasBg = Rgba(15, 17, 21)` | Solid dark opaque window/canvas backdrop. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static uint Rgba(byte r, byte g, byte b, byte a = 255)` | Packs 8-bit RGBA components into Dear ImGui `ImU32` (ABGR little-endian). |
+
+---
+
+### `OverlayState`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Read-only snapshot of the native Dear ImGui overlay backend state.
+
+```csharp
+public sealed record OverlayState(OverlayBackend Backend, bool IsInitialized, bool IsVisible, bool WantCaptureMouse, bool WantCaptureKeyboard, bool WantTextInput, bool HasFailed, bool HasModalAlerts, uint DisplayWidth, uint DisplayHeight, float EffectiveScale, float Fps, float FrameMs, uint TextureCount, ulong RenderedFrames, ulong WindowHandle, uint DroppedEvents)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `OverlayBackend Backend` | — |
+| `bool IsInitialized` | — |
+| `bool IsVisible` | — |
+| `bool WantCaptureMouse` | — |
+| `bool WantCaptureKeyboard` | — |
+| `bool WantTextInput` | — |
+| `bool HasFailed` | — |
+| `bool HasModalAlerts` | — |
+| `uint DisplayWidth` | — |
+| `uint DisplayHeight` | — |
+| `float EffectiveScale` | — |
+| `float Fps` | — |
+| `float FrameMs` | — |
+| `uint TextureCount` | — |
+| `ulong RenderedFrames` | — |
+| `ulong WindowHandle` | — |
+| `uint DroppedEvents` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static OverlayState Empty { get; }` | Empty state returned when no overlay backend is initialized. |
+
+---
+
+### `OverlayConfig`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Host-level configuration applied to the native overlay backend.
+
+```csharp
+public sealed record OverlayConfig(uint ToggleVirtualKey = 0x2Du, uint SnapshotVirtualKey = 0x24u, float ScaleOverride = 0.0f, bool OpaqueBackground = true, bool Enabled = true, bool HasModalAlerts = false, string? IniPath = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint ToggleVirtualKey = 0x2Du` | — |
+| `uint SnapshotVirtualKey = 0x24u` | — |
+| `float ScaleOverride = 0.0f` | — |
+| `bool OpaqueBackground = true` | — |
+| `bool Enabled = true` | — |
+| `bool HasModalAlerts = false` | — |
+| `string? IniPath = null` | — |
+
+---
+
+### `OverlayTextureHandle`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Opaque handle to a dynamic RGBA32 overlay texture uploaded to the GPU backend.
+
+```csharp
+public readonly record struct OverlayTextureHandle(uint Id)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint Id` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsValid { get; }` | Gets whether this handle refers to a valid uploaded texture. |
+
+---
+
+### `OverlayTabDescriptor`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Metadata describing a sidebar tab contributed by any LECE mod to the Mod-Tab Hub.
+
+```csharp
+public sealed record OverlayTabDescriptor(string Id, string Label, string Group = "MODS", int Order = 100, string? Summary = null, string? OwnerModId = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `string Label` | — |
+| `string Group = "MODS"` | — |
+| `int Order = 100` | — |
+| `string? Summary = null` | — |
+| `string? OwnerModId = null` | — |
+
+---
+
+### `OverlayRegisteredTab`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Registered tab descriptor paired with its fault-isolated draw callback.
+
+```csharp
+public sealed record OverlayRegisteredTab(OverlayTabDescriptor Descriptor, Action<IOverlayDraw> OnDraw)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `OverlayTabDescriptor Descriptor` | — |
+| `Action<IOverlayDraw> OnDraw` | — |
+
+---
+
+### `OverlayCanvasInput`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Mouse interaction report for an interactive clipped DrawList canvas.
+
+```csharp
+public readonly record struct OverlayCanvasInput(float MouseX, float MouseY, float DragDeltaX, float DragDeltaY, float Wheel, float Width, float Height, bool IsHovered, bool LeftClicked, bool RightClicked, bool IsDragging)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float MouseX` | — |
+| `float MouseY` | — |
+| `float DragDeltaX` | — |
+| `float DragDeltaY` | — |
+| `float Wheel` | — |
+| `float Width` | — |
+| `float Height` | — |
+| `bool IsHovered` | — |
+| `bool LeftClicked` | — |
+| `bool RightClicked` | — |
+| `bool IsDragging` | — |
+
+---
+
+### `OverlayInputTextResult`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Interaction flags returned from `InputText`.
+
+```csharp
+public readonly record struct OverlayInputTextResult(bool Changed, bool Submitted, bool TabPressed, int HistoryDelta)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool Changed` | — |
+| `bool Submitted` | — |
+| `bool TabPressed` | — |
+| `int HistoryDelta` | — |
+
+---
+
+### `OverlayLogEntry`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Single unified native or managed log entry exposed to overlay Log tabs and control plane.
+
+```csharp
+public readonly record struct OverlayLogEntry(long Sequence, string Source, string Level, string Message)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `long Sequence` | — |
+| `string Source` | — |
+| `string Level` | — |
+| `string Message` | — |
+
+---
+
+### `IOverlayDraw`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Thread-safe, ALC-safe immediate-mode Dear ImGui + ImPlot writer passed to client mods on the game thread. Encodes a validated binary command stream replayed natively on the DX12/Vulkan `Present` thread.
+
+```csharp
+public interface IOverlayDraw
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `OverlayState State { get; }` | Current overlay backend state snapshot for this frame. |
+| `float Scale { get; }` | Current effective DPI/user UI scale factor. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetPassthroughHotkeys(ReadOnlySpan<ushort> virtualKeys)` | Registers global pass-through virtual-key hotkeys (e.g. capture checklist bindings). |
+| `void SetHotkeyCapture(bool capturing)` | Enables or disables one-shot physical key capture for hotkey rebinding. |
+| `void SetNextWindowPos(float x, float y, OverlayCond cond = OverlayCond.FirstUseEver, float pivotX = 0f, float pivotY = 0f)` | Positions the next window in swapchain pixels. |
+| `void SetNextWindowSize(float width, float height, OverlayCond cond = OverlayCond.FirstUseEver)` | Sizes the next window in swapchain pixels. |
+| `void SetNextWindowSizeConstraints(float minW, float minH, float maxW, float maxH)` | Clamps min/max dimensions for the next window. |
+| `void SetNextWindowBgAlpha(float alpha)` | Overrides background alpha for the next window (use `1.0f` on main/popup windows to avoid sRGB bleed). |
+| `void SetNextItemWidth(float width)` | Sets width of the next widget (negative values leave right margin). |
+| `void SetKeyboardFocusHere(int offset = 0)` | Requests keyboard focus on the upcoming widget. |
+| `void SetScrollHereY(float centerYRatio = 1.0f)` | Scrolls the current container to keep the cursor visible (`1.0f` = bottom). |
+| `bool BeginWindow(string title, ref bool open, OverlayWindowFlags flags = OverlayWindowFlags.None)` | Begins a top-level overlay window. Always pair with `EndWindow`. |
+| `void BeginWindow(string title, OverlayWindowFlags flags = OverlayWindowFlags.None)` | Begins a non-closable top-level overlay window. Always pair with `EndWindow`. |
+| `void EndWindow()` | Ends the current top-level window. |
+| `void BeginChild(string id, float width = 0f, float height = 0f, OverlayChildFlags childFlags = OverlayChildFlags.None, OverlayWindowFlags windowFlags = OverlayWindowFlags.None)` | Begins a scrollable child pane. Always pair with `EndChild`. |
+| `void EndChild()` | Ends the current child pane. |
+| `void BeginTabBar(string id, uint flags = 0)` | Begins a tab bar. Always pair with `EndTabBar`. |
+| `void EndTabBar()` | Ends the current tab bar. |
+| `bool BeginTabItem(string label, OverlayTabItemFlags flags = OverlayTabItemFlags.None)` | Begins a tab item; returns `true` if activated on the prior frame. Always pair with `EndTabItem`. |
+| `void EndTabItem()` | Ends the current tab item. |
+| `void BeginTable(string id, int columns, OverlayTableFlags flags = OverlayTableFlags.DataTable, float outerWidth = 0f, float outerHeight = 0f)` | Begins a structured data table. Always pair with `EndTable`. |
+| `void TableSetupColumn(string label, OverlayTableColumnFlags flags = OverlayTableColumnFlags.None, float initWidthOrWeight = 0f)` | Declares a table column. |
+| `void TableSetupScrollFreeze(int cols, int rows)` | Freezes top rows / leading columns during scrolling. |
+| `void TableHeadersRow()` | Emits the table header row. |
+| `void TableNextRow(uint rowFlags = 0, float minRowHeight = 0f)` | Advances to a new table row. |
+| `void TableNextColumn()` | Advances to the next column cell. |
+| `void TableSetColumnIndex(int columnIndex)` | Selects a specific zero-based column index. |
+| `void EndTable()` | Ends the current table. |
+| `bool BeginCollapsingHeader(string label, OverlayTreeNodeFlags flags = OverlayTreeNodeFlags.None, bool? forceOpen = null)` | Begins a collapsible section header. Always pair with `EndCollapsingHeader`. |
+| `void EndCollapsingHeader()` | Ends the current collapsible section. |
+| `void BeginGroup()` | Begins a horizontal/vertical layout group. |
+| `void EndGroup()` | Ends the current layout group. |
+| `bool BeginPopupModal(string title, bool openNow = false, OverlayWindowFlags flags = OverlayWindowFlags.AlwaysAutoResize)` | Begins a modal popup dialog; returns `true` if closed by user. Always pair with `EndPopup`. |
+| `void CloseCurrentPopup()` | Closes the currently executing popup modal. |
+| `void EndPopup()` | Ends the current popup modal. |
+| `void BeginItemTooltip()` | Begins a hover tooltip attached to the immediately preceding item. Always pair with `EndTooltip`. |
+| `void EndTooltip()` | Ends the current hover tooltip. |
+| `void BeginDisabled(bool disabled = true)` | Begins a visually dimmed disabled block. Always pair with `EndDisabled`. |
+| `void EndDisabled()` | Ends the current disabled block. |
+| `void SameLine(float offsetFromStartX = 0f, float spacing = - 1f)` | Places the next widget on the same line as the previous one. |
+| `void Separator()` | Draws a horizontal divider rule. |
+| `void SeparatorText(string label)` | Draws a labeled horizontal section divider. |
+| `void Spacing()` | Inserts vertical spacing. |
+| `void Dummy(float width, float height)` | Inserts an invisible spacer box. |
+| `void Indent(float width = 0f)` | Indents subsequent widgets. |
+| `void Unindent(float width = 0f)` | Unindents subsequent widgets. |
+| `void PushId(int id)` | Pushes an integer scope onto the widget ID stack. |
+| `void PushId(string id)` | Pushes a string scope onto the widget ID stack. |
+| `void PopId()` | Pops the top widget ID scope. |
+| `void PushStyleColor(int imguiColIndex, uint abgr)` | Pushes a Dear ImGui `ImGuiCol` override color (packed ABGR). |
+| `void PopStyleColor(int count = 1)` | Pops one or more style color overrides. |
+| `void PushStyleVar(int imguiStyleVarIndex, float value)` | Pushes a scalar Dear ImGui `ImGuiStyleVar` override. |
+| `void PushStyleVar(int imguiStyleVarIndex, float x, float y)` | Pushes a 2D vector Dear ImGui `ImGuiStyleVar` override. |
+| `void PopStyleVar(int count = 1)` | Pops one or more style variable overrides. |
+| `void SetCursorPosX(float x)` | Moves local layout cursor X coordinate. |
+| `void SetCursorPosY(float y)` | Moves local layout cursor Y coordinate. |
+| `void Text(string text)` | Draws literal unformatted text. |
+| `void TextColored(uint abgr, string text)` | Draws literal unformatted text with an explicit ABGR color. |
+| `void TextWrapped(string text, uint? abgr = null)` | Draws wrapped literal text (optional ABGR color). |
+| `void TextDisabled(string text)` | Draws secondary muted text. |
+| `void BulletText(string text)` | Draws a bulleted line of literal text. |
+| `void ProgressBar(float fraction, float width = - 1f, float height = 0f, string? overlay = null)` | Draws a progress bar (`fraction` in `0..1`). |
+| `void BadgeChip(string label, uint backgroundAbgr, uint foregroundAbgr)` | Draws a compact rounded status badge chip. |
+| `bool Button(string label, float width = 0f, float height = 0f)` | Draws a push button; returns `true` when clicked. |
+| `bool SmallButton(string label)` | Draws a compact inline button; returns `true` when clicked. |
+| `bool CopyButton(string label, string textToCopy)` | Draws a compact button that copies `textToCopy` straight to the OS clipboard. |
+| `bool Checkbox(string label, ref bool value)` | Draws a toggle checkbox; updates `value` and returns `true` when toggled. |
+| `bool Selectable(string label, bool selected = false, OverlaySelectableFlags flags = OverlaySelectableFlags.None, float width = 0f, float height = 0f)` | Draws a selectable row/button; returns `true` on left-click. |
+| `OverlayInputTextResult InputText(string label, ref string value, string? hint = null, int maxLength = 512, OverlayInputTextFlags flags = OverlayInputTextFlags.None, bool forceSetBuffer = false)` | Draws an editable UTF-8 text input with native zero-lag editing, Tab completion, and Up/Down history. |
+| `bool SliderFloat(string label, ref float value, float min, float max, string format = "%.2f")` | Draws a floating-point slider. |
+| `bool SliderInt(string label, ref int value, int min, int max, string format = "%d")` | Draws an integer slider. |
+| `bool InputInt(string label, ref int value, int step = 1)` | Draws a numeric integer input with +/- step buttons. |
+| `bool Combo(string label, ref int selectedIndex, IReadOnlyList<string> items)` | Draws a dropdown combo box. |
+| `void Image(OverlayTextureHandle texture, float width, float height, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws an uploaded dynamic RGBA32 texture. |
+| `OverlayCanvasInput BeginCanvas(string id, float width, float height, uint backgroundAbgr)` | Begins a clipped interactive `DrawList` canvas (ideal for pan/zoom walkable minimap + right-click teleport). Pair with `EndCanvas`. |
+| `void CanvasImage(OverlayTextureHandle texture, float x0, float y0, float x1, float y1, uint tintAbgr = 0xFFFFFFFFu, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws an uploaded texture inside the active canvas in canvas-local coordinates. |
+| `void CanvasLine(float x0, float y0, float x1, float y1, uint abgr, float thickness = 1f)` | Draws a line segment inside the active canvas. |
+| `void CanvasRect(float x0, float y0, float x1, float y1, uint abgr, bool filled = false, float thickness = 1f)` | Draws a rectangle outline or filled box inside the active canvas. |
+| `void CanvasCircle(float cx, float cy, float radius, uint abgr, bool filled = true, float thickness = 1f)` | Draws a circle outline or filled dot inside the active canvas. |
+| `void CanvasTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint abgr, bool filled = true)` | Draws a triangle inside the active canvas (e.g. player facing marker). |
+| `void CanvasText(float x, float y, uint abgr, string text)` | Draws text inside the active canvas. |
+| `void EndCanvas()` | Ends the active clipped canvas. |
+| `void BeginPlot(string title, float width = - 1f, float height = 160f, string? xLabel = null, string? yLabel = null, bool autoFit = true, double yMin = 0.0, double yMax = 0.0, uint plotFlags = 0)` | Begins an interactive ImPlot chart. Always pair with `EndPlot`. |
+| `void PlotLine(string label, ReadOnlySpan<float> values, uint abgr, bool shaded = false, float xStart = 0f, float xStep = 1f)` | Plots an evenly spaced float series inside the active ImPlot chart. |
+| `void PlotLineXY(string label, ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr)` | Plots paired X/Y float series inside the active ImPlot chart. |
+| `void PlotHorizontalLine(string label, double yValue, uint abgr)` | Plots a horizontal reference threshold line inside the active ImPlot chart. |
+| `void EndPlot()` | Ends the active ImPlot chart. |
+
+---
+
+### `IOverlayService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Generic, mod-agnostic Dear ImGui + ImPlot in-game overlay host service exposed on `Overlay`. Supports both top-level overlay shells (`RegisterRenderer`) and zero-dependency mod tab contributions (`RegisterTab`) for the shared Mod-Tab Hub.
+
+```csharp
+public interface IOverlayService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool IsAvailable { get; }` | Returns whether a live graphics overlay backend (DX12 or Vulkan) is initialized. |
+| `bool IsVisible { get; set; }` | Gets or sets whether the main overlay shell is currently visible (toggled via `Insert` by default). |
+| `OverlayConfig Config { get; }` | Gets the active configuration. |
+| `IReadOnlyList<OverlayRegisteredTab> RegisteredTabs { get; }` | All sidebar tabs currently registered by loaded mods, sorted by `(Group, Order, Label)`. |
+| `int ControlPort { get; }` | Gets the active loopback control port, or `0` if disabled. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<bool>? VisibilityChanged` | Raised on the game thread whenever overlay visibility changes. |
+| `event Action? SnapshotRequested` | Raised on the game thread when the user presses the configured snapshot key (`Home` by default). |
+| `event Action<OverlayShortcut>? ShortcutPressed` | Raised on the game thread on built-in overlay shortcuts (`Ctrl+P`, `Ctrl+F`, `Ctrl+PgUp/PgDn`, `Escape`). |
+| `event Action<ushort>? PassthroughHotkeyPressed` | Raised on the game thread when a configured pass-through virtual key is pressed (e.g. checklist navigation). |
+| `event Action<ushort>? HotkeyCaptured` | Raised on the game thread when a physical key is captured during hotkey rebinding. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `OverlayState GetState()` | Reads the latest overlay backend snapshot. |
+| `void SetConfig(OverlayConfig config)` | Updates host overlay configuration (toggle/snapshot keys, scale override, opacity, `imgui.ini` path). |
+| `IDisposable RegisterRenderer(string id, Action<IOverlayDraw> onDraw, int priority = 0, bool drawWhenHidden = false)` | Registers a low-level frame renderer callback executed on the game thread. |
+| `IDisposable RegisterTab(OverlayTabDescriptor descriptor, Action<IOverlayDraw> onDraw)` | Registers a tab in the shared Mod-Tab Hub without referencing any specific overlay mod assembly. |
+| `OverlayTextureHandle CreateOrUpdateTexture(uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)` | Uploads or updates a dynamic RGBA32 GPU texture (`width * height * 4` bytes). |
+| `void DestroyTexture(OverlayTextureHandle handle)` | Releases a previously uploaded dynamic RGBA32 texture. |
+| `Task<byte[]?> CaptureScreenshotPngAsync(bool includeOverlay = true, int timeoutMs = 3000, CancellationToken cancellationToken = default)` | Requests a backbuffer screenshot and encodes it as PNG bytes asynchronously (or `null` on timeout/unsupported backend). |
+| `IReadOnlyList<OverlayLogEntry> GetRecentLogs(int maxCount = 500)` | Returns up to `maxCount` recent unified native + managed host log lines. |
+| `bool SetWindowMode(OverlayWindowMode mode, int width = 0, int height = 0)` | Adjusts the game client window layout safely on the window thread. |
+| `bool SendSyntheticInput(OverlaySyntheticInputKind kind, uint code = 0, int x = 0, int y = 0, int delta = 0)` | Posts a synthetic input message onto the game client window. |
+| `IDisposable RegisterControlAction(string name, Func<string?, string> handler)` | Exposes a named JSON handler to the host's opt-in `127.0.0.1` loopback playtest control server (`LECE_CTL_PORT`), allowing mods to answer diagnostic queries without opening any sockets themselves. |
+| `bool TryInvokeControlAction(string name, string? requestJson, out string responseJson)` | Invokes a previously registered control action, if present. |
+| `IReadOnlyList<string> GetLoadedModSummaries()` | Returns metadata summaries of currently loaded client mods (id, version, generation, status). |
+
+---
+
+### `NullOverlayService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+No-op default `IOverlayService` used only as an interface fallback for external test stubs.
+
+```csharp
+public sealed class NullOverlayService: IOverlayService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullOverlayService Instance { get; }` | Shared singleton instance. |
+| `public bool IsAvailable { get; }` | — |
+| `public bool IsVisible { get; set; }` | — |
+| `public OverlayConfig Config { get; }` | — |
+| `public IReadOnlyList<OverlayRegisteredTab> RegisteredTabs { get; }` | — |
+| `public int ControlPort { get; }` | — |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `public event Action<bool>? VisibilityChanged` | — |
+| `public event Action? SnapshotRequested` | — |
+| `public event Action<OverlayShortcut>? ShortcutPressed` | — |
+| `public event Action<ushort>? PassthroughHotkeyPressed` | — |
+| `public event Action<ushort>? HotkeyCaptured` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public OverlayState GetState()` | — |
+| `public void SetConfig(OverlayConfig config)` | — |
+| `public IDisposable RegisterRenderer(string id, Action<IOverlayDraw> onDraw, int priority = 0, bool drawWhenHidden = false)` | — |
+| `public IDisposable RegisterTab(OverlayTabDescriptor descriptor, Action<IOverlayDraw> onDraw)` | — |
+| `public OverlayTextureHandle CreateOrUpdateTexture(uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)` | — |
+| `public void DestroyTexture(OverlayTextureHandle handle)` | — |
+| `public Task<byte[]?> CaptureScreenshotPngAsync(bool includeOverlay = true, int timeoutMs = 3000, CancellationToken cancellationToken = default)` | — |
+| `public IReadOnlyList<OverlayLogEntry> GetRecentLogs(int maxCount = 500)` | — |
+| `public bool SetWindowMode(OverlayWindowMode mode, int width = 0, int height = 0)` | — |
+| `public bool SendSyntheticInput(OverlaySyntheticInputKind kind, uint code = 0, int x = 0, int y = 0, int delta = 0)` | — |
+| `public IDisposable RegisterControlAction(string name, Func<string?, string> handler)` | — |
+| `public bool TryInvokeControlAction(string name, string? requestJson, out string responseJson)` | — |
+| `public IReadOnlyList<string> GetLoadedModSummaries()` | — |
 
 ---
 

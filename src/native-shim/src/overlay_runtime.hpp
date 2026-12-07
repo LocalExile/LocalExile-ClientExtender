@@ -1,0 +1,236 @@
+#pragma once
+
+#include "nativemods_abi.h"
+#include "overlay_protocol.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+struct ImGuiContext;
+struct ImPlotContext;
+struct ImDrawData;
+
+namespace nativemods {
+
+class HookEngine;
+
+namespace overlay {
+
+struct PendingTextureOp {
+    uint32_t texture_id = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool     destroy = false;
+    std::vector<uint8_t> rgba;
+};
+
+struct ScreenshotRequest {
+    uint64_t request_id = 0;
+    bool     include_overlay = true;
+};
+
+struct InputEvent {
+    enum class Kind : uint8_t {
+        MousePos,
+        MouseButton,
+        MouseWheel,
+        Key,
+        Char,
+        FocusLost,
+    };
+    Kind     kind = Kind::MousePos;
+    int32_t  code = 0;
+    bool     down = false;
+    float    x = 0.0f;
+    float    y = 0.0f;
+    uint32_t ch = 0;
+};
+
+using TextureLookupFn = std::function<uint64_t(uint32_t texture_id)>;
+
+// Shared thread-safe overlay core owning ImGui + ImPlot contexts, double-buffered command stream,
+// inbound widget/hotkey event ring, dynamic RGBA texture queue, screenshot request/buffer, and
+// Win32 WndProc input subclassing.
+class OverlayRuntime {
+public:
+    static OverlayRuntime& instance();
+
+    // Public C ABI handlers
+    nm_status_t get_state(nm_overlay_state_t* out_state) const;
+    nm_status_t set_visible(int32_t visible);
+    nm_status_t set_config(const nm_overlay_config_t* cfg);
+    nm_status_t submit_frame(const uint8_t* cmd_bytes, uint32_t cmd_len, uint64_t frame_seq);
+    nm_status_t poll_events(uint8_t* out_bytes, uint32_t capacity, uint32_t* out_len);
+    nm_status_t upload_texture(uint32_t texture_id, uint32_t width, uint32_t height, const uint8_t* rgba_pixels);
+    nm_status_t destroy_texture(uint32_t texture_id);
+    nm_status_t request_screenshot(int32_t include_overlay, uint64_t* out_request_id);
+    nm_status_t read_screenshot(
+        uint64_t  request_id,
+        uint32_t* out_width,
+        uint32_t* out_height,
+        uint8_t*  out_rgba,
+        uint32_t  capacity,
+        uint32_t* out_len);
+    nm_status_t set_window_mode(int32_t mode, int32_t width, int32_t height);
+    nm_status_t send_input(uint32_t kind, uint32_t code, int32_t x, int32_t y, int32_t delta);
+
+    // Backend lifecycle & rendering (called exclusively on the backend render thread)
+    void start_live_hooks(HookEngine* hooks);
+    void shutdown();
+    void reset_for_tests();
+
+    void ensure_imgui_context();
+    void destroy_imgui_context();
+    void set_backend_info(nm_overlay_backend_t backend, uint64_t hwnd, bool initialized, bool failed);
+    void set_texture_count(uint32_t count);
+
+    std::vector<PendingTextureOp> take_pending_textures();
+    bool try_take_screenshot_request(ScreenshotRequest& out_req);
+    void complete_screenshot(uint64_t request_id, uint32_t width, uint32_t height, std::vector<uint8_t> rgba, bool ok);
+
+    // Advances ImGui frame, drains input queue, updates scaling/theme, replays submitted binary
+    // commands, and returns ImGui::GetDrawData() (or nullptr if disabled / nothing to draw).
+    ImDrawData* build_frame(
+        uint32_t display_width,
+        uint32_t display_height,
+        float    delta_seconds,
+        const TextureLookupFn& resolve_texture);
+
+    // Headless unit-test helper: applies theme + quarter-step scaling and replays one command stream.
+    static float compute_auto_scale(uint32_t display_height) noexcept;
+    bool execute_commands_headless(
+        uint32_t display_width,
+        uint32_t display_height,
+        const uint8_t* cmd_bytes,
+        uint32_t cmd_len,
+        uint32_t* out_executed_ops = nullptr);
+
+    // Event emission helpers
+    void push_event(EvtKind kind, uint8_t flags, uint32_t widget_id, const void* payload = nullptr, uint16_t payload_len = 0);
+
+    // Hotkey & input routing state
+    bool is_enabled() const noexcept { return enabled_.load(std::memory_order_acquire); }
+    bool is_visible() const noexcept { return visible_.load(std::memory_order_acquire); }
+    bool is_input_active() const noexcept {
+        return enabled_.load(std::memory_order_acquire) &&
+               (visible_.load(std::memory_order_acquire) || has_modal_alerts_.load(std::memory_order_acquire));
+    }
+    bool want_mouse() const noexcept { return want_mouse_.load(std::memory_order_acquire); }
+    bool want_keyboard() const noexcept { return want_keyboard_.load(std::memory_order_acquire); }
+    bool want_text_input() const noexcept { return want_text_input_.load(std::memory_order_acquire); }
+    uint32_t toggle_vk() const noexcept { return toggle_vk_.load(std::memory_order_acquire); }
+    uint32_t snapshot_vk() const noexcept { return snapshot_vk_.load(std::memory_order_acquire); }
+    bool is_capturing_hotkey() const noexcept { return capturing_hotkey_.load(std::memory_order_acquire); }
+    bool is_passthrough_vk(uint16_t vk) const;
+
+    void set_display_extent(uint32_t w, uint32_t h) noexcept {
+        display_width_.store(w, std::memory_order_relaxed);
+        display_height_.store(h, std::memory_order_relaxed);
+    }
+    uint32_t display_width() const noexcept { return display_width_.load(std::memory_order_relaxed); }
+    uint32_t display_height() const noexcept { return display_height_.load(std::memory_order_relaxed); }
+    void push_input_event(const InputEvent& ev);
+
+#if defined(_WIN32)
+    void attach_window(void* hwnd);
+    void detach_window();
+    void handle_window_ctl_message(void* hwnd);
+#endif
+
+private:
+    OverlayRuntime() = default;
+    ~OverlayRuntime();
+
+    void apply_theme_and_scale(float scale, bool opaque_bg);
+    uint32_t replay_command_buffer(
+        const uint8_t* data,
+        size_t         len,
+        const TextureLookupFn& resolve_texture);
+
+    // Atomics readable lock-free on WndProc / render / game threads
+    std::atomic<int32_t>  backend_{NM_OVERLAY_BACKEND_NONE};
+    std::atomic<bool>     initialized_{false};
+    std::atomic<bool>     failed_{false};
+    std::atomic<bool>     enabled_{true};
+    std::atomic<bool>     visible_{false};
+    std::atomic<bool>     opaque_bg_{true};
+    std::atomic<bool>     has_modal_alerts_{false};
+    std::atomic<bool>     want_mouse_{false};
+    std::atomic<bool>     want_keyboard_{false};
+    std::atomic<bool>     want_text_input_{false};
+    std::atomic<bool>     capturing_hotkey_{false};
+    std::atomic<uint32_t> toggle_vk_{0x2Du};   // VK_INSERT
+    std::atomic<uint32_t> snapshot_vk_{0x24u}; // VK_HOME
+    std::atomic<float>    scale_override_{0.0f};
+    std::atomic<float>    effective_scale_{1.0f};
+    std::atomic<float>    fps_{0.0f};
+    std::atomic<float>    frame_ms_{0.0f};
+    std::atomic<uint32_t> display_width_{0};
+    std::atomic<uint32_t> display_height_{0};
+    std::atomic<uint32_t> texture_count_{0};
+    std::atomic<uint64_t> rendered_frames_{0};
+    std::atomic<uint64_t> hwnd_{0};
+    std::atomic<uint32_t> dropped_events_{0};
+    std::atomic<bool>     stop_hook_thread_{false};
+
+    mutable std::mutex    cmd_mutex_;
+    std::vector<uint8_t>  submitted_cmds_;
+    std::vector<uint8_t>  render_cmds_;
+    uint64_t              submitted_seq_ = 0;
+
+    mutable std::mutex    evt_mutex_;
+    std::vector<uint8_t>  event_buf_;
+
+    mutable std::mutex    input_mutex_;
+    std::vector<InputEvent> input_queue_;
+
+    mutable std::mutex    hotkey_mutex_;
+    std::vector<uint16_t> passthrough_vks_;
+
+    mutable std::mutex    tex_mutex_;
+    std::vector<PendingTextureOp> pending_textures_;
+
+    mutable std::mutex    config_mutex_;
+    std::string           ini_path_;
+    bool                  ini_path_dirty_ = false;
+
+    mutable std::mutex    shot_mutex_;
+    uint64_t              next_shot_id_ = 1;
+    bool                  shot_pending_ = false;
+    ScreenshotRequest     pending_shot_{};
+    uint64_t              completed_shot_id_ = 0;
+    bool                  completed_shot_ok_ = false;
+    uint32_t              completed_shot_w_ = 0;
+    uint32_t              completed_shot_h_ = 0;
+    std::vector<uint8_t>  completed_shot_rgba_;
+
+    // Window-mode request marshaled onto game window thread via WM_APP+0x43
+    mutable std::mutex    win_ctl_mutex_;
+    int32_t               pending_win_mode_ = 0;
+    int32_t               pending_win_w_ = 0;
+    int32_t               pending_win_h_ = 0;
+    bool                  has_saved_win_rect_ = false;
+    int64_t               saved_win_style_ = 0;
+    int64_t               saved_win_ex_style_ = 0;
+    int32_t               saved_win_rect_[4] = {};
+
+    // Render-thread-only ImGui + ImPlot state
+    ImGuiContext*         imgui_ctx_ = nullptr;
+    ImPlotContext*        implot_ctx_ = nullptr;
+    float                 applied_scale_ = 0.0f;
+    bool                  applied_opaque_bg_ = true;
+    std::unordered_map<uint32_t, std::string> input_text_buffers_;
+    uint32_t                                  active_input_widget_id_ = 0;
+
+    // Background hook discovery thread handle (Win32)
+    void*                 hook_thread_ = nullptr;
+    HookEngine*           hooks_ref_ = nullptr;
+};
+
+} // namespace overlay
+} // namespace nativemods

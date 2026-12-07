@@ -1029,7 +1029,7 @@ bool HookEngine::write_protected_memory(void* dst, const void* src, size_t len) 
     if (len == sizeof(uint64_t) && (reinterpret_cast<uintptr_t>(dst) & 7u) == 0u) {
         uint64_t v = 0;
         std::memcpy(&v, src, sizeof(v));
-        __atomic_store_n(static_cast<uint64_t*>(dst), v, __ATOMIC_RELEASE);
+        std::atomic_ref<uint64_t>(*static_cast<uint64_t*>(dst)).store(v, std::memory_order_release);
     } else {
         std::memcpy(dst, src, len);
     }
@@ -1049,7 +1049,7 @@ bool HookEngine::write_protected_memory(void* dst, const void* src, size_t len) 
     if (len == sizeof(uint64_t) && (reinterpret_cast<uintptr_t>(dst) & 7u) == 0u) {
         uint64_t v = 0;
         std::memcpy(&v, src, sizeof(v));
-        __atomic_store_n(static_cast<uint64_t*>(dst), v, __ATOMIC_RELEASE);
+        std::atomic_ref<uint64_t>(*static_cast<uint64_t*>(dst)).store(v, std::memory_order_release);
     } else {
         std::memcpy(dst, src, len);
     }
@@ -1084,7 +1084,7 @@ void HookEngine::emit_aligned_indirect_jmp_x64(uint8_t* dst, uint64_t target) {
 void HookEngine::update_indirect_slot(void* stub16, uint64_t target) {
     if (!stub16) return;
     auto* bytes = static_cast<uint8_t*>(stub16);
-    __atomic_store_n(reinterpret_cast<uint64_t*>(bytes + 8), target, __ATOMIC_RELEASE);
+    std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(bytes + 8)).store(target, std::memory_order_release);
 }
 
 uint64_t HookEngine::make_chain_key(nm_hook_kind_t kind, uint64_t target_address) {

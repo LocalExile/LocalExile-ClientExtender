@@ -4,12 +4,12 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.7.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.8.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (7 &lt;&lt; 8) | 0</c>.</summary>
-    public const uint AbiVersion = 0x00000700u;
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (8 &lt;&lt; 8) | 0</c>.</summary>
+    public const uint AbiVersion = 0x00000800u;
 
     /// <summary>Highest verified unoccupied native ruleset slot (<c>0xAE</c>; <c>0xA0</c> is occupied on 3.29.3d).</summary>
     public const byte RulesetFirstFreeNativeId = 0xAE;
@@ -817,7 +817,49 @@ public struct NmLifePools
 }
 
 /// <summary>
-/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.7.0, 150 function pointers, 1208 bytes).
+/// <summary>Matches <c>nm_overlay_state_t</c> (64 bytes, zero hidden padding; ABI 0.8.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NmOverlayState
+{
+    public uint StructSize;
+    public int Backend;
+    public byte Initialized;
+    public byte Visible;
+    public byte WantCaptureMouse;
+    public byte WantCaptureKeyboard;
+    public byte WantTextInput;
+    public byte Failed;
+    public byte HasModalAlerts;
+    public byte Reserved0;
+    public uint DisplayWidth;
+    public uint DisplayHeight;
+    public float EffectiveScale;
+    public float Fps;
+    public float FrameMs;
+    public uint TextureCount;
+    public ulong RenderedFrames;
+    public ulong Hwnd;
+    public uint DroppedEvents;
+    public uint Reserved1;
+}
+
+/// <summary>Matches <c>nm_overlay_config_t</c> (32 bytes, zero hidden padding; ABI 0.8.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmOverlayConfig
+{
+    public uint StructSize;
+    public uint ToggleVk;
+    public uint SnapshotVk;
+    public float ScaleOverride;
+    public byte OpaqueBackground;
+    public byte Enabled;
+    public byte HasModalAlerts;
+    public byte Reserved0;
+    public uint Reserved1;
+    public byte* IniPathUtf8;
+}
+
+/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.8.0, 162 function pointers, 1304 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NmAbiTable
@@ -1040,4 +1082,18 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<uint, NmLifePools*, NmStatus> WorldGetEntityLifePools;
     public delegate* unmanaged[Cdecl]<uint, uint, int, int*, NmStatus> WorldHasPlayerQuestFlag;
     public delegate* unmanaged[Cdecl]<uint, int, uint*, uint, uint*, uint*, NmStatus> WorldListPlayerQuestFlags;
+
+    /* ABI 0.8.0: Generic Dear ImGui + ImPlot Overlay, Log Ring & Playtest Control (12; slots 150..161) */
+    public delegate* unmanaged[Cdecl]<NmOverlayState*, NmStatus> OverlayGetState;
+    public delegate* unmanaged[Cdecl]<int, NmStatus> OverlaySetVisible;
+    public delegate* unmanaged[Cdecl]<NmOverlayConfig*, NmStatus> OverlaySetConfig;
+    public delegate* unmanaged[Cdecl]<byte*, uint, ulong, NmStatus> OverlaySubmitFrame;
+    public delegate* unmanaged[Cdecl]<byte*, uint, uint*, NmStatus> OverlayPollEvents;
+    public delegate* unmanaged[Cdecl]<uint, uint, uint, byte*, NmStatus> OverlayUploadTexture;
+    public delegate* unmanaged[Cdecl]<uint, NmStatus> OverlayDestroyTexture;
+    public delegate* unmanaged[Cdecl]<int, ulong*, NmStatus> OverlayRequestScreenshot;
+    public delegate* unmanaged[Cdecl]<ulong, uint*, uint*, byte*, uint, uint*, NmStatus> OverlayReadScreenshot;
+    public delegate* unmanaged[Cdecl]<ulong, byte*, uint, uint*, ulong*, NmStatus> OverlayReadLogs;
+    public delegate* unmanaged[Cdecl]<int, int, int, NmStatus> OverlaySetWindowMode;
+    public delegate* unmanaged[Cdecl]<uint, uint, int, int, int, NmStatus> OverlaySendInput;
 }
