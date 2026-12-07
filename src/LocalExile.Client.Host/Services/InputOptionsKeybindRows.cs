@@ -51,6 +51,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
     private readonly INativeBridge _bridge;
     private readonly IAddressLibrary _addresses;
     private readonly KeybindRegistry _keybinds;
+    private readonly InputService? _input;
     private readonly Action<string, string, string> _log;
     private readonly nint _actions, _boundsCheck, _optionsInstance, _wstringAssign, _refreshRows;
     private readonly byte[] _boundsCheckOriginal;
@@ -64,11 +65,17 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
     private sealed record Swap(nint Vector, ulong Begin, ulong End, ulong Cap, nint Buffer,
         nint Defaults, ulong DefaultsBegin, ulong DefaultsEnd, ulong DefaultsCap, nint DefaultsBuffer);
 
-    private InputOptionsKeybindRows(INativeBridge bridge, IAddressLibrary addresses, KeybindRegistry keybinds, Action<string, string, string> log)
+    private InputOptionsKeybindRows(
+        INativeBridge bridge,
+        IAddressLibrary addresses,
+        KeybindRegistry keybinds,
+        Action<string, string, string> log,
+        InputService? input = null)
     {
         _bridge = bridge;
         _addresses = addresses;
         _keybinds = keybinds;
+        _input = input;
         _log = log;
         _actions = addresses.ResolveAddress(ActionsSymbol);
         _boundsCheck = addresses.ResolveAddress(RowBoundsCheckSymbol);
@@ -79,7 +86,12 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
     }
 
     /// <summary>Installs the hooks when the address library resolves every needed symbol; returns <c>null</c> otherwise or on simulated bridges.</summary>
-    public static InputOptionsKeybindRows? TryInstall(INativeBridge bridge, IAddressLibrary addresses, KeybindRegistry keybinds, Action<string, string, string> log)
+    public static InputOptionsKeybindRows? TryInstall(
+        INativeBridge bridge,
+        IAddressLibrary addresses,
+        KeybindRegistry keybinds,
+        Action<string, string, string> log,
+        InputService? input = null)
     {
         if (bridge is not NativeShimBridge || addresses.ImageBase == 0)
         {
@@ -92,7 +104,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
             return null;
         }
 
-        InputOptionsKeybindRows rows = new(bridge, addresses, keybinds, log);
+        InputOptionsKeybindRows rows = new(bridge, addresses, keybinds, log, input);
         try
         {
             rows.Install();
@@ -211,7 +223,8 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         ulong* s = (ulong*)output;
         s[0] = s[1] = s[2] = 0;
         s[3] = 7; // empty small-string wstring
-        string text = _rows[index - VanillaCount].DisplayName;
+        KeybindEntry row = _rows[index - VanillaCount];
+        string text = FormatDisplayLabel(row);
         nint chars = Marshal.StringToHGlobalUni(text);
         try
         {
@@ -259,12 +272,15 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         }
 
         KeybindEntry entry = _rows[row - VanillaCount];
-        KeyChord chord = ToChord(vk, modifier);
+        KeyModifiers extraModifiers = _input?.ActiveModifiers ?? KeyModifiers.None;
+        KeyChord chord = ToChord(vk, modifier, extraModifiers);
         if (!_keybinds.Rebind(entry.Id, chord, out _))
         {
             return;
         }
 
+        // Keep our cached row snapshot aligned with the newly rebound multi-modifier chord.
+        _rows[row - VanillaCount] = entry with { CurrentChord = chord };
         _log("INFO", "keybinds", $"Options > Input: '{entry.Id}' bound to {chord}.");
         _bridge.InvokeNativeEx(_refreshRows, [NativeCallArgument.FromInt(panel + 664)]);
     }
@@ -305,7 +321,25 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         return (vk, modifier);
     }
 
-    internal static KeyChord ToChord(int vk, int modifier)
+    internal static bool RequiresExtendedLabel(KeyChord chord)
+    {
+        if (chord.MouseButton is MouseButton.WheelUp or MouseButton.WheelDown)
+        {
+            return true;
+        }
+
+        int modCount = (chord.Modifiers.HasFlag(KeyModifiers.Control) ? 1 : 0)
+            + (chord.Modifiers.HasFlag(KeyModifiers.Shift) ? 1 : 0)
+            + (chord.Modifiers.HasFlag(KeyModifiers.Alt) ? 1 : 0);
+        return modCount > 1;
+    }
+
+    internal static string FormatDisplayLabel(KeybindEntry entry) =>
+        RequiresExtendedLabel(entry.CurrentChord)
+            ? $"{entry.DisplayName} [{entry.CurrentChord}]"
+            : entry.DisplayName;
+
+    internal static KeyChord ToChord(int vk, int modifier, KeyModifiers extraModifiers = KeyModifiers.None)
     {
         KeyModifiers modifiers = modifier switch
         {
@@ -314,6 +348,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
             18 => KeyModifiers.Alt,
             _ => KeyModifiers.None,
         };
+        modifiers |= extraModifiers;
         return vk switch
         {
             1 => KeyChord.FromMouse(MouseButton.Left, modifiers),

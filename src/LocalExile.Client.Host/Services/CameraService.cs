@@ -67,6 +67,29 @@ public sealed class CameraService : ICameraService, IDisposable
         TryWorldToUiPosition(worldPosition.X, worldPosition.Y, worldPosition.Z, out uiX, out uiY);
 
     /// <inheritdoc/>
+    public bool TryClientPixelsToVirtualUi(float clientX, float clientY, out float uiX, out float uiY) =>
+        _bridge.GetCameraState().TryClientPixelsToVirtualUi(clientX, clientY, out uiX, out uiY);
+
+    /// <inheritdoc/>
+    public bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY) =>
+        _bridge.GetCameraState().TryVirtualUiToClientPixels(uiX, uiY, out clientX, out clientY);
+
+    /// <inheritdoc/>
+    public bool TryClientPixelsToSwapchain(float clientX, float clientY, out float swapX, out float swapY)
+    {
+        CameraState cam = _bridge.GetCameraState();
+        OverlayState ov = _bridge.OverlayGetState();
+        if (ov.DisplayWidth > 0 && ov.DisplayHeight > 0 && cam.ViewportWidth > 0f && cam.ViewportHeight > 0f)
+        {
+            return cam.TryClientPixelsToSwapchain(clientX, clientY, ov.DisplayWidth, ov.DisplayHeight, out swapX, out swapY);
+        }
+
+        swapX = clientX;
+        swapY = clientY;
+        return cam.ViewportWidth > 0f && cam.ViewportHeight > 0f;
+    }
+
+    /// <inheritdoc/>
     public void SetZoomOverride(float? zoomOverride) => SetZoomOverrideForOwner(HostOwnerKey, zoomOverride);
 
     internal void SetZoomOverrideForOwner(string ownerId, float? zoomOverride)

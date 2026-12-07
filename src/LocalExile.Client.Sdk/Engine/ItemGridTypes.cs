@@ -58,6 +58,23 @@ public sealed record UiGridCellEventArgs(
     KeyModifiers Modifiers = KeyModifiers.None);
 
 /// <summary>
+/// Event payload raised when an item is dragged and dropped between cells inside an <see cref="IUiItemGrid"/> (SDK 1.6.0+).
+/// </summary>
+/// <param name="SourceCol">Zero-based source column where the drag began.</param>
+/// <param name="SourceRow">Zero-based source row where the drag began.</param>
+/// <param name="TargetCol">Zero-based destination column where the item was dropped.</param>
+/// <param name="TargetRow">Zero-based destination row where the item was dropped.</param>
+/// <param name="Item">Item that was dragged.</param>
+/// <param name="Modifiers">Active keyboard modifiers during drop.</param>
+public sealed record UiGridDragEventArgs(
+    int SourceCol,
+    int SourceRow,
+    int TargetCol,
+    int TargetRow,
+    UiGridItem Item,
+    KeyModifiers Modifiers = KeyModifiers.None);
+
+/// <summary>
 /// Clean, slab-safe composite item grid built atop native <c>Frame</c>/<c>Picture</c>/<c>Label</c>/<c>Button</c>
 /// controls and <see cref="ITooltipService"/> with zero server <c>InventorySet</c> coupling.
 /// </summary>
@@ -122,4 +139,47 @@ public interface IUiItemGrid : IUiControl, IDisposable
 
     /// <summary>Programmatically dispatches a cell hover event and updates the hover tooltip if enabled.</summary>
     void TriggerCellHover(int col, int row);
+
+    /// <summary>Marks or unmarks a single grid cell as blocked so items cannot be placed onto it (SDK 1.6.0+).</summary>
+    /// <param name="col">Zero-based cell column.</param>
+    /// <param name="row">Zero-based cell row.</param>
+    /// <param name="blocked"><c>true</c> to block placement on this cell; <c>false</c> to unblock.</param>
+    void SetCellBlocked(int col, int row, bool blocked) { }
+
+    /// <summary>Returns <c>true</c> if cell <c>(col, row)</c> is marked blocked (SDK 1.6.0+).</summary>
+    bool IsCellBlocked(int col, int row) => false;
+
+    /// <summary>
+    /// Updates an already-placed item in place (stack count, icon, rarity, tooltip, tag, or repositioned cell footprint)
+    /// without removing and recreating it when unchanged (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="item">Updated item descriptor matching an existing <see cref="UiGridItem.ItemId"/>.</param>
+    /// <returns><c>true</c> if updated; <c>false</c> if not found or new coordinates are invalid/occupied/blocked.</returns>
+    bool UpdateItem(UiGridItem item)
+    {
+        if (GetItemById(item.ItemId) is null)
+        {
+            return false;
+        }
+
+        if (!CanPlaceItem(item.Col, item.Row, item.Width, item.Height, ignoreItemId: item.ItemId))
+        {
+            return false;
+        }
+
+        RemoveItem(item.ItemId);
+        return PlaceItem(item);
+    }
+
+    /// <summary>Raised when a drag gesture starts from an occupied grid cell (SDK 1.6.0+).</summary>
+    event Action<UiGridCellEventArgs>? DragStarted { add { } remove { } }
+
+    /// <summary>Raised when a dragged item is released over a grid cell (SDK 1.6.0+).</summary>
+    event Action<UiGridDragEventArgs>? ItemDropped { add { } remove { } }
+
+    /// <summary>Raised when a drag gesture is released outside the grid or cancelled (SDK 1.6.0+).</summary>
+    event Action<UiGridCellEventArgs>? DragCancelled { add { } remove { } }
+
+    /// <summary>Programmatically triggers an item drag-drop gesture between two cells (SDK 1.6.0+).</summary>
+    void TriggerItemDrop(int sourceCol, int sourceRow, int targetCol, int targetRow, KeyModifiers modifiers = KeyModifiers.None) { }
 }

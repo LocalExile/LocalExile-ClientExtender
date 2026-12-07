@@ -62,6 +62,9 @@ public enum GamePanel
 
     /// <summary>Player-to-player trade window (<c>PlayerTradeWindow</c>).</summary>
     PlayerTrade = 1 << 9,
+
+    /// <summary>Pause / Escape menu overlay (<c>EscapeMenu</c> in <c>EscapeState</c>) (SDK 1.6.0+).</summary>
+    EscapeMenu = 1 << 10,
 }
 
 /// <summary>
@@ -271,6 +274,12 @@ public interface ISlotAttachment : IDisposable
 
     /// <summary>The computed layout rectangle assigned by the slot auto-flow engine.</summary>
     UiRect ComputedRect { get; }
+
+    /// <summary>Raised on the game thread whenever this attachment is mounted (or re-mounted after a zone change) (SDK 1.6.0+).</summary>
+    event Action<IUiControl>? Mounted { add { } remove { } }
+
+    /// <summary>Raised on the game thread whenever this attachment is unmounted (panel closed, zone left, or disposed) (SDK 1.6.0+).</summary>
+    event Action? Unmounted { add { } remove { } }
 }
 
 /// <summary>

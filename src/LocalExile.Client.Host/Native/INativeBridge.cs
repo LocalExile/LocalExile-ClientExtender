@@ -102,6 +102,9 @@ public interface INativeBridge : IDisposable
     /// </summary>
     ulong GetActiveConnectionToken() => 0;
 
+    /// <summary>Checks whether a stock game file exists in the underlying archive without necessarily decompressing the entire payload (SDK 1.6.0+).</summary>
+    bool HasStockGameFile(string virtualPath) => ReadStockGameFile(virtualPath) is not null;
+
     /// <summary>Reads a file from the underlying game archive (stock fallback when overlays miss).</summary>
     byte[]? ReadStockGameFile(string virtualPath);
 
@@ -119,6 +122,9 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Sends a C→S <c>0x15</c> chat command line.</summary>
     void SendChatLine(string text);
+
+    /// <summary>Appends a strictly local client-side message to PoE's chat box without sending <c>C→S 0x15</c> (SDK 1.6.0+).</summary>
+    void AddLocalChatMessage(string text, string? sender = null, uint argbColor = 0) { }
 
     /// <summary>Registers a raw opcode handler group (<c>0x2fc+</c>).</summary>
     IDisposable RegisterRawOpcodeReceiver(ushort opcode, Action<ReadOnlyMemory<byte>> onPayload);
@@ -296,6 +302,9 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Registers a low-level suppressible mouse hook callback (return <c>true</c> to suppress).</summary>
     IDisposable RegisterMouseCallback(Func<MouseEventArgs, bool> onMouse) => NoopDisposable.Instance;
+
+    /// <summary>Registers a low-level suppressible character (<c>WM_CHAR</c>) hook callback (return <c>true</c> to suppress) (SDK 1.6.0+).</summary>
+    IDisposable RegisterCharCallback(Func<CharEventArgs, bool> onChar) => NoopDisposable.Instance;
 
     /// <summary>Returns the currently hovered native <c>UI::Control*</c> pointer, or <see cref="nint.Zero"/>.</summary>
     nint GetHoveredControlHandle() => nint.Zero;

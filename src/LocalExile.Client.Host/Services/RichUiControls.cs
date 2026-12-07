@@ -695,24 +695,27 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
 {
     private sealed class PlacedGridEntry
     {
-        public required UiGridItem Item { get; init; }
+        public required UiGridItem Item { get; set; }
         public required UiControlNode Container { get; init; }
-        public IPicture? Icon { get; init; }
-        public ILabel? StackLabel { get; init; }
+        public IPicture? Icon { get; set; }
+        public ILabel? StackLabel { get; set; }
         public IButton? HitButton { get; init; }
-        public IDisposable? TooltipBinding { get; init; }
+        public IDisposable? TooltipBinding { get; set; }
     }
 
     private readonly UiService _ui;
     private readonly TooltipService? _tooltips;
     private readonly InputService? _input;
+    private readonly CameraService? _camera;
     private readonly UiItemGridOptions _options;
     private readonly UiGridItem?[,] _occupancy;
+    private readonly bool[,] _blockedCells;
     private readonly Dictionary<string, PlacedGridEntry> _entries = new(StringComparer.Ordinal);
     private readonly List<UiControlNode> _cellBackdrops = [];
     private readonly Lock _gate = new();
     private IDisposable? _mouseSub;
     private string? _hoveredTooltipItemId;
+    private (int Col, int Row, UiGridItem Item, float DownX, float DownY, bool Active)? _dragState;
     private bool _disposed;
 
     internal UiItemGridControl(
@@ -721,6 +724,7 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
         UiService ui,
         TooltipService? tooltips,
         InputService? input,
+        CameraService? camera,
         UiItemGridOptions options)
         : base(id, "Frame", parent)
     {
@@ -747,8 +751,10 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
         _ui = ui;
         _tooltips = tooltips;
         _input = input;
+        _camera = camera;
         _options = options;
         _occupancy = new UiGridItem?[options.Columns, options.Rows];
+        _blockedCells = new bool[options.Columns, options.Rows];
     }
 
     internal void InitializeGridVisuals()
@@ -830,6 +836,45 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
     public event Action<UiGridCellEventArgs>? CellHovered;
 
     /// <inheritdoc/>
+    public event Action<UiGridCellEventArgs>? DragStarted;
+
+    /// <inheritdoc/>
+    public event Action<UiGridDragEventArgs>? ItemDropped;
+
+    /// <inheritdoc/>
+    public event Action<UiGridCellEventArgs>? DragCancelled;
+
+    /// <inheritdoc/>
+    public void SetCellBlocked(int col, int row, bool blocked)
+    {
+        ThrowIfDestroyed();
+        if (col < 0 || row < 0 || col >= _options.Columns || row >= _options.Rows)
+        {
+            throw new ArgumentOutOfRangeException(nameof(col), $"Grid cell ({col}, {row}) is outside ({_options.Columns}x{_options.Rows}).");
+        }
+
+        lock (_gate)
+        {
+            _blockedCells[col, row] = blocked;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool IsCellBlocked(int col, int row)
+    {
+        ThrowIfDestroyed();
+        if (col < 0 || row < 0 || col >= _options.Columns || row >= _options.Rows)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            return _blockedCells[col, row];
+        }
+    }
+
+    /// <inheritdoc/>
     public bool CanPlaceItem(int col, int row, int width = 1, int height = 1, string? ignoreItemId = null)
     {
         ThrowIfDestroyed();
@@ -844,6 +889,11 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
             {
                 for (int c = col; c < col + width; c++)
                 {
+                    if (_blockedCells[c, r])
+                    {
+                        return false;
+                    }
+
                     UiGridItem? existing = _occupancy[c, r];
                     if (existing is not null &&
                         (ignoreItemId is null || !string.Equals(existing.ItemId, ignoreItemId, StringComparison.Ordinal)))
@@ -886,7 +936,7 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
             {
                 for (int c = item.Col; c < item.Col + item.Width; c++)
                 {
-                    if (_occupancy[c, r] is not null)
+                    if (_blockedCells[c, r] || _occupancy[c, r] is not null)
                     {
                         return false;
                     }
@@ -954,6 +1004,124 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
                 TooltipBinding = tooltipBinding,
             };
 
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool UpdateItem(UiGridItem item)
+    {
+        ThrowIfDestroyed();
+        ArgumentNullException.ThrowIfNull(item);
+        if (string.IsNullOrWhiteSpace(item.ItemId))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(item.ItemId, out PlacedGridEntry? entry))
+            {
+                return false;
+            }
+
+            if (item.Width < 1 || item.Height < 1 ||
+                item.Col < 0 || item.Row < 0 ||
+                item.Col + item.Width > _options.Columns ||
+                item.Row + item.Height > _options.Rows)
+            {
+                return false;
+            }
+
+            for (int r = item.Row; r < item.Row + item.Height; r++)
+            {
+                for (int c = item.Col; c < item.Col + item.Width; c++)
+                {
+                    if (_blockedCells[c, r])
+                    {
+                        return false;
+                    }
+
+                    UiGridItem? occ = _occupancy[c, r];
+                    if (occ is not null && !string.Equals(occ.ItemId, item.ItemId, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            UiGridItem prev = entry.Item;
+            for (int r = prev.Row; r < prev.Row + prev.Height; r++)
+            {
+                for (int c = prev.Col; c < prev.Col + prev.Width; c++)
+                {
+                    if (ReferenceEquals(_occupancy[c, r], prev))
+                    {
+                        _occupancy[c, r] = null;
+                    }
+                }
+            }
+
+            for (int r = item.Row; r < item.Row + item.Height; r++)
+            {
+                for (int c = item.Col; c < item.Col + item.Width; c++)
+                {
+                    _occupancy[c, r] = item;
+                }
+            }
+
+            float x = item.Col * (_options.CellSize + _options.CellPadding);
+            float y = item.Row * (_options.CellSize + _options.CellPadding);
+            float w = (item.Width * _options.CellSize) + (Math.Max(0, item.Width - 1) * _options.CellPadding);
+            float h = (item.Height * _options.CellSize) + (Math.Max(0, item.Height - 1) * _options.CellPadding);
+
+            entry.Container.SetPosition(x, y);
+            entry.Container.SetSize(w, h);
+            entry.Container.SetProperty("rarity", item.Rarity.ToString());
+            entry.HitButton?.SetSize(w, h);
+
+            if (!string.IsNullOrWhiteSpace(item.IconPath))
+            {
+                if (entry.Icon is null)
+                {
+                    entry.Icon = _ui.CreatePicture(entry.Container, item.IconPath, $"item_icon_{item.ItemId}");
+                    entry.Icon.SetPosition(0f, 0f);
+                }
+                else if (!string.Equals(entry.Icon.TexturePath, item.IconPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    entry.Icon.SetTexture(item.IconPath);
+                }
+
+                entry.Icon.SetSize(w, h);
+            }
+
+            if (item.StackSize > 1)
+            {
+                string stackText = item.StackSize.ToString(CultureInfo.InvariantCulture);
+                if (entry.StackLabel is null)
+                {
+                    entry.StackLabel = _ui.CreateLabel(entry.Container, stackText, $"item_stack_{item.ItemId}");
+                    entry.StackLabel.SetPosition(2f, 2f);
+                }
+                else
+                {
+                    entry.StackLabel.Text = stackText;
+                    entry.StackLabel.Visible = true;
+                }
+
+                entry.StackLabel.SetSize(w - 4f, 18f);
+            }
+            else if (entry.StackLabel is not null)
+            {
+                entry.StackLabel.Visible = false;
+            }
+
+            entry.TooltipBinding?.Dispose();
+            entry.TooltipBinding = _options.ShowTooltipsOnHover && _tooltips is not null && entry.HitButton is not null
+                ? _tooltips.AttachTooltip(entry.HitButton, () => BuildTooltipContent(item))
+                : null;
+
+            entry.Item = item;
             return true;
         }
     }
@@ -1091,7 +1259,7 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
                     {
                         for (int c = col; c < col + width; c++)
                         {
-                            if (_occupancy[c, r] is not null)
+                            if (_blockedCells[c, r] || _occupancy[c, r] is not null)
                             {
                                 free = false;
                                 break;
@@ -1180,6 +1348,65 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
         }
     }
 
+    /// <inheritdoc/>
+    public void TriggerItemDrop(int sourceCol, int sourceRow, int targetCol, int targetRow, KeyModifiers modifiers = KeyModifiers.None)
+    {
+        ThrowIfDestroyed();
+        if (sourceCol < 0 || sourceRow < 0 || sourceCol >= _options.Columns || sourceRow >= _options.Rows ||
+            targetCol < 0 || targetRow < 0 || targetCol >= _options.Columns || targetRow >= _options.Rows)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sourceCol), "Grid drag/drop cell coordinates are out of range.");
+        }
+
+        UiGridItem? item = GetItemAt(sourceCol, sourceRow);
+        if (item is null)
+        {
+            return;
+        }
+
+        DragStarted?.Invoke(new UiGridCellEventArgs(sourceCol, sourceRow, item, modifiers));
+        ItemDropped?.Invoke(new UiGridDragEventArgs(sourceCol, sourceRow, targetCol, targetRow, item, modifiers));
+    }
+
+    private (float UiX, float UiY) ToVirtualUiCoords(int clientX, int clientY)
+    {
+        if (_camera is not null)
+        {
+            CameraState state = _camera.GetState();
+            if (state.ViewportHeight > 0f && state.TryClientPixelsToVirtualUi(clientX, clientY, out float uiX, out float uiY))
+            {
+                return (uiX, uiY);
+            }
+        }
+
+        return (clientX, clientY);
+    }
+
+    private bool TryHitTestCell(int clientX, int clientY, out int col, out int row, out float uiX, out float uiY)
+    {
+        col = -1;
+        row = -1;
+        (uiX, uiY) = ToVirtualUiCoords(clientX, clientY);
+
+        UiRect bounds = Rect;
+        if (bounds.Width <= 0f || bounds.Height <= 0f)
+        {
+            return false;
+        }
+
+        float relX = uiX - bounds.X;
+        float relY = uiY - bounds.Y;
+        if (relX < 0f || relY < 0f || relX >= bounds.Width || relY >= bounds.Height)
+        {
+            return false;
+        }
+
+        float step = _options.CellSize + _options.CellPadding;
+        col = Math.Clamp((int)(relX / step), 0, _options.Columns - 1);
+        row = Math.Clamp((int)(relY / step), 0, _options.Rows - 1);
+        return true;
+    }
+
     private void HandleMouseEvent(MouseEventArgs args)
     {
         if (_disposed || IsDestroyed || !IsEffectivelyVisible())
@@ -1187,28 +1414,67 @@ public sealed class UiItemGridControl : UiControlNode, IUiItemGrid
             return;
         }
 
-        if (args.Kind != InputEventKind.Down || args.Button != MouseButton.Right)
+        if (args.Kind == InputEventKind.Down && args.Button == MouseButton.Right)
         {
+            if (!TryHitTestCell(args.X, args.Y, out int col, out int row, out _, out _))
+            {
+                return;
+            }
+
+            args.Handled = true;
+            TriggerCellClick(col, row, MouseButton.Right, args.Modifiers);
             return;
         }
 
-        UiRect bounds = Rect;
-        if (bounds.Width <= 0f || bounds.Height <= 0f)
+        if (args.Kind == InputEventKind.Down && args.Button == MouseButton.Left)
         {
+            if (TryHitTestCell(args.X, args.Y, out int col, out int row, out float uiX, out float uiY))
+            {
+                UiGridItem? item = GetItemAt(col, row);
+                if (item is not null)
+                {
+                    _dragState = (col, row, item, uiX, uiY, Active: false);
+                }
+            }
+
             return;
         }
 
-        float relX = args.X - bounds.X;
-        float relY = args.Y - bounds.Y;
-        if (relX < 0f || relY < 0f || relX >= bounds.Width || relY >= bounds.Height)
+        if (args.Kind == InputEventKind.Move && _dragState is { } ds)
         {
+            (float uiX, float uiY) = ToVirtualUiCoords(args.X, args.Y);
+            if (!ds.Active)
+            {
+                float dx = uiX - ds.DownX;
+                float dy = uiY - ds.DownY;
+                if ((dx * dx) + (dy * dy) >= 25f) // 5 virtual px drag threshold
+                {
+                    _dragState = ds with { Active = true };
+                    DragStarted?.Invoke(new UiGridCellEventArgs(ds.Col, ds.Row, ds.Item, args.Modifiers));
+                }
+            }
+
             return;
         }
 
-        float step = _options.CellSize + _options.CellPadding;
-        int col = Math.Clamp((int)(relX / step), 0, _options.Columns - 1);
-        int row = Math.Clamp((int)(relY / step), 0, _options.Rows - 1);
-        TriggerCellClick(col, row, MouseButton.Right, args.Modifiers);
+        if (args.Kind == InputEventKind.Up && args.Button == MouseButton.Left && _dragState is { } activeDrag)
+        {
+            _dragState = null;
+            if (!activeDrag.Active)
+            {
+                return;
+            }
+
+            if (TryHitTestCell(args.X, args.Y, out int targetCol, out int targetRow, out _, out _))
+            {
+                args.Handled = true;
+                ItemDropped?.Invoke(new UiGridDragEventArgs(activeDrag.Col, activeDrag.Row, targetCol, targetRow, activeDrag.Item, args.Modifiers));
+            }
+            else
+            {
+                DragCancelled?.Invoke(new UiGridCellEventArgs(activeDrag.Col, activeDrag.Row, activeDrag.Item, args.Modifiers));
+            }
+        }
     }
 
     private static TooltipContent? BuildTooltipContent(UiGridItem item)

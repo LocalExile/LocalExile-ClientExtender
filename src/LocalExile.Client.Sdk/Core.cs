@@ -13,13 +13,13 @@ namespace LocalExile.Client.Sdk;
 public static class SdkVersion
 {
     /// <summary>The current semantic version string of the Client SDK.</summary>
-    public const string Current = "1.5.0";
+    public const string Current = "1.6.0";
 
     /// <summary>The current binary/envelope wire protocol version.</summary>
     public const int ProtocolVersion = 1;
 
     /// <summary>The parsed major.minor.patch version of the Client SDK.</summary>
-    public static Version Parsed { get; } = new(1, 5, 0);
+    public static Version Parsed { get; } = new(1, 6, 0);
 
     /// <summary>
     /// Evaluates whether <see cref="Current"/> satisfies a simplified SemVer range string
@@ -217,6 +217,18 @@ public sealed record ClientModManifest(
     string? BundleSha256 = null,
     IReadOnlyList<string>? DatPatches = null)
 {
+    /// <summary>Optional soft dependency mod identifiers that load before this mod when present, without preventing load when absent (SDK 1.6.0+).</summary>
+    public IReadOnlyList<string>? OptionalDepends { get; init; }
+
+    /// <summary>Optional mod identifiers that are incompatible with this mod (SDK 1.6.0+).</summary>
+    public IReadOnlyList<string>? Conflicts { get; init; }
+
+    /// <summary>Optional ordering hints requesting this mod to load after the listed mod identifiers when present (SDK 1.6.0+).</summary>
+    public IReadOnlyList<string>? LoadAfter { get; init; }
+
+    /// <summary>Optional ordering hints requesting this mod to load before the listed mod identifiers when present (SDK 1.6.0+).</summary>
+    public IReadOnlyList<string>? LoadBefore { get; init; }
+
     /// <summary>Gets the non-null dependency list.</summary>
     public IReadOnlyList<string> EffectiveDepends => Depends ?? [];
 
@@ -225,6 +237,18 @@ public sealed record ClientModManifest(
 
     /// <summary>Gets the non-null list of declarative <c>.datpatch.json</c> paths.</summary>
     public IReadOnlyList<string> EffectiveDatPatches => DatPatches ?? [];
+
+    /// <summary>Gets the non-null optional dependency list.</summary>
+    public IReadOnlyList<string> EffectiveOptionalDepends => OptionalDepends ?? [];
+
+    /// <summary>Gets the non-null conflicting mod id list.</summary>
+    public IReadOnlyList<string> EffectiveConflicts => Conflicts ?? [];
+
+    /// <summary>Gets the non-null <c>loadAfter</c> ordering hint list.</summary>
+    public IReadOnlyList<string> EffectiveLoadAfter => LoadAfter ?? [];
+
+    /// <summary>Gets the non-null <c>loadBefore</c> ordering hint list.</summary>
+    public IReadOnlyList<string> EffectiveLoadBefore => LoadBefore ?? [];
 
     /// <summary>
     /// Reads and parses a <see cref="ClientModManifest"/> from a JSON file on disk.
@@ -314,6 +338,11 @@ public sealed record ClientModManifest(
             datPatches = GetStringList(root, "datPatches");
         }
 
+        IReadOnlyList<string> optionalDepends = ReadModIdList(root, clientSection, hasNativeClient, "optionalDepends");
+        IReadOnlyList<string> conflicts = ReadModIdList(root, clientSection, hasNativeClient, "conflicts");
+        IReadOnlyList<string> loadAfter = ReadModIdList(root, clientSection, hasNativeClient, "loadAfter");
+        IReadOnlyList<string> loadBefore = ReadModIdList(root, clientSection, hasNativeClient, "loadBefore");
+
         bool enabled = (GetBool(root, "enabled") ?? true) && (GetBool(clientSection, "enabled") ?? true);
 
         return new ClientModManifest(
@@ -332,7 +361,30 @@ public sealed record ClientModManifest(
             PayloadHash: payloadHash,
             Enabled: enabled,
             BundleSha256: bundleSha256,
-            DatPatches: datPatches);
+            DatPatches: datPatches)
+        {
+            OptionalDepends = optionalDepends,
+            Conflicts = conflicts,
+            LoadAfter = loadAfter,
+            LoadBefore = loadBefore,
+        };
+    }
+
+    private static List<string> ReadModIdList(JsonElement root, JsonElement clientSection, bool hasNativeClient, string propertyName)
+    {
+        if (hasNativeClient && TryGetStringList(clientSection, propertyName, out List<string> clientList))
+        {
+            clientList.RemoveAll(d => string.IsNullOrWhiteSpace(d) || string.Equals(d, "Game", StringComparison.OrdinalIgnoreCase));
+            return clientList;
+        }
+
+        List<string> rootList = GetStringList(root, propertyName);
+        if (hasNativeClient)
+        {
+            rootList.RemoveAll(d => string.IsNullOrWhiteSpace(d) || string.Equals(d, "Game", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return rootList;
     }
 
     private static string? GetString(JsonElement element, string propertyName)
@@ -401,6 +453,29 @@ public interface IClientContext
 
     /// <summary>The root directory on disk containing this mod's files.</summary>
     string ModDirectory { get; }
+
+    /// <summary>
+    /// Writable persistent data directory scoped to this mod (<c>&lt;ModsRoot&gt;/.data/&lt;modId&gt;/</c>),
+    /// stored outside <see cref="ModDirectory"/> so mod upgrades never overwrite user data or settings (SDK 1.6.0+).
+    /// </summary>
+    string ModDataDirectory => Path.Combine(ModDirectory, ".data");
+
+    /// <summary>
+    /// Per-mod persistent settings service backed by <c>settings.json</c> defaults and <c>&lt;ModDataDirectory&gt;/user-settings.json</c> (SDK 1.6.0+).
+    /// </summary>
+    IModSettingsService Settings => NullModSettingsService.Instance;
+
+    /// <summary>Mod-to-mod service registry for typed and ALC-safe JSON IPC contracts (SDK 1.6.0+).</summary>
+    IServiceRegistry Services => Game.Services;
+
+    /// <summary>ALC-safe mod-to-mod publish/subscribe event bus (SDK 1.6.0+).</summary>
+    IModEventBus Events => Game.Events;
+
+    /// <summary>Structured mod registry exposing loaded mod metadata, health/fault diagnostics, and profiler stats (SDK 1.6.0+).</summary>
+    IModRegistryService Mods => Game.Mods;
+
+    /// <summary>ALC-safe state preservation bag retained across hot reloads of this mod (SDK 1.6.0+).</summary>
+    IModReloadState ReloadState => NullModReloadState.Instance;
 
     /// <summary>The active Client SDK version string.</summary>
     string SdkVersion { get; }
@@ -515,6 +590,18 @@ public interface IGameServices
     /// <summary>Generic Dear ImGui + ImPlot in-game overlay and shared Mod-Tab Hub service (SDK 1.5.0+).</summary>
     IOverlayService Overlay => NullOverlayService.Instance;
 
+    /// <summary>Mod-to-mod service registry for typed and ALC-safe JSON IPC contracts (SDK 1.6.0+).</summary>
+    IServiceRegistry Services => NullServiceRegistry.Instance;
+
+    /// <summary>ALC-safe mod-to-mod publish/subscribe event bus (SDK 1.6.0+).</summary>
+    IModEventBus Events => NullModEventBus.Instance;
+
+    /// <summary>Structured mod registry exposing loaded mod metadata, health/fault diagnostics, and profiler stats (SDK 1.6.0+).</summary>
+    IModRegistryService Mods => NullModRegistryService.Instance;
+
+    /// <summary>Read-only runtime <c>.datc64</c>, <c>ClientStrings</c>, and active PoE language service (SDK 1.6.0+).</summary>
+    IDatTableService DatTables => NullDatTableService.Instance;
+
     /// <summary>
     /// Raised once per game frame on the game thread with the elapsed frame delta in seconds.
     /// Convenience alias for <see cref="IGameLifecycle.Frame"/>.
@@ -562,6 +649,60 @@ public interface IModScheduler
     /// <param name="func">The function to execute on the game thread.</param>
     /// <param name="cancellationToken">Optional cancellation token.</param>
     Task<T> RunOnGameThreadAsync<T>(Func<T> func, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Schedules <paramref name="action"/> to execute once on the game thread after <paramref name="delay"/> has elapsed (SDK 1.6.0+).
+    /// Disposing the returned handle cancels the pending invocation.
+    /// </summary>
+    /// <param name="delay">Delay before executing <paramref name="action"/>.</param>
+    /// <param name="action">Callback invoked on the game thread.</param>
+    IDisposable RunAfter(TimeSpan delay, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var cts = new CancellationTokenSource();
+        _ = Task.Delay(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, cts.Token).ContinueWith(t =>
+        {
+            if (!t.IsCanceled && !cts.IsCancellationRequested)
+            {
+                RunOnGameThread(action);
+            }
+        }, TaskScheduler.Default);
+        return cts;
+    }
+
+    /// <summary>
+    /// Schedules <paramref name="action"/> to execute repeatedly on the game thread every <paramref name="interval"/> (SDK 1.6.0+).
+    /// Disposing the returned handle stops future invocations.
+    /// </summary>
+    /// <param name="interval">Repeat interval (clamped to positive).</param>
+    /// <param name="action">Callback invoked on the game thread.</param>
+    IDisposable RunEvery(TimeSpan interval, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        TimeSpan effective = interval <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(16) : interval;
+        var cts = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(effective);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
+                {
+                    RunOnGameThread(action);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+        return cts;
+    }
+
+    /// <summary>
+    /// Enqueues <paramref name="action"/> to execute on the next game-thread frame tick (never synchronously inline, even if called from the game thread) (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="action">Callback invoked on the next game frame.</param>
+    void NextFrame(Action action) => _ = RunOnGameThreadAsync(action);
 }
 
 /// <summary>

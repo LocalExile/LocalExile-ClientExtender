@@ -115,6 +115,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private readonly Dictionary<ScreenSlot, nint> _simulatedSlotParentHandles = [];
     private readonly List<Action<nint, IReadOnlyList<LeagueCardInfo>>> _leagueFillCallbacks = [];
     private readonly List<Func<KeyEventArgs, bool>> _keyCallbacks = [];
+    private readonly List<Func<CharEventArgs, bool>> _charCallbacks = [];
     private readonly List<Func<MouseEventArgs, bool>> _mouseCallbacks = [];
     private readonly List<Func<string, string, string, string?>> _charCreatingCallbacks = [];
     private readonly List<Action<string, string, ushort>> _charCreatedCallbacks = [];
@@ -295,6 +296,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
 
     /// <summary>Recorded outgoing chat lines sent by the client.</summary>
     public List<string> SentChatLines { get; } = [];
+
+    /// <summary>Strictly local client-side chat messages appended via <see cref="AddLocalChatMessage"/> (never sent over C→S 0x15).</summary>
+    public List<(string Text, string? Sender, uint ArgbColor)> LocalChatMessages { get; } = [];
 
     /// <summary>Enables simulated instance-connection token tracking in <see cref="ClientHostRuntime"/>.</summary>
     public bool SimulateConnectionLifecycle { get; set; }
@@ -966,6 +970,16 @@ public sealed class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public bool HasStockGameFile(string virtualPath)
+    {
+        string normalized = NativeShimBridge.NormalizeAndValidateVirtualPath(virtualPath);
+        lock (_gate)
+        {
+            return _stockFiles.ContainsKey(normalized);
+        }
+    }
+
+    /// <inheritdoc/>
     public byte[]? ReadStockGameFile(string virtualPath)
     {
         string normalized = NativeShimBridge.NormalizeAndValidateVirtualPath(virtualPath);
@@ -1044,6 +1058,15 @@ public sealed class SimulatedNativeBridge : INativeBridge
         }
 
         OnOutgoingChatLine?.Invoke(text);
+    }
+
+    /// <inheritdoc/>
+    public void AddLocalChatMessage(string text, string? sender = null, uint argbColor = 0)
+    {
+        lock (_gate)
+        {
+            LocalChatMessages.Add((text, sender, argbColor));
+        }
     }
 
     /// <inheritdoc/>
@@ -2221,6 +2244,38 @@ public sealed class SimulatedNativeBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(onMouse);
         lock (_gate) { _mouseCallbacks.Add(onMouse); }
         return new ActionDisposable(() => { lock (_gate) { _mouseCallbacks.Remove(onMouse); } });
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterCharCallback(Func<CharEventArgs, bool> onChar)
+    {
+        ArgumentNullException.ThrowIfNull(onChar);
+        lock (_gate) { _charCallbacks.Add(onChar); }
+        return new ActionDisposable(() => { lock (_gate) { _charCallbacks.Remove(onChar); } });
+    }
+
+    /// <summary>Simulates a native character (<c>WM_CHAR</c>) event. Returns <c>true</c> if suppressed.</summary>
+    public bool SimulateCharEvent(char character, KeyModifiers modifiers = KeyModifiers.None)
+    {
+        Func<CharEventArgs, bool>[] handlers;
+        bool textFocused;
+        lock (_gate)
+        {
+            handlers = [.. _charCallbacks];
+            textFocused = _simulatedTextInputFocused;
+        }
+
+        var args = new CharEventArgs(character, modifiers, textFocused);
+        using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
+        foreach (Func<CharEventArgs, bool> h in handlers)
+        {
+            if (h(args))
+            {
+                args.Handled = true;
+            }
+        }
+
+        return args.Handled;
     }
 
     /// <summary>Simulates a native key event through <c>StateStack::OnWindowMessage</c>. Returns <c>true</c> if suppressed.</summary>
@@ -4151,6 +4206,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
 
     /// <inheritdoc/>
     public OverlayState OverlayGetState() { lock (_gate) return _simOverlayState; }
+
+    /// <summary>Updates the simulated overlay state snapshot (used by tests).</summary>
+    public void SetSimulatedOverlayState(OverlayState state) { lock (_gate) _simOverlayState = state; }
 
     /// <inheritdoc/>
     public void OverlaySetVisible(bool visible)

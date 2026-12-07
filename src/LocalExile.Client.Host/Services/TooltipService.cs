@@ -15,14 +15,21 @@ public sealed class TooltipService : ITooltipService, IDisposable
     public const string OverlayVirtualPath = "Metadata/UI/Mods/NativeMods/CustomTooltipOverlay.ui";
 
     private const int MaxOverlayLines = 24;
+    private const int MaxCharsPerLine = 46;
+    private const float OverlayWidth = 340f;
 
-    private sealed record AugmenterEntry(long Id, int Priority, Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> Augmenter);
+    private sealed record AugmenterEntry(
+        long Id,
+        int Priority,
+        TooltipAugmentMode Mode,
+        Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> Augmenter);
     private sealed record AttachedTooltipEntry(long Id, IUiControl Control, Func<TooltipContent?> ContentProvider, string OwnerModId);
 
     private readonly INativeBridge _bridge;
     private readonly UiService _ui;
     private readonly FileOverlayService _files;
     private readonly HoverService _hover;
+    private CameraService? _camera;
     private readonly Lock _gate = new();
     private readonly List<AugmenterEntry> _augmenters = [];
     private readonly List<AttachedTooltipEntry> _attachedTooltips = [];
@@ -48,6 +55,8 @@ public sealed class TooltipService : ITooltipService, IDisposable
         _overlayRegistration = _files.RegisterVirtualTextFileForMod("nativemods.tooltips", OverlayVirtualPath, BuildTooltipOverlayUi(), priority: 100);
         _nativeTooltipSub = _bridge.RegisterItemTooltipBuildCallback(EvaluateItemTooltipAugmenters);
     }
+
+    internal void AttachCameraService(CameraService camera) => _camera = camera;
 
     /// <inheritdoc/>
     public bool IsCustomTooltipVisible
@@ -89,13 +98,20 @@ public sealed class TooltipService : ITooltipService, IDisposable
     public IUiWindow? OverlayWindow => _overlayWindow;
 
     /// <inheritdoc/>
-    public IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, int priority = 0)
+    public IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, int priority = 0) =>
+        RegisterItemTooltipAugmenter(augmenter, TooltipAugmentMode.Append, priority);
+
+    /// <inheritdoc/>
+    public IDisposable RegisterItemTooltipAugmenter(
+        Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter,
+        TooltipAugmentMode mode,
+        int priority = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(augmenter);
 
         long id = Interlocked.Increment(ref _nextId);
-        var entry = new AugmenterEntry(id, priority, augmenter);
+        var entry = new AugmenterEntry(id, priority, mode, augmenter);
         lock (_gate)
         {
             _augmenters.Add(entry);
@@ -110,7 +126,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
         });
     }
 
-    /// <summary>Evaluates all registered stock item tooltip augmenters in priority order.</summary>
+    /// <summary>Evaluates all registered stock item tooltip augmenters in priority order, honoring Prepend/Replace/Append modes.</summary>
     public IReadOnlyList<TooltipSection> EvaluateItemTooltipAugmenters(ItemTooltipContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -130,7 +146,8 @@ public sealed class TooltipService : ITooltipService, IDisposable
             snapshot = [.. _augmenters.OrderBy(e => e.Priority).ThenBy(e => e.Id)];
         }
 
-        var combined = new List<TooltipSection>();
+        var prepended = new List<TooltipSection>();
+        var appended = new List<TooltipSection>();
         foreach (AugmenterEntry entry in snapshot)
         {
             try
@@ -140,9 +157,32 @@ public sealed class TooltipService : ITooltipService, IDisposable
                 {
                     foreach (TooltipSection section in sections)
                     {
-                        if (section is not null && section.Lines is { Count: > 0 })
+                        if (section is null || section.Lines is not { Count: > 0 })
                         {
-                            combined.Add(section);
+                            continue;
+                        }
+
+                        TooltipAugmentMode effectiveMode = section.Mode != TooltipAugmentMode.Append
+                            ? section.Mode
+                            : entry.Mode;
+
+                        TooltipSection normalized = section.Mode == effectiveMode
+                            ? section
+                            : section with { Mode = effectiveMode };
+
+                        switch (effectiveMode)
+                        {
+                            case TooltipAugmentMode.Replace:
+                                prepended.Clear();
+                                appended.Clear();
+                                appended.Add(normalized);
+                                break;
+                            case TooltipAugmentMode.Prepend:
+                                prepended.Add(normalized);
+                                break;
+                            default:
+                                appended.Add(normalized);
+                                break;
                         }
                     }
                 }
@@ -153,7 +193,13 @@ public sealed class TooltipService : ITooltipService, IDisposable
             }
         }
 
-        return combined;
+        if (prepended.Count == 0)
+        {
+            return appended;
+        }
+
+        prepended.AddRange(appended);
+        return prepended;
     }
 
     /// <inheritdoc/>
@@ -377,9 +423,6 @@ public sealed class TooltipService : ITooltipService, IDisposable
             return;
         }
 
-        _overlayWindow.SetPosition(screenX, screenY);
-        _overlayWindow.Visible = true;
-
         if (_overlayWindow.Find<ILabel>("tooltip_title") is { } titleLabel)
         {
             titleLabel.Text = content.Title;
@@ -401,7 +444,16 @@ public sealed class TooltipService : ITooltipService, IDisposable
                     break;
                 }
 
-                flattened.Add((line.Text, line.Color ?? "Colours.White"));
+                string resolvedColor = ResolveLineColor(line);
+                foreach (string wrapped in WrapTooltipLine(line.Text, MaxCharsPerLine))
+                {
+                    if (flattened.Count >= MaxOverlayLines)
+                    {
+                        break;
+                    }
+
+                    flattened.Add((wrapped, resolvedColor));
+                }
             }
         }
 
@@ -423,8 +475,112 @@ public sealed class TooltipService : ITooltipService, IDisposable
             }
         }
 
-        float height = 40f + (flattened.Count * 20f);
-        _overlayWindow.SetSize(340f, Math.Max(48f, height));
+        float height = Math.Max(48f, 40f + (flattened.Count * 20f));
+        (float clampedX, float clampedY) = ClampToVirtualViewport(screenX, screenY, OverlayWidth, height);
+        lock (_gate)
+        {
+            _customTooltipPos = (clampedX, clampedY);
+        }
+
+        _overlayWindow.SetSize(OverlayWidth, height);
+        _overlayWindow.SetPosition(clampedX, clampedY);
+        _overlayWindow.Visible = true;
+    }
+
+    private (float X, float Y) ClampToVirtualViewport(float x, float y, float width, float height)
+    {
+        const float virtualHeight = CameraState.VirtualUiHeight;
+        float virtualWidth = virtualHeight * (16f / 9f);
+        CameraState? cam = _camera?.GetState();
+        if (cam is { IsValid: true, ViewportWidth: > 0, ViewportHeight: > 0 })
+        {
+            virtualWidth = virtualHeight * ((float)cam.ViewportWidth / cam.ViewportHeight);
+        }
+
+        float maxX = Math.Max(0f, virtualWidth - width);
+        float maxY = Math.Max(0f, virtualHeight - height);
+
+        float clampedX = x;
+        if (clampedX + width > virtualWidth)
+        {
+            clampedX = x - width - 16f;
+        }
+
+        clampedX = Math.Clamp(clampedX, 0f, maxX);
+
+        float clampedY = y;
+        if (clampedY + height > virtualHeight)
+        {
+            clampedY = y - height - 8f;
+        }
+
+        clampedY = Math.Clamp(clampedY, 0f, maxY);
+        return (clampedX, clampedY);
+    }
+
+    private static string ResolveLineColor(TooltipLine line)
+    {
+        if (!string.IsNullOrWhiteSpace(line.Color))
+        {
+            return line.Color;
+        }
+
+        if (line.RgbaColor != 0)
+        {
+            uint rgba = line.RgbaColor;
+            uint r = (rgba >> 24) & 0xFFu;
+            uint g = (rgba >> 16) & 0xFFu;
+            uint b = (rgba >> 8) & 0xFFu;
+            return string.Create(CultureInfo.InvariantCulture, $"rgb({r}, {g}, {b})");
+        }
+
+        return "Colours.White";
+    }
+
+    internal static IEnumerable<string> WrapTooltipLine(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            yield return string.Empty;
+            yield break;
+        }
+
+        string[] explicitLines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        foreach (string rawLine in explicitLines)
+        {
+            if (rawLine.Length <= maxChars)
+            {
+                yield return rawLine;
+                continue;
+            }
+
+            int pos = 0;
+            while (pos < rawLine.Length)
+            {
+                int remaining = rawLine.Length - pos;
+                if (remaining <= maxChars)
+                {
+                    yield return rawLine[pos..].TrimEnd();
+                    break;
+                }
+
+                int breakAt = rawLine.LastIndexOf(' ', pos + maxChars, maxChars);
+                if (breakAt <= pos)
+                {
+                    yield return rawLine.Substring(pos, maxChars);
+                    pos += maxChars;
+                }
+                else
+                {
+                    yield return rawLine.Substring(pos, breakAt - pos).TrimEnd();
+                    pos = breakAt + 1;
+                    while (pos < rawLine.Length && rawLine[pos] == ' ')
+                    {
+                        pos++;
+                    }
+                }
+            }
+        }
     }
 
     private void TeardownOverlay()
@@ -456,6 +612,8 @@ public sealed class TooltipService : ITooltipService, IDisposable
         sb.AppendLine("begin Frame");
         sb.AppendLine("  id = nativemods_custom_tooltip;");
         sb.AppendLine("  size = 340, 120;");
+        sb.AppendLine("  background_colour = rgba(14, 14, 18, 242);");
+        sb.AppendLine("  border_colour = rgba(155, 130, 88, 230);");
         sb.AppendLine("  visible = false;");
         sb.AppendLine("  begin Label");
         sb.AppendLine("    id = tooltip_title;");

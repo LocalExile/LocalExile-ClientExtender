@@ -130,6 +130,24 @@ public static class MessageCodec
     /// <summary>4-byte ASCII magic header (<c>NMOD</c>) prefixing binary encoded envelopes.</summary>
     public const uint EnvelopeMagic = 0x4E4D4F44;
 
+    /// <summary>4-byte ASCII magic header (<c>NMCK</c>) prefixing multi-frame chunked envelope frames (SDK 1.6.0+).</summary>
+    public const uint ChunkMagic = 0x4E4D434B;
+
+    /// <summary>Wire format version of <c>NMCK</c> chunk headers.</summary>
+    public const ushort ChunkFormatVersion = 1;
+
+    /// <summary>Fixed byte length of an <c>NMCK</c> chunk header (<c>4+2+4+2+2+4+4 = 22</c> bytes).</summary>
+    public const int ChunkHeaderBytes = 22;
+
+    /// <summary>Maximum total reassembled envelope size allowed by <see cref="EnvelopeChunkReassembler"/> (16 MiB).</summary>
+    public const int MaxChunkedPayloadBytes = 16 * 1024 * 1024;
+
+    /// <summary>Default raw slice size per <c>HostRuleset</c> <c>NMCK</c> chunk frame (60,000 B + 22 B header &lt; 65,535 B).</summary>
+    public const int DefaultRulesetChunkSliceBytes = 60_000;
+
+    /// <summary>Default raw slice size per <c>ChatFallback</c> <c>NMCK</c> chunk frame (1,200 B).</summary>
+    public const int DefaultChatChunkSliceBytes = 1200;
+
     /// <summary>Server-to-client chat prefix intercepted and hidden by the client host (spike S4).</summary>
     public const string ServerChatPrefix = "##NM ";
 
@@ -138,6 +156,8 @@ public static class MessageCodec
 
     /// <summary>Maximum payload length accepted by the 3.29 client ruleset filter (<c>0x2c9</c>).</summary>
     public const int MaxRulesetPayloadBytes = 0xFFFF;
+
+    private static int s_nextTransferId;
 
     /// <summary>Shared JSON serializer options used by SDK and ServerBridge for non-collectible types.</summary>
     public static JsonSerializerOptions JsonOptions { get; } = CreateJsonOptions();
@@ -322,6 +342,146 @@ public static class MessageCodec
 
         long sequence = BinaryPrimitives.ReadInt64BigEndian(frame.Slice(offset, 8));
         return new ModEnvelope(channel, messageType, payloadJson, protocolVersion, sequence);
+    }
+
+    /// <summary>Returns <c>true</c> if <paramref name="frame"/> starts with the 4-byte <c>NMCK</c> chunk magic.</summary>
+    public static bool IsChunkFrame(ReadOnlySpan<byte> frame) =>
+        frame.Length >= ChunkHeaderBytes && BinaryPrimitives.ReadUInt32BigEndian(frame[..4]) == ChunkMagic;
+
+    /// <summary>
+    /// Encodes <paramref name="envelope"/> into a single raw <c>NMOD</c> frame when it fits within
+    /// <paramref name="maxSingleFrameBytes"/>, or splits it into <c>NMCK</c> v1 chunk frames when larger.
+    /// Chunk header layout (22 B big-endian):
+    /// <c>[u32 magic=NMCK][u16 version=1][u32 transferId][u16 chunkIndex][u16 totalChunks][u32 totalBytes][u32 chunkLen][byte[chunkLen]]</c>.
+    /// </summary>
+    public static IReadOnlyList<byte[]> EncodeChunkedFrames(
+        ModEnvelope envelope,
+        int maxSingleFrameBytes = MaxRulesetPayloadBytes,
+        int maxChunkSliceBytes = DefaultRulesetChunkSliceBytes,
+        uint? transferId = null)
+    {
+        byte[] raw = EncodeEnvelope(envelope);
+        if (raw.Length <= maxSingleFrameBytes)
+        {
+            return [raw];
+        }
+
+        if (raw.Length > MaxChunkedPayloadBytes)
+        {
+            throw new InvalidOperationException(
+                $"Encoded envelope ({raw.Length} bytes) exceeds maximum chunked payload cap ({MaxChunkedPayloadBytes} bytes).");
+        }
+
+        int sliceSize = Math.Clamp(maxChunkSliceBytes, 1, Math.Max(1, maxSingleFrameBytes - ChunkHeaderBytes));
+        int totalChunks = (raw.Length + sliceSize - 1) / sliceSize;
+        if (totalChunks > ushort.MaxValue)
+        {
+            throw new InvalidOperationException($"Encoded envelope requires {totalChunks} chunks, exceeding maximum {ushort.MaxValue}.");
+        }
+
+        uint xferId = transferId ?? unchecked((uint)Interlocked.Increment(ref s_nextTransferId));
+        if (xferId == 0)
+        {
+            xferId = unchecked((uint)Interlocked.Increment(ref s_nextTransferId));
+        }
+
+        var frames = new byte[totalChunks][];
+        for (int i = 0; i < totalChunks; i++)
+        {
+            int srcOffset = i * sliceSize;
+            int chunkLen = Math.Min(sliceSize, raw.Length - srcOffset);
+            byte[] frame = new byte[ChunkHeaderBytes + chunkLen];
+            Span<byte> span = frame;
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(0, 4), ChunkMagic);
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(4, 2), ChunkFormatVersion);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(6, 4), xferId);
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(10, 2), (ushort)i);
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(12, 2), (ushort)totalChunks);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(14, 4), (uint)raw.Length);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(18, 4), (uint)chunkLen);
+            raw.AsSpan(srcOffset, chunkLen).CopyTo(span.Slice(ChunkHeaderBytes, chunkLen));
+            frames[i] = frame;
+        }
+
+        return frames;
+    }
+
+    /// <summary>Encodes a binary <c>NMCK</c> chunk frame as a server-to-client chat line (<c>##NM chk &lt;base64&gt;</c>).</summary>
+    public static string EncodeServerChatChunk(ReadOnlySpan<byte> chunkFrame) =>
+        $"{ServerChatPrefix}chk {Convert.ToBase64String(chunkFrame)}";
+
+    /// <summary>Attempts to decode a server-to-client chunk chat line (<c>##NM chk &lt;base64&gt;</c>).</summary>
+    public static bool TryDecodeServerChatChunk(string chatLine, out byte[]? chunkFrame)
+    {
+        chunkFrame = null;
+        if (string.IsNullOrEmpty(chatLine) || !chatLine.StartsWith(ServerChatPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string rest = chatLine[ServerChatPrefix.Length..].Trim();
+        if (!rest.StartsWith("chk ", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            byte[] raw = Convert.FromBase64String(rest[4..].Trim());
+            if (!IsChunkFrame(raw))
+            {
+                return false;
+            }
+
+            chunkFrame = raw;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Encodes a binary <c>NMCK</c> chunk frame as a client-to-server chat command (<c>/nm chk &lt;base64&gt;</c>).</summary>
+    public static string EncodeClientChatChunk(ReadOnlySpan<byte> chunkFrame) =>
+        $"{ClientChatCommandPrefix}chk {Convert.ToBase64String(chunkFrame)}";
+
+    /// <summary>Attempts to decode a client-to-server chunk chat command (<c>/nm chk &lt;base64&gt;</c>).</summary>
+    public static bool TryDecodeClientChatChunk(string commandLine, out byte[]? chunkFrame)
+    {
+        chunkFrame = null;
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return false;
+        }
+
+        string trimmed = commandLine.Trim();
+        if (!trimmed.StartsWith(ClientChatCommandPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string rest = trimmed[ClientChatCommandPrefix.Length..].Trim();
+        if (!rest.StartsWith("chk ", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        try
+        {
+            byte[] raw = Convert.FromBase64String(rest[4..].Trim());
+            if (!IsChunkFrame(raw))
+            {
+                return false;
+            }
+
+            chunkFrame = raw;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -551,3 +711,241 @@ public static class MessageCodec
         return (ushort)((hi << 8) | lo);
     }
 }
+
+/// <summary>
+/// Thread-safe, memory-bounded reassembler for <c>NMCK</c> v1 chunked <see cref="ModEnvelope"/> frames.
+/// Also accepts unchunked <c>NMOD</c> frames directly for seamless backward compatibility.
+/// </summary>
+public sealed class EnvelopeChunkReassembler
+{
+    private sealed class TransferBuffer
+    {
+        public required int TotalChunks { get; init; }
+        public required int TotalBytes { get; init; }
+        public required byte[]?[] Chunks { get; init; }
+        public int ReceivedCount { get; set; }
+        public long ReceivedBytes { get; set; }
+        public long LastUpdatedTicks { get; set; }
+    }
+
+    private readonly Dictionary<uint, TransferBuffer> _inFlight = [];
+    private readonly Lock _gate = new();
+    private readonly int _maxConcurrentTransfers;
+    private readonly TimeSpan _staleTransferTimeout;
+
+    /// <summary>Creates a new <see cref="EnvelopeChunkReassembler"/>.</summary>
+    public EnvelopeChunkReassembler(int maxConcurrentTransfers = 64, TimeSpan? staleTransferTimeout = null)
+    {
+        _maxConcurrentTransfers = Math.Max(1, maxConcurrentTransfers);
+        _staleTransferTimeout = staleTransferTimeout ?? TimeSpan.FromSeconds(30);
+    }
+
+    /// <summary>Number of incomplete multi-frame transfers currently buffered.</summary>
+    public int PendingTransferCount
+    {
+        get { lock (_gate) { return _inFlight.Count; } }
+    }
+
+    /// <summary>
+    /// Feeds a single raw <c>NMOD</c> or <c>NMCK</c> frame into the reassembler.
+    /// Returns <c>true</c> and populates <paramref name="envelope"/> when a complete <see cref="ModEnvelope"/> is available.
+    /// </summary>
+    public bool TryProcessFrame(ReadOnlySpan<byte> frame, out ModEnvelope? envelope)
+    {
+        envelope = null;
+        if (frame.Length < 4)
+        {
+            return false;
+        }
+
+        uint magic = BinaryPrimitives.ReadUInt32BigEndian(frame[..4]);
+        if (magic == MessageCodec.EnvelopeMagic)
+        {
+            try
+            {
+                envelope = MessageCodec.DecodeEnvelope(frame);
+                return true;
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        if (magic != MessageCodec.ChunkMagic || frame.Length < MessageCodec.ChunkHeaderBytes)
+        {
+            return false;
+        }
+
+        ushort version = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(4, 2));
+        if (version != MessageCodec.ChunkFormatVersion)
+        {
+            return false;
+        }
+
+        uint transferId = BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(6, 4));
+        ushort chunkIndex = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(10, 2));
+        ushort totalChunks = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(12, 2));
+        uint totalBytes = BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(14, 4));
+        uint chunkLen = BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(18, 4));
+
+        if (totalChunks == 0 || chunkIndex >= totalChunks ||
+            totalBytes == 0 || totalBytes > MessageCodec.MaxChunkedPayloadBytes ||
+            chunkLen > MessageCodec.MaxChunkedPayloadBytes ||
+            MessageCodec.ChunkHeaderBytes + (long)chunkLen > frame.Length)
+        {
+            return false;
+        }
+
+        byte[] chunkData = frame.Slice(MessageCodec.ChunkHeaderBytes, (int)chunkLen).ToArray();
+        byte[]? assembled = null;
+        long now = Environment.TickCount64;
+
+        lock (_gate)
+        {
+            PruneStaleLocked(now);
+
+            if (!_inFlight.TryGetValue(transferId, out TransferBuffer? buf))
+            {
+                if (_inFlight.Count >= _maxConcurrentTransfers)
+                {
+                    // Evict oldest incomplete transfer to remain strictly bounded.
+                    uint oldestKey = 0;
+                    long oldestTs = long.MaxValue;
+                    foreach (KeyValuePair<uint, TransferBuffer> kv in _inFlight)
+                    {
+                        if (kv.Value.LastUpdatedTicks < oldestTs)
+                        {
+                            oldestTs = kv.Value.LastUpdatedTicks;
+                            oldestKey = kv.Key;
+                        }
+                    }
+
+                    _inFlight.Remove(oldestKey);
+                }
+
+                buf = new TransferBuffer
+                {
+                    TotalChunks = totalChunks,
+                    TotalBytes = (int)totalBytes,
+                    Chunks = new byte[totalChunks][],
+                    LastUpdatedTicks = now,
+                };
+                _inFlight[transferId] = buf;
+            }
+            else if (buf.TotalChunks != totalChunks || buf.TotalBytes != (int)totalBytes)
+            {
+                _inFlight.Remove(transferId);
+                return false;
+            }
+
+            buf.LastUpdatedTicks = now;
+            if (buf.Chunks[chunkIndex] is null)
+            {
+                buf.Chunks[chunkIndex] = chunkData;
+                buf.ReceivedCount++;
+                buf.ReceivedBytes += chunkData.Length;
+                if (buf.ReceivedBytes > buf.TotalBytes)
+                {
+                    _inFlight.Remove(transferId);
+                    return false;
+                }
+            }
+
+            if (buf.ReceivedCount == buf.TotalChunks)
+            {
+                _inFlight.Remove(transferId);
+                if (buf.ReceivedBytes != buf.TotalBytes)
+                {
+                    return false;
+                }
+
+                assembled = new byte[buf.TotalBytes];
+                int dst = 0;
+                for (int i = 0; i < buf.TotalChunks; i++)
+                {
+                    byte[] part = buf.Chunks[i]!;
+                    Buffer.BlockCopy(part, 0, assembled, dst, part.Length);
+                    dst += part.Length;
+                }
+            }
+        }
+
+        if (assembled is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            envelope = MessageCodec.DecodeEnvelope(assembled);
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Clears all buffered incomplete transfers.</summary>
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _inFlight.Clear();
+        }
+    }
+
+    private void PruneStaleLocked(long nowTicks)
+    {
+        long maxAgeMs = (long)_staleTransferTimeout.TotalMilliseconds;
+        if (maxAgeMs <= 0 || _inFlight.Count == 0)
+        {
+            return;
+        }
+
+        List<uint>? expired = null;
+        foreach (KeyValuePair<uint, TransferBuffer> kv in _inFlight)
+        {
+            if (nowTicks - kv.Value.LastUpdatedTicks >= maxAgeMs)
+            {
+                expired ??= [];
+                expired.Add(kv.Key);
+            }
+        }
+
+        if (expired is not null)
+        {
+            foreach (uint id in expired)
+            {
+                _inFlight.Remove(id);
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Wire payload envelope for correlated RPC requests sent by <see cref="INetChannel.RequestAsync{TReq,TResp}"/> (SDK 1.6.0+).
+/// </summary>
+/// <param name="CorrelationId">Unique correlation identifier matching the corresponding response.</param>
+/// <param name="RequestType">Logical request payload type name.</param>
+/// <param name="ResponseType">Logical expected response payload type name.</param>
+/// <param name="Payload">JSON representation of the request payload.</param>
+public sealed record RpcRequestEnvelope(
+    string CorrelationId,
+    string RequestType,
+    string ResponseType,
+    JsonElement Payload);
+
+/// <summary>
+/// Wire payload envelope for correlated RPC responses matching <see cref="RpcRequestEnvelope"/> (SDK 1.6.0+).
+/// </summary>
+/// <param name="CorrelationId">Correlation identifier copied from the originating request.</param>
+/// <param name="Succeeded">Whether the remote handler succeeded.</param>
+/// <param name="Error">Optional error message when <paramref name="Succeeded"/> is <c>false</c>.</param>
+/// <param name="Payload">JSON representation of the response payload.</param>
+public sealed record RpcResponseEnvelope(
+    string CorrelationId,
+    bool Succeeded,
+    string? Error,
+    JsonElement Payload);

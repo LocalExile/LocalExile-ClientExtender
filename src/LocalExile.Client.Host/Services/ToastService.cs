@@ -36,8 +36,11 @@ public sealed class ToastService : IToastService, IDisposable
     private readonly List<ActiveToastState> _active = [];
     private readonly Queue<ActiveToastState> _queue = new();
     private readonly IDisposable _overlayRegistration;
+    private readonly List<Action> _dismissDetaches = [];
     private ISlotAttachment? _slotAttachment;
     private IUiWindow? _fallbackWindow;
+    private IUiControl? _wiredDismissRoot;
+    private float _mountedSlotHeight;
     private long _nextToastId;
     private int _maxVisibleToasts = 5;
     private TimeSpan _defaultDuration = TimeSpan.FromSeconds(4);
@@ -297,20 +300,22 @@ public sealed class ToastService : IToastService, IDisposable
         }
     }
 
-    private void EnsureOverlayMounted()
+    private void EnsureOverlayMounted(float desiredHeight)
     {
         if (_disposed)
         {
             return;
         }
 
-        if (_slotAttachment is null)
+        if (_slotAttachment is null || MathF.Abs(_mountedSlotHeight - desiredHeight) > 0.5f)
         {
+            _slotAttachment?.Dispose();
             _slotAttachment = _screens.RegisterSlot(
                 ScreenSlot.HudTopRight,
                 "nativemods_toasts",
                 OverlayVirtualPath,
-                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: 440f, Spacing: 8f));
+                new SlotAttachmentOptions(Order: -100, Width: 360f, Height: desiredHeight, Spacing: 8f));
+            _mountedSlotHeight = desiredHeight;
         }
 
         if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))
@@ -324,6 +329,9 @@ public sealed class ToastService : IToastService, IDisposable
         }
     }
 
+    private void EnsureOverlayMounted() =>
+        EnsureOverlayMounted(Math.Max(62f, Math.Max(1, ActiveToasts.Count) * 68f));
+
     private void SyncOverlayVisuals()
     {
         if (_disposed)
@@ -331,14 +339,26 @@ public sealed class ToastService : IToastService, IDisposable
             return;
         }
 
+        ToastMessage[] snapshot = ActiveToasts.ToArray();
+        if (snapshot.Length == 0)
+        {
+            // Release ScreenSlot.HudTopRight height completely when empty so other HUD widgets are never displaced.
+            TeardownOverlay();
+            return;
+        }
+
+        float desiredHeight = Math.Max(62f, snapshot.Length * 68f);
+        EnsureOverlayMounted(desiredHeight);
+
         IUiControl? root = OverlayControl;
         if (root is null)
         {
             return;
         }
 
-        ToastMessage[] snapshot = ActiveToasts.ToArray();
-        root.Visible = snapshot.Length > 0;
+        EnsureDismissButtonsWired(root);
+        root.Visible = true;
+        root.SetSize(360f, desiredHeight);
 
         for (int i = 0; i < MaxSupportedSlots; i++)
         {
@@ -371,10 +391,62 @@ public sealed class ToastService : IToastService, IDisposable
         }
     }
 
+    private void EnsureDismissButtonsWired(IUiControl root)
+    {
+        if (ReferenceEquals(_wiredDismissRoot, root))
+        {
+            return;
+        }
+
+        DetachDismissButtons();
+        _wiredDismissRoot = root;
+
+        for (int i = 0; i < MaxSupportedSlots; i++)
+        {
+            int slotIndex = i;
+            if (root.Find<IButton>($"toast_{i}.dismiss_btn") is { } btn)
+            {
+                void OnDismissClicked()
+                {
+                    ulong toastId = 0;
+                    lock (_gate)
+                    {
+                        if (slotIndex < _active.Count)
+                        {
+                            toastId = _active[slotIndex].Id;
+                        }
+                    }
+
+                    if (toastId != 0)
+                    {
+                        Dismiss(toastId);
+                    }
+                }
+
+                btn.Clicked += OnDismissClicked;
+                _dismissDetaches.Add(() => btn.Clicked -= OnDismissClicked);
+            }
+        }
+    }
+
+    private void DetachDismissButtons()
+    {
+        foreach (Action detach in _dismissDetaches)
+        {
+            try { detach(); }
+            catch { }
+        }
+
+        _dismissDetaches.Clear();
+        _wiredDismissRoot = null;
+    }
+
     private void TeardownOverlay()
     {
+        DetachDismissButtons();
         _slotAttachment?.Dispose();
         _slotAttachment = null;
+        _mountedSlotHeight = 0f;
         if (_fallbackWindow is { IsOpen: true })
         {
             _fallbackWindow.Close();
@@ -409,12 +481,20 @@ public sealed class ToastService : IToastService, IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    id = toast_{i};"));
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 0, {i * 68};"));
             sb.AppendLine("    size = 360, 62;");
+            sb.AppendLine("    background_colour = rgba(18, 18, 22, 235);");
+            sb.AppendLine("    border_colour = rgba(120, 105, 80, 220);");
             sb.AppendLine("    visible = false;");
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = title;");
             sb.AppendLine("      location = 10, 6;");
-            sb.AppendLine("      size = 340, 22;");
+            sb.AppendLine("      size = 316, 22;");
             sb.AppendLine("      text = \"\";");
+            sb.AppendLine("    end");
+            sb.AppendLine("    begin Button");
+            sb.AppendLine("      id = dismiss_btn;");
+            sb.AppendLine("      location = 334, 4;");
+            sb.AppendLine("      size = 20, 20;");
+            sb.AppendLine("      text = \"x\";");
             sb.AppendLine("    end");
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = body;");

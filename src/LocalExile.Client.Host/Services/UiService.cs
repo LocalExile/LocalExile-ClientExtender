@@ -225,6 +225,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
 public class UiControlNode : IUiControl
 {
     private readonly List<UiControlNode> _children = [];
+    private readonly List<IDisposable> _nodeNativeSubscriptions = [];
     private readonly Dictionary<string, string> _properties = new(StringComparer.OrdinalIgnoreCase);
     private readonly ICustomUiControl? _customBehavior;
     private string _text = string.Empty;
@@ -763,6 +764,28 @@ public class UiControlNode : IUiControl
         return true;
     }
 
+    internal void TrackNodeNativeSubscription(IDisposable subscription)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        _nodeNativeSubscriptions.Add(subscription);
+    }
+
+    private void ReleaseNodeNativeSubscriptions()
+    {
+        if (_nodeNativeSubscriptions.Count == 0)
+        {
+            return;
+        }
+
+        IDisposable[] snapshot = [.. _nodeNativeSubscriptions];
+        _nodeNativeSubscriptions.Clear();
+        foreach (IDisposable sub in snapshot)
+        {
+            try { sub.Dispose(); }
+            catch { }
+        }
+    }
+
     /// <summary>Optional hook for subclasses to release native subscriptions before destruction.</summary>
     protected virtual void OnBeforeDestroy() { }
 
@@ -775,6 +798,7 @@ public class UiControlNode : IUiControl
         }
 
         OnBeforeDestroy();
+        ReleaseNodeNativeSubscriptions();
         UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
         string? subtreePath = Parent is not null ? Path : null;
 
@@ -1323,6 +1347,7 @@ public sealed class UiService : IUiService
     private readonly Lock _gate = new();
     private TooltipService? _tooltips;
     private InputService? _input;
+    private CameraService? _camera;
     private long _nextDynamicControlId;
 
     internal event Action<string>? WindowTreeInvalidated;
@@ -1336,10 +1361,11 @@ public sealed class UiService : IUiService
         _bridge = bridge;
     }
 
-    internal void AttachPhase4Services(TooltipService? tooltips, InputService? input)
+    internal void AttachPhase4Services(TooltipService? tooltips, InputService? input, CameraService? camera = null)
     {
         _tooltips = tooltips;
         _input = input;
+        _camera = camera;
     }
 
     /// <inheritdoc/>
@@ -1676,7 +1702,7 @@ public sealed class UiService : IUiService
             ? id.Trim()
             : $"item_grid_{Interlocked.Increment(ref _nextDynamicControlId)}";
 
-        var grid = new UiItemGridControl(resolvedId, parentNode, this, _tooltips, _input, options)
+        var grid = new UiItemGridControl(resolvedId, parentNode, this, _tooltips, _input, _camera, options)
         {
             OwningUiService = this,
             NativeBridge = _bridge,
@@ -1800,23 +1826,22 @@ public sealed class UiService : IUiService
             return;
         }
 
-        UiWindowNode? ownerWin = (parentNode as UiWindowNode) ?? parentNode.OwningWindow;
         if (node is UiButtonNode btn)
         {
             IDisposable sub = _bridge.SubscribeNativeUiClick(node.NativeControlHandle, btn.Click);
-            ownerWin?.TrackNativeSubscription(sub);
+            node.TrackNodeNativeSubscription(sub);
         }
         else if (node is UiTextBoxNode tb)
         {
             IDisposable sub1 = _bridge.SubscribeNativeUiTextBoxChanged(node.NativeControlHandle, tb.OnNativeTextChanged);
             IDisposable sub2 = _bridge.SubscribeNativeUiTextBoxSubmitted(node.NativeControlHandle, tb.OnNativeSubmitted);
-            ownerWin?.TrackNativeSubscription(sub1);
-            ownerWin?.TrackNativeSubscription(sub2);
+            node.TrackNodeNativeSubscription(sub1);
+            node.TrackNodeNativeSubscription(sub2);
         }
         else if (node is UiCheckBoxNode cb)
         {
             IDisposable sub = _bridge.SubscribeNativeUiCheckBoxChanged(node.NativeControlHandle, cb.OnNativeCheckedChanged);
-            ownerWin?.TrackNativeSubscription(sub);
+            node.TrackNodeNativeSubscription(sub);
         }
         else if (node is UiTabContainerNode tc)
         {

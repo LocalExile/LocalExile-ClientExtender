@@ -106,6 +106,53 @@ public sealed record CameraState(
     }
 
     /// <summary>
+    /// Converts a client window pixel coordinate into Path of Exile's 1600-high virtual UI coordinate space (SDK 1.6.0+).
+    /// </summary>
+    public bool TryClientPixelsToVirtualUi(float clientX, float clientY, out float uiX, out float uiY) =>
+        TryScreenToUiPosition(clientX, clientY, out uiX, out uiY);
+
+    /// <summary>
+    /// Converts a Path of Exile 1600-high virtual UI coordinate back into client window pixels (SDK 1.6.0+).
+    /// </summary>
+    public bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY)
+    {
+        if (ViewportHeight <= 0f || float.IsNaN(ViewportHeight) || float.IsInfinity(ViewportHeight))
+        {
+            clientX = 0f;
+            clientY = 0f;
+            return false;
+        }
+
+        float scale = ViewportHeight / VirtualUiHeight;
+        clientX = uiX * scale;
+        clientY = uiY * scale;
+        return true;
+    }
+
+    /// <summary>
+    /// Converts client window pixels to swapchain/backbuffer pixels given the target swapchain dimensions (SDK 1.6.0+).
+    /// </summary>
+    public bool TryClientPixelsToSwapchain(
+        float clientX,
+        float clientY,
+        float swapchainWidth,
+        float swapchainHeight,
+        out float swapX,
+        out float swapY)
+    {
+        if (ViewportWidth <= 0f || ViewportHeight <= 0f || swapchainWidth <= 0f || swapchainHeight <= 0f)
+        {
+            swapX = clientX;
+            swapY = clientY;
+            return false;
+        }
+
+        swapX = clientX * (swapchainWidth / ViewportWidth);
+        swapY = clientY * (swapchainHeight / ViewportHeight);
+        return true;
+    }
+
+    /// <summary>
     /// Projects a 3D world point directly into Path of Exile's 1600-high virtual UI coordinate space
     /// so 3D encounter markers align accurately with <see cref="IUiControl.SetPosition"/>.
     /// </summary>
@@ -177,4 +224,74 @@ public interface ICameraService
     /// </summary>
     /// <param name="zoomOverride">Desired zoom override value, or <c>null</c> to restore stock zoom.</param>
     void SetZoomOverride(float? zoomOverride);
+
+    /// <summary>
+    /// Converts client window pixels into Path of Exile's 1600-high virtual UI coordinate space (SDK 1.6.0+).
+    /// </summary>
+    bool TryClientPixelsToVirtualUi(float clientX, float clientY, out float uiX, out float uiY) =>
+        GetState().TryClientPixelsToVirtualUi(clientX, clientY, out uiX, out uiY);
+
+    /// <summary>
+    /// Converts Path of Exile 1600-high virtual UI coordinates into client window pixels (SDK 1.6.0+).
+    /// </summary>
+    bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY) =>
+        GetState().TryVirtualUiToClientPixels(uiX, uiY, out clientX, out clientY);
+
+    /// <summary>
+    /// Converts client window pixels into graphics swapchain/backbuffer pixels (accounting for DPI/render scale) (SDK 1.6.0+).
+    /// </summary>
+    bool TryClientPixelsToSwapchain(float clientX, float clientY, out float swapX, out float swapY)
+    {
+        CameraState state = GetState();
+        swapX = clientX;
+        swapY = clientY;
+        return state.ViewportWidth > 0f && state.ViewportHeight > 0f;
+    }
+}
+
+/// <summary>
+/// Pure coordinate conversion helpers between client window pixels, PoE's 1600p virtual UI space, and graphics swapchain pixels (SDK 1.6.0+).
+/// </summary>
+public static class UiCoordinates
+{
+    /// <summary>Converts client window pixel coordinates to 1600p virtual UI coordinates.</summary>
+    public static (float UiX, float UiY) ClientPixelsToVirtualUi(float clientX, float clientY, float viewportHeight)
+    {
+        if (viewportHeight <= 0f || float.IsNaN(viewportHeight) || float.IsInfinity(viewportHeight))
+        {
+            return (clientX, clientY);
+        }
+
+        float scale = CameraState.VirtualUiHeight / viewportHeight;
+        return (clientX * scale, clientY * scale);
+    }
+
+    /// <summary>Converts 1600p virtual UI coordinates to client window pixel coordinates.</summary>
+    public static (float ClientX, float ClientY) VirtualUiToClientPixels(float uiX, float uiY, float viewportHeight)
+    {
+        if (viewportHeight <= 0f || float.IsNaN(viewportHeight) || float.IsInfinity(viewportHeight))
+        {
+            return (uiX, uiY);
+        }
+
+        float scale = viewportHeight / CameraState.VirtualUiHeight;
+        return (uiX * scale, uiY * scale);
+    }
+
+    /// <summary>Converts client window pixel coordinates to swapchain/backbuffer pixel coordinates.</summary>
+    public static (float SwapX, float SwapY) ClientPixelsToSwapchain(
+        float clientX,
+        float clientY,
+        float clientWidth,
+        float clientHeight,
+        float swapchainWidth,
+        float swapchainHeight)
+    {
+        if (clientWidth <= 0f || clientHeight <= 0f || swapchainWidth <= 0f || swapchainHeight <= 0f)
+        {
+            return (clientX, clientY);
+        }
+
+        return (clientX * (swapchainWidth / clientWidth), clientY * (swapchainHeight / clientHeight));
+    }
 }

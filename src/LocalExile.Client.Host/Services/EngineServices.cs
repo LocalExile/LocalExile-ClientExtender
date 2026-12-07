@@ -49,14 +49,24 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         int BlockSize = 0x40000,
         string? Sha256 = null);
     private sealed record BundleLayer(long Id, string BundlePath, string ManifestPath, string OwnerModId, int Priority, Dictionary<string, BundleEntrySlice> Entries);
+    private sealed record SpriteRegistration(long Id, string OwnerModId, string SpriteName, string DdsPath, int X1, int Y1, int X2, int Y2);
+    private sealed record TextPatchRegistration(long Id, string OwnerModId, string NormalizedPath, int Priority, Func<string, string> Patcher);
+
+    private const string UiImagesVirtualPath = "art/uiimages1.txt";
 
     private readonly INativeBridge _bridge;
     private readonly List<VirtualFileLayer> _virtualFiles = [];
     private readonly List<DirectoryLayer> _directories = [];
     private readonly List<BundleLayer> _bundles = [];
+    private readonly List<SpriteRegistration> _sprites = [];
+    private readonly List<TextPatchRegistration> _textPatches = [];
     private readonly Lock _gate = new();
     private Dictionary<string, Func<byte[]?>> _resolvedIndex = new(StringComparer.Ordinal);
+    private Dictionary<string, Func<bool>> _existsIndex = new(StringComparer.Ordinal);
     private long _nextLayerId = 1;
+
+    /// <summary>Optional hook notified whenever a virtual asset path is invalidated (used by <see cref="DatTableService"/>).</summary>
+    internal event Action<string>? AssetInvalidated;
 
     /// <summary>Creates a new <see cref="FileOverlayService"/> wired to <paramref name="bridge"/>.</summary>
     public FileOverlayService(INativeBridge bridge)
@@ -245,7 +255,146 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     }
 
     /// <inheritdoc/>
-    public bool Exists(string virtualPath) => ReadAllBytes(virtualPath) is not null;
+    public bool Exists(string virtualPath)
+    {
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        Dictionary<string, Func<bool>> existsIndex = Volatile.Read(ref _existsIndex);
+        if (existsIndex.TryGetValue(normalized, out Func<bool>? probe))
+        {
+            if (probe())
+            {
+                return true;
+            }
+        }
+
+        return _bridge.HasStockGameFile(normalized);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> EnumerateFiles(string? virtualPrefix = null)
+    {
+        Dictionary<string, Func<byte[]?>> index = Volatile.Read(ref _resolvedIndex);
+        if (index.Count == 0)
+        {
+            return [];
+        }
+
+        string prefix = string.IsNullOrWhiteSpace(virtualPrefix)
+            ? string.Empty
+            : ClientTextEncoding.NormalizeVirtualPath(virtualPrefix);
+
+        var matches = new List<string>();
+        foreach (string key in index.Keys)
+        {
+            if (prefix.Length == 0 || key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                matches.Add(key);
+            }
+        }
+
+        matches.Sort(StringComparer.Ordinal);
+        return matches;
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterSprite(
+        string spriteName,
+        string ddsPath,
+        int x1 = 0,
+        int y1 = 0,
+        int x2 = 0,
+        int y2 = 0,
+        int width = 0,
+        int height = 0) =>
+        RegisterSpriteForMod("host", spriteName, ddsPath, x1, y1, x2, y2, width, height);
+
+    internal IDisposable RegisterSpriteForMod(
+        string ownerModId,
+        string spriteName,
+        string ddsPath,
+        int x1 = 0,
+        int y1 = 0,
+        int x2 = 0,
+        int y2 = 0,
+        int width = 0,
+        int height = 0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(spriteName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(ddsPath);
+
+        int resolvedX2 = x2;
+        int resolvedY2 = y2;
+        if (resolvedX2 == 0 && width > 0)
+        {
+            resolvedX2 = x1 + width - 1;
+        }
+
+        if (resolvedY2 == 0 && height > 0)
+        {
+            resolvedY2 = y1 + height - 1;
+        }
+
+        long id = Interlocked.Increment(ref _nextLayerId);
+        var reg = new SpriteRegistration(id, ownerModId, spriteName.Trim(), ddsPath.Trim().Replace('\\', '/'), x1, y1, resolvedX2, resolvedY2);
+        string[] knownPaths;
+        lock (_gate)
+        {
+            _sprites.Add(reg);
+            knownPaths = RebuildResolvedIndexLocked();
+        }
+
+        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        _bridge.InvalidateCachedAsset(UiImagesVirtualPath);
+
+        return new ActionDisposable(() =>
+        {
+            string[] updated;
+            lock (_gate)
+            {
+                _sprites.RemoveAll(s => s.Id == id);
+                updated = RebuildResolvedIndexLocked();
+            }
+
+            _bridge.SetFileOverlayKnownPaths(updated);
+            _bridge.InvalidateCachedAsset(UiImagesVirtualPath);
+        });
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterTextPatch(string virtualPath, Func<string, string> patcher, int priority = 0) =>
+        RegisterTextPatchForMod("host", virtualPath, patcher, priority);
+
+    internal IDisposable RegisterTextPatchForMod(string ownerModId, string virtualPath, Func<string, string> patcher, int priority = 0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
+        ArgumentNullException.ThrowIfNull(patcher);
+
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        long id = Interlocked.Increment(ref _nextLayerId);
+        var reg = new TextPatchRegistration(id, ownerModId, normalized, priority, patcher);
+        string[] knownPaths;
+        lock (_gate)
+        {
+            _textPatches.Add(reg);
+            knownPaths = RebuildResolvedIndexLocked();
+        }
+
+        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        _bridge.InvalidateCachedAsset(normalized);
+
+        return new ActionDisposable(() =>
+        {
+            string[] updated;
+            lock (_gate)
+            {
+                _textPatches.RemoveAll(p => p.Id == id);
+                updated = RebuildResolvedIndexLocked();
+            }
+
+            _bridge.SetFileOverlayKnownPaths(updated);
+            _bridge.InvalidateCachedAsset(normalized);
+        });
+    }
 
     /// <inheritdoc/>
     public byte[]? ReadAllBytes(string virtualPath)
@@ -293,6 +442,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         }
 
         _bridge.InvalidateCachedAsset(normalized);
+        AssetInvalidated?.Invoke(normalized);
     }
 
     /// <inheritdoc/>
@@ -332,9 +482,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
     private string[] RebuildResolvedIndexLocked()
     {
-        var winners = new Dictionary<string, (int Priority, int KindRank, long Id, Func<byte[]?> Reader)>(StringComparer.Ordinal);
+        var winners = new Dictionary<string, (int Priority, int KindRank, long Id, Func<byte[]?> Reader, Func<bool> ExistsProbe)>(StringComparer.Ordinal);
 
-        void Consider(string normalizedPath, int priority, int kindRank, long id, Func<byte[]?> reader)
+        void Consider(string normalizedPath, int priority, int kindRank, long id, Func<byte[]?> reader, Func<bool> existsProbe)
         {
             if (winners.TryGetValue(normalizedPath, out var existing))
             {
@@ -348,7 +498,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 }
             }
 
-            winners[normalizedPath] = (priority, kindRank, id, reader);
+            winners[normalizedPath] = (priority, kindRank, id, reader, existsProbe);
         }
 
         foreach (BundleLayer bundle in _bundles)
@@ -362,7 +512,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             foreach (KeyValuePair<string, BundleEntrySlice> kv in bundle.Entries)
             {
                 BundleEntrySlice slice = kv.Value;
-                Consider(kv.Key, bundle.Priority, 1, bundle.Id, () => ReadBundleSlice(bundlePath, slice));
+                Consider(kv.Key, bundle.Priority, 1, bundle.Id, () => ReadBundleSlice(bundlePath, slice), () => File.Exists(bundlePath));
             }
         }
 
@@ -371,24 +521,135 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             foreach (KeyValuePair<string, string> kv in dir.IndexedFiles)
             {
                 string diskPath = kv.Value;
-                Consider(kv.Key, dir.Priority, 2, dir.Id, () => File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null);
+                Consider(kv.Key, dir.Priority, 2, dir.Id, () => File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null, () => File.Exists(diskPath));
             }
         }
 
         foreach (VirtualFileLayer vf in _virtualFiles)
         {
             byte[] captured = vf.Bytes;
-            Consider(vf.NormalizedPath, vf.Priority, 3, vf.Id, () => (byte[])captured.Clone());
+            Consider(vf.NormalizedPath, vf.Priority, 3, vf.Id, () => (byte[])captured.Clone(), static () => true);
+        }
+
+        // Compose dynamically registered UI sprites into virtual art/uiimages1.txt (UTF-16LE No-BOM CRLF).
+        if (_sprites.Count > 0)
+        {
+            SpriteRegistration[] spriteSnapshot = [.. _sprites];
+            Func<byte[]?>? baseReader = winners.TryGetValue(UiImagesVirtualPath, out var existingUiImages)
+                ? existingUiImages.Reader
+                : null;
+            Func<byte[]?> mergedSpriteReader = () => BuildMergedUiImagesBytes(baseReader, spriteSnapshot);
+            winners[UiImagesVirtualPath] = (int.MaxValue - 1, 4, long.MaxValue - 1, mergedSpriteReader, static () => true);
+        }
+
+        // Layer composable multi-mod text patches on top of whichever base source (overlay or stock) exists.
+        if (_textPatches.Count > 0)
+        {
+            foreach (IGrouping<string, TextPatchRegistration> group in _textPatches.GroupBy(p => p.NormalizedPath, StringComparer.Ordinal))
+            {
+                string targetPath = group.Key;
+                TextPatchRegistration[] orderedPatches = [.. group.OrderBy(p => p.Priority).ThenBy(p => p.Id)];
+                Func<byte[]?>? baseReader = winners.TryGetValue(targetPath, out var existingEntry)
+                    ? existingEntry.Reader
+                    : null;
+                Func<bool>? baseExists = winners.TryGetValue(targetPath, out var existingForExists)
+                    ? existingForExists.ExistsProbe
+                    : null;
+
+                Func<byte[]?> patchedReader = () => ApplyTextPatches(targetPath, baseReader, orderedPatches);
+                Func<bool> patchedExists = () => (baseExists is not null && baseExists()) || _bridge.HasStockGameFile(targetPath);
+                winners[targetPath] = (int.MaxValue, 5, long.MaxValue, patchedReader, patchedExists);
+            }
         }
 
         var next = new Dictionary<string, Func<byte[]?>>(winners.Count, StringComparer.Ordinal);
-        foreach (KeyValuePair<string, (int Priority, int KindRank, long Id, Func<byte[]?> Reader)> kv in winners)
+        var nextExists = new Dictionary<string, Func<bool>>(winners.Count, StringComparer.Ordinal);
+        foreach (var kv in winners)
         {
             next[kv.Key] = kv.Value.Reader;
+            nextExists[kv.Key] = kv.Value.ExistsProbe;
         }
 
         Volatile.Write(ref _resolvedIndex, next);
+        Volatile.Write(ref _existsIndex, nextExists);
         return [.. next.Keys];
+    }
+
+    private byte[] BuildMergedUiImagesBytes(Func<byte[]?>? baseReader, SpriteRegistration[] sprites)
+    {
+        byte[]? baseBytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(UiImagesVirtualPath);
+        string baseText = baseBytes is not null ? ClientTextEncoding.DecodeText(baseBytes) : string.Empty;
+
+        var lines = new List<string>();
+        var existingIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrEmpty(baseText))
+        {
+            string[] split = baseText.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\r", "\n", StringComparison.Ordinal).Split('\n');
+            foreach (string rawLine in split)
+            {
+                if (string.IsNullOrEmpty(rawLine) && lines.Count > 0 && rawLine == split[^1])
+                {
+                    continue;
+                }
+
+                string? parsedName = ExtractLeadingQuotedToken(rawLine);
+                if (!string.IsNullOrEmpty(parsedName))
+                {
+                    existingIndexByName[parsedName] = lines.Count;
+                }
+
+                lines.Add(rawLine);
+            }
+        }
+
+        foreach (SpriteRegistration sprite in sprites)
+        {
+            string formatted = string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"\"{sprite.SpriteName}\" \"{sprite.DdsPath}\" {sprite.X1} {sprite.Y1} {sprite.X2} {sprite.Y2}");
+            if (existingIndexByName.TryGetValue(sprite.SpriteName, out int existingIdx))
+            {
+                lines[existingIdx] = formatted;
+            }
+            else
+            {
+                existingIndexByName[sprite.SpriteName] = lines.Count;
+                lines.Add(formatted);
+            }
+        }
+
+        string mergedText = string.Join("\r\n", lines) + "\r\n";
+        return ClientTextEncoding.EncodeUtf16LeNoBomCrlf(mergedText);
+    }
+
+    private static string? ExtractLeadingQuotedToken(string line)
+    {
+        ReadOnlySpan<char> span = line.AsSpan().TrimStart();
+        if (span.Length < 2 || span[0] != '"')
+        {
+            return null;
+        }
+
+        int closing = span[1..].IndexOf('"');
+        return closing > 0 ? span.Slice(1, closing).ToString() : null;
+    }
+
+    private byte[]? ApplyTextPatches(string normalizedPath, Func<byte[]?>? baseReader, TextPatchRegistration[] patches)
+    {
+        byte[]? baseBytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(normalizedPath);
+        if (baseBytes is null)
+        {
+            return null;
+        }
+
+        string text = ClientTextEncoding.DecodeText(baseBytes);
+        foreach (TextPatchRegistration patch in patches)
+        {
+            text = patch.Patcher(text) ?? text;
+        }
+
+        return ClientTextEncoding.EncodeTextForPath(normalizedPath, text);
     }
 
     private static Dictionary<string, string> IndexDirectory(
@@ -883,6 +1144,13 @@ public sealed class ChatService(INativeBridge bridge) : IChatService
     {
         ArgumentException.ThrowIfNullOrEmpty(text);
         bridge.SendChatLine(text);
+    }
+
+    /// <inheritdoc/>
+    public void AddLocalMessage(string text, string? sender = null, uint argbColor = 0)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(text);
+        bridge.AddLocalChatMessage(text, sender, argbColor);
     }
 }
 
@@ -2249,9 +2517,24 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
         bridge.InvokeNativeEx(targetAddress, args, returnIsFloat);
 }
 
-/// <summary>Per-mod <see cref="IModScheduler"/> marshaling work onto the game thread via <see cref="INativeBridge"/>.</summary>
+/// <summary>Per-mod <see cref="IModScheduler"/> marshaling work onto the game thread via <see cref="INativeBridge"/>, with deterministic frame-driven delayed/repeating timers.</summary>
 public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
 {
+    private sealed class ScheduledTimer
+    {
+        public required long Id { get; init; }
+        public required double IntervalSeconds { get; init; }
+        public required bool Repeating { get; init; }
+        public required Action Callback { get; init; }
+        public double RemainingSeconds { get; set; }
+        public bool Cancelled { get; set; }
+    }
+
+    private readonly List<ScheduledTimer> _timers = [];
+    private readonly List<Action> _nextFrameQueue = [];
+    private readonly Lock _timerGate = new();
+    private long _nextTimerId;
+
     /// <inheritdoc/>
     public bool IsOnGameThread => bridge.IsOnGameThread;
 
@@ -2342,6 +2625,126 @@ public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
         }
 
         return tcs.Task;
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RunAfter(TimeSpan delay, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        return RegisterTimer(delay < TimeSpan.Zero ? 0.0 : delay.TotalSeconds, repeating: false, action);
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RunEvery(TimeSpan interval, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (interval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(interval), "Repeating scheduler interval must be positive.");
+        }
+
+        return RegisterTimer(interval.TotalSeconds, repeating: true, action);
+    }
+
+    /// <inheritdoc/>
+    public void NextFrame(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_timerGate)
+        {
+            _nextFrameQueue.Add(action);
+        }
+    }
+
+    /// <summary>
+    /// Advances frame-scheduled callbacks (<see cref="NextFrame"/>, <see cref="RunAfter"/>, <see cref="RunEvery"/>)
+    /// on the game thread using elapsed <paramref name="deltaSeconds"/>.
+    /// </summary>
+    public void TickTimers(float deltaSeconds)
+    {
+        Action[] nextFrameSnapshot;
+        List<Action>? dueCallbacks = null;
+        double dt = deltaSeconds > 0f && float.IsFinite(deltaSeconds) ? deltaSeconds : 0.0;
+
+        lock (_timerGate)
+        {
+            if (_nextFrameQueue.Count > 0)
+            {
+                nextFrameSnapshot = [.. _nextFrameQueue];
+                _nextFrameQueue.Clear();
+            }
+            else
+            {
+                nextFrameSnapshot = [];
+            }
+
+            for (int i = _timers.Count - 1; i >= 0; i--)
+            {
+                ScheduledTimer timer = _timers[i];
+                if (timer.Cancelled)
+                {
+                    _timers.RemoveAt(i);
+                    continue;
+                }
+
+                timer.RemainingSeconds -= dt;
+                if (timer.RemainingSeconds <= 1e-9)
+                {
+                    dueCallbacks ??= [];
+                    dueCallbacks.Add(timer.Callback);
+                    if (timer.Repeating)
+                    {
+                        timer.RemainingSeconds = timer.IntervalSeconds;
+                    }
+                    else
+                    {
+                        _timers.RemoveAt(i);
+                    }
+                }
+            }
+        }
+
+        foreach (Action cb in nextFrameSnapshot)
+        {
+            try { cb(); }
+            catch { }
+        }
+
+        if (dueCallbacks is not null)
+        {
+            for (int i = dueCallbacks.Count - 1; i >= 0; i--)
+            {
+                try { dueCallbacks[i](); }
+                catch { }
+            }
+        }
+    }
+
+    private ActionDisposable RegisterTimer(double seconds, bool repeating, Action action)
+    {
+        long id = Interlocked.Increment(ref _nextTimerId);
+        var entry = new ScheduledTimer
+        {
+            Id = id,
+            IntervalSeconds = seconds,
+            Repeating = repeating,
+            RemainingSeconds = seconds,
+            Callback = action,
+        };
+
+        lock (_timerGate)
+        {
+            _timers.Add(entry);
+        }
+
+        return new ActionDisposable(() =>
+        {
+            lock (_timerGate)
+            {
+                entry.Cancelled = true;
+                _timers.Remove(entry);
+            }
+        });
     }
 }
 

@@ -43,6 +43,27 @@ public enum MouseButton
 
     /// <summary>Extra mouse button 2 (XButton2 / Mouse5).</summary>
     X2 = 5,
+
+    /// <summary>Mouse wheel scrolled up (positive wheel delta) (SDK 1.6.0+).</summary>
+    WheelUp = 6,
+
+    /// <summary>Mouse wheel scrolled down (negative wheel delta) (SDK 1.6.0+).</summary>
+    WheelDown = 7,
+}
+
+/// <summary>
+/// Trigger activation timing for a registered keybind (SDK 1.6.0+).
+/// </summary>
+public enum KeybindTriggerMode
+{
+    /// <summary>Trigger immediately on key or button press (default).</summary>
+    Press = 0,
+
+    /// <summary>Trigger when the key or button is released.</summary>
+    Release = 1,
+
+    /// <summary>Trigger once after the key or button has been held continuously for the configured hold duration.</summary>
+    Hold = 2,
 }
 
 /// <summary>
@@ -150,6 +171,32 @@ public sealed class MouseEventArgs
 }
 
 /// <summary>
+/// Mutable event arguments for a translated character input event (<c>WM_CHAR</c>) intercepted on the game thread (SDK 1.6.0+).
+/// </summary>
+public sealed class CharEventArgs
+{
+    /// <summary>UTF-16 character code unit received.</summary>
+    public char Character { get; }
+
+    /// <summary>Active modifier keys at the time of the event.</summary>
+    public KeyModifiers Modifiers { get; }
+
+    /// <summary><c>true</c> if a PoE <c>TextBox</c>, chat input, or search box currently has keyboard focus.</summary>
+    public bool IsTextInputFocused { get; }
+
+    /// <summary>Set to <c>true</c> to suppress this character event from reaching the game engine.</summary>
+    public bool Handled { get; set; }
+
+    /// <summary>Creates a new <see cref="CharEventArgs"/>.</summary>
+    public CharEventArgs(char character, KeyModifiers modifiers = KeyModifiers.None, bool isTextInputFocused = false)
+    {
+        Character = character;
+        Modifiers = modifiers;
+        IsTextInputFocused = isTextInputFocused;
+    }
+}
+
+/// <summary>
 /// Represents a keyboard key or mouse button combined with optional <see cref="KeyModifiers"/>
 /// (for example <c>Ctrl+Shift+RMB</c> or <c>Ctrl+F6</c>).
 /// </summary>
@@ -211,6 +258,8 @@ public readonly record struct KeyChord(
                 MouseButton.Middle => "MMB",
                 MouseButton.X1 => "Mouse4",
                 MouseButton.X2 => "Mouse5",
+                MouseButton.WheelUp => "WheelUp",
+                MouseButton.WheelDown => "WheelDown",
                 _ => MouseButton.ToString(),
             });
         }
@@ -304,6 +353,8 @@ public readonly record struct KeyChord(
             "MMB" or "MIDDLEMOUSE" or "MOUSE3" => MouseButton.Middle,
             "X1" or "XBUTTON1" or "MOUSE4" => MouseButton.X1,
             "X2" or "XBUTTON2" or "MOUSE5" => MouseButton.X2,
+            "WHEELUP" or "MWHEELUP" or "MOUSEWHEELUP" => MouseButton.WheelUp,
+            "WHEELDOWN" or "MWHEELDOWN" or "MOUSEWHEELDOWN" => MouseButton.WheelDown,
             _ => MouseButton.None,
         };
         return button != MouseButton.None;
@@ -348,8 +399,11 @@ public readonly record struct KeyChord(
 
         vk = token.ToUpperInvariant() switch
         {
+            "BACKSPACE" => 0x08,
             "TAB" => 0x09,
             "ENTER" or "RETURN" => 0x0D,
+            "PAUSE" => 0x13,
+            "CAPSLOCK" or "CAPS" => 0x14,
             "ESC" or "ESCAPE" => 0x1B,
             "SPACE" => 0x20,
             "PAGEUP" or "PGUP" => 0x21,
@@ -360,9 +414,37 @@ public readonly record struct KeyChord(
             "UP" => 0x26,
             "RIGHT" => 0x27,
             "DOWN" => 0x28,
+            "PRINTSCREEN" or "PRTSC" => 0x2C,
             "INSERT" or "INS" => 0x2D,
             "DELETE" or "DEL" => 0x2E,
-            "BACKSPACE" => 0x08,
+            "NUMPAD0" or "NUM0" => 0x60,
+            "NUMPAD1" or "NUM1" => 0x61,
+            "NUMPAD2" or "NUM2" => 0x62,
+            "NUMPAD3" or "NUM3" => 0x63,
+            "NUMPAD4" or "NUM4" => 0x64,
+            "NUMPAD5" or "NUM5" => 0x65,
+            "NUMPAD6" or "NUM6" => 0x66,
+            "NUMPAD7" or "NUM7" => 0x67,
+            "NUMPAD8" or "NUM8" => 0x68,
+            "NUMPAD9" or "NUM9" => 0x69,
+            "NUMPADMULTIPLY" or "NUMMUL" or "NUM*" => 0x6A,
+            "NUMPADADD" or "NUMADD" => 0x6B,
+            "NUMPADSUBTRACT" or "NUMSUB" or "NUM-" => 0x6D,
+            "NUMPADDECIMAL" or "NUMDEC" or "NUM." => 0x6E,
+            "NUMPADDIVIDE" or "NUMDIV" or "NUM/" => 0x6F,
+            "NUMLOCK" => 0x90,
+            "SCROLLLOCK" => 0x91,
+            "SEMICOLON" or "OEM1" or "OEMSEMICOLON" or ";" => 0xBA,
+            "EQUALS" or "OEMPLUS" or "=" => 0xBB,
+            "COMMA" or "OEMCOMMA" or "," => 0xBC,
+            "MINUS" or "OEMMINUS" or "-" => 0xBD,
+            "PERIOD" or "OEMPERIOD" or "." => 0xBE,
+            "SLASH" or "OEM2" or "OEMQUESTION" or "/" => 0xBF,
+            "TILDE" or "GRAVE" or "BACKTICK" or "OEM3" or "OEMTILDE" or "`" or "~" => 0xC0,
+            "LEFTBRACKET" or "LBRACKET" or "OEM4" or "[" => 0xDB,
+            "BACKSLASH" or "OEM5" or "\\" => 0xDC,
+            "RIGHTBRACKET" or "RBRACKET" or "OEM6" or "]" => 0xDD,
+            "QUOTE" or "APOSTROPHE" or "OEM7" or "'" => 0xDE,
             _ => 0,
         };
         return vk != 0;
@@ -380,11 +462,18 @@ public readonly record struct KeyChord(
             return $"F{vk - 0x70 + 1}";
         }
 
+        if (vk is >= 0x60 and <= 0x69)
+        {
+            return $"Numpad{vk - 0x60}";
+        }
+
         return vk switch
         {
             0x08 => "Backspace",
             0x09 => "Tab",
             0x0D => "Enter",
+            0x13 => "Pause",
+            0x14 => "CapsLock",
             0x1B => "Escape",
             0x20 => "Space",
             0x21 => "PageUp",
@@ -395,8 +484,27 @@ public readonly record struct KeyChord(
             0x26 => "Up",
             0x27 => "Right",
             0x28 => "Down",
+            0x2C => "PrintScreen",
             0x2D => "Insert",
             0x2E => "Delete",
+            0x6A => "NumpadMultiply",
+            0x6B => "NumpadAdd",
+            0x6D => "NumpadSubtract",
+            0x6E => "NumpadDecimal",
+            0x6F => "NumpadDivide",
+            0x90 => "NumLock",
+            0x91 => "ScrollLock",
+            0xBA => "Semicolon",
+            0xBB => "Equals",
+            0xBC => "Comma",
+            0xBD => "Minus",
+            0xBE => "Period",
+            0xBF => "Slash",
+            0xC0 => "Tilde",
+            0xDB => "LeftBracket",
+            0xDC => "Backslash",
+            0xDD => "RightBracket",
+            0xDE => "Quote",
             _ => $"VK_0x{vk:X2}",
         };
     }
@@ -409,7 +517,11 @@ public readonly record struct KeyChord(
 /// <param name="ConflictingKeybindId">Identifier of the already-registered keybind sharing the chord.</param>
 /// <param name="Chord">The conflicting key or mouse chord.</param>
 /// <param name="Message">Human-readable warning message.</param>
-public sealed record KeybindConflict(string KeybindId, string ConflictingKeybindId, KeyChord Chord, string Message);
+public sealed record KeybindConflict(string KeybindId, string ConflictingKeybindId, KeyChord Chord, string Message)
+{
+    /// <summary><c>true</c> when this warning flags a collision with a default stock Path of Exile keybind (SDK 1.6.0+).</summary>
+    public bool IsStockConflict { get; init; }
+}
 
 /// <summary>
 /// Snapshot of a registered keybind entry managed by <see cref="IKeybindRegistry"/>.
@@ -428,7 +540,14 @@ public sealed record KeybindEntry(
     KeyChord DefaultChord,
     KeyChord CurrentChord,
     bool AllowWhenTextInputFocused = false,
-    bool SuppressGameInput = false);
+    bool SuppressGameInput = false)
+{
+    /// <summary>Trigger activation mode for this keybind (SDK 1.6.0+).</summary>
+    public KeybindTriggerMode TriggerMode { get; init; } = KeybindTriggerMode.Press;
+
+    /// <summary>Hold duration required when <see cref="TriggerMode"/> is <see cref="KeybindTriggerMode.Hold"/> (SDK 1.6.0+).</summary>
+    public TimeSpan HoldDuration { get; init; }
+}
 
 /// <summary>
 /// Centralized mod keybind registry persisted to <c>Client/Mods/keybinds.json</c> with conflict detection.
@@ -461,6 +580,33 @@ public interface IKeybindRegistry
         Action onTriggered,
         bool allowWhenTextInputFocused = false,
         bool suppressGameInput = false);
+
+    /// <summary>
+    /// Registers a named keybind with conditional game-input suppression: returning <c>true</c> from
+    /// <paramref name="onTriggered"/> suppresses the event from reaching Path of Exile, while returning
+    /// <c>false</c> lets the game handle it normally (SDK 1.6.0+).
+    /// </summary>
+    IDisposable Register(
+        string id,
+        string displayName,
+        KeyChord defaultChord,
+        Func<bool> onTriggered,
+        bool allowWhenTextInputFocused = false) =>
+        Register(id, displayName, defaultChord, () => { _ = onTriggered(); }, allowWhenTextInputFocused, suppressGameInput: false);
+
+    /// <summary>
+    /// Registers a named keybind with an explicit <see cref="KeybindTriggerMode"/> (<see cref="KeybindTriggerMode.Press"/>,
+    /// <see cref="KeybindTriggerMode.Release"/>, or <see cref="KeybindTriggerMode.Hold"/>) and conditional suppression (SDK 1.6.0+).
+    /// </summary>
+    IDisposable Register(
+        string id,
+        string displayName,
+        KeyChord defaultChord,
+        Func<bool> onTriggered,
+        KeybindTriggerMode triggerMode,
+        TimeSpan holdDuration = default,
+        bool allowWhenTextInputFocused = false) =>
+        Register(id, displayName, defaultChord, onTriggered, allowWhenTextInputFocused);
 
     /// <summary>Returns the active <see cref="KeyChord"/> for <paramref name="id"/>, or <c>null</c> if unknown.</summary>
     KeyChord? GetBinding(string id);
@@ -519,4 +665,21 @@ public interface IInputService
     /// <param name="priority">Execution priority (lower runs earlier).</param>
     /// <param name="allowWhenTextInputFocused">If <c>false</c> (default), skipped while <see cref="IsTextInputFocused"/> is <c>true</c>.</param>
     IDisposable OnMouse(Action<MouseEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false);
+
+    /// <summary>Returns <c>true</c> if the specified Win32 virtual key is currently held down (SDK 1.6.0+).</summary>
+    /// <param name="virtualKey">Win32 virtual-key code (<c>VK_*</c>).</param>
+    bool IsKeyDown(int virtualKey) => false;
+
+    /// <summary>Returns <c>true</c> if the specified mouse button is currently held down (SDK 1.6.0+).</summary>
+    /// <param name="button">Mouse button identifier.</param>
+    bool IsMouseButtonDown(MouseButton button) => false;
+
+    /// <summary>
+    /// Subscribes a translated character input handler (<c>WM_CHAR</c>) executed on the game thread (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="handler">Callback receiving <see cref="CharEventArgs"/> (set <c>Handled = true</c> to suppress).</param>
+    /// <param name="priority">Execution priority (lower runs earlier).</param>
+    /// <param name="allowWhenTextInputFocused">If <c>false</c> (default), skipped while <see cref="IsTextInputFocused"/> is <c>true</c>.</param>
+    IDisposable OnChar(Action<CharEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false) =>
+        throw new NotSupportedException("Character input subscription is not supported by this IInputService implementation.");
 }
