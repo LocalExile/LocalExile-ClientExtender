@@ -164,6 +164,18 @@ EXPORTS
     nm_world_get_entity_life_pools
     nm_world_has_player_quest_flag
     nm_world_list_player_quest_flags
+    nm_overlay_get_state
+    nm_overlay_set_visible
+    nm_overlay_set_config
+    nm_overlay_submit_frame
+    nm_overlay_poll_events
+    nm_overlay_upload_texture
+    nm_overlay_destroy_texture
+    nm_overlay_request_screenshot
+    nm_overlay_read_screenshot
+    nm_overlay_read_logs
+    nm_overlay_set_window_mode
+    nm_overlay_send_input
     nm_bootstrap_managed_host
     nm_initialize_for_build
     nm_shutdown

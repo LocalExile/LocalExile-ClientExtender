@@ -49,6 +49,15 @@ public sealed record ClientHostOptions
     /// <summary>Optional structured log sink <c>(level, source, message)</c>.</summary>
     public Action<string, string, string>? LogSink { get; init; }
 
+    /// <summary>Optional loopback HTTP/JSON playtest control port (<c>0</c> = disabled; set via <c>LECE_CTL_PORT</c>).</summary>
+    public int ControlPort { get; init; }
+
+    /// <summary>Optional explicit bearer token for <see cref="ControlPort"/> (null generates a 64-hex CSPRNG token).</summary>
+    public string? ControlToken { get; init; }
+
+    /// <summary>Optional directory where <c>lece-ctl-&lt;port&gt;.token</c> is written when <see cref="ControlPort"/> is enabled.</summary>
+    public string? ControlTokenDirectory { get; init; }
+
     /// <summary>
     /// Debounce duration after an instance socket drops to <c>0</c> before raising <see cref="IGameLifecycle.Disconnected"/>,
     /// avoiding spurious disconnect events during rapid zone-transition socket handoffs.
@@ -197,6 +206,12 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Channel router for mod and system envelopes.</summary>
     public ClientChannelRouter Router { get; }
 
+    /// <summary>Generic Dear ImGui + ImPlot in-game overlay and Mod-Tab Hub service.</summary>
+    public OverlayService Overlay { get; }
+
+    /// <summary>Active opt-in <c>127.0.0.1</c> loopback playtest control server, if enabled.</summary>
+    public OverlayControlServer? ControlServer { get; private set; }
+
     /// <summary>Collectible mod loader with hot reload and fault isolation.</summary>
     public ClientModLoader Loader { get; }
 
@@ -265,6 +280,10 @@ public sealed class ClientHostRuntime : IDisposable
 
         IClientTransport transport = CreateTransport(_options.TransportKind, _options.HostRulesetId);
         Router = new ClientChannelRouter(_bridge, Opcodes, transport);
+        Overlay = new OverlayService(
+            _bridge,
+            Log,
+            () => [.. Loader!.LoadedMods.Select(static m => $"{m.Manifest.Id} v{m.Manifest.Version} (gen={m.Generation})")]);
         Loader = new ClientModLoader(this, _options.ShadowCopyRoot, _options.MaxModFaults);
 
         _systemChannel = Router.CreateChannel(MessageCodec.SystemChannel);
@@ -323,6 +342,23 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         _started = true;
+        if (_options.ControlPort > 0)
+        {
+            try
+            {
+                ControlServer = OverlayControlServer.Start(
+                    this,
+                    _options.ControlPort,
+                    _options.ControlToken,
+                    _options.ControlTokenDirectory,
+                    Log);
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR", "ctl", $"Failed to start loopback control server on port {_options.ControlPort}: {ex.Message}");
+            }
+        }
+
         Log("INFO", "host", $"NativeMods managed host started (SDK {SdkVersion.Current}, build {Addresses.BuildVersion}, transport {Router.TransportInfo.Kind}).");
     }
 
@@ -423,6 +459,7 @@ public sealed class ClientHostRuntime : IDisposable
                 "ui.compact-sockets",
                 "audio.spatial",
                 "world.play-effect",
+                "overlay.imgui",
             ],
             ContentRowMapDigest: Content.ContentRowMapDigest);
 
@@ -511,8 +548,11 @@ public sealed class ClientHostRuntime : IDisposable
         Lifecycle.RaiseDisconnected(reason);
     }
 
-    internal void Log(string level, string source, string message) =>
+    internal void Log(string level, string source, string message)
+    {
+        Overlay?.RecordManagedLog(level, source, message);
         _options.LogSink?.Invoke(level, source, message);
+    }
 
     private IClientTransport CreateTransport(NetTransportKind kind, byte rulesetId) => kind switch
     {
@@ -659,6 +699,7 @@ public sealed class ClientHostRuntime : IDisposable
         Loader.TickAllMods(deltaSeconds);
         Ui.TickCustomControls(deltaSeconds);
         Rulesets.NotifyFrame(deltaSeconds);
+        Overlay.Tick();
     }
 
     private void HandleServerHandshake(ServerHandshake handshake)
@@ -888,8 +929,11 @@ public sealed class ClientHostRuntime : IDisposable
         _systemSubs.Clear();
         _frameSub.Dispose();
         Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
+        ControlServer?.Dispose();
+        ControlServer = null;
         Tier1Handler.Dispose();
         Loader.Dispose();
+        Overlay.Dispose();
         StackExtension.Dispose();
         Ui.ResetCompactSockets();
         StashAffinity.Dispose();

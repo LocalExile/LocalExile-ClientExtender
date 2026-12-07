@@ -1,4 +1,5 @@
 #include "nativemods_abi.h"
+#include "overlay_runtime.hpp"
 #include "address_table.hpp"
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
@@ -51,7 +52,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1208u);
+    CHECK(sizeof(nm_abi_table_t) == 1304u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_input_event_t) == 40u);
     CHECK(sizeof(nm_item_snapshot_t) == 448u);
@@ -73,7 +74,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_native_ruleset_callbacks_t) == 64u);
     CHECK(sizeof(nm_custom_ui_control_callbacks_t) == 32u);
     CHECK(table->abi_version == NM_ABI_VERSION);
-    CHECK(NM_ABI_VERSION == 0x00000700u);
+    CHECK(NM_ABI_VERSION == 0x00000800u);
     CHECK(table->get_host_info != nullptr);
     CHECK(table->lookup_symbol != nullptr);
     CHECK(table->install_inline_hook != nullptr);
@@ -1720,7 +1721,11 @@ int test_concurrent_vtable_chain_install_remove_stress() {
     for (int t = 0; t < 3; ++t) {
         callers.emplace_back([&]() {
             while (!stop.load(std::memory_order_acquire)) {
+#if defined(__GNUC__) && !defined(_MSC_VER)
                 StressFn fn = __atomic_load_n(reinterpret_cast<StressFn*>(&vt[1]), __ATOMIC_ACQUIRE);
+#else
+                StressFn fn = std::atomic_ref<StressFn>(*reinterpret_cast<StressFn*>(&vt[1])).load(std::memory_order_acquire);
+#endif
                 const int64_t r = fn(7);
                 if (r != 22 && r != 52 && r != 122 && r != 152) {
                     bad_results.fetch_add(1, std::memory_order_relaxed);
@@ -4149,8 +4154,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     using nativemods::Phase2Services;
 
     // 1. Exact ABI 0.7.0 struct layouts & tail slot offsets (150 slots, 1208 bytes)
-    CHECK(NM_ABI_VERSION == 0x00000700u);
-    CHECK(sizeof(nm_abi_table_t) == 1208u);
+    CHECK(NM_ABI_VERSION == 0x00000800u);
+    CHECK(sizeof(nm_abi_table_t) == 1304u);
     CHECK(offsetof(nm_abi_table_t, world_get_player_allocation_key) == 8u + 145u * 8u);
     CHECK(offsetof(nm_abi_table_t, world_get_world_item_allocation) == 8u + 146u * 8u);
     CHECK(offsetof(nm_abi_table_t, world_get_entity_life_pools) == 8u + 147u * 8u);
@@ -4508,9 +4513,279 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     return 0;
 }
 
+int test_abi_080_overlay_runtime() {
+    using namespace nativemods::overlay;
+
+    // 1. Exact ABI 0.8.0 struct sizes & slot offsets (162 slots, 1304 bytes)
+    CHECK(NM_ABI_VERSION == 0x00000800u);
+    CHECK(sizeof(nm_abi_table_t) == 1304u);
+    CHECK(sizeof(nm_overlay_state_t) == 64u);
+    CHECK(sizeof(nm_overlay_config_t) == 32u);
+    CHECK(offsetof(nm_abi_table_t, overlay_get_state) == 8u + 150u * 8u);
+    CHECK(offsetof(nm_abi_table_t, overlay_send_input) == 8u + 161u * 8u);
+
+    const nm_abi_table_t* tbl = nullptr;
+    CHECK(nm_get_abi_table(&tbl) == NM_OK && tbl != nullptr);
+    CHECK(tbl->overlay_get_state != nullptr);
+    CHECK(tbl->overlay_set_visible != nullptr);
+    CHECK(tbl->overlay_set_config != nullptr);
+    CHECK(tbl->overlay_submit_frame != nullptr);
+    CHECK(tbl->overlay_poll_events != nullptr);
+    CHECK(tbl->overlay_upload_texture != nullptr);
+    CHECK(tbl->overlay_destroy_texture != nullptr);
+    CHECK(tbl->overlay_request_screenshot != nullptr);
+    CHECK(tbl->overlay_read_screenshot != nullptr);
+    CHECK(tbl->overlay_read_logs != nullptr);
+    CHECK(tbl->overlay_set_window_mode != nullptr);
+    CHECK(tbl->overlay_send_input != nullptr);
+
+    // 2. Auto quarter-step scale parity (1080p -> 1.0, 1440p -> 1.25, 2160p -> 2.0, 720p -> 1.0)
+    CHECK(OverlayRuntime::compute_auto_scale(720u) == 1.0f);
+    CHECK(OverlayRuntime::compute_auto_scale(1080u) == 1.0f);
+    CHECK(OverlayRuntime::compute_auto_scale(1440u) == 1.25f);
+    CHECK(OverlayRuntime::compute_auto_scale(2160u) == 2.0f);
+
+    // 3. Synthetic init lifecycle: state, config, visibility event emission, log ring, textures, screenshot
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x140000000ull, 0x1000000u, nullptr) == NM_OK);
+    OverlayRuntime::instance().reset_for_tests();
+
+    nm_overlay_state_t st{};
+    CHECK(nm_overlay_get_state(&st) == NM_OK);
+    CHECK(st.struct_size == 64u);
+    CHECK(st.backend == NM_OVERLAY_BACKEND_NONE);
+    CHECK(st.visible == 0u);
+
+    CHECK(nm_overlay_set_visible(1) == NM_OK);
+    CHECK(nm_overlay_get_state(&st) == NM_OK && st.visible == 1u);
+
+    uint8_t ev_buf[256] = {};
+    uint32_t ev_len = 0;
+    CHECK(nm_overlay_poll_events(ev_buf, sizeof(ev_buf), &ev_len) == NM_OK);
+    CHECK(ev_len == 9u); // 8B header + 1B visible payload
+    CHECK(ev_buf[0] == static_cast<uint8_t>(EvtKind::VisibilityChanged));
+    CHECK(ev_buf[8] == 1u);
+
+    // Reject bad magic on submit_frame
+    const uint8_t bad_cmd[8] = {1, 2, 3, 4, 0, 0, 0, 0};
+    CHECK(nm_overlay_submit_frame(bad_cmd, sizeof(bad_cmd), 1u) == NM_ERR_INVALID_ARG);
+
+    // Build a valid LOV1 frame with BeginWindow -> Text -> BeginPlot -> PlotLine -> EndPlot -> EndWindow
+    std::vector<uint8_t> cmd;
+    auto push_val = [&](const auto& v) {
+        const auto* p = reinterpret_cast<const uint8_t*>(&v);
+        cmd.insert(cmd.end(), p, p + sizeof(v));
+    };
+    auto push_hdr = [&](CmdOp op) {
+        push_val(static_cast<uint8_t>(op));
+        push_val(uint8_t{0});
+        push_val(uint16_t{0});
+    };
+    auto push_str = [&](const char* s) {
+        const uint16_t n = static_cast<uint16_t>(std::strlen(s));
+        push_val(n);
+        cmd.insert(cmd.end(), reinterpret_cast<const uint8_t*>(s), reinterpret_cast<const uint8_t*>(s) + n);
+    };
+
+    push_val(kCmdMagic);
+    push_val(uint32_t{6});
+    push_hdr(CmdOp::BeginWindow);
+    const size_t win_skip_off = cmd.size();
+    push_val(uint32_t{0}); // patch later
+    push_val(uint32_t{101});
+    push_val(uint32_t{0});
+    push_val(uint8_t{1});
+    push_str("TestOverlay##1");
+
+    push_hdr(CmdOp::Text);
+    push_str("Hello 100% literal %s text");
+
+    push_hdr(CmdOp::BeginPlot);
+    const size_t plot_skip_off = cmd.size();
+    push_val(uint32_t{0});
+    push_val(200.0f);
+    push_val(100.0f);
+    push_val(uint32_t{0});
+    push_val(uint8_t{1});
+    push_val(0.0);
+    push_val(20.0);
+    push_str("FrameMs##p");
+    push_str("Sample");
+    push_str("ms");
+
+    push_hdr(CmdOp::PlotLine);
+    push_val(uint32_t{0xFF66D966u});
+    push_val(uint8_t{1});
+    push_val(uint32_t{3});
+    push_val(0.0f);
+    push_val(1.0f);
+    push_val(8.0f);
+    push_val(12.5f);
+    push_val(9.2f);
+    push_str("dt");
+
+    push_hdr(CmdOp::EndPlot);
+    const uint32_t plot_end = static_cast<uint32_t>(cmd.size());
+    std::memcpy(cmd.data() + plot_skip_off, &plot_end, sizeof(plot_end));
+
+    push_hdr(CmdOp::EndWindow);
+    const uint32_t win_end = static_cast<uint32_t>(cmd.size());
+    std::memcpy(cmd.data() + win_skip_off, &win_end, sizeof(win_end));
+
+    CHECK(nm_overlay_submit_frame(cmd.data(), static_cast<uint32_t>(cmd.size()), 1u) == NM_OK);
+
+    // Headless replay with ImGui + ImPlot + truncated-buffer safety
+    uint32_t ops = 0;
+    CHECK(OverlayRuntime::instance().execute_commands_headless(1600u, 900u, cmd.data(), static_cast<uint32_t>(cmd.size()), &ops));
+    CHECK(ops >= 4u);
+    // Truncated stream must never crash or leave ImGui stacks unbalanced
+    CHECK(OverlayRuntime::instance().execute_commands_headless(1600u, 900u, cmd.data(), static_cast<uint32_t>(cmd.size() / 2u), &ops));
+
+    // Interleaved nested scopes truncated mid-stream must unwind strictly LIFO (BeginChild -> BeginTable -> PushId -> BeginGroup -> BeginCanvas)
+    {
+        std::vector<uint8_t> nested;
+        auto nv = [&](const auto& v) {
+            const auto* p = reinterpret_cast<const uint8_t*>(&v);
+            nested.insert(nested.end(), p, p + sizeof(v));
+        };
+        auto nh = [&](CmdOp op) { nv(static_cast<uint8_t>(op)); nv(uint8_t{0}); nv(uint16_t{0}); };
+        auto ns = [&](const char* s) {
+            const uint16_t n = static_cast<uint16_t>(std::strlen(s));
+            nv(n);
+            nested.insert(nested.end(), reinterpret_cast<const uint8_t*>(s), reinterpret_cast<const uint8_t*>(s) + n);
+        };
+        nv(kCmdMagic); nv(uint32_t{8});
+        nh(CmdOp::BeginWindow); nv(uint32_t{9999}); nv(uint32_t{201}); nv(uint32_t{0}); nv(uint8_t{0}); ns("NestedLifo##n");
+        nh(CmdOp::BeginChild);  nv(uint32_t{9999}); nv(uint32_t{202}); nv(300.0f); nv(200.0f); nv(uint32_t{0}); nv(uint32_t{0}); ns("ch##n");
+        nh(CmdOp::BeginTable);  nv(uint32_t{9999}); nv(uint32_t{203}); nv(int32_t{2}); nv(uint32_t{0}); nv(0.0f); nv(0.0f); ns("tb##n");
+        nh(CmdOp::TableNextRow); nv(uint32_t{0}); nv(0.0f);
+        nh(CmdOp::TableNextColumn);
+        nh(CmdOp::PushId); nv(uint32_t{42});
+        nh(CmdOp::BeginGroup);
+        nh(CmdOp::BeginCanvas); nv(uint32_t{9999}); nv(uint32_t{204}); nv(120.0f); nv(80.0f); nv(uint32_t{0xFF000000u});
+        // Intentionally omit ALL End* opcodes to exercise full LIFO unwind.
+        CHECK(OverlayRuntime::instance().execute_commands_headless(1600u, 900u, nested.data(), static_cast<uint32_t>(nested.size()), &ops));
+        CHECK(ops == 8u);
+        // Canvas size-change event should have been emitted once without hover.
+        uint8_t cev[256] = {};
+        uint32_t clen = 0;
+        CHECK(nm_overlay_poll_events(cev, sizeof(cev), &clen) == NM_OK && clen >= 8u);
+        CHECK(cev[0] == static_cast<uint8_t>(EvtKind::CanvasInput));
+    }
+
+    // InputText fixed-capacity & UTF-8 boundary truncation (strips CallbackResize, never overflows on >max_len)
+    {
+        std::vector<uint8_t> itcmd;
+        auto iv = [&](const auto& v) {
+            const auto* p = reinterpret_cast<const uint8_t*>(&v);
+            itcmd.insert(itcmd.end(), p, p + sizeof(v));
+        };
+        auto ih = [&](CmdOp op) { iv(static_cast<uint8_t>(op)); iv(uint8_t{0}); iv(uint16_t{0}); };
+        auto is = [&](const char* s) {
+            const uint16_t n = static_cast<uint16_t>(std::strlen(s));
+            iv(n);
+            itcmd.insert(itcmd.end(), reinterpret_cast<const uint8_t*>(s), reinterpret_cast<const uint8_t*>(s) + n);
+        };
+        iv(kCmdMagic); iv(uint32_t{3});
+        ih(CmdOp::BeginWindow); iv(uint32_t{9999}); iv(uint32_t{301}); iv(uint32_t{0}); iv(uint8_t{0}); is("InputWin##i");
+        ih(CmdOp::InputText);
+        iv(uint32_t{302});
+        iv(uint32_t{1u << 18}); // ImGuiInputTextFlags_CallbackResize attempt from caller must be stripped
+        iv(uint16_t{4});        // max_len = 4 bytes
+        iv(uint8_t{1});         // force_set = 1
+        is("##in_utf8");
+        is("hint");
+        is("abc\xE2\x82\xACxyz0123456789"); // euro sign spans bytes 3..5; must clamp cleanly to 3 bytes
+        ih(CmdOp::EndWindow);
+        CHECK(OverlayRuntime::instance().execute_commands_headless(1600u, 900u, itcmd.data(), static_cast<uint32_t>(itcmd.size()), &ops));
+        CHECK(ops == 3u);
+
+        // build_frame sequence dedup + empty submit clearing ghost frame
+        CHECK(nm_overlay_submit_frame(itcmd.data(), static_cast<uint32_t>(itcmd.size()), 77u) == NM_OK);
+        CHECK(OverlayRuntime::instance().build_frame(1600u, 900u, 1.0f / 60.0f, nullptr) != nullptr);
+        CHECK(OverlayRuntime::instance().build_frame(1600u, 900u, 1.0f / 60.0f, nullptr) != nullptr);
+        CHECK(nm_overlay_submit_frame(nullptr, 0u, 78u) == NM_OK);
+        CHECK(OverlayRuntime::instance().build_frame(1600u, 900u, 1.0f / 60.0f, nullptr) == nullptr);
+    }
+
+    // Golden LOV1 byte vector (matches managed OverlayAndControlPlane150Tests.GoldenLov1Bytes_MatchesNativeLayout):
+    // BeginWindow(id=1, flags=0, closable=0, title="G") + Text("hi") + EndWindow
+    {
+        const uint8_t golden[] = {
+            0x4C, 0x4F, 0x56, 0x31, 0x03, 0x00, 0x00, 0x00, // "LOV1", count=3
+            0x10, 0x00, 0x00, 0x00,                         // BeginWindow (0x10)
+            0x28, 0x00, 0x00, 0x00,                         // skip_to = 40 (after EndWindow)
+            0x01, 0x00, 0x00, 0x00,                         // id = 1
+            0x00, 0x00, 0x00, 0x00,                         // flags = 0
+            0x00,                                           // closable = 0
+            0x01, 0x00, 'G',                                // "G"
+            0x40, 0x00, 0x00, 0x00,                         // Text (0x40)
+            0x02, 0x00, 'h', 'i',                           // "hi"
+            0x11, 0x00, 0x00, 0x00,                         // EndWindow (0x11)
+        };
+        CHECK(sizeof(golden) == 40u);
+        CHECK(OverlayRuntime::instance().execute_commands_headless(800u, 600u, golden, static_cast<uint32_t>(sizeof(golden)), &ops));
+        CHECK(ops == 3u);
+    }
+
+    // Texture upload coalescing + destroy
+    const uint8_t px[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+    CHECK(nm_overlay_upload_texture(7u, 2u, 2u, px) == NM_OK);
+    CHECK(nm_overlay_upload_texture(7u, 2u, 2u, px) == NM_OK);
+    auto tex_ops = OverlayRuntime::instance().take_pending_textures();
+    CHECK(tex_ops.size() == 1u && !tex_ops[0].destroy && tex_ops[0].texture_id == 7u);
+    CHECK(nm_overlay_destroy_texture(7u) == NM_OK);
+    tex_ops = OverlayRuntime::instance().take_pending_textures();
+    CHECK(tex_ops.size() == 1u && tex_ops[0].destroy);
+
+    // Screenshot request + completion round-trip
+    uint64_t shot_id = 0;
+    CHECK(nm_overlay_request_screenshot(1, &shot_id) == NM_OK && shot_id > 0u);
+    uint32_t sw = 0, sh = 0, slen = 0;
+    CHECK(nm_overlay_read_screenshot(shot_id, &sw, &sh, nullptr, 0u, &slen) == NM_ERR_NOT_FOUND);
+    ScreenshotRequest req{};
+    CHECK(OverlayRuntime::instance().try_take_screenshot_request(req) && req.request_id == shot_id && req.include_overlay);
+    OverlayRuntime::instance().complete_screenshot(shot_id, 2u, 2u, std::vector<uint8_t>(px, px + 16), true);
+    CHECK(nm_overlay_read_screenshot(shot_id, &sw, &sh, nullptr, 0u, &slen) == NM_ERR_BUFFER_TOO_SMALL);
+    CHECK(sw == 2u && sh == 2u && slen == 16u);
+    uint8_t shot_out[16] = {};
+    CHECK(nm_overlay_read_screenshot(shot_id, &sw, &sh, shot_out, sizeof(shot_out), &slen) == NM_OK);
+    CHECK(std::memcmp(shot_out, px, 16u) == 0);
+
+    // Log ring read
+    nativemods::logger_logf("INFO", "overlay_test_marker_080");
+    char log_buf[8192] = {};
+    uint32_t log_len = 0;
+    uint64_t next_seq = 0;
+    CHECK(nm_overlay_read_logs(0u, log_buf, sizeof(log_buf), &log_len, &next_seq) == NM_OK);
+    CHECK(log_len > 0u && next_seq > 0u);
+
+    // Config non-compounding scale clamp
+    nm_overlay_config_t cfg{};
+    cfg.struct_size = sizeof(cfg);
+    cfg.toggle_vk = 0x2Du;
+    cfg.snapshot_vk = 0x24u;
+    cfg.scale_override = 10.0f; // clamps to 4.0
+    cfg.opaque_background = 1u;
+    cfg.enabled = 1u;
+    CHECK(nm_overlay_set_config(&cfg) == NM_OK);
+    CHECK(OverlayRuntime::instance().execute_commands_headless(1920u, 1080u, cmd.data(), static_cast<uint32_t>(cmd.size()), &ops));
+    CHECK(nm_overlay_get_state(&st) == NM_OK && st.effective_scale == 4.0f);
+
+    OverlayRuntime::instance().reset_for_tests();
+    CHECK(nm_shutdown() == NM_OK);
+
+    ++g_tests_passed;
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {
+        if (test_abi_080_overlay_runtime() != 0) return 1;
+        std::printf("OVERLAY C++20 SHIM TEST PASSED!\n");
+        return 0;
+    }
     if (test_abi_table_and_build_recognition() != 0) return 1;
     if (test_address_table_3293d_and_3293c() != 0) return 1;
     if (test_byte_verification_wildcards() != 0) return 1;
@@ -4548,6 +4823,7 @@ int main() {
     if (test_phase5_compact_sockets_and_world_vfx() != 0) return 1;
     if (test_object_type_path_and_slot_guards() != 0) return 1;
     if (test_abi_070_area_transition_alloc_life_and_quest_flags() != 0) return 1;
+    if (test_abi_080_overlay_runtime() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

@@ -1262,6 +1262,9 @@ internal sealed class ScopedGameServices : IGameServices
         Rulesets = new TrackedRulesetRegistry(runtime.Rulesets, loader, mod.Manifest.Id, track);
         Opcodes = new TrackedOpcodeRegistry(runtime.Opcodes, loader, mod.Manifest.Id, track);
         Content = new TrackedContentRegistry(runtime.Content, track);
+        var overlay = new TrackedOverlayService(runtime.Overlay, loader, mod.Manifest.Id, track);
+        track(overlay);
+        Overlay = overlay;
     }
 
     public IUiService Ui { get; }
@@ -1288,6 +1291,7 @@ internal sealed class ScopedGameServices : IGameServices
     public IRulesetRegistry Rulesets { get; }
     public IOpcodeRegistry Opcodes { get; }
     public IContentRegistry Content { get; }
+    public IOverlayService Overlay { get; }
 
     public event Action<float>? Frame
     {
@@ -2761,6 +2765,238 @@ internal sealed class ScopedGameServices : IGameServices
             }
 
             inner.ClearForOwner(modId);
+        }
+    }
+
+    private sealed class TrackedOverlayService(OverlayService inner, ClientModLoader loader, string modId, Action<IDisposable> track)
+        : IOverlayService, IDisposable
+    {
+        private readonly List<OverlayTextureHandle> _ownedTextures = [];
+        private readonly Lock _texGate = new();
+        private readonly List<(Action<bool> Orig, Action<bool> Wrapped)> _visHandlers = [];
+        private readonly List<(Action Orig, Action Wrapped)> _snapHandlers = [];
+        private readonly List<(Action<OverlayShortcut> Orig, Action<OverlayShortcut> Wrapped)> _scHandlers = [];
+        private readonly List<(Action<ushort> Orig, Action<ushort> Wrapped)> _ptHandlers = [];
+        private readonly List<(Action<ushort> Orig, Action<ushort> Wrapped)> _capHandlers = [];
+        private bool _disposed;
+
+        public bool IsAvailable => inner.IsAvailable;
+        public bool IsVisible { get => inner.IsVisible; set => inner.IsVisible = value; }
+        public OverlayConfig Config => inner.Config;
+        public IReadOnlyList<OverlayRegisteredTab> RegisteredTabs => inner.RegisteredTabs;
+        public int ControlPort => inner.ControlPort;
+
+        public event Action<bool>? VisibilityChanged
+        {
+            add
+            {
+                if (value is null || Volatile.Read(ref _disposed)) return;
+                Action<bool> w = v => loader.ExecuteFaultIsolated(modId, () => value(v));
+                lock (_texGate) _visHandlers.Add((value, w));
+                inner.VisibilityChanged += w;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<bool>? w = null;
+                lock (_texGate)
+                {
+                    int idx = _visHandlers.FindIndex(x => x.Orig == value);
+                    if (idx >= 0) { w = _visHandlers[idx].Wrapped; _visHandlers.RemoveAt(idx); }
+                }
+                if (w is not null) inner.VisibilityChanged -= w;
+            }
+        }
+
+        public event Action? SnapshotRequested
+        {
+            add
+            {
+                if (value is null || Volatile.Read(ref _disposed)) return;
+                Action w = () => loader.ExecuteFaultIsolated(modId, value);
+                lock (_texGate) _snapHandlers.Add((value, w));
+                inner.SnapshotRequested += w;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action? w = null;
+                lock (_texGate)
+                {
+                    int idx = _snapHandlers.FindIndex(x => x.Orig == value);
+                    if (idx >= 0) { w = _snapHandlers[idx].Wrapped; _snapHandlers.RemoveAt(idx); }
+                }
+                if (w is not null) inner.SnapshotRequested -= w;
+            }
+        }
+
+        public event Action<OverlayShortcut>? ShortcutPressed
+        {
+            add
+            {
+                if (value is null || Volatile.Read(ref _disposed)) return;
+                Action<OverlayShortcut> w = s => loader.ExecuteFaultIsolated(modId, () => value(s));
+                lock (_texGate) _scHandlers.Add((value, w));
+                inner.ShortcutPressed += w;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<OverlayShortcut>? w = null;
+                lock (_texGate)
+                {
+                    int idx = _scHandlers.FindIndex(x => x.Orig == value);
+                    if (idx >= 0) { w = _scHandlers[idx].Wrapped; _scHandlers.RemoveAt(idx); }
+                }
+                if (w is not null) inner.ShortcutPressed -= w;
+            }
+        }
+
+        public event Action<ushort>? PassthroughHotkeyPressed
+        {
+            add
+            {
+                if (value is null || Volatile.Read(ref _disposed)) return;
+                Action<ushort> w = vk => loader.ExecuteFaultIsolated(modId, () => value(vk));
+                lock (_texGate) _ptHandlers.Add((value, w));
+                inner.PassthroughHotkeyPressed += w;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<ushort>? w = null;
+                lock (_texGate)
+                {
+                    int idx = _ptHandlers.FindIndex(x => x.Orig == value);
+                    if (idx >= 0) { w = _ptHandlers[idx].Wrapped; _ptHandlers.RemoveAt(idx); }
+                }
+                if (w is not null) inner.PassthroughHotkeyPressed -= w;
+            }
+        }
+
+        public event Action<ushort>? HotkeyCaptured
+        {
+            add
+            {
+                if (value is null || Volatile.Read(ref _disposed)) return;
+                Action<ushort> w = vk => loader.ExecuteFaultIsolated(modId, () => value(vk));
+                lock (_texGate) _capHandlers.Add((value, w));
+                inner.HotkeyCaptured += w;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<ushort>? w = null;
+                lock (_texGate)
+                {
+                    int idx = _capHandlers.FindIndex(x => x.Orig == value);
+                    if (idx >= 0) { w = _capHandlers[idx].Wrapped; _capHandlers.RemoveAt(idx); }
+                }
+                if (w is not null) inner.HotkeyCaptured -= w;
+            }
+        }
+
+        public OverlayState GetState() => inner.GetState();
+        public void SetConfig(OverlayConfig config) => inner.SetConfig(config);
+
+        public IDisposable RegisterRenderer(string id, Action<IOverlayDraw> onDraw, int priority = 0, bool drawWhenHidden = false)
+        {
+            ArgumentNullException.ThrowIfNull(onDraw);
+            IDisposable sub = inner.RegisterRenderer(
+                $"{modId}:{id}",
+                ui =>
+                {
+                    if (!loader.ExecuteFaultIsolated(modId, () => onDraw(ui)))
+                    {
+                        OverlayService.MarkDrawFaulted(ui);
+                    }
+                },
+                priority,
+                drawWhenHidden);
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable RegisterTab(OverlayTabDescriptor descriptor, Action<IOverlayDraw> onDraw)
+        {
+            ArgumentNullException.ThrowIfNull(descriptor);
+            ArgumentNullException.ThrowIfNull(onDraw);
+            OverlayTabDescriptor owned = descriptor with { OwnerModId = string.IsNullOrWhiteSpace(descriptor.OwnerModId) ? modId : descriptor.OwnerModId };
+            IDisposable sub = inner.RegisterTab(owned, ui =>
+            {
+                if (!loader.ExecuteFaultIsolated(modId, () => onDraw(ui)))
+                {
+                    OverlayService.MarkDrawFaulted(ui);
+                }
+            });
+            track(sub);
+            return sub;
+        }
+
+        public OverlayTextureHandle CreateOrUpdateTexture(uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)
+        {
+            OverlayTextureHandle handle = inner.CreateOrUpdateTexture(width, height, rgba32, existing);
+            if (handle.IsValid)
+            {
+                lock (_texGate)
+                {
+                    if (!_ownedTextures.Contains(handle)) _ownedTextures.Add(handle);
+                }
+            }
+            return handle;
+        }
+
+        public void DestroyTexture(OverlayTextureHandle handle)
+        {
+            if (!handle.IsValid) return;
+            lock (_texGate) _ownedTextures.Remove(handle);
+            inner.DestroyTexture(handle);
+        }
+
+        public Task<byte[]?> CaptureScreenshotPngAsync(bool includeOverlay = true, int timeoutMs = 3000, CancellationToken cancellationToken = default) =>
+            inner.CaptureScreenshotPngAsync(includeOverlay, timeoutMs, cancellationToken);
+
+        public IReadOnlyList<OverlayLogEntry> GetRecentLogs(int maxCount = 500) => inner.GetRecentLogs(maxCount);
+        public bool SetWindowMode(OverlayWindowMode mode, int width = 0, int height = 0) => inner.SetWindowMode(mode, width, height);
+        public bool SendSyntheticInput(OverlaySyntheticInputKind kind, uint code = 0, int x = 0, int y = 0, int delta = 0) =>
+            inner.SendSyntheticInput(kind, code, x, y, delta);
+
+        public IDisposable RegisterControlAction(string name, Func<string?, string> handler)
+        {
+            ArgumentNullException.ThrowIfNull(handler);
+            IDisposable sub = inner.RegisterControlAction(name, req =>
+            {
+                string result = "{}";
+                loader.ExecuteFaultIsolated(modId, () => result = handler(req));
+                return result;
+            });
+            track(sub);
+            return sub;
+        }
+
+        public bool TryInvokeControlAction(string name, string? requestJson, out string responseJson) =>
+            inner.TryInvokeControlAction(name, requestJson, out responseJson);
+
+        public IReadOnlyList<string> GetLoadedModSummaries() => inner.GetLoadedModSummaries();
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, true)) return;
+            lock (_texGate)
+            {
+                foreach (var (_, w) in _visHandlers) inner.VisibilityChanged -= w;
+                foreach (var (_, w) in _snapHandlers) inner.SnapshotRequested -= w;
+                foreach (var (_, w) in _scHandlers) inner.ShortcutPressed -= w;
+                foreach (var (_, w) in _ptHandlers) inner.PassthroughHotkeyPressed -= w;
+                foreach (var (_, w) in _capHandlers) inner.HotkeyCaptured -= w;
+                _visHandlers.Clear();
+                _snapHandlers.Clear();
+                _scHandlers.Clear();
+                _ptHandlers.Clear();
+                _capHandlers.Clear();
+                foreach (OverlayTextureHandle h in _ownedTextures) inner.DestroyTexture(h);
+                _ownedTextures.Clear();
+            }
         }
     }
 }

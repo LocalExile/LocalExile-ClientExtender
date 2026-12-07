@@ -189,11 +189,28 @@ public static class NativeEntryPoint
 
                 JsonAddressLibrary? addressLib = TryDiscoverAddressLibrary(hostDir, bridge, WriteLog);
                 string modsDir = ResolveModsDirectory(hostDir);
+                int ctlPort = 0;
+                string? ctlPortRaw = GetEnvAlias("LECE_CTL_PORT", "NATIVEMODS_CTL_PORT");
+                if (!string.IsNullOrWhiteSpace(ctlPortRaw) &&
+                    int.TryParse(ctlPortRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPort) &&
+                    parsedPort is >= 1 and <= 65535)
+                {
+                    ctlPort = parsedPort;
+                }
+
+                string? ctlToken = GetEnvAlias("LECE_CTL_TOKEN", "NATIVEMODS_CTL_TOKEN");
+                string tokenDir = IsNestedHostDirectory(Path.GetFullPath(hostDir))
+                    ? Path.GetFullPath(Path.Combine(hostDir, ".."))
+                    : Path.GetFullPath(hostDir);
+
                 var options = new ClientHostOptions
                 {
                     AddressLibrary = addressLib,
                     ModsRootDirectory = modsDir,
                     LogSink = WriteLog,
+                    ControlPort = ctlPort,
+                    ControlToken = ctlToken,
+                    ControlTokenDirectory = tokenDir,
                 };
 
                 var runtime = new ClientHostRuntime(bridge, options);

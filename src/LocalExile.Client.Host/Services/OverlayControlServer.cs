@@ -1,0 +1,1226 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Engine;
+using Microsoft.Win32.SafeHandles;
+
+namespace LocalExile.Client.Host.Services;
+
+/// <summary>
+/// Opt-in <c>127.0.0.1</c> loopback HTTP/1.1 JSON playtest control server hosted inside LECE
+/// (<c>LECE_CTL_PORT</c>, default disabled = <c>0</c>). Requires a 64-hex CSPRNG bearer token,
+/// rejects browser <c>Origin</c> / cross-site <c>Sec-Fetch-Site</c> / non-loopback <c>Host</c> headers,
+/// and enforces <c>application/json</c> on <c>POST</c> requests so client mods never open listening sockets.
+/// </summary>
+public sealed class OverlayControlServer : IDisposable
+{
+    private const int MaxHeaderBytes = 16 * 1024;
+    private const int MaxBodyBytes = 1024 * 1024;
+    private const int MaxConcurrentConnections = 8;
+    private const int IoTimeoutMs = 5000;
+    private const int MinExplicitTokenLength = 32;
+
+    private readonly ClientHostRuntime _runtime;
+    private readonly Action<string, string, string> _log;
+    private readonly TcpListener _listener;
+    private readonly SemaphoreSlim _connGate = new(MaxConcurrentConnections, MaxConcurrentConnections);
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _acceptTask;
+    private readonly byte[] _tokenUtf8;
+    private readonly string? _tokenFilePath;
+    private readonly string? _screenshotDir;
+    private int _activeWorkers;
+    private int _disposed;
+
+    /// <summary>Bound loopback TCP port (useful when started with port <c>0</c> in tests).</summary>
+    public int Port { get; }
+
+    /// <summary>Active bearer token string required in <c>Authorization: Bearer &lt;token&gt;</c>.</summary>
+    public string BearerToken { get; }
+
+    private OverlayControlServer(
+        ClientHostRuntime runtime,
+        int port,
+        string? explicitToken,
+        string? tokenDirectory,
+        Action<string, string, string> log)
+    {
+        _runtime = runtime;
+        _log = log;
+        bool usedExplicitToken = false;
+        if (!string.IsNullOrWhiteSpace(explicitToken))
+        {
+            string trimmed = explicitToken.Trim();
+            if (trimmed.Length >= MinExplicitTokenLength)
+            {
+                BearerToken = trimmed;
+                usedExplicitToken = true;
+            }
+            else
+            {
+                _log("WARN", "ctl", $"Explicit control token shorter than {MinExplicitTokenLength} chars; generating CSPRNG token instead.");
+                BearerToken = RandomNumberGenerator.GetHexString(64, lowercase: true);
+            }
+        }
+        else
+        {
+            BearerToken = RandomNumberGenerator.GetHexString(64, lowercase: true);
+        }
+
+        _tokenUtf8 = Encoding.UTF8.GetBytes(BearerToken);
+
+        _listener = new TcpListener(IPAddress.Loopback, port);
+        _listener.Start(backlog: 16);
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+        if (!string.IsNullOrWhiteSpace(tokenDirectory) && Directory.Exists(tokenDirectory))
+        {
+            string fullDir = Path.GetFullPath(tokenDirectory);
+            _screenshotDir = Path.Combine(fullDir, "screenshots");
+
+            // Skip writing token file when caller already provided an explicit env/config token.
+            if (!usedExplicitToken)
+            {
+                string path = Path.Combine(fullDir, $"lece-ctl-{Port}.token");
+                try
+                {
+                    WriteOwnerOnlyTokenFile(path, BearerToken);
+                    _tokenFilePath = path;
+                }
+                catch (Exception ex)
+                {
+                    _log("WARN", "ctl", $"Could not write token file '{path}': {ex.Message}");
+                }
+            }
+        }
+
+        _runtime.Overlay.SetControlPort(Port);
+        _log("INFO", "ctl", $"Opt-in loopback control plane listening on http://127.0.0.1:{Port}/ (tokenFile='{_tokenFilePath ?? "<memory>"}').");
+        _acceptTask = Task.Run(AcceptLoopAsync);
+    }
+
+    /// <summary>Starts the control server on <c>127.0.0.1:&lt;port&gt;</c> (use <c>port = 0</c> for ephemeral test ports).</summary>
+    public static OverlayControlServer Start(
+        ClientHostRuntime runtime,
+        int port,
+        string? explicitToken = null,
+        string? tokenDirectory = null,
+        Action<string, string, string>? log = null)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        if (port is < 0 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port));
+        }
+
+        return new OverlayControlServer(runtime, port, explicitToken, tokenDirectory, log ?? runtime.Log);
+    }
+
+    private async Task AcceptLoopAsync()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            TcpClient? client = null;
+            try
+            {
+                client = await _listener.AcceptTcpClientAsync(_cts.Token).ConfigureAwait(false);
+                if (!_connGate.Wait(0))
+                {
+                    client.Dispose();
+                    continue;
+                }
+
+                TcpClient accepted = client;
+                client = null;
+                Interlocked.Increment(ref _activeWorkers);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleClientAsync(accepted).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _activeWorkers);
+                        try { _connGate.Release(); } catch (ObjectDisposedException) { }
+                    }
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                client?.Dispose();
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                client?.Dispose();
+                break;
+            }
+            catch (Exception ex)
+            {
+                client?.Dispose();
+                if (!_cts.IsCancellationRequested)
+                {
+                    _log("WARN", "ctl", $"Accept error: {ex.Message}");
+                }
+            }
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client)
+    {
+        using (client)
+        {
+            client.ReceiveTimeout = IoTimeoutMs;
+            client.SendTimeout = 10000;
+            NetworkStream? stream = null;
+            try
+            {
+                stream = client.GetStream();
+                using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                ioCts.CancelAfter(IoTimeoutMs);
+
+                ParsedHeaders? head = await ReadHeadersAsync(stream, ioCts.Token).ConfigureAwait(false);
+                if (head is null)
+                {
+                    await WriteJsonAsync(stream, 400, "Bad Request", """{"error":"malformed_request"}""", ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                // Validate origin, host, auth, and content-type BEFORE allocating or reading any request body.
+                if (head.Headers.ContainsKey("origin"))
+                {
+                    await WriteJsonAsync(stream, 403, "Forbidden", """{"error":"origin_rejected"}""", ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                if (head.Headers.TryGetValue("sec-fetch-site", out string? sfs) &&
+                    !string.Equals(sfs, "none", StringComparison.OrdinalIgnoreCase))
+                {
+                    await WriteJsonAsync(stream, 403, "Forbidden", """{"error":"cross_site_rejected"}""", ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                if (head.Headers.TryGetValue("host", out string? host) && !IsLoopbackHost(host))
+                {
+                    await WriteJsonAsync(stream, 403, "Forbidden", """{"error":"host_rejected"}""", ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                if (!IsAuthorized(head.Headers))
+                {
+                    await WriteJsonAsync(stream, 401, "Unauthorized", """{"error":"unauthorized"}""", ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                if (string.Equals(head.Method, "POST", StringComparison.OrdinalIgnoreCase) &&
+                    (!head.Headers.TryGetValue("content-type", out string? ct) || !IsJsonContentType(ct)))
+                {
+                    await WriteJsonAsync(stream, 415, "Unsupported Media Type", """{"error":"json_required"}""", ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                string? bodyText = await ReadBodyAsync(stream, head, ioCts.Token).ConfigureAwait(false);
+                if (bodyText is null)
+                {
+                    await WriteJsonAsync(stream, 400, "Bad Request", """{"error":"malformed_body"}""", ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
+                var req = new HttpRequest(head.Method, head.Path, head.Headers, bodyText);
+                (int status, string reason, string body) = await RouteAsync(req, _cts.Token).ConfigureAwait(false);
+                using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                writeCts.CancelAfter(IoTimeoutMs);
+                await WriteJsonAsync(stream, status, reason, body, writeCts.Token).ConfigureAwait(false);
+            }
+            catch (JsonException) when (stream is not null)
+            {
+                try
+                {
+                    using var errCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    errCts.CancelAfter(2000);
+                    await WriteJsonAsync(stream, 400, "Bad Request", """{"error":"invalid_json"}""", errCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+            catch (TimeoutException) when (stream is not null)
+            {
+                try
+                {
+                    using var errCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    errCts.CancelAfter(2000);
+                    await WriteJsonAsync(stream, 503, "Service Unavailable", """{"error":"game_thread_timeout"}""", errCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _log("WARN", "ctl", $"Request error: {ex.Message}");
+            }
+            finally
+            {
+                stream?.Dispose();
+            }
+        }
+    }
+
+    private bool IsAuthorized(Dictionary<string, string> headers)
+    {
+        if (!headers.TryGetValue("authorization", out string? auth))
+        {
+            return false;
+        }
+
+        const string prefix = "Bearer ";
+        if (!auth.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        byte[] provided = Encoding.UTF8.GetBytes(auth[prefix.Length..].Trim());
+        return provided.Length == _tokenUtf8.Length && CryptographicOperations.FixedTimeEquals(provided, _tokenUtf8);
+    }
+
+    private static bool IsLoopbackHost(string hostHeader)
+    {
+        string h = hostHeader.Trim();
+        int colon = h.StartsWith('[') ? h.IndexOf(']') + 1 : h.IndexOf(':');
+        string name = colon > 0 ? h[..colon] : h;
+        return string.Equals(name, "127.0.0.1", StringComparison.Ordinal) ||
+               string.Equals(name, "localhost", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(name, "[::1]", StringComparison.Ordinal);
+    }
+
+    private async Task<(int Status, string Reason, string Json)> RouteAsync(HttpRequest req, CancellationToken ct)
+    {
+        string path = req.Path;
+        int q = path.IndexOf('?');
+        string query = q >= 0 ? path[(q + 1)..] : string.Empty;
+        if (q >= 0) path = path[..q];
+
+        if (string.Equals(req.Method, "GET", StringComparison.OrdinalIgnoreCase))
+        {
+            return path switch
+            {
+                "/health" => (200, "OK", BuildHealthJson()),
+                "/state" => (200, "OK", await OnGameThreadAsync(BuildStateJson, ct).ConfigureAwait(false)),
+                "/stats" => (200, "OK", await OnGameThreadAsync(BuildStatsJson, ct).ConfigureAwait(false)),
+                "/entities" => (200, "OK", await OnGameThreadAsync(BuildEntitiesJson, ct).ConfigureAwait(false)),
+                "/panels" => (200, "OK", await OnGameThreadAsync(BuildPanelsJson, ct).ConfigureAwait(false)),
+                "/tabs" => (200, "OK", BuildTabsJson()),
+                "/logs" => (200, "OK", BuildLogsJson(ParseIntQuery(query, "limit", 200))),
+                "/results" => await InvokeDelegatedAsync("results", null, ct).ConfigureAwait(false),
+                "/packets" => await InvokeDelegatedAsync("packets", null, ct).ConfigureAwait(false),
+                "/drift" => await InvokeDelegatedAsync("drift", null, ct).ConfigureAwait(false),
+                _ => (404, "Not Found", """{"error":"not_found"}"""),
+            };
+        }
+
+        if (string.Equals(req.Method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            if (path.StartsWith("/action/", StringComparison.Ordinal) && path.Length > 8)
+            {
+                return await InvokeDelegatedAsync(path[8..], req.Body, ct).ConfigureAwait(false);
+            }
+
+            return path switch
+            {
+                "/overlay" => await HandleOverlayPostAsync(req.Body, ct).ConfigureAwait(false),
+                "/cmd" => await HandleCmdPostAsync(req.Body, ct).ConfigureAwait(false),
+                "/input" => HandleInputPost(req.Body),
+                "/window" => HandleWindowPost(req.Body),
+                "/screenshot" => await HandleScreenshotPostAsync(req.Body, ct).ConfigureAwait(false),
+                "/wait" => await HandleWaitPostAsync(req.Body, ct).ConfigureAwait(false),
+                _ => (404, "Not Found", """{"error":"not_found"}"""),
+            };
+        }
+
+        return (405, "Method Not Allowed", """{"error":"method_not_allowed"}""");
+    }
+
+    private async Task<T> OnGameThreadAsync<T>(Func<T> func, CancellationToken ct)
+    {
+        if (_runtime.Scheduler.IsOnGameThread)
+        {
+            return func();
+        }
+
+        using var gtCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        gtCts.CancelAfter(IoTimeoutMs);
+        try
+        {
+            return await _runtime.Scheduler.RunOnGameThreadAsync(func, gtCts.Token)
+                .WaitAsync(gtCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("Timed out waiting for game thread.");
+        }
+    }
+
+    private Task<(int, string, string)> InvokeDelegatedAsync(string name, string? body, CancellationToken ct) =>
+        OnGameThreadAsync(() =>
+        {
+            if (_runtime.Overlay.TryInvokeControlAction(name, body, out string resp))
+            {
+                return (200, "OK", resp);
+            }
+
+            return (200, "OK", WriteJson(w =>
+            {
+                w.WriteStartObject();
+                w.WriteBoolean("available", false);
+                w.WriteString("action", name);
+                w.WriteString("reason", "mod_action_not_registered");
+                w.WriteEndObject();
+            }));
+        }, ct);
+
+    private string BuildHealthJson()
+    {
+        OverlayState st = _runtime.Overlay.GetState();
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WriteString("sdkVersion", SdkVersion.Current);
+            w.WriteString("buildVersion", _runtime.Addresses.BuildVersion);
+            w.WriteString("backend", st.Backend.ToString());
+            w.WriteBoolean("overlayInitialized", st.IsInitialized);
+            w.WriteBoolean("overlayVisible", st.IsVisible);
+            w.WriteNumber("width", st.DisplayWidth);
+            w.WriteNumber("height", st.DisplayHeight);
+            w.WriteNumber("scale", st.EffectiveScale);
+            w.WriteNumber("fps", st.Fps);
+            w.WriteNumber("frameMs", st.FrameMs);
+            w.WriteNumber("frameCount", _runtime.FrameCount);
+            w.WriteNumber("loadedMods", _runtime.Loader.LoadedMods.Count);
+            w.WriteBoolean("handshakeComplete", _runtime.LastServerHandshake is not null);
+            w.WriteEndObject();
+        });
+    }
+
+    private string BuildStateJson()
+    {
+        OverlayState st = _runtime.Overlay.GetState();
+        AreaInfo? area = _runtime.Bridge.GetAreaInfo();
+        WorldEntitySnapshot? player = _runtime.World.GetLocalPlayer();
+        EntityLifePoolsSnapshot? pools = _runtime.World.GetEntityLifePools(0);
+
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("buildVersion", _runtime.Addresses.BuildVersion);
+            w.WriteNumber("frameCount", _runtime.FrameCount);
+            w.WriteBoolean("handshakeComplete", _runtime.LastServerHandshake is not null);
+            w.WritePropertyName("overlay");
+            w.WriteStartObject();
+            w.WriteString("backend", st.Backend.ToString());
+            w.WriteBoolean("initialized", st.IsInitialized);
+            w.WriteBoolean("visible", st.IsVisible);
+            w.WriteNumber("width", st.DisplayWidth);
+            w.WriteNumber("height", st.DisplayHeight);
+            w.WriteNumber("scale", st.EffectiveScale);
+            w.WriteNumber("fps", st.Fps);
+            w.WriteNumber("frameMs", st.FrameMs);
+            w.WriteNumber("renderedFrames", st.RenderedFrames);
+            w.WriteNumber("textures", st.TextureCount);
+            w.WriteEndObject();
+
+            if (area is not null)
+            {
+                w.WritePropertyName("area");
+                w.WriteStartObject();
+                w.WriteString("id", area.AreaId);
+                w.WriteString("name", area.AreaName);
+                w.WriteNumber("hash16", area.Hash16);
+                w.WriteNumber("seed", area.AreaSeed);
+                w.WriteNumber("level", area.AreaLevel);
+                w.WriteBoolean("isTown", area.IsTown);
+                w.WriteBoolean("isHideout", area.IsHideout);
+                w.WriteEndObject();
+            }
+
+            if (player is not null)
+            {
+                w.WritePropertyName("player");
+                w.WriteStartObject();
+                w.WriteNumber("entityId", player.EntityId);
+                w.WriteNumber("gridX", player.GridX);
+                w.WriteNumber("gridY", player.GridY);
+                w.WriteNumber("worldX", player.Position.X);
+                w.WriteNumber("worldY", player.Position.Y);
+                w.WriteNumber("worldZ", player.Position.Z);
+                w.WriteNumber("life", pools?.Life.Current ?? player.Hp);
+                w.WriteNumber("maxLife", pools?.Life.Maximum ?? player.MaxHp);
+                if (pools is not null)
+                {
+                    w.WriteNumber("lifeReserved", pools.Life.TotalReserved);
+                    w.WriteNumber("mana", pools.Mana.Current);
+                    w.WriteNumber("maxMana", pools.Mana.Maximum);
+                    w.WriteNumber("manaReserved", pools.Mana.TotalReserved);
+                    w.WriteNumber("energyShield", pools.EnergyShield.Current);
+                    w.WriteNumber("maxEnergyShield", pools.EnergyShield.Maximum);
+                    w.WriteNumber("esReserved", pools.EnergyShield.TotalReserved);
+                }
+
+                w.WriteEndObject();
+            }
+
+            w.WriteEndObject();
+        });
+    }
+
+    private string BuildStatsJson()
+    {
+        IReadOnlyDictionary<int, int> stats = _runtime.Stats.GetLocalPlayerStats();
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("count", stats.Count);
+            w.WritePropertyName("stats");
+            w.WriteStartArray();
+            foreach (KeyValuePair<int, int> kv in stats.OrderBy(static k => k.Key))
+            {
+                w.WriteStartObject();
+                w.WriteNumber("id", kv.Key);
+                w.WriteNumber("value", kv.Value);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private string BuildEntitiesJson()
+    {
+        IReadOnlyList<WorldEntitySnapshot> entities = _runtime.World.GetEntities(new WorldEntityQuery(MaxResults: 256));
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("count", entities.Count);
+            w.WritePropertyName("entities");
+            w.WriteStartArray();
+            foreach (WorldEntitySnapshot e in entities)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("id", e.EntityId);
+                w.WriteString("path", e.MetadataPath);
+                w.WriteString("kind", e.Kind.ToString());
+                w.WriteNumber("gridX", e.GridX);
+                w.WriteNumber("gridY", e.GridY);
+                w.WriteNumber("hp", e.Hp);
+                w.WriteNumber("maxHp", e.MaxHp);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private string BuildPanelsJson()
+    {
+        PreGameScreen scr = _runtime.Screens.CurrentPreGameScreen;
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("screen", scr.ToString());
+            w.WriteBoolean("inGame", scr == PreGameScreen.InGame);
+            w.WriteString("activePanels", _runtime.Screens.ActivePanels.ToString());
+            w.WriteBoolean("overlayVisible", _runtime.Overlay.IsVisible);
+            w.WriteEndObject();
+        });
+    }
+
+    private string BuildTabsJson()
+    {
+        IReadOnlyList<OverlayRegisteredTab> tabs = _runtime.Overlay.RegisteredTabs;
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("count", tabs.Count);
+            w.WritePropertyName("tabs");
+            w.WriteStartArray();
+            foreach (OverlayRegisteredTab t in tabs)
+            {
+                w.WriteStartObject();
+                w.WriteString("id", t.Descriptor.Id);
+                w.WriteString("label", t.Descriptor.Label);
+                w.WriteString("group", t.Descriptor.Group);
+                w.WriteNumber("order", t.Descriptor.Order);
+                w.WriteString("ownerModId", t.Descriptor.OwnerModId ?? string.Empty);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private string BuildLogsJson(int limit)
+    {
+        IReadOnlyList<OverlayLogEntry> logs = _runtime.Overlay.GetRecentLogs(limit);
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("count", logs.Count);
+            w.WritePropertyName("logs");
+            w.WriteStartArray();
+            foreach (OverlayLogEntry l in logs)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("seq", l.Sequence);
+                w.WriteString("source", l.Source);
+                w.WriteString("level", l.Level);
+                w.WriteString("message", l.Message);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private async Task<(int, string, string)> HandleOverlayPostAsync(string body, CancellationToken ct)
+    {
+        using JsonDocument doc = ParseJsonBody(body);
+        JsonElement root = doc.RootElement;
+        if (root.TryGetProperty("toggle", out JsonElement tog) && tog.ValueKind == JsonValueKind.True)
+        {
+            _runtime.Overlay.IsVisible = !_runtime.Overlay.IsVisible;
+        }
+        else if (root.TryGetProperty("visible", out JsonElement vis) && (vis.ValueKind == JsonValueKind.True || vis.ValueKind == JsonValueKind.False))
+        {
+            _runtime.Overlay.IsVisible = vis.GetBoolean();
+        }
+
+        if (root.TryGetProperty("scale", out JsonElement sc) && sc.ValueKind == JsonValueKind.Number)
+        {
+            if (!sc.TryGetSingle(out float scaleVal) || !float.IsFinite(scaleVal))
+            {
+                return (400, "Bad Request", """{"error":"invalid_scale"}""");
+            }
+
+            _runtime.Overlay.SetConfig(_runtime.Overlay.Config with { ScaleOverride = scaleVal });
+        }
+
+        if (root.TryGetProperty("page", out JsonElement pg) && pg.ValueKind == JsonValueKind.String)
+        {
+            await OnGameThreadAsync(() => _runtime.Overlay.TryInvokeControlAction("navigate", body, out _), ct).ConfigureAwait(false);
+        }
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WriteBoolean("visible", _runtime.Overlay.IsVisible);
+            w.WriteEndObject();
+        }));
+    }
+
+    private async Task<(int, string, string)> HandleCmdPostAsync(string body, CancellationToken ct)
+    {
+        using JsonDocument doc = ParseJsonBody(body);
+        if (!doc.RootElement.TryGetProperty("command", out JsonElement c) || c.ValueKind != JsonValueKind.String)
+        {
+            return (400, "Bad Request", """{"error":"missing_command"}""");
+        }
+
+        string command = c.GetString() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return (400, "Bad Request", """{"error":"empty_command"}""");
+        }
+
+        (bool handled, string resp) = await OnGameThreadAsync(() =>
+        {
+            bool ok = _runtime.Overlay.TryInvokeControlAction("cmd", body, out string r);
+            return (ok, r);
+        }, ct).ConfigureAwait(false);
+        if (handled)
+        {
+            return (200, "OK", resp);
+        }
+
+        string line = command.StartsWith('/') ? command : "/" + command;
+        _runtime.Scheduler.RunOnGameThread(() => _runtime.Bridge.SendChatLine(line));
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WriteString("sent", line);
+            w.WriteString("via", "chat");
+            w.WriteEndObject();
+        }));
+    }
+
+    private (int, string, string) HandleInputPost(string body)
+    {
+        using JsonDocument doc = ParseJsonBody(body);
+        JsonElement r = doc.RootElement;
+        string kindStr = r.TryGetProperty("kind", out JsonElement ke) && ke.ValueKind == JsonValueKind.String
+            ? ke.GetString() ?? string.Empty
+            : string.Empty;
+        OverlaySyntheticInputKind? kind = kindStr.ToLowerInvariant() switch
+        {
+            "keydown" or "key_down" => OverlaySyntheticInputKind.KeyDown,
+            "keyup" or "key_up" => OverlaySyntheticInputKind.KeyUp,
+            "keypress" or "key_press" or "key" => OverlaySyntheticInputKind.KeyPress,
+            "char" => OverlaySyntheticInputKind.Char,
+            "mousemove" or "mouse_move" or "move" => OverlaySyntheticInputKind.MouseMove,
+            "mousedown" or "mouse_down" => OverlaySyntheticInputKind.MouseDown,
+            "mouseup" or "mouse_up" => OverlaySyntheticInputKind.MouseUp,
+            "mouseclick" or "mouse_click" or "click" => OverlaySyntheticInputKind.MouseClick,
+            "wheel" or "mouse_wheel" => OverlaySyntheticInputKind.MouseWheel,
+            _ => null,
+        };
+        if (kind is null)
+        {
+            return (400, "Bad Request", """{"error":"invalid_input_kind"}""");
+        }
+
+        uint code = r.TryGetProperty("code", out JsonElement ce) && ce.TryGetUInt32(out uint cv) ? cv : 0u;
+        int x = r.TryGetProperty("x", out JsonElement xe) && xe.TryGetInt32(out int xv) ? xv : 0;
+        int y = r.TryGetProperty("y", out JsonElement ye) && ye.TryGetInt32(out int yv) ? yv : 0;
+        int delta = r.TryGetProperty("delta", out JsonElement de) && de.TryGetInt32(out int dv) ? dv : 0;
+
+        bool ok = _runtime.Overlay.SendSyntheticInput(kind.Value, code, x, y, delta);
+        return (200, "OK", ok ? """{"ok":true}""" : """{"ok":false,"error":"window_unavailable"}""");
+    }
+
+    private (int, string, string) HandleWindowPost(string body)
+    {
+        using JsonDocument doc = ParseJsonBody(body);
+        JsonElement r = doc.RootElement;
+        string modeStr = r.TryGetProperty("mode", out JsonElement me) && me.ValueKind == JsonValueKind.String
+            ? me.GetString() ?? string.Empty
+            : string.Empty;
+        OverlayWindowMode? mode = modeStr.ToLowerInvariant() switch
+        {
+            "restore" => OverlayWindowMode.Restore,
+            "windowed" => OverlayWindowMode.Windowed,
+            "fullscreen" => OverlayWindowMode.Fullscreen,
+            "focus" => OverlayWindowMode.Focus,
+            _ => null,
+        };
+        if (mode is null)
+        {
+            return (400, "Bad Request", """{"error":"invalid_window_mode"}""");
+        }
+
+        int w = r.TryGetProperty("width", out JsonElement we) && we.TryGetInt32(out int wv) ? wv : 0;
+        int h = r.TryGetProperty("height", out JsonElement he) && he.TryGetInt32(out int hv) ? hv : 0;
+        bool ok = _runtime.Overlay.SetWindowMode(mode.Value, w, h);
+        return (200, "OK", ok ? """{"ok":true}""" : """{"ok":false,"error":"window_unavailable"}""");
+    }
+
+    private async Task<(int, string, string)> HandleScreenshotPostAsync(string body, CancellationToken ct)
+    {
+        using JsonDocument doc = ParseJsonBody(body);
+        JsonElement r = doc.RootElement;
+        bool includeOverlay = !r.TryGetProperty("includeOverlay", out JsonElement ie) || ie.ValueKind != JsonValueKind.False;
+        int timeoutMs = r.TryGetProperty("timeoutMs", out JsonElement te) && te.TryGetInt32(out int tv) ? tv : 3000;
+        string? outPath = r.TryGetProperty("path", out JsonElement pe) && pe.ValueKind == JsonValueKind.String ? pe.GetString() : null;
+
+        string? resolvedPath = null;
+        if (!string.IsNullOrWhiteSpace(outPath))
+        {
+            if (string.IsNullOrEmpty(_screenshotDir))
+            {
+                return (403, "Forbidden", """{"ok":false,"error":"screenshot_dir_unavailable"}""");
+            }
+
+            string name = outPath.Trim();
+            if (name.Length <= 4 ||
+                !name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetFileName(name), name, StringComparison.Ordinal) ||
+                name.Contains(':', StringComparison.Ordinal) ||
+                name.Contains('/', StringComparison.Ordinal) ||
+                name.Contains('\\', StringComparison.Ordinal) ||
+                name.Contains("..", StringComparison.Ordinal) ||
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                return (400, "Bad Request", """{"ok":false,"error":"invalid_screenshot_filename"}""");
+            }
+
+            string full = Path.GetFullPath(Path.Combine(_screenshotDir, name));
+            string prefix = _screenshotDir.EndsWith(Path.DirectorySeparatorChar)
+                ? _screenshotDir
+                : _screenshotDir + Path.DirectorySeparatorChar;
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return (400, "Bad Request", """{"ok":false,"error":"invalid_screenshot_filename"}""");
+            }
+
+            resolvedPath = full;
+        }
+
+        byte[]? png = await _runtime.Overlay.CaptureScreenshotPngAsync(includeOverlay, timeoutMs, ct).ConfigureAwait(false);
+        if (png is null)
+        {
+            return (503, "Service Unavailable", """{"ok":false,"error":"capture_unavailable_or_timeout"}""");
+        }
+
+        if (resolvedPath is not null)
+        {
+            Directory.CreateDirectory(_screenshotDir!);
+            if (IsReparsePoint(_screenshotDir!) || IsReparsePoint(resolvedPath))
+            {
+                return (403, "Forbidden", """{"ok":false,"error":"reparse_point_rejected"}""");
+            }
+
+            await File.WriteAllBytesAsync(resolvedPath, png, ct).ConfigureAwait(false);
+            return (200, "OK", WriteJson(w =>
+            {
+                w.WriteStartObject();
+                w.WriteBoolean("ok", true);
+                w.WriteString("path", resolvedPath);
+                w.WriteNumber("bytes", png.Length);
+                w.WriteEndObject();
+            }));
+        }
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WriteNumber("bytes", png.Length);
+            w.WriteString("pngBase64", Convert.ToBase64String(png));
+            w.WriteEndObject();
+        }));
+    }
+
+    private async Task<(int, string, string)> HandleWaitPostAsync(string body, CancellationToken ct)
+    {
+        using JsonDocument doc = ParseJsonBody(body);
+        JsonElement r = doc.RootElement;
+        string want = r.TryGetProperty("condition", out JsonElement ce) && ce.ValueKind == JsonValueKind.String
+            ? ce.GetString() ?? string.Empty
+            : string.Empty;
+        string? arg = r.TryGetProperty("value", out JsonElement ve) && ve.ValueKind == JsonValueKind.String
+            ? ve.GetString()
+            : null;
+        int timeoutMs = r.TryGetProperty("timeoutMs", out JsonElement te) && te.TryGetInt32(out int tv)
+            ? Math.Clamp(tv, 50, 60_000)
+            : 10_000;
+
+        long deadline = Environment.TickCount64 + timeoutMs;
+        string wantLower = want.ToLowerInvariant();
+        while (true)
+        {
+            long remaining = deadline - Environment.TickCount64;
+            if (remaining < 0) break;
+            ct.ThrowIfCancellationRequested();
+
+            bool matched;
+            if (wantLower is "in_game" or "area" or "mod_loaded")
+            {
+                using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                stepCts.CancelAfter((int)Math.Clamp(remaining, 1, IoTimeoutMs));
+                try
+                {
+                    matched = await OnGameThreadAsync(() => wantLower switch
+                    {
+                        "in_game" => _runtime.Screens.CurrentPreGameScreen == PreGameScreen.InGame,
+                        "area" => !string.IsNullOrEmpty(arg) && string.Equals(_runtime.Bridge.GetAreaInfo()?.AreaId, arg, StringComparison.OrdinalIgnoreCase),
+                        "mod_loaded" => !string.IsNullOrEmpty(arg) && _runtime.Loader.LoadedMods.Any(m => string.Equals(m.Manifest.Id, arg, StringComparison.OrdinalIgnoreCase)),
+                        _ => false,
+                    }, stepCts.Token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    matched = false;
+                }
+            }
+            else
+            {
+                matched = wantLower switch
+                {
+                    "overlay_ready" => _runtime.Overlay.IsAvailable,
+                    "overlay_visible" => _runtime.Overlay.IsVisible,
+                    "overlay_hidden" => !_runtime.Overlay.IsVisible,
+                    "handshake" => _runtime.LastServerHandshake is not null,
+                    _ => false,
+                };
+            }
+
+            if (matched)
+            {
+                return (200, "OK", """{"ok":true,"matched":true}""");
+            }
+
+            if (deadline - Environment.TickCount64 <= 0) break;
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        }
+
+        return (200, "OK", """{"ok":false,"matched":false,"error":"timeout"}""");
+    }
+
+    private static bool IsJsonContentType(string contentType)
+    {
+        int semi = contentType.IndexOf(';');
+        string media = (semi >= 0 ? contentType[..semi] : contentType).Trim();
+        return string.Equals(media, "application/json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) return false;
+        return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    }
+
+    private static JsonDocument ParseJsonBody(string body)
+    {
+        JsonDocument doc = string.IsNullOrWhiteSpace(body)
+            ? JsonDocument.Parse("{}")
+            : JsonDocument.Parse(body);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            doc.Dispose();
+            throw new JsonException("Expected a JSON object body.");
+        }
+
+        return doc;
+    }
+
+    private static int ParseIntQuery(string query, string key, int defaultValue)
+    {
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0 && string.Equals(part[..eq], key, StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(part[(eq + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return defaultValue;
+    }
+
+    private static string WriteJson(Action<Utf8JsonWriter> write)
+    {
+        using var ms = new MemoryStream(256);
+        using (var w = new Utf8JsonWriter(ms))
+        {
+            write(w);
+        }
+
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+    }
+
+    private sealed record HttpRequest(string Method, string Path, Dictionary<string, string> Headers, string Body);
+    private sealed record ParsedHeaders(string Method, string Path, Dictionary<string, string> Headers, byte[] Buffer, int TotalRead, int HeaderEnd);
+
+    private static async Task<ParsedHeaders?> ReadHeadersAsync(NetworkStream stream, CancellationToken ct)
+    {
+        byte[] buf = new byte[MaxHeaderBytes];
+        int total = 0;
+        int headerEnd = -1;
+        while (total < buf.Length)
+        {
+            int n = await stream.ReadAsync(buf.AsMemory(total, buf.Length - total), ct).ConfigureAwait(false);
+            if (n <= 0) return null;
+            total += n;
+            headerEnd = FindHeaderEnd(buf.AsSpan(0, total));
+            if (headerEnd >= 0) break;
+        }
+
+        if (headerEnd < 0) return null;
+
+        string headText = Encoding.ASCII.GetString(buf, 0, headerEnd);
+        string[] lines = headText.Split("\r\n");
+        if (lines.Length == 0) return null;
+
+        string[] parts = lines[0].Split(' ');
+        if (parts.Length < 2) return null;
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 1; i < lines.Length; i++)
+        {
+            int colon = lines[i].IndexOf(':');
+            if (colon <= 0) return null;
+            string name = lines[i][..colon].Trim();
+            string value = lines[i][(colon + 1)..].Trim();
+            // Reject ambiguous HTTP framing (Transfer-Encoding or duplicate Content-Length).
+            if (string.Equals(name, "transfer-encoding", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (string.Equals(name, "content-length", StringComparison.OrdinalIgnoreCase) && headers.ContainsKey(name))
+            {
+                return null;
+            }
+
+            headers[name] = value;
+        }
+
+        return new ParsedHeaders(parts[0], parts[1], headers, buf, total, headerEnd);
+    }
+
+    private static async Task<string?> ReadBodyAsync(NetworkStream stream, ParsedHeaders head, CancellationToken ct)
+    {
+        int contentLen = 0;
+        if (head.Headers.TryGetValue("content-length", out string? clRaw))
+        {
+            if (!int.TryParse(clRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out contentLen) ||
+                contentLen < 0 || contentLen > MaxBodyBytes)
+            {
+                return null;
+            }
+        }
+
+        if (contentLen == 0)
+        {
+            return string.Empty;
+        }
+
+        int bodyStart = head.HeaderEnd + 4;
+        byte[] bodyBuf = new byte[contentLen];
+        int copied = Math.Min(head.TotalRead - bodyStart, contentLen);
+        if (copied > 0)
+        {
+            Buffer.BlockCopy(head.Buffer, bodyStart, bodyBuf, 0, copied);
+        }
+
+        while (copied < contentLen)
+        {
+            int n = await stream.ReadAsync(bodyBuf.AsMemory(copied, contentLen - copied), ct).ConfigureAwait(false);
+            if (n <= 0) return null;
+            copied += n;
+        }
+
+        return Encoding.UTF8.GetString(bodyBuf);
+    }
+
+    private static int FindHeaderEnd(ReadOnlySpan<byte> span)
+    {
+        for (int i = 0; i <= span.Length - 4; i++)
+        {
+            if (span[i] == '\r' && span[i + 1] == '\n' && span[i + 2] == '\r' && span[i + 3] == '\n')
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static async Task WriteJsonAsync(NetworkStream stream, int status, string reason, string json, CancellationToken ct)
+    {
+        byte[] payload = Encoding.UTF8.GetBytes(json);
+        string head = string.Create(
+            CultureInfo.InvariantCulture,
+            $"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {payload.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        byte[] headBytes = Encoding.ASCII.GetBytes(head);
+        await stream.WriteAsync(headBytes, ct).ConfigureAwait(false);
+        await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+    }
+
+    private static void WriteOwnerOnlyTokenFile(string path, string token)
+    {
+        byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(token);
+        if (OperatingSystem.IsWindows())
+        {
+            WriteOwnerOnlyTokenFileWindows(path, bytes);
+            return;
+        }
+
+        var opts = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        };
+        using var fs = new FileStream(path, opts);
+        fs.Write(bytes);
+        fs.Flush();
+    }
+
+    private static void WriteOwnerOnlyTokenFileWindows(string path, byte[] bytes)
+    {
+        const uint TokenQuery = 0x0008;
+        const int TokenUserClass = 1;
+        const uint SddlRevision1 = 1;
+        const uint GenericWrite = 0x40000000;
+        const uint CreateNew = 1;
+        const uint FileAttributeNormal = 0x00000080;
+
+        if (File.Exists(path))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException($"Refusing to overwrite reparse point token file '{path}'.");
+            }
+
+            File.Delete(path);
+        }
+
+        if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out nint tok))
+        {
+            throw new IOException($"OpenProcessToken failed (win32={Marshal.GetLastWin32Error()}).");
+        }
+
+        nint infoBuf = 0;
+        nint sidStrPtr = 0;
+        nint sdPtr = 0;
+        bool created = false;
+        try
+        {
+            _ = GetTokenInformation(tok, TokenUserClass, 0, 0, out uint needed);
+            if (needed == 0 || needed > 4096)
+            {
+                throw new IOException("GetTokenInformation returned invalid buffer size.");
+            }
+
+            infoBuf = Marshal.AllocHGlobal((int)needed);
+            if (!GetTokenInformation(tok, TokenUserClass, infoBuf, needed, out _))
+            {
+                throw new IOException($"GetTokenInformation failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            nint pSid = Marshal.ReadIntPtr(infoBuf);
+            if (!ConvertSidToStringSidW(pSid, out sidStrPtr) || sidStrPtr == 0)
+            {
+                throw new IOException($"ConvertSidToStringSidW failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            string? sid = Marshal.PtrToStringUni(sidStrPtr);
+            if (string.IsNullOrEmpty(sid))
+            {
+                throw new IOException("Current user SID string was empty.");
+            }
+
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW($"D:P(A;;FA;;;{sid})", SddlRevision1, out sdPtr, out _))
+            {
+                throw new IOException($"ConvertStringSecurityDescriptorToSecurityDescriptorW failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            var sa = new SECURITY_ATTRIBUTES
+            {
+                nLength = (uint)Marshal.SizeOf<SECURITY_ATTRIBUTES>(),
+                lpSecurityDescriptor = sdPtr,
+                bInheritHandle = false,
+            };
+
+            nint hFile = CreateFileW(path, GenericWrite, 0, ref sa, CreateNew, FileAttributeNormal, 0);
+            if (hFile == 0 || hFile == -1)
+            {
+                throw new IOException($"CreateFileW with owner-only DACL failed (win32={Marshal.GetLastWin32Error()}).");
+            }
+
+            created = true;
+            using var sfh = new SafeFileHandle(hFile, ownsHandle: true);
+            using var fs = new FileStream(sfh, FileAccess.Write);
+            fs.Write(bytes);
+            fs.Flush();
+        }
+        catch
+        {
+            if (created)
+            {
+                try { File.Delete(path); } catch { }
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (sdPtr != 0) LocalFree(sdPtr);
+            if (sidStrPtr != 0) LocalFree(sidStrPtr);
+            if (infoBuf != 0) Marshal.FreeHGlobal(infoBuf);
+            CloseHandle(tok);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_ATTRIBUTES
+    {
+        public uint nLength;
+        public nint lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bInheritHandle;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern nint GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern nint CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        ref SECURITY_ATTRIBUTES lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        nint hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(nint handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint LocalFree(nint hMem);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(nint tokenHandle, int tokenInformationClass, nint tokenInformation, uint tokenInformationLength, out uint returnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertSidToStringSidW(nint sid, out nint stringSid);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string stringSecurityDescriptor, uint stringSDRevision, out nint securityDescriptor, out uint securityDescriptorSize);
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _runtime.Overlay.SetControlPort(0);
+        _cts.Cancel();
+        try { _listener.Stop(); } catch { }
+        try { _acceptTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        long waitEnd = Environment.TickCount64 + 1500;
+        while (Volatile.Read(ref _activeWorkers) > 0 && Environment.TickCount64 < waitEnd)
+        {
+            Thread.Sleep(10);
+        }
+
+        if (Volatile.Read(ref _activeWorkers) == 0)
+        {
+            _cts.Dispose();
+            _connGate.Dispose();
+        }
+        if (!string.IsNullOrEmpty(_tokenFilePath))
+        {
+            try { File.Delete(_tokenFilePath); } catch { }
+        }
+    }
+}

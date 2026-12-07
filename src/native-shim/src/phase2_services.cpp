@@ -54,8 +54,8 @@ static_assert(sizeof(nm_camera_state_t) == 120u, "nm_camera_state_t must be 120 
 static_assert(offsetof(nm_camera_state_t, view_proj) == 56u, "view_proj at +56");
 
 // --- ABI 0.7.0 exact layout static_asserts (zero hidden padding, exact C# LayoutKind.Sequential parity) ---
-static_assert(NM_ABI_VERSION == 0x00000700u, "NM_ABI_VERSION must be 0.7.0");
-static_assert(sizeof(nm_abi_table_t) == 1208u, "nm_abi_table_t must be 1208 bytes (8 + 150*8)");
+static_assert(NM_ABI_VERSION == 0x00000800u, "NM_ABI_VERSION must be 0.8.0");
+static_assert(sizeof(nm_abi_table_t) == 1304u, "nm_abi_table_t must be 1304 bytes (8 + 162*8)");
 static_assert(offsetof(nm_abi_table_t, world_create_client_object_ex) == 8u + 144u * 8u, "ABI 0.6.0 prefix preserved");
 static_assert(offsetof(nm_abi_table_t, world_get_player_allocation_key) == 8u + 145u * 8u, "ABI 0.7.0 starts at slot 145");
 static_assert(offsetof(nm_abi_table_t, world_get_world_item_allocation) == 8u + 146u * 8u, "Slot 146 world item allocation");

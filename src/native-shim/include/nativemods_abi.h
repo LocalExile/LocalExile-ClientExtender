@@ -36,7 +36,7 @@ extern "C" {
 
 /* Semantic ABI version encoded as (major << 16) | (minor << 8) | patch. */
 #define NM_ABI_VERSION_MAJOR 0u
-#define NM_ABI_VERSION_MINOR 7u
+#define NM_ABI_VERSION_MINOR 8u
 #define NM_ABI_VERSION_PATCH 0u
 #define NM_ABI_VERSION ((NM_ABI_VERSION_MAJOR << 16) | (NM_ABI_VERSION_MINOR << 8) | NM_ABI_VERSION_PATCH)
 
@@ -779,6 +779,59 @@ typedef struct nm_life_pools_t {
     uint32_t       reserved2;              /* +0x5c */
 } nm_life_pools_t;
 
+/* --- ABI 0.8.0: Generic Dear ImGui + ImPlot In-Game Overlay & Playtest Helpers --- */
+
+typedef enum nm_overlay_backend_t {
+    NM_OVERLAY_BACKEND_NONE   = 0,
+    NM_OVERLAY_BACKEND_DX12   = 1,
+    NM_OVERLAY_BACKEND_VULKAN = 2
+} nm_overlay_backend_t;
+
+typedef enum nm_overlay_window_mode_t {
+    NM_OVERLAY_WIN_RESTORE    = 0,
+    NM_OVERLAY_WIN_WINDOWED   = 1,
+    NM_OVERLAY_WIN_FULLSCREEN = 2,
+    NM_OVERLAY_WIN_FOCUS      = 3
+} nm_overlay_window_mode_t;
+
+/* Overlay runtime snapshot (64 bytes, zero hidden padding). */
+typedef struct nm_overlay_state_t {
+    uint32_t struct_size;           /* +0x00 (64) */
+    int32_t  backend;               /* +0x04 nm_overlay_backend_t */
+    uint8_t  initialized;           /* +0x08 */
+    uint8_t  visible;               /* +0x09 */
+    uint8_t  want_capture_mouse;    /* +0x0a */
+    uint8_t  want_capture_keyboard; /* +0x0b */
+    uint8_t  want_text_input;       /* +0x0c */
+    uint8_t  failed;                /* +0x0d */
+    uint8_t  has_modal_alerts;      /* +0x0e */
+    uint8_t  reserved0;             /* +0x0f */
+    uint32_t display_width;         /* +0x10 */
+    uint32_t display_height;        /* +0x14 */
+    float    effective_scale;       /* +0x18 */
+    float    fps;                   /* +0x1c */
+    float    frame_ms;              /* +0x20 */
+    uint32_t texture_count;         /* +0x24 */
+    uint64_t rendered_frames;       /* +0x28 */
+    uint64_t hwnd;                  /* +0x30 */
+    uint32_t dropped_events;        /* +0x38 */
+    uint32_t reserved1;             /* +0x3c */
+} nm_overlay_state_t;
+
+/* Overlay host configuration (32 bytes, zero hidden padding). */
+typedef struct nm_overlay_config_t {
+    uint32_t    struct_size;        /* +0x00 (32) */
+    uint32_t    toggle_vk;          /* +0x04 default VK_INSERT (0x2D); 0 = disabled */
+    uint32_t    snapshot_vk;        /* +0x08 default VK_HOME   (0x24); 0 = disabled */
+    float       scale_override;     /* +0x0c 0.0 = auto quarter-step; else [0.5..4.0] */
+    uint8_t     opaque_background;  /* +0x10 non-zero forces WindowBg/PopupBg alpha = 1.0 */
+    uint8_t     enabled;            /* +0x11 non-zero enables overlay rendering/input */
+    uint8_t     has_modal_alerts;   /* +0x12 non-zero keeps input routing active while hidden */
+    uint8_t     reserved0;          /* +0x13 */
+    uint32_t    reserved1;          /* +0x14 */
+    const char* ini_path_utf8;      /* +0x18 optional imgui.ini path (NULL = unchanged) */
+} nm_overlay_config_t;
+
 /*
  * Versioned function-pointer table passed to the managed host entry point:
  *   int LocalExile.Client.Host.NativeEntryPoint.Initialize(IntPtr abiTablePtr)
@@ -1297,6 +1350,51 @@ typedef struct nm_abi_table_t {
         uint32_t  capacity,
         uint32_t* out_count,
         uint32_t* out_total);
+
+    /* ABI 0.8.0: Generic Dear ImGui + ImPlot Overlay, Log Ring & Playtest Control (12; slots 150..161) */
+    nm_status_t (NM_CALL *overlay_get_state)(nm_overlay_state_t* out_state);
+    nm_status_t (NM_CALL *overlay_set_visible)(int32_t visible);
+    nm_status_t (NM_CALL *overlay_set_config)(const nm_overlay_config_t* config);
+    nm_status_t (NM_CALL *overlay_submit_frame)(
+        const uint8_t* cmd_bytes,
+        uint32_t       cmd_len,
+        uint64_t       frame_seq);
+    nm_status_t (NM_CALL *overlay_poll_events)(
+        uint8_t*  out_bytes,
+        uint32_t  capacity,
+        uint32_t* out_len);
+    nm_status_t (NM_CALL *overlay_upload_texture)(
+        uint32_t       texture_id,
+        uint32_t       width,
+        uint32_t       height,
+        const uint8_t* rgba_pixels);
+    nm_status_t (NM_CALL *overlay_destroy_texture)(uint32_t texture_id);
+    nm_status_t (NM_CALL *overlay_request_screenshot)(
+        int32_t   include_overlay,
+        uint64_t* out_request_id);
+    nm_status_t (NM_CALL *overlay_read_screenshot)(
+        uint64_t  request_id,
+        uint32_t* out_width,
+        uint32_t* out_height,
+        uint8_t*  out_rgba,
+        uint32_t  capacity,
+        uint32_t* out_len);
+    nm_status_t (NM_CALL *overlay_read_logs)(
+        uint64_t  since_seq,
+        char*     out_utf8,
+        uint32_t  capacity,
+        uint32_t* out_len,
+        uint64_t* out_next_seq);
+    nm_status_t (NM_CALL *overlay_set_window_mode)(
+        int32_t mode,
+        int32_t width,
+        int32_t height);
+    nm_status_t (NM_CALL *overlay_send_input)(
+        uint32_t kind,
+        uint32_t code,
+        int32_t  x,
+        int32_t  y,
+        int32_t  delta);
 } nm_abi_table_t;
 
 /* Exported C ABI functions. */
@@ -1816,6 +1914,51 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
     uint32_t  capacity,
     uint32_t* out_count,
     uint32_t* out_total);
+
+/* ABI 0.8.0 exported functions: Generic Dear ImGui + ImPlot Overlay, Log Ring & Playtest Control. */
+NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state);
+NM_API nm_status_t NM_CALL nm_overlay_set_visible(int32_t visible);
+NM_API nm_status_t NM_CALL nm_overlay_set_config(const nm_overlay_config_t* config);
+NM_API nm_status_t NM_CALL nm_overlay_submit_frame(
+    const uint8_t* cmd_bytes,
+    uint32_t       cmd_len,
+    uint64_t       frame_seq);
+NM_API nm_status_t NM_CALL nm_overlay_poll_events(
+    uint8_t*  out_bytes,
+    uint32_t  capacity,
+    uint32_t* out_len);
+NM_API nm_status_t NM_CALL nm_overlay_upload_texture(
+    uint32_t       texture_id,
+    uint32_t       width,
+    uint32_t       height,
+    const uint8_t* rgba_pixels);
+NM_API nm_status_t NM_CALL nm_overlay_destroy_texture(uint32_t texture_id);
+NM_API nm_status_t NM_CALL nm_overlay_request_screenshot(
+    int32_t   include_overlay,
+    uint64_t* out_request_id);
+NM_API nm_status_t NM_CALL nm_overlay_read_screenshot(
+    uint64_t  request_id,
+    uint32_t* out_width,
+    uint32_t* out_height,
+    uint8_t*  out_rgba,
+    uint32_t  capacity,
+    uint32_t* out_len);
+NM_API nm_status_t NM_CALL nm_overlay_read_logs(
+    uint64_t  since_seq,
+    char*     out_utf8,
+    uint32_t  capacity,
+    uint32_t* out_len,
+    uint64_t* out_next_seq);
+NM_API nm_status_t NM_CALL nm_overlay_set_window_mode(
+    int32_t mode,
+    int32_t width,
+    int32_t height);
+NM_API nm_status_t NM_CALL nm_overlay_send_input(
+    uint32_t kind,
+    uint32_t code,
+    int32_t  x,
+    int32_t  y,
+    int32_t  delta);
 
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(

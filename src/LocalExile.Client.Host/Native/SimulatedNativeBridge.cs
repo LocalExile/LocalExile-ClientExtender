@@ -4102,4 +4102,189 @@ public sealed class SimulatedNativeBridge : INativeBridge
 
         return ulong.TryParse(trimmed, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
     }
+
+    // ── Phase 7 (ABI 0.8.0 / SDK 1.5.0): Simulated Dear ImGui overlay backend ──────────────────
+    private OverlayState _simOverlayState = new(
+        OverlayBackend.Dx12, IsInitialized: true, IsVisible: false,
+        WantCaptureMouse: false, WantCaptureKeyboard: false, WantTextInput: false,
+        HasFailed: false, HasModalAlerts: false, DisplayWidth: 1600, DisplayHeight: 900,
+        EffectiveScale: 1.0f, Fps: 60.0f, FrameMs: 16.67f, TextureCount: 0,
+        RenderedFrames: 0, WindowHandle: 0x1000, DroppedEvents: 0);
+    private OverlayConfig _simOverlayConfig = new();
+    private byte[] _simLastOverlayFrame = [];
+    private readonly List<byte> _simOverlayEvents = [];
+    private readonly Dictionary<uint, (uint Width, uint Height, byte[] Rgba)> _simOverlayTextures = [];
+    private readonly List<(ulong Seq, string Line)> _simNativeLogs = [];
+    private ulong _simShotSeq;
+    private (uint W, uint H, byte[] Rgba)? _simNextShot;
+
+    /// <summary>Last <c>LOV1</c> binary frame submitted by <see cref="Services.OverlayService"/>.</summary>
+    public byte[] LastSubmittedOverlayFrame { get { lock (_gate) return [.. _simLastOverlayFrame]; } }
+
+    /// <summary>Active simulated overlay configuration.</summary>
+    public OverlayConfig SimulatedOverlayConfig { get { lock (_gate) return _simOverlayConfig; } }
+
+    /// <summary>Count of uploaded simulated overlay textures.</summary>
+    public int SimulatedOverlayTextureCount { get { lock (_gate) return _simOverlayTextures.Count; } }
+
+    /// <summary>Last synthetic input recorded via <see cref="OverlaySendInput"/>.</summary>
+    public (OverlaySyntheticInputKind Kind, uint Code, int X, int Y, int Delta)? LastSimulatedOverlayInput { get; private set; }
+
+    /// <summary>Last window mode recorded via <see cref="OverlaySetWindowMode"/>.</summary>
+    public (OverlayWindowMode Mode, int Width, int Height)? LastSimulatedWindowMode { get; private set; }
+
+    /// <summary>Enqueues raw binary event record(s) to be returned by the next <see cref="OverlayPollEvents"/>.</summary>
+    public void EnqueueSimulatedOverlayEvents(ReadOnlySpan<byte> eventBytes)
+    {
+        lock (_gate) { _simOverlayEvents.AddRange(eventBytes); }
+    }
+
+    /// <summary>Configures the RGBA32 buffer returned by the next simulated screenshot capture.</summary>
+    public void SetSimulatedOverlayScreenshot(uint width, uint height, byte[] rgba)
+    {
+        lock (_gate) { _simNextShot = (width, height, rgba); }
+    }
+
+    /// <summary>Appends a simulated native shim log line returned by <see cref="OverlayReadLogs"/>.</summary>
+    public void AppendSimulatedNativeLog(string line)
+    {
+        lock (_gate) { _simNativeLogs.Add(((ulong)_simNativeLogs.Count + 1ul, line)); }
+    }
+
+    /// <inheritdoc/>
+    public OverlayState OverlayGetState() { lock (_gate) return _simOverlayState; }
+
+    /// <inheritdoc/>
+    public void OverlaySetVisible(bool visible)
+    {
+        lock (_gate)
+        {
+            if (_simOverlayState.IsVisible != visible)
+            {
+                _simOverlayState = _simOverlayState with { IsVisible = visible };
+                // Emit VisibilityChanged (0x0C), payload len 1, widget 0, value.
+                _simOverlayEvents.AddRange([0x0C, 0, 1, 0, 0, 0, 0, 0, visible ? (byte)1 : (byte)0]);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public void OverlaySetConfig(OverlayConfig config)
+    {
+        lock (_gate)
+        {
+            _simOverlayConfig = config;
+            float eff = config.ScaleOverride > 0f ? Math.Clamp(config.ScaleOverride, 0.5f, 4.0f) : 1.0f;
+            _simOverlayState = _simOverlayState with { EffectiveScale = eff, HasModalAlerts = config.HasModalAlerts };
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
+    {
+        if (commandBytes.Length > 4 * 1024 * 1024)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            _simLastOverlayFrame = commandBytes.ToArray();
+            _simOverlayState = _simOverlayState with { RenderedFrames = _simOverlayState.RenderedFrames + 1ul };
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public int OverlayPollEvents(ref byte[] buffer)
+    {
+        lock (_gate)
+        {
+            int count = _simOverlayEvents.Count;
+            if (count == 0) return 0;
+            if (buffer.Length < count) buffer = new byte[count];
+            _simOverlayEvents.CopyTo(buffer);
+            _simOverlayEvents.Clear();
+            return count;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool OverlayUploadTexture(uint textureId, uint width, uint height, ReadOnlySpan<byte> rgba32)
+    {
+        lock (_gate)
+        {
+            _simOverlayTextures[textureId] = (width, height, rgba32.ToArray());
+            _simOverlayState = _simOverlayState with { TextureCount = (uint)_simOverlayTextures.Count };
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public void OverlayDestroyTexture(uint textureId)
+    {
+        lock (_gate)
+        {
+            _simOverlayTextures.Remove(textureId);
+            _simOverlayState = _simOverlayState with { TextureCount = (uint)_simOverlayTextures.Count };
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool OverlayRequestScreenshot(bool includeOverlay, out ulong requestId)
+    {
+        lock (_gate)
+        {
+            requestId = ++_simShotSeq;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool OverlayTryReadScreenshot(ulong requestId, out uint width, out uint height, out byte[]? rgba)
+    {
+        lock (_gate)
+        {
+            if (_simNextShot is { } s)
+            {
+                width = s.W; height = s.H; rgba = s.Rgba;
+                return true;
+            }
+            width = 0; height = 0; rgba = null;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public string? OverlayReadLogs(ref ulong sinceSeq)
+    {
+        lock (_gate)
+        {
+            var sb = new System.Text.StringBuilder();
+            ulong max = sinceSeq;
+            foreach ((ulong seq, string line) in _simNativeLogs)
+            {
+                if (seq <= sinceSeq) continue;
+                sb.AppendLine(line);
+                max = seq;
+            }
+            sinceSeq = max;
+            return sb.Length > 0 ? sb.ToString() : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool OverlaySetWindowMode(OverlayWindowMode mode, int width, int height)
+    {
+        LastSimulatedWindowMode = (mode, width, height);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool OverlaySendInput(OverlaySyntheticInputKind kind, uint code, int x, int y, int delta)
+    {
+        LastSimulatedOverlayInput = (kind, code, x, y, delta);
+        return true;
+    }
 }

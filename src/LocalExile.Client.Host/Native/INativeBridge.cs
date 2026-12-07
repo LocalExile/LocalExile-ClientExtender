@@ -566,6 +566,50 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Returns all active quest flag IDs or league quest flag IDs on a player entity, sorted ascending.</summary>
     IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) => [];
+
+    // ── Phase 7 (ABI 0.8.0 / SDK 1.5.0): Generic Dear ImGui + ImPlot Overlay ───────────────────
+
+    /// <summary>Reads the latest native Dear ImGui overlay backend state snapshot.</summary>
+    OverlayState OverlayGetState() => OverlayState.Empty;
+
+    /// <summary>Shows or hides the main overlay shell.</summary>
+    void OverlaySetVisible(bool visible) { }
+
+    /// <summary>Applies host-level overlay configuration (keys, scale, opacity, <c>imgui.ini</c> path).</summary>
+    void OverlaySetConfig(OverlayConfig config) { }
+
+    /// <summary>Submits the next validated <c>LOV1</c> binary command stream for native Present-thread replay.</summary>
+    bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence) => true;
+
+    /// <summary>Polls queued native widget/hotkey events into <paramref name="buffer"/>, resizing if needed; returns bytes written.</summary>
+    int OverlayPollEvents(ref byte[] buffer) => 0;
+
+    /// <summary>Stages a dynamic RGBA32 texture upload for the active graphics backend.</summary>
+    bool OverlayUploadTexture(uint textureId, uint width, uint height, ReadOnlySpan<byte> rgba32) => false;
+
+    /// <summary>Stages removal of a previously uploaded dynamic texture.</summary>
+    void OverlayDestroyTexture(uint textureId) { }
+
+    /// <summary>Enqueues a backbuffer screenshot readback request on the next presented frame.</summary>
+    bool OverlayRequestScreenshot(bool includeOverlay, out ulong requestId) { requestId = 0; return false; }
+
+    /// <summary>Reads a completed screenshot's RGBA32 pixels; returns <c>false</c> while still pending.</summary>
+    bool OverlayTryReadScreenshot(ulong requestId, out uint width, out uint height, out byte[]? rgba)
+    {
+        width = 0;
+        height = 0;
+        rgba = null;
+        return false;
+    }
+
+    /// <summary>Reads new UTF-8 native shim log lines strictly after <paramref name="sinceSeq"/> and advances the cursor.</summary>
+    string? OverlayReadLogs(ref ulong sinceSeq) => null;
+
+    /// <summary>Dispatches a window mode change onto the game window thread.</summary>
+    bool OverlaySetWindowMode(OverlayWindowMode mode, int width, int height) => false;
+
+    /// <summary>Posts a synthetic keyboard or mouse event onto the game window.</summary>
+    bool OverlaySendInput(OverlaySyntheticInputKind kind, uint code, int x, int y, int delta) => false;
 }
 
 /// <summary>
@@ -5767,6 +5811,229 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             throw new InvalidOperationException($"Native shim call {operation} failed with status {status} ({(int)status}).");
         }
     }
+
+    /// <inheritdoc/>
+    public OverlayState OverlayGetState()
+    {
+        if (_table->OverlayGetState is null)
+        {
+            return OverlayState.Empty;
+        }
+
+        NmOverlayState st = default;
+        if (_table->OverlayGetState(&st) != NmStatus.Ok)
+        {
+            return OverlayState.Empty;
+        }
+
+        return new OverlayState(
+            Backend: Enum.IsDefined(typeof(OverlayBackend), st.Backend) ? (OverlayBackend)st.Backend : OverlayBackend.None,
+            IsInitialized: st.Initialized != 0,
+            IsVisible: st.Visible != 0,
+            WantCaptureMouse: st.WantCaptureMouse != 0,
+            WantCaptureKeyboard: st.WantCaptureKeyboard != 0,
+            WantTextInput: st.WantTextInput != 0,
+            HasFailed: st.Failed != 0,
+            HasModalAlerts: st.HasModalAlerts != 0,
+            DisplayWidth: st.DisplayWidth,
+            DisplayHeight: st.DisplayHeight,
+            EffectiveScale: st.EffectiveScale > 0.01f ? st.EffectiveScale : 1.0f,
+            Fps: st.Fps,
+            FrameMs: st.FrameMs,
+            TextureCount: st.TextureCount,
+            RenderedFrames: st.RenderedFrames,
+            WindowHandle: st.Hwnd,
+            DroppedEvents: st.DroppedEvents);
+    }
+
+    /// <inheritdoc/>
+    public void OverlaySetVisible(bool visible)
+    {
+        if (_table->OverlaySetVisible is not null)
+        {
+            _table->OverlaySetVisible(visible ? 1 : 0);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void OverlaySetConfig(OverlayConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (_table->OverlaySetConfig is null)
+        {
+            return;
+        }
+
+        byte[]? iniUtf8 = config.IniPath is not null ? ToNullTerminatedUtf8(config.IniPath) : null;
+        fixed (byte* pIni = iniUtf8)
+        {
+            var raw = new NmOverlayConfig
+            {
+                StructSize = (uint)sizeof(NmOverlayConfig),
+                ToggleVk = config.ToggleVirtualKey,
+                SnapshotVk = config.SnapshotVirtualKey,
+                ScaleOverride = config.ScaleOverride,
+                OpaqueBackground = config.OpaqueBackground ? (byte)1 : (byte)0,
+                Enabled = config.Enabled ? (byte)1 : (byte)0,
+                HasModalAlerts = config.HasModalAlerts ? (byte)1 : (byte)0,
+                IniPathUtf8 = pIni,
+            };
+            _table->OverlaySetConfig(&raw);
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
+    {
+        if (_table->OverlaySubmitFrame is null)
+        {
+            return false;
+        }
+
+        fixed (byte* pCmd = commandBytes)
+        {
+            return _table->OverlaySubmitFrame(pCmd, (uint)commandBytes.Length, frameSequence) == NmStatus.Ok;
+        }
+    }
+
+    /// <inheritdoc/>
+    public int OverlayPollEvents(ref byte[] buffer)
+    {
+        if (_table->OverlayPollEvents is null)
+        {
+            return 0;
+        }
+
+        uint len = 0;
+        NmStatus st;
+        fixed (byte* pBuf = buffer)
+        {
+            st = _table->OverlayPollEvents(pBuf, (uint)buffer.Length, &len);
+        }
+
+        if (st == NmStatus.ErrBufferTooSmall && len > 0 && len <= 2u * 1024u * 1024u)
+        {
+            buffer = new byte[len];
+            fixed (byte* pBuf = buffer)
+            {
+                st = _table->OverlayPollEvents(pBuf, (uint)buffer.Length, &len);
+            }
+        }
+
+        return st == NmStatus.Ok ? (int)len : 0;
+    }
+
+    /// <inheritdoc/>
+    public bool OverlayUploadTexture(uint textureId, uint width, uint height, ReadOnlySpan<byte> rgba32)
+    {
+        if (_table->OverlayUploadTexture is null)
+        {
+            return false;
+        }
+
+        fixed (byte* pPx = rgba32)
+        {
+            return _table->OverlayUploadTexture(textureId, width, height, pPx) == NmStatus.Ok;
+        }
+    }
+
+    /// <inheritdoc/>
+    public void OverlayDestroyTexture(uint textureId)
+    {
+        if (_table->OverlayDestroyTexture is not null)
+        {
+            _table->OverlayDestroyTexture(textureId);
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool OverlayRequestScreenshot(bool includeOverlay, out ulong requestId)
+    {
+        requestId = 0;
+        if (_table->OverlayRequestScreenshot is null)
+        {
+            return false;
+        }
+
+        ulong id = 0;
+        if (_table->OverlayRequestScreenshot(includeOverlay ? 1 : 0, &id) != NmStatus.Ok)
+        {
+            return false;
+        }
+
+        requestId = id;
+        return id != 0;
+    }
+
+    /// <inheritdoc/>
+    public bool OverlayTryReadScreenshot(ulong requestId, out uint width, out uint height, out byte[]? rgba)
+    {
+        width = 0;
+        height = 0;
+        rgba = null;
+        if (_table->OverlayReadScreenshot is null)
+        {
+            return true;
+        }
+
+        uint w = 0, h = 0, len = 0;
+        NmStatus st = _table->OverlayReadScreenshot(requestId, &w, &h, null, 0, &len);
+        if (st == NmStatus.ErrNotFound)
+        {
+            return false;
+        }
+
+        if (st == NmStatus.ErrBufferTooSmall && len > 0 && len <= 128u * 1024u * 1024u)
+        {
+            byte[] buf = new byte[len];
+            fixed (byte* pBuf = buf)
+            {
+                st = _table->OverlayReadScreenshot(requestId, &w, &h, pBuf, len, &len);
+            }
+
+            if (st == NmStatus.Ok)
+            {
+                width = w;
+                height = h;
+                rgba = buf;
+            }
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public string? OverlayReadLogs(ref ulong sinceSeq)
+    {
+        if (_table->OverlayReadLogs is null)
+        {
+            return null;
+        }
+
+        byte[] buf = new byte[32768];
+        uint len = 0;
+        ulong next = sinceSeq;
+        fixed (byte* pBuf = buf)
+        {
+            if (_table->OverlayReadLogs(sinceSeq, pBuf, (uint)buf.Length, &len, &next) != NmStatus.Ok)
+            {
+                return null;
+            }
+        }
+
+        sinceSeq = next;
+        return len > 0 ? Encoding.UTF8.GetString(buf, 0, (int)len) : null;
+    }
+
+    /// <inheritdoc/>
+    public bool OverlaySetWindowMode(OverlayWindowMode mode, int width, int height) =>
+        _table->OverlaySetWindowMode is not null &&
+        _table->OverlaySetWindowMode((int)mode, width, height) == NmStatus.Ok;
+
+    /// <inheritdoc/>
+    public bool OverlaySendInput(OverlaySyntheticInputKind kind, uint code, int x, int y, int delta) =>
+        _table->OverlaySendInput is not null &&
+        _table->OverlaySendInput((uint)kind, code, x, y, delta) == NmStatus.Ok;
 }
 
 internal sealed class NoopDisposable : IDisposable

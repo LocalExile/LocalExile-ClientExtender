@@ -9,6 +9,7 @@
 #include "live_audio.hpp"
 #include "live_engine_hooks.hpp"
 #include "overlay_and_channels.hpp"
+#include "overlay_runtime.hpp"
 #include "phase1_services.hpp"
 #include "phase2_services.hpp"
 #include "phase4_services.hpp"
@@ -213,6 +214,18 @@ const nm_abi_table_t kAbiTable = {
     &nm_world_get_entity_life_pools,
     &nm_world_has_player_quest_flag,
     &nm_world_list_player_quest_flags,
+    &nm_overlay_get_state,
+    &nm_overlay_set_visible,
+    &nm_overlay_set_config,
+    &nm_overlay_submit_frame,
+    &nm_overlay_poll_events,
+    &nm_overlay_upload_texture,
+    &nm_overlay_destroy_texture,
+    &nm_overlay_request_screenshot,
+    &nm_overlay_read_screenshot,
+    &nm_overlay_read_logs,
+    &nm_overlay_set_window_mode,
+    &nm_overlay_send_input,
 };
 
 #if defined(_WIN32)
@@ -442,6 +455,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
     s.phase5.reset(&s.hooks);
+    overlay::OverlayRuntime::instance().shutdown();
     s.phase4.reset(&s.hooks);
     s.phase2.reset(&s.hooks);
     s.phase1.reset(&s.hooks);
@@ -524,6 +538,7 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
     s.phase5.reset(&s.hooks);
+    overlay::OverlayRuntime::instance().shutdown();
     s.phase4.reset(&s.hooks);
     s.phase2.reset(&s.hooks);
     s.phase1.reset(&s.hooks);
@@ -1678,6 +1693,108 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
         entity_id, is_league_flag, out_flag_ids, capacity, out_count, out_total);
 }
 
+/* --- ABI 0.8.0 exports: Generic Dear ImGui + ImPlot Overlay --- */
+
+static_assert(sizeof(nm_overlay_state_t) == 64u, "nm_overlay_state_t must be 64 bytes");
+static_assert(sizeof(nm_overlay_config_t) == 32u, "nm_overlay_config_t must be 32 bytes");
+static_assert(NM_ABI_VERSION == 0x00000800u, "NM_ABI_VERSION must be 0.8.0");
+static_assert(sizeof(nm_abi_table_t) == 1304u, "nm_abi_table_t must be 1304 bytes (8 + 162*8)");
+
+NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().get_state(out_state);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_set_visible(int32_t visible) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().set_visible(visible);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_set_config(const nm_overlay_config_t* config) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().set_config(config);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_submit_frame(
+    const uint8_t* cmd_bytes,
+    uint32_t       cmd_len,
+    uint64_t       frame_seq) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().submit_frame(cmd_bytes, cmd_len, frame_seq);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_poll_events(
+    uint8_t*  out_bytes,
+    uint32_t  capacity,
+    uint32_t* out_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().poll_events(out_bytes, capacity, out_len);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_upload_texture(
+    uint32_t       texture_id,
+    uint32_t       width,
+    uint32_t       height,
+    const uint8_t* rgba_pixels) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().upload_texture(texture_id, width, height, rgba_pixels);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_destroy_texture(uint32_t texture_id) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().destroy_texture(texture_id);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_request_screenshot(
+    int32_t   include_overlay,
+    uint64_t* out_request_id) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().request_screenshot(include_overlay, out_request_id);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_read_screenshot(
+    uint64_t  request_id,
+    uint32_t* out_width,
+    uint32_t* out_height,
+    uint8_t*  out_rgba,
+    uint32_t  capacity,
+    uint32_t* out_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().read_screenshot(
+        request_id, out_width, out_height, out_rgba, capacity, out_len);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_read_logs(
+    uint64_t  since_seq,
+    char*     out_utf8,
+    uint32_t  capacity,
+    uint32_t* out_len,
+    uint64_t* out_next_seq) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!out_len) return NM_ERR_INVALID_ARG;
+    const size_t n = logger_read_since(since_seq, out_utf8, capacity, out_next_seq);
+    *out_len = static_cast<uint32_t>(n);
+    return NM_OK;
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_set_window_mode(
+    int32_t mode,
+    int32_t width,
+    int32_t height) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().set_window_mode(mode, width, height);
+}
+
+NM_API nm_status_t NM_CALL nm_overlay_send_input(
+    uint32_t kind,
+    uint32_t code,
+    int32_t  x,
+    int32_t  y,
+    int32_t  delta) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return overlay::OverlayRuntime::instance().send_input(kind, code, x, y, delta);
+}
+
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,
     const char* runtimeconfig_path_utf8,
@@ -1817,6 +1934,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         s.phase2.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         s.phase4.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         s.phase5.install_live_hooks(detected_build, base, s.hooks, s.allocator, s.phase4);
+        overlay::OverlayRuntime::instance().start_live_hooks(&s.hooks);
     }
 
     // Install register-preserving prologue hook at frame.state_stack_pass_a

@@ -88,6 +88,24 @@ grep -q "nm_get_abi_table" <<< "${SHIM_PE}"
 grep -q "nm_register_file_overlay_dir" <<< "${SHIM_PE}"
 grep -q "nm_audio_play_ogg" <<< "${SHIM_PE}"
 grep -q "nm_ui_create_window" <<< "${SHIM_PE}"
+for ov_export in \
+    nm_overlay_get_state \
+    nm_overlay_set_visible \
+    nm_overlay_set_config \
+    nm_overlay_submit_frame \
+    nm_overlay_poll_events \
+    nm_overlay_upload_texture \
+    nm_overlay_destroy_texture \
+    nm_overlay_request_screenshot \
+    nm_overlay_read_screenshot \
+    nm_overlay_read_logs \
+    nm_overlay_set_window_mode \
+    nm_overlay_send_input; do
+    if ! grep -qw "${ov_export}" <<< "${SHIM_PE}"; then
+        echo "ERROR: LocalExile.ClientHost.dll is missing required overlay export: ${ov_export}" >&2
+        exit 1
+    fi
+done
 for ver_export in \
     GetFileVersionInfoA \
     GetFileVersionInfoByHandle \
