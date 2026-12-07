@@ -83,6 +83,60 @@ begin Frame
         Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI007"); // unclosed Frame
     }
 
+    [Theory]
+    [InlineData("checked = true;")]
+    [InlineData("max_length = 4;")]
+    [InlineData("tooltip = \"hi\";")]
+    [InlineData("multiline = true;")]
+    [InlineData("progress = 0;")]
+    public void UiLinter_ReportsPropertiesTheGameParserDoesNotKnow(string line)
+    {
+        // The 3.29.3d parser logs "Unrecognised property" and the load throws, leaving the panel dead.
+        string ui = $"""
+// Dead property
+<DEFINITIONS>
+begin Frame
+    id = win;
+    begin CheckBox
+        id = box;
+        {line}
+    end
+end
+""";
+        var diags = UiLayoutLinter.Lint(ui, "dead.ui");
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI013");
+    }
+
+    [Fact]
+    public void UiLinter_EveryExampleUiLayoutHasNoErrorsOrUnknownProperties()
+    {
+        string examplesDir = Path.Combine(FindRepoRoot(), "examples");
+        string[] uiFiles = Directory.GetFiles(examplesDir, "*.ui", SearchOption.AllDirectories);
+        Assert.NotEmpty(uiFiles);
+
+        foreach (string uiFile in uiFiles)
+        {
+            var diags = UiLayoutLinter.Lint(File.ReadAllText(uiFile), uiFile, customControls: ReadCustomControls(uiFile));
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error || d.Code == "UI013");
+        }
+    }
+
+    // customControls declared in the nearest ancestor mod.json.
+    private static List<string> ReadCustomControls(string uiFile)
+    {
+        for (string? dir = Path.GetDirectoryName(uiFile); dir is not null; dir = Path.GetDirectoryName(dir))
+        {
+            string manifest = Path.Combine(dir, "mod.json");
+            if (!File.Exists(manifest))
+                continue;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifest));
+            return doc.RootElement.TryGetProperty("nativeClient", out var nc) && nc.TryGetProperty("customControls", out var cc)
+                ? cc.EnumerateArray().Select(e => e.GetString()!).ToList()
+                : [];
+        }
+        return [];
+    }
+
     [Fact]
     public void UiLinter_AcceptsCustomDeclaredControlAndVerifiedSpikeLayout()
     {

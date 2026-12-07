@@ -190,9 +190,21 @@ public sealed class StashQolClientMod : IClientMod
                 rollBtn.Clicked += SubmitRegexRoll;
             }
 
+            // Initial state set from code: the game's .ui parser has no max_length / checked properties.
             if (window.Find<ITextBox>("pattern_textbox") is { } patternBox)
             {
+                patternBox.MaxLength = 256;
                 patternBox.Submitted += _ => SubmitRegexRoll();
+            }
+
+            if (window.Find<ITextBox>("max_rolls_textbox") is { } maxRollsBox)
+            {
+                maxRollsBox.MaxLength = 6;
+            }
+
+            if (window.Find<ICheckBox>("case_insensitive_checkbox") is { } caseBox)
+            {
+                caseBox.IsChecked = true;
             }
 
             CaptureCurrentHoverForRoller();
@@ -252,6 +264,11 @@ public sealed class StashQolClientMod : IClientMod
             if (window.Find<IButton>("paste_clipboard_button") is { } pasteBtn)
             {
                 pasteBtn.Clicked += PasteClipboardIntoPobBox;
+            }
+
+            if (window.Find<ITextBox>("pob_code_textbox") is { } pobBox)
+            {
+                pobBox.MaxLength = 65536; // the game's .ui parser has no max_length property
             }
 
             if (window.Find<ICheckBox>("auto_apply_checkbox") is { } autoBox)
@@ -741,11 +758,9 @@ begin Frame
 	end
 	begin CheckBox
 		id = case_insensitive_checkbox;
-		checked = true;
 	end
 	begin CheckBox
 		id = match_all_lines_checkbox;
-		checked = false;
 	end
 	begin BasicButton
 		id = roll_button;
@@ -782,7 +797,6 @@ begin Frame
 	end
 	begin CheckBox
 		id = auto_apply_checkbox;
-		checked = true;
 	end
 	begin BasicButton
 		id = import_button;

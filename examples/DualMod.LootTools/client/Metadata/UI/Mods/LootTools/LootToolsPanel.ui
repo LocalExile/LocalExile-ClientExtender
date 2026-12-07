@@ -145,7 +145,6 @@ begin Frame
 				id = magnet_radius_textbox;
 				location = 0, 26;
 				size = 156, 36;
-				max_length = 4;
 				font = Fonts.Normal;
 				foreground_colour = rgb( 245, 245, 245 );
 				background_colour = argb( 230, 8, 9, 13 );
@@ -168,7 +167,6 @@ begin Frame
 				id = pickup_radius_textbox;
 				location = 182, 26;
 				size = 156, 36;
-				max_length = 4;
 				font = Fonts.Normal;
 				foreground_colour = rgb( 245, 245, 245 );
 				background_colour = argb( 230, 8, 9, 13 );
@@ -191,7 +189,6 @@ begin Frame
 				id = merge_radius_textbox;
 				location = 364, 26;
 				size = 156, 36;
-				max_length = 4;
 				font = Fonts.Normal;
 				foreground_colour = rgb( 245, 245, 245 );
 				background_colour = argb( 230, 8, 9, 13 );
@@ -209,7 +206,6 @@ begin Frame
 				id = auto_merge_checkbox;
 				location = 0, 4;
 				size = 246, 32;
-				checked = false;
 				text = "Auto-Merge Nearby Stacks";
 			end
 
@@ -217,7 +213,6 @@ begin Frame
 				id = scope_merge_filter_checkbox;
 				location = 264, 4;
 				size = 256, 32;
-				checked = false;
 				text = "Filter-Only Manual Merge";
 			end
 		end
@@ -231,7 +226,6 @@ begin Frame
 				id = zoom_override_checkbox;
 				location = 0, 6;
 				size = 246, 32;
-				checked = false;
 				text = "Camera Zoom Override";
 			end
 
@@ -250,7 +244,6 @@ begin Frame
 				id = zoom_value_textbox;
 				location = 378, 4;
 				size = 142, 36;
-				max_length = 8;
 				font = Fonts.Normal;
 				foreground_colour = rgb( 245, 245, 245 );
 				background_colour = argb( 230, 8, 9, 13 );
