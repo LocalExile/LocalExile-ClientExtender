@@ -4910,6 +4910,8 @@ int test_abi_080_overlay_runtime() {
     CHECK(OverlayRuntime::instance().execute_commands_headless(1920u, 1080u, cmd.data(), static_cast<uint32_t>(cmd.size()), &ops));
     CHECK(nm_overlay_get_state(&st) == NM_OK && st.effective_scale == 4.0f);
 
+    CHECK(nativemods::overlay::run_overlay_160_selftests() == 0);
+
     OverlayRuntime::instance().reset_for_tests();
     CHECK(nm_shutdown() == NM_OK);
 
