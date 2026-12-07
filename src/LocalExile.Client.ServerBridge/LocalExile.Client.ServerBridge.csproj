@@ -14,5 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj" />
+    <EmbeddedResource Include="Lite\ServerBridgeLite.cs" LogicalName="LocalExile.Client.ServerBridge.Lite.ServerBridgeLite.cs" />
+    <None Include="Lite\ServerBridgeLite.cs" Pack="true" PackagePath="content\lite\ServerBridgeLite.cs" />
   </ItemGroup>
 </Project>

@@ -237,6 +237,245 @@ public static class Tier1MessageTypes
 
     /// <summary>C→S response carrying the sorted list of active quest flag IDs.</summary>
     public const string PlayerQuestFlagsResponse = "Tier1PlayerQuestFlagsResponse";
+
+    // ---- Phase 7 (ServerBridge 1.6.0 — Overlay, GameState & Full Tier 1 Parity) ----
+
+    /// <summary>S→C command registering or replacing a declarative remote Dear ImGui tab in the Mod-Tab Hub.</summary>
+    public const string RegisterOverlayTab = "Tier1RegisterOverlayTab";
+
+    /// <summary>S→C command updating the declarative widget/table/plot/canvas tree of a remote overlay tab.</summary>
+    public const string UpdateOverlayTabContent = "Tier1UpdateOverlayTabContent";
+
+    /// <summary>S→C command unregistering a remote overlay tab from the Mod-Tab Hub.</summary>
+    public const string UnregisterOverlayTab = "Tier1UnregisterOverlayTab";
+
+    /// <summary>C→S event emitted when the user interacts with a declarative widget inside a remote overlay tab.</summary>
+    public const string OverlayWidgetEvent = "Tier1OverlayWidgetEvent";
+
+    /// <summary>S→C command toggling Dear ImGui overlay visibility.</summary>
+    public const string SetOverlayVisible = "Tier1SetOverlayVisible";
+
+    /// <summary>S→C request querying the live <see cref="OverlayState"/> snapshot.</summary>
+    public const string QueryOverlayState = "Tier1QueryOverlayState";
+
+    /// <summary>C→S response carrying the live <see cref="OverlayState"/> snapshot.</summary>
+    public const string OverlayStateResponse = "Tier1OverlayStateResponse";
+
+    /// <summary>S→C request capturing a client backbuffer screenshot as PNG bytes.</summary>
+    public const string CaptureScreenshot = "Tier1CaptureScreenshot";
+
+    /// <summary>C→S response carrying the captured PNG screenshot result (chunked via <c>NMCK</c> when large).</summary>
+    public const string CaptureScreenshotResponse = "Tier1CaptureScreenshotResponse";
+
+    /// <summary>S→C request querying recent unified native + managed host log entries.</summary>
+    public const string QueryRecentLogs = "Tier1QueryRecentLogs";
+
+    /// <summary>C→S response carrying recent <see cref="OverlayLogEntry"/> records.</summary>
+    public const string RecentLogsResponse = "Tier1RecentLogsResponse";
+
+    /// <summary>S→C request invoking a named client control action registered on <see cref="IOverlayService.RegisterControlAction"/>.</summary>
+    public const string InvokeControlAction = "Tier1InvokeControlAction";
+
+    /// <summary>C→S response carrying the control action JSON response.</summary>
+    public const string InvokeControlActionResponse = "Tier1InvokeControlActionResponse";
+
+    /// <summary>S→C request querying all items inside a client inventory grid.</summary>
+    public const string QueryInventoryItems = "Tier1QueryInventoryItems";
+
+    /// <summary>C→S response carrying a <see cref="ClientInventorySnapshot"/>.</summary>
+    public const string InventoryItemsResponse = "Tier1InventoryItemsResponse";
+
+    /// <summary>S→C request querying all client stash tabs.</summary>
+    public const string QueryStashTabs = "Tier1QueryStashTabs";
+
+    /// <summary>C→S response carrying <see cref="StashTabInfo"/> entries.</summary>
+    public const string StashTabsResponse = "Tier1StashTabsResponse";
+
+    /// <summary>S→C request switching the active client stash tab.</summary>
+    public const string SelectStashTab = "Tier1SelectStashTab";
+
+    /// <summary>C→S response confirming whether stash tab selection succeeded.</summary>
+    public const string SelectStashTabResponse = "Tier1SelectStashTabResponse";
+
+    /// <summary>S→C request inspecting deep item details (mods, rolls, sockets/gems, influences, defences).</summary>
+    public const string QueryItemDetails = "Tier1QueryItemDetails";
+
+    /// <summary>C→S response carrying a <see cref="ClientItemDetailsSnapshot"/> (or <c>null</c>).</summary>
+    public const string ItemDetailsResponse = "Tier1ItemDetailsResponse";
+
+    /// <summary>S→C request querying active buffs, debuffs, and flasks on a world entity or local player.</summary>
+    public const string QueryEntityBuffs = "Tier1QueryEntityBuffs";
+
+    /// <summary>C→S response carrying active <see cref="ClientBuffSnapshot"/> records.</summary>
+    public const string EntityBuffsResponse = "Tier1EntityBuffsResponse";
+
+    /// <summary>S→C request querying player identity, class/ascendancy, level/XP, and death state.</summary>
+    public const string QueryPlayerIdentity = "Tier1QueryPlayerIdentity";
+
+    /// <summary>C→S response carrying a <see cref="ClientPlayerIdentitySnapshot"/> (or <c>null</c>).</summary>
+    public const string PlayerIdentityResponse = "Tier1PlayerIdentityResponse";
+
+    /// <summary>S→C request querying an entity's <c>Actor</c> skills, cooldowns, Vaal souls, and deployed objects.</summary>
+    public const string QueryActorSkills = "Tier1QueryActorSkills";
+
+    /// <summary>C→S response carrying a <see cref="ClientActorSkillsSnapshot"/> (or <c>null</c>).</summary>
+    public const string ActorSkillsResponse = "Tier1ActorSkillsResponse";
+
+    /// <summary>S→C request querying the active area's terrain walkability grid and minimap icons.</summary>
+    public const string QueryTerrainGrid = "Tier1QueryTerrainGrid";
+
+    /// <summary>C→S response carrying a <see cref="ClientTerrainGridSnapshot"/> (or <c>null</c>).</summary>
+    public const string TerrainGridResponse = "Tier1TerrainGridResponse";
+
+    /// <summary>S→C request querying allocated passive skill tree or Atlas passive tree node IDs.</summary>
+    public const string QueryAllocatedPassives = "Tier1QueryAllocatedPassives";
+
+    /// <summary>C→S response carrying a <see cref="ClientPassiveTreeSnapshot"/>.</summary>
+    public const string AllocatedPassivesResponse = "Tier1AllocatedPassivesResponse";
+
+    /// <summary>S→C request querying the world entity currently hovered under the cursor.</summary>
+    public const string QueryHoveredWorldEntity = "Tier1QueryHoveredWorldEntity";
+
+    /// <summary>C→S response carrying the hovered <see cref="ClientWorldEntitySnapshot"/> (or <c>null</c>).</summary>
+    public const string HoveredWorldEntityResponse = "Tier1HoveredWorldEntityResponse";
+
+    /// <summary>S→C command closing all open stock in-game UI panels.</summary>
+    public const string CloseAllPanels = "Tier1CloseAllPanels";
+
+    /// <summary>S→C command enabling or disabling opt-in player death/respawn lifecycle notifications.</summary>
+    public const string SetPlayerLifecycleSubscription = "Tier1SetPlayerLifecycleSubscription";
+
+    /// <summary>C→S push event emitted when the local player dies.</summary>
+    public const string PlayerDied = "Tier1PlayerDied";
+
+    /// <summary>C→S push event emitted when the local player respawns.</summary>
+    public const string PlayerRespawned = "Tier1PlayerRespawned";
+
+    /// <summary>S→C command enabling or disabling opt-in world entity spawn/removal notifications.</summary>
+    public const string SetEntityLifecycleSubscription = "Tier1SetEntityLifecycleSubscription";
+
+    /// <summary>C→S push event emitted when a world entity spawns in <c>EntityManager</c>.</summary>
+    public const string EntitySpawned = "Tier1EntitySpawned";
+
+    /// <summary>C→S push event emitted when a world entity is removed from <c>EntityManager</c>.</summary>
+    public const string EntityRemoved = "Tier1EntityRemoved";
+
+    /// <summary>S→C request reading the client OS clipboard text.</summary>
+    public const string GetClipboardText = "Tier1GetClipboardText";
+
+    /// <summary>C→S response carrying clipboard text (or <c>null</c>).</summary>
+    public const string ClipboardTextResponse = "Tier1ClipboardTextResponse";
+
+    /// <summary>S→C command writing text to the client OS clipboard.</summary>
+    public const string SetClipboardText = "Tier1SetClipboardText";
+
+    /// <summary>S→C command instructing the client to send a C→S chat line or slash command.</summary>
+    public const string SendChatLine = "Tier1SendChatLine";
+
+    /// <summary>S→C command registering or replacing a declarative S→C chat filter rule.</summary>
+    public const string RegisterChatFilter = "Tier1RegisterChatFilter";
+
+    /// <summary>S→C command removing a previously registered chat filter rule.</summary>
+    public const string RemoveChatFilter = "Tier1RemoveChatFilter";
+
+    /// <summary>C→S event emitted when an incoming chat line matches a forwarding chat filter.</summary>
+    public const string ChatMessageMatched = "Tier1ChatMessageMatched";
+
+    /// <summary>S→C command registering an in-memory virtual text file overlay on the client.</summary>
+    public const string RegisterVirtualTextFile = "Tier1RegisterVirtualTextFile";
+
+    /// <summary>S→C command removing a server-owned virtual file overlay on the client.</summary>
+    public const string RemoveVirtualFile = "Tier1RemoveVirtualFile";
+
+    /// <summary>S→C request reading a stock or overlaid game file from the client's virtual filesystem.</summary>
+    public const string ReadStockGameFile = "Tier1ReadStockGameFile";
+
+    /// <summary>C→S response carrying the read game file text or raw bytes.</summary>
+    public const string ReadStockGameFileResponse = "Tier1ReadStockGameFileResponse";
+
+    /// <summary>S→C command invalidating cached client engine state for a virtual asset path.</summary>
+    public const string InvalidateAsset = "Tier1InvalidateAsset";
+
+    /// <summary>S→C request invoking a GEAL function or event on a client world object.</summary>
+    public const string InvokeGealFunction = "Tier1InvokeGealFunction";
+
+    /// <summary>C→S response carrying the GEAL invocation result.</summary>
+    public const string InvokeGealFunctionResponse = "Tier1InvokeGealFunctionResponse";
+
+    /// <summary>S→C request listing all GEAL built-in function names registered in the client VM.</summary>
+    public const string QueryGealBuiltins = "Tier1QueryGealBuiltins";
+
+    /// <summary>C→S response carrying registered GEAL built-in function names.</summary>
+    public const string GealBuiltinsResponse = "Tier1GealBuiltinsResponse";
+
+    /// <summary>S→C command dynamically creating a slab-pooled UI control under a parent control.</summary>
+    public const string CreateControl = "Tier1CreateControl";
+
+    /// <summary>S→C command setting the relative position of a UI control.</summary>
+    public const string SetControlPosition = "Tier1SetControlPosition";
+
+    /// <summary>S→C command setting the width and height of a UI control.</summary>
+    public const string SetControlSize = "Tier1SetControlSize";
+
+    /// <summary>S→C command enabling or disabling a UI control.</summary>
+    public const string SetControlEnabled = "Tier1SetControlEnabled";
+
+    /// <summary>S→C command destroying a UI control safely.</summary>
+    public const string DestroyControl = "Tier1DestroyControl";
+
+    /// <summary>S→C command appending an item to a <see cref="IComboBox"/> control.</summary>
+    public const string AddComboBoxItem = "Tier1AddComboBoxItem";
+
+    /// <summary>S→C command appending a tab to an <see cref="ITabContainer"/> control.</summary>
+    public const string AddTab = "Tier1AddTab";
+
+    /// <summary>S→C command clearing all tabs from an <see cref="ITabContainer"/> control.</summary>
+    public const string ClearTabs = "Tier1ClearTabs";
+
+    /// <summary>S→C command setting a display-only local stat on the client.</summary>
+    public const string SetLocalStat = "Tier1SetLocalStat";
+
+    /// <summary>S→C command updating the linear volume of an active audio channel.</summary>
+    public const string SetAudioChannelVolume = "Tier1SetAudioChannelVolume";
+
+    /// <summary>S→C request querying whether an audio channel is actively playing.</summary>
+    public const string QueryAudioChannelPlaying = "Tier1QueryAudioChannelPlaying";
+
+    /// <summary>C→S response indicating whether the queried audio channel is playing.</summary>
+    public const string AudioChannelPlayingResponse = "Tier1AudioChannelPlayingResponse";
+
+    /// <summary>S→C request showing a HUD toast notification and returning its client-assigned toast ID.</summary>
+    public const string ShowToastWithId = "Tier1ShowToastWithId";
+
+    /// <summary>C→S response carrying the created client toast ID.</summary>
+    public const string ShowToastWithIdResponse = "Tier1ShowToastWithIdResponse";
+
+    /// <summary>S→C command dismissing a specific HUD toast by ID.</summary>
+    public const string DismissToast = "Tier1DismissToast";
+
+    /// <summary>S→C command clearing all server-owned HUD toasts on the client.</summary>
+    public const string ClearToasts = "Tier1ClearToasts";
+
+    /// <summary>S→C request listing installed item filters on the client.</summary>
+    public const string ListItemFilters = "Tier1ListItemFilters";
+
+    /// <summary>C→S response carrying installed <see cref="ClientItemFilterEntry"/> records.</summary>
+    public const string ListItemFiltersResponse = "Tier1ListItemFiltersResponse";
+
+    /// <summary>S→C request selecting an installed item filter by name or path.</summary>
+    public const string SelectItemFilter = "Tier1SelectItemFilter";
+
+    /// <summary>C→S response confirming whether item filter selection succeeded.</summary>
+    public const string SelectItemFilterResponse = "Tier1SelectItemFilterResponse";
+
+    /// <summary>S→C command overriding camera Z-rotation and/or target offset on the client.</summary>
+    public const string SetCameraRotation = "Tier1SetCameraRotation";
+
+    /// <summary>S→C request unprojecting 2D screen coordinates into 3D world and grid coordinates.</summary>
+    public const string ScreenToWorld = "Tier1ScreenToWorld";
+
+    /// <summary>C→S response carrying a <see cref="ClientScreenToWorldResult"/>.</summary>
+    public const string ScreenToWorldResponse = "Tier1ScreenToWorldResponse";
 }
 
 /// <summary>
