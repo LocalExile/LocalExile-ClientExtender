@@ -98,7 +98,7 @@ PoE 3.29's `.datc64` loader resolves `foreignrow[]` array elements **in-place in
   - **`UI002` (Fatal parse error):** Never start a `.ui` file on byte 0 with `<DEFINITIONS>` — always begin with a `//` comment or blank line.
   - **`UI006` (Unknown control):** Use only the **47 verified 3.29.3d stock controls** or custom controls declared in `nativeClient.customControls` and registered natively via `IUiService.RegisterControl` / `IUiControlRegistry` (live-wired into `g_uiControlFactoryMap` `0x14475e990` in `1.1.0`).
   - **`UI008` (100% CPU infinite layout hang):** **Never set `margin` on a `Picture` directly inside a `StackLayout`.** Place an empty spacer `begin Frame` (`size = 10, 12;`) after the `Picture` instead.
-  - **`UI010` / `UI013` (`error: ":" expected`):** Never invent unknown properties on stock controls.
+  - **`UI010` (`error: ":" expected`) / `UI013` (`Unrecognised property`):** Never invent unknown properties on stock controls; the window load fails and its handlers stay unbound. Set state such as checked or max length from code (`ICheckBox.IsChecked`, `ITextBox.MaxLength`).
   - **`UI016` (Uncaught `0xE06D7363` crash):** Every sibling control under the same parent container MUST have a unique `id`.
 
 ### 9.5 Phase 4 (`1.1.0`) Native ABI Invariants (`GealBuiltinEntry`, MSVC `_Func_base`, Ruleset `0xA0`)
@@ -136,7 +136,7 @@ When moving or merging ground items on the LocalExile server (Loot Magnet / Loot
 | `UI002` / client crashes loading `.ui` | File starts with `<DEFINITIONS>` at byte 0 | Add a `//` comment or blank line before `<DEFINITIONS>` |
 | `UI008` / client hangs at 100% CPU opening window | `Picture` inside `StackLayout` has `margin` | Remove `margin` from `Picture`; insert a spacer `begin Frame` (`size = 10, 12;`) |
 | `UI016` / client closes with `0xE06D7363` | Duplicate sibling `id` under the same parent container | Give every sibling control a unique `id` |
-| `UI010` / `UI013` (`error: ":" expected`) | Unknown property on a stock 3.29.3d control | Run `UiLayoutLinter.Lint(...)` and use only known properties |
+| `UI010` (`error: ":" expected`) / `UI013` (`Unrecognised property`) | Malformed or unknown property on a stock 3.29.3d control | Run `UiLayoutLinter.Lint(...)`; use only known properties and set other state from code |
 | `ENC001` in `DualModPackageValidator` | UTF-16/UTF-8 BOM present in `.sm`, `.mat`, or `.amd` | Re-encode via `ClientTextEncoding.EncodeTextForPath` / `ModBundlePacker.EncodeClientTextNoBom` |
 | `PAY003` in `DualModPackageValidator` | Asset path is outside `Mods/<id>/` (or `Mods/<last-hyphen-segment>/`) and not listed in `replaces` | Move asset under `Mods/<namespace>/` or list stock override in `nativeClient.replaces` |
 | `NC008` / `RawAccessDeniedException` | Mod uses `context.Raw` without `rawAccess: true` + `rawAccessJustification` | Add both fields to `mod.json` (and pass `InstallOptions.AllowRawAccess = true` on install) |

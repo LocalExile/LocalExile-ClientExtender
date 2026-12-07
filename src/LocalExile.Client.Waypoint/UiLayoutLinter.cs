@@ -130,14 +130,15 @@ public static partial class UiLayoutLinter
     };
 
     /// <summary>
-    /// Property keywords recognised by the game's own <c>.ui</c> parser, taken from the keyword table in
-    /// <c>Game.exe</c> 3.29.3d (IDA), plus <c>id</c>, which the grammar handles separately.
+    /// Property keywords recognised by the game's own <c>.ui</c> parser, taken from the scanner keyword table in
+    /// <c>Game.exe</c> 3.29.3d (IDA) and checked against all 124 stock <c>.ui</c> files.
+    /// Keywords are case-sensitive (<c>width</c> and <c>Width</c> are different tokens), so the match is ordinal.
     /// Any other name logs "Unrecognised property", the load throws and the panel is left dead,
     /// so state such as checked or max length must be set from code (<c>ICheckBox.IsChecked</c>, <c>ITextBox.MaxLength</c>).
     /// </summary>
-    public static readonly IReadOnlySet<string> KnownProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    public static readonly IReadOnlySet<string> KnownProperties = new HashSet<string>(StringComparer.Ordinal)
     {
-        "id",
+        "id", "gamepad_highlight_border",
         "clip", "tag", "visible", "priority_image_loading", "can_focus_with_controller", "accepts_focus",
         "font", "font_size", "font_italic", "font_bold", "enabled", "text", "empty_text", "text_align",
         "tip_text", "text_side", "location", "size", "x", "y", "width", "height", "max_size", "min_size",
@@ -354,14 +355,17 @@ public static partial class UiLayoutLinter
             string propName = propMatch.Groups["prop"].Value;
             string propVal = propMatch.Groups["val"].Value.Trim();
 
-            if (!KnownProperties.Contains(propName))
+            string controlName = stack.Peek().TypeName;
+            if (!KnownProperties.Contains(propName) && !IsControlSpecificProperty(controlName, propName))
             {
-                // Custom controls may introduce custom properties; downgrade to Warning for custom controls, Error for stock controls
-                bool isCustomControl = !KnownControlTypes.Contains(stack.Peek().TypeName);
+                // Custom controls receive their own properties through on_property, so only warn for them.
+                bool isCustomControl = !KnownControlTypes.Contains(controlName);
                 diagnostics.Add(new(
                     isCustomControl ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
                     "UI013",
-                    $"Unknown property '{propName}' on control '{stack.Peek().TypeName}'. Unknown properties on stock controls throw 'error: \":\" expected' in 3.29.",
+                    isCustomControl
+                        ? $"Unknown property '{propName}' on custom control '{controlName}'. It is passed to the control's property handler; the stock parser does not know it."
+                        : $"Unknown property '{propName}' on stock control '{controlName}': the 3.29.3d parser logs \"Unrecognised property\" and the window load fails. Remove the line or set the state from code instead (e.g. ICheckBox.IsChecked, ITextBox.MaxLength).",
                     filePath,
                     lineNo));
             }
@@ -488,6 +492,10 @@ public static partial class UiLayoutLinter
             }
         }
     }
+
+    // Not a parser keyword, but the stock layouts use it: the control parses it itself (tutorials/longtext.ui, placeholder.ui).
+    private static bool IsControlSpecificProperty(string controlType, string propName) =>
+        propName == "title" && IsShortControlName(controlType, "TutorialArticle");
 
     private static bool IsShortControlName(string controlType, string expectedShort)
     {

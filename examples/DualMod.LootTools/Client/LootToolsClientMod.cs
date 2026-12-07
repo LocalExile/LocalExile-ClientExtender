@@ -14,6 +14,8 @@ namespace DualMod.LootTools.Client;
 /// </summary>
 public sealed class LootToolsClientMod : IClientMod
 {
+    private static readonly string[] RadiusTextBoxIds = ["magnet_radius_textbox", "pickup_radius_textbox", "merge_radius_textbox"];
+
     private IClientContext? _context;
     private IUiWindow? _panelWindow;
     private bool _unloading;
@@ -1079,8 +1081,6 @@ public sealed class LootToolsClientMod : IClientMod
                 priority: 50));
         }
     }
-
-    private static readonly string[] RadiusTextBoxIds = ["magnet_radius_textbox", "pickup_radius_textbox", "merge_radius_textbox"];
 
     private const string FallbackPanelUi = """
 // Fallback Loot Tools UI

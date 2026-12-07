@@ -113,7 +113,7 @@ Prevents known 3.29.3d crashes and infinite layout loops discovered in [`07-spik
 | `UI006` | Rejects unknown control types (accepts the 47 verified 3.29.3d controls plus `nativeClient.customControls`). |
 | `UI007` | Rejects unbalanced `begin` / `end` blocks. |
 | `UI008` | **Rejects `Picture` with `margin` directly inside a `StackLayout`** (known 100% CPU hang; use a spacer `Frame`). |
-| `UI010` / `UI013` | Rejects invalid property assignments and unknown properties on stock controls (which throw `error: ":" expected` and exit the client). |
+| `UI010` / `UI013` | Rejects invalid property assignments and unknown properties on stock controls (the 3.29.3d parser logs `Unrecognised property` and the window load fails; unknown properties on custom controls are only a warning because they go to the control's property handler). |
 | `UI016` | **Rejects duplicate sibling control IDs** (throws uncaught MSVC `0xE06D7363` parser exception and closes the client). |
 | `UI017` | Warns if a `mods/` image path referenced by `source`/`image` is missing from the mod payload. |
 
