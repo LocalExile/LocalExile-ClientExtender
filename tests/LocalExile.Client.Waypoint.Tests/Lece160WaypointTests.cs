@@ -397,6 +397,178 @@ public sealed class Lece160WaypointTests
         }
     }
 
+    [Fact]
+    public void DualModPackageValidator_RejectsTextPatchTraversal_AndInstallerSkipsEmptyMergedCacheWhenStockMissing()
+    {
+        string tempRoot = CreateTempDir("traversal-and-nostock");
+        string badPkgDir = Path.Combine(tempRoot, "bad-textpatch");
+        string spriteOnlyPkgDir = Path.Combine(tempRoot, "sprite-only");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        try
+        {
+            // Finding #2: .textpatch.json with traversal targetPath MUST fail validation with TXT003!
+            Directory.CreateDirectory(Path.Combine(badPkgDir, "client", "patches"));
+            File.WriteAllText(Path.Combine(badPkgDir, "mod.json"), """
+            {
+              "id": "bad-textpatch",
+              "name": "Bad TextPatch",
+              "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"],
+              "kind": "feature",
+              "assembly": "bad-textpatch.dll",
+              "nativeClient": {
+                "required": true,
+                "sdkVersionRange": ">=1.0.0 <2.0.0",
+                "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "client",
+                "textPatches": [ "patches/escape.textpatch.json" ]
+              }
+            }
+            """);
+            File.WriteAllText(Path.Combine(badPkgDir, "client", "patches", "escape.textpatch.json"), """
+            {
+              "schemaVersion": 1,
+              "modId": "bad-textpatch",
+              "targetPath": "../../outside.ot",
+              "operations": [
+                { "kind": "InsertAfter", "anchor": "x", "content": "y" }
+              ]
+            }
+            """);
+
+            ValidationReport badReport = DualModPackageValidator.ValidatePackageDirectory(badPkgDir, new SemVer(1, 6, 0));
+            Assert.False(badReport.IsValid);
+            Assert.Contains(badReport.Errors, e => e.Code == "TXT003");
+
+            // Finding #7: Installing a sprite-patch mod WITHOUT stock art/uiimages1.txt MUST NOT emit a wiped-out art/uiimages1.txt or empty .merged-cache!
+            Directory.CreateDirectory(Path.Combine(spriteOnlyPkgDir, "client"));
+            File.WriteAllText(Path.Combine(spriteOnlyPkgDir, "mod.json"), """
+            {
+              "id": "sprite-only",
+              "name": "Sprite Only",
+              "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"],
+              "kind": "feature",
+              "assembly": "sprite-only.dll",
+              "nativeClient": {
+                "required": true,
+                "sdkVersionRange": ">=1.0.0 <2.0.0",
+                "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "client",
+                "spritePatches": [
+                  { "name": "Art/2DArt/UIImages/Mods/sprite-only/Gem", "texture": "Art/Textures/Mods/sprite-only/atlas.dds", "x1": 1, "y1": 1, "x2": 32, "y2": 32 }
+                ]
+              }
+            }
+            """);
+
+            var installer = new WaypointModInstaller();
+            var res = installer.Install(spriteOnlyPkgDir, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+            Assert.True(res.Succeeded, res.FailureReason);
+            Assert.Null(res.MergedCacheDigest);
+            Assert.False(File.Exists(Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache", "art", "uiimages1.txt")));
+            Assert.False(Directory.Exists(Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache")));
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WaypointModInstaller_PreservesStandaloneMultiStatDescriptionsInMergedCache()
+    {
+        // Finding #3: ConsolidateModDatPatches must preserve doc.StatDescriptions when rebuilding .merged-cache/!
+        string tempRoot = CreateTempDir("multistat-waypoint");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string stockDir = Path.Combine(localExileRoot, "Client", "Data");
+        string pkgDir = Path.Combine(tempRoot, "multistat-mod");
+        try
+        {
+            Directory.CreateDirectory(stockDir);
+            Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+            Dat64TableSchema statsSchema = schema.GetRequiredTable("Stats");
+            int rowCount = Dat64SchemaRegistry.StockStatsRowCount329;
+            using var varMs = new MemoryStream(8192);
+            byte[] sent = new byte[8];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(sent, Dat64Table.Sentinel);
+            varMs.Write(sent);
+            ulong emptyOff = (ulong)varMs.Length;
+            varMs.Write([0, 0, 0, 0]);
+            byte[] fixedRows = new byte[rowCount * statsSchema.RowStride];
+            for (int r = 0; r < rowCount; r++)
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(r * statsSchema.RowStride, 8), emptyOff);
+            }
+
+            foreach (int slot in Dat64SchemaRegistry.DeadStatSlots)
+            {
+                string id = $"old_do_not_use_slot_{slot}";
+                ulong off = (ulong)varMs.Length;
+                varMs.Write(Encoding.Unicode.GetBytes(id));
+                varMs.Write([0, 0, 0, 0]);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(slot * statsSchema.RowStride, 8), off);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fixedRows.AsSpan((slot * statsSchema.RowStride) + 34, 4), PoeHashing.Hash32(id));
+            }
+
+            File.WriteAllBytes(Path.Combine(stockDir, "Stats.datc64"), new Dat64Table(rowCount, statsSchema.RowStride, fixedRows, varMs.ToArray()).Serialize());
+
+            Directory.CreateDirectory(Path.Combine(pkgDir, "client", "patches"));
+            File.WriteAllText(Path.Combine(pkgDir, "mod.json"), """
+            {
+              "id": "multistat-mod",
+              "name": "MultiStat Mod",
+              "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"],
+              "kind": "feature",
+              "assembly": "multistat-mod.dll",
+              "nativeClient": {
+                "required": true,
+                "sdkVersionRange": ">=1.0.0 <2.0.0",
+                "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "client",
+                "datPatches": [ "patches/multistat.datpatch.json" ]
+              }
+            }
+            """);
+            File.WriteAllText(Path.Combine(pkgDir, "client", "patches", "multistat.datpatch.json"), """
+            {
+              "schemaVersion": 1,
+              "modId": "multistat-mod",
+              "allocateDeadStat": [
+                { "key": "fire_min", "isPublic": true, "semantics": 1 },
+                { "key": "fire_max", "isPublic": true, "semantics": 1 }
+              ],
+              "statDescriptions": [
+                {
+                  "stats": [ "$ref:Stats:fire_min", "$ref:Stats:fire_max" ],
+                  "description": {
+                    "variants": [
+                      { "condition": "# #", "text": "Adds {0} to {1} Fire Damage" }
+                    ]
+                  }
+                }
+              ],
+              "tables": {}
+            }
+            """);
+
+            var installer = new WaypointModInstaller();
+            var res = installer.Install(pkgDir, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+            Assert.True(res.Succeeded, res.FailureReason);
+
+            string statDescFile = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache", "Metadata", "StatDescriptions", "multistat-mod_custom_stats.txt");
+            Assert.True(File.Exists(statDescFile));
+            string descText = Encoding.Unicode.GetString(File.ReadAllBytes(statDescFile)[2..]);
+            Assert.Contains("\t2 old_do_not_use_slot_99 old_do_not_use_slot_101", descText, StringComparison.Ordinal);
+            Assert.Contains("Adds {0} to {1} Fire Damage", descText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
     private static void WriteSimpleServerMod(string dir, string id, string version, string settingsJson)
     {
         File.WriteAllText(Path.Combine(dir, "mod.json"), $$"""

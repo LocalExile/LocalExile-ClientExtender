@@ -26,7 +26,7 @@ public sealed class GgpkReader : IGameArchiveReader
 
     private readonly Stream _stream;
     private readonly bool _ownsStream;
-    private readonly object _ioLock = new();
+    private readonly object _ioLock;
     private readonly Dictionary<string, GgpkFileEntry> _files;
     private readonly List<string> _sortedRawPaths;
     private readonly Bundles2Reader? _embeddedBundles;
@@ -51,6 +51,7 @@ public sealed class GgpkReader : IGameArchiveReader
     private GgpkReader(
         Stream stream,
         bool ownsStream,
+        object ioLock,
         uint version,
         int directoryCount,
         Dictionary<string, GgpkFileEntry> files,
@@ -58,6 +59,7 @@ public sealed class GgpkReader : IGameArchiveReader
     {
         _stream = stream;
         _ownsStream = ownsStream;
+        _ioLock = ioLock;
         Version = version;
         DirectoryCount = directoryCount;
         _files = files;
@@ -160,20 +162,50 @@ public sealed class GgpkReader : IGameArchiveReader
             }
         }
 
-        GgpkReader tempReader = new(stream, ownsStream: false, version, dirCount, files, embeddedBundles: null);
+        var sharedIoLock = new object();
         Bundles2Reader? embeddedBundles = null;
 
-        if (mountEmbeddedBundles && files.ContainsKey("Bundles2/_.index.bin"))
+        if (mountEmbeddedBundles && TryReadRawEntryLocked(stream, sharedIoLock, files, "Bundles2/_.index.bin", out byte[] indexBytes))
         {
-            byte[] indexBytes = tempReader.ReadRawFile("Bundles2/_.index.bin");
             embeddedBundles = Bundles2Reader.OpenFromLoader(
                 indexBytes,
-                bundleVirtualPath => tempReader.TryReadRawFile(bundleVirtualPath, out byte[] raw) ? raw : null,
+                bundleVirtualPath => TryReadRawEntryLocked(stream, sharedIoLock, files, bundleVirtualPath, out byte[] raw) ? raw : null,
                 oozWorkerScript,
                 bundleCacheBudgetBytes);
         }
 
-        return new GgpkReader(stream, ownsStream, version, dirCount, files, embeddedBundles);
+        return new GgpkReader(stream, ownsStream, sharedIoLock, version, dirCount, files, embeddedBundles);
+    }
+
+    private static bool TryReadRawEntryLocked(
+        Stream stream,
+        object ioLock,
+        Dictionary<string, GgpkFileEntry> files,
+        string virtualPath,
+        out byte[] data)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            data = [];
+            return false;
+        }
+
+        string normalized = NormalizePath(virtualPath);
+        if (!files.TryGetValue(normalized, out GgpkFileEntry? entry))
+        {
+            data = [];
+            return false;
+        }
+
+        byte[] buffer = new byte[entry.DataLength];
+        lock (ioLock)
+        {
+            stream.Position = entry.DataOffset;
+            stream.ReadExactly(buffer);
+        }
+
+        data = buffer;
+        return true;
     }
 
     /// <summary>Returns metadata for a raw <c>FILE</c> record in the GGPK tree, or <see langword="null"/> if absent.</summary>
@@ -369,9 +401,21 @@ public sealed class GgpkReader : IGameArchiveReader
                 throw new InvalidDataException($"Expected 'PDIR' tag at offset 0x{offset:X}, got 0x{tag:X8}.");
             }
 
-            int nameLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(headerBuf.Slice(8, 4)));
-            int entryCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(headerBuf.Slice(12, 4)));
+            uint rawNameLen = BinaryPrimitives.ReadUInt32LittleEndian(headerBuf.Slice(8, 4));
+            uint rawEntryCount = BinaryPrimitives.ReadUInt32LittleEndian(headerBuf.Slice(12, 4));
             // bytes 16..48 = 32-byte SHA-256 digest
+
+            // Validate name & entry table bounds BEFORE allocating any buffers.
+            long pdirNameBytes = (long)rawNameLen * 2L;
+            long pdirEntryBytes = (long)rawEntryCount * 12L;
+            long entriesEnd = offset + 48L + pdirNameBytes + pdirEntryBytes;
+            if (recLen < 48u || pdirNameBytes > recLen - 48L || entriesEnd > offset + recLen || entriesEnd > stream.Length)
+            {
+                throw new InvalidDataException($"PDIR at 0x{offset:X} declares out-of-bounds nameLen ({rawNameLen}) or entryCount ({rawEntryCount}) for record length {recLen}.");
+            }
+
+            int nameLen = checked((int)rawNameLen);
+            int entryCount = checked((int)rawEntryCount);
 
             string dirName = ReadUtf16NullTerminated(stream, nameLen);
             string fullDirPath = string.IsNullOrEmpty(dirName)
@@ -379,12 +423,6 @@ public sealed class GgpkReader : IGameArchiveReader
                 : (string.IsNullOrEmpty(curParent) ? dirName : $"{curParent}/{dirName}");
 
             dirCount++;
-
-            long entriesEnd = offset + 48 + (nameLen * 2L) + (entryCount * 12L);
-            if (entriesEnd > offset + recLen || entriesEnd > stream.Length)
-            {
-                throw new InvalidDataException($"PDIR '{fullDirPath}' at 0x{offset:X} exceeds record bounds.");
-            }
 
             long[] childOffsets = new long[entryCount];
             for (int i = 0; i < entryCount; i++)
@@ -420,15 +458,16 @@ public sealed class GgpkReader : IGameArchiveReader
 
                     stream.Position = childOff;
                     stream.ReadExactly(fileHeadBuf);
-                    int fileNameLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(fileHeadBuf.Slice(8, 4)));
+                    uint rawFileNameLen = BinaryPrimitives.ReadUInt32LittleEndian(fileHeadBuf.Slice(8, 4));
+                    long headerSize = 44L + ((long)rawFileNameLen * 2L);
+                    if (childLen < 44u || headerSize > childLen)
+                    {
+                        throw new InvalidDataException($"FILE record at 0x{childOff:X} header size ({headerSize}) exceeds record length ({childLen}).");
+                    }
+
+                    int fileNameLen = checked((int)rawFileNameLen);
                     byte[] sha256 = fileHeadBuf.Slice(12, 32).ToArray();
                     string fileName = ReadUtf16NullTerminated(stream, fileNameLen);
-
-                    long headerSize = 44L + (fileNameLen * 2L);
-                    if (headerSize > childLen)
-                    {
-                        throw new InvalidDataException($"FILE record '{fileName}' header size ({headerSize}) exceeds record length ({childLen}).");
-                    }
 
                     long dataOffset = childOff + headerSize;
                     int dataLength = checked((int)(childLen - headerSize));

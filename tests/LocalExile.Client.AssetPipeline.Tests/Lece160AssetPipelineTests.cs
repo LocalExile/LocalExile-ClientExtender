@@ -377,6 +377,144 @@ public sealed class Lece160AssetPipelineTests
         };
         Assert.Throws<InvalidDataException>(() =>
             TextAssetPatcher.Apply("Metadata/Items/Mods/ot-tweak/Sample.ot", stockOt, [badDoc]));
+
+        // Finding #2: Path-traversal / rooted virtual paths MUST be rejected!
+        Assert.Throws<InvalidDataException>(() => TextAssetPatcher.Apply("../escape.ot", stockOt, [patch]));
+        Assert.Throws<InvalidDataException>(() => TextAssetPatcher.Apply("/etc/passwd", stockOt, [patch]));
+        Assert.Throws<InvalidDataException>(() => TextAssetPatcher.Apply("C:/evil.ot", stockOt, [patch]));
+
+        // Finding #6: Braces and quotes inside // line comments MUST NOT confuse brace block finder or balance validator!
+        byte[] commentedOt = PoeMeshHelpers.WriteUtf16LeWithBom(
+            "version 3\r\nextends \"Metadata/Items/Item\"\r\n// comment with unmatched { and \" quote\r\nPositioned // trailing { comment\r\n{\r\n\t// inner } and \" comment\r\n\tscale = 100\r\n}\r\n");
+        TextAssetPatchResult commentedRes = TextAssetPatcher.Apply("Metadata/Items/Mods/ot-tweak/Commented.ot", commentedOt, [patch]);
+        Assert.Contains("block_light = true", commentedRes.DecodedText, StringComparison.Ordinal);
+        Assert.Contains("// Patched by ot-tweak", commentedRes.DecodedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DatPatchMerger_ArrayOpsHandlesIsArrayAndIsIntervalPairsWithoutCorruption()
+    {
+        // Finding #5: arrayOps on an IsArray && IsInterval column (e.g. i32[2][]) must preserve 2-atom [min, max] pairs!
+        var tableSchema = new Dat64TableSchema("Tags", 3,
+        [
+            new() { Index = 0, Name = "Id", Type = Dat64ColumnType.String, Offset = 0, Size = 8, ElementSize = 8, IsUnique = true },
+            new() { Index = 1, Name = "Ranges", Type = Dat64ColumnType.I32, IsArray = true, IsInterval = true, Offset = 8, Size = 16, ElementSize = 4 },
+        ]);
+        var registry = new Dat64SchemaRegistry(new Dictionary<string, Dat64TableSchema>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Tags"] = tableSchema,
+        });
+
+        byte[] emptyVar = new byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(emptyVar, Dat64Table.Sentinel);
+        var patcher = new Dat64TablePatcher(new Dat64Table(0, tableSchema.RowStride, [], emptyVar));
+        byte[] stockRow = patcher.CreateBlankRow(tableSchema);
+        patcher.SetString(stockRow, 0, "base_tag");
+        byte[] initPairs = new byte[16]; // 2 pairs: [1, 5], [10, 20]
+        BinaryPrimitives.WriteInt32LittleEndian(initPairs.AsSpan(0, 4), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(initPairs.AsSpan(4, 4), 5);
+        BinaryPrimitives.WriteInt32LittleEndian(initPairs.AsSpan(8, 4), 10);
+        BinaryPrimitives.WriteInt32LittleEndian(initPairs.AsSpan(12, 4), 20);
+        patcher.SetRawArray(stockRow, 8, initPairs, 2UL);
+        patcher.AppendRow(stockRow);
+
+        using var source = new InMemorySource(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Tags"] = patcher.BuildAndVerify().Serialize(),
+        });
+
+        DatPatchDocument doc = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "interval-arr-mod",
+          "tables": {
+            "Tags": {
+              "append": [
+                {
+                  "key": "patched_tag",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "patched_tag",
+                    "Ranges": {
+                      "removeItems": [ [1, 5] ],
+                      "setIndex": { "0": [11, 22] },
+                      "appendItems": [ [30, 40] ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(source, [doc], registry);
+        Dat64Table merged = Dat64Table.Parse(result.MergedTables["Tags"]);
+        Assert.Equal(2, merged.RowCount);
+
+        // Verify cloned+patched row has 2 pairs: [11, 22] and [30, 40] (each 8 bytes = 16 bytes total)
+        var verifyPatcher = new Dat64TablePatcher(merged);
+        (ulong cnt, byte[] raw) = verifyPatcher.ReadRawArrayFromRow(merged.GetRowSpan(1), 8, 8);
+        Assert.Equal(2UL, cnt);
+        Assert.Equal(11, BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(0, 4)));
+        Assert.Equal(22, BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(4, 4)));
+        Assert.Equal(30, BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(8, 4)));
+        Assert.Equal(40, BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(12, 4)));
+    }
+
+    [Fact]
+    public async Task GgpkReader_ThreadSafeSharedLockBetweenRawAndEmbeddedBundles_AndRejectsBogusNameLen()
+    {
+        // Finding #4: Concurrent raw + embedded Bundles2 reads on one GgpkReader must share a single lock (zero stream race).
+        byte[] rawPayload = Encoding.UTF8.GetBytes("RawDirectFilePayload-1234567890");
+        byte[] bundledPayload = Encoding.UTF8.GetBytes("BundledViaEmbeddedIndex-ABCDEFGH");
+        byte[] bundle0 = WrapOodleUncompressedBundle(bundledPayload);
+        byte[] indexBin = BuildSyntheticBundles2Index(
+            bundleNames: ["b0"],
+            bundleUncompSizes: [(uint)bundledPayload.Length],
+            files: [("Data/Embedded.datc64", 0, 0, (uint)bundledPayload.Length)]);
+
+        byte[] ggpkBytes = BuildSyntheticGgpk(
+        [
+            ("Data/Direct.txt", rawPayload),
+            ("Bundles2/_.index.bin", indexBin),
+            ("Bundles2/b0.bundle.bin", bundle0),
+        ]);
+
+        using var ms = new MemoryStream(ggpkBytes, writable: false);
+        using GgpkReader ggpk = GgpkReader.OpenStream(ms, ownsStream: false, mountEmbeddedBundles: true, bundleCacheBudgetBytes: 0);
+        Assert.True(ggpk.HasEmbeddedBundles);
+
+        Task[] tasks = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+        {
+            for (int iter = 0; iter < 50; iter++)
+            {
+                if ((i + iter) % 2 == 0)
+                {
+                    Assert.Equal(rawPayload, ggpk.ReadRawFile("Data/Direct.txt"));
+                }
+                else
+                {
+                    Assert.Equal(bundledPayload, ggpk.ReadFile("Data/Embedded.datc64"));
+                }
+            }
+        })).ToArray();
+        await Task.WhenAll(tasks);
+
+        // Corrupt PDIR with bogus huge nameLen (0x3FFFFFFF) MUST throw InvalidDataException before allocating gigabytes!
+        byte[] corruptGgpk = new byte[128];
+        BinaryPrimitives.WriteUInt32LittleEndian(corruptGgpk.AsSpan(0, 4), 32u);
+        "GGPK"u8.CopyTo(corruptGgpk.AsSpan(4, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(corruptGgpk.AsSpan(8, 4), 2u);
+        BinaryPrimitives.WriteUInt64LittleEndian(corruptGgpk.AsSpan(12, 8), 32UL);
+        // PDIR at 32 with recLen=64 but nameLen=0x3FFFFFFF
+        BinaryPrimitives.WriteUInt32LittleEndian(corruptGgpk.AsSpan(32, 4), 64u);
+        "PDIR"u8.CopyTo(corruptGgpk.AsSpan(36, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(corruptGgpk.AsSpan(40, 4), 0x3FFFFFFFu);
+        BinaryPrimitives.WriteUInt32LittleEndian(corruptGgpk.AsSpan(44, 4), 0u);
+
+        using var corruptMs = new MemoryStream(corruptGgpk, writable: false);
+        Assert.Throws<InvalidDataException>(() => GgpkReader.OpenStream(corruptMs, ownsStream: false, mountEmbeddedBundles: false));
     }
 
     #endregion

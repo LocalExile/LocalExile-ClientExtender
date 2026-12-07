@@ -618,7 +618,8 @@ public sealed class WaypointModInstaller
         ArgumentNullException.ThrowIfNull(source);
 
         var ledger = ReadLedger(localExileRoot);
-        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source);
+        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source)
+            ?? new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), null, [], [], []);
         WriteLedger(
             localExileRoot,
             new DeploymentLedger(
@@ -632,14 +633,27 @@ public sealed class WaypointModInstaller
 
     /// <summary>
     /// Deterministically rebuilds <c>Client/Mods/.merged-cache/</c> from all currently installed mods'
-    /// declared <c>datPatches</c> using stock tables in <paramref name="stockClientDirectory"/> and updates the ledger.
+    /// declared <c>datPatches</c>, <c>spritePatches</c>, and <c>textPatches</c> using stock tables/assets in
+    /// <paramref name="stockClientDirectory"/> and updates the ledger.
     /// </summary>
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Uniform instance service API for Waypoint DI/composition.")]
     public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, string stockClientDirectory)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(localExileRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(stockClientDirectory);
+        var ledger = ReadLedger(localExileRoot);
         using var source = new DirectoryDat64Source(stockClientDirectory);
-        return RebuildMergedCache(localExileRoot, source);
+        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source, stockClientDir: stockClientDirectory)
+            ?? new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), null, [], [], []);
+        WriteLedger(
+            localExileRoot,
+            new DeploymentLedger(
+                ledger.SchemaVersion,
+                DateTimeOffset.UtcNow,
+                ledger.Mods,
+                result.Digest,
+                result.Built ? DateTimeOffset.UtcNow : null));
+        return result;
     }
 
     /// <summary>
@@ -1022,7 +1036,7 @@ public sealed class WaypointModInstaller
         return BuildMergedCacheCore(localExileRoot, installedMods, source: null, patches, spritePatches, textPatches, stockDir);
     }
 
-    private static MergedCacheBuildResult BuildMergedCacheCore(
+    private static MergedCacheBuildResult? BuildMergedCacheCore(
         string localExileRoot,
         IReadOnlyList<InstalledDualModRecord> installedMods,
         IDat64Source? source,
@@ -1057,6 +1071,7 @@ public sealed class WaypointModInstaller
             var includedMods = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             var mergedTables = new List<string>();
             var generatedOverlays = new List<string>();
+            bool wroteAnyOutput = false;
 
             if (patches.Count > 0 && source is not null)
             {
@@ -1065,25 +1080,36 @@ public sealed class WaypointModInstaller
                 foreach (string m in mergeResult.RowMap.Mods) includedMods.Add(m);
                 mergedTables.AddRange(mergeResult.MergedTables.Keys.OrderBy(k => k, StringComparer.Ordinal));
                 generatedOverlays.AddRange(mergeResult.GeneratedOverlays.Keys.OrderBy(k => k, StringComparer.Ordinal));
+                wroteAnyOutput = true;
             }
 
             if (spritePatches.Count > 0)
             {
-                byte[] stockUiImages = TryReadStockAsset(stockClientDir, SpriteSheetMerger.UiImagesVirtualPath) ?? [];
-                SpriteSheetMergeResult spriteResult = SpriteSheetMerger.Merge(
-                    stockUiImages,
-                    spritePatches,
-                    allowOverrideStock: false,
-                    outputMergedCacheDir: stagingDir);
-                foreach (ModSpriteSheetPatch sp in spritePatches) includedMods.Add(sp.ModId);
-                generatedOverlays.Add(SpriteSheetMerger.UiImagesVirtualPath);
-                digest ??= spriteResult.Sha256;
+                // Never fall back to empty stock bytes — doing so would wipe out all ~19,500 stock PoE UI sprites!
+                byte[]? stockUiImages = TryReadStockAsset(stockClientDir, SpriteSheetMerger.UiImagesVirtualPath);
+                if (stockUiImages is not null)
+                {
+                    SpriteSheetMergeResult spriteResult = SpriteSheetMerger.Merge(
+                        stockUiImages,
+                        spritePatches,
+                        allowOverrideStock: false,
+                        outputMergedCacheDir: stagingDir);
+                    foreach (ModSpriteSheetPatch sp in spritePatches) includedMods.Add(sp.ModId);
+                    generatedOverlays.Add(SpriteSheetMerger.UiImagesVirtualPath);
+                    digest ??= spriteResult.Sha256;
+                    wroteAnyOutput = true;
+                }
             }
 
             if (textPatches.Count > 0)
             {
                 foreach (var group in textPatches.GroupBy(t => DualModPackageValidator.NormalizeVirtualPath(t.TargetPath), StringComparer.OrdinalIgnoreCase))
                 {
+                    if (!DualModPackageValidator.IsSafeRelativeVirtualPath(group.Key))
+                    {
+                        continue;
+                    }
+
                     byte[]? stockBytes = TryReadStockAsset(stockClientDir, group.Key);
                     if (stockBytes is null)
                     {
@@ -1094,7 +1120,13 @@ public sealed class WaypointModInstaller
                     foreach (TextAssetPatchDocument doc in group) includedMods.Add(doc.ModId);
                     generatedOverlays.Add(txtRes.VirtualPath);
                     digest ??= txtRes.Sha256;
+                    wroteAnyOutput = true;
                 }
+            }
+
+            if (!wroteAnyOutput)
+            {
+                return null;
             }
 
             SwapDirectoryAtomically(stagingDir, mergedCacheDir);
@@ -1182,6 +1214,11 @@ public sealed class WaypointModInstaller
         }
 
         string normalized = DualModPackageValidator.NormalizeVirtualPath(virtualPath);
+        if (!DualModPackageValidator.IsSafeRelativeVirtualPath(normalized))
+        {
+            return null;
+        }
+
         string directPath = Path.Combine(stockClientDir, Path.Combine(normalized.Split('/')));
         if (File.Exists(directPath))
         {
@@ -1356,6 +1393,7 @@ public sealed class WaypointModInstaller
 
         var mergedTables = new Dictionary<string, (List<DatAppendEntry> Appends, List<DatModifyEntry> Modifies)>(StringComparer.OrdinalIgnoreCase);
         var mergedDeadStats = new List<DeadStatAllocationSpec>();
+        var mergedStatDescriptions = new List<MultiStatDescriptionSpec>();
 
         foreach (DatPatchDocument doc in docs)
         {
@@ -1382,6 +1420,7 @@ public sealed class WaypointModInstaller
             }
 
             mergedDeadStats.AddRange(doc.AllocateDeadStat);
+            mergedStatDescriptions.AddRange(doc.StatDescriptions);
         }
 
         var finalTables = new Dictionary<string, DatTablePatch>(StringComparer.OrdinalIgnoreCase);
@@ -1401,6 +1440,7 @@ public sealed class WaypointModInstaller
             Depends = depends,
             Tables = finalTables,
             AllocateDeadStat = mergedDeadStats,
+            StatDescriptions = mergedStatDescriptions,
         };
     }
 

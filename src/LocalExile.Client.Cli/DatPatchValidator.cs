@@ -763,14 +763,26 @@ public static class DatPatchValidator
         Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
         List<ValidationDiagnostic> diagnostics)
     {
+        void ValidateElement(string ctx, JsonElement el)
+        {
+            if (col.IsInterval)
+            {
+                ValidateIntervalValue(filePath, modId, ctx, tableName, col, el, registry, symbolOwners, diagnostics);
+            }
+            else
+            {
+                ValidateScalarValue(filePath, modId, ctx, tableName, col, el, registry, symbolOwners, diagnostics);
+            }
+        }
+
         foreach (JsonElement el in op.AppendItems)
         {
-            ValidateScalarValue(filePath, modId, $"{entryContext}.appendItems", tableName, col, el, registry, symbolOwners, diagnostics);
+            ValidateElement($"{entryContext}.appendItems", el);
         }
 
         foreach (JsonElement el in op.RemoveItems)
         {
-            ValidateScalarValue(filePath, modId, $"{entryContext}.removeItems", tableName, col, el, registry, symbolOwners, diagnostics);
+            ValidateElement($"{entryContext}.removeItems", el);
         }
 
         foreach (var (idx, el) in op.SetIndex)
@@ -783,7 +795,7 @@ public static class DatPatchValidator
             }
             else
             {
-                ValidateScalarValue(filePath, modId, $"{entryContext}.setIndex[{idx}]", tableName, col, el, registry, symbolOwners, diagnostics);
+                ValidateElement($"{entryContext}.setIndex[{idx}]", el);
             }
         }
     }

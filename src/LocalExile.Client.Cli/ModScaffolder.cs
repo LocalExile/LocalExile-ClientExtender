@@ -1113,7 +1113,7 @@ public static class ModScaffolder
         """;
 
         string modCode = $$"""
-        using System.Text.Json;
+        using System.Text.Json.Nodes;
         using LocalExile.Client.Sdk;
         using LocalExile.Client.Sdk.Engine;
 
@@ -1150,13 +1150,13 @@ public static class ModScaffolder
 
                 context.TrackDisposable(context.Game.Overlay.RegisterControlAction(
                     "{{modId}}.status",
-                    _ => JsonSerializer.Serialize(new
+                    _ => new JsonObject
                     {
-                        modId = "{{modId}}",
-                        showPlot = _showPlot,
-                        alertThresholdMs = _alertThresholdMs,
-                        samples = _sampleCount,
-                    })));
+                        ["modId"] = "{{modId}}",
+                        ["showPlot"] = _showPlot,
+                        ["alertThresholdMs"] = _alertThresholdMs,
+                        ["samples"] = _sampleCount,
+                    }.ToJsonString()));
 
                 context.Logger.Info("Loaded overlay mod '{{modId}}' into the LECE Mod-Tab Hub.");
             }

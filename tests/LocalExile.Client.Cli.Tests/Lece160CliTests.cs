@@ -112,6 +112,70 @@ public sealed class Lece160CliTests
             DatPatchValidationResult conflictRes = DatPatchValidator.ValidateFiles([modAPath], [modBPath], schema);
             Assert.False(conflictRes.IsValid);
             Assert.Contains(conflictRes.Conflicts, c => c.Code == "DPF006" && c.Kind == "DatPatchModify");
+
+            // Regression (#5): arrayOps on IsArray && IsInterval columns validate [min, max] pairs (reject scalar elements)
+            Dat64SchemaRegistry intervalArraySchema = Dat64SchemaRegistry.LoadFromJson("""
+            {
+              "tables": [
+                {
+                  "name": "Tags",
+                  "validFor": 3,
+                  "columns": [
+                    { "name": "Id", "type": "string", "unique": true },
+                    { "name": "Ranges", "type": "i32", "array": true, "interval": true }
+                  ]
+                }
+              ]
+            }
+            """);
+
+            string badIntervalOpPath = Path.Combine(tempDir, "bad-interval-arrayop.datpatch.json");
+            File.WriteAllText(badIntervalOpPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "bad-interval-op",
+              "tables": {
+                "Tags": {
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "arrayOps": {
+                        "Ranges": { "appendItems": [ 42 ] }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+            DatPatchValidationResult badIntRes = DatPatchValidator.ValidateFiles([badIntervalOpPath], [], intervalArraySchema);
+            Assert.False(badIntRes.IsValid);
+            Assert.Contains(badIntRes.Diagnostics, d => d.Code == "DAT030");
+
+            string goodIntervalOpPath = Path.Combine(tempDir, "good-interval-arrayop.datpatch.json");
+            File.WriteAllText(goodIntervalOpPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "good-interval-op",
+              "tables": {
+                "Tags": {
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "arrayOps": {
+                        "Ranges": {
+                          "appendItems": [ [10, 20] ],
+                          "setIndex": { "0": { "min": 1, "max": 5 } }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+            DatPatchValidationResult goodIntRes = DatPatchValidator.ValidateFiles([goodIntervalOpPath], [], intervalArraySchema);
+            Assert.True(goodIntRes.IsValid, string.Join("; ", goodIntRes.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         }
         finally
         {
@@ -144,6 +208,9 @@ public sealed class Lece160CliTests
             Assert.Contains("OverlayTabDescriptor", ovCode, StringComparison.Ordinal);
             Assert.Contains("RegisterControlAction", ovCode, StringComparison.Ordinal);
             Assert.Contains("BeginPlot", ovCode, StringComparison.Ordinal);
+            // Regression (#1): never pin collectible ALC via JsonSerializer.Serialize on anonymous/mod-defined types
+            Assert.DoesNotContain("JsonSerializer.Serialize(", ovCode, StringComparison.Ordinal);
+            Assert.Contains("JsonObject", ovCode, StringComparison.Ordinal);
 
             var (ovValExit, _, ovValErr) = RunCli("validate", overlayDir, "--sdk-version", "1.6.0");
             Assert.Equal(NativeModsCliApp.ExitSuccess, ovValExit);

@@ -555,8 +555,9 @@ public static class NativeModsCliApp
 
             using Process proc = Process.Start(psi)
                 ?? throw new InvalidOperationException("Failed to launch 'dotnet build'.");
+            Task<string> errTask = proc.StandardError.ReadToEndAsync();
             string procOut = proc.StandardOutput.ReadToEnd();
-            string procErr = proc.StandardError.ReadToEnd();
+            string procErr = errTask.GetAwaiter().GetResult();
             proc.WaitForExit();
 
             if (proc.ExitCode != 0)

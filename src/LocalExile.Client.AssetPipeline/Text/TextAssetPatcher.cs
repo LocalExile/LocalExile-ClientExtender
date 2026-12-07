@@ -166,7 +166,7 @@ public static class TextAssetPatcher
         ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
         ArgumentNullException.ThrowIfNull(modPatches);
 
-        string normalizedPath = virtualPath.Replace('\\', '/').Trim().TrimStart('/');
+        string normalizedPath = ValidateAndNormalizeSafeVirtualPath(virtualPath);
         string currentText = NormalizeToLf(SpriteSheetMerger.DecodeAuto(stockBytes).TrimStart('\uFEFF'));
         bool isUiFile = normalizedPath.EndsWith(".ui", StringComparison.OrdinalIgnoreCase);
 
@@ -194,7 +194,14 @@ public static class TextAssetPatcher
 
         if (!string.IsNullOrWhiteSpace(outputMergedCacheDir))
         {
-            string outPath = Path.Combine(outputMergedCacheDir, Path.Combine(normalizedPath.Split('/')));
+            string fullRoot = Path.GetFullPath(outputMergedCacheDir);
+            string rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
+            string outPath = Path.GetFullPath(Path.Combine(fullRoot, Path.Combine(normalizedPath.Split('/'))));
+            if (!outPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"Text patch target path '{virtualPath}' escapes output directory '{outputMergedCacheDir}'.");
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
             File.WriteAllBytes(outPath, encoded);
         }
@@ -468,24 +475,69 @@ public static class TextAssetPatcher
             int lineEnd = text.IndexOf('\n', lineStart);
             if (lineEnd < 0) lineEnd = text.Length;
 
-            string line = text[lineStart..lineEnd].Trim();
+            string rawLine = text[lineStart..lineEnd];
+            int commentIdx = rawLine.IndexOf("//", StringComparison.Ordinal);
+            string line = (commentIdx >= 0 ? rawLine[..commentIdx] : rawLine).Trim();
             if (line.Equals(trimmedHeader, StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith(trimmedHeader + " ", StringComparison.OrdinalIgnoreCase) ||
                 line.StartsWith(trimmedHeader + "{", StringComparison.OrdinalIgnoreCase))
             {
-                // Locate opening '{' on this line or the immediately following non-empty line.
-                int openBrace = text.IndexOf('{', lineStart);
+                // Locate opening '{' on this line (outside trailing comments) or immediately following whitespace/comments.
+                int openBrace = -1;
+                int scanEnd = commentIdx >= 0 ? lineStart + commentIdx : lineEnd;
+                int sameLineBrace = text.IndexOf('{', lineStart, scanEnd - lineStart);
+                if (sameLineBrace >= 0)
+                {
+                    openBrace = sameLineBrace;
+                }
+                else
+                {
+                    int p = lineEnd;
+                    while (p < text.Length)
+                    {
+                        if (char.IsWhiteSpace(text[p])) { p++; continue; }
+                        if (text[p] == '/' && p + 1 < text.Length && text[p + 1] == '/')
+                        {
+                            int nl = text.IndexOf('\n', p + 2);
+                            p = nl < 0 ? text.Length : nl + 1;
+                            continue;
+                        }
+                        if (text[p] == '/' && p + 1 < text.Length && text[p + 1] == '*')
+                        {
+                            int ec = text.IndexOf("*/", p + 2, StringComparison.Ordinal);
+                            p = ec < 0 ? text.Length : ec + 2;
+                            continue;
+                        }
+                        if (text[p] == '{')
+                        {
+                            openBrace = p;
+                        }
+                        break;
+                    }
+                }
+
                 if (openBrace >= 0)
                 {
-                    string between = text[(lineStart + text[lineStart..lineEnd].Length)..openBrace];
-                    bool braceOnSameLine = openBrace < lineEnd;
-                    if (braceOnSameLine || string.IsNullOrWhiteSpace(between))
                     {
                         int depth = 0;
                         bool inQuotes = false;
                         for (int i = openBrace; i < text.Length; i++)
                         {
                             char ch = text[i];
+                            if (!inQuotes && ch == '/' && i + 1 < text.Length && text[i + 1] == '/')
+                            {
+                                int nl = text.IndexOf('\n', i + 2);
+                                i = nl < 0 ? text.Length - 1 : nl;
+                                continue;
+                            }
+
+                            if (!inQuotes && ch == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                            {
+                                int endComment = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                                i = endComment < 0 ? text.Length - 1 : endComment + 1;
+                                continue;
+                            }
+
                             if (ch == '"' && (i == 0 || text[i - 1] != '\\'))
                             {
                                 inQuotes = !inQuotes;
@@ -640,6 +692,20 @@ public static class TextAssetPatcher
             for (int i = 0; i < lfText.Length; i++)
             {
                 char ch = lfText[i];
+                if (!inQuotes && ch == '/' && i + 1 < lfText.Length && lfText[i + 1] == '/')
+                {
+                    int nl = lfText.IndexOf('\n', i + 2);
+                    i = nl < 0 ? lfText.Length - 1 : nl;
+                    continue;
+                }
+
+                if (!inQuotes && ch == '/' && i + 1 < lfText.Length && lfText[i + 1] == '*')
+                {
+                    int endComment = lfText.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    i = endComment < 0 ? lfText.Length - 1 : endComment + 1;
+                    continue;
+                }
+
                 if (ch == '"' && (i == 0 || lfText[i - 1] != '\\'))
                 {
                     inQuotes = !inQuotes;
@@ -663,6 +729,33 @@ public static class TextAssetPatcher
                 throw new InvalidDataException($"Patched PoE asset '{virtualPath}' has {depth} unclosed '{{' brace(s).");
             }
         }
+    }
+
+    /// <summary>
+    /// Validates and normalizes a relative PoE virtual path, rejecting rooted paths, drive specifiers,
+    /// control characters, and <c>..</c>/<c>.</c> traversal segments.
+    /// </summary>
+    public static string ValidateAndNormalizeSafeVirtualPath(string virtualPath)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            throw new InvalidDataException("Text patch target virtual path cannot be empty.");
+        }
+
+        string trimmed = virtualPath.Trim();
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || trimmed.Contains(':') || trimmed.Any(c => c < 0x20))
+        {
+            throw new InvalidDataException($"Unsafe rooted or malformed virtual path '{virtualPath}'.");
+        }
+
+        string normalized = trimmed.Replace('\\', '/');
+        string[] segments = normalized.Split('/');
+        if (segments.Length == 0 || segments.Any(s => string.IsNullOrEmpty(s) || s is "." or ".."))
+        {
+            throw new InvalidDataException($"Unsafe virtual path '{virtualPath}' contains empty or traversal segments.");
+        }
+
+        return string.Join('/', segments);
     }
 
     private static List<(int Start, int End, string Content)> SplitLineOffsets(string text)

@@ -423,6 +423,15 @@ public static class DualModPackageValidator
                         $".textpatch.json modId '{parsed.ModId}' does not match manifest id '{manifest.Id}'.",
                         textPatchPath));
                 }
+
+                if (!IsSafeRelativeVirtualPath(parsed.TargetPath))
+                {
+                    diagnostics.Add(new(
+                        DiagnosticSeverity.Error,
+                        "TXT003",
+                        $"Unsafe .textpatch.json targetPath '{parsed.TargetPath}' (path traversal or rooted paths are forbidden).",
+                        textPatchPath));
+                }
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
             {

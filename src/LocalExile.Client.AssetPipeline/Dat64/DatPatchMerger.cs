@@ -1774,6 +1774,81 @@ public static class DatPatchMerger
         }
 
         string tName = state.Schema.Name;
+        if (col.IsInterval)
+        {
+            if (col.Type == Dat64ColumnType.String)
+            {
+                string[] existingFlat = state.Patcher.ReadStringArrayFromRow(rowBytes, col.Offset, multiplier: 2);
+                int pairCount = existingFlat.Length / 2;
+                var existingPairs = new (string Min, string Max)[pairCount];
+                for (int i = 0; i < pairCount; i++)
+                {
+                    existingPairs[i] = (existingFlat[i * 2], existingFlat[(i * 2) + 1]);
+                }
+
+                List<(string Min, string Max)> updatedPairs = ApplyTyped(
+                    existingPairs,
+                    op,
+                    el =>
+                    {
+                        (JsonElement minEl, JsonElement maxEl) = ExtractIntervalPair(el, tName, col.Name, modId, entryContext);
+                        string minS = minEl.ValueKind == JsonValueKind.Null ? string.Empty : RequireString(minEl, tName, col.Name, modId, entryContext);
+                        string maxS = maxEl.ValueKind == JsonValueKind.Null ? string.Empty : RequireString(maxEl, tName, col.Name, modId, entryContext);
+                        return (minS, maxS);
+                    },
+                    null,
+                    tName,
+                    col.Name,
+                    modId,
+                    entryContext);
+
+                var flatOut = new List<string>(updatedPairs.Count * 2);
+                foreach (var (minS, maxS) in updatedPairs)
+                {
+                    flatOut.Add(minS);
+                    flatOut.Add(maxS);
+                }
+
+                state.Patcher.SetStringIntervalArray(rowBytes, col.Offset, flatOut);
+                return;
+            }
+
+            int pairSize = col.ElementSize * 2;
+            (ulong existingCount, byte[] existingRaw) = state.Patcher.ReadRawArrayFromRow(rowBytes, col.Offset, pairSize);
+            int existingIntCount = checked((int)existingCount);
+            byte[][] existingItems = new byte[existingIntCount][];
+            for (int i = 0; i < existingIntCount; i++)
+            {
+                existingItems[i] = existingRaw.AsSpan(i * pairSize, pairSize).ToArray();
+            }
+
+            List<byte[]> updatedItems = ApplyTyped(
+                existingItems,
+                op,
+                el =>
+                {
+                    (JsonElement minEl, JsonElement maxEl) = ExtractIntervalPair(el, tName, col.Name, modId, entryContext);
+                    byte[] slot = new byte[pairSize];
+                    WriteScalarAtOffset(state, slot, col, 0, minEl, modId, entryContext, reservedSymbols, lookupContext);
+                    WriteScalarAtOffset(state, slot, col, col.ElementSize, maxEl, modId, entryContext, reservedSymbols, lookupContext);
+                    return slot;
+                },
+                ByteArraySequenceComparer.Instance,
+                tName,
+                col.Name,
+                modId,
+                entryContext);
+
+            byte[] packedOut = new byte[checked(updatedItems.Count * pairSize)];
+            for (int i = 0; i < updatedItems.Count; i++)
+            {
+                Buffer.BlockCopy(updatedItems[i], 0, packedOut, i * pairSize, pairSize);
+            }
+
+            state.Patcher.SetRawArray(rowBytes, col.Offset, packedOut, (ulong)updatedItems.Count);
+            return;
+        }
+
         switch (col.Type)
         {
             case Dat64ColumnType.ForeignRow:
@@ -2576,6 +2651,25 @@ public static class DatPatchMerger
 
                 UsedUniqueForeignKeys[uniqCol.Offset] = set;
             }
+        }
+    }
+
+    private sealed class ByteArraySequenceComparer : IEqualityComparer<byte[]>
+    {
+        public static readonly ByteArraySequenceComparer Instance = new();
+
+        public bool Equals(byte[]? x, byte[]? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null) return false;
+            return x.AsSpan().SequenceEqual(y);
+        }
+
+        public int GetHashCode(byte[] obj)
+        {
+            var hc = new HashCode();
+            hc.AddBytes(obj);
+            return hc.ToHashCode();
         }
     }
 }
