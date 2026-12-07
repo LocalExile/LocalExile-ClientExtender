@@ -262,10 +262,20 @@ public sealed class DualModManifestAndSemVerTests
             "MinimapIcons",
             "BuffVisuals",
             "NPCTalk",
-            "Words"
+            "Words",
+            // 9 audited pure-data tables added in LECE 1.6.0 (verified against live 3.29.3d Bundles2 & Game.exe):
+            "Tags",
+            "FlavourText",
+            "SoundEffects",
+            "UniqueStashLayout",
+            "ItemVisualEffect",
+            "DivinationCardStashTabLayout",
+            "HarvestCraftOptions",
+            "UniqueStashTypes",
+            "DropEffects"
         ];
 
-        Assert.Equal(22, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(31, DualModPackageValidator.AppendableRegistryTables.Count);
         foreach (string table in expected)
         {
             Assert.Contains(table, DualModPackageValidator.AppendableRegistryTables, StringComparer.OrdinalIgnoreCase);

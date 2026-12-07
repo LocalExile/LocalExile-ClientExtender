@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Dat64;
@@ -7,9 +10,13 @@ using LocalExile.Client.Waypoint;
 
 namespace LocalExile.Client.Cli;
 
+internal sealed class CliUsageException(string message) : Exception(message);
+
 /// <summary>
 /// Main entry point and command dispatcher for the <c>nativemods</c> developer CLI.
-/// Supports <c>new</c> (<c>tier1</c>, <c>dual</c>, <c>content</c>), <c>validate</c>, and <c>merge</c>.
+/// Supports <c>new</c> (<c>tier1</c>, <c>dual</c>, <c>content</c>, <c>overlay</c>),
+/// <c>validate</c>, <c>merge</c>, <c>build</c>, <c>pack</c>, <c>deploy</c>, <c>watch</c>,
+/// and <c>inspect</c> (<c>bundles2</c>, <c>ggpk</c>, <c>datc64</c>, <c>mesh</c>, <c>bank</c>, <c>ctl</c>).
 /// </summary>
 public static class NativeModsCliApp
 {
@@ -24,7 +31,10 @@ public static class NativeModsCliApp
         Converters = { new JsonStringEnumConverter() },
     };
 
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr) =>
+        Run(args, stdout, stderr, CancellationToken.None);
+
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(stdout);
@@ -52,6 +62,11 @@ public static class NativeModsCliApp
                 "new" => RunNew(rest, stdout, stderr),
                 "validate" => RunValidate(rest, stdout, stderr),
                 "merge" => RunMerge(rest, stdout, stderr),
+                "build" => RunBuild(rest, stdout, stderr),
+                "pack" => RunPack(rest, stdout, stderr),
+                "deploy" => RunDeploy(rest, stdout, stderr),
+                "watch" => RunWatch(rest, stdout, stderr, cancellationToken),
+                "inspect" => NativeModsInspectCommands.Run(rest, stdout, stderr, cancellationToken),
                 _ => UnknownCommand(args[0], stderr),
             };
         }
@@ -59,6 +74,10 @@ public static class NativeModsCliApp
         {
             stderr.WriteLine($"Error: {ex.Message}");
             return ExitUsageError;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return ExitSuccess;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or JsonException)
         {
@@ -77,7 +96,7 @@ public static class NativeModsCliApp
 
         if (args.Length < 2)
         {
-            throw new CliUsageException("Usage: nativemods new <tier1|dual|content> <ModId> [--out <dir>] [--name <displayName>] [--author <author>] [--force]");
+            throw new CliUsageException("Usage: nativemods new <tier1|dual|content|overlay> <ModId> [--out <dir>] [--name <displayName>] [--author <author>] [--force]");
         }
 
         ModTemplateKind template = args[0].ToLowerInvariant() switch
@@ -85,7 +104,8 @@ public static class NativeModsCliApp
             "tier1" => ModTemplateKind.Tier1,
             "dual" => ModTemplateKind.Dual,
             "content" => ModTemplateKind.Content,
-            _ => throw new CliUsageException($"Unknown template '{args[0]}'. Expected one of: tier1, dual, content."),
+            "overlay" => ModTemplateKind.Overlay,
+            _ => throw new CliUsageException($"Unknown template '{args[0]}'. Expected one of: tier1, dual, content, overlay."),
         };
 
         string rawModId = args[1];
@@ -443,6 +463,580 @@ public static class NativeModsCliApp
         return ExitSuccess;
     }
 
+    private static int RunBuild(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length > 0 && args[0] is "-h" or "--help")
+        {
+            PrintBuildUsage(stdout);
+            return ExitSuccess;
+        }
+
+        string? modDir = null;
+        string configuration = "Release";
+        string? outputDir = null;
+        bool skipValidate = false;
+        bool jsonOutput = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--configuration" or "-c") configuration = RequireValue(args, ref i, arg);
+            else if (arg is "--output" or "--out" or "-o") outputDir = RequireValue(args, ref i, arg);
+            else if (arg is "--skip-validate") skipValidate = true;
+            else if (arg is "--json") jsonOutput = true;
+            else if (arg.StartsWith('-')) throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods build'.");
+            else if (modDir is null) modDir = arg;
+            else throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods build'.");
+        }
+
+        string fullModDir = Path.GetFullPath(string.IsNullOrWhiteSpace(modDir) ? Directory.GetCurrentDirectory() : modDir);
+        if (!Directory.Exists(fullModDir))
+        {
+            throw new DirectoryNotFoundException($"Mod directory not found: '{fullModDir}'.");
+        }
+
+        if (!skipValidate)
+        {
+            using var valOut = new StringWriter();
+            using var valErr = new StringWriter();
+            int valExit = RunValidate([fullModDir], valOut, valErr);
+            if (valExit != ExitSuccess)
+            {
+                if (!jsonOutput)
+                {
+                    stderr.Write(valErr.ToString());
+                    stdout.Write(valOut.ToString());
+                }
+                else
+                {
+                    stdout.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        Succeeded = false,
+                        ModDirectory = fullModDir,
+                        Stage = "validate",
+                        Error = valErr.ToString().Trim(),
+                    }, JsonOutputOptions));
+                }
+
+                return ExitFailure;
+            }
+        }
+
+        List<string> csprojFiles = EnumerateProjectFiles(fullModDir, "*.csproj");
+        var builtProjects = new List<string>();
+        var copiedArtifacts = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(outputDir))
+        {
+            Directory.CreateDirectory(outputDir);
+        }
+
+        foreach (string csproj in csprojFiles)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "dotnet",
+                WorkingDirectory = Path.GetDirectoryName(csproj) ?? fullModDir,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("build");
+            psi.ArgumentList.Add(csproj);
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(configuration);
+            psi.ArgumentList.Add("--nologo");
+            if (!string.IsNullOrWhiteSpace(outputDir))
+            {
+                psi.ArgumentList.Add("-o");
+                psi.ArgumentList.Add(Path.GetFullPath(outputDir));
+            }
+
+            using Process proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to launch 'dotnet build'.");
+            Task<string> errTask = proc.StandardError.ReadToEndAsync();
+            string procOut = proc.StandardOutput.ReadToEnd();
+            string procErr = errTask.GetAwaiter().GetResult();
+            proc.WaitForExit();
+
+            if (proc.ExitCode != 0)
+            {
+                if (!jsonOutput)
+                {
+                    if (!string.IsNullOrWhiteSpace(procOut)) stdout.WriteLine(procOut.TrimEnd());
+                    if (!string.IsNullOrWhiteSpace(procErr)) stderr.WriteLine(procErr.TrimEnd());
+                    stderr.WriteLine($"Build failed for '{Path.GetRelativePath(fullModDir, csproj)}' (exit code {proc.ExitCode}).");
+                }
+                else
+                {
+                    stdout.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        Succeeded = false,
+                        ModDirectory = fullModDir,
+                        Stage = "dotnet-build",
+                        FailedProject = Path.GetRelativePath(fullModDir, csproj),
+                        ExitCode = proc.ExitCode,
+                        Output = procOut,
+                        Error = procErr,
+                    }, JsonOutputOptions));
+                }
+
+                return ExitFailure;
+            }
+
+            builtProjects.Add(Path.GetRelativePath(fullModDir, csproj).Replace('\\', '/'));
+        }
+
+        if (!string.IsNullOrWhiteSpace(outputDir) && Directory.Exists(outputDir))
+        {
+            copiedArtifacts.AddRange(Directory.EnumerateFiles(outputDir, "*.dll", SearchOption.TopDirectoryOnly)
+                .Select(Path.GetFileName)
+                .OfType<string>()
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+        }
+
+        if (jsonOutput)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                Succeeded = true,
+                ModDirectory = fullModDir,
+                Configuration = configuration,
+                BuiltProjects = builtProjects,
+                OutputDirectory = outputDir is null ? null : Path.GetFullPath(outputDir),
+                Artifacts = copiedArtifacts,
+            }, JsonOutputOptions));
+        }
+        else
+        {
+            if (builtProjects.Count == 0)
+            {
+                stdout.WriteLine($"Build SUCCEEDED (no .csproj files; validated script/content mod at '{fullModDir}').");
+            }
+            else
+            {
+                stdout.WriteLine($"Build SUCCEEDED ({builtProjects.Count} project(s), configuration={configuration}):");
+                foreach (string proj in builtProjects)
+                {
+                    stdout.WriteLine($"  + {proj}");
+                }
+            }
+        }
+
+        return ExitSuccess;
+    }
+
+    private static int RunPack(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length > 0 && args[0] is "-h" or "--help")
+        {
+            PrintPackUsage(stdout);
+            return ExitSuccess;
+        }
+
+        string? modDir = null;
+        string? outArg = null;
+        string compressionArg = "stored";
+        bool createZip = false;
+        bool packBundle = true;
+        bool skipValidate = false;
+        bool jsonOutput = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--out" or "-o") outArg = RequireValue(args, ref i, arg);
+            else if (arg is "--compression") compressionArg = RequireValue(args, ref i, arg);
+            else if (arg is "--zip") createZip = true;
+            else if (arg is "--no-bundle") packBundle = false;
+            else if (arg is "--skip-validate") skipValidate = true;
+            else if (arg is "--json") jsonOutput = true;
+            else if (arg.StartsWith('-')) throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods pack'.");
+            else if (modDir is null) modDir = arg;
+            else throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods pack'.");
+        }
+
+        BundleCompressionMode compression = ParseCompressionMode(compressionArg);
+        string fullModDir = Path.GetFullPath(string.IsNullOrWhiteSpace(modDir) ? Directory.GetCurrentDirectory() : modDir);
+        if (!Directory.Exists(fullModDir))
+        {
+            throw new DirectoryNotFoundException($"Mod directory not found: '{fullModDir}'.");
+        }
+
+        DualModManifest manifest = DualModManifest.LoadFromFile(Path.Combine(fullModDir, "mod.json"));
+
+        if (!skipValidate)
+        {
+            using var valOut = new StringWriter();
+            using var valErr = new StringWriter();
+            int valExit = RunValidate([fullModDir], valOut, valErr);
+            if (valExit != ExitSuccess)
+            {
+                stderr.Write(valErr.ToString());
+                if (!jsonOutput) stdout.Write(valOut.ToString());
+                return ExitFailure;
+            }
+        }
+
+        bool outIsZipFile = !string.IsNullOrWhiteSpace(outArg) && outArg.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        if (outIsZipFile)
+        {
+            createZip = true;
+        }
+
+        string outDir = outIsZipFile
+            ? (Path.GetDirectoryName(Path.GetFullPath(outArg!)) ?? fullModDir)
+            : Path.GetFullPath(string.IsNullOrWhiteSpace(outArg) ? Path.Combine(fullModDir, "dist") : outArg);
+        Directory.CreateDirectory(outDir);
+
+        PackedBundleResult? bundleResult = null;
+        if (packBundle && manifest.NativeClient is { } nc)
+        {
+            string payloadRel = string.IsNullOrWhiteSpace(nc.PayloadDir) ? "client" : nc.PayloadDir;
+            string payloadFull = Path.Combine(fullModDir, Path.Combine(payloadRel.Replace('\\', '/').Split('/')));
+            if (Directory.Exists(payloadFull) && Directory.EnumerateFiles(payloadFull, "*", SearchOption.AllDirectories).Any())
+            {
+                bundleResult = ModBundlePacker.Pack(
+                    manifest.Id,
+                    manifest.Version,
+                    payloadFull,
+                    outDir,
+                    encodeTextAsUtf16Le: true,
+                    compression: compression);
+            }
+        }
+
+        string? zipPath = null;
+        string? zipSha256 = null;
+        int zipEntryCount = 0;
+
+        if (createZip)
+        {
+            zipPath = outIsZipFile
+                ? Path.GetFullPath(outArg!)
+                : Path.Combine(outDir, $"{manifest.Id}-{manifest.Version}.zip");
+            if (File.Exists(zipPath))
+            {
+                File.Delete(zipPath);
+            }
+
+            using (ZipArchive archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                string fullOutDir = Path.GetFullPath(outDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                foreach (string file in Directory.EnumerateFiles(fullModDir, "*", SearchOption.AllDirectories)
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    string fullFile = Path.GetFullPath(file);
+                    if (fullFile.Equals(zipPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (fullFile.StartsWith(fullOutDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string rel = Path.GetRelativePath(fullModDir, fullFile).Replace('\\', '/');
+                    string[] segments = rel.Split('/');
+                    if (segments.Any(s => s is "bin" or "obj" or ".git" or ".vs" or ".merged-cache" or "dist"))
+                    {
+                        continue;
+                    }
+
+                    archive.CreateEntryFromFile(fullFile, rel, CompressionLevel.Optimal);
+                    zipEntryCount++;
+                }
+            }
+
+            zipSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(zipPath)));
+        }
+
+        if (jsonOutput)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                ModId = manifest.Id,
+                Version = manifest.Version,
+                Compression = compression.ToString().ToLowerInvariant(),
+                OutputDirectory = outDir,
+                BundlePath = bundleResult?.BundlePath,
+                BundleManifestPath = bundleResult?.ManifestPath,
+                BundleSha256 = bundleResult?.Manifest.BundleSha256,
+                BundleFileCount = bundleResult?.Manifest.Files.Count ?? 0,
+                ZipPath = zipPath,
+                ZipSha256 = zipSha256,
+                ZipEntryCount = zipEntryCount,
+            }, JsonOutputOptions));
+        }
+        else
+        {
+            stdout.WriteLine($"Packed '{manifest.Id}' v{manifest.Version} into '{outDir}':");
+            if (bundleResult is not null)
+            {
+                stdout.WriteLine($"  Bundle: {bundleResult.BundlePath} ({bundleResult.Manifest.Files.Count} file(s), compression={bundleResult.Manifest.Compression}, sha256={bundleResult.Manifest.BundleSha256[..12]}...)");
+            }
+
+            if (zipPath is not null)
+            {
+                stdout.WriteLine($"  Zip:    {zipPath} ({zipEntryCount} entry(ies), sha256={zipSha256![..12]}...)");
+            }
+        }
+
+        return ExitSuccess;
+    }
+
+    private static int RunDeploy(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            PrintDeployUsage(stdout);
+            return ExitSuccess;
+        }
+
+        string? sourceArg = null;
+        string? targetRoot = null;
+        string? stockDir = null;
+        string compressionArg = "stored";
+        bool allowConflicts = false;
+        bool allowRawAccess = false;
+        bool rebuildMergedCache = true;
+        bool jsonOutput = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--target" or "-t") targetRoot = RequireValue(args, ref i, arg);
+            else if (arg is "--stock" or "--client") stockDir = RequireValue(args, ref i, arg);
+            else if (arg is "--compression") compressionArg = RequireValue(args, ref i, arg);
+            else if (arg is "--allow-conflicts") allowConflicts = true;
+            else if (arg is "--allow-raw-access") allowRawAccess = true;
+            else if (arg is "--no-merge") rebuildMergedCache = false;
+            else if (arg is "--json") jsonOutput = true;
+            else if (arg.StartsWith('-')) throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods deploy'.");
+            else if (sourceArg is null) sourceArg = arg;
+            else throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods deploy'.");
+        }
+
+        if (string.IsNullOrWhiteSpace(targetRoot))
+        {
+            throw new CliUsageException("Missing required '--target <localExileRoot>' option for 'nativemods deploy'.");
+        }
+
+        string resolvedSource = Path.GetFullPath(string.IsNullOrWhiteSpace(sourceArg) ? Directory.GetCurrentDirectory() : sourceArg);
+        string resolvedTarget = Path.GetFullPath(targetRoot);
+        BundleCompressionMode compression = ParseCompressionMode(compressionArg);
+
+        var installOptions = new InstallOptions
+        {
+            CurrentSdkVersion = SemVer.Parse(SdkVersion.Current),
+            StockClientDirectory = string.IsNullOrWhiteSpace(stockDir) ? null : ResolveStockRootDirectory(stockDir),
+            AllowConflicts = allowConflicts,
+            AllowRawAccess = allowRawAccess,
+            RebuildMergedCache = rebuildMergedCache,
+            BundleCompression = compression,
+        };
+
+        var installer = new WaypointModInstaller();
+        InstallAuditReport report = File.Exists(resolvedSource) && resolvedSource.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+            ? installer.InstallFromZip(resolvedSource, resolvedTarget, installOptions)
+            : installer.Install(resolvedSource, resolvedTarget, installOptions);
+
+        if (jsonOutput)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                report.Succeeded,
+                report.IsUpgrade,
+                report.PreviousVersion,
+                report.ModId,
+                report.ModName,
+                report.Version,
+                report.ServerTargetDir,
+                report.ClientTargetDir,
+                report.BundleFile,
+                report.MergedCacheDigest,
+                report.FailureReason,
+                DeployedFileCount = report.DeployedFiles.Count,
+                ErrorCount = report.Validation.Errors.Count(),
+                ConflictCount = report.Conflicts.Count,
+            }, JsonOutputOptions));
+        }
+        else
+        {
+            stdout.WriteLine(report.ToHumanReadableSummary());
+            if (!report.Succeeded)
+            {
+                foreach (ValidationDiagnostic err in report.Validation.Errors)
+                {
+                    stderr.WriteLine($"[ERROR] {err.Code}: {err.Message}");
+                }
+
+                foreach (CrossModConflict c in report.Conflicts)
+                {
+                    stderr.WriteLine($"[CONFLICT] {c.Code}: {c.Message}");
+                }
+            }
+        }
+
+        return report.Succeeded ? ExitSuccess : ExitFailure;
+    }
+
+    private static int RunWatch(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            PrintWatchUsage(stdout);
+            return ExitSuccess;
+        }
+
+        string? modDir = null;
+        string? targetRoot = null;
+        string? stockDir = null;
+        string compressionArg = "stored";
+        int debounceMs = 300;
+        bool once = false;
+        bool noBuild = false;
+        bool allowConflicts = false;
+        bool allowRawAccess = false;
+        bool jsonOutput = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--target" or "-t") targetRoot = RequireValue(args, ref i, arg);
+            else if (arg is "--stock" or "--client") stockDir = RequireValue(args, ref i, arg);
+            else if (arg is "--compression") compressionArg = RequireValue(args, ref i, arg);
+            else if (arg is "--debounce-ms")
+            {
+                string raw = RequireValue(args, ref i, arg);
+                if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out debounceMs) || debounceMs < 10)
+                {
+                    throw new CliUsageException($"Invalid --debounce-ms '{raw}' (expected integer >= 10).");
+                }
+            }
+            else if (arg is "--once") once = true;
+            else if (arg is "--no-build") noBuild = true;
+            else if (arg is "--allow-conflicts") allowConflicts = true;
+            else if (arg is "--allow-raw-access") allowRawAccess = true;
+            else if (arg is "--json") jsonOutput = true;
+            else if (arg.StartsWith('-')) throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods watch'.");
+            else if (modDir is null) modDir = arg;
+            else throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods watch'.");
+        }
+
+        if (string.IsNullOrWhiteSpace(targetRoot))
+        {
+            throw new CliUsageException("Missing required '--target <localExileRoot>' option for 'nativemods watch'.");
+        }
+
+        string fullModDir = Path.GetFullPath(string.IsNullOrWhiteSpace(modDir) ? Directory.GetCurrentDirectory() : modDir);
+        if (!Directory.Exists(fullModDir))
+        {
+            throw new DirectoryNotFoundException($"Mod directory not found: '{fullModDir}'.");
+        }
+
+        int ExecuteCycle(int cycleNum)
+        {
+            if (!jsonOutput)
+            {
+                stdout.WriteLine($"[watch #{cycleNum}] Syncing '{fullModDir}' -> '{Path.GetFullPath(targetRoot)}'...");
+            }
+
+            if (!noBuild && EnumerateProjectFiles(fullModDir, "*.csproj").Count > 0)
+            {
+                int buildExit = RunBuild([fullModDir], stdout, stderr);
+                if (buildExit != ExitSuccess)
+                {
+                    return buildExit;
+                }
+            }
+
+            var deployArgs = new List<string> { fullModDir, "--target", targetRoot, "--compression", compressionArg };
+            if (!string.IsNullOrWhiteSpace(stockDir)) { deployArgs.Add("--stock"); deployArgs.Add(stockDir); }
+            if (allowConflicts) deployArgs.Add("--allow-conflicts");
+            if (allowRawAccess) deployArgs.Add("--allow-raw-access");
+            if (jsonOutput) deployArgs.Add("--json");
+
+            return RunDeploy([.. deployArgs], stdout, stderr);
+        }
+
+        int firstExit = ExecuteCycle(1);
+        if (once || cancellationToken.IsCancellationRequested)
+        {
+            return firstExit;
+        }
+
+        using var changeSignal = new ManualResetEventSlim(false);
+        using var watcher = new FileSystemWatcher(fullModDir)
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.Size,
+        };
+
+        void OnFsEvent(object _, FileSystemEventArgs e)
+        {
+            string rel = Path.GetRelativePath(fullModDir, e.FullPath);
+            string[] segments = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (segments.Any(s => s is "bin" or "obj" or ".git" or ".vs" or ".merged-cache" or "dist"))
+            {
+                return;
+            }
+
+            changeSignal.Set();
+        }
+
+        watcher.Changed += OnFsEvent;
+        watcher.Created += OnFsEvent;
+        watcher.Deleted += OnFsEvent;
+        watcher.Renamed += (s, e) => OnFsEvent(s, e);
+        watcher.EnableRaisingEvents = true;
+
+        if (!jsonOutput)
+        {
+            stdout.WriteLine($"Watching '{fullModDir}' for changes (debounce={debounceMs}ms). Press Ctrl+C to stop.");
+        }
+
+        int cycle = 1;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                changeSignal.Wait(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            changeSignal.Reset();
+            // Coalesce burst writes during debounce window
+            try
+            {
+                Task.Delay(debounceMs, cancellationToken).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            changeSignal.Reset();
+            cycle++;
+            ExecuteCycle(cycle);
+        }
+
+        return ExitSuccess;
+    }
+
+    private static BundleCompressionMode ParseCompressionMode(string raw) => raw.Trim().ToLowerInvariant() switch
+    {
+        "stored" or "none" => BundleCompressionMode.Stored,
+        "deflate" => BundleCompressionMode.Deflate,
+        "brotli" or "br" => BundleCompressionMode.Brotli,
+        _ => throw new CliUsageException($"Unsupported --compression '{raw}'. Expected one of: stored, deflate, brotli."),
+    };
+
     /// <summary>
     /// Normalizes a <c>--stock</c> directory so callers can pass either a PoE client root containing
     /// <c>Bundles2/_.index.bin</c>, a <c>Bundles2/</c> directory directly containing <c>_.index.bin</c>,
@@ -567,13 +1161,19 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods new tier1 <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new dual <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new content <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
+        writer.WriteLine("  nativemods new overlay <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         writer.WriteLine("  nativemods merge --stock <stockDir> --out <mergedCacheDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
+        writer.WriteLine("  nativemods build [modDir] [--configuration <Release|Debug>] [--output <dir>] [--skip-validate] [--json]");
+        writer.WriteLine("  nativemods pack [modDir] [--out <dirOrZip>] [--compression <stored|deflate|brotli>] [--zip] [--no-bundle] [--json]");
+        writer.WriteLine("  nativemods deploy <modDirOrZip> --target <localExileRoot> [--stock <stockDir>] [--compression <mode>] [--json]");
+        writer.WriteLine("  nativemods watch <modDir> --target <localExileRoot> [--stock <stockDir>] [--debounce-ms <ms>] [--once] [--json]");
+        writer.WriteLine("  nativemods inspect <bundles2|ggpk|datc64|mesh|bank|ctl> <target> [options] [--json]");
     }
 
     private static void PrintNewUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: nativemods new <tier1|dual|content> <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
+        writer.WriteLine("Usage: nativemods new <tier1|dual|content|overlay> <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
     }
 
     private static void PrintValidateUsage(TextWriter writer)
@@ -586,5 +1186,23 @@ public static class NativeModsCliApp
         writer.WriteLine("Usage: nativemods merge --stock <stockDir> --out <mergedCacheDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
     }
 
-    private sealed class CliUsageException(string message) : Exception(message);
+    private static void PrintBuildUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: nativemods build [modDir] [--configuration <Release|Debug>] [--output <dir>] [--skip-validate] [--json]");
+    }
+
+    private static void PrintPackUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: nativemods pack [modDir] [--out <dirOrZip>] [--compression <stored|deflate|brotli>] [--zip] [--no-bundle] [--skip-validate] [--json]");
+    }
+
+    private static void PrintDeployUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: nativemods deploy <modDirOrZip> --target <localExileRoot> [--stock <stockDir>] [--compression <stored|deflate|brotli>] [--allow-conflicts] [--allow-raw-access] [--no-merge] [--json]");
+    }
+
+    private static void PrintWatchUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: nativemods watch <modDir> --target <localExileRoot> [--stock <stockDir>] [--compression <stored|deflate|brotli>] [--debounce-ms <ms>] [--once] [--no-build] [--json]");
+    }
 }

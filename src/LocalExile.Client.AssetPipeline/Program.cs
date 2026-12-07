@@ -206,7 +206,7 @@ public static class Program
             foreach (JsonElement texEl in doc.RootElement.GetProperty("textures").EnumerateArray())
             {
                 string fmt = texEl.GetProperty("format").GetString() ?? string.Empty;
-                if (fmt is not ("DXT1" or "BC1" or "DXT5" or "BC7" or "Uncompressed"))
+                if (fmt is not ("DXT1" or "BC1" or "DXT5" or "BC3" or "BC4" or "BC5" or "BC7" or "Uncompressed"))
                 {
                     throw new InvalidDataException($"Invalid PoE 3.29 .mat texture format '{fmt}' in '{matFile}'.");
                 }
@@ -455,9 +455,16 @@ public static class Program
         PoeDdsFormat fmt = fmtStr switch
         {
             "bc1" or "dxt1" => PoeDdsFormat.Bc1,
+            "bc1-srgb" or "dxt1-srgb" => PoeDdsFormat.Bc1Srgb,
             "bc3" or "dxt5" => PoeDdsFormat.Bc3,
+            "bc3-srgb" or "dxt5-srgb" => PoeDdsFormat.Bc3Srgb,
+            "bc4" => PoeDdsFormat.Bc4,
+            "bc5" => PoeDdsFormat.Bc5,
+            "bc7" => PoeDdsFormat.Bc7,
+            "bc7-srgb" => PoeDdsFormat.Bc7Srgb,
             "rgba8" or "rgba" => PoeDdsFormat.Rgba8,
-            _ => throw new ArgumentException($"Unsupported DDS format '{fmtStr}' (use bc1|bc3|rgba8)."),
+            "rgba8-srgb" or "rgba-srgb" => PoeDdsFormat.Rgba8Srgb,
+            _ => throw new ArgumentException($"Unsupported DDS format '{fmtStr}' (use bc1|bc1-srgb|bc3|bc3-srgb|bc4|bc5|bc7|bc7-srgb|rgba8|rgba8-srgb)."),
         };
 
         DdsOutput dds = DdsTextureConverter.ConvertImageFile(input, fmt);

@@ -13,14 +13,32 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 22 live-verified appendable registry tables must be present in the bundled schema
-        Assert.Equal(22, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        // All 31 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0)
+        // must be present in the bundled schema with zero compiled enum caps.
+        Assert.Equal(31, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
             Assert.True(schema.TryGetTable(tableName, out Dat64TableSchema? tbl), $"Missing schema for appendable table '{tableName}'.");
             Assert.NotNull(tbl);
             Assert.True(tbl!.RowStride > 0);
         }
+
+        // Verified 3.29.3d exact strides (including the 9 newly audited pure-data tables)
+        Assert.Equal(28, schema.GetRequiredTable("Tags").RowStride);
+        Assert.Equal(20, schema.GetRequiredTable("FlavourText").RowStride);
+        Assert.Equal(33, schema.GetRequiredTable("SoundEffects").RowStride);
+        Assert.Equal(83, schema.GetRequiredTable("UniqueStashLayout").RowStride);
+        Assert.Equal(131, schema.GetRequiredTable("ItemVisualEffect").RowStride);
+        Assert.Equal(18, schema.GetRequiredTable("DivinationCardStashTabLayout").RowStride);
+        Assert.Equal(112, schema.GetRequiredTable("HarvestCraftOptions").RowStride);
+        Assert.Equal(53, schema.GetRequiredTable("UniqueStashTypes").RowStride);
+        Assert.Equal(16, schema.GetRequiredTable("DropEffects").RowStride);
+
+        // Closed/unsafe/PoE2-only tables MUST NEVER be appendable
+        Assert.DoesNotContain("Stats", Dat64SchemaRegistry.AppendableRegistryTables);
+        Assert.DoesNotContain("ItemClasses", Dat64SchemaRegistry.AppendableRegistryTables);
+        Assert.DoesNotContain("WorldAreas", Dat64SchemaRegistry.AppendableRegistryTables);
+        Assert.DoesNotContain("CraftableModTypes", Dat64SchemaRegistry.AppendableRegistryTables);
 
         // Verified 3.29.3d exact strides
         Assert.Equal(374, schema.GetRequiredTable("BaseItemTypes").RowStride);

@@ -39,7 +39,8 @@ public sealed record PoeSmdAssetBundle(
     string SmVirtualPath,
     string AstVirtualPath,
     string AmdVirtualPath,
-    string? AoVirtualPath);
+    string? AoVirtualPath,
+    IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null);
 
 /// <summary>
 /// Converts a rigged glTF 2.0 <c>.glb</c> scene (<c>JOINTS_0</c>, <c>WEIGHTS_0</c>, <c>skins</c>, <c>animations</c>)
@@ -87,6 +88,7 @@ public static class GlbToSmdConverter
         var albedoPaths = new List<string>();
         var baseColorImageIndices = new List<int?>();
         var isAlphaBlends = new List<bool>();
+        var materialBindings = new List<PoeMaterialTextureBinding>();
         var usedShapeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
@@ -158,20 +160,61 @@ public static class GlbToSmdConverter
             uint emittedIndices = (uint)allIndices.Count - firstIndex;
             shapes.Add(new PoeShapeRange(shapeName, firstIndex, emittedIndices));
 
-            string texSuffix = isAlphaBlend ? "rgba" : "dxt1";
-            string formatLabel = isAlphaBlend ? "Uncompressed" : "DXT1";
+            bool isAlphaMask = string.Equals(mat.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase);
+            bool needsAlphaChannel = isAlphaBlend || isAlphaMask;
+            string texSuffix = needsAlphaChannel ? "rgba" : "dxt1";
+            string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
             string albedoPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}.mat";
+            string normalPath = (mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue)
+                ? $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_normal.dds"
+                : flatNormalPath;
+            string? mrPath = mat.MetallicRoughnessImageIndex.HasValue
+                ? $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_mr.dds"
+                : null;
+            string? occPath = mat.OcclusionImageIndex.HasValue
+                ? $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_ao.dds"
+                : null;
+            string? emissivePath = mat.EmissiveImageIndex.HasValue
+                ? $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_emissive.dds"
+                : null;
 
             if (!files.ContainsKey(matPath))
             {
-                files[matPath] = PoeMeshHelpers.BuildMatJson(albedoPath, flatNormalPath, formatLabel, isAlphaBlend);
+                PoePbrMaterialSpec matSpec = PoePbrMaterialSpec.FromGlbMaterial(
+                    mat,
+                    albedoPath,
+                    normalPath,
+                    formatLabel,
+                    metallicRoughnessPath: mrPath,
+                    occlusionPath: occPath,
+                    emissivePath: emissivePath);
+                files[matPath] = PoeMeshHelpers.BuildMatJson(matSpec);
             }
 
             albedoPaths.Add(albedoPath);
             materialPaths.Add(matPath);
             baseColorImageIndices.Add(mat.BaseColorImageIndex);
             isAlphaBlends.Add(isAlphaBlend);
+            materialBindings.Add(new PoeMaterialTextureBinding(
+                matPath,
+                albedoPath,
+                normalPath,
+                mrPath,
+                occPath,
+                emissivePath,
+                mat.BaseColorImageIndex,
+                mat.NormalImageIndex,
+                mat.MetallicRoughnessImageIndex,
+                mat.OcclusionImageIndex,
+                mat.EmissiveImageIndex,
+                mat.AlphaMode,
+                mat.AlphaCutoff,
+                mat.NormalScale,
+                mat.MetallicFactor,
+                mat.RoughnessFactor,
+                mat.OcclusionStrength,
+                mat.EmissiveFactor));
         }
 
         PoeBounds bounds = PoeBounds.Compute([.. allVertices]);
@@ -213,7 +256,8 @@ public static class GlbToSmdConverter
             smPath,
             astPath,
             amdPath,
-            aoPath);
+            aoPath,
+            materialBindings);
     }
 
     /// <summary>

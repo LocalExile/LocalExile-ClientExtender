@@ -49,6 +49,71 @@ public sealed class RgbaImage
         CreateSolid(width, height, 128, 128, 255, 212);
 
     /// <summary>
+    /// Packs glTF 2.0 PBR maps into a PoE 3.29 <c>NormalGlossAO_TEX</c> texture (<c>R=NormalX</c>, <c>G=NormalY</c>,
+    /// <c>B=AmbientOcclusion</c>, <c>A=Roughness</c> for <c>UseRoughness=true</c>). Any omitted map defaults cleanly
+    /// (flat normal <c>(128,128)</c>, full AO <c>255</c>, or <paramref name="roughnessFactor"/>).
+    /// </summary>
+    public static RgbaImage PackNormalRoughnessAo(
+        RgbaImage? normalMap,
+        RgbaImage? metallicRoughnessMap = null,
+        RgbaImage? occlusionMap = null,
+        float roughnessFactor = 0.83f,
+        float normalScale = 1f,
+        float occlusionStrength = 1f)
+    {
+        int width = Math.Max(1, Math.Max(normalMap?.Width ?? 0, Math.Max(metallicRoughnessMap?.Width ?? 0, occlusionMap?.Width ?? 0)));
+        int height = Math.Max(1, Math.Max(normalMap?.Height ?? 0, Math.Max(metallicRoughnessMap?.Height ?? 0, occlusionMap?.Height ?? 0)));
+        if (normalMap is null && metallicRoughnessMap is null && occlusionMap is null)
+        {
+            width = 64;
+            height = 64;
+        }
+
+        RgbaImage? nResized = normalMap is not null && (normalMap.Width != width || normalMap.Height != height)
+            ? normalMap.ResizeBilinear(width, height)
+            : normalMap;
+        RgbaImage? mrResized = metallicRoughnessMap is not null && (metallicRoughnessMap.Width != width || metallicRoughnessMap.Height != height)
+            ? metallicRoughnessMap.ResizeBilinear(width, height)
+            : metallicRoughnessMap;
+        RgbaImage? aoResized = occlusionMap is not null && (occlusionMap.Width != width || occlusionMap.Height != height)
+            ? occlusionMap.ResizeBilinear(width, height)
+            : occlusionMap;
+
+        byte[] dst = new byte[checked(width * height * 4)];
+        float clampedRoughFactor = Math.Clamp(roughnessFactor, 0f, 1f);
+        float clampedOccStrength = Math.Clamp(occlusionStrength, 0f, 1f);
+
+        for (int i = 0; i < dst.Length; i += 4)
+        {
+            byte nx = 128;
+            byte ny = 128;
+            if (nResized is not null)
+            {
+                float sx = ((nResized.Pixels[i] / 127.5f) - 1f) * normalScale;
+                float sy = ((nResized.Pixels[i + 1] / 127.5f) - 1f) * normalScale;
+                nx = (byte)Math.Clamp((int)MathF.Round(((sx * 0.5f) + 0.5f) * 255f), 0, 255);
+                ny = (byte)Math.Clamp((int)MathF.Round(((sy * 0.5f) + 0.5f) * 255f), 0, 255);
+            }
+
+            // glTF 2.0 occlusion is in the R channel; lerp(1.0, occ, strength)
+            float aoVal = aoResized is not null ? (aoResized.Pixels[i] / 255f) : 1f;
+            float finalAo = 1f + (clampedOccStrength * (aoVal - 1f));
+            byte aoByte = (byte)Math.Clamp((int)MathF.Round(finalAo * 255f), 0, 255);
+
+            // glTF 2.0 metallicRoughness stores roughness in the G channel
+            float roughSample = mrResized is not null ? (mrResized.Pixels[i + 1] / 255f) : 1f;
+            byte roughByte = (byte)Math.Clamp((int)MathF.Round(roughSample * clampedRoughFactor * 255f), 0, 255);
+
+            dst[i] = nx;
+            dst[i + 1] = ny;
+            dst[i + 2] = aoByte;
+            dst[i + 3] = roughByte;
+        }
+
+        return new RgbaImage(width, height, dst);
+    }
+
+    /// <summary>
     /// Generates a full box-filtered mipmap chain from mip 0 down to 1x1.
     /// </summary>
     public IReadOnlyList<RgbaImage> GenerateMipChain()
@@ -415,9 +480,10 @@ public sealed class RgbaImage
     }
 
     /// <summary>
-    /// Decodes a JPEG, PNG, or other ImageMagick-supported image file into an <see cref="RgbaImage"/> using <c>magick</c>.
+    /// Decodes a PNG, BMP, TGA, or DDS image file natively in pure C# (falling back to ImageMagick <c>magick</c>
+    /// only for external formats such as JPEG or WebP), with optional resizing.
     /// </summary>
-    public static RgbaImage DecodeWithImageMagick(string imagePath, int? resizeWidth = null, int? resizeHeight = null)
+    public static RgbaImage DecodeFile(string imagePath, int? resizeWidth = null, int? resizeHeight = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(imagePath);
         if (!File.Exists(imagePath))
@@ -425,6 +491,82 @@ public sealed class RgbaImage
             throw new FileNotFoundException($"Source image not found: '{imagePath}'.", imagePath);
         }
 
+        byte[] raw = File.ReadAllBytes(imagePath);
+        string ext = Path.GetExtension(imagePath);
+        if (PureImageCodec.TryDecode(raw, ext, out RgbaImage? decoded) && decoded is not null)
+        {
+            return ApplyOptionalResize(decoded, resizeWidth, resizeHeight);
+        }
+
+        return DecodeViaImageMagickFallback(imagePath, resizeWidth, resizeHeight);
+    }
+
+    /// <summary>
+    /// Decodes PNG, BMP, TGA, or DDS bytes natively in pure C# (falling back to ImageMagick <c>magick</c>
+    /// only for external formats such as JPEG or WebP), with optional resizing.
+    /// </summary>
+    public static RgbaImage DecodeBytes(
+        ReadOnlySpan<byte> imageBytes,
+        string? fileExtension = null,
+        int? resizeWidth = null,
+        int? resizeHeight = null)
+    {
+        if (PureImageCodec.TryDecode(imageBytes, fileExtension, out RgbaImage? decoded) && decoded is not null)
+        {
+            return ApplyOptionalResize(decoded, resizeWidth, resizeHeight);
+        }
+
+        string safeExt = string.IsNullOrWhiteSpace(fileExtension) ? ".bin" : fileExtension;
+        string tempFile = Path.Combine(Path.GetTempPath(), $"le_img_{Guid.NewGuid():N}{safeExt}");
+        try
+        {
+            File.WriteAllBytes(tempFile, imageBytes.ToArray());
+            return DecodeViaImageMagickFallback(tempFile, resizeWidth, resizeHeight);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Decodes an image file into an <see cref="RgbaImage"/>. Uses built-in pure-C# decoders for PNG, BMP, TGA, and DDS
+    /// without invoking <c>magick</c>; falls back to <c>magick</c> only for unsupported external formats (e.g. JPEG/WebP).
+    /// </summary>
+    public static RgbaImage DecodeWithImageMagick(string imagePath, int? resizeWidth = null, int? resizeHeight = null) =>
+        DecodeFile(imagePath, resizeWidth, resizeHeight);
+
+    /// <summary>
+    /// Decodes image bytes into an <see cref="RgbaImage"/>. Uses built-in pure-C# decoders for PNG, BMP, TGA, and DDS
+    /// without invoking <c>magick</c>; falls back to <c>magick</c> only for unsupported external formats (e.g. JPEG/WebP).
+    /// </summary>
+    public static RgbaImage DecodeBytesWithImageMagick(ReadOnlySpan<byte> imageBytes, string fileExtension, int? resizeWidth = null, int? resizeHeight = null) =>
+        DecodeBytes(imageBytes, fileExtension, resizeWidth, resizeHeight);
+
+    private static RgbaImage ApplyOptionalResize(RgbaImage image, int? resizeWidth, int? resizeHeight)
+    {
+        if (!resizeWidth.HasValue && !resizeHeight.HasValue)
+        {
+            return image;
+        }
+
+        int targetW = resizeWidth ?? image.Width;
+        int targetH = resizeHeight ?? image.Height;
+        if (targetW == image.Width && targetH == image.Height)
+        {
+            return image;
+        }
+
+        return (targetW <= image.Width && targetH <= image.Height)
+            ? image.ResizePremultipliedArea(targetW, targetH)
+            : image.ResizeBilinear(targetW, targetH);
+    }
+
+    private static RgbaImage DecodeViaImageMagickFallback(string imagePath, int? resizeWidth, int? resizeHeight)
+    {
         string dimsOutput = RunProcessCaptureStdout("magick", ["identify", "-format", "%w %h", imagePath]).Trim();
         string[] parts = dimsOutput.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2 || !int.TryParse(parts[0], out int srcW) || !int.TryParse(parts[1], out int srcH))
@@ -448,23 +590,6 @@ public sealed class RgbaImage
 
         byte[] raw = RunProcessCaptureBytes("magick", args);
         return new RgbaImage(width, height, raw);
-    }
-
-    public static RgbaImage DecodeBytesWithImageMagick(ReadOnlySpan<byte> imageBytes, string fileExtension, int? resizeWidth = null, int? resizeHeight = null)
-    {
-        string tempFile = Path.Combine(Path.GetTempPath(), $"le_img_{Guid.NewGuid():N}{fileExtension}");
-        try
-        {
-            File.WriteAllBytes(tempFile, imageBytes.ToArray());
-            return DecodeWithImageMagick(tempFile, resizeWidth, resizeHeight);
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                File.Delete(tempFile);
-            }
-        }
     }
 
     private static string RunProcessCaptureStdout(string fileName, IReadOnlyList<string> arguments)
