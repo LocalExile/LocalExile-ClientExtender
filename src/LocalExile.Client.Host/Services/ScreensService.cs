@@ -240,7 +240,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         public ScreenSlot Slot { get; }
         public string Id { get; }
         public string VirtualUiPath { get; }
-        public SlotAttachmentOptions Options { get; }
+        public SlotAttachmentOptions Options { get; internal set; }
         public long Sequence { get; }
         public nint RawParentHandle { get; }
         public float RawX { get; }
@@ -254,6 +254,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         public IUiControl? Control { get; internal set; }
         public UiRect ComputedRect { get; internal set; }
         internal nint MountedParentHandle { get; set; }
+        internal nint MountedInGameUiHandle { get; set; }
         internal string? MountedWindowId { get; set; }
         internal IDisposable? TooltipBinding { get; set; }
 
@@ -610,6 +611,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             generatedOverlay: null,
             onDispose: () => RemoveSlotAttachment(attachment!));
 
+        SyncInGameUiHandle();
         attachment.AttachedInGame = _currentPreGameScreen == PreGameScreen.InGame || _lastInGameUiHandle != nint.Zero;
 
         lock (_gate)
@@ -672,12 +674,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
 
         // Detect InGameUI pointer rebuild across zone transitions (InGameState::Leave -> Enter).
-        nint inGameUi = _bridge.GetInGameUiHandle();
-        if (inGameUi != _lastInGameUiHandle)
-        {
-            _lastInGameUiHandle = inGameUi;
-            InvalidateInGameAttachments();
-        }
+        SyncInGameUiHandle();
 
         GamePanel nextPanels = _bridge.GetActivePanels();
         if (nextPanels != _activePanels)
@@ -894,6 +891,11 @@ public sealed class ScreensService : IScreensService, IDisposable
             return;
         }
 
+        if (slot is not (ScreenSlot.CreateCharacterBar or ScreenSlot.LeagueCardModes))
+        {
+            SyncInGameUiHandle();
+        }
+
         nint targetParent = ResolveSlotParentHandle(slot);
         if (targetParent == nint.Zero)
         {
@@ -1004,6 +1006,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.Control = win;
         attachment.ComputedRect = rect;
         attachment.MountedParentHandle = parentHandle;
+        attachment.MountedInGameUiHandle = _bridge.GetInGameUiHandle();
         attachment.MountedWindowId = winId;
         attachment.IsAttached = true;
         attachment.RaiseMounted(win);
@@ -1036,6 +1039,7 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         attachment.Control = null;
         attachment.MountedParentHandle = nint.Zero;
+        attachment.MountedInGameUiHandle = nint.Zero;
         attachment.MountedWindowId = null;
         attachment.IsAttached = false;
         if (wasAttached)
@@ -1051,6 +1055,36 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             ClearNativeHandlesRecursive(child);
         }
+    }
+
+    private void SyncInGameUiHandle()
+    {
+        nint inGameUi = _bridge.GetInGameUiHandle();
+        if (inGameUi != _lastInGameUiHandle)
+        {
+            _lastInGameUiHandle = inGameUi;
+            InvalidateInGameAttachments(inGameUi);
+        }
+    }
+
+    internal void UpdateSlotSize(ISlotAttachment attachment, float width, float height)
+    {
+        if (attachment is not ManagedSlotAttachment managed || managed.IsRawAttachment)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (!_slotAttachments.Contains(managed))
+            {
+                return;
+            }
+
+            managed.Options = managed.Options with { Width = width, Height = height };
+        }
+
+        SyncSlotAttachments(managed.Slot, forceRelayout: true);
     }
 
     private void DetachSlot(ScreenSlot slot)
@@ -1070,7 +1104,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
     }
 
-    private void InvalidateInGameAttachments()
+    private void InvalidateInGameAttachments(nint currentInGameUi)
     {
         ManagedSlotAttachment[] items;
         lock (_gate)
@@ -1082,10 +1116,19 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         foreach (ManagedSlotAttachment item in items)
         {
-            if (item.IsAttached)
+            if (!item.IsAttached)
             {
-                UnmountAttachment(item, destroyNative: false);
+                continue;
             }
+
+            // Never orphan a control that is already mounted onto the currently live InGameUI tree.
+            if (currentInGameUi != nint.Zero &&
+                (item.MountedParentHandle == currentInGameUi || item.MountedInGameUiHandle == currentInGameUi))
+            {
+                continue;
+            }
+
+            UnmountAttachment(item, destroyNative: false);
         }
     }
 
@@ -1099,7 +1142,21 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         if (attachment.IsAttached)
         {
-            UnmountAttachment(attachment, destroyNative: true);
+            bool isInGameAttachment =
+                (!attachment.IsRawAttachment && attachment.Slot is not (ScreenSlot.CreateCharacterBar or ScreenSlot.LeagueCardModes))
+                || (attachment.IsRawAttachment && attachment.AttachedInGame);
+            bool destroyNative = true;
+            if (isInGameAttachment && attachment.MountedInGameUiHandle != nint.Zero)
+            {
+                nint currentInGameUi = _bridge.GetInGameUiHandle();
+                if (currentInGameUi != attachment.MountedInGameUiHandle)
+                {
+                    // Native InGameUI tree was already torn down by InGameState::Leave — never double-free.
+                    destroyNative = false;
+                }
+            }
+
+            UnmountAttachment(attachment, destroyNative);
         }
 
         if (removed && !attachment.IsRawAttachment)

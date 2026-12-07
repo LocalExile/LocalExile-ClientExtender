@@ -1379,4 +1379,98 @@ public sealed class Phase6PlatformAndDx160Tests
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void ScreensService_PreTickHudTopRightMount_DoesNotDoubleMountOrUseAfterFreeAcrossZonesAndDisconnect()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+
+        // 1. Mod registers a HudTopRight button at Login screen before InGameUI exists (like LootTools).
+        int btnMounted = 0;
+        int btnUnmounted = 0;
+        using ISlotAttachment hudBtn = host.Screens.RegisterSlotButton(
+            ScreenSlot.HudTopRight,
+            "loot_magnet",
+            "Magnet",
+            () => { });
+        hudBtn.Mounted += _ => btnMounted++;
+        hudBtn.Unmounted += () => btnUnmounted++;
+        Assert.False(hudBtn.IsAttached);
+
+        // 2. Native engine creates InGameUI #1; BEFORE ScreensService.Tick() runs, an engine callback
+        //    (e.g. ItemFilterLoaded) calls Toasts.Show(), which triggers RegisterSlot -> SyncSlotAttachments(HudTopRight).
+        var hud1 = bridge.RegisterSimulatedStockControl("InGameUI_1");
+        bridge.SimulatedPreGameScreen = PreGameScreen.InGame;
+        bridge.SimulatedInGameUiHandle = hud1.Handle;
+        bridge.SetSimulatedPanelHandle(GamePanel.Hud, hud1.Handle);
+
+        host.Toasts.Show("Item Filter", "Loaded filter", ToastSeverity.Info, TimeSpan.FromSeconds(30));
+
+        Assert.True(hudBtn.IsAttached);
+        Assert.NotNull(host.Toasts.OverlayControl);
+        Assert.Equal(1, btnMounted);
+        Assert.Equal(0, btnUnmounted);
+        nint btnHandle1 = hudBtn.Control!.NativeHandle;
+        nint toastHandle1 = host.Toasts.OverlayControl!.NativeHandle;
+        Assert.Equal(2, bridge.GetNativeUiChildren(hud1.Handle).Count);
+
+        // 3. First ScreensService.Tick() after world entry MUST NOT invalidate or double-mount live hud1 controls!
+        host.TickFrame();
+
+        Assert.True(hudBtn.IsAttached);
+        Assert.Equal(1, btnMounted);
+        Assert.Equal(0, btnUnmounted);
+        Assert.Equal(btnHandle1, hudBtn.Control!.NativeHandle);
+        Assert.Equal(toastHandle1, host.Toasts.OverlayControl!.NativeHandle);
+        Assert.Equal(2, bridge.GetNativeUiChildren(hud1.Handle).Count);
+
+        // 4. Showing a second toast resizes the existing HudTopRight toast slot in place without destroying/reloading it.
+        host.Toasts.Show("Loot Tools", "Second toast", ToastSeverity.Success, TimeSpan.FromSeconds(30));
+        Assert.Equal(toastHandle1, host.Toasts.OverlayControl!.NativeHandle);
+        Assert.Equal(2, bridge.GetNativeUiChildren(hud1.Handle).Count);
+        Assert.DoesNotContain(toastHandle1, bridge.DestroyedNativeUiHandles);
+
+        // 5. Zone transition (hud1 -> hud2): callback triggers SyncSlotAttachments BEFORE Tick().
+        //    Old hud1 controls must be invalidated with destroyNative:false (no UAF), and hud2 mounted ONCE.
+        var hud2 = bridge.RegisterSimulatedStockControl("InGameUI_2");
+        bridge.SimulatedInGameUiHandle = hud2.Handle;
+        bridge.SetSimulatedPanelHandle(GamePanel.Hud, hud2.Handle);
+
+        host.Toasts.Show("Zone B", "Entered new zone", ToastSeverity.Info, TimeSpan.FromSeconds(30));
+
+        Assert.True(hudBtn.IsAttached);
+        Assert.Equal(2, btnMounted);
+        Assert.Equal(1, btnUnmounted);
+        nint btnHandle2 = hudBtn.Control!.NativeHandle;
+        nint toastHandle2 = host.Toasts.OverlayControl!.NativeHandle;
+        Assert.NotEqual(btnHandle1, btnHandle2);
+        Assert.NotEqual(toastHandle1, toastHandle2);
+        Assert.DoesNotContain(btnHandle1, bridge.DestroyedNativeUiHandles);
+        Assert.DoesNotContain(toastHandle1, bridge.DestroyedNativeUiHandles);
+        Assert.Equal(2, bridge.GetNativeUiChildren(hud2.Handle).Count);
+
+        // Subsequent TickFrame on hud2 must keep the exact same mounted controls without remounting.
+        host.TickFrame();
+        Assert.Equal(2, btnMounted);
+        Assert.Equal(1, btnUnmounted);
+        Assert.Equal(btnHandle2, hudBtn.Control!.NativeHandle);
+        Assert.Equal(toastHandle2, host.Toasts.OverlayControl!.NativeHandle);
+        Assert.Equal(2, bridge.GetNativeUiChildren(hud2.Handle).Count);
+
+        // 6. Logout tears down InGameUI (handle -> 0) and fires Disconnect BEFORE Tick().
+        //    Toast teardown must NOT call native destroy on already-freed hud2 control.
+        bridge.SimulatedPreGameScreen = PreGameScreen.Login;
+        bridge.SimulatedInGameUiHandle = nint.Zero;
+        bridge.SetSimulatedPanelHandle(GamePanel.Hud, nint.Zero);
+
+        host.NotifyDisconnected("logout");
+        Assert.Null(host.Toasts.OverlayControl);
+        Assert.DoesNotContain(toastHandle2, bridge.DestroyedNativeUiHandles);
+
+        host.TickFrame();
+        Assert.False(hudBtn.IsAttached);
+        Assert.Equal(2, btnUnmounted);
+        Assert.DoesNotContain(btnHandle2, bridge.DestroyedNativeUiHandles);
+    }
 }

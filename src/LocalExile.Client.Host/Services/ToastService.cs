@@ -307,15 +307,19 @@ public sealed class ToastService : IToastService, IDisposable
             return;
         }
 
-        if (_slotAttachment is null || MathF.Abs(_mountedSlotHeight - desiredHeight) > 0.5f)
+        if (_slotAttachment is null)
         {
-            _slotAttachment?.Dispose();
             _slotAttachment = _screens.RegisterSlot(
                 ScreenSlot.HudTopRight,
                 "nativemods_toasts",
                 OverlayVirtualPath,
                 new SlotAttachmentOptions(Order: -100, Width: 360f, Height: desiredHeight, Spacing: 8f));
             _mountedSlotHeight = desiredHeight;
+        }
+        else if (MathF.Abs(_mountedSlotHeight - desiredHeight) > 0.5f)
+        {
+            _mountedSlotHeight = desiredHeight;
+            _screens.UpdateSlotSize(_slotAttachment, 360f, desiredHeight);
         }
 
         if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))

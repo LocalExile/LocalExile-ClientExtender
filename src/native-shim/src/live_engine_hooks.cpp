@@ -1808,37 +1808,51 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
     {
         std::lock_guard<std::mutex> lock(g_ui_windows_mutex);
         if (root != nullptr && g_ui_windows_root != root) {
-            // A new UI root (an area change, the game rebuilding its screens): windows loaded under the old root are
-            // reloaded fresh. Button and checkbox handlers stay, or every live button would fall silent as soon as any
-            // window was made (a toast after an area change stopped all of a mod's buttons); subscribing checks that a
-            // kept one is still in its control's event list. Text box handlers are found by address alone, so they go.
+            // A new UI root (an area change, or a transient unparented Control::Load during area load):
+            // prune dead/other-parent entries, but KEEP entries that are still live children of `parent_control`
+            // so a transient `g_captured_ui_root` flicker never causes the same `.ui` file to be double-loaded
+            // onto the same live parent. Button and checkbox handlers stay (subscribing checks whether a kept
+            // one is still in its control's event list). Text box handlers are keyed by address alone, so clear
+            // them only when no cached windows remain live on `parent_control`.
             g_ui_windows_root = root;
-            g_ui_loaded_windows.clear();
-            std::lock_guard<std::mutex> hlock(g_ui_handlers_mutex);
-            for (auto* slots : {&g_ui_tb_changed_slots, &g_ui_tb_submitted_slots}) {
-                for (auto& [control, rec] : *slots) {
-                    if (rec) {
-                        rec->cb = nullptr;
-                        rec->user_data = nullptr;
-                        g_ui_token_map.erase(rec->token);
+            bool kept_parent_entry = false;
+            for (auto it = g_ui_loaded_windows.begin(); it != g_ui_loaded_windows.end();) {
+                if (it->first.parent == parent_control &&
+                    it->second != nullptr &&
+                    is_control_in_parent_children(build_id_, parent_control, it->second) &&
+                    is_ptr_readable(it->second, 0x200)) {
+                    kept_parent_entry = true;
+                    ++it;
+                } else {
+                    it = g_ui_loaded_windows.erase(it);
+                }
+            }
+            if (!kept_parent_entry) {
+                std::lock_guard<std::mutex> hlock(g_ui_handlers_mutex);
+                for (auto* slots : {&g_ui_tb_changed_slots, &g_ui_tb_submitted_slots}) {
+                    for (auto& [control, rec] : *slots) {
+                        if (rec) {
+                            rec->cb = nullptr;
+                            rec->user_data = nullptr;
+                            g_ui_token_map.erase(rec->token);
+                        }
                     }
+                    slots->clear();
                 }
-                slots->clear();
             }
-        } else {
-            auto it = g_ui_loaded_windows.find(cache_key);
-            if (it != g_ui_loaded_windows.end() && it->second != nullptr) {
-                if (is_control_in_parent_children(build_id_, parent_control, it->second) && is_ptr_readable(it->second, 0x200)) {
-                    *out_control = it->second;
-                    (void)ui_set_visible(it->second, 1);
-                    logger_logf("INFO", "[UI] Reused existing native window '%s' (parent=%p, control=%p)",
-                                virtual_path_utf8, parent_control, it->second);
-                    return NM_OK;
-                }
-                logger_logf("INFO", "[UI] Cached native window '%s' (%p) no longer attached to parent %p; reloading fresh",
-                            virtual_path_utf8, it->second, parent_control);
-                g_ui_loaded_windows.erase(it);
+        }
+        auto it = g_ui_loaded_windows.find(cache_key);
+        if (it != g_ui_loaded_windows.end() && it->second != nullptr) {
+            if (is_control_in_parent_children(build_id_, parent_control, it->second) && is_ptr_readable(it->second, 0x200)) {
+                *out_control = it->second;
+                (void)ui_set_visible(it->second, 1);
+                logger_logf("INFO", "[UI] Reused existing native window '%s' (parent=%p, control=%p)",
+                            virtual_path_utf8, parent_control, it->second);
+                return NM_OK;
             }
+            logger_logf("INFO", "[UI] Cached native window '%s' (%p) no longer attached to parent %p; reloading fresh",
+                        virtual_path_utf8, it->second, parent_control);
+            g_ui_loaded_windows.erase(it);
         }
     }
 
