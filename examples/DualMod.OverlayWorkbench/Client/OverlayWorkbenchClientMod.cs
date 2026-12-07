@@ -164,12 +164,7 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
         OverlayState st = _context.Game.Overlay.GetState();
         float ms = st.FrameMs > 0.05f ? st.FrameMs : Math.Clamp(deltaSeconds * 1000f, 1f, 66.7f);
         _lastFrameMs = ms;
-        PushRingSample(_frameMsRing, ms);
-        PushRingSample(_dpsRing, _lastDps);
-        if (_sampleCount < TelemetryCapacity)
-        {
-            _sampleCount++;
-        }
+        PushPairedSample(ms, _lastDps);
     }
 
     /// <inheritdoc/>
@@ -260,11 +255,7 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
         foreach (WorkbenchDpsSample sample in response.Samples)
         {
             _lastDps = sample.Dps;
-            PushRingSample(_dpsRing, sample.Dps);
-            if (_sampleCount < TelemetryCapacity)
-            {
-                _sampleCount++;
-            }
+            PushPairedSample(_lastFrameMs, sample.Dps);
         }
 
         if (response.Pins.Count > 0)
@@ -281,13 +272,18 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
 
     private void DrawWorldMarkers(IOverlayDraw ui)
     {
-        if (_unloading || _context is null || !_showWorldMarkers)
+        if (_unloading || _context is null)
         {
             return;
         }
 
-        // Register F9 passthrough toggle cleanly (aggregated per renderer in LECE 1.6.0).
+        // Always register F9 passthrough toggle (even when markers are OFF) so F9 can toggle back ON!
         ui.SetPassthroughHotkeys([WorkbenchProtocol.ToggleMarkersVirtualKey]);
+
+        if (!_showWorldMarkers)
+        {
+            return;
+        }
 
         ICameraService camera = _context.Game.Camera;
         uint tintAbgr = PackColor(_tintR, _tintG, _tintB, _tintA);
@@ -495,8 +491,8 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
         ui.InputText("##pin_filter", ref _filterQuery, hint: "Filter pins by label...");
 
         List<WorkbenchWorldPin> visiblePins = string.IsNullOrWhiteSpace(_filterQuery)
-            ? _pins
-            : _pins.Where(p => p.Label.Contains(_filterQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+            ? [.. _pins]
+            : [.. _pins.Where(p => p.Label.Contains(_filterQuery, StringComparison.OrdinalIgnoreCase))];
 
         ui.BeginTable(
             "wb_pins_table",
@@ -517,7 +513,14 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
             _activeSortColumn = sortSpecs.Specs[0].ColumnIndex;
             _activeSortDir = sortSpecs.Specs[0].Direction;
             ApplySort();
+            visiblePins = string.IsNullOrWhiteSpace(_filterQuery)
+                ? [.. _pins]
+                : [.. _pins.Where(p => p.Label.Contains(_filterQuery, StringComparison.OrdinalIgnoreCase))];
         }
+
+        uint? pendingRemovePinId = null;
+        string? pendingRemoveLabel = null;
+        (uint SrcId, uint DstId)? pendingReorder = null;
 
         OverlayListClipperRange range = ui.BeginListClipper("wb_pins_clip", visiblePins.Count, itemHeight: 22f);
         Span<byte> dndBytes = stackalloc byte[4];
@@ -547,7 +550,7 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
                 _lastContextAction = $"Focused #{pin.PinId} ({pin.Label})";
             }
 
-            // Drag-and-drop pin reordering
+            // Drag-and-drop pin reordering (deferred until after iteration so visiblePins/_pins stay intact)
             ui.BeginDragDropSource();
             BinaryPrimitives.WriteUInt32LittleEndian(dndBytes, pin.PinId);
             ui.SetDragDropPayload("WB_PIN", dndBytes);
@@ -558,12 +561,12 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
             if (ui.AcceptDragDropPayload("WB_PIN", out byte[]? dropped) && dropped is { Length: >= 4 })
             {
                 uint srcId = BinaryPrimitives.ReadUInt32LittleEndian(dropped);
-                ReorderPinBefore(srcId, pin.PinId);
+                pendingReorder = (srcId, pin.PinId);
             }
 
             ui.EndDragDropTarget();
 
-            // Right-click row context menu
+            // Right-click row context menu (deferred removal until after clipped loop)
             ui.BeginPopupContextItem("pin_ctx");
             if (ui.MenuItem($"Select {pin.Label}"))
             {
@@ -573,8 +576,8 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
 
             if (ui.MenuItem("Remove Pin"))
             {
-                _pins.RemoveAll(p => p.PinId == pin.PinId);
-                _lastContextAction = $"Removed {pin.Label}";
+                pendingRemovePinId = pin.PinId;
+                pendingRemoveLabel = pin.Label;
             }
 
             ui.EndPopup();
@@ -590,6 +593,17 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
 
         ui.EndListClipper();
         ui.EndTable();
+
+        if (pendingReorder.HasValue)
+        {
+            ReorderPinBefore(pendingReorder.Value.SrcId, pendingReorder.Value.DstId);
+        }
+
+        if (pendingRemovePinId.HasValue)
+        {
+            _pins.RemoveAll(p => p.PinId == pendingRemovePinId.Value);
+            _lastContextAction = $"Removed {pendingRemoveLabel}";
+        }
 
         // Window-level context menu
         ui.BeginPopupContextWindow("wb_win_ctx");
@@ -685,10 +699,21 @@ public sealed class OverlayWorkbenchClientMod : IClientMod
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    private static void PushRingSample(float[] ring, float value)
+    private void PushPairedSample(float frameMs, float dps)
     {
-        Array.Copy(ring, 1, ring, 0, ring.Length - 1);
-        ring[^1] = value;
+        if (_sampleCount < TelemetryCapacity)
+        {
+            _frameMsRing[_sampleCount] = frameMs;
+            _dpsRing[_sampleCount] = dps;
+            _sampleCount++;
+        }
+        else
+        {
+            Array.Copy(_frameMsRing, 1, _frameMsRing, 0, TelemetryCapacity - 1);
+            Array.Copy(_dpsRing, 1, _dpsRing, 0, TelemetryCapacity - 1);
+            _frameMsRing[^1] = frameMs;
+            _dpsRing[^1] = dps;
+        }
     }
 
     private static uint PackColor(float r, float g, float b, float a) =>

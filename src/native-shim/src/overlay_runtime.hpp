@@ -201,6 +201,7 @@ private:
     void apply_theme_and_scale(float scale, bool opaque_bg);
     bool materialize_font_in_atlas(RegisteredFont& rf);
     void rebuild_registered_fonts();
+    void sync_font_atlas_before_new_frame();
     void process_font_op_commit(uint32_t font_id, float size_px, uint8_t glyph_range, bool merge_mode, uint32_t custom_min, uint32_t custom_max);
     void process_font_op_file(uint32_t font_id, float size_px, uint8_t glyph_range, bool merge_mode, uint32_t custom_min, uint32_t custom_max, const std::string& utf8_path);
     void process_font_op_destroy(uint32_t font_id);
@@ -293,7 +294,9 @@ private:
     std::unordered_map<uint32_t, uint64_t>    clipper_ranges_;
     std::unordered_map<uint32_t, std::vector<uint8_t>> staging_font_chunks_;
     std::unordered_map<uint32_t, RegisteredFont>       registered_fonts_;
-    uint32_t                                  active_input_widget_id_ = 0;
+    std::vector<std::vector<uint8_t>>                  retired_font_bytes_;
+    bool                                               font_atlas_dirty_ = false;
+    uint32_t                                           active_input_widget_id_ = 0;
 
     // Reusable render-thread replay scratch buffers (avoid per-frame heap churn).
     std::string              replay_s1_;

@@ -1156,7 +1156,11 @@ bool OverlayRuntime::materialize_font_in_atlas(RegisteredFont& rf) {
         }
     }
 
-    const float sz = std::clamp(rf.size_pixels > 0.0f ? rf.size_pixels : 16.0f, 6.0f, 128.0f);
+    float sz = std::clamp(rf.size_pixels > 0.0f ? rf.size_pixels : 16.0f, 6.0f, 128.0f);
+    if (cfg.MergeMode && !io.Fonts->Fonts.empty() &&
+        (io.Fonts->Fonts.back()->Flags & ImFontFlags_ImplicitRefSize) != 0) {
+        sz = 0.0f;
+    }
     rf.font_ptr = io.Fonts->AddFontFromMemoryTTF(
         rf.ttf_bytes.data(),
         static_cast<int>(rf.ttf_bytes.size()),
@@ -1183,6 +1187,35 @@ void OverlayRuntime::rebuild_registered_fonts() {
     }
 }
 
+void OverlayRuntime::sync_font_atlas_before_new_frame() {
+    if (!imgui_ctx_) return;
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts->Locked) return;
+
+    if (font_atlas_dirty_) {
+        // Rebuild atlas cleanly before NewFrame() so no font is currently bound,
+        // MergeMode fonts never remove the host/default font, and retired TTF buffers
+        // stay alive until io.Fonts->Clear() drops every source pointer referencing them.
+        io.Fonts->Clear();
+        io.FontDefault = nullptr;
+
+        ImFontConfig font_cfg{};
+        font_cfg.PixelSnapH = true;
+        font_cfg.SizePixels = 13.0f;
+        io.Fonts->AddFontDefaultVector(&font_cfg);
+
+        for (auto& kv : registered_fonts_) {
+            kv.second.font_ptr = nullptr;
+        }
+        font_atlas_dirty_ = false;
+        rebuild_registered_fonts();
+        retired_font_bytes_.clear();
+        return;
+    }
+
+    rebuild_registered_fonts();
+}
+
 void OverlayRuntime::process_font_op_commit(
     uint32_t font_id,
     float size_px,
@@ -1199,9 +1232,10 @@ void OverlayRuntime::process_font_op_commit(
     if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) return;
 
     auto& existing = registered_fonts_[font_id];
-    if (existing.font_ptr != nullptr && imgui_ctx_ && !ImGui::GetIO().Fonts->Locked) {
-        ImGui::GetIO().Fonts->RemoveFont(existing.font_ptr);
-        existing.font_ptr = nullptr;
+    const bool replacing = existing.committed;
+    if (replacing && !existing.ttf_bytes.empty()) {
+        // Retain old font bytes until sync_font_atlas_before_new_frame() clears io.Fonts.
+        retired_font_bytes_.push_back(std::move(existing.ttf_bytes));
     }
     existing.ttf_bytes = std::move(bytes);
     existing.size_pixels = std::clamp(size_px > 0.0f ? size_px : 16.0f, 6.0f, 128.0f);
@@ -1215,7 +1249,14 @@ void OverlayRuntime::process_font_op_commit(
         existing.custom_ranges[0] = existing.custom_ranges[1] = existing.custom_ranges[2] = 0u;
     }
     existing.committed = true;
-    materialize_font_in_atlas(existing);
+
+    if (replacing) {
+        // Never RemoveFont() mid-frame or on a borrowed MergeMode ImFont*; defer full rebuild.
+        existing.font_ptr = nullptr;
+        font_atlas_dirty_ = true;
+    } else if (!font_atlas_dirty_ && imgui_ctx_ && !ImGui::GetIO().Fonts->Locked) {
+        materialize_font_in_atlas(existing);
+    }
 }
 
 void OverlayRuntime::process_font_op_file(
@@ -1248,10 +1289,12 @@ void OverlayRuntime::process_font_op_destroy(uint32_t font_id) {
     staging_font_chunks_.erase(font_id);
     auto it = registered_fonts_.find(font_id);
     if (it == registered_fonts_.end()) return;
-    if (it->second.font_ptr != nullptr && imgui_ctx_ && !ImGui::GetIO().Fonts->Locked) {
-        ImGui::GetIO().Fonts->RemoveFont(it->second.font_ptr);
+    if (!it->second.ttf_bytes.empty()) {
+        // Keep font bytes alive until sync_font_atlas_before_new_frame() clears io.Fonts (prevents UAF).
+        retired_font_bytes_.push_back(std::move(it->second.ttf_bytes));
     }
     registered_fonts_.erase(it);
+    font_atlas_dirty_ = true;
 }
 
 void OverlayRuntime::ensure_imgui_context() {
@@ -1271,9 +1314,11 @@ void OverlayRuntime::ensure_imgui_context() {
     io.IniFilename = nullptr; // Managed explicitly once ini_path_ is configured.
     io.LogFilename = nullptr;
 
-    // U5 crispness: embedded scalable ProggyForever vector font with horizontal pixel snapping.
+    // U5 crispness: embedded scalable ProggyForever vector font with explicit 13px ref size
+    // (avoids ImFontFlags_ImplicitRefSize so MergeMode custom fonts merge cleanly).
     ImFontConfig font_cfg{};
     font_cfg.PixelSnapH = true;
+    font_cfg.SizePixels = 13.0f;
     io.Fonts->AddFontDefaultVector(&font_cfg);
 
     applied_scale_ = 0.0f;
@@ -1293,6 +1338,8 @@ void OverlayRuntime::destroy_imgui_context() {
     for (auto& kv : registered_fonts_) {
         kv.second.font_ptr = nullptr;
     }
+    retired_font_bytes_.clear();
+    font_atlas_dirty_ = false;
     applied_scale_ = 0.0f;
     render_ini_path_.clear();
     {
@@ -1540,7 +1587,7 @@ ImDrawData* OverlayRuntime::build_frame(
 
     const bool fresh_frame = (snap_seq != last_replayed_seq_);
     last_replayed_seq_ = snap_seq;
-    rebuild_registered_fonts();
+    sync_font_atlas_before_new_frame();
 
     ImGui::NewFrame();
     replay_command_buffer(render_cmds_.data(), render_cmds_.size(), fresh_frame, resolve_texture);
@@ -1577,7 +1624,7 @@ bool OverlayRuntime::execute_commands_headless(
     const float override_s = scale_override_.load(std::memory_order_acquire);
     const float target_s = (override_s > 0.0f) ? override_s : compute_auto_scale(display_height);
     apply_theme_and_scale(target_s, opaque_bg_.load(std::memory_order_acquire));
-    rebuild_registered_fonts();
+    sync_font_atlas_before_new_frame();
 
     ImGui::NewFrame();
     const uint32_t ops = replay_command_buffer(cmd_bytes, cmd_len, true, [](uint32_t id) -> uint64_t {
@@ -3313,7 +3360,7 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint32_t fid = 0, total = 0, off = 0, clen = 0;
                 if (!r.read(fid) || !r.read(total) || !r.read(off) || !r.read(clen)) goto done;
                 if (clen > kMaxFontChunkBytes || !r.has(clen)) goto done;
-                if (fid != 0 && total > 100u && total <= kMaxFontBytes &&
+                if (fresh_frame && fid != 0 && total > 100u && total <= kMaxFontBytes &&
                     static_cast<uint64_t>(off) + static_cast<uint64_t>(clen) <= static_cast<uint64_t>(total)) {
                     auto& buf = staging_font_chunks_[fid];
                     if (buf.size() != total) buf.assign(total, 0u);
@@ -3329,7 +3376,9 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float sz = 16.0f;
                 uint8_t range = 0, merge = 0;
                 if (!r.read(fid) || !r.read(sz) || !r.read(range) || !r.read(merge) || !r.read(cmin) || !r.read(cmax)) goto done;
-                process_font_op_commit(fid, sz, range, merge != 0, cmin, cmax);
+                if (fresh_frame) {
+                    process_font_op_commit(fid, sz, range, merge != 0, cmin, cmax);
+                }
                 break;
             }
             case CmdOp::RegisterFontFile: {
@@ -3338,13 +3387,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint8_t range = 0, merge = 0;
                 if (!r.read(fid) || !r.read(sz) || !r.read(range) || !r.read(merge) ||
                     !r.read(cmin) || !r.read(cmax) || !r.read_str(s1)) goto done;
-                process_font_op_file(fid, sz, range, merge != 0, cmin, cmax, s1);
+                if (fresh_frame) {
+                    process_font_op_file(fid, sz, range, merge != 0, cmin, cmax, s1);
+                }
                 break;
             }
             case CmdOp::DestroyFont: {
                 uint32_t fid = 0;
                 if (!r.read(fid)) goto done;
-                process_font_op_destroy(fid);
+                if (fresh_frame) {
+                    process_font_op_destroy(fid);
+                }
                 break;
             }
             case CmdOp::PushFont: {
@@ -4195,6 +4248,75 @@ int run_overlay_160_selftests() {
         ok.finalize();
         OV_CHECK(rt.execute_commands_headless(1280, 720, ok.buf.data(), static_cast<uint32_t>(ok.buf.size()), &ops));
         OV_CHECK(ops == 3u);
+    }
+
+    // 8. MergeMode custom font commit + replace + destroy + !fresh_frame idempotence
+    {
+        rt.reset_for_tests();
+        rt.ensure_imgui_context();
+        ImGuiIO& io = ImGui::GetIO();
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        OV_CHECK(io.Fonts->Fonts.Size == 1);
+        OV_CHECK(io.Fonts->Sources.Size >= 1);
+        // Copy valid uncompressed ProggyForever.ttf bytes directly from the default font source.
+        const auto* src_bytes = static_cast<const uint8_t*>(io.Fonts->Sources[0].FontData);
+        const uint32_t src_len = static_cast<uint32_t>(io.Fonts->Sources[0].FontDataSize);
+        OV_CHECK(src_bytes != nullptr && src_len > 100u);
+        std::vector<uint8_t> ttf(src_bytes, src_bytes + src_len);
+
+        // 8a. Commit a MergeMode=true font (id=10) onto the default font + a standalone font (id=11) + a sibling merged font (id=12)
+        Builder fadd;
+        fadd.hdr(CmdOp::RegisterFontChunk); fadd.u32(10); fadd.u32(src_len); fadd.u32(0); fadd.u32(src_len); fadd.raw(ttf.data(), ttf.size());
+        fadd.hdr(CmdOp::CommitFont); fadd.u32(10); fadd.f32(16.0f); fadd.u8(static_cast<uint8_t>(FontGlyphRange::Latin)); fadd.u8(1); fadd.u32(0); fadd.u32(0);
+        fadd.hdr(CmdOp::RegisterFontChunk); fadd.u32(11); fadd.u32(src_len); fadd.u32(0); fadd.u32(src_len); fadd.raw(ttf.data(), ttf.size());
+        fadd.hdr(CmdOp::CommitFont); fadd.u32(11); fadd.f32(18.0f); fadd.u8(static_cast<uint8_t>(FontGlyphRange::Latin)); fadd.u8(0); fadd.u32(0); fadd.u32(0);
+        fadd.hdr(CmdOp::RegisterFontChunk); fadd.u32(12); fadd.u32(src_len); fadd.u32(0); fadd.u32(src_len); fadd.raw(ttf.data(), ttf.size());
+        fadd.hdr(CmdOp::CommitFont); fadd.u32(12); fadd.f32(18.0f); fadd.u8(static_cast<uint8_t>(FontGlyphRange::Latin)); fadd.u8(1); fadd.u32(0); fadd.u32(0);
+        fadd.hdr(CmdOp::BeginWindow); const size_t w1 = fadd.skip(); fadd.u32(300); fadd.u32(0); fadd.u8(0); fadd.str("FontMerge");
+        fadd.hdr(CmdOp::PushFont); fadd.u32(11); fadd.f32(18.0f);
+        fadd.hdr(CmdOp::Text); fadd.str("Custom+Merged");
+        fadd.hdr(CmdOp::PopFont);
+        fadd.hdr(CmdOp::EndWindow); fadd.patch(w1);
+        fadd.finalize();
+
+        rt.set_visible(true);
+        OV_CHECK(rt.submit_frame(fadd.buf.data(), static_cast<uint32_t>(fadd.buf.size()), 1) == NM_OK);
+        ImDrawData* dd1 = rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; });
+        OV_CHECK(dd1 != nullptr);
+        // Default font (index 0, with id=10 merged) + standalone font id=11 (with id=12 merged) => 2 ImFonts in atlas
+        OV_CHECK(io.Fonts->Fonts.Size == 2);
+
+        // 8b. Re-rendering the SAME sequence (!fresh_frame) MUST be a no-op for font ops (no duplicate sources/rebuilds)
+        const int sources_before = io.Fonts->Sources.Size;
+        ImDrawData* dd1_repeat = rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; });
+        OV_CHECK(dd1_repeat != nullptr);
+        OV_CHECK(io.Fonts->Sources.Size == sources_before);
+
+        // 8c. Destroying the MergeMode font (id=10) MUST NOT delete the host default font;
+        //     atlas rebuilds cleanly on the next frame with default + id=11 + id=12 intact!
+        Builder fdel;
+        fdel.hdr(CmdOp::DestroyFont); fdel.u32(10);
+        fdel.hdr(CmdOp::BeginWindow); const size_t w2 = fdel.skip(); fdel.u32(301); fdel.u32(0); fdel.u8(0); fdel.str("AfterDestroyMerge");
+        fdel.hdr(CmdOp::Text); fdel.str("DefaultStillAlive");
+        fdel.hdr(CmdOp::EndWindow); fdel.patch(w2);
+        fdel.finalize();
+
+        OV_CHECK(rt.submit_frame(fdel.buf.data(), static_cast<uint32_t>(fdel.buf.size()), 2) == NM_OK);
+        OV_CHECK(rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; }) != nullptr);
+
+        // Frame 3 triggers sync_font_atlas_before_new_frame() cleanly rebuilding atlas without id=10!
+        Builder fafter;
+        fafter.hdr(CmdOp::BeginWindow); const size_t w3 = fafter.skip(); fafter.u32(302); fafter.u32(0); fafter.u8(0); fafter.str("RebuiltAtlas");
+        fafter.hdr(CmdOp::PushFont); fafter.u32(11); fafter.f32(18.0f);
+        fafter.hdr(CmdOp::Text); fafter.str("Survived");
+        fafter.hdr(CmdOp::PopFont);
+        fafter.hdr(CmdOp::EndWindow); fafter.patch(w3);
+        fafter.finalize();
+
+        OV_CHECK(rt.submit_frame(fafter.buf.data(), static_cast<uint32_t>(fafter.buf.size()), 3) == NM_OK);
+        OV_CHECK(rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; }) != nullptr);
+        OV_CHECK(io.Fonts->Fonts.Size == 2); // default font + surviving id=11!
+        OV_CHECK(io.Fonts->Sources.Size == 3); // default + id=11 + id=12 (id=10 gone cleanly!)
     }
 
     rt.reset_for_tests();

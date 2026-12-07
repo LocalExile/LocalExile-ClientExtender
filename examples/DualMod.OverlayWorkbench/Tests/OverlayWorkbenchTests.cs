@@ -128,7 +128,7 @@ public sealed class OverlayWorkbenchTests
             Assert.Equal(16, doc.RootElement.GetProperty("iconHeight").GetInt32());
         }
 
-        // 5. Verify pass-through hotkey F9 toggles world markers via native event ring!
+        // 5. Verify pass-through hotkey F9 toggles world markers OFF and keeps F9 registered so a second F9 toggles back ON!
         byte[] f9Evt = new byte[10];
         f9Evt[0] = 0x0F; // EvtKind::PassthroughHotkey
         BinaryPrimitives.WriteUInt16LittleEndian(f9Evt.AsSpan(2, 2), 2);
@@ -142,7 +142,33 @@ public sealed class OverlayWorkbenchTests
             Assert.False(doc.RootElement.GetProperty("showWorldMarkers").GetBoolean());
         }
 
-        // 6. Control action JSON body can flip showWorldMarkers back ON
+        // Verify F9 is STILL emitted in consolidated SetPassthroughHotkeys (0x01) even while showWorldMarkers == false!
+        byte[] offFrame = bridge.LastSubmittedOverlayFrame;
+        int ptTailLen = 4 + 1 + 2; // SetPassthroughHotkeys header + count(1) + VK_F9
+        ReadOnlySpan<byte> ptTail = offFrame.AsSpan(offFrame.Length - ptTailLen, ptTailLen);
+        Assert.Equal(0x01, ptTail[0]);
+        Assert.Equal(1, ptTail[4]);
+        Assert.Equal(WorkbenchProtocol.ToggleMarkersVirtualKey, BinaryPrimitives.ReadUInt16LittleEndian(ptTail.Slice(5, 2)));
+
+        // Second F9 event toggles world markers back ON!
+        bridge.EnqueueSimulatedOverlayEvents(f9Evt);
+        runtime.TickFrame();
+        Assert.True(runtime.Overlay.TryInvokeControlAction("overlayworkbench/status", null, out string toggledBackJson));
+        using (JsonDocument doc = JsonDocument.Parse(toggledBackJson))
+        {
+            Assert.True(doc.RootElement.GetProperty("showWorldMarkers").GetBoolean());
+        }
+
+        // 6. Control action JSON body can toggle showWorldMarkers explicitly
+        Assert.True(runtime.Overlay.TryInvokeControlAction(
+            "overlayworkbench/status",
+            """{"showWorldMarkers":false}""",
+            out string disabledViaCtlJson));
+        using (JsonDocument doc = JsonDocument.Parse(disabledViaCtlJson))
+        {
+            Assert.False(doc.RootElement.GetProperty("showWorldMarkers").GetBoolean());
+        }
+
         Assert.True(runtime.Overlay.TryInvokeControlAction(
             "overlayworkbench/status",
             """{"showWorldMarkers":true}""",
