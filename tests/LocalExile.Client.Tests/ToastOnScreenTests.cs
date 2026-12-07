@@ -306,7 +306,7 @@ public sealed class ToastOnScreenTests
     }
 
     [Fact]
-    public void Entering_the_game_hides_the_fallback_overlay_instead_of_destroying_it()
+    public void Entering_the_game_destroys_the_fallback_overlay()
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
         using var host = new ClientHostRuntime(bridge);
@@ -317,8 +317,8 @@ public sealed class ToastOnScreenTests
         host.Toasts.Show("In game", "body");
 
         Assert.Same(Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight)).Control, host.Toasts.OverlayControl);
-        Assert.False(fallback.Destroyed);
-        Assert.False(fallback.Visible);
+        // A copy only hidden in the in-game root keeps the slot overlay from being drawn.
+        Assert.True(fallback.Destroyed);
     }
 
     private static IEnumerable<nint> NativeControls(UiControlNode node)

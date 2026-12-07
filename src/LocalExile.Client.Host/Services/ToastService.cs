@@ -442,18 +442,12 @@ public sealed class ToastService : IToastService, IDisposable
     }
 
     /// <summary>
-    /// Hides and forgets the fallback rather than closing it: Close destroys a CreateWindowInto window natively, which
-    /// would leave the shim's per-parent window cache holding a freed pointer. The hidden copy is reused by the next
-    /// mount into the same root and goes away with the root.
+    /// Destroys the live fallback natively (ui_destroy_control also drops it from the shim's window cache). A copy only
+    /// hidden in the in-game root keeps the HUD slot overlay from being drawn (seen in game).
     /// </summary>
     private void ReleaseFallback()
     {
-        if (_fallbackWindow is UiWindowNode { IsOpen: true } fallback)
-        {
-            fallback.Visible = false;
-            ScreensService.ForgetNativeWindow(fallback);
-        }
-
+        _fallbackWindow?.Close();
         _fallbackWindow = null;
     }
 
@@ -496,10 +490,9 @@ public sealed class ToastService : IToastService, IDisposable
         sb.AppendLine("<DEFINITIONS>");
         sb.AppendLine();
         sb.AppendLine("begin Frame");
-        // No id on the root: a parent can still hold an earlier copy we only hid or forgot (a released fallback, an old
-        // root still alive) when the shim loads the overlay again after a cache flush. A second root id there fails the
-        // load ("already exists"), and on a failed load the game destroys every child of the parent, which crashes the
-        // client later.
+        // No id on the root: a parent can still hold an earlier copy we only forgot (an old root still alive) when the
+        // shim loads the overlay again after a cache flush. A second root id there fails the load ("already exists"),
+        // and on a failed load the game destroys every child of the parent, which crashes the client later.
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  size = 360, {OverlayHeight(DefaultMaxVisibleToasts)};"));
         sb.AppendLine("  visible = false;");
         for (int i = 0; i < MaxSupportedSlots; i++)
