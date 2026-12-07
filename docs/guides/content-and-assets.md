@@ -1,6 +1,6 @@
 # Brand-New Content, Assets, Overlays, Audio & Packaging
 
-Add **brand-new** 3D models, textures, looping `.ogg` audio, Pet MTXs (appearing natively in the Cosmetics `K` menu), Custom Currencies with natural world drops, and composable multi-mod `.datpatch.json` content packs (including custom tooltip stats via the 30-slot dead `Stats` pool) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
+Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **31 verified appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
 
 [← Documentation Home](../README.md) · [AssetPipeline API Reference](../api/asset-pipeline.md) · [Waypoint API Reference](../api/waypoint.md) · [Capabilities & Limits](capabilities-and-limits.md)
 
@@ -140,10 +140,13 @@ PoePetAssetBundle meshBundle = GlbToPoeMeshConverter.Convert(propScene, new PoeP
     TargetLongestHorizontalSpan = 84f,
 });
 
-// 2. Texture -> DX10 .dds + .dds.header pair
-//    PoeDdsFormat.Bc1   = DXGI 71 / PoE fmt 205 (opaque albedo)
-//    PoeDdsFormat.Bc3   = DXGI 77 / PoE fmt 207 (compressed alpha)
-//    PoeDdsFormat.Rgba8 = DXGI 28 / PoE fmt 21  (2D icons 156x156 pets, 78x78 currencies)
+// 2. Texture -> DX10 .dds + .dds.header pair (pure-C# PNG/BMP/TGA/DDS decoding via PureImageCodec — zero external ImageMagick dependency!)
+//    PoeDdsFormat.Bc1 / Bc1Srgb     = DXGI 71/72 (opaque albedo)
+//    PoeDdsFormat.Bc3 / Bc3Srgb     = DXGI 77/78 (compressed alpha)
+//    PoeDdsFormat.Bc4               = DXGI 80 / PoE fmt 208 (single-channel roughness/AO)
+//    PoeDdsFormat.Bc5               = DXGI 83 / PoE fmt 210 (two-channel tangent normals)
+//    PoeDdsFormat.Bc7 / Bc7Srgb     = DXGI 98/99 / PoE fmt 213 (high-quality RGBA Mode 6, 1.6.0)
+//    PoeDdsFormat.Rgba8 / Rgba8Srgb = DXGI 28/29 / PoE fmt 21  (2D icons 156x156 pets, 78x78 currencies)
 DdsOutput iconDds = DdsTextureConverter.ConvertImageFile("icon.png", PoeDdsFormat.Rgba8, resizeWidth: 156, resizeHeight: 156);
 DdsTextureConverter.WritePair(Path.Combine(outDir, "Art/2DItems/Pets/Mods/MyMod/MyPet.dds"), iconDds);
 
@@ -151,9 +154,15 @@ DdsTextureConverter.WritePair(Path.Combine(outDir, "Art/2DItems/Pets/Mods/MyMod/
 DdsOutput orbIcon = DdsTextureConverter.ConvertCurrencyIconFile("siphon_orb_empty.png", targetWidth: 78, targetHeight: 78);
 DdsTextureConverter.WritePair(Path.Combine(outDir, "Art/2DItems/Currency/Mods/Siphon/SiphonOrbEmpty.dds"), orbIcon);
 
-// 3. Audio -> 48 kHz stereo Vorbis .ogg
+// 3. Audio -> 48 kHz stereo Vorbis .ogg & read-only FMOD .bank inspection (1.6.0):
 OggVorbisInfo oggInfo = AudioTranscoder.TranscodeToOggVorbis("theme.opus", Path.Combine(outDir, "Audio/Mods/MyMod/theme.ogg"));
+FmodBankInfo bankInfo = FmodBankInspector.InspectFile("Master Bank.strings.bank");
+
+// 4. VFX (.pet/.epk/.trl) parsing & validation (1.6.0):
+VfxValidationResult vfxCheck = VfxAssetParser.ValidateFile("Metadata/Effects/Mods/MyMod/Pulse.pet");
 ```
+
+> **PBR glTF Extraction (`1.6.0`):** `GlbParser` and `PoeMeshHelpers.BuildMatJson(PoePbrMaterialSpec)` (with `RgbaImage.PackNormalRoughnessAo`) extract PBR normal maps (`normalScale`), metallic-roughness (`metallicFactor`/`roughnessFactor`), occlusion (`occlusionStrength`), emissive (`emissiveFactor`), and `MASK` `alphaCutoff` (`ForceAlphaTestWithShadow.fxgraph`) across `GlbToFmtConverter`, `GlbToSmdConverter`, and `GlbToPoeMeshConverter`.
 
 ### Looping & 3D World-Positioned Custom `.ogg` Audio + FMOD 2.03 Events (`IAudioService`)
 
@@ -184,17 +193,36 @@ int sfx = audio.PlayEvent("event:/UI/ButtonClick", volume: 1.0f);
 
 ---
 
-## 3. Multi-Mod Declarative `.datpatch.json` Merging, Custom Stats & `content-row-map.json` (`1.0.0`)
+## 3. Multi-Mod Declarative `.datpatch.json`, `spritePatches` & `textPatches` (`1.0.0` → `1.6.0`)
 
-Instead of shipping conflicting whole-file `.datc64` binaries in `nativeClient.replaces`, `1.0.0` content mods declare **`nativeClient.datPatches`** (e.g., `client/patches/<mod>.datpatch.json`). Multiple mods can touch the **exact same `.datc64` tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `Mods`, dead `Stats` slots, etc.) and compose deterministically into **`Client/Mods/.merged-cache/`** via **`DatPatchMerger`** (`LocalExile.Client.AssetPipeline.Dat64`, bundled with the 3.29.3d `poe-dat-schema` via `Dat64SchemaRegistry`).
+Instead of shipping conflicting whole-file `.datc64` binaries or overriding stock `art/uiimages1.txt` / `.ui` files in `nativeClient.replaces`, content mods declare **`nativeClient.datPatches`** (e.g., `client/patches/<mod>.datpatch.json`), **`nativeClient.spritePatches`** (`1.6.0`), and **`nativeClient.textPatches`** (`1.6.0`). Multiple mods can compose deterministically into **`Client/Mods/.merged-cache/`** via **`DatPatchMerger`**, **`SpriteSheetMerger`**, and **`TextAssetPatcher`** (`LocalExile.Client.AssetPipeline`, bundled with the 3.29.3d `poe-dat-schema` via `Dat64SchemaRegistry`).
 
-### What `.datpatch.json` Supports
+### What `.datpatch.json` Supports (`1.6.0`)
 
-| Operation | Semantics & Automatic Safety Invariants |
+| Operation / Feature | Semantics & Automatic Safety Invariants |
 |---|---|
-| **`append`** | Appends rows to any of the **22 verified appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `i32[]`, `enumrow[]`, `f32[]`, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`), resolves cross-table **`$ref:TableName:EntryKey`** references across two passes, auto-computes `HASH32` (`PoeHashing.Hash32`), auto-allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling. Hard-rejects closed `Stats`/`ItemClasses` appends. |
-| **`modify`** | In-place column updates by `rowIndex` or `id` (e.g., raising currency `StackSize` / `CurrencyTab_StackSize` to `65535`, or safe non-ID edits on existing `Mods` / `Stats` rows). Protects `Stats.Id` and `Stats.HASH32` from mutation. |
-| **`allocateDeadStat`** | Allocates a deterministic slot from the **30 verified dead stock `Stats` rows** (`old_do_not_use_*` / `currently_unused_*`, strictly excluding row `464`), **preserves each row's stock `Stats[row].Id` & `HASH32`** so both `Game.exe` and LocalExile's `Stat.Checksum` pass with zero hooks, wires `$ref:Stats:<key>` into `Mods.datc64`, and emits UTF-16LE BOM+CRLF **`Metadata/StatDescriptions/<mod>_custom_stats.txt`** overlays automatically. |
+| **`append`** | Appends rows to any of the **31 verified appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling. Hard-rejects closed `Stats`/`ItemClasses` appends. |
+| **`modify` & `arrayOps`** | In-place column updates by `rowIndex` or `id` (e.g., raising currency `StackSize` / `CurrencyTab_StackSize` to `65535`, or safe non-ID edits on existing `Mods` / `Stats` rows), plus **`1.6.0` incremental array operations** (`DatArrayOperation`: `appendItems`, `removeItems`, `setIndex` inline in `fields` or via `arrayOps`, preserving `IsInterval` 2-element pairs and zero `foreignrow[]` aliasing). Protects `Stats.Id` and `Stats.HASH32` from mutation. Cross-mod collisions on `(Table, Row/Id, Column)` are caught at validation (`CNF010` / `DPF006`). |
+| **`allocateDeadStat` & Multi-Stat `StatDescriptions`** | Allocates a deterministic slot from the **30 verified dead stock `Stats` rows** (`old_do_not_use_*` / `currently_unused_*`, strictly excluding row `464`), **preserves each row's stock `Stats[row].Id` & `HASH32`**, wires `$ref:Stats:<key>` into `Mods.datc64`, and emits UTF-16LE BOM+CRLF **`Metadata/StatDescriptions/<mod>_custom_stats.txt`** overlays — including **`1.6.0` multi-stat templates** (`\t2 <stat1> <stat2>` min/max ranges via `statDescriptions` and `allocateDeadStat.additionalStats`). |
+| **Upfront Type & Range Validation (`1.6.0`)** | `DatPatchValidator` catches field type mismatches (`DAT027`), numeric overflow/underflow (`DAT028`), invalid `$lookup` syntax/table mismatches (`DAT029`), `arrayOps`/`IsInterval` errors (`DAT030`), and `statDescriptions` errors (`DAT031`) at `nativemods validate` time. |
+
+### Multi-Mod Sprite Sheet Merger (`spritePatches`) & Structural Text Patcher (`textPatches`) (`1.6.0`)
+
+- **`SpriteSheetMerger` (`nativeClient.spritePatches`):** Declaratively appends mod `.dds` sprite definitions into `.merged-cache/art/uiimages1.txt` with strict **No-BOM UTF-16LE CRLF** validation and duplicate-name collision detection (`CNF011`). Requires the stock `art/uiimages1.txt` base file (never wipes stock UI sprites if the stock directory is omitted).
+- **`TextAssetPatcher` (`nativeClient.textPatches`):** Applies anchor-based structural edits (`InsertBefore`, `InsertAfter`, `Replace`, `ReplaceBlock`, `MergeBlock`, `Delete`) to stock `.ui`, `.ot`, and `.ao` files into `.merged-cache/`, validating virtual path traversal safety (`TXT003`), `{}` / `begin..end` structural balance (skipping `//` and `/* */` comments and strings), and exact PoE text encodings (12 BOM+CRLF vs. 3+1 No-BOM+CRLF).
+
+### Unified Game Archive Reader (`IGameArchiveReader`, `GgpkReader` & `Bundles2Reader`) (`1.6.0`)
+
+Open either a loose `Bundles2/` client directory **or** a standalone `Content.ggpk` archive through one thread-safe interface (`GameArchiveReader.Open`), with bounded LRU bundle/chunk caching and `ListPaths(prefix)` enumeration:
+
+```csharp
+using LocalExile.Client.AssetPipeline.Dat64;
+
+// Opens Bundles2/ directory OR standalone Content.ggpk (including embedded Bundles2/_.index.bin):
+using IGameArchiveReader archive = GameArchiveReader.Open("/path/to/LocalExile/Client");
+IReadOnlyList<string> uiFiles = archive.ListPaths("Metadata/UI/InGameState/");
+byte[]? escapeUi = archive.ReadFile("Metadata/UI/InGameState/EscapeMenu.ui");
+```
 
 ### Reference Showcase: `examples/DualMod.ContentPackDemo/`
 
@@ -233,9 +261,9 @@ uint petHash32   = PoeContentHash.MurmurHash2("Metadata/Pet/Mods/Maxwell/Maxwell
 ushort petHash16 = PoeContentHash.FoldHash16(petHash32);                                 // 0xAE20
 ```
 
-### Generic `Dat64TablePatcher` (22 Verified Appendable Tables)
+### Generic `Dat64TablePatcher` (31 Verified Appendable Tables)
 
-See [Capabilities & Limits](capabilities-and-limits.md#what-you-can-do-vs-what-you-cannot-do) for the 22 appendable tables vs. closed `ItemClasses` & `Stats`.
+See [Capabilities & Limits](capabilities-and-limits.md#what-you-can-do-vs-what-you-cannot-do) for all 31 verified appendable tables vs. closed `ItemClasses` & `Stats`.
 
 > **Critical `foreignrow[]` Deep-Copy Rule:** PoE resolves `foreignrow[]` entries in-place inside the variable-data section. **Never** leave a cloned row pointing at the template row's `foreignrow[]` variable-section offset (causes a `+0x129838` crash on town entry). Always use `DatPatchMerger` (`CloneRowDeep`) or deep-copy/clear every `foreignrow[]` array column via `SetForeignRowArray(...)`.
 
@@ -325,9 +353,13 @@ Custom currencies append rows across 3 tables (`BaseItemTypes`, `ItemVisualIdent
 
 ---
 
-## 7. Validation, Bundling (`NMB1`) & Waypoint Packaging
+## 7. Validation, Compressed `NMB1` Bundling & Waypoint Packaging (`1.6.0`)
 
-Before shipping any mod, run `nativemods validate` (or `DualModPackageValidator`, `UiLayoutLinter`, and `ModBundlePacker` stored-block `NMB1`: `[u32 chunkLen][0xCC 0x06][payload]`):
+Before shipping any mod, run `nativemods validate` / `nativemods pack` / `nativemods deploy` (or `DualModPackageValidator`, `UiLayoutLinter`, and `ModBundlePacker`). Starting in **`1.6.0`**:
+- **`ModBundlePacker` Compression Modes (`BundleCompressionMode`):** Supports `Stored` (`0xCC 0x06`, default), `Deflate` (`0xCC 0x07`), and `Brotli` (`0xCC 0x08`) with zip-bomb/OOM decompression bounds.
+- **Configurable Validation Limits (`PackageValidationOptions`):** Override package size/file/manifest ceilings cleanly on `DualModPackageValidator` and `InstallOptions` (keeping safe `64 MB` / `512`-file / `256 KB` defaults).
+- **Non-Destructive Upgrade Settings Merge:** `WaypointModInstaller.Install` preserves customized user `settings.json` + `settings.user.json` overrides across mod upgrades while merging new schema keys and writing pristine defaults to `settings.defaults.json`.
+- **Stricter `UiLayoutLinter`:** Flags quoted `id = "foo"` as fatal Error **`UI018`**, validates `$const` declarations (`UI020`–`UI022`) and color literals (`UI023`), and provides `UiLayoutLinter.LintBytes` (`ENC002`/`ENC003` UTF-16LE BOM+CRLF enforcement).
 
 ```csharp
 using LocalExile.Client.Sdk;
@@ -338,10 +370,11 @@ if (!report.IsValid)
     throw new InvalidOperationException(string.Join('\n', report.Errors));
 
 var installer = new WaypointModInstaller();
-// Automatically builds/rebuilds Client/Mods/.merged-cache/ + content-row-map.json when datPatches are declared:
+// Automatically builds/rebuilds Client/Mods/.merged-cache/ (+ datPatches, spritePatches, textPatches):
 InstallAuditReport audit = installer.Install(packageDir, localExileRoot, new InstallOptions
 {
     PackClientBundle = true,
+    BundleCompression = BundleCompressionMode.Brotli,
     StockClientDirectory = poeClientDir,
 });
 ```

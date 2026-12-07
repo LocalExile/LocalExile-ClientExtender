@@ -6,30 +6,45 @@ Build, test, and package **Path of Exile 3.29** mods for [LocalExile](https://gi
 
 ---
 
-## Quickstart with `nativemods` CLI & Local NuGet (`1.3.0`)
+## Quickstart with `nativemods` CLI & Local NuGet (`1.6.0`)
 
-Scaffold, validate, and merge multi-mod content packs directly from the `nativemods` CLI (`src/LocalExile.Client.Cli/`):
+Scaffold, build, validate, pack, deploy, watch, merge, and inspect mods and 3.29 game archives directly from the **`nativemods` CLI** (`src/LocalExile.Client.Cli/`):
 
 ```bash
-# 1. Pack versioned 1.4.1 local NuGet packages (LocalExile.Client.Sdk & LocalExile.Client.ServerBridge + .snupkg)
+# 1. Pack versioned 1.6.0 local NuGet packages (LocalExile.Client.Sdk & LocalExile.Client.ServerBridge + .snupkg)
 ./scripts/pack-sdk-nuget.sh -o dist/nuget
 
-# 2. Scaffold a new mod (tier1 | dual | content)
+# 2. Scaffold a new mod (tier1 | dual | content | overlay)
 dotnet run --project src/LocalExile.Client.Cli -- new tier1 my-qol-mod --out ./my-qol-mod
 dotnet run --project src/LocalExile.Client.Cli -- new dual my-feature --out ./my-feature
 dotnet run --project src/LocalExile.Client.Cli -- new content my-relics --out ./my-relics
+dotnet run --project src/LocalExile.Client.Cli -- new overlay my-dashboard --out ./my-dashboard
 
-# 3. Validate manifest, .ui layouts, encodings, .datpatch.json & cross-mod conflicts
+# 3. Validate manifest, .ui layouts (incl. UI018/BOM), encodings, .datpatch.json (DAT027-031), spritePatches/textPatches & conflicts
 dotnet run --project src/LocalExile.Client.Cli -- validate ./my-relics --against ./other-mod
 
-# 4. Build deterministic .merged-cache/ + content-row-map.json against stock 3.29 Bundles2
+# 4. Build, pack (stored | deflate | brotli, optional --zip), deploy, or live-watch into a LocalExile root:
+dotnet run --project src/LocalExile.Client.Cli -- build ./my-feature --configuration Release
+dotnet run --project src/LocalExile.Client.Cli -- pack ./my-feature --compression brotli --zip --out ./dist/my-feature.zip
+dotnet run --project src/LocalExile.Client.Cli -- deploy ./my-feature --target /path/to/LocalExile --stock /path/to/LocalExile/Client
+dotnet run --project src/LocalExile.Client.Cli -- watch ./my-feature --target /path/to/LocalExile --debounce-ms 300
+
+# 5. Build deterministic .merged-cache/ + content-row-map.json against stock 3.29 Bundles2 or Content.ggpk:
 dotnet run --project src/LocalExile.Client.Cli -- merge \
   --stock /path/to/LocalExile/Client \
   --out ./Client/Mods/.merged-cache \
   ./my-relics ./other-mod
+
+# 6. Inspect game archives, .datc64 tables, 3D meshes, FMOD .bank files, or live loopback control plane:
+dotnet run --project src/LocalExile.Client.Cli -- inspect bundles2 /path/to/LocalExile/Client --prefix Metadata/UI/
+dotnet run --project src/LocalExile.Client.Cli -- inspect ggpk /path/to/Content.ggpk --prefix Data/
+dotnet run --project src/LocalExile.Client.Cli -- inspect datc64 ./Data/BaseItemTypes.datc64
+dotnet run --project src/LocalExile.Client.Cli -- inspect mesh ./Art/Models/Mods/MyMod/Prop.fmt
+dotnet run --project src/LocalExile.Client.Cli -- inspect bank "./Audio/Master Bank.strings.bank"
+dotnet run --project src/LocalExile.Client.Cli -- inspect ctl http://127.0.0.1:47812 --token-file ./lece-ctl-47812.token
 ```
 
-> **NuGet Consumption:** External mod repos can point a `nuget.config` source at `dist/nuget` and reference `<PackageReference Include="LocalExile.Client.Sdk" Version="1.4.1" />` (client half) or `<PackageReference Include="LocalExile.Client.ServerBridge" Version="1.4.1" />` (server half) instead of `<ProjectReference>`. SDK `1.4.1` stays backward-compatible with `>=0.2.0`..`>=1.3.0 <2.0.0` manifests.
+> **NuGet Consumption:** External mod repos can point a `nuget.config` source at `dist/nuget` and reference `<PackageReference Include="LocalExile.Client.Sdk" Version="1.6.0" />` (client half) or `<PackageReference Include="LocalExile.Client.ServerBridge" Version="1.6.0" />` (server half) instead of `<ProjectReference>` (which `nativemods new` templates now wire automatically via conditional MSBuild fallback). SDK `1.6.0` stays backward-compatible with `>=0.2.0`..`>=1.5.0 <2.0.0` manifests.
 
 ---
 
