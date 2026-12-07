@@ -76,7 +76,7 @@ dotnet run --project src/LocalExile.Client.Cli -- new overlay my-dashboard --out
 dotnet run --project src/LocalExile.Client.Cli -- validate examples/DualMod.ContentPackDemo/ModAlpha.AetherRelics \
   --against examples/DualMod.ContentPackDemo/ModBeta.StackMastery
 
-# 5. Build & run C++20 native shim tests (53/53 Linux / 54/54 Wine passing incl. overlay 1.6.0 selftests, -Wall -Wextra -Wpedantic -Werror)
+# 5. Build & run C++20 native shim tests (53/53 Linux / 55/55 Wine passing incl. overlay 1.6.0 selftests, -Wall -Wextra -Wpedantic -Werror)
 cmake -S src/native-shim -B build/native-shim -DCMAKE_BUILD_TYPE=Release
 cmake --build build/native-shim
 ctest --test-dir build/native-shim --output-on-failure

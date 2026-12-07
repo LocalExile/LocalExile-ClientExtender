@@ -1150,6 +1150,7 @@ struct NtApi {
     NtGetNextThreadFn          next_thread = nullptr;
     NtQuerySystemInformationFn query_system = nullptr;
     NtQueryInformationThreadFn query_thread = nullptr;
+    bool                       is_wine = false;
 };
 
 const NtApi& nt_api() {
@@ -1161,6 +1162,7 @@ const NtApi& nt_api() {
                 reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
             a.query_thread = reinterpret_cast<NtQueryInformationThreadFn>(
                 reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationThread")));
+            a.is_wine = GetProcAddress(ntdll, "wine_get_version") != nullptr;
         }
         return a;
     }();
@@ -1389,8 +1391,22 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
     const size_t len = chain->original_bytes.size();
 #if defined(_WIN32)
     const NtApi& nt = nt_api();
-    if (!nt.next_thread || !nt.query_system) {
-        return write_protected_memory(target, bytes, len); // pre-Vista ntdll only
+    const bool skip_freeze_for_wine = nt.is_wine && !hook_test::force_thread_freeze.load(std::memory_order_relaxed);
+    if (!nt.next_thread || !nt.query_system || skip_freeze_for_wine) {
+        if (skip_freeze_for_wine) {
+            try {
+                static std::once_flag wine_bypass_log_once;
+                std::call_once(wine_bypass_log_once, [] {
+                    logger_logf("INFO",
+                                "[HOOK] Wine/Proton detected (ntdll!wine_get_version): bypassing patch_prologue "
+                                "thread-freeze to prevent SuspendThread(SIGUSR1) + NtQuerySystemInformation glibc arena deadlock");
+                });
+            } catch (...) {
+            }
+        }
+        hook_test::last_frozen_threads.store(0, std::memory_order_relaxed);
+        hook_test::last_freeze_ns.store(0, std::memory_order_relaxed);
+        return write_protected_memory(target, bytes, len); // pre-Vista ntdll or Wine/Proton
     }
     try {
         std::lock_guard<std::mutex> freeze_lock(g_freeze_mutex);

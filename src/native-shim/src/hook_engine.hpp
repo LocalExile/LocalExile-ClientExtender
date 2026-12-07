@@ -54,6 +54,10 @@ inline std::atomic<bool>     assume_far_trampoline{false}; // treat the trampoli
 inline std::atomic<uint64_t> threads_relocated{0};   // threads moved out of / back into the rewritten bytes
 inline std::atomic<uint64_t> last_freeze_ns{0};      // end of freeze (all suspended) to resume, last rewrite
 inline std::atomic<uint32_t> last_frozen_threads{0}; // threads suspended, last rewrite
+// Production bypasses patch_prologue thread-freeze under Wine/Proton (ntdll!wine_get_version) to avoid the
+// SuspendThread(SIGUSR1) + NtQuerySystemInformation glibc heap-arena AB-BA deadlock. Controlled single-purpose
+// Wine unit tests set this to true to continue exercising the thread-freeze and RIP-relocation code paths.
+inline std::atomic<bool>     force_thread_freeze{false};
 } // namespace hook_test
 
 // Byte-verified inline x64 detour, vtable slot hook, and multi-mod pre/post chain manager.

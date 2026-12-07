@@ -3225,6 +3225,12 @@ int NM_CALL unanchored_detour(int x) {
     const auto tramp = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_unanchored_slot).load(std::memory_order_acquire));
     return tramp ? tramp(x) : -1;
 }
+
+struct ScopedForceThreadFreeze {
+    bool prev = false;
+    ScopedForceThreadFreeze() : prev(nativemods::hook_test::force_thread_freeze.exchange(true, std::memory_order_relaxed)) {}
+    ~ScopedForceThreadFreeze() { nativemods::hook_test::force_thread_freeze.store(prev, std::memory_order_relaxed); }
+};
 } // namespace
 #endif
 
@@ -3233,6 +3239,7 @@ int NM_CALL unanchored_detour(int x) {
 // install, back to the target on removal) instead of resuming in a torn instruction stream.
 int test_inline_hook_prologue_rewrite_under_load() {
 #if defined(_WIN32)
+    ScopedForceThreadFreeze force_freeze;
     using nativemods::HookEngine;
     HookEngine engine;
     void* code_page = HookEngine::alloc_exec_page(4096);
@@ -3347,6 +3354,7 @@ DWORD64 rip_of(HANDLE t) {
 // moved: known limit, see patch_prologue.)
 int test_inline_hook_call_in_prologue_fallback_relocates_threads() {
 #if defined(_WIN32)
+    ScopedForceThreadFreeze force_freeze;
     using nativemods::HookEngine;
     auto* code = static_cast<uint8_t*>(
         HookEngine::alloc_exec_near(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&record_ret_add7)), 4096));
@@ -3597,6 +3605,7 @@ DWORD WINAPI wait_event_thread(void* ev) {
 // install with the bytes untouched, no thread moved and every thread resumed, and a later install must succeed.
 int test_prologue_rewrite_failures_leave_target_untouched() {
 #if defined(_WIN32)
+    ScopedForceThreadFreeze force_freeze;
     using nativemods::HookEngine;
     namespace ht = nativemods::hook_test;
     PrologueFixture f;
@@ -3723,6 +3732,7 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
 // frozen and is not terminating, so the install must fail cleanly and log why.
 int test_prologue_rewrite_late_and_unsuspendable_threads() {
 #if defined(_WIN32)
+    ScopedForceThreadFreeze force_freeze;
     using nativemods::HookEngine;
     namespace ht = nativemods::hook_test;
     PrologueFixture f;
@@ -3796,6 +3806,7 @@ int test_prologue_rewrite_late_and_unsuspendable_threads() {
 // Finding 5 measurement: time from the end of the freeze (all threads suspended) to their resume, per prologue rewrite with many threads alive.
 int test_prologue_rewrite_freeze_time_with_many_threads() {
 #if defined(_WIN32)
+    ScopedForceThreadFreeze force_freeze;
     using nativemods::HookEngine;
     namespace ht = nativemods::hook_test;
     PrologueFixture f;
@@ -3848,6 +3859,65 @@ int test_prologue_rewrite_freeze_time_with_many_threads() {
     ++g_tests_passed;
     return 0;
 }
+
+#if defined(_WIN32)
+int test_wine_skips_thread_freeze_by_default() {
+    using nativemods::HookEngine;
+    namespace ht = nativemods::hook_test;
+    CHECK(!ht::force_thread_freeze.load(std::memory_order_relaxed));
+
+    PrologueFixture f;
+    f.code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(f.code_page != nullptr);
+    make_add7_function(f.code_page);
+    f.target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(f.code_page));
+    std::memcpy(f.original, f.code_page, sizeof(f.original));
+    auto target_fn = reinterpret_cast<TailCheckFn>(f.code_page);
+    CHECK(target_fn(10) == 17);
+
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(ev != nullptr);
+    HANDLE worker = CreateThread(nullptr, 0, &wait_event_thread, ev, 0, nullptr);
+    CHECK(worker != nullptr);
+
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const bool is_wine = ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+
+    ht::last_frozen_threads.store(999u, std::memory_order_relaxed);
+    std::atomic_ref<void*>(g_unanchored_slot).store(nullptr, std::memory_order_relaxed);
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                  &g_unanchored_slot, &h) == NM_OK);
+    const uint32_t frozen_on_install = ht::last_frozen_threads.load(std::memory_order_relaxed);
+    CHECK(std::atomic_ref<void*>(g_unanchored_slot).load(std::memory_order_acquire) != nullptr);
+    CHECK(std::memcmp(f.code_page, f.original, sizeof(f.original)) != 0);
+    CHECK(target_fn(10) == 17);
+
+    ht::last_frozen_threads.store(999u, std::memory_order_relaxed);
+    CHECK(f.engine.remove(h) == NM_OK);
+    const uint32_t frozen_on_remove = ht::last_frozen_threads.load(std::memory_order_relaxed);
+    CHECK(std::memcmp(f.code_page, f.original, sizeof(f.original)) == 0);
+    CHECK(target_fn(10) == 17);
+
+    SetEvent(ev);
+    WaitForSingleObject(worker, INFINITE);
+    CloseHandle(worker);
+    CloseHandle(ev);
+
+    if (is_wine) {
+        CHECK(frozen_on_install == 0u);
+        CHECK(frozen_on_remove == 0u);
+    } else {
+        CHECK(frozen_on_install >= 1u);
+        CHECK(frozen_on_remove >= 1u);
+    }
+
+    f.engine.sweep_retired_now();
+    HookEngine::free_exec_page(f.code_page, 4096);
+    ++g_tests_passed;
+    return 0;
+}
+#endif
 
 namespace {
 // Detour for the publish-order test: reads its original from the slot the engine published into.
@@ -7202,6 +7272,9 @@ int main(int argc, char** argv) {
     if (test_prologue_rewrite_failures_leave_target_untouched() != 0) return 1;
     if (test_prologue_rewrite_late_and_unsuspendable_threads() != 0) return 1;
     if (test_prologue_rewrite_freeze_time_with_many_threads() != 0) return 1;
+#if defined(_WIN32)
+    if (test_wine_skips_thread_freeze_by_default() != 0) return 1;
+#endif
     if (test_hook_install_alloc_failure_rolls_back() != 0) return 1;
     if (test_vulkan_export_original_stored_before_redirect() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
