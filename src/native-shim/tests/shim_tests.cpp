@@ -4936,6 +4936,20 @@ int test_files_oodle_decompress() {
     CHECK(oodle_decompress_guarded(0x1234, comp, 4, out.data(), out.size()) == NM_ERR_GAME_EXCEPTION);
 #endif
 
+    // 5b. Live path latch: data errors keep the decoder usable, a fault disables it for good
+    comp[1] = 3;
+    CHECK(nativemods::oodle_decompress_latched(fake, comp, 4, out.data(), out.size()) == NM_ERR_INVALID_DATA);
+    comp[1] = 0;
+    CHECK(nativemods::oodle_decompress_latched(fake, comp, 4, out.data(), out.size()) == NM_OK);
+    comp[1] = 2;
+    CHECK(nativemods::oodle_decompress_latched(fake, comp, 4, out.data(), out.size()) == NM_ERR_GAME_EXCEPTION);
+    comp[1] = 0;
+    const int calls_at_fault = g_fake_oodle.calls;
+    CHECK(nativemods::oodle_decompress_latched(fake, comp, 4, out.data(), out.size()) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(g_fake_oodle.calls == calls_at_fault);
+    nativemods::oodle_reset_fault_latch_for_tests();
+    CHECK(nativemods::oodle_decompress_latched(fake, comp, 4, out.data(), out.size()) == NM_OK);
+
     // 6. Concurrent callers each get their own decoder scratch and a correct result
     comp[1] = 0;
     std::atomic<int> thread_failures{0};

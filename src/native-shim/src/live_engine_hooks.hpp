@@ -22,6 +22,16 @@ nm_status_t oodle_decompress_guarded(
     uint8_t*       out_raw,
     size_t         raw_len);
 
+// oodle_decompress_guarded behind a process-wide latch: after the decoder faults once
+// (NM_ERR_GAME_EXCEPTION), later calls return NM_ERR_NOT_SUPPORTED_ON_PLATFORM.
+nm_status_t oodle_decompress_latched(
+    uint64_t       decoder_address,
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len);
+void oodle_reset_fault_latch_for_tests() noexcept;
+
 // Installs and coordinates all live 3.29.3d Win64 engine hooks and 0.2.0 native bridges.
 class LiveEngineHooks {
 public:

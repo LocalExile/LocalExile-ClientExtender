@@ -1752,6 +1752,23 @@ nm_status_t oodle_decompress_guarded(
     return NM_OK;
 }
 
+nm_status_t oodle_decompress_latched(
+    uint64_t       decoder_address,
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    // The decoder runs fuzz-safe, so a fault means it is not what we verified: stop using it.
+    if (g_oodle_faulted.load(std::memory_order_acquire)) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const nm_status_t st = oodle_decompress_guarded(decoder_address, compressed, compressed_len, out_raw, raw_len);
+    if (st == NM_ERR_GAME_EXCEPTION) g_oodle_faulted.store(true, std::memory_order_release);
+    return st;
+}
+
+void oodle_reset_fault_latch_for_tests() noexcept {
+    g_oodle_faulted.store(false, std::memory_order_release);
+}
+
 nm_status_t LiveEngineHooks::files_oodle_decompress(
     const uint8_t* compressed,
     size_t         compressed_len,
@@ -1767,11 +1784,7 @@ nm_status_t LiveEngineHooks::files_oodle_decompress(
     if (sym->expected_bytes_hex && verify_memory_bytes(addr, sym->expected_bytes_hex) != NM_OK) {
         return NM_ERR_BYTE_MISMATCH;
     }
-    // The decoder runs fuzz-safe, so a fault means it is not what we verified: stop using it.
-    if (g_oodle_faulted.load(std::memory_order_acquire)) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
-    const nm_status_t st = oodle_decompress_guarded(addr, compressed, compressed_len, out_raw, raw_len);
-    if (st == NM_ERR_GAME_EXCEPTION) g_oodle_faulted.store(true, std::memory_order_release);
-    return st;
+    return oodle_decompress_latched(addr, compressed, compressed_len, out_raw, raw_len);
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif

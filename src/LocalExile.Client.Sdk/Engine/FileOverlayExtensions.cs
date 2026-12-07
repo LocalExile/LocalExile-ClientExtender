@@ -35,7 +35,7 @@ public interface IGameDataDecompressor
     /// <exception cref="ArgumentOutOfRangeException">A buffer is empty or larger than the limit.</exception>
     /// <exception cref="NotSupportedException">Decompression is unavailable on this client.</exception>
     /// <exception cref="InvalidDataException">The data is not a valid Oodle stream or did not decompress to exactly <paramref name="output"/>.Length bytes; <paramref name="output"/> contents are then unspecified.</exception>
-    /// <exception cref="InvalidOperationException">The game's decoder faulted (decompression is then disabled for the rest of the session), or native buffers could not be allocated.</exception>
+    /// <exception cref="InvalidOperationException">The game's decoder faulted (decompression is then disabled for the rest of the session), or native buffers could not be allocated; <c>CanDecompressOodle</c> tells the two apart.</exception>
     void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output);
 }
 
@@ -67,7 +67,7 @@ public static class FileOverlayServiceExtensions
     /// <exception cref="ArgumentOutOfRangeException">A buffer is empty or larger than <see cref="MaxOodleDecompressedSize"/>.</exception>
     /// <exception cref="NotSupportedException">Decompression is unavailable (see <see cref="CanDecompressOodle"/>).</exception>
     /// <exception cref="InvalidDataException">The data is not a valid Oodle stream or did not decompress to exactly <paramref name="output"/>.Length bytes.</exception>
-    /// <exception cref="InvalidOperationException">The game's decoder faulted (decompression is then disabled for the rest of the session), or native buffers could not be allocated.</exception>
+    /// <exception cref="InvalidOperationException">The game's decoder faulted (decompression is then disabled for the rest of the session), or native buffers could not be allocated; <c>CanDecompressOodle</c> tells the two apart.</exception>
     public static void DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, Span<byte> output)
     {
         ArgumentNullException.ThrowIfNull(files);
@@ -91,7 +91,7 @@ public static class FileOverlayServiceExtensions
     /// <exception cref="ArgumentOutOfRangeException">A size is not positive or larger than <see cref="MaxOodleDecompressedSize"/>.</exception>
     /// <exception cref="NotSupportedException">Decompression is unavailable (see <see cref="CanDecompressOodle"/>).</exception>
     /// <exception cref="InvalidDataException">The data is not a valid Oodle stream or did not decompress to exactly <paramref name="decompressedSize"/> bytes.</exception>
-    /// <exception cref="InvalidOperationException">The game's decoder faulted (decompression is then disabled for the rest of the session), or native buffers could not be allocated.</exception>
+    /// <exception cref="InvalidOperationException">The game's decoder faulted (decompression is then disabled for the rest of the session), or native buffers could not be allocated; <c>CanDecompressOodle</c> tells the two apart.</exception>
     public static byte[] DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, int decompressedSize)
     {
         ArgumentNullException.ThrowIfNull(files);
