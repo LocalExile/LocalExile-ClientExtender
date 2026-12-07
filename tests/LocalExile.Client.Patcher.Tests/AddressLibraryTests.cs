@@ -72,19 +72,36 @@ public sealed class AddressLibraryTests
         Assert.Equal(724, doc3d.Constants.GealClientBuiltinCount);
         Assert.Equal(1000, doc3d.Constants.GealWhileIterationCap);
 
-        // All three builds carry full verified coverage with consistent VA = ImageBase + RVA and ASLR-safe vtables.
+        // 3.29.3d has 528/528 verified symbols; 3.29.3c builds have 516/528 verified + 12 intentionally unverified P2 vtable/data entries (null RVA),
+        // with consistent VA = ImageBase + RVA and ASLR-safe vtables (null ExpectedBytes).
         foreach (var doc in new[] { doc3d, doc3c, doc3cHotfix })
         {
             Assert.Equal(doc3d.Symbols.Count, doc.Symbols.Count);
+            bool is3293d = doc.GameVersion == "3.29.3d";
+            int unverifiedCount = 0;
             foreach (var s in doc.Symbols)
             {
-                Assert.True(s.IsVerified, $"Expected verified symbol '{s.Name}' in build {doc.Builds[0].BuildNumber}.");
-                Assert.NotNull(s.RvaValue);
-                Assert.NotNull(s.VaValue);
-                Assert.Equal(doc.ImageBaseValue + s.RvaValue!.Value, s.VaValue!.Value);
                 if (s.Kind is "vtable" or "data" or "import_slot")
                     Assert.Null(s.ExpectedBytes);
+
+                if (is3293d || s.IsVerified)
+                {
+                    Assert.True(s.IsVerified, $"Expected verified symbol '{s.Name}' in build {doc.Builds[0].BuildNumber}.");
+                    Assert.NotNull(s.RvaValue);
+                    Assert.NotNull(s.VaValue);
+                    Assert.Equal(doc.ImageBaseValue + s.RvaValue!.Value, s.VaValue!.Value);
+                }
+                else
+                {
+                    unverifiedCount++;
+                    Assert.Equal("unverified_3_29_3c", s.Status);
+                    Assert.Null(s.RvaValue);
+                    Assert.Null(s.VaValue);
+                    Assert.True(s.Kind is "vtable" or "data", $"Unexpected unverified code symbol '{s.Name}' in build {doc.Builds[0].BuildNumber}.");
+                }
             }
+
+            Assert.Equal(is3293d ? 0 : 12, unverifiedCount);
         }
 
         // Exact per-build shifted data/vtable RVAs (including 24 entries that differ between 327984 and 328126).

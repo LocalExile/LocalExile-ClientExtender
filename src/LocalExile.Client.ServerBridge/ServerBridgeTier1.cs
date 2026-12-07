@@ -273,7 +273,7 @@ public static class Tier1MessageTypes
     /// <summary>C→S response carrying recent <see cref="OverlayLogEntry"/> records.</summary>
     public const string RecentLogsResponse = "Tier1RecentLogsResponse";
 
-    /// <summary>S→C request invoking a named client control action registered on <see cref="IOverlayService.RegisterControlAction"/>.</summary>
+    /// <summary>S→C request invoking a named client control action registered on <see cref="IOverlayService.RegisterControlAction(string, Func{string?, string})"/>.</summary>
     public const string InvokeControlAction = "Tier1InvokeControlAction";
 
     /// <summary>C→S response carrying the control action JSON response.</summary>

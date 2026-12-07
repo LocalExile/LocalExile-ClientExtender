@@ -4179,6 +4179,7 @@ internal sealed class ScopedGameServices : IGameServices
     {
         private readonly string _modId = mod.Manifest.Id;
         private readonly List<OverlayTextureHandle> _ownedTextures = [];
+        private readonly List<OverlayFontHandle> _ownedFonts = [];
         private readonly Lock _texGate = new();
         private readonly List<(Action<bool> Orig, Action<bool> Wrapped)> _visHandlers = [];
         private readonly List<(Action Orig, Action Wrapped)> _snapHandlers = [];
@@ -4348,22 +4349,122 @@ internal sealed class ScopedGameServices : IGameServices
 
         public OverlayTextureHandle CreateOrUpdateTexture(uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)
         {
+            if (Volatile.Read(ref _disposed)) return default;
             OverlayTextureHandle handle = inner.CreateOrUpdateTexture(width, height, rgba32, existing);
-            if (handle.IsValid)
-            {
-                lock (_texGate)
-                {
-                    if (!_ownedTextures.Contains(handle)) _ownedTextures.Add(handle);
-                }
-            }
-            return handle;
+            return TrackOwnedTexture(handle);
         }
+
+        public OverlayTextureHandle CreateTextureFromDds(ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)
+        {
+            if (Volatile.Read(ref _disposed)) return default;
+            OverlayTextureHandle handle = inner.CreateTextureFromDds(ddsBytes, existing);
+            return TrackOwnedTexture(handle);
+        }
+
+        public OverlayTextureHandle CreateTextureFromPng(ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)
+        {
+            if (Volatile.Read(ref _disposed)) return default;
+            OverlayTextureHandle handle = inner.CreateTextureFromPng(pngBytes, existing);
+            return TrackOwnedTexture(handle);
+        }
+
+        public OverlayTextureHandle LoadGameTexture(string virtualPath) =>
+            Volatile.Read(ref _disposed) ? default : inner.LoadGameTexture(virtualPath);
+
+        public bool TryGetTextureSize(OverlayTextureHandle handle, out uint width, out uint height) =>
+            inner.TryGetTextureSize(handle, out width, out height);
+
+        public void InvalidateGameTextureCache(string? virtualPath = null) =>
+            inner.InvalidateGameTextureCache(virtualPath);
 
         public void DestroyTexture(OverlayTextureHandle handle)
         {
             if (!handle.IsValid) return;
             lock (_texGate) _ownedTextures.Remove(handle);
             inner.DestroyTexture(handle);
+        }
+
+        public OverlayFontHandle LoadFontFromBytes(
+            ReadOnlySpan<byte> fontBytes,
+            float sizePixels = 16f,
+            OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default,
+            bool mergeIntoPrevious = false,
+            uint customRangeMin = 0,
+            uint customRangeMax = 0)
+        {
+            if (Volatile.Read(ref _disposed)) return default;
+            OverlayFontHandle handle = inner.LoadFontFromBytes(fontBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+            return TrackOwnedFont(handle);
+        }
+
+        public OverlayFontHandle LoadFontFromFile(
+            string path,
+            float sizePixels = 16f,
+            OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default,
+            bool mergeIntoPrevious = false,
+            uint customRangeMin = 0,
+            uint customRangeMax = 0)
+        {
+            if (Volatile.Read(ref _disposed)) return default;
+            OverlayFontHandle handle = inner.LoadFontFromFile(path, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+            return TrackOwnedFont(handle);
+        }
+
+        public void DestroyFont(OverlayFontHandle handle)
+        {
+            if (!handle.IsValid) return;
+            lock (_texGate) _ownedFonts.Remove(handle);
+            inner.DestroyFont(handle);
+        }
+
+        private OverlayTextureHandle TrackOwnedTexture(OverlayTextureHandle handle)
+        {
+            if (!handle.IsValid) return handle;
+            bool destroyNow = false;
+            lock (_texGate)
+            {
+                if (_disposed)
+                {
+                    destroyNow = true;
+                }
+                else if (!_ownedTextures.Contains(handle))
+                {
+                    _ownedTextures.Add(handle);
+                }
+            }
+
+            if (destroyNow)
+            {
+                inner.DestroyTexture(handle);
+                return default;
+            }
+
+            return handle;
+        }
+
+        private OverlayFontHandle TrackOwnedFont(OverlayFontHandle handle)
+        {
+            if (!handle.IsValid) return handle;
+            bool destroyNow = false;
+            lock (_texGate)
+            {
+                if (_disposed)
+                {
+                    destroyNow = true;
+                }
+                else if (!_ownedFonts.Contains(handle))
+                {
+                    _ownedFonts.Add(handle);
+                }
+            }
+
+            if (destroyNow)
+            {
+                inner.DestroyFont(handle);
+                return default;
+            }
+
+            return handle;
         }
 
         public Task<byte[]?> CaptureScreenshotPngAsync(bool includeOverlay = true, int timeoutMs = 3000, CancellationToken cancellationToken = default) =>
@@ -4387,14 +4488,33 @@ internal sealed class ScopedGameServices : IGameServices
             return sub;
         }
 
+        public IDisposable RegisterControlAction(string modId, string name, Func<string?, string> handler)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(modId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            ArgumentNullException.ThrowIfNull(handler);
+            IDisposable sub = inner.RegisterControlAction(modId, name, req =>
+            {
+                string result = "{}";
+                loader.ExecuteFaultIsolated(_modId, () => result = handler(req));
+                return result;
+            });
+            track(sub);
+            return sub;
+        }
+
         public bool TryInvokeControlAction(string name, string? requestJson, out string responseJson) =>
             inner.TryInvokeControlAction(name, requestJson, out responseJson);
+
+        public IReadOnlyList<string> GetRegisteredControlActions() => inner.GetRegisteredControlActions();
 
         public IReadOnlyList<string> GetLoadedModSummaries() => inner.GetLoadedModSummaries();
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, true)) return;
+            List<OverlayTextureHandle> texturesToDestroy;
+            List<OverlayFontHandle> fontsToDestroy;
             lock (_texGate)
             {
                 foreach (var (_, w) in _visHandlers) inner.VisibilityChanged -= w;
@@ -4407,9 +4527,14 @@ internal sealed class ScopedGameServices : IGameServices
                 _scHandlers.Clear();
                 _ptHandlers.Clear();
                 _capHandlers.Clear();
-                foreach (OverlayTextureHandle h in _ownedTextures) inner.DestroyTexture(h);
+                texturesToDestroy = [.. _ownedTextures];
                 _ownedTextures.Clear();
+                fontsToDestroy = [.. _ownedFonts];
+                _ownedFonts.Clear();
             }
+
+            foreach (OverlayTextureHandle h in texturesToDestroy) inner.DestroyTexture(h);
+            foreach (OverlayFontHandle f in fontsToDestroy) inner.DestroyFont(f);
         }
     }
 }

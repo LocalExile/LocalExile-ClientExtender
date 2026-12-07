@@ -126,6 +126,21 @@ public interface INativeBridge : IDisposable
     /// <summary>Appends a strictly local client-side message to PoE's chat box without sending <c>C→S 0x15</c> (SDK 1.6.0+).</summary>
     void AddLocalChatMessage(string text, string? sender = null, uint argbColor = 0) { }
 
+    /// <summary>
+    /// Attempts to append a strictly local client-side message to PoE's chat box without sending <c>C→S 0x15</c>,
+    /// returning <c>false</c> when the native chat control is not yet ready so callers can retry on a later frame.
+    /// </summary>
+    bool TryAddLocalChatMessage(string text, string? sender = null, uint argbColor = 0)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        AddLocalChatMessage(text, sender, argbColor);
+        return true;
+    }
+
     /// <summary>Registers a raw opcode handler group (<c>0x2fc+</c>).</summary>
     IDisposable RegisterRawOpcodeReceiver(ushort opcode, Action<ReadOnlyMemory<byte>> onPayload);
 

@@ -958,13 +958,16 @@ public sealed class Overlay160Tests
             using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
 
-            // GET /actions lists sorted registered actions
+            // GET /actions lists sorted registered actions (including built-in MCM actions + mod-namespaced actions)
             string actionsJson = await http.GetStringAsync("/actions");
             using (JsonDocument doc = JsonDocument.Parse(actionsJson))
             {
-                Assert.Equal(2, doc.RootElement.GetProperty("count").GetInt32());
                 string[] names = doc.RootElement.GetProperty("actions").EnumerateArray().Select(e => e.GetString()!).ToArray();
-                Assert.Equal(["mod-alpha/ping", "mod-beta/ping"], names);
+                Assert.Equal(names.Length, doc.RootElement.GetProperty("count").GetInt32());
+                Assert.Equal(names.OrderBy(static n => n, StringComparer.Ordinal).ToArray(), names);
+                Assert.Contains("mcm.open", names);
+                Assert.Contains("mod-alpha/ping", names);
+                Assert.Contains("mod-beta/ping", names);
             }
 
             // POST /action/mod-alpha/ping vs /action/mod-beta/ping stay isolated

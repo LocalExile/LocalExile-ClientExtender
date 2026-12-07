@@ -20,10 +20,10 @@ public sealed class OverlayAndControlPlane150Tests
     public unsafe void Abi080StructSizesAndOffsetsMatchNativeContract()
     {
         Assert.True(SdkVersion.IsCompatible(">=1.5.0 <2.0.0"));
-        Assert.Equal(0x00000800u, NativeShimConstants.AbiVersion);
+        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal(64, sizeof(NmOverlayState));
         Assert.Equal(32, sizeof(NmOverlayConfig));
-        Assert.Equal(1304, sizeof(NmAbiTable));
+        Assert.Equal(1792, sizeof(NmAbiTable));
     }
 
     [Fact]
@@ -86,7 +86,7 @@ public sealed class OverlayAndControlPlane150Tests
     public void ModTabHubOrdersTabsAndCleansUpOnDispose()
     {
         var bridge = new SimulatedNativeBridge();
-        using var runtime = new ClientHostRuntime(bridge);
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { EnableModConfigMenu = false });
         runtime.Start();
 
         IDisposable t1 = runtime.Overlay.RegisterTab(new("z-mod", "Zeta", "MODS", Order: 20), _ => { });
@@ -288,7 +288,7 @@ public sealed class OverlayAndControlPlane150Tests
     public void RendererRollbackGhostClearCanvasCoalesceHashIdAndOverflowGuard()
     {
         var bridge = new SimulatedNativeBridge();
-        using var runtime = new ClientHostRuntime(bridge);
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { EnableModConfigMenu = false });
         runtime.Start();
         runtime.Overlay.IsVisible = true;
 

@@ -253,11 +253,15 @@ public sealed unsafe partial class NativeShimBridge
     // ── Local Chat (slot 189) ──────────────────────────────────────────────────────────────────
 
     /// <inheritdoc/>
-    public void AddLocalChatMessage(string text, string? sender = null, uint argbColor = 0)
+    public void AddLocalChatMessage(string text, string? sender = null, uint argbColor = 0) =>
+        _ = TryAddLocalChatMessage(text, sender, argbColor);
+
+    /// <inheritdoc/>
+    public bool TryAddLocalChatMessage(string text, string? sender = null, uint argbColor = 0)
     {
         if (string.IsNullOrEmpty(text) || _table->ChatAddLocal is null)
         {
-            return;
+            return false;
         }
 
         byte[]? senderUtf8 = string.IsNullOrEmpty(sender) ? null : ToNullTerminatedUtf8(sender);
@@ -265,7 +269,7 @@ public sealed unsafe partial class NativeShimBridge
         fixed (byte* pSender = senderUtf8)
         fixed (byte* pText = textUtf8)
         {
-            _table->ChatAddLocal(pSender, pText, argbColor);
+            return _table->ChatAddLocal(pSender, pText, argbColor) == NmStatus.Ok;
         }
     }
 

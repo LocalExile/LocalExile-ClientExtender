@@ -1273,6 +1273,182 @@ public sealed class ModConfigMenuAndBannerTests
         return modDir;
     }
 
+    private sealed class IntegratedCallbackMod(Action<IClientContext> onLoad) : IClientMod
+    {
+        public void Load(IClientContext context) => onLoad(context);
+        public void Unload() { }
+    }
+
+    private sealed class InferredMcmSettings
+    {
+        public bool EnableGlow { get; set; } = true;
+        public int MaxItems { get; set; } = 25;
+    }
+
+    private static byte[] BuildMinimalRgba8Dds(uint width, uint height)
+    {
+        byte[] dds = new byte[128 + (int)(width * height * 4)];
+        dds[0] = (byte)'D'; dds[1] = (byte)'D'; dds[2] = (byte)'S'; dds[3] = (byte)' ';
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(4, 4), 124u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(8, 4), 0x1007u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(12, 4), height);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(16, 4), width);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(76, 4), 32u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(80, 4), 0x41u); // DDPF_RGB | DDPF_ALPHAPIXELS
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(88, 4), 32u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(92, 4), 0x000000FFu);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(96, 4), 0x0000FF00u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(100, 4), 0x00FF0000u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(104, 4), 0xFF000000u);
+        dds.AsSpan(128).Fill(0xFF);
+        return dds;
+    }
+
+    [Fact]
+    public async Task ClientHostRuntime_DefaultPhaseBWiring_IntegratesBannerMcmLiveSettingsAndTrackedOverlay160()
+    {
+        string tempRoot = CreateTempDirectory();
+        try
+        {
+            var bridge = new SimulatedNativeBridge();
+            bridge.AddStockFile(
+                EscapeMenuPatcher.EscapeMenuVirtualPath,
+                ClientTextEncoding.EncodeTextForPath(EscapeMenuPatcher.EscapeMenuVirtualPath, StockPoe329EscapeMenuUi));
+
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                ModsRootDirectory = tempRoot,
+                AutoMountMergedCache = false,
+                StartupChatBannerEnabled = true,
+            });
+            runtime.Start();
+
+            // 1. Default wiring: StartupChatBanner & ModConfigMenu active, single lece.mod_settings tab, overlay.ini set.
+            Assert.NotNull(runtime.StartupChatBanner);
+            Assert.NotNull(runtime.ModConfigMenu);
+            OverlayRegisteredTab mcmTab = Assert.Single(runtime.Overlay.RegisteredTabs, static t => t.Descriptor.Id == ModConfigMenuService.OverlayTabId);
+            Assert.Equal("Mods (MCM)", mcmTab.Descriptor.Label);
+            Assert.Equal(Path.Combine(tempRoot, "overlay.ini"), runtime.Overlay.Config.IniPath);
+            Assert.True(runtime.ModConfigMenu!.IsEscapeMenuPatched);
+
+            // Composable text patch on EscapeMenu.ui preserves the injected Mods button alongside another patch.
+            using IDisposable extraPatch = runtime.FileOverlayService.RegisterTextPatch(
+                EscapeMenuPatcher.EscapeMenuVirtualPath,
+                static text => text + "\r\n// extra-mod-comment\r\n",
+                priority: 500);
+            string? patchedEscape = runtime.FileOverlayService.ReadAllText(EscapeMenuPatcher.EscapeMenuVirtualPath);
+            Assert.NotNull(patchedEscape);
+            Assert.True(EscapeMenuPatcher.HasModsButton(patchedEscape));
+            Assert.Contains("extra-mod-comment", patchedEscape, StringComparison.Ordinal);
+
+            // 2. Load a schema-backed mod and verify live IModSettingsService.Changed via runtime.ModConfigMenu + zero duplicate tab.
+            string alphaDir = CreateDataModFolder(tempRoot, "alpha-mcm", "Alpha MCM", "1.6.0", "Dev", "Live settings test", settingsJson: """
+                {
+                  "version": 1,
+                  "settings": {
+                    "enabled": { "type": "bool", "label": "Enabled", "default": true },
+                    "radius": { "type": "integer", "label": "Radius", "default": 40, "min": 10, "max": 200 }
+                  }
+                }
+                """);
+            int alphaChanged = 0;
+            IModSettingsService? alphaSettings = null;
+            OverlayTextureHandle modDdsHandle = default;
+            OverlayFontHandle modFontHandle = default;
+            byte[] sampleDds = BuildMinimalRgba8Dds(4, 4);
+            byte[] fakeTtf = new byte[256];
+            fakeTtf[0] = 0x00; fakeTtf[1] = 0x01; fakeTtf[2] = 0x00; fakeTtf[3] = 0x00; // TrueType sfnt magic
+
+            using IDisposable stockDds = runtime.FileOverlayService.RegisterVirtualFile("Art/Icons/test_icon.dds", sampleDds);
+            OverlayTextureHandle hostGameTex = runtime.Overlay.LoadGameTexture("Art/Icons/test_icon.dds");
+            Assert.True(hostGameTex.IsValid);
+            Assert.True(runtime.Overlay.TryGetTextureSize(hostGameTex, out uint gw, out uint gh));
+            Assert.Equal(4u, gw);
+            Assert.Equal(4u, gh);
+
+            runtime.Loader.LoadInProcessMod(
+                new ClientModManifest("alpha-mcm", "Alpha MCM", "1.6.0", "Dev", "Live settings test", SdkVersionRange: ">=1.0.0 <2.0.0"),
+                new IntegratedCallbackMod(ctx =>
+                {
+                    alphaSettings = ctx.Settings;
+                    ctx.Settings.Changed += () => alphaChanged++;
+                    modDdsHandle = ctx.Game.Overlay.CreateTextureFromDds(sampleDds);
+                    modFontHandle = ctx.Game.Overlay.LoadFontFromBytes(fakeTtf, 18f);
+                    ctx.Game.Overlay.RegisterControlAction("alpha-mcm", "ping", _ => """{"pong":true}""");
+                    Assert.True(ctx.Game.Overlay.TryGetTextureSize(modDdsHandle, out uint tw, out uint th) && tw == 4u && th == 4u);
+                    Assert.Equal(hostGameTex, ctx.Game.Overlay.LoadGameTexture("Art/Icons/test_icon.dds"));
+                    Assert.Contains("alpha-mcm/ping", ctx.Game.Overlay.GetRegisteredControlActions());
+                }),
+                alphaDir);
+
+            Assert.True(modDdsHandle.IsValid);
+            Assert.True(modFontHandle.IsValid);
+            // Still strictly one lece.mod_settings tab (built-in fallback suppressed).
+            Assert.Single(runtime.Overlay.RegisteredTabs, static t => t.Descriptor.Id == ModConfigMenuService.OverlayTabId);
+
+            // Editing via runtime.ModConfigMenu fires IModSettingsService.Changed LIVE!
+            Assert.True(runtime.ModConfigMenu.SetDraftValue("alpha-mcm", "radius", JsonValue.Create(125)));
+            Assert.True(runtime.ModConfigMenu.ApplyAndSave("alpha-mcm"));
+            Assert.Equal(1, alphaChanged);
+            Assert.Equal(125L, Convert.ToInt64(alphaSettings!.GetRawValues()["radius"], System.Globalization.CultureInfo.InvariantCulture));
+
+            // Reset via runtime.ModConfigMenu fires IModSettingsService.Changed LIVE and restores default!
+            Assert.True(runtime.ModConfigMenu.ResetToDefaults("alpha-mcm"));
+            Assert.Equal(2, alphaChanged);
+            Assert.Equal(40L, Convert.ToInt64(alphaSettings.GetRawValues()["radius"], System.Globalization.CultureInfo.InvariantCulture));
+
+            // 3. Load a code-inferred Load<T>() mod (no settings.json) and verify MCM exposes & edits it live.
+            string betaDir = CreateDataModFolder(tempRoot, "beta-inferred", "Beta Inferred", "1.6.0", "Dev", "Code-inferred settings");
+            int betaChanged = 0;
+            IModSettingsService? betaSettings = null;
+            runtime.Loader.LoadInProcessMod(
+                new ClientModManifest("beta-inferred", "Beta Inferred", "1.6.0", "Dev", "Code-inferred settings", SdkVersionRange: ">=1.0.0 <2.0.0"),
+                new IntegratedCallbackMod(ctx =>
+                {
+                    betaSettings = ctx.Settings;
+                    ctx.Settings.Changed += () => betaChanged++;
+                    _ = ctx.Settings.Load<InferredMcmSettings>();
+                }),
+                betaDir);
+
+            IReadOnlyDictionary<string, JsonNode?> betaCommitted = runtime.ModConfigMenu.GetCommittedValues("beta-inferred");
+            Assert.True(betaCommitted.ContainsKey("maxItems"));
+            Assert.True(runtime.ModConfigMenu.SetDraftValue("beta-inferred", "maxItems", JsonValue.Create(77)));
+            Assert.True(runtime.ModConfigMenu.ApplyAndSave("beta-inferred"));
+            Assert.Equal(1, betaChanged);
+            Assert.Equal(77, betaSettings!.Load<InferredMcmSettings>().MaxItems);
+
+            // 4. StartupChatBanner emits strictly local chat greeting once per session (zero C->S 0x15 traffic).
+            runtime.NotifyAreaEntered("1_1_town");
+            runtime.TickFrame();
+            Assert.Empty(bridge.SentChatLines);
+            var greeting = Assert.Single(bridge.LocalChatMessages);
+            Assert.Contains("LECE v1.6.0 Initialized. 2 mod(s) loaded.", greeting.Text, StringComparison.Ordinal);
+
+            runtime.NotifyAreaEntered("1_1_1");
+            runtime.TickFrame();
+            Assert.Single(bridge.LocalChatMessages);
+
+            runtime.NotifyDisconnected("logout");
+            runtime.NotifyAreaEntered("1_1_town");
+            runtime.TickFrame();
+            Assert.Equal(2, bridge.LocalChatMessages.Count);
+
+            // 5. Unloading alpha-mcm cleans up owned DDS texture, owned font, and namespaced control action!
+            ModUnloadResult unload = await runtime.Loader.UnloadModAsync("alpha-mcm");
+            Assert.True(unload.WasLoaded);
+            Assert.False(runtime.Overlay.TryGetTextureSize(modDdsHandle, out _, out _));
+            Assert.False(runtime.Overlay.TryInvokeControlAction("alpha-mcm/ping", null, out _));
+            // Tick so OverlayService flushes the DestroyFont command into the LOV1 stream cleanly without errors.
+            runtime.Overlay.IsVisible = true;
+            runtime.TickFrame();
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
     /// <summary>Thin forwarding wrapper simulating DX11 where <see cref="IOverlayService.IsAvailable"/> is <c>false</c>.</summary>
     private sealed class OverlayUnavailableBridge(SimulatedNativeBridge inner) : INativeBridge
     {

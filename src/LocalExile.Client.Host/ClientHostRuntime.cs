@@ -1,4 +1,8 @@
+using System.Collections;
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using LocalExile.Client.Host.Addresses;
 using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
@@ -75,10 +79,22 @@ public sealed record ClientHostOptions
 
     /// <summary>
     /// Whether to register the built-in ImGui <c>"Mod Settings"</c> tab (<c>lece.mod_settings</c>) on
-    /// <see cref="ClientHostRuntime.Overlay"/> (default <c>true</c>). Automatically superseded if another service
-    /// or mod registers tab id <c>"lece.mod_settings"</c>.
+    /// <see cref="ClientHostRuntime.Overlay"/> when <see cref="EnableModConfigMenu"/> is <c>false</c> (default <c>true</c>).
+    /// Automatically suppressed when <see cref="EnableModConfigMenu"/> is <c>true</c> so there is no duplicate tab.
     /// </summary>
     public bool EnableBuiltInModSettingsTab { get; init; } = true;
+
+    /// <summary>
+    /// Optional explicit enablement for <see cref="ClientHostRuntime.StartupChatBanner"/>.
+    /// When <c>null</c> (default), reads <c>LECE_STARTUP_CHAT_BANNER</c> (defaulting to <c>true</c>).
+    /// </summary>
+    public bool? StartupChatBannerEnabled { get; init; }
+
+    /// <summary>
+    /// Enables the centralized Pause Menu (<c>EscapeMenu</c>) <c>"Mods"</c> button and Skyrim-MCM-style
+    /// <see cref="ClientHostRuntime.ModConfigMenu"/> (default <c>true</c>).
+    /// </summary>
+    public bool EnableModConfigMenu { get; init; } = true;
 }
 
 /// <summary>
@@ -113,6 +129,8 @@ public sealed class ClientHostRuntime : IDisposable
     private readonly List<IDisposable> _systemSubs = [];
     private readonly Dictionary<(string WindowId, string ControlPath, string EventName), Action> _subscribedUiEvents = new(UiEventKeyComparer.Instance);
     private readonly EnvelopeChunkReassembler _passiveChatChunkReassembler = new();
+    private readonly bool _useBuiltInModSettingsTab;
+    private readonly RegistryMcmHostAdapter? _mcmHostAdapter;
     private IDisposable? _mergedCacheOverlayHandle;
     private IDisposable? _hotReloadWatcherHandle;
     private IDisposable? _builtInModSettingsTabHandle;
@@ -265,6 +283,15 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
     public PacketObserverService PacketObserver { get; }
 
+    /// <summary>Local client-side world-entry startup chat greeting service (SDK 1.6.0+).</summary>
+    public StartupChatBannerService StartupChatBanner { get; }
+
+    /// <summary>
+    /// Centralized Pause Menu (<c>EscapeMenu</c>) <c>"Mods"</c> button and Mod Configuration Menu service (SDK 1.6.0+),
+    /// or <c>null</c> when <see cref="ClientHostOptions.EnableModConfigMenu"/> is <c>false</c>.
+    /// </summary>
+    public ModConfigMenuService? ModConfigMenu { get; }
+
     /// <summary>Most recent <see cref="ServerHandshake"/> received from the LocalExile server, if negotiated.</summary>
     public ServerHandshake? LastServerHandshake { get; private set; }
 
@@ -343,14 +370,49 @@ public sealed class ClientHostRuntime : IDisposable
 
         IClientTransport transport = CreateTransport(_options.TransportKind, _options.HostRulesetId);
         Router = new ClientChannelRouter(_bridge, Opcodes, transport, Scheduler);
+        string? defaultOverlayIniPath = !string.IsNullOrWhiteSpace(_options.ModsRootDirectory)
+            ? Path.Combine(_options.ModsRootDirectory, "overlay.ini")
+            : null;
         Overlay = new OverlayService(
             _bridge,
             Log,
-            () => [.. Loader!.LoadedMods.Select(static m => $"{m.Manifest.Id} v{m.Manifest.Version} (gen={m.Generation})")]);
+            () => [.. Loader!.LoadedMods.Select(static m => $"{m.Manifest.Id} v{m.Manifest.Version} (gen={m.Generation})")],
+            files: FileOverlayService,
+            defaultIniPath: defaultOverlayIniPath);
+        FileOverlayService.AssetInvalidated += HandleOverlayTextureInvalidated;
         Loader = new ClientModLoader(this, _options.ShadowCopyRoot, _options.MaxModFaults);
         Mods = new ModRegistryService(Loader);
 
-        if (_options.EnableBuiltInModSettingsTab)
+        StartupChatBanner = new StartupChatBannerService(
+            Lifecycle,
+            () => Loader.LoadedMods.Count(static m => !m.IsDisabled),
+            (text, sender, argb) => _bridge.TryAddLocalChatMessage(text, sender, argb),
+            Log,
+            enabled: _options.StartupChatBannerEnabled);
+
+        _useBuiltInModSettingsTab = _options.EnableBuiltInModSettingsTab && !_options.EnableModConfigMenu;
+        if (_options.EnableModConfigMenu)
+        {
+            _mcmHostAdapter = new RegistryMcmHostAdapter(
+                Loader,
+                Mods,
+                _options.ModsRootDirectory,
+                StartupChatBanner,
+                includeHostEntry: true);
+            ModConfigMenu = new ModConfigMenuService(
+                this,
+                new McmServiceOptions
+                {
+                    HostAdapter = _mcmHostAdapter,
+                    ModsRootDirectory = _options.ModsRootDirectory,
+                    StartupBanner = StartupChatBanner,
+                    InjectEscapeMenuButton = true,
+                    EscapeMenuControlProvider = () => Screens.GetPanelControl(GamePanel.EscapeMenu),
+                    TextPatchRegistrar = (path, patcher, prio) => FileOverlayService.RegisterTextPatch(path, patcher, prio),
+                });
+        }
+
+        if (_useBuiltInModSettingsTab)
         {
             Loader.ModLoaded += HandleModSettingsTabSync;
             Loader.ModUnloaded += HandleModSettingsTabSyncUnload;
@@ -423,13 +485,16 @@ public sealed class ClientHostRuntime : IDisposable
         _frameSub = _bridge.RegisterFrameCallback(OnFrame);
     }
 
+    private void HandleOverlayTextureInvalidated(string virtualPath) =>
+        Overlay.InvalidateGameTextureCache(virtualPath);
+
     private void HandleModSettingsTabSync(LoadedClientMod _) => RefreshBuiltInModSettingsTab();
 
     private void HandleModSettingsTabSyncUnload(ModUnloadResult _) => RefreshBuiltInModSettingsTab();
 
     internal void RefreshBuiltInModSettingsTab()
     {
-        if (!_options.EnableBuiltInModSettingsTab || Volatile.Read(ref _disposed))
+        if (!_useBuiltInModSettingsTab || Volatile.Read(ref _disposed))
         {
             return;
         }
@@ -899,6 +964,8 @@ public sealed class ClientHostRuntime : IDisposable
         Loader.TickAllMods(deltaSeconds);
         Ui.TickCustomControls(deltaSeconds);
         Rulesets.NotifyFrame(deltaSeconds);
+        StartupChatBanner.Tick();
+        ModConfigMenu?.Tick();
         Overlay.Tick();
     }
 
@@ -1114,6 +1181,7 @@ public sealed class ClientHostRuntime : IDisposable
         Volatile.Write(ref _disposed, true);
         Loader.ModLoaded -= HandleModSettingsTabSync;
         Loader.ModUnloaded -= HandleModSettingsTabSyncUnload;
+        FileOverlayService.AssetInvalidated -= HandleOverlayTextureInvalidated;
         FileOverlayService.AssetInvalidated -= DatTables.HandleAssetInvalidated;
         Ui.WindowTreeInvalidated -= DetachWindowUiEvents;
         Ui.ControlSubtreeRemoved -= DetachControlSubtreeUiEvents;
@@ -1138,6 +1206,9 @@ public sealed class ClientHostRuntime : IDisposable
         Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
         ControlServer?.Dispose();
         ControlServer = null;
+        ModConfigMenu?.Dispose();
+        _mcmHostAdapter?.Dispose();
+        StartupChatBanner.Dispose();
         Tier1Handler.Dispose();
         Loader.Dispose();
         Overlay.Dispose();
@@ -1157,5 +1228,361 @@ public sealed class ClientHostRuntime : IDisposable
         Input.Dispose();
         PreGame.Dispose();
         Router.Dispose();
+    }
+
+    /// <summary>
+    /// Live <see cref="IMcmHostAdapter"/> bridging <see cref="ModConfigMenuService"/> directly onto
+    /// <see cref="IModRegistryService"/> and <see cref="IModSettingsService"/> so saves/resets raise
+    /// <see cref="IModSettingsService.Changed"/> live while delegating built-in <c>lece.host</c> settings
+    /// and rich <c>settings.json</c> schema parsing to <see cref="LoaderMcmHostAdapter"/>.
+    /// </summary>
+    private sealed class RegistryMcmHostAdapter : IMcmHostAdapter, IDisposable
+    {
+        private readonly LoaderMcmHostAdapter _fallback;
+        private readonly IModRegistryService _mods;
+        private bool _disposed;
+
+        public RegistryMcmHostAdapter(
+            ClientModLoader loader,
+            IModRegistryService mods,
+            string? modsRootDirectory,
+            StartupChatBannerService? startupBanner,
+            bool? includeHostEntry)
+        {
+            _mods = mods ?? throw new ArgumentNullException(nameof(mods));
+            _fallback = new LoaderMcmHostAdapter(loader, modsRootDirectory, startupBanner, includeHostEntry);
+            _fallback.ModsChanged += OnFallbackModsChanged;
+        }
+
+        public event Action? ModsChanged;
+
+        public IReadOnlyList<McmModEntry> GetMods()
+        {
+            var list = new List<McmModEntry>();
+            foreach (McmModEntry entry in _fallback.GetMods())
+            {
+                if (entry.IsHostBuiltIn)
+                {
+                    list.Add(entry);
+                }
+            }
+
+            foreach (ModInfo mod in _mods.GetLoadedMods().OrderBy(static m => m.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                McmSettingsSchema? schema = GetSettingsSchema(mod.Id);
+                list.Add(new McmModEntry(
+                    Id: mod.Id,
+                    Name: string.IsNullOrWhiteSpace(mod.Name) ? mod.Id : mod.Name,
+                    Version: mod.Version,
+                    Author: mod.Author,
+                    Description: mod.Description,
+                    ModDirectory: mod.ModDirectory,
+                    ModDataDirectory: mod.ModDataDirectory,
+                    Generation: mod.Generation,
+                    Enabled: !mod.IsDisabled,
+                    IsDisabled: mod.IsDisabled,
+                    DisabledReason: mod.DisabledReason,
+                    FaultCount: mod.FaultCount,
+                    LastFaultMessage: mod.LastFault is null ? null : $"{mod.LastFault.GetType().Name}: {mod.LastFault.Message}",
+                    Depends: mod.Depends,
+                    OptionalDepends: mod.OptionalDepends,
+                    Conflicts: mod.Conflicts,
+                    HasSettings: mod.HasSettings || (schema is { Fields.Count: > 0 }),
+                    IsHostBuiltIn: false,
+                    AvgFrameMicroseconds: mod.Profiler.AverageFrameMicroseconds,
+                    PeakFrameMicroseconds: mod.Profiler.PeakFrameMicroseconds,
+                    AvgOverlayMicroseconds: mod.Profiler.AverageOverlayMicroseconds));
+            }
+
+            return list;
+        }
+
+        public McmSettingsSchema? GetSettingsSchema(string modId)
+        {
+            if (string.IsNullOrWhiteSpace(modId))
+            {
+                return null;
+            }
+
+            McmSettingsSchema? parsed = _fallback.GetSettingsSchema(modId);
+            if (parsed is not null)
+            {
+                return parsed;
+            }
+
+            if (string.Equals(modId, LoaderMcmHostAdapter.HostModId, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            ModSettingsSchema? inferred = _mods.GetModSettings(modId)?.Schema;
+            return inferred is { Fields.Count: > 0 } ? ConvertModSettingsSchema(inferred) : null;
+        }
+
+        public IReadOnlyDictionary<string, JsonNode?> GetCommittedSettings(string modId)
+        {
+            if (string.IsNullOrWhiteSpace(modId) ||
+                string.Equals(modId, LoaderMcmHostAdapter.HostModId, StringComparison.OrdinalIgnoreCase))
+            {
+                return _fallback.GetCommittedSettings(modId);
+            }
+
+            McmSettingsSchema? schema = GetSettingsSchema(modId);
+            if (schema is null)
+            {
+                return new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+            }
+
+            IModSettingsService? svc = _mods.GetModSettings(modId);
+            if (svc is null)
+            {
+                return _fallback.GetCommittedSettings(modId);
+            }
+
+            var result = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+            foreach (McmSettingField field in schema.Fields)
+            {
+                result[field.Key] = field.DefaultValue?.DeepClone();
+            }
+
+            IReadOnlyDictionary<string, object?> raw = svc.GetRawValues();
+            var flattened = new Dictionary<string, JsonNode?>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, object?> kv in raw)
+            {
+                JsonNode? node = RawObjectToJsonNode(kv.Value);
+                flattened[kv.Key] = node;
+                if (node is JsonObject obj)
+                {
+                    FlattenJsonObject(obj, kv.Key, flattened);
+                }
+            }
+
+            // Apply renamed-key migration first, then explicit current-key overrides.
+            foreach (KeyValuePair<string, string> rename in schema.EffectiveRenamed)
+            {
+                if (result.ContainsKey(rename.Value) &&
+                    !flattened.ContainsKey(rename.Value) &&
+                    flattened.TryGetValue(rename.Key, out JsonNode? oldNode))
+                {
+                    result[rename.Value] = oldNode?.DeepClone();
+                }
+            }
+
+            foreach (McmSettingField field in schema.Fields)
+            {
+                if (flattened.TryGetValue(field.Key, out JsonNode? valNode))
+                {
+                    result[field.Key] = valNode?.DeepClone();
+                }
+            }
+
+            return result;
+        }
+
+        public void SaveSettings(string modId, IReadOnlyDictionary<string, JsonNode?> values)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(modId);
+            ArgumentNullException.ThrowIfNull(values);
+
+            if (string.Equals(modId, LoaderMcmHostAdapter.HostModId, StringComparison.OrdinalIgnoreCase))
+            {
+                _fallback.SaveSettings(modId, values);
+                return;
+            }
+
+            IModSettingsService? svc = _mods.GetModSettings(modId);
+            if (svc is null)
+            {
+                _fallback.SaveSettings(modId, values);
+                return;
+            }
+
+            var rawValues = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, JsonNode?> kv in values)
+            {
+                rawValues[kv.Key] = JsonNodeToRawObject(kv.Value);
+            }
+
+            svc.SaveRawValues(rawValues);
+        }
+
+        public void ResetSettings(string modId)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(modId);
+
+            if (string.Equals(modId, LoaderMcmHostAdapter.HostModId, StringComparison.OrdinalIgnoreCase))
+            {
+                _fallback.ResetSettings(modId);
+                return;
+            }
+
+            IModSettingsService? svc = _mods.GetModSettings(modId);
+            if (svc is null)
+            {
+                _fallback.ResetSettings(modId);
+                return;
+            }
+
+            svc.Reset();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _fallback.ModsChanged -= OnFallbackModsChanged;
+            _fallback.Dispose();
+        }
+
+        private void OnFallbackModsChanged() => ModsChanged?.Invoke();
+
+        private static McmSettingsSchema ConvertModSettingsSchema(ModSettingsSchema source)
+        {
+            var fields = new List<McmSettingField>(source.Fields.Count);
+            foreach (ModSettingField f in source.Fields)
+            {
+                McmSettingKind kind = f.Kind switch
+                {
+                    ModSettingKind.Bool => McmSettingKind.Bool,
+                    ModSettingKind.Int => McmSettingKind.Integer,
+                    ModSettingKind.Float => McmSettingKind.Number,
+                    ModSettingKind.String => McmSettingKind.String,
+                    ModSettingKind.Choice => McmSettingKind.Choice,
+                    ModSettingKind.MultiChoice => McmSettingKind.Choices,
+                    ModSettingKind.Range => McmSettingKind.Range,
+                    _ => McmSettingKind.Json,
+                };
+
+                List<McmChoiceOption>? options = null;
+                if (f.Choices is { Count: > 0 })
+                {
+                    options = new List<McmChoiceOption>(f.Choices.Count);
+                    for (int i = 0; i < f.Choices.Count; i++)
+                    {
+                        string val = f.Choices[i];
+                        string label = f.ChoiceLabels is not null && i < f.ChoiceLabels.Count
+                            ? f.ChoiceLabels[i]
+                            : val;
+                        options.Add(new McmChoiceOption(val, label));
+                    }
+                }
+
+                Dictionary<string, JsonNode?>? whenMap = null;
+                if (f.When is { Count: > 0 })
+                {
+                    whenMap = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+                    foreach (KeyValuePair<string, object?> kv in f.When)
+                    {
+                        whenMap[kv.Key] = RawObjectToJsonNode(kv.Value);
+                    }
+                }
+
+                fields.Add(new McmSettingField(
+                    Key: f.Key,
+                    Label: f.Label,
+                    Kind: kind,
+                    DefaultValue: RawObjectToJsonNode(f.DefaultValue),
+                    Description: f.Description,
+                    Category: f.Category,
+                    Min: f.Min,
+                    Max: f.Max,
+                    Step: f.Step,
+                    Unit: f.Unit,
+                    Options: options,
+                    When: whenMap));
+            }
+
+            return new McmSettingsSchema(source.ModId, source.Title, fields);
+        }
+
+        private static void FlattenJsonObject(JsonObject obj, string prefix, Dictionary<string, JsonNode?> target)
+        {
+            foreach (KeyValuePair<string, JsonNode?> kv in obj)
+            {
+                string key = $"{prefix}.{kv.Key}";
+                target[key] = kv.Value;
+                if (kv.Value is JsonObject child)
+                {
+                    FlattenJsonObject(child, key, target);
+                }
+            }
+        }
+
+        private static JsonNode? RawObjectToJsonNode(object? value)
+        {
+            switch (value)
+            {
+                case null:
+                    return null;
+                case JsonNode node:
+                    return node.DeepClone();
+                case bool b:
+                    return JsonValue.Create(b);
+                case int i:
+                    return JsonValue.Create(i);
+                case long l:
+                    return JsonValue.Create(l);
+                case float f:
+                    return JsonValue.Create(f);
+                case double d:
+                    return JsonValue.Create(d);
+                case decimal dec:
+                    return JsonValue.Create(dec);
+                case string s:
+                    return JsonValue.Create(s);
+                case JsonElement el:
+                    return JsonNode.Parse(el.GetRawText());
+                case IReadOnlyDictionary<string, object?> dict:
+                {
+                    var obj = new JsonObject();
+                    foreach (KeyValuePair<string, object?> kv in dict)
+                    {
+                        obj[kv.Key] = RawObjectToJsonNode(kv.Value);
+                    }
+
+                    return obj;
+                }
+                case IDictionary rawDict:
+                {
+                    var obj = new JsonObject();
+                    foreach (DictionaryEntry entry in rawDict)
+                    {
+                        string key = Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty;
+                        obj[key] = RawObjectToJsonNode(entry.Value);
+                    }
+
+                    return obj;
+                }
+                case IEnumerable seq:
+                {
+                    var arr = new JsonArray();
+                    foreach (object? item in seq)
+                    {
+                        arr.Add(RawObjectToJsonNode(item));
+                    }
+
+                    return arr;
+                }
+                default:
+                    return JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture));
+            }
+        }
+
+        private static JsonElement? JsonNodeToRawObject(JsonNode? node)
+        {
+            if (node is null)
+            {
+                return null;
+            }
+
+            // Round-trip through JsonDocument/JsonElement (zero reflection / zero ALC pinning)
+            // so ModSettingsService.NormalizeRawValue preserves bool, long, double, string, arrays, and objects cleanly.
+            using JsonDocument doc = JsonDocument.Parse(node.ToJsonString());
+            return doc.RootElement.Clone();
+        }
     }
 }

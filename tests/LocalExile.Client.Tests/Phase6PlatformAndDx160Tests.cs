@@ -160,6 +160,7 @@ public sealed class Phase6PlatformAndDx160Tests
             {
                 ModsRootDirectory = modsRoot,
                 AutoMountMergedCache = false,
+                EnableModConfigMenu = false,
             });
 
             // Before any mod with settings loads, the built-in lece.mod_settings tab is NOT registered.

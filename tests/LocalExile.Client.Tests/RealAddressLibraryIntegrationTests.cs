@@ -80,19 +80,29 @@ public sealed class RealAddressLibraryIntegrationTests
             Assert.True(lib.MatchesExecutableSha256(expectedSha));
             Assert.False(lib.MatchesExecutableSha256(otherSha));
 
-            Assert.DoesNotContain(lib.Entries, e => !e.IsVerified || string.Equals(e.Status, "unverified_3_29_3c", StringComparison.Ordinal));
-            foreach (AddressEntry entry in lib.Entries)
+            Assert.Equal(528, lib.Entries.Count);
+            AddressEntry[] unverified = lib.Entries.Where(static e => !e.IsVerified).ToArray();
+            Assert.Equal(12, unverified.Length);
+            Assert.All(unverified, static e =>
+            {
+                Assert.Equal("unverified_3_29_3c", e.Status);
+                Assert.Null(e.Rva);
+                Assert.True(e.Kind is "vtable" or "data", $"Unexpected unverified non-vtable/data symbol '{e.Name}' ({e.Kind}).");
+            });
+
+            foreach (AddressEntry entry in lib.Entries.Where(static e => e.IsVerified))
             {
                 Assert.True(lib.TryResolveRva(entry.Name, out ulong rva));
                 Assert.True(rva > 0);
             }
+            Assert.Equal(516, lib.Entries.Count(static e => e.IsVerified));
         }
 
         Assert.True(lib327984.TryResolveRva("rulesets.creator_table", out ulong rt79));
         Assert.True(lib328126.TryResolveRva("rulesets.creator_table", out ulong rt81));
         Assert.Equal(0x475dc70ul, rt79);
         Assert.Equal(0x475dc80ul, rt81);
-        Assert.Equal(24, lib327984.Entries.Count(e => lib328126.TryResolveRva(e.Name, out ulong r) && r != e.Rva));
+        Assert.Equal(24, lib327984.Entries.Count(e => e.Rva.HasValue && lib328126.TryResolveRva(e.Name, out ulong r) && r != e.Rva.Value));
     }
 
     [Fact]
@@ -214,7 +224,21 @@ public sealed class RealAddressLibraryIntegrationTests
             var loaded = NativeEntryPoint.LoadAddressLibraryFromDirectory(directory, version, id, 0, executableSha);
             Assert.NotNull(loaded);
             Assert.Equal(number, Assert.Single(loaded.KnownBuilds).BuildNumber);
-            Assert.All(loaded.Entries, entry => Assert.True(entry.IsVerified));
+            if (id == NmBuildId.Build3293d328228)
+            {
+                Assert.All(loaded.Entries, entry => Assert.True(entry.IsVerified));
+            }
+            else
+            {
+                // 3.29.3c verifies 516/528 symbols (all code + ported tables); 12 new 1.6.0 P2 vtables remain intentionally unverified (null RVA).
+                Assert.Equal(516, loaded.Entries.Count(static e => e.IsVerified));
+                Assert.All(loaded.Entries.Where(static e => !e.IsVerified), static e =>
+                {
+                    Assert.Equal("unverified_3_29_3c", e.Status);
+                    Assert.Null(e.Rva);
+                    Assert.True(e.Kind is "vtable" or "data");
+                });
+            }
         }
     }
 

@@ -342,7 +342,7 @@ public sealed record ClientScreenshotResult(
     string? Error = null);
 
 /// <summary>
-/// Result of invoking a named client playtest control action registered via <see cref="IOverlayService.RegisterControlAction"/>.
+/// Result of invoking a named client playtest control action registered via <see cref="IOverlayService.RegisterControlAction(string, Func{string?, string})"/>.
 /// </summary>
 /// <param name="Found"><c>true</c> if the named control action existed on the client.</param>
 /// <param name="ResponseJson">JSON string returned by the control action handler.</param>
@@ -546,7 +546,7 @@ public interface IClientOverlaySession
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<OverlayLogEntry>>([]);
 
-    /// <summary>Invokes a named client control action registered on <see cref="IOverlayService.RegisterControlAction"/>.</summary>
+    /// <summary>Invokes a named client control action registered on <see cref="IOverlayService.RegisterControlAction(string, Func{string?, string})"/>.</summary>
     Task<ClientControlActionResult> InvokeControlActionAsync(
         string actionName,
         string? requestJson = null,
