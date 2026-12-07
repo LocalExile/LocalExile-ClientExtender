@@ -36,6 +36,30 @@ public:
         int32_t     loop,
         int32_t*    out_handle);
 
+    nm_status_t play_ogg_3d(
+        const char* virtual_or_disk_path_utf8,
+        float       x,
+        float       y,
+        float       z,
+        float       volume,
+        float       min_distance,
+        float       max_distance,
+        int32_t     loop,
+        int32_t*    out_handle);
+
+    nm_status_t set_channel_3d_attributes(
+        int32_t channel_handle,
+        float   x,
+        float   y,
+        float   z,
+        float   min_distance,
+        float   max_distance);
+
+    nm_status_t set_listener_3d_attributes(
+        float pos_x, float pos_y, float pos_z,
+        float fwd_x, float fwd_y, float fwd_z,
+        float up_x,  float up_y,  float up_z);
+
     nm_status_t play_event(
         const char* fmod_event_utf8,
         float       volume,
@@ -44,6 +68,16 @@ public:
     nm_status_t stop(int32_t channel_handle);
     nm_status_t set_volume(int32_t channel_handle, float volume);
     nm_status_t is_playing(int32_t channel_handle, int32_t* out_playing);
+
+    // Pure deterministic 3D attenuation helper (used by fallback mode & unit tests).
+    static float compute_3d_attenuation(
+        float base_volume,
+        float src_x, float src_y, float src_z,
+        float listener_x, float listener_y, float listener_z,
+        float min_distance,
+        float max_distance) noexcept;
+
+    nm_status_t get_effective_volume(int32_t channel_handle, float* out_volume);
 
     void tick_update();
     void reset();
@@ -55,12 +89,21 @@ private:
         void*       fmod_channel = nullptr;
         std::string path;
         float       volume = 1.0f;
+        float       effective_volume = 1.0f;
         bool        loop = false;
         bool        active = false;
+        bool        is_3d = false;
+        bool        native_3d = false;
+        float       pos_x = 0.0f;
+        float       pos_y = 0.0f;
+        float       pos_z = 0.0f;
+        float       min_dist = 100.0f;
+        float       max_dist = 1000.0f;
     };
 
     bool ensure_fmod_ready_locked();
     void release_fmod_locked();
+    void update_fallback_3d_volumes_locked();
 
     std::mutex                             mutex_;
     std::string                            dll_dir_;
@@ -69,12 +112,16 @@ private:
     OverlayAndChannels*                    overlay_ = nullptr;
     int32_t                                next_handle_ = 1;
     std::unordered_map<int32_t, ActiveTrack> tracks_;
+    float                                  listener_pos_[3] = {0.0f, 0.0f, 0.0f};
+    float                                  listener_fwd_[3] = {0.0f, 1.0f, 0.0f};
+    float                                  listener_up_[3]  = {0.0f, 0.0f, 1.0f};
 
 #if defined(_WIN32)
     void* fmod_module_ = nullptr;
     void* fmod_system_ = nullptr;
     bool  fmod_init_attempted_ = false;
     bool  fmod_nosound_ = false;
+    bool  fmod_3d_ready_ = false;
 #endif
 };
 

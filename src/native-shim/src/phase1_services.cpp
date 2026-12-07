@@ -339,6 +339,7 @@ struct ActiveStateInfo {
     void*               ingame_state = nullptr;
     void*               pregame_state = nullptr;
     void*               create_char_state = nullptr;
+    void*               escape_state = nullptr;
     void*               ui_manager = nullptr;
     void*               ui_root = nullptr;
 };
@@ -392,10 +393,15 @@ ActiveStateInfo query_active_state_unguarded(nm_build_id_t bid, uint64_t base) {
         uint8_t sid = 0xFFu;
         (void)read_val(st, state_id_off, sid);
 
-        // Skip transient overlays when determining underlying screen.
+        // Skip transient overlays when determining underlying screen (still record EscapeState).
+        if ((vt_escape && vt == vt_escape) || sid == 3u) {
+            if (!out.escape_state) {
+                out.escape_state = st;
+            }
+            continue;
+        }
         if ((vt_modal && vt == vt_modal) || sid == 11u ||
             (vt_waiting && vt == vt_waiting) || sid == 2u ||
-            (vt_escape && vt == vt_escape) || sid == 3u ||
             (vt_delete_char && vt == vt_delete_char) || sid == 10u) {
             continue;
         }
@@ -702,8 +708,22 @@ void NM_CALL hook_state_stack_on_wndmsg_pre(nm_hook_context_t* ctx, void* /*ud*/
     ev.modifiers = mods;
 
     if (is_mouse_msg) {
-        ev.mouse_x = static_cast<int32_t>(static_cast<int16_t>(lparam & 0xFFFFu));
-        ev.mouse_y = static_cast<int32_t>(static_cast<int16_t>((lparam >> 16) & 0xFFFFu));
+        int32_t mx = static_cast<int32_t>(static_cast<int16_t>(lparam & 0xFFFFu));
+        int32_t my = static_cast<int32_t>(static_cast<int16_t>((lparam >> 16) & 0xFFFFu));
+        // WM_MOUSEWHEEL carries screen coordinates in lParam (unlike WM_MOUSEMOVE/button msgs).
+        // Convert to client coordinates via ScreenToClient so MouseEventArgs.X/Y match clicks/moves.
+        if (msg == WM_MOUSEWHEEL) {
+            HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(ctx->args[1]));
+            if (hwnd != nullptr) {
+                POINT pt{mx, my};
+                if (ScreenToClient(hwnd, &pt)) {
+                    mx = static_cast<int32_t>(pt.x);
+                    my = static_cast<int32_t>(pt.y);
+                }
+            }
+        }
+        ev.mouse_x = mx;
+        ev.mouse_y = my;
     }
 
     const nm_build_id_t bid = g_p1_build_id.load(std::memory_order_acquire);
@@ -1628,6 +1648,20 @@ nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state) con
             (void)read_val(st.create_char_state, off_or(bid, "frame.create_char_state.selected_league_index", 0x2C0u), out->selected_league_index);
             if (out->league_overlay) {
                 (void)read_val(out->league_overlay, off_or(bid, "ui.league_overlay.cards_flow", 0x3C0u), out->league_cards_flow);
+            }
+        }
+
+        if (st.escape_state) {
+            void* esc_iface = nullptr;
+            const size_t esc_iface_off = off_or(bid, "ui.escape_state.escape_menu_iface", 0x7B0u);
+            const size_t esc_menu_off  = off_or(bid, "ui.escape_menu.iface_offset", 0x298u);
+            if (read_val(st.escape_state, esc_iface_off, esc_iface) && esc_iface != nullptr &&
+                reinterpret_cast<uintptr_t>(esc_iface) > esc_menu_off) {
+                void* esc_menu = static_cast<uint8_t*>(esc_iface) - esc_menu_off;
+                if (ptr_readable(esc_menu, esc_menu_off + sizeof(void*)) &&
+                    control_is_visible_unguarded(bid, base, esc_menu)) {
+                    out->visible_panels |= (1u << 17); // NM_PANEL_ESCAPE_MENU
+                }
             }
         }
 

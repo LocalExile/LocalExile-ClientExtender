@@ -32,9 +32,10 @@ public:
     void install_live_hooks(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks, GameAllocator& allocator);
     void reset(HookEngine* hooks);
 
-    // Rich UI Controls (0.5.0)
+    // Rich UI Controls (0.5.0 & 0.9.0 extended variants)
     nm_status_t ui_create_control(int32_t kind, void* parent_control, const char* id_utf8, void** out_control) const;
     nm_status_t ui_picture_set_texture(void* picture_control, const char* texture_path_utf8) const;
+    nm_status_t ui_picture_set_texture_ex(void* picture_control, const char* texture_path_utf8, int32_t resize_to_image) const;
     nm_status_t ui_scrollable_get_scroll(void* ctrl, float* out_offset, float* out_max) const;
     nm_status_t ui_scrollable_set_scroll(void* ctrl, float offset) const;
     nm_status_t ui_scrollable_get_content(void* ctrl, void** out_content) const;
@@ -42,6 +43,7 @@ public:
     nm_status_t ui_tab_container_get_active(void* ctrl, int32_t* out_index) const;
     nm_status_t ui_tab_container_select(void* ctrl, int32_t index) const;
     nm_status_t ui_tab_container_add_tab(void* ctrl, const char* label_utf8, uint32_t style, int32_t hidden, void** out_page) const;
+    nm_status_t ui_tab_container_add_tab_ex(void* ctrl, const char* label_utf8, const char* icon_path_utf8, uint32_t style, int32_t hidden, void** out_page) const;
     nm_status_t ui_tab_container_subscribe_changed(void* ctrl, nm_ui_int_event_callback_t cb, void* user_data, uint64_t* out_sub);
     nm_status_t ui_combobox_get_count(void* ctrl, uint32_t* out_count) const;
     nm_status_t ui_combobox_get_selected(void* ctrl, int32_t* out_index) const;
@@ -102,11 +104,13 @@ public:
     void    dispatch_ui_int_event(int32_t ctrl_kind, void* control, int32_t value);
 
     // Pure helpers exposed for deterministic cross-platform C++20 unit tests.
-    static bool is_stock_ruleset_slot_occupied(uint32_t ruleset_id) noexcept;
-    static void apply_affinity_bitset_mask(uint8_t out7b[7], uint32_t stock_affinity_bitmask) noexcept;
-    static void apply_affinity_targets(
+    static bool        is_stock_ruleset_slot_occupied(uint32_t ruleset_id) noexcept;
+    static void        apply_affinity_bitset_mask(uint8_t out7b[7], uint32_t stock_affinity_bitmask) noexcept;
+    static void        apply_affinity_targets(
         std::vector<nm_affinity_target_t>& targets,
         const nm_affinity_route_result_t&  res);
+    static std::string format_label_rich_text_color(const char* text_utf8, uint32_t rgba);
+    static void        split_json_array_elements(const char* args_json_utf8, std::vector<std::string>& out_elements);
 
     // White-box proxy/indirection test helpers (deterministic across Linux & Win64).
     static bool get_geal_builtin_slot_for_handle(uint64_t handle, size_t& out_slot, uint64_t& out_gen) noexcept;

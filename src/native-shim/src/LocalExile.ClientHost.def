@@ -176,6 +176,47 @@ EXPORTS
     nm_overlay_read_logs
     nm_overlay_set_window_mode
     nm_overlay_send_input
+    nm_ui_picture_set_texture_ex
+    nm_ui_scrollable_set_range
+    nm_ui_scrollable_update_bounds
+    nm_ui_tab_container_add_tab_ex
+    nm_ui_tab_container_clear_tabs
+    nm_ui_combobox_get_selected_text
+    nm_ui_set_auto_width
+    nm_ui_label_set_color
+    nm_ui_get_text
+    nm_ui_classify_control
+    nm_ui_add_child
+    nm_ui_ingame_close_all_panels
+    nm_ui_split_window_show
+    nm_ui_inventory_set_cosmetics
+    nm_audio_play_ogg_3d
+    nm_audio_set_channel_3d
+    nm_audio_set_listener_3d
+    nm_inv_get_info
+    nm_inv_list_items
+    nm_item_get_extra
+    nm_stash_list_tabs
+    nm_stash_select_tab
+    nm_stash_get_affinities
+    nm_world_get_entity_extra
+    nm_world_get_label_state
+    nm_world_set_entity_lifecycle_callback
+    nm_screens_get_panel_handles
+    nm_chat_add_local
+    nm_camera_get_state_ex
+    nm_camera_set_overrides
+    nm_filter_list_installed
+    nm_filter_select
+    nm_filter_parse_and_evaluate
+    nm_filter_get_world_item_custom_sound
+    nm_stats_set_changed_callback
+    nm_geal_get_stock_builtin_count
+    nm_geal_get_stock_builtin_at
+    nm_lookup_offset
+    nm_lookup_constant
+    nm_dispatch_entity_lifecycle
+    nm_dispatch_stat_changed
     nm_bootstrap_managed_host
     nm_initialize_for_build
     nm_shutdown
