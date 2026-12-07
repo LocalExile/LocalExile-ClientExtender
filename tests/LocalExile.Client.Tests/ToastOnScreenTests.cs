@@ -283,6 +283,29 @@ public sealed class ToastOnScreenTests
     }
 
     [Fact]
+    public void A_slot_remount_onto_the_same_InGameUI_mounts_a_working_overlay_again()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        var (hud, _) = EnterInGame(bridge, host);
+        host.Toasts.Show("In game", "body");
+        host.TickFrame();
+        var oldOverlay = (UiControlNode)host.Toasts.OverlayControl!;
+
+        // The InGameUI pointer reads zero for a frame and then the same pointer again: the slot set is remounted.
+        bridge.SimulatedInGameUiHandle = nint.Zero;
+        host.TickFrame();
+        bridge.SimulatedInGameUiHandle = hud.Handle;
+        host.TickFrame();
+        host.Toasts.Show("Again", "body");
+
+        var overlay = (UiControlNode)host.Toasts.OverlayControl!;
+        Assert.NotSame(oldOverlay, overlay);
+        Assert.Equal(hud.Handle, bridge.GetNativeUiParent(overlay.NativeControlHandle));
+        Assert.True(overlay.Visible);
+    }
+
+    [Fact]
     public void Entering_the_game_hides_the_fallback_overlay_instead_of_destroying_it()
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
