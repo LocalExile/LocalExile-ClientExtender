@@ -12,7 +12,9 @@
 #include "readable_cache.hpp"
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -1639,6 +1641,121 @@ nm_status_t LiveEngineHooks::files_read_stock(
 #else
     (void)overlay;
     (void)allocator;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+namespace {
+
+constexpr size_t kOodleScratchBytes = 4u * 1024u * 1024u;
+std::mutex                              g_oodle_scratch_mutex;
+std::vector<std::unique_ptr<uint8_t[]>> g_oodle_scratch_pool; // idle buffers; at most one per concurrent caller
+
+class OodleScratchLease {
+public:
+    OodleScratchLease() {
+        {
+            std::lock_guard<std::mutex> lock(g_oodle_scratch_mutex);
+            if (!g_oodle_scratch_pool.empty()) {
+                buf_ = std::move(g_oodle_scratch_pool.back());
+                g_oodle_scratch_pool.pop_back();
+            }
+        }
+        if (!buf_) buf_.reset(new (std::nothrow) uint8_t[kOodleScratchBytes]);
+    }
+    ~OodleScratchLease() {
+        if (!buf_) return;
+        std::lock_guard<std::mutex> lock(g_oodle_scratch_mutex);
+        g_oodle_scratch_pool.push_back(std::move(buf_));
+    }
+    OodleScratchLease(const OodleScratchLease&) = delete;
+    OodleScratchLease& operator=(const OodleScratchLease&) = delete;
+    uint8_t* get() const noexcept { return buf_.get(); }
+
+private:
+    std::unique_ptr<uint8_t[]> buf_;
+};
+
+nm_status_t validate_oodle_args(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    const uint8_t* out_raw,
+    size_t         raw_len) {
+    if (!compressed || !out_raw || compressed_len == 0 || raw_len == 0) return NM_ERR_INVALID_ARG;
+    if (compressed_len > NM_OODLE_MAX_DECOMPRESSED_BYTES || raw_len > NM_OODLE_MAX_DECOMPRESSED_BYTES) {
+        return NM_ERR_PAYLOAD_TOO_LARGE;
+    }
+    return NM_OK;
+}
+
+} // namespace
+
+nm_status_t oodle_decompress_guarded(
+    uint64_t       decoder_address,
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    const nm_status_t arg_st = validate_oodle_args(compressed, compressed_len, out_raw, raw_len);
+    if (arg_st != NM_OK) return arg_st;
+    if (decoder_address == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+
+    // Decoder scratch handed to the game's decoder (it works per 256 KiB block, so this
+    // does not grow with raw_len). Borrowed from a pool so concurrent callers never share one.
+    OodleScratchLease scratch;
+    if (!scratch.get()) return NM_ERR_ALLOC_FAILED;
+
+    struct OodleCtx {
+        uint64_t       fn_addr;
+        const uint8_t* src;
+        int64_t        src_len;
+        uint8_t*       dst;
+        int64_t        dst_len;
+        uint8_t*       mem;
+        int64_t        mem_len;
+    } ctx{decoder_address, compressed, static_cast<int64_t>(compressed_len), out_raw,
+          static_cast<int64_t>(raw_len), scratch.get(), static_cast<int64_t>(kOodleScratchBytes)};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<OodleCtx*>(raw);
+        // OodleLZ_Decompress(compBuf, compLen, rawBuf, rawLen, fuzzSafe, checkCRC, verbosity,
+        //                    decBufBase, decBufSize, fpCallback, callbackUserData,
+        //                    decoderMemory, decoderMemorySize, threadPhase)
+        using OodleFn = int64_t(NM_CALL*)(const void*, int64_t, void*, int64_t, int32_t, int32_t, int32_t,
+                                          void*, int64_t, void*, void*, void*, int64_t, int32_t);
+        return reinterpret_cast<OodleFn>(static_cast<uintptr_t>(c->fn_addr))(
+            c->src, c->src_len, c->dst, c->dst_len, 1 /*fuzz safe*/, 0, 0,
+            nullptr, 0, nullptr, nullptr, c->mem, c->mem_len, 3 /*all thread phases*/);
+    };
+
+    int64_t written = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &written, &ex);
+    if (st != NM_OK) {
+        logger_logf("WARN", "[FILES] oodle_decompress faulted (0x%08X at 0x%llx): %s",
+                    ex.exception_code, static_cast<unsigned long long>(ex.exception_address), ex.message);
+        return st;
+    }
+    return written == static_cast<int64_t>(raw_len) ? NM_OK : NM_ERR_INVALID_DATA;
+}
+
+nm_status_t LiveEngineHooks::files_oodle_decompress(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    const nm_status_t arg_st = validate_oodle_args(compressed, compressed_len, out_raw, raw_len);
+    if (arg_st != NM_OK) return arg_st;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const EmbeddedSymbol* sym = find_symbol(build_id_, "files.oodle_decompress");
+    if (!sym || sym->rva == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    const uint64_t addr = image_base_ + sym->rva;
+    if (sym->expected_bytes_hex && verify_memory_bytes(addr, sym->expected_bytes_hex) != NM_OK) {
+        return NM_ERR_BYTE_MISMATCH;
+    }
+    return oodle_decompress_guarded(addr, compressed, compressed_len, out_raw, raw_len);
+#else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }

@@ -176,6 +176,7 @@ EXPORTS
     nm_overlay_read_logs
     nm_overlay_set_window_mode
     nm_overlay_send_input
+    nm_files_oodle_decompress
     nm_bootstrap_managed_host
     nm_initialize_for_build
     nm_shutdown

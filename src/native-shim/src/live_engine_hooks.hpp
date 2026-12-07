@@ -12,6 +12,16 @@ class HookEngine;
 class GameAllocator;
 class OverlayAndChannels;
 
+// Validates arguments, then calls an OodleLZ_Decompress-compatible decoder at decoder_address
+// under the exception wall. Exposed for unit tests (fake decoders); live callers go through
+// LiveEngineHooks::files_oodle_decompress, which resolves and verifies files.oodle_decompress.
+nm_status_t oodle_decompress_guarded(
+    uint64_t       decoder_address,
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len);
+
 // Installs and coordinates all live 3.29.3d Win64 engine hooks and 0.2.0 native bridges.
 class LiveEngineHooks {
 public:
@@ -48,6 +58,11 @@ public:
         uint8_t**           out_data,
         size_t*             out_size);
     nm_status_t files_invalidate(const char* virtual_path_utf8);
+    nm_status_t files_oodle_decompress(
+        const uint8_t* compressed,
+        size_t         compressed_len,
+        uint8_t*       out_raw,
+        size_t         raw_len);
 
     nm_status_t get_active_connection_token(uint64_t* out_token) const;
 

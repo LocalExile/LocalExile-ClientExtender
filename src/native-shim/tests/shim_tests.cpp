@@ -52,7 +52,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1304u);
+    CHECK(sizeof(nm_abi_table_t) == 1312u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_input_event_t) == 40u);
     CHECK(sizeof(nm_item_snapshot_t) == 448u);
@@ -74,7 +74,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_native_ruleset_callbacks_t) == 64u);
     CHECK(sizeof(nm_custom_ui_control_callbacks_t) == 32u);
     CHECK(table->abi_version == NM_ABI_VERSION);
-    CHECK(NM_ABI_VERSION == 0x00000800u);
+    CHECK(NM_ABI_VERSION == 0x00000900u);
     CHECK(table->get_host_info != nullptr);
     CHECK(table->lookup_symbol != nullptr);
     CHECK(table->install_inline_hook != nullptr);
@@ -4222,8 +4222,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     using nativemods::Phase2Services;
 
     // 1. Exact ABI 0.7.0 struct layouts & tail slot offsets (150 slots, 1208 bytes)
-    CHECK(NM_ABI_VERSION == 0x00000800u);
-    CHECK(sizeof(nm_abi_table_t) == 1304u);
+    CHECK(NM_ABI_VERSION == 0x00000900u);
+    CHECK(sizeof(nm_abi_table_t) == 1312u);
     CHECK(offsetof(nm_abi_table_t, world_get_player_allocation_key) == 8u + 145u * 8u);
     CHECK(offsetof(nm_abi_table_t, world_get_world_item_allocation) == 8u + 146u * 8u);
     CHECK(offsetof(nm_abi_table_t, world_get_entity_life_pools) == 8u + 147u * 8u);
@@ -4584,9 +4584,9 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
 int test_abi_080_overlay_runtime() {
     using namespace nativemods::overlay;
 
-    // 1. Exact ABI 0.8.0 struct sizes & slot offsets (162 slots, 1304 bytes)
-    CHECK(NM_ABI_VERSION == 0x00000800u);
-    CHECK(sizeof(nm_abi_table_t) == 1304u);
+    // 1. ABI 0.8.0 overlay struct sizes & slot offsets (slots 150..161; current table is 163 slots, 1312 bytes)
+    CHECK(NM_ABI_VERSION == 0x00000900u);
+    CHECK(sizeof(nm_abi_table_t) == 1312u);
     CHECK(sizeof(nm_overlay_state_t) == 64u);
     CHECK(sizeof(nm_overlay_config_t) == 32u);
     CHECK(offsetof(nm_abi_table_t, overlay_get_state) == 8u + 150u * 8u);
@@ -4846,6 +4846,119 @@ int test_abi_080_overlay_runtime() {
     return 0;
 }
 
+// Fake OodleLZ_Decompress: checks every one of the 14 arguments the shim passes, then
+// writes raw[i] = comp[0] ^ i. comp[1] selects the failure mode.
+struct FakeOodleSeen {
+    int     calls = 0;
+    bool    args_ok = false;
+    int64_t mem_len = 0;
+};
+FakeOodleSeen g_fake_oodle{};
+
+int64_t NM_CALL fake_oodle_decompress(
+    const void* comp, int64_t comp_len, void* raw, int64_t raw_len,
+    int32_t fuzz_safe, int32_t check_crc, int32_t verbosity,
+    void* dec_buf_base, int64_t dec_buf_size, void* fp_callback, void* callback_user_data,
+    void* decoder_memory, int64_t decoder_memory_size, int32_t thread_phase) {
+    ++g_fake_oodle.calls;
+    g_fake_oodle.mem_len = decoder_memory_size;
+    g_fake_oodle.args_ok = comp != nullptr && comp_len > 0 && raw != nullptr && raw_len > 0 &&
+                           fuzz_safe == 1 && check_crc == 0 && verbosity == 0 &&
+                           dec_buf_base == nullptr && dec_buf_size == 0 &&
+                           fp_callback == nullptr && callback_user_data == nullptr &&
+                           decoder_memory != nullptr && decoder_memory_size > 0 && thread_phase == 3;
+    const auto* c = static_cast<const uint8_t*>(comp);
+    auto* r = static_cast<uint8_t*>(raw);
+    const uint8_t mode = comp_len > 1 ? c[1] : 0;
+    if (mode == 2) throw std::runtime_error("fake oodle corrupt stream");
+    for (int64_t i = 0; i < raw_len; ++i) r[i] = static_cast<uint8_t>(c[0] ^ static_cast<uint8_t>(i));
+    if (mode == 1) return raw_len - 1; // short output
+    if (mode == 3) return -1;          // OODLELZ_FAILED
+    return raw_len;
+}
+
+int test_files_oodle_decompress() {
+    using nativemods::oodle_decompress_guarded;
+    const uint64_t fake = reinterpret_cast<uint64_t>(&fake_oodle_decompress);
+
+    // 1. Slot, export and status code
+    CHECK(offsetof(nm_abi_table_t, files_oodle_decompress) == 8u + 162u * 8u);
+    const nm_abi_table_t* tbl = nullptr;
+    CHECK(nm_get_abi_table(&tbl) == NM_OK && tbl != nullptr);
+    CHECK(tbl->files_oodle_decompress == &nm_files_oodle_decompress);
+    CHECK(NM_ERR_INVALID_DATA == -18);
+
+    // 2. Every verified build carries the decoder symbol (resolution is by name, never a raw RVA)
+    for (nm_build_id_t b : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126, NM_BUILD_3_29_3D_328228}) {
+        const nativemods::EmbeddedSymbol* sym = nativemods::find_symbol(b, "files.oodle_decompress");
+        CHECK(sym != nullptr && sym->rva == 0x2c9d520ull);
+        CHECK(sym->expected_bytes_hex != nullptr && std::strcmp(sym->expected_bytes_hex, "4055535657415441") == 0);
+    }
+
+    // 3. Argument validation happens before the decoder is touched
+    uint8_t comp[4] = {0x5A, 0, 0, 0};
+    std::vector<uint8_t> out(64, 0xEE);
+    g_fake_oodle = {};
+    CHECK(oodle_decompress_guarded(fake, nullptr, 4, out.data(), out.size()) == NM_ERR_INVALID_ARG);
+    CHECK(oodle_decompress_guarded(fake, comp, 0, out.data(), out.size()) == NM_ERR_INVALID_ARG);
+    CHECK(oodle_decompress_guarded(fake, comp, 4, nullptr, out.size()) == NM_ERR_INVALID_ARG);
+    CHECK(oodle_decompress_guarded(fake, comp, 4, out.data(), 0) == NM_ERR_INVALID_ARG);
+    CHECK(oodle_decompress_guarded(fake, comp, NM_OODLE_MAX_DECOMPRESSED_BYTES + 1u, out.data(), out.size()) == NM_ERR_PAYLOAD_TOO_LARGE);
+    CHECK(oodle_decompress_guarded(fake, comp, 4, out.data(), NM_OODLE_MAX_DECOMPRESSED_BYTES + 1u) == NM_ERR_PAYLOAD_TOO_LARGE);
+    CHECK(oodle_decompress_guarded(0, comp, 4, out.data(), out.size()) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(g_fake_oodle.calls == 0);
+
+    // 4. Success: all 14 arguments as the game expects, exact output
+    CHECK(oodle_decompress_guarded(fake, comp, 4, out.data(), out.size()) == NM_OK);
+    CHECK(g_fake_oodle.calls == 1 && g_fake_oodle.args_ok);
+    CHECK(g_fake_oodle.mem_len == 4ll * 1024 * 1024);
+    for (size_t i = 0; i < out.size(); ++i) CHECK(out[i] == static_cast<uint8_t>(0x5A ^ i));
+    std::vector<uint8_t> max_out(NM_OODLE_MAX_DECOMPRESSED_BYTES);
+    CHECK(oodle_decompress_guarded(fake, comp, 4, max_out.data(), max_out.size()) == NM_OK);
+    CHECK(max_out.back() == static_cast<uint8_t>(0x5A ^ (max_out.size() - 1)));
+
+    // 5. Failures become statuses, never crashes
+    comp[1] = 1;
+    CHECK(oodle_decompress_guarded(fake, comp, 4, out.data(), out.size()) == NM_ERR_INVALID_DATA);
+    comp[1] = 3;
+    CHECK(oodle_decompress_guarded(fake, comp, 4, out.data(), out.size()) == NM_ERR_INVALID_DATA);
+    comp[1] = 2;
+    CHECK(oodle_decompress_guarded(fake, comp, 4, out.data(), out.size()) == NM_ERR_GAME_EXCEPTION);
+#if defined(_WIN32)
+    CHECK(oodle_decompress_guarded(0x1234, comp, 4, out.data(), out.size()) == NM_ERR_GAME_EXCEPTION);
+#endif
+
+    // 6. Concurrent callers each get their own decoder scratch and a correct result
+    comp[1] = 0;
+    std::atomic<int> thread_failures{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t] {
+            uint8_t tc[2] = {static_cast<uint8_t>(t * 17), 0};
+            std::vector<uint8_t> to(4096);
+            for (int k = 0; k < 50; ++k) {
+                if (oodle_decompress_guarded(fake, tc, 2, to.data(), to.size()) != NM_OK ||
+                    to[4095] != static_cast<uint8_t>(tc[0] ^ 0xFF)) {
+                    ++thread_failures;
+                }
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    CHECK(thread_failures.load() == 0);
+
+    // 7. Exported entry point: not initialized, then synthetic (no game decoder) is NotSupported
+    (void)nm_shutdown();
+    CHECK(nm_files_oodle_decompress(comp, 4, out.data(), out.size()) == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+    CHECK(nm_files_oodle_decompress(nullptr, 4, out.data(), out.size()) == NM_ERR_INVALID_ARG);
+    CHECK(nm_files_oodle_decompress(comp, 4, out.data(), out.size()) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_shutdown() == NM_OK);
+
+    ++g_tests_passed;
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4898,6 +5011,7 @@ int main(int argc, char** argv) {
     if (test_object_type_path_and_slot_guards() != 0) return 1;
     if (test_abi_070_area_transition_alloc_life_and_quest_flags() != 0) return 1;
     if (test_abi_080_overlay_runtime() != 0) return 1;
+    if (test_files_oodle_decompress() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

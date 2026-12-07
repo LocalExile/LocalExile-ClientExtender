@@ -226,6 +226,7 @@ const nm_abi_table_t kAbiTable = {
     &nm_overlay_read_logs,
     &nm_overlay_set_window_mode,
     &nm_overlay_send_input,
+    &nm_files_oodle_decompress,
 };
 
 #if defined(_WIN32)
@@ -831,6 +832,15 @@ NM_API nm_status_t NM_CALL nm_files_read_stock(const char* virtual_path_utf8, ui
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     auto& s = state();
     return s.live_hooks.files_read_stock(virtual_path_utf8, s.channels, s.allocator, out_data, out_size);
+}
+
+NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().live_hooks.files_oodle_decompress(compressed, compressed_len, out_raw, raw_len);
 }
 
 NM_API nm_status_t NM_CALL nm_files_invalidate(const char* virtual_path_utf8) {
@@ -1697,8 +1707,8 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
 
 static_assert(sizeof(nm_overlay_state_t) == 64u, "nm_overlay_state_t must be 64 bytes");
 static_assert(sizeof(nm_overlay_config_t) == 32u, "nm_overlay_config_t must be 32 bytes");
-static_assert(NM_ABI_VERSION == 0x00000800u, "NM_ABI_VERSION must be 0.8.0");
-static_assert(sizeof(nm_abi_table_t) == 1304u, "nm_abi_table_t must be 1304 bytes (8 + 162*8)");
+static_assert(NM_ABI_VERSION == 0x00000900u, "NM_ABI_VERSION must be 0.9.0");
+static_assert(sizeof(nm_abi_table_t) == 1312u, "nm_abi_table_t must be 1312 bytes (8 + 163*8)");
 
 NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;

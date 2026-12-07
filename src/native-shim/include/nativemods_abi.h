@@ -36,7 +36,7 @@ extern "C" {
 
 /* Semantic ABI version encoded as (major << 16) | (minor << 8) | patch. */
 #define NM_ABI_VERSION_MAJOR 0u
-#define NM_ABI_VERSION_MINOR 8u
+#define NM_ABI_VERSION_MINOR 9u
 #define NM_ABI_VERSION_PATCH 0u
 #define NM_ABI_VERSION ((NM_ABI_VERSION_MAJOR << 16) | (NM_ABI_VERSION_MINOR << 8) | NM_ABI_VERSION_PATCH)
 
@@ -89,8 +89,12 @@ typedef enum nm_status_t {
     NM_ERR_NOT_SUPPORTED_ON_PLATFORM = -14,
     NM_ERR_PAYLOAD_TOO_LARGE        = -15,
     NM_ERR_ALREADY_EXISTS           = -16,
-    NM_ERR_NOT_FOUND                = -17
+    NM_ERR_NOT_FOUND                = -17,
+    NM_ERR_INVALID_DATA             = -18
 } nm_status_t;
+
+/* Largest output nm_files_oodle_decompress accepts (also the compressed-input cap). */
+#define NM_OODLE_MAX_DECOMPRESSED_BYTES  (16u * 1024u * 1024u)
 
 /* Host runtime feature / state flags. */
 typedef enum nm_host_flags_t {
@@ -1395,6 +1399,13 @@ typedef struct nm_abi_table_t {
         int32_t  x,
         int32_t  y,
         int32_t  delta);
+
+    /* ABI 0.9.0: Game data decompression (1; slot 162) */
+    nm_status_t (NM_CALL *files_oodle_decompress)(
+        const uint8_t* compressed,
+        size_t         compressed_len,
+        uint8_t*       out_raw,
+        size_t         raw_len);
 } nm_abi_table_t;
 
 /* Exported C ABI functions. */
@@ -1959,6 +1970,17 @@ NM_API nm_status_t NM_CALL nm_overlay_send_input(
     int32_t  x,
     int32_t  y,
     int32_t  delta);
+
+/* ABI 0.9.0: decompresses one Oodle block with the game's own decoder (files.oodle_decompress),
+ * under the exception wall. raw_len is the exact decompressed size (1..NM_OODLE_MAX_DECOMPRESSED_BYTES);
+ * compressed_len is 1..NM_OODLE_MAX_DECOMPRESSED_BYTES. NM_ERR_INVALID_DATA when the decoder does not
+ * produce exactly raw_len bytes; NM_ERR_GAME_EXCEPTION when it faults. out_raw contents are unspecified
+ * on failure. Callable from any thread once initialized. */
+NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len);
 
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
