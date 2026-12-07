@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Numerics;
 using System.Text;
-using System.Text.Json;
 
 namespace LocalExile.Client.AssetPipeline.Mesh;
 
@@ -26,7 +25,8 @@ public sealed record PoePetAssetBundle(
     IReadOnlyList<string> TextureAlbedoPaths,
     string FlatNormalTexturePath,
     IReadOnlyList<int?> TextureBaseColorImageIndices,
-    IReadOnlyList<bool> TextureIsAlphaBlend);
+    IReadOnlyList<bool> TextureIsAlphaBlend,
+    IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null);
 
 /// <summary>
 /// Converts a parsed glTF 2.0 <c>.glb</c> scene into a complete, native Path of Exile 3.29.3d Pet asset set:
@@ -66,6 +66,7 @@ public static class GlbToPoeMeshConverter
         var albedoPaths = new List<string>();
         var baseColorImageIndices = new List<int?>();
         var isAlphaBlends = new List<bool>();
+        var materialBindings = new List<PoeMaterialTextureBinding>();
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
         string flatNormalPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_flat_normal.dds";
@@ -142,16 +143,57 @@ public static class GlbToPoeMeshConverter
             uint emittedIndices = (uint)allIndices.Count - firstIndex;
             shapes.Add(new PoeShapeRange(shapeName, firstIndex, emittedIndices));
 
-            string texSuffix = isAlphaBlend ? "rgba" : "dxt1";
-            string formatLabel = isAlphaBlend ? "Uncompressed" : "DXT1";
+            bool isAlphaMask = string.Equals(mat.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase);
+            bool needsAlphaChannel = isAlphaBlend || isAlphaMask;
+            string texSuffix = needsAlphaChannel ? "rgba" : "dxt1";
+            string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
             string albedoPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}.mat";
+            string normalPath = (mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue)
+                ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_normal.dds"
+                : flatNormalPath;
+            string? mrPath = mat.MetallicRoughnessImageIndex.HasValue
+                ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_mr.dds"
+                : null;
+            string? occPath = mat.OcclusionImageIndex.HasValue
+                ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_ao.dds"
+                : null;
+            string? emissivePath = mat.EmissiveImageIndex.HasValue
+                ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_emissive.dds"
+                : null;
 
             albedoPaths.Add(albedoPath);
             materialPaths.Add(matPath);
             baseColorImageIndices.Add(mat.BaseColorImageIndex);
             isAlphaBlends.Add(isAlphaBlend);
-            files[matPath] = BuildMatJson(albedoPath, flatNormalPath, formatLabel, isAlphaBlend);
+            PoePbrMaterialSpec matSpec = PoePbrMaterialSpec.FromGlbMaterial(
+                mat,
+                albedoPath,
+                normalPath,
+                formatLabel,
+                metallicRoughnessPath: mrPath,
+                occlusionPath: occPath,
+                emissivePath: emissivePath);
+            files[matPath] = PoeMeshHelpers.BuildMatJson(matSpec);
+            materialBindings.Add(new PoeMaterialTextureBinding(
+                matPath,
+                albedoPath,
+                normalPath,
+                mrPath,
+                occPath,
+                emissivePath,
+                mat.BaseColorImageIndex,
+                mat.NormalImageIndex,
+                mat.MetallicRoughnessImageIndex,
+                mat.OcclusionImageIndex,
+                mat.EmissiveImageIndex,
+                mat.AlphaMode,
+                mat.AlphaCutoff,
+                mat.NormalScale,
+                mat.MetallicFactor,
+                mat.RoughnessFactor,
+                mat.OcclusionStrength,
+                mat.EmissiveFactor));
         }
 
         PoeBounds bounds = PoeBounds.Compute([.. allVertices]);
@@ -191,7 +233,8 @@ public static class GlbToPoeMeshConverter
             albedoPaths,
             flatNormalPath,
             baseColorImageIndices,
-            isAlphaBlends);
+            isAlphaBlends,
+            materialBindings);
     }
 
     /// <summary>
@@ -215,67 +258,6 @@ public static class GlbToPoeMeshConverter
             $"BoundingBox {CleanZero(bounds.MinX):0.####} {CleanZero(bounds.MinY):0.####} {CleanZero(bounds.MinZ):0.####} {CleanZero(bounds.MaxX):0.####} {CleanZero(bounds.MaxY):0.####} {CleanZero(bounds.MaxZ):0.####}\r\n"));
         sb.Append("BoneGroups 0\r\n");
         return Utf16LeNoBom.GetBytes(sb.ToString());
-    }
-
-    private static byte[] BuildMatJson(string albedoPath, string normalPath, string albedoFormat, bool alphaBlend)
-    {
-        object dielectricGraph = new
-        {
-            parent = "Metadata/Materials/DielectricSpecGloss.fxgraph",
-            custom_parameters = new object[]
-            {
-                new
-                {
-                    name = "AlbedoTransparency_TEX",
-                    parameters = new object[]
-                    {
-                        new { path = albedoPath, format = albedoFormat, srgb = true },
-                        new { value = "SamplerDynamicWrap" },
-                    },
-                },
-                new
-                {
-                    name = "NormalGlossAO_TEX",
-                    parameters = new object[]
-                    {
-                        new { path = normalPath, format = "Uncompressed", srgb = false },
-                        new { value = "SamplerDynamicWrap" },
-                    },
-                },
-                new
-                {
-                    name = "UseRoughness",
-                    parameters = new object[] { new { value = true } },
-                },
-            },
-        };
-
-        object[] graphs = alphaBlend
-            ?
-            [
-                new { parent = "Metadata/Effects/Graphs/General/ForceAlpha.fxgraph" },
-                dielectricGraph,
-            ]
-            : [dielectricGraph];
-
-        object defaultGraph = alphaBlend
-            ? new { version = 3, shader_group = new[] { "Material" } }
-            : new { version = 3, overriden_blend_mode = "Opaque" };
-
-        var matObj = new
-        {
-            version = 4,
-            textures = new object[]
-            {
-                new { filename = normalPath, format = "Uncompressed", count = 1 },
-                new { filename = albedoPath, format = albedoFormat, count = 1 },
-            },
-            defaultgraph = defaultGraph,
-            graphinstances = graphs,
-        };
-
-        string json = JsonSerializer.Serialize(matObj);
-        return Utf16LeNoBom.GetBytes(json);
     }
 
     private static byte[] BuildPetOt(string aoPath, string actPath, int scale)

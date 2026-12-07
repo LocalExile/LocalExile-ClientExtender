@@ -9,7 +9,26 @@ public sealed record GlbMaterial(
     string Name,
     string AlphaMode,
     bool DoubleSided,
-    int? BaseColorImageIndex);
+    int? BaseColorImageIndex,
+    int? NormalImageIndex = null,
+    float NormalScale = 1f,
+    int? MetallicRoughnessImageIndex = null,
+    float MetallicFactor = 1f,
+    float RoughnessFactor = 1f,
+    int? OcclusionImageIndex = null,
+    float OcclusionStrength = 1f,
+    int? EmissiveImageIndex = null,
+    Vector3 EmissiveFactor = default,
+    float AlphaCutoff = 0.5f,
+    Vector4? BaseColorFactor = null)
+{
+    /// <summary>True when the material specifies any PBR map beyond base color (normal, metallic-roughness, occlusion, or emissive).</summary>
+    public bool HasPbrMaps =>
+        NormalImageIndex.HasValue
+        || MetallicRoughnessImageIndex.HasValue
+        || OcclusionImageIndex.HasValue
+        || EmissiveImageIndex.HasValue;
+}
 
 public sealed record GlbImage(
     string MimeType,
@@ -381,23 +400,112 @@ public static class GlbParser
             string name = mat.TryGetProperty("name", out JsonElement n) ? n.GetString() ?? $"mat_{idx}" : $"mat_{idx}";
             string alphaMode = mat.TryGetProperty("alphaMode", out JsonElement am) ? am.GetString() ?? "OPAQUE" : "OPAQUE";
             bool doubleSided = mat.TryGetProperty("doubleSided", out JsonElement ds) && ds.GetBoolean();
+            float alphaCutoff = mat.TryGetProperty("alphaCutoff", out JsonElement ac) && ac.ValueKind == JsonValueKind.Number
+                ? (float)ac.GetDouble()
+                : 0.5f;
+
             int? baseColorImage = null;
-            if (mat.TryGetProperty("pbrMetallicRoughness", out JsonElement pbr) &&
-                pbr.TryGetProperty("baseColorTexture", out JsonElement bct) &&
-                bct.TryGetProperty("index", out JsonElement ti))
+            int? metallicRoughnessImage = null;
+            float metallicFactor = 1f;
+            float roughnessFactor = 1f;
+            Vector4? baseColorFactor = null;
+
+            if (mat.TryGetProperty("pbrMetallicRoughness", out JsonElement pbr) && pbr.ValueKind == JsonValueKind.Object)
             {
-                int texIdx = ti.GetInt32();
-                if ((uint)texIdx < (uint)textureSources.Length && textureSources[texIdx] >= 0)
+                baseColorImage = ResolveTextureImageIndex(pbr, "baseColorTexture", textureSources);
+                metallicRoughnessImage = ResolveTextureImageIndex(pbr, "metallicRoughnessTexture", textureSources);
+
+                if (pbr.TryGetProperty("metallicFactor", out JsonElement mf) && mf.ValueKind == JsonValueKind.Number)
                 {
-                    baseColorImage = textureSources[texIdx];
+                    metallicFactor = (float)mf.GetDouble();
+                }
+
+                if (pbr.TryGetProperty("roughnessFactor", out JsonElement rf) && rf.ValueKind == JsonValueKind.Number)
+                {
+                    roughnessFactor = (float)rf.GetDouble();
+                }
+
+                if (pbr.TryGetProperty("baseColorFactor", out JsonElement bcf) &&
+                    bcf.ValueKind == JsonValueKind.Array &&
+                    bcf.GetArrayLength() >= 4)
+                {
+                    baseColorFactor = new Vector4(
+                        (float)bcf[0].GetDouble(),
+                        (float)bcf[1].GetDouble(),
+                        (float)bcf[2].GetDouble(),
+                        (float)bcf[3].GetDouble());
                 }
             }
 
-            list.Add(new GlbMaterial(name, alphaMode, doubleSided, baseColorImage));
+            int? normalImage = ResolveTextureImageIndex(mat, "normalTexture", textureSources);
+            float normalScale = 1f;
+            if (mat.TryGetProperty("normalTexture", out JsonElement nt) &&
+                nt.ValueKind == JsonValueKind.Object &&
+                nt.TryGetProperty("scale", out JsonElement ns) &&
+                ns.ValueKind == JsonValueKind.Number)
+            {
+                normalScale = (float)ns.GetDouble();
+            }
+
+            int? occlusionImage = ResolveTextureImageIndex(mat, "occlusionTexture", textureSources);
+            float occlusionStrength = 1f;
+            if (mat.TryGetProperty("occlusionTexture", out JsonElement ot) &&
+                ot.ValueKind == JsonValueKind.Object &&
+                ot.TryGetProperty("strength", out JsonElement os) &&
+                os.ValueKind == JsonValueKind.Number)
+            {
+                occlusionStrength = (float)os.GetDouble();
+            }
+
+            int? emissiveImage = ResolveTextureImageIndex(mat, "emissiveTexture", textureSources);
+            Vector3 emissiveFactor = Vector3.Zero;
+            if (mat.TryGetProperty("emissiveFactor", out JsonElement ef) &&
+                ef.ValueKind == JsonValueKind.Array &&
+                ef.GetArrayLength() >= 3)
+            {
+                emissiveFactor = new Vector3(
+                    (float)ef[0].GetDouble(),
+                    (float)ef[1].GetDouble(),
+                    (float)ef[2].GetDouble());
+            }
+
+            list.Add(new GlbMaterial(
+                name,
+                alphaMode,
+                doubleSided,
+                baseColorImage,
+                normalImage,
+                normalScale,
+                metallicRoughnessImage,
+                metallicFactor,
+                roughnessFactor,
+                occlusionImage,
+                occlusionStrength,
+                emissiveImage,
+                emissiveFactor,
+                alphaCutoff,
+                baseColorFactor));
             idx++;
         }
 
         return list.Count > 0 ? [.. list] : [new GlbMaterial("default", "OPAQUE", false, null)];
+    }
+
+    private static int? ResolveTextureImageIndex(JsonElement parent, string propertyName, int[] textureSources)
+    {
+        if (parent.TryGetProperty(propertyName, out JsonElement texInfo) &&
+            texInfo.ValueKind == JsonValueKind.Object &&
+            texInfo.TryGetProperty("index", out JsonElement ti) &&
+            ti.ValueKind == JsonValueKind.Number)
+        {
+            int texIdx = ti.GetInt32();
+            if ((uint)texIdx < (uint)textureSources.Length && textureSources[texIdx] >= 0)
+            {
+                return textureSources[texIdx];
+            }
+        }
+
+        return null;
     }
 
     private static GlbNode[] ParseNodes(JsonElement root)

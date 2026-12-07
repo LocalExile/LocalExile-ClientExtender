@@ -1,0 +1,1326 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using LocalExile.Client.AssetPipeline.Audio;
+using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Client.AssetPipeline.Dds;
+using LocalExile.Client.AssetPipeline.Mesh;
+using LocalExile.Client.AssetPipeline.Text;
+using LocalExile.Client.AssetPipeline.Vfx;
+using Xunit;
+
+namespace LocalExile.Client.AssetPipeline.Tests;
+
+public sealed class Lece160AssetPipelineTests
+{
+    #region Dat64 Silent Data-Loss Fixes, $lookup, ArrayOps & Multi-Stat StatDescriptions
+
+    [Fact]
+    public void Dat64TablePatcher_SupportsAllScalarWidthsArrayWidthsAndIsIntervalDeepClone()
+    {
+        // Build a synthetic table exercising every formerly-missing type:
+        // +0: Id (string, 8B)
+        // +8: ValI8 (i8, 1B), +9: ValU8 (u8, 1B), +10: ValI64 (i64, 8B), +18: ValU64 (u64, 8B), +26: ValF64 (f64, 8B)
+        // +34: RangeI32 (i32 IsInterval = 8B), +42: RangeF32 (f32 IsInterval = 8B), +50: RangeStr (string IsInterval = 16B)
+        // +66: BoolArr (bool[], 16B), +82: I16Arr (i16[], 16B), +98: U16Arr (u16[], 16B), +114: U32Arr (u32[], 16B)
+        // +130: ForeignArr (foreignrow[], 16B) => total stride = 146B
+        var schema = new Dat64TableSchema("SyntheticWide", 3,
+        [
+            new() { Index = 0, Name = "Id", Type = Dat64ColumnType.String, Offset = 0, Size = 8, ElementSize = 8, IsUnique = true },
+            new() { Index = 1, Name = "ValI8", Type = Dat64ColumnType.I8, Offset = 8, Size = 1, ElementSize = 1 },
+            new() { Index = 2, Name = "ValU8", Type = Dat64ColumnType.U8, Offset = 9, Size = 1, ElementSize = 1 },
+            new() { Index = 3, Name = "ValI64", Type = Dat64ColumnType.I64, Offset = 10, Size = 8, ElementSize = 8 },
+            new() { Index = 4, Name = "ValU64", Type = Dat64ColumnType.U64, Offset = 18, Size = 8, ElementSize = 8 },
+            new() { Index = 5, Name = "ValF64", Type = Dat64ColumnType.F64, Offset = 26, Size = 8, ElementSize = 8 },
+            new() { Index = 6, Name = "RangeI32", Type = Dat64ColumnType.I32, IsInterval = true, Offset = 34, Size = 8, ElementSize = 4 },
+            new() { Index = 7, Name = "RangeF32", Type = Dat64ColumnType.F32, IsInterval = true, Offset = 42, Size = 8, ElementSize = 4 },
+            new() { Index = 8, Name = "RangeStr", Type = Dat64ColumnType.String, IsInterval = true, Offset = 50, Size = 16, ElementSize = 8 },
+            new() { Index = 9, Name = "BoolArr", Type = Dat64ColumnType.Bool, IsArray = true, Offset = 66, Size = 16, ElementSize = 1 },
+            new() { Index = 10, Name = "I16Arr", Type = Dat64ColumnType.I16, IsArray = true, Offset = 82, Size = 16, ElementSize = 2 },
+            new() { Index = 11, Name = "U16Arr", Type = Dat64ColumnType.U16, IsArray = true, Offset = 98, Size = 16, ElementSize = 2 },
+            new() { Index = 12, Name = "U32Arr", Type = Dat64ColumnType.U32, IsArray = true, Offset = 114, Size = 16, ElementSize = 4 },
+            new() { Index = 13, Name = "ForeignArr", Type = Dat64ColumnType.ForeignRow, IsArray = true, Offset = 130, Size = 16, ElementSize = 16 },
+        ]);
+
+        Assert.Equal(146, schema.RowStride);
+
+        byte[] emptyVar = new byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(emptyVar, Dat64Table.Sentinel);
+        var baseTable = new Dat64Table(0, schema.RowStride, [], emptyVar);
+        var patcher = new Dat64TablePatcher(baseTable);
+
+        byte[] r0 = patcher.CreateBlankRow(schema);
+        patcher.SetString(r0, 0, "RowZero");
+        Dat64TablePatcher.WriteSByte(r0, 8, -42);
+        Dat64TablePatcher.WriteByte(r0, 9, 250);
+        Dat64TablePatcher.WriteInt64(r0, 10, -9_000_000_000_000L);
+        Dat64TablePatcher.WriteUInt64(r0, 18, 12_000_000_000_000UL);
+        Dat64TablePatcher.WriteDouble(r0, 26, 3.14159265358979);
+        Dat64TablePatcher.WriteInt32(r0, 34, 15);
+        Dat64TablePatcher.WriteInt32(r0, 38, 95);
+        Dat64TablePatcher.WriteSingle(r0, 42, 1.25f);
+        Dat64TablePatcher.WriteSingle(r0, 46, 4.75f);
+        patcher.SetString(r0, 50, "MinLabel");
+        patcher.SetString(r0, 58, "MaxLabel");
+        patcher.SetBoolArray(r0, 66, [true, false, true]);
+        patcher.SetInt16Array(r0, 82, [-300, 0, 300]);
+        patcher.SetUInt16Array(r0, 98, [10, 65000]);
+        patcher.SetUInt32Array(r0, 114, [100u, 3_000_000_000u]);
+        patcher.SetForeignRowArray(r0, 130, [7UL, 11UL]);
+        patcher.AppendRow(r0);
+
+        // Deep clone row 0 -> row 1 and verify EVERY column preserved with ZERO variable-section aliasing!
+        byte[] r1 = patcher.CloneRowDeep(0, schema);
+        patcher.SetString(r1, 0, "RowOne");
+        patcher.AppendRow(r1);
+
+        Dat64Table roundTripped = Dat64Table.Parse(patcher.BuildAndVerify().Serialize());
+        Assert.Equal(2, roundTripped.RowCount);
+
+        for (int r = 0; r < 2; r++)
+        {
+            Assert.Equal((sbyte)-42, roundTripped.ReadSByte(r, 8));
+            Assert.Equal((byte)250, roundTripped.ReadByte(r, 9));
+            Assert.Equal(-9_000_000_000_000L, roundTripped.ReadInt64(r, 10));
+            Assert.Equal(12_000_000_000_000UL, roundTripped.ReadUInt64(r, 18));
+            Assert.Equal(3.14159265358979, roundTripped.ReadDouble(r, 26), precision: 12);
+            Assert.Equal((15, 95), roundTripped.ReadInt32Interval(r, 34));
+            Assert.Equal((1.25f, 4.75f), roundTripped.ReadSingleInterval(r, 42));
+            Assert.Equal("MinLabel", roundTripped.ReadString(r, 50));
+            Assert.Equal("MaxLabel", roundTripped.ReadString(r, 58));
+            Assert.Equal([true, false, true], roundTripped.ReadBoolArray(r, 66));
+            Assert.Equal([-300, 0, 300], roundTripped.ReadInt16Array(r, 82));
+            Assert.Equal([10, 65000], roundTripped.ReadUInt16Array(r, 98));
+            Assert.Equal([100u, 3_000_000_000u], roundTripped.ReadUInt32Array(r, 114));
+            Assert.Equal([7UL, 11UL], roundTripped.ReadForeignRowArray(r, 130));
+        }
+
+        // Strict zero-aliasing invariant: cloned row's array offsets must differ from stock row's!
+        foreach (int arrayColOffset in new[] { 66, 82, 98, 114, 130 })
+        {
+            ulong off0 = roundTripped.ReadUInt64(0, arrayColOffset + 8);
+            ulong off1 = roundTripped.ReadUInt64(1, arrayColOffset + 8);
+            Assert.NotEqual(off0, off1);
+        }
+    }
+
+    [Fact]
+    public void DatPatchMerger_ResolvesLookupSyntaxArrayOpsIntervalsAndMultiStatDescriptions()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+
+        // Build minimal synthetic stock tables: ItemClasses, Tags, SoundEffects, BaseItemTypes, Mods, Stats
+        var stock = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ItemClasses"] = BuildSimpleIdTable(schema.GetRequiredTable("ItemClasses"), ["LifeFlask", "StackableCurrency", "Ring"]),
+            ["Tags"] = BuildSimpleIdTable(schema.GetRequiredTable("Tags"), ["default", "currency", "custom_keep", "custom_drop"]),
+            ["SoundEffects"] = BuildSimpleIdTable(schema.GetRequiredTable("SoundEffects"), ["Click", "OrbDrop"]),
+            ["Stats"] = BuildStockStats23362(schema.GetRequiredTable("Stats")),
+            ["BaseItemTypes"] = BuildBaseItemTypesTable(schema.GetRequiredTable("BaseItemTypes")),
+            ["Mods"] = BuildModsTable(schema.GetRequiredTable("Mods")),
+        };
+
+        using var source = new InMemorySource(stock);
+
+        // Mod uses $lookup:TableName:RowId, arrayOps (appendItems/removeItems/setIndex), and multi-stat StatDescriptions!
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "lookup-demo",
+          "allocateDeadStat": [
+            {
+              "key": "frost_min",
+              "isPublic": true,
+              "semantics": 1
+            },
+            {
+              "key": "frost_max",
+              "isPublic": true,
+              "semantics": 1
+            }
+          ],
+          "statDescriptions": [
+            {
+              "stats": [
+                "$ref:Stats:frost_min",
+                "$ref:Stats:frost_max"
+              ],
+              "description": {
+                "variants": [
+                  {
+                    "condition": "# #",
+                    "text": "Adds {0} to {1} Cold Damage to Attacks"
+                  }
+                ]
+              }
+            }
+          ],
+          "tables": {
+            "Tags": {
+              "append": [
+                {
+                  "key": "new_tag",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "lece_mod_tag"
+                  }
+                }
+              ]
+            },
+            "BaseItemTypes": {
+              "append": [
+                {
+                  "key": "frost_orb",
+                  "cloneFromId": "Metadata/Items/Currency/StockOrb",
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/Mods/lookup-demo/FrostOrb",
+                    "Name": "Frost Orb",
+                    "ItemClassesKey": "$lookup:ItemClasses:StackableCurrency",
+                    "TagsKeys": {
+                      "removeItems": [ "$lookup:Tags:custom_drop" ],
+                      "appendItems": [ "$ref:Tags:new_tag" ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(source, [patch], schema);
+
+        // Verify Tags (one of the 9 newly appendable tables!) appended cleanly
+        Dat64Table mergedTags = Dat64Table.Parse(result.MergedTables["Tags"]);
+        Assert.Equal(5, mergedTags.RowCount);
+        Assert.Equal("lece_mod_tag", mergedTags.ReadString(4, 0));
+
+        // Verify $lookup:ItemClasses:StackableCurrency resolved to row 1 and arrayOps removed row 3 + appended row 4!
+        Dat64Table mergedBit = Dat64Table.Parse(result.MergedTables["BaseItemTypes"]);
+        Dat64TableSchema bitSchema = schema.GetRequiredTable("BaseItemTypes");
+        Assert.Equal(2, mergedBit.RowCount);
+        Assert.Equal(1UL, mergedBit.ReadForeignRow(1, ResolveCol(bitSchema, "ItemClassesKey").Offset));
+
+        int tagsColOff = ResolveCol(bitSchema, "TagsKeys").Offset;
+        ulong[] stockTags = mergedBit.ReadForeignRowArray(0, tagsColOff);
+        ulong[] appendedTags = mergedBit.ReadForeignRowArray(1, tagsColOff);
+        Assert.Equal([1UL, 3UL], stockTags);       // stock untouched
+        Assert.Equal([1UL, 4UL], appendedTags);    // 3 removed, new_tag (4) appended!
+        Assert.NotEqual(
+            mergedBit.ReadUInt64(0, tagsColOff + 8),
+            mergedBit.ReadUInt64(1, tagsColOff + 8)); // zero variable-section aliasing!
+
+        // Verify multi-stat StatDescriptions overlay generated with UTF-16LE BOM + CRLF and "\t2 <s1> <s2>"!
+        Assert.True(result.GeneratedOverlays.TryGetValue("Metadata/StatDescriptions/lookup-demo_custom_stats.txt", out byte[]? descBytes));
+        Assert.True(descBytes!.Length >= 2 && descBytes[0] == 0xFF && descBytes[1] == 0xFE);
+        string descText = Encoding.Unicode.GetString(descBytes[2..]);
+        Assert.Contains("\r\n", descText, StringComparison.Ordinal);
+        Assert.Contains("description\r\n\t2 old_do_not_use_slot_99 old_do_not_use_slot_101\r\n", descText, StringComparison.Ordinal);
+        Assert.Contains("# # \"Adds {0} to {1} Cold Damage to Attacks\"", descText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DatPatchMerger_RejectsUnknownLookupRowIdAndMismatchedReferenceTable()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        var stock = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ItemClasses"] = BuildSimpleIdTable(schema.GetRequiredTable("ItemClasses"), ["LifeFlask", "StackableCurrency"]),
+            ["Tags"] = BuildSimpleIdTable(schema.GetRequiredTable("Tags"), ["default"]),
+            ["BaseItemTypes"] = BuildBaseItemTypesTable(schema.GetRequiredTable("BaseItemTypes")),
+        };
+
+        using var source = new InMemorySource(stock);
+
+        DatPatchDocument missingIdPatch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "bad-lookup",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [
+                {
+                  "key": "x",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "Metadata/Items/Mods/bad/X",
+                    "ItemClassesKey": "$lookup:ItemClasses:NonExistentClass"
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [missingIdPatch], schema));
+
+        DatPatchDocument wrongTablePatch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "wrong-table",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [
+                {
+                  "key": "x",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "Metadata/Items/Mods/bad/X",
+                    "ItemClassesKey": "$lookup:Tags:default"
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [wrongTablePatch], schema));
+    }
+
+    #endregion
+
+    #region SpriteSheetMerger & TextAssetPatcher
+
+    [Fact]
+    public void SpriteSheetMerger_MergesMultiModSpritesWithStrictNoBomUtf16LeCrlfAndDetectsCollisions()
+    {
+        Encoding utf16NoBom = new UnicodeEncoding(bigEndian: false, byteOrderMark: false);
+        byte[] stockBytes = utf16NoBom.GetBytes(
+            "\"Art/2DArt/UIImages/Common/StockA\" \"Art/Textures/Interface/2D/2DArt/UIImages/Common/1.dds\" 1 2 64 64\r\n");
+
+        var modA = new ModSpriteSheetPatch("mod-alpha",
+        [
+            new SpriteSheetEntry("Art/2DArt/UIImages/Mods/mod-alpha/IconA", "Art/Textures/Mods/mod-alpha/atlas.dds", 1, 1, 64, 64),
+        ]);
+        var modB = new ModSpriteSheetPatch("mod-beta",
+        [
+            new SpriteSheetEntry("Art/2DArt/UIImages/Mods/mod-beta/IconB", "Art/Textures/Mods/mod-beta/atlas.dds", 65, 1, 128, 64),
+        ]);
+
+        // Order-independent deterministic merge!
+        SpriteSheetMergeResult ab = SpriteSheetMerger.Merge(stockBytes, [modA, modB]);
+        SpriteSheetMergeResult ba = SpriteSheetMerger.Merge(stockBytes, [modB, modA]);
+        Assert.Equal(ab.EncodedBytes, ba.EncodedBytes);
+        Assert.Equal(1, ab.StockEntryCount);
+        Assert.Equal(2, ab.AddedEntryCount);
+        Assert.Equal(3, ab.Entries.Count);
+
+        // Strict No-BOM UTF-16LE CRLF verification!
+        Assert.False(ab.EncodedBytes[0] == 0xFF && ab.EncodedBytes[1] == 0xFE);
+        string decoded = utf16NoBom.GetString(ab.EncodedBytes);
+        Assert.Contains("\r\n", decoded, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n", decoded.Replace("\r\n", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("\"Art/2DArt/UIImages/Mods/mod-alpha/IconA\"", decoded, StringComparison.Ordinal);
+        Assert.Contains("\"Art/2DArt/UIImages/Mods/mod-beta/IconB\"", decoded, StringComparison.Ordinal);
+
+        // Duplicate sprite collision across mods MUST throw!
+        var modDup = new ModSpriteSheetPatch("mod-gamma",
+        [
+            new SpriteSheetEntry("Art/2DArt/UIImages/Mods/mod-alpha/IconA", "Art/Textures/Mods/mod-gamma/atlas.dds", 1, 1, 32, 32),
+        ]);
+        Assert.Throws<InvalidOperationException>(() => SpriteSheetMerger.Merge(stockBytes, [modA, modDup]));
+
+        // Stock file with forbidden UTF-16LE BOM MUST fail strict No-BOM validation!
+        byte[] badBom = [0xFF, 0xFE, .. stockBytes];
+        Assert.Throws<InvalidDataException>(() => SpriteSheetMerger.ValidateEncodingNoBomCrlf(badBom));
+    }
+
+    [Fact]
+    public void TextAssetPatcher_AppliesStructuralPatchesToUiOtAoAndEnforcesBalanceAndEncoding()
+    {
+        byte[] stockOt = PoeMeshHelpers.WriteUtf16LeWithBom(
+            "version 3\r\nextends \"Metadata/Items/Item\"\r\n\r\nPositioned\r\n{\r\n\tscale = 100\r\n}\r\n");
+
+        TextAssetPatchDocument patch = TextAssetPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "ot-tweak",
+          "targetPath": "Metadata/Items/Mods/ot-tweak/Sample.ot",
+          "operations": [
+            {
+              "kind": "MergeBlock",
+              "anchor": "Positioned",
+              "content": "\tblock_light = true"
+            },
+            {
+              "kind": "InsertAfter",
+              "anchor": "extends \"Metadata/Items/Item\"",
+              "content": "\r\n// Patched by ot-tweak"
+            }
+          ]
+        }
+        """);
+
+        TextAssetPatchResult result = TextAssetPatcher.Apply("Metadata/Items/Mods/ot-tweak/Sample.ot", stockOt, [patch]);
+        byte[] patched = result.EncodedBytes;
+
+        // .ot MUST remain strict UTF-16LE BOM + CRLF!
+        Assert.True(result.HasBom);
+        Assert.Equal(0xFF, patched[0]);
+        Assert.Equal(0xFE, patched[1]);
+        string text = Encoding.Unicode.GetString(patched[2..]);
+        Assert.Contains("// Patched by ot-tweak", text, StringComparison.Ordinal);
+        Assert.Contains("scale = 100", text, StringComparison.Ordinal);
+        Assert.Contains("block_light = true", text, StringComparison.Ordinal);
+
+        // Unbalanced brace insertion MUST fail validation!
+        var badDoc = new TextAssetPatchDocument
+        {
+            ModId = "bad",
+            TargetPath = "Metadata/Items/Mods/ot-tweak/Sample.ot",
+            Operations = [new TextPatchOperation { Kind = TextPatchOperationKind.InsertAfter, Anchor = "Positioned", Content = "{" }],
+        };
+        Assert.Throws<InvalidDataException>(() =>
+            TextAssetPatcher.Apply("Metadata/Items/Mods/ot-tweak/Sample.ot", stockOt, [badDoc]));
+    }
+
+    #endregion
+
+    #region GgpkReader & Bundles2Reader LRU Cache + Path Enumeration
+
+    [Fact]
+    public void GgpkReader_ParsesSyntheticGgpkWithNestedDirsAndFreeRecords()
+    {
+        byte[] ggpkBytes = BuildSyntheticGgpk(
+        [
+            ("Data/Tags.datc64", [1, 2, 3, 4, 5]),
+            ("Metadata/UI/Sample.ui", Encoding.UTF8.GetBytes("hello-ui")),
+            ("Art/Textures/Test.dds", [0x44, 0x44, 0x53, 0x20]),
+        ]);
+
+        using var ms = new MemoryStream(ggpkBytes, writable: false);
+        using GgpkReader ggpk = GgpkReader.OpenStream(ms, ownsStream: false, mountEmbeddedBundles: false);
+
+        Assert.Equal(2u, ggpk.Version);
+        Assert.Equal(3, ggpk.RawFileCount);
+        Assert.True(ggpk.DirectoryCount >= 5); // root, Data, Metadata, Metadata/UI, Art, Art/Textures
+        Assert.True(ggpk.FileExists("Data/Tags.datc64"));
+        Assert.True(ggpk.FileExists("data\\tags.datc64")); // case- and slash-insensitive
+        Assert.False(ggpk.FileExists("Data/DoesNotExist.datc64"));
+
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, ggpk.ReadFile("Data/Tags.datc64"));
+        Assert.Equal("hello-ui", Encoding.UTF8.GetString(ggpk.ReadFile("Metadata/UI/Sample.ui")));
+
+        IReadOnlyList<string> all = ggpk.ListPaths();
+        Assert.Equal(3, all.Count);
+        IReadOnlyList<string> metaOnly = ggpk.ListPaths("Metadata/");
+        Assert.Equal(["Metadata/UI/Sample.ui"], metaOnly);
+    }
+
+    [Fact]
+    public void Bundles2Reader_EnumeratesPathsFromIndexPathTableAndTracksLruBundleCache()
+    {
+        // Build a valid uncompressed-stored-block Bundles2 index + 2 bundles (0xCC 0x06 stored Oodle framing)
+        // so we can test Bundles2Reader.OpenFromLoader, ListPaths(prefix), and LRU eviction in pure C#!
+        byte[] fileA = Encoding.UTF8.GetBytes("AlphaPayload123456");
+        byte[] fileB = Encoding.UTF8.GetBytes("BetaPayload9876543210");
+        byte[] bundle0 = WrapOodleUncompressedBundle(fileA);
+        byte[] bundle1 = WrapOodleUncompressedBundle(fileB);
+        byte[] indexBin = BuildSyntheticBundles2Index(
+            bundleNames: ["b0", "b1"],
+            bundleUncompSizes: [(uint)fileA.Length, (uint)fileB.Length],
+            files:
+            [
+                ("Data/Alpha.datc64", 0, 0, (uint)fileA.Length),
+                ("Metadata/Beta.ot", 1, 0, (uint)fileB.Length),
+            ]);
+
+        var bundleStore = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Bundles2/b0.bundle.bin"] = bundle0,
+            ["Bundles2/b1.bundle.bin"] = bundle1,
+        };
+
+        // Set tiny LRU budget so only 1 bundle fits at a time -> forces deterministic LRU eviction!
+        long oneBundleBudget = Math.Max(bundle0.Length, bundle1.Length) + 1;
+        using Bundles2Reader reader = Bundles2Reader.OpenFromLoader(
+            indexBin,
+            p => bundleStore.TryGetValue(p, out byte[]? b) ? b : null,
+            bundleCacheBudgetBytes: oneBundleBudget);
+
+        // Verify ListPaths(prefix) decoded the _.index.bin path table accurately!
+        IReadOnlyList<string> allPaths = reader.ListPaths();
+        Assert.Equal(["Data/Alpha.datc64", "Metadata/Beta.ot"], allPaths);
+        Assert.Equal(["Data/Alpha.datc64"], reader.ListPaths("Data/"));
+        Assert.Equal(["Metadata/Beta.ot"], reader.ListPaths("metadata/"));
+
+        // Read A -> disk read #1, then read A again -> cache hit #1!
+        Assert.Equal(fileA, reader.ReadFile("Data/Alpha.datc64"));
+        Assert.Equal(1, reader.BundleDiskReads);
+        Assert.Equal(0, reader.BundleCacheHits);
+
+        Assert.Equal(fileA, reader.ReadFile("Data/Alpha.datc64"));
+        Assert.Equal(1, reader.BundleDiskReads);
+        Assert.Equal(1, reader.BundleCacheHits);
+
+        // Read B -> evicts A due to budget, disk read #2!
+        Assert.Equal(fileB, reader.ReadFile("Metadata/Beta.ot"));
+        Assert.Equal(2, reader.BundleDiskReads);
+        Assert.Equal(1, reader.CachedBundleCount);
+
+        reader.ClearCache();
+        Assert.Equal(0, reader.CachedBundleCount);
+        Assert.Equal(0, reader.CachedBundleBytes);
+    }
+
+    #endregion
+
+    #region Pure-C# Image Decoders (PNG, BMP, TGA, DDS) & BC4/BC5/BC7 + sRGB Encoders
+
+    [Fact]
+    public void PureImageCodec_DecodesPngBmpAndTgaWithoutExternalImageMagick()
+    {
+        // Build a 12x8 test image with varied RGBA pixels (including partial transparency)
+        var original = CreateTestGradientImage(12, 8);
+
+        // 1. PNG encode -> decode round-trip via RgbaImage.DecodeBytes (pure C#, zero magick!)
+        byte[] png = PureImageCodec.EncodePng(original);
+        Assert.Equal(ImageContainerFormat.Png, PureImageCodec.DetectFormat(png));
+        RgbaImage fromPng = RgbaImage.DecodeBytes(png, ".png");
+        Assert.Equal(original.Width, fromPng.Width);
+        Assert.Equal(original.Height, fromPng.Height);
+        Assert.Equal(original.Pixels, fromPng.Pixels);
+
+        // 2. PNG indexed (colorType=3 with PLTE + tRNS) + Paeth filter decode
+        byte[] indexedPng = BuildSyntheticIndexedPng();
+        RgbaImage fromIndexed = PureImageCodec.DecodePng(indexedPng);
+        Assert.Equal(2, fromIndexed.Width);
+        Assert.Equal(1, fromIndexed.Height);
+        Assert.Equal(new byte[] { 255, 0, 0, 128, 0, 255, 0, 255 }, fromIndexed.Pixels);
+
+        // 3. BMP 32-bit BGRA (top-down) & 24-bit BGR (bottom-up)
+        byte[] bmp32 = BuildSyntheticBmp32TopDown(original);
+        Assert.Equal(ImageContainerFormat.Bmp, PureImageCodec.DetectFormat(bmp32));
+        RgbaImage fromBmp = RgbaImage.DecodeBytes(bmp32, ".bmp");
+        Assert.Equal(original.Pixels, fromBmp.Pixels);
+
+        // 4. TGA uncompressed 32-bit + RLE 32-bit
+        byte[] tgaRaw = BuildSyntheticTga32(original, rle: false);
+        byte[] tgaRle = BuildSyntheticTga32(original, rle: true);
+        Assert.Equal(original.Pixels, RgbaImage.DecodeBytes(tgaRaw, ".tga").Pixels);
+        Assert.Equal(original.Pixels, RgbaImage.DecodeBytes(tgaRle, ".tga").Pixels);
+    }
+
+    [Theory]
+    [InlineData(PoeDdsFormat.Rgba8, 28u, 21u)]
+    [InlineData(PoeDdsFormat.Rgba8Srgb, 29u, 21u)]
+    [InlineData(PoeDdsFormat.Bc1, 71u, 205u)]
+    [InlineData(PoeDdsFormat.Bc1Srgb, 72u, 205u)]
+    [InlineData(PoeDdsFormat.Bc3, 77u, 207u)]
+    [InlineData(PoeDdsFormat.Bc3Srgb, 78u, 207u)]
+    [InlineData(PoeDdsFormat.Bc4, 80u, 208u)]
+    [InlineData(PoeDdsFormat.Bc5, 83u, 210u)]
+    [InlineData(PoeDdsFormat.Bc7, 98u, 213u)]
+    [InlineData(PoeDdsFormat.Bc7Srgb, 99u, 213u)]
+    public void DdsTextureConverter_EncodesValidatesAndRoundTripDecodesAllFormatsIncludingBc4Bc5Bc7AndSrgb(
+        PoeDdsFormat format,
+        uint expectedDxgi,
+        uint expectedPoeFmt)
+    {
+        RgbaImage src = CreateTestGradientImage(16, 16);
+        DdsOutput dds = DdsTextureConverter.ConvertFromRgba(src, format, generateMipmaps: true);
+
+        DdsValidationInfo info = DdsTextureConverter.Validate(dds.DdsBytes, dds.HeaderBytes);
+        Assert.Equal(16, info.Width);
+        Assert.Equal(16, info.Height);
+        Assert.Equal(5, info.MipCount); // 16 -> 8 -> 4 -> 2 -> 1
+        Assert.Equal(expectedDxgi, info.DxgiFormat);
+        Assert.Equal(expectedPoeFmt, info.PoeHeaderFormat);
+
+        // Decode back via built-in pure-C# DDS decoder (zero magick!)
+        RgbaImage decoded = PureImageCodec.DecodeDds(dds.DdsBytes, mipIndex: 0);
+        Assert.Equal(16, decoded.Width);
+        Assert.Equal(16, decoded.Height);
+
+        // Verify channel fidelity according to codec semantics
+        double maxErr = 0;
+        for (int i = 0; i < src.Pixels.Length; i += 4)
+        {
+            if (format is PoeDdsFormat.Rgba8 or PoeDdsFormat.Rgba8Srgb)
+            {
+                Assert.Equal(src.Pixels[i], decoded.Pixels[i]);
+                Assert.Equal(src.Pixels[i + 1], decoded.Pixels[i + 1]);
+                Assert.Equal(src.Pixels[i + 2], decoded.Pixels[i + 2]);
+                Assert.Equal(src.Pixels[i + 3], decoded.Pixels[i + 3]);
+            }
+            else if (format == PoeDdsFormat.Bc4)
+            {
+                maxErr = Math.Max(maxErr, Math.Abs(src.Pixels[i] - decoded.Pixels[i]));
+                Assert.Equal(decoded.Pixels[i], decoded.Pixels[i + 1]);
+                Assert.Equal(decoded.Pixels[i], decoded.Pixels[i + 2]);
+            }
+            else if (format == PoeDdsFormat.Bc5)
+            {
+                maxErr = Math.Max(maxErr, Math.Abs(src.Pixels[i] - decoded.Pixels[i]));
+                maxErr = Math.Max(maxErr, Math.Abs(src.Pixels[i + 1] - decoded.Pixels[i + 1]));
+                Assert.True(decoded.Pixels[i + 2] >= 127); // reconstructed positive tangent-space Z
+            }
+            else if (format is PoeDdsFormat.Bc7 or PoeDdsFormat.Bc7Srgb)
+            {
+                // BC7 Mode 6 preserves full RGBA (including alpha) with very low quantization error!
+                maxErr = Math.Max(maxErr, Math.Abs(src.Pixels[i] - decoded.Pixels[i]));
+                maxErr = Math.Max(maxErr, Math.Abs(src.Pixels[i + 1] - decoded.Pixels[i + 1]));
+                maxErr = Math.Max(maxErr, Math.Abs(src.Pixels[i + 2] - decoded.Pixels[i + 2]));
+                maxErr = Math.Max(maxErr, Math.Abs(src.Pixels[i + 3] - decoded.Pixels[i + 3]));
+            }
+        }
+
+        if (format is PoeDdsFormat.Bc4 or PoeDdsFormat.Bc5)
+        {
+            Assert.True(maxErr <= 12, $"BC4/BC5 max channel error too large: {maxErr}");
+        }
+        else if (format is PoeDdsFormat.Bc7 or PoeDdsFormat.Bc7Srgb)
+        {
+            // On an orthogonal 2D X/Y gradient (R varies horizontally, G vertically), 1-subset Mode 6 has
+            // a theoretical geometric projection floor of ~26; verify near-optimal fidelity (<= 32)
+            // and verify <= 4 max error on a 1D RGBA gradient!
+            Assert.True(maxErr <= 32, $"BC7 Mode 6 max 2D RGBA error too large: {maxErr}");
+
+            byte[] linearGrad = new byte[16 * 4 * 4];
+            for (int y = 0; y < 4; y++)
+            {
+                for (int x = 0; x < 16; x++)
+                {
+                    int idx = ((y * 16) + x) * 4;
+                    byte v = (byte)(x * 17);
+                    linearGrad[idx] = v;
+                    linearGrad[idx + 1] = (byte)(255 - v);
+                    linearGrad[idx + 2] = (byte)(v / 2);
+                    linearGrad[idx + 3] = (byte)(128 + (v / 2));
+                }
+            }
+
+            DdsOutput linDds = DdsTextureConverter.ConvertFromRgba(new RgbaImage(16, 4, linearGrad), format, generateMipmaps: false);
+            RgbaImage linDec = PureImageCodec.DecodeDds(linDds.DdsBytes, mipIndex: 0);
+            int linMaxErr = 0;
+            for (int i = 0; i < linearGrad.Length; i++)
+            {
+                linMaxErr = Math.Max(linMaxErr, Math.Abs(linearGrad[i] - linDec.Pixels[i]));
+            }
+
+            Assert.True(linMaxErr <= 4, $"BC7 Mode 6 max 1D RGBA gradient error too large: {linMaxErr}");
+        }
+    }
+
+    #endregion
+
+    #region PBR GlbParser + BuildMatJson, VFX Asset Parser & FMOD Bank Inspector
+
+    [Fact]
+    public void GlbParserAndBuildMatJson_ExtractFullPbrChannelsAndAlphaCutoffInsteadOfDummyFlatNormals()
+    {
+        byte[] glb = BuildSyntheticPbrGlb();
+        GlbScene scene = GlbParser.Parse(glb);
+
+        GlbMaterial mat = Assert.Single(scene.Materials);
+        Assert.Equal("MASK", mat.AlphaMode);
+        Assert.Equal(0.35f, mat.AlphaCutoff, precision: 3);
+        Assert.Equal(0, mat.BaseColorImageIndex);
+        Assert.Equal(1, mat.NormalImageIndex);
+        Assert.Equal(0.75f, mat.NormalScale, precision: 3);
+        Assert.Equal(2, mat.MetallicRoughnessImageIndex);
+        Assert.Equal(0.8f, mat.MetallicFactor, precision: 3);
+        Assert.Equal(0.4f, mat.RoughnessFactor, precision: 3);
+        Assert.Equal(3, mat.OcclusionImageIndex);
+        Assert.Equal(0.6f, mat.OcclusionStrength, precision: 3);
+        Assert.Equal(4, mat.EmissiveImageIndex);
+        Assert.Equal(new Vector3(0.9f, 0.2f, 0.1f), mat.EmissiveFactor);
+
+        // Convert to FMT and verify emitted .mat uses material-specific PBR paths + ForceAlphaTestWithShadow + AlphaCutoff!
+        PoeFmtAssetBundle bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions
+        {
+            ArtBasePath = "Art/Models/Mods/PbrTest",
+            ModelBaseName = "relic",
+        });
+
+        string matPath = Assert.Single(bundle.MaterialPaths);
+        byte[] matBytes = bundle.Files[matPath];
+        Assert.False(matBytes[0] == 0xFF && matBytes[1] == 0xFE); // BOM-less UTF-16LE!
+        string matJson = Encoding.Unicode.GetString(matBytes);
+
+        using JsonDocument doc = JsonDocument.Parse(matJson);
+        Assert.Equal("AlphaTest", doc.RootElement.GetProperty("defaultgraph").GetProperty("overriden_blend_mode").GetString());
+        Assert.Equal(0.35, doc.RootElement.GetProperty("defaultgraph").GetProperty("alpha_cutoff").GetDouble(), precision: 2);
+        Assert.Contains("ForceAlphaTestWithShadow.fxgraph", matJson, StringComparison.Ordinal);
+        Assert.Contains("relic_pbr_mat_normal.dds", matJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("_flat_normal.dds", matJson, StringComparison.Ordinal);
+        Assert.Contains("MetallicRoughness_TEX", matJson, StringComparison.Ordinal);
+        Assert.Contains("Occlusion_TEX", matJson, StringComparison.Ordinal);
+        Assert.Contains("Emissive_TEX", matJson, StringComparison.Ordinal);
+        Assert.Contains("AlphaCutoff", matJson, StringComparison.Ordinal);
+
+        // Also test RgbaImage.PackNormalRoughnessAo channel packing
+        RgbaImage normalImg = RgbaImage.CreateSolid(4, 4, 200, 100, 255, 255);
+        RgbaImage mrImg = RgbaImage.CreateSolid(4, 4, 0, 128, 255, 255); // roughness=G=128
+        RgbaImage aoImg = RgbaImage.CreateSolid(4, 4, 200, 200, 200, 255); // AO=R=200
+        RgbaImage packed = RgbaImage.PackNormalRoughnessAo(normalImg, mrImg, aoImg, roughnessFactor: 1f, normalScale: 1f, occlusionStrength: 1f);
+        Assert.Equal(200, packed.Pixels[0]); // Normal X
+        Assert.Equal(100, packed.Pixels[1]); // Normal Y
+        Assert.Equal(200, packed.Pixels[2]); // AO
+        Assert.Equal(128, packed.Pixels[3]); // Roughness
+    }
+
+    [Fact]
+    public void VfxAssetParser_RoundTripsAndValidatesPetEpkAndTrlWithStrictBomCrlf()
+    {
+        // .pet round-trip
+        var petDoc = new PetDocument(5,
+        [
+            new PetEmitterBlock(
+                "AxisAlignedBoxEmitter",
+                "Art/Particles/Mods/Test/spark.mat",
+                [new("blend_type", "Additive"), new("particles_per_second", "24")]),
+        ]);
+        byte[] petBytes = VfxAssetParser.WritePet(petDoc);
+        Assert.Equal(0xFF, petBytes[0]);
+        Assert.Equal(0xFE, petBytes[1]);
+        VfxValidationResult petVal = VfxAssetParser.ValidatePet(petBytes, requireStrictEncoding: true);
+        Assert.True(petVal.IsValid, string.Join("; ", petVal.Errors));
+        Assert.Equal(["Art/Particles/Mods/Test/spark.mat"], petVal.ReferencedMaterials);
+        PetDocument parsedPet = VfxAssetParser.ParsePet(petBytes);
+        Assert.Equal(5, parsedPet.Version);
+        Assert.Equal("AxisAlignedBoxEmitter", parsedPet.Emitters[0].EmitterType);
+
+        // .epk round-trip
+        var epkDoc = new EpkDocument("RenderPasses",
+        [
+            new EpkRenderPass(true, "StandAlone", "Art/Effects/Mods/Test/beam.mat"),
+        ]);
+        byte[] epkBytes = VfxAssetParser.WriteEpk(epkDoc);
+        VfxValidationResult epkVal = VfxAssetParser.ValidateEpk(epkBytes, requireStrictEncoding: true);
+        Assert.True(epkVal.IsValid, string.Join("; ", epkVal.Errors));
+        Assert.Equal(["Art/Effects/Mods/Test/beam.mat"], epkVal.ReferencedMaterials);
+
+        // .trl round-trip
+        var trlDoc = new TrlDocument(2,
+        [
+            new TrlTrailBlock("Art/Effects/Mods/Test/trail.mat", [new("camera_facing", "true"), new("segment_duration", "0.35")]),
+        ]);
+        byte[] trlBytes = VfxAssetParser.WriteTrl(trlDoc);
+        VfxValidationResult trlVal = VfxAssetParser.ValidateTrl(trlBytes, requireStrictEncoding: true);
+        Assert.True(trlVal.IsValid, string.Join("; ", trlVal.Errors));
+        Assert.Equal(["Art/Effects/Mods/Test/trail.mat"], trlVal.ReferencedMaterials);
+
+        // Strict encoding rejection: UTF-8 without BOM fails strict validation!
+        byte[] utf8Pet = Encoding.UTF8.GetBytes("5\n{\n\tAxisAlignedBoxEmitter\n}\n");
+        VfxValidationResult badEnc = VfxAssetParser.ValidatePet(utf8Pet, requireStrictEncoding: true);
+        Assert.False(badEnc.IsValid);
+    }
+
+    [Fact]
+    public void FmodBankInspector_ParsesRiffFevBankGuidsEventGuidsFsb5AndStringsBank()
+    {
+        Guid bankGuid = Guid.Parse("3c518c92-e29a-4439-96bd-919075a32ecb");
+        Guid ev1 = Guid.Parse("409f67af-b4de-4a5b-96dd-3ea213c1eaea");
+        Guid ev2 = Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00");
+
+        byte[] bankBytes = BuildSyntheticFmodBank(bankGuid, [ev1, ev2], includeFsb5: true, includeStringsTable: false);
+        FmodBankInfo info = FmodBankInspector.Inspect(bankBytes);
+
+        Assert.Equal(146u, info.FormatVersion);
+        Assert.Equal(146u, info.CompatVersion);
+        Assert.Equal(bankGuid, info.BankGuid);
+        Assert.False(info.IsStringsBank);
+        Assert.Equal([ev1, ev2], info.EventGuids);
+        Assert.NotNull(info.SoundBank);
+        Assert.Equal(1u, info.SoundBank!.Version);
+        Assert.Equal(2u, info.SoundBank.SampleCount);
+        Assert.Equal(15u, info.SoundBank.Mode);
+        Assert.Equal("VORBIS", info.SoundBank.ModeName);
+        Assert.Equal(["hit_light", "hit_heavy"], info.SoundBank.SampleNames);
+
+        // Strings bank variant
+        byte[] stringsBank = BuildSyntheticFmodBank(bankGuid, [], includeFsb5: false, includeStringsTable: true);
+        FmodBankInfo sInfo = FmodBankInspector.Inspect(stringsBank);
+        Assert.True(sInfo.IsStringsBank);
+        Assert.Equal(1u, sInfo.StringTableVersion);
+        Assert.True(sInfo.StringTableBytes > 0);
+        Assert.Null(sInfo.SoundBank);
+    }
+
+    #endregion
+
+    #region Synthetic Test Fixture Builders
+
+    private sealed class InMemorySource(Dictionary<string, byte[]> tables) : IDat64Source, IDisposable
+    {
+        public bool TryReadTable(string tableName, out byte[] data)
+        {
+            if (tables.TryGetValue(tableName, out byte[]? found))
+            {
+                data = found;
+                return true;
+            }
+
+            data = [];
+            return false;
+        }
+
+        public void Dispose() { }
+    }
+
+    private static Dat64ColumnSchema ResolveCol(Dat64TableSchema schema, string name) =>
+        schema.TryResolveColumn(name, out Dat64ColumnSchema? col) && col is not null
+            ? col
+            : throw new InvalidOperationException($"Missing column '{name}' in '{schema.Name}'.");
+
+    private static byte[] BuildSimpleIdTable(Dat64TableSchema schema, string[] ids)
+    {
+        byte[] emptyVar = new byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(emptyVar, Dat64Table.Sentinel);
+        var patcher = new Dat64TablePatcher(new Dat64Table(0, schema.RowStride, [], emptyVar));
+        Dat64ColumnSchema idCol = ResolveCol(schema, "Id");
+        Dat64ColumnSchema? hashCol = schema.TryResolveColumn("HASH32", out var h) ? h : null;
+
+        foreach (string id in ids)
+        {
+            byte[] row = patcher.CreateBlankRow(schema);
+            patcher.SetString(row, idCol.Offset, id);
+            if (hashCol is not null)
+            {
+                Dat64TablePatcher.WriteUInt32(row, hashCol.Offset, PoeHashing.Hash32(id));
+            }
+
+            patcher.AppendRow(row);
+        }
+
+        return patcher.BuildAndVerify().Serialize();
+    }
+
+    private static byte[] BuildBaseItemTypesTable(Dat64TableSchema schema)
+    {
+        byte[] emptyVar = new byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(emptyVar, Dat64Table.Sentinel);
+        var patcher = new Dat64TablePatcher(new Dat64Table(0, schema.RowStride, [], emptyVar));
+        byte[] row = patcher.CreateBlankRow(schema);
+        patcher.SetString(row, ResolveCol(schema, "Id").Offset, "Metadata/Items/Currency/StockOrb");
+        patcher.SetString(row, ResolveCol(schema, "Name").Offset, "Stock Orb");
+        Dat64TablePatcher.WriteForeignRow(row, ResolveCol(schema, "ItemClassesKey").Offset, 0UL);
+        patcher.SetForeignRowArray(row, ResolveCol(schema, "TagsKeys").Offset, [1UL, 3UL]);
+        Dat64TablePatcher.WriteUInt32(row, ResolveCol(schema, "HASH32").Offset, PoeHashing.Hash32("Metadata/Items/Currency/StockOrb"));
+        patcher.AppendRow(row);
+        return patcher.BuildAndVerify().Serialize();
+    }
+
+    private static byte[] BuildModsTable(Dat64TableSchema schema)
+    {
+        byte[] emptyVar = new byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(emptyVar, Dat64Table.Sentinel);
+        var patcher = new Dat64TablePatcher(new Dat64Table(0, schema.RowStride, [], emptyVar));
+        byte[] row = patcher.CreateBlankRow(schema);
+        patcher.SetString(row, ResolveCol(schema, "Id").Offset, "StockMod1");
+        Dat64TablePatcher.WriteUInt32(row, ResolveCol(schema, "HASH32").Offset, PoeHashing.Hash32("StockMod1"));
+        patcher.AppendRow(row);
+        return patcher.BuildAndVerify().Serialize();
+    }
+
+    private static byte[] BuildStockStats23362(Dat64TableSchema schema)
+    {
+        int rowCount = Dat64SchemaRegistry.StockStatsRowCount329;
+        using var varMs = new MemoryStream(8192);
+        byte[] sent = new byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(sent, Dat64Table.Sentinel);
+        varMs.Write(sent);
+        ulong emptyStr = (ulong)varMs.Length;
+        varMs.Write([0, 0, 0, 0]);
+
+        byte[] fixedRows = new byte[rowCount * schema.RowStride];
+        for (int r = 0; r < rowCount; r++)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(r * schema.RowStride, 8), emptyStr);
+        }
+
+        foreach (int deadSlot in Dat64SchemaRegistry.DeadStatSlots)
+        {
+            string id = $"old_do_not_use_slot_{deadSlot}";
+            ulong off = (ulong)varMs.Length;
+            varMs.Write(Encoding.Unicode.GetBytes(id));
+            varMs.Write([0, 0, 0, 0]);
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(deadSlot * schema.RowStride, 8), off);
+            BinaryPrimitives.WriteUInt32LittleEndian(fixedRows.AsSpan((deadSlot * schema.RowStride) + 34, 4), PoeHashing.Hash32(id));
+        }
+
+        return new Dat64Table(rowCount, schema.RowStride, fixedRows, varMs.ToArray()).Serialize();
+    }
+
+    private static byte[] BuildSyntheticGgpk((string Path, byte[] Data)[] files)
+    {
+        // Build hierarchical directory tree
+        var root = new DirNode("");
+        foreach (var (path, data) in files)
+        {
+            string[] parts = path.Split('/');
+            DirNode cur = root;
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                if (!cur.SubDirs.TryGetValue(parts[i], out DirNode? next))
+                {
+                    next = new DirNode(parts[i]);
+                    cur.SubDirs[parts[i]] = next;
+                }
+
+                cur = next;
+            }
+
+            cur.Files[parts[^1]] = data;
+        }
+
+        using var ms = new MemoryStream();
+        // Reserve GGPK root record (32 bytes: len=32, "GGPK", ver=2, child0=pdir, child1=free)
+        ms.Write(new byte[32]);
+
+        // Write a FREE record at offset 32 (16 bytes)
+        long freeOffset = ms.Position;
+        WriteU32(ms, 16u);
+        ms.Write("FREE"u8);
+        WriteU64(ms, 0UL);
+
+        long rootDirOffset = WriteDirRecursive(ms, root);
+
+        ms.Position = 0;
+        WriteU32(ms, 32u);
+        ms.Write("GGPK"u8);
+        WriteU32(ms, 2u);
+        WriteU64(ms, (ulong)rootDirOffset);
+        WriteU64(ms, (ulong)freeOffset);
+        return ms.ToArray();
+    }
+
+    private sealed class DirNode(string name)
+    {
+        public string Name { get; } = name;
+        public Dictionary<string, DirNode> SubDirs { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, byte[]> Files { get; } = new(StringComparer.Ordinal);
+    }
+
+    private static long WriteDirRecursive(MemoryStream ms, DirNode dir)
+    {
+        var childOffsets = new List<long>();
+        foreach (var childDir in dir.SubDirs.Values)
+        {
+            childOffsets.Add(WriteDirRecursive(ms, childDir));
+        }
+
+        foreach (var (fileName, data) in dir.Files)
+        {
+            long fOff = ms.Position;
+            byte[] nameBytes = Encoding.Unicode.GetBytes(fileName + "\0");
+            uint recLen = checked((uint)(44 + nameBytes.Length + data.Length));
+            WriteU32(ms, recLen);
+            ms.Write("FILE"u8);
+            WriteU32(ms, (uint)(fileName.Length + 1));
+            ms.Write(SHA256.HashData(data));
+            ms.Write(nameBytes);
+            ms.Write(data);
+            childOffsets.Add(fOff);
+        }
+
+        long dirOff = ms.Position;
+        byte[] dirNameBytes = Encoding.Unicode.GetBytes(dir.Name + "\0");
+        uint pdirLen = checked((uint)(48 + dirNameBytes.Length + (childOffsets.Count * 12)));
+        WriteU32(ms, pdirLen);
+        ms.Write("PDIR"u8);
+        WriteU32(ms, (uint)(dir.Name.Length + 1));
+        WriteU32(ms, (uint)childOffsets.Count);
+        ms.Write(new byte[32]); // SHA-256 placeholder
+        ms.Write(dirNameBytes);
+        foreach (long childOff in childOffsets)
+        {
+            WriteU32(ms, 0u); // name hash
+            WriteU64(ms, (ulong)childOff);
+        }
+
+        return dirOff;
+    }
+
+    private static byte[] WrapOodleUncompressedBundle(byte[] uncompressedPayload)
+    {
+        // PoE Bundle header (60 bytes) + 1 chunkSize u32 + Oodle uncompressed stored block [0xCC 0x06][raw]
+        int chunkTotal = 2 + uncompressedPayload.Length;
+        using var ms = new MemoryStream();
+        WriteU32(ms, (uint)uncompressedPayload.Length); // uncompressedSize
+        WriteU32(ms, (uint)chunkTotal);                 // totalPayloadSize
+        WriteU32(ms, 52u);                              // headPayloadSize (48 + 4)
+        WriteU32(ms, 1u);                               // firstFileEncode
+        WriteU32(ms, 0u);                               // unk10
+        WriteU64(ms, (ulong)uncompressedPayload.Length);// uncompSize64
+        WriteU64(ms, (ulong)chunkTotal);                // totalPayloadSize64
+        WriteU32(ms, 1u);                               // entryCount (1 chunk)
+        WriteU32(ms, 0x40000u);                         // granularity
+        ms.Write(new byte[16]);                         // unk28..unk34
+        WriteU32(ms, (uint)chunkTotal);                 // chunkSize[0]
+        ms.Write([0xCC, 0x06]);                         // Oodle uncompressed stored chunk header
+        ms.Write(uncompressedPayload);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSyntheticBundles2Index(
+        string[] bundleNames,
+        uint[] bundleUncompSizes,
+        (string Path, int BundleIdx, uint FileOffset, uint FileSize)[] files)
+    {
+        using var pathPayloadMs = new MemoryStream();
+        // PoE _.index.bin PathRep starts with baseMode=false: cmd=0 toggles to baseMode=true,
+        // add a base prefix "", then cmd=0 toggles back to emit-mode and emit each path!
+        WriteU32(pathPayloadMs, 0u); // toggle to baseMode = true
+        WriteU32(pathPayloadMs, 1u);
+        pathPayloadMs.WriteByte(0); // bases[0] = ""
+        WriteU32(pathPayloadMs, 0u); // toggle to baseMode = false (emit paths)
+        foreach (var f in files)
+        {
+            WriteU32(pathPayloadMs, 1u); // bases[0] ("") + full path
+            pathPayloadMs.Write(Encoding.UTF8.GetBytes(f.Path));
+            pathPayloadMs.WriteByte(0);
+        }
+
+        byte[] pathRepRaw = pathPayloadMs.ToArray();
+        byte[] pathRepBundle = WrapOodleUncompressedBundle(pathRepRaw);
+
+        using var idxPayload = new MemoryStream();
+        // 1. Bundles table
+        WriteU32(idxPayload, (uint)bundleNames.Length);
+        for (int i = 0; i < bundleNames.Length; i++)
+        {
+            byte[] nameBytes = Encoding.UTF8.GetBytes(bundleNames[i]);
+            WriteU32(idxPayload, (uint)nameBytes.Length);
+            idxPayload.Write(nameBytes);
+            WriteU32(idxPayload, bundleUncompSizes[i]);
+        }
+
+        // 2. Files table
+        WriteU32(idxPayload, (uint)files.Length);
+        foreach (var f in files)
+        {
+            WriteU64(idxPayload, PoeHashing.HashBundlePath(f.Path));
+            WriteU32(idxPayload, (uint)f.BundleIdx);
+            WriteU32(idxPayload, f.FileOffset);
+            WriteU32(idxPayload, f.FileSize);
+        }
+
+        // 3. Path-rep directory table (1 directory covering the entire pathRepRaw buffer)
+        WriteU32(idxPayload, 1u);
+        WriteU64(idxPayload, 0UL);                 // dir hash
+        WriteU32(idxPayload, 0u);                  // payloadOffset
+        WriteU32(idxPayload, (uint)pathRepRaw.Length); // payloadSize
+        WriteU32(idxPayload, 0u);                  // recursiveSize
+
+        // 4. Trailing compressed PathTableBundle
+        idxPayload.Write(pathRepBundle);
+
+        return WrapOodleUncompressedBundle(idxPayload.ToArray());
+    }
+
+    private static RgbaImage CreateTestGradientImage(int width, int height)
+    {
+        byte[] pixels = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                int i = ((y * width) + x) * 4;
+                pixels[i] = (byte)(x * 255 / Math.Max(1, width - 1));
+                pixels[i + 1] = (byte)(y * 255 / Math.Max(1, height - 1));
+                pixels[i + 2] = (byte)(((x + y) * 127) / Math.Max(1, width + height - 2));
+                pixels[i + 3] = (byte)(128 + (x * 127 / Math.Max(1, width - 1)));
+            }
+        }
+
+        return new RgbaImage(width, height, pixels);
+    }
+
+    private static byte[] BuildSyntheticIndexedPng()
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        void Chunk(string type, byte[] data)
+        {
+            Span<byte> len = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(len, data.Length);
+            ms.Write(len);
+            ms.Write(Encoding.ASCII.GetBytes(type));
+            ms.Write(data);
+            ms.Write([0, 0, 0, 0]); // CRC ignored by decoder
+        }
+
+        byte[] ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), 2);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4, 4), 1);
+        ihdr[8] = 8; // depth
+        ihdr[9] = 3; // indexed
+        Chunk("IHDR", ihdr);
+        Chunk("PLTE", [255, 0, 0, 0, 255, 0]);
+        Chunk("tRNS", [128, 255]);
+
+        using var zMs = new MemoryStream();
+        using (var zlib = new ZLibStream(zMs, CompressionLevel.Fastest, leaveOpen: true))
+        {
+            // Filter 4 (Paeth): row pixels [0, 1] -> raw bytes [0, 1] since Paeth(0,0,0)=0, Paeth(0,0,0)=0
+            zlib.Write([4, 0, 1]);
+        }
+
+        Chunk("IDAT", zMs.ToArray());
+        Chunk("IEND", []);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSyntheticBmp32TopDown(RgbaImage img)
+    {
+        int pixelBytes = img.Width * img.Height * 4;
+        byte[] buf = new byte[54 + pixelBytes];
+        buf[0] = (byte)'B';
+        buf[1] = (byte)'M';
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(2, 4), buf.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(10, 4), 54);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(14, 4), 40);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(18, 4), img.Width);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(22, 4), -img.Height); // top-down
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(26, 2), 1);
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(28, 2), 32);
+
+        for (int i = 0; i < img.Pixels.Length; i += 4)
+        {
+            buf[54 + i] = img.Pixels[i + 2];     // B
+            buf[54 + i + 1] = img.Pixels[i + 1]; // G
+            buf[54 + i + 2] = img.Pixels[i];     // R
+            buf[54 + i + 3] = img.Pixels[i + 3]; // A
+        }
+
+        return buf;
+    }
+
+    private static byte[] BuildSyntheticTga32(RgbaImage img, bool rle)
+    {
+        using var ms = new MemoryStream();
+        byte[] hdr = new byte[18];
+        hdr[2] = (byte)(rle ? 10 : 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(12, 2), (ushort)img.Width);
+        BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(14, 2), (ushort)img.Height);
+        hdr[16] = 32;
+        hdr[17] = 0x28; // top-left origin + 8 alpha bits
+        ms.Write(hdr);
+
+        int count = img.Width * img.Height;
+        if (!rle)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int o = i * 4;
+                ms.Write([img.Pixels[o + 2], img.Pixels[o + 1], img.Pixels[o], img.Pixels[o + 3]]);
+            }
+        }
+        else
+        {
+            // Encode in raw packets of up to 16 pixels
+            int pos = 0;
+            while (pos < count)
+            {
+                int run = Math.Min(16, count - pos);
+                ms.WriteByte((byte)(run - 1));
+                for (int k = 0; k < run; k++)
+                {
+                    int o = (pos + k) * 4;
+                    ms.Write([img.Pixels[o + 2], img.Pixels[o + 1], img.Pixels[o], img.Pixels[o + 3]]);
+                }
+
+                pos += run;
+            }
+        }
+
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSyntheticPbrGlb()
+    {
+        // Minimal 1-triangle GLB with 5 embedded PNG images + full PBR material (normal, metallicRoughness, occlusion, emissive, MASK alphaCutoff)
+        byte[] tinyPng = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 128, 128, 255, 255));
+        using var binMs = new MemoryStream();
+        // Positions (3 vec3 = 36 bytes) at 0
+        float[] pos = [0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f];
+        foreach (float f in pos) WriteF32(binMs, f);
+        // Indices (3 u16 = 6 bytes + 2 pad) at 36
+        WriteU16(binMs, 0); WriteU16(binMs, 1); WriteU16(binMs, 2); WriteU16(binMs, 0);
+        // 5 images
+        int[] imgOffsets = new int[5];
+        for (int i = 0; i < 5; i++)
+        {
+            imgOffsets[i] = (int)binMs.Position;
+            binMs.Write(tinyPng);
+            while ((binMs.Position & 3) != 0) binMs.WriteByte(0);
+        }
+
+        byte[] binBytes = binMs.ToArray();
+
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [ { "byteLength": {{binBytes.Length}} } ],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": 6 },
+            { "buffer": 0, "byteOffset": {{imgOffsets[0]}}, "byteLength": {{tinyPng.Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[1]}}, "byteLength": {{tinyPng.Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[2]}}, "byteLength": {{tinyPng.Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[3]}}, "byteLength": {{tinyPng.Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[4]}}, "byteLength": {{tinyPng.Length}} }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }
+          ],
+          "images": [
+            { "bufferView": 2, "mimeType": "image/png" },
+            { "bufferView": 3, "mimeType": "image/png" },
+            { "bufferView": 4, "mimeType": "image/png" },
+            { "buffer": 0, "bufferView": 5, "mimeType": "image/png" },
+            { "bufferView": 6, "mimeType": "image/png" }
+          ],
+          "textures": [
+            { "source": 0 }, { "source": 1 }, { "source": 2 }, { "source": 3 }, { "source": 4 }
+          ],
+          "materials": [
+            {
+              "name": "pbr_mat",
+              "alphaMode": "MASK",
+              "alphaCutoff": 0.35,
+              "pbrMetallicRoughness": {
+                "baseColorTexture": { "index": 0 },
+                "metallicRoughnessTexture": { "index": 2 },
+                "metallicFactor": 0.8,
+                "roughnessFactor": 0.4
+              },
+              "normalTexture": { "index": 1, "scale": 0.75 },
+              "occlusionTexture": { "index": 3, "strength": 0.6 },
+              "emissiveTexture": { "index": 4 },
+              "emissiveFactor": [ 0.9, 0.2, 0.1 ]
+            }
+          ],
+          "meshes": [
+            { "name": "tri", "primitives": [ { "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 } ] }
+          ],
+          "nodes": [ { "name": "root", "mesh": 0 } ]
+        }
+        """;
+
+        byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
+        int jsonPad = (4 - (jsonBytes.Length & 3)) & 3;
+        byte[] jsonPadded = new byte[jsonBytes.Length + jsonPad];
+        Buffer.BlockCopy(jsonBytes, 0, jsonPadded, 0, jsonBytes.Length);
+        for (int i = jsonBytes.Length; i < jsonPadded.Length; i++) jsonPadded[i] = (byte)' ';
+
+        using var glb = new MemoryStream();
+        uint totalLen = checked((uint)(12 + 8 + jsonPadded.Length + 8 + binBytes.Length));
+        WriteU32(glb, 0x46546C67u);
+        WriteU32(glb, 2u);
+        WriteU32(glb, totalLen);
+        WriteU32(glb, (uint)jsonPadded.Length);
+        WriteU32(glb, 0x4E4F534Au);
+        glb.Write(jsonPadded);
+        WriteU32(glb, (uint)binBytes.Length);
+        WriteU32(glb, 0x004E4942u);
+        glb.Write(binBytes);
+        return glb.ToArray();
+    }
+
+    private static byte[] BuildSyntheticFmodBank(Guid bankGuid, Guid[] eventGuids, bool includeFsb5, bool includeStringsTable)
+    {
+        static byte[] MakeChunk(string fourCc, byte[] payload)
+        {
+            using var ms = new MemoryStream();
+            ms.Write(Encoding.ASCII.GetBytes(fourCc));
+            WriteU32(ms, (uint)payload.Length);
+            ms.Write(payload);
+            if ((payload.Length & 1) != 0) ms.WriteByte(0);
+            return ms.ToArray();
+        }
+
+        static byte[] MakeList(string listType, params byte[][] children)
+        {
+            using var body = new MemoryStream();
+            body.Write(Encoding.ASCII.GetBytes(listType));
+            foreach (byte[] c in children) body.Write(c);
+            return MakeChunk("LIST", body.ToArray());
+        }
+
+        byte[] fmtPayload = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(fmtPayload.AsSpan(0, 4), 146u);
+        BinaryPrimitives.WriteUInt32LittleEndian(fmtPayload.AsSpan(4, 4), 146u);
+
+        byte[] bnkiPayload = new byte[32];
+        bankGuid.TryWriteBytes(bnkiPayload.AsSpan(0, 16));
+
+        var evntLists = new List<byte[]>();
+        byte[] lcntPayload = new byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(lcntPayload, (uint)eventGuids.Length);
+        evntLists.Add(MakeChunk("LCNT", lcntPayload));
+        foreach (Guid g in eventGuids)
+        {
+            byte[] evtb = new byte[24];
+            g.TryWriteBytes(evtb.AsSpan(0, 16));
+            evntLists.Add(MakeList("EVNT", MakeChunk("EVTB", evtb)));
+        }
+
+        var projChildren = new List<byte[]>
+        {
+            MakeChunk("BNKI", bnkiPayload),
+            MakeList("EVTS", [.. evntLists]),
+        };
+
+        if (includeStringsTable)
+        {
+            byte[] stdt = new byte[24];
+            BinaryPrimitives.WriteUInt32LittleEndian(stdt.AsSpan(0, 4), 1u);
+            projChildren.Add(MakeChunk("STDT", stdt));
+        }
+
+        using var bodyMs = new MemoryStream();
+        bodyMs.Write("FEV "u8);
+        bodyMs.Write(MakeChunk("FMT ", fmtPayload));
+        bodyMs.Write(MakeList("PROJ", [.. projChildren]));
+
+        if (includeFsb5)
+        {
+            // Build FSB5 with 2 samples and name table ["hit_light", "hit_heavy"]
+            byte[] name0 = Encoding.UTF8.GetBytes("hit_light\0");
+            byte[] name1 = Encoding.UTF8.GetBytes("hit_heavy\0");
+            using var ntMs = new MemoryStream();
+            WriteU32(ntMs, 8u);
+            WriteU32(ntMs, (uint)(8 + name0.Length));
+            ntMs.Write(name0);
+            ntMs.Write(name1);
+            byte[] nameTable = ntMs.ToArray();
+
+            using var fsbMs = new MemoryStream();
+            fsbMs.Write("FSB5"u8);
+            WriteU32(fsbMs, 1u);                  // version
+            WriteU32(fsbMs, 2u);                  // numSamples
+            WriteU32(fsbMs, 16u);                 // sampleHeaderBytes
+            WriteU32(fsbMs, (uint)nameTable.Length);
+            WriteU32(fsbMs, 64u);                 // dataBytes
+            WriteU32(fsbMs, 15u);                 // VORBIS
+            fsbMs.Write(new byte[32]);            // remaining 60-byte FSB5 header (28 + 32 = 60)
+            fsbMs.Write(new byte[16]);            // sample headers
+            fsbMs.Write(nameTable);               // name table
+            fsbMs.Write(new byte[64]);            // sample data
+            bodyMs.Write(MakeChunk("SND ", fsbMs.ToArray()));
+        }
+
+        byte[] riffBody = bodyMs.ToArray();
+        using var outMs = new MemoryStream();
+        outMs.Write("RIFF"u8);
+        WriteU32(outMs, (uint)riffBody.Length);
+        outMs.Write(riffBody);
+        return outMs.ToArray();
+    }
+
+    private static void WriteU16(Stream s, ushort v) { Span<byte> b = stackalloc byte[2]; BinaryPrimitives.WriteUInt16LittleEndian(b, v); s.Write(b); }
+    private static void WriteU32(Stream s, uint v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteUInt32LittleEndian(b, v); s.Write(b); }
+    private static void WriteU64(Stream s, ulong v) { Span<byte> b = stackalloc byte[8]; BinaryPrimitives.WriteUInt64LittleEndian(b, v); s.Write(b); }
+    private static void WriteF32(Stream s, float v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteSingleLittleEndian(b, v); s.Write(b); }
+
+    #endregion
+}

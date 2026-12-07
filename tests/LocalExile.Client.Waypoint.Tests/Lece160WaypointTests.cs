@@ -1,0 +1,429 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Client.AssetPipeline.Text;
+using LocalExile.Client.Waypoint;
+using Xunit;
+
+namespace LocalExile.Client.Waypoint.Tests;
+
+public sealed class Lece160WaypointTests
+{
+    [Fact]
+    public void WaypointModInstaller_UpgradePreservesUserSettingsJsonAndUserOverridesEvenWhenV2ShipsDefaults()
+    {
+        string tempRoot = CreateTempDir("settings-upgrade");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string v1Dir = Path.Combine(tempRoot, "pkg-v1");
+        string v2Dir = Path.Combine(tempRoot, "pkg-v2");
+        try
+        {
+            Directory.CreateDirectory(v1Dir);
+            Directory.CreateDirectory(v2Dir);
+
+            WriteSimpleServerMod(v1Dir, "settings-mod", "1.0.0", """
+            {
+              "enabled": true,
+              "alertThreshold": 10,
+              "label": "Default V1"
+            }
+            """);
+
+            WriteSimpleServerMod(v2Dir, "settings-mod", "2.0.0", """
+            {
+              "enabled": true,
+              "alertThreshold": 10,
+              "label": "Default V2",
+              "newV2Feature": true
+            }
+            """);
+
+            var installer = new WaypointModInstaller();
+            var r1 = installer.Install(v1Dir, localExileRoot);
+            Assert.True(r1.Succeeded, r1.FailureReason);
+
+            // Simulate player customizing settings.json AND adding a separate settings.user.json override
+            string installedSettingsPath = Path.Combine(localExileRoot, "Mods", "Binaries", "settings-mod", "settings.json");
+            string installedUserOverridesPath = Path.Combine(localExileRoot, "Mods", "Binaries", "settings-mod", "settings.user.json");
+            File.WriteAllText(installedSettingsPath, """
+            {
+              "enabled": false,
+              "alertThreshold": 77,
+              "label": "My Custom Label"
+            }
+            """);
+            File.WriteAllText(installedUserOverridesPath, """{ "customOverride": 999 }""");
+
+            // Upgrade to v2 which ships its OWN settings.json with default values + a brand-new setting!
+            var r2 = installer.Install(v2Dir, localExileRoot);
+            Assert.True(r2.Succeeded, r2.FailureReason);
+            Assert.True(r2.IsUpgrade);
+            Assert.Equal("1.0.0", r2.PreviousVersion);
+
+            // CRITICAL REGRESSION ASSERTION: user customizations MUST survive upgrade, while v2's new key is added!
+            using JsonDocument mergedDoc = JsonDocument.Parse(File.ReadAllText(installedSettingsPath));
+            Assert.False(mergedDoc.RootElement.GetProperty("enabled").GetBoolean());
+            Assert.Equal(77, mergedDoc.RootElement.GetProperty("alertThreshold").GetInt32());
+            Assert.Equal("My Custom Label", mergedDoc.RootElement.GetProperty("label").GetString());
+            Assert.True(mergedDoc.RootElement.GetProperty("newV2Feature").GetBoolean());
+
+            // Pristine incoming defaults saved separately in settings.defaults.json
+            string defaultsPath = Path.Combine(localExileRoot, "Mods", "Binaries", "settings-mod", "settings.defaults.json");
+            Assert.True(File.Exists(defaultsPath));
+            using JsonDocument defaultsDoc = JsonDocument.Parse(File.ReadAllText(defaultsPath));
+            Assert.Equal("Default V2", defaultsDoc.RootElement.GetProperty("label").GetString());
+
+            // Separate settings.user.json override preserved untouched
+            Assert.True(File.Exists(installedUserOverridesPath));
+            Assert.Contains("999", File.ReadAllText(installedUserOverridesPath), StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void UiLayoutLinter_FlagsQuotedIdAsFatalError_AndValidatesConstColorAndStrictEncoding()
+    {
+        const string badUi = """
+        // Bad UI test
+        <DEFINITIONS>
+        const $w = 400;
+        const $w = 500;
+        begin Frame
+            id = "quoted_root";
+            size = $w, $undeclared_h;
+            background_colour = rgb( 300, 0, 0 );
+            foreground_colour = argb( 255, 10, 20 );
+            outline_colour = #FF00AA;
+            begin Label
+                id = 'single_quoted';
+                text = "Price: $50";
+                foreground_colour = Colours.White;
+            end
+        end
+        """;
+
+        var diags = UiLayoutLinter.Lint(badUi, "bad.ui");
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI018" && d.Message.Contains("quoted_root", StringComparison.Ordinal));
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI018" && d.Message.Contains("single_quoted", StringComparison.Ordinal));
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI022"); // duplicate const $w
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI021" && d.Message.Contains("$undeclared_h", StringComparison.Ordinal));
+        Assert.DoesNotContain(diags, d => d.Code == "UI021" && d.Message.Contains("$50", StringComparison.Ordinal)); // inside quotes ignored
+        Assert.True(diags.Count(d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI023") >= 3); // rgb >255, argb 3 args, #hex
+
+        // Strict BOM/CRLF validation via LintBytes
+        const string goodUi = "// Valid\r\n<DEFINITIONS>\r\nconst $c = 200;\r\nbegin Frame\r\n\tid = ok_frame;\r\n\tforeground_colour = rgb( $c, 180, 140 );\r\nend\r\n";
+
+        byte[] goodUtf16BomCrlf = ModBundlePacker.EncodeClientText(goodUi);
+        Assert.Empty(UiLayoutLinter.LintBytes(goodUtf16BomCrlf, "good.ui", requireStrictPoeEncoding: true));
+
+        // UTF-8 with bare LF fails strict mode (ENC002 + ENC003)
+        byte[] utf8Lf = Encoding.UTF8.GetBytes(goodUi.Replace("\r\n", "\n", StringComparison.Ordinal));
+        var strictUtf8Diags = UiLayoutLinter.LintBytes(utf8Lf, "utf8.ui", requireStrictPoeEncoding: true);
+        Assert.Contains(strictUtf8Diags, d => d.Code == "ENC002" && d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(strictUtf8Diags, d => d.Code == "ENC003" && d.Severity == DiagnosticSeverity.Error);
+
+        // BOM-less UTF-16LE ALWAYS fails ENC002 even when requireStrictPoeEncoding=false
+        byte[] bomlessUtf16 = new UnicodeEncoding(false, false).GetBytes(goodUi);
+        var bomlessDiags = UiLayoutLinter.LintBytes(bomlessUtf16, "nobom.ui", requireStrictPoeEncoding: false);
+        Assert.Contains(bomlessDiags, d => d.Code == "ENC002" && d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void DualModPackageValidator_SupportsConfigurableLimitsAndDetectsModifyAndSpriteConflicts()
+    {
+        string tempDir = CreateTempDir("val-limits");
+        try
+        {
+            WriteSimpleServerMod(tempDir, "limit-mod", "1.0.0", """{ "a": 1 }""");
+            File.WriteAllBytes(Path.Combine(tempDir, "extra.bin"), new byte[4096]);
+
+            // Passes with default 64 MB / 512 file limits
+            var defaultReport = DualModPackageValidator.ValidatePackageDirectory(tempDir);
+            Assert.True(defaultReport.IsValid);
+
+            // Fails with tighter configured limits (MaxPackageBytes=1024, MaxPackageFiles=2)
+            var tightOpts = new PackageValidationOptions(MaxPackageBytes: 1024, MaxPackageFiles: 2, MaxManifestBytes: 128);
+            var manifestLimitReport = DualModPackageValidator.ValidatePackageDirectory(tempDir, null, tightOpts);
+            Assert.Contains(manifestLimitReport.Errors, e => e.Code == "PKG008");
+
+            var sizeAndCountOpts = new PackageValidationOptions(MaxPackageBytes: 1024, MaxPackageFiles: 2);
+            var tightReport = DualModPackageValidator.ValidatePackageDirectory(tempDir, null, sizeAndCountOpts);
+            Assert.Contains(tightReport.Errors, e => e.Code == "PKG006");
+            Assert.Contains(tightReport.Errors, e => e.Code == "PKG007");
+
+            // Cross-mod DatPatch modify conflict detection (CNF010)
+            DatPatchDocument pA = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "mod-a",
+              "tables": {
+                "CurrencyItems": {
+                  "modify": [ { "id": "Metadata/Items/Currency/CurrencyRerollRare", "fields": { "StackSize": 50 } } ]
+                }
+              }
+            }
+            """);
+            DatPatchDocument pB = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "mod-b",
+              "tables": {
+                "CurrencyItems": {
+                  "modify": [ { "id": "Metadata/Items/Currency/CurrencyRerollRare", "fields": { "StackSize": 99 } } ]
+                }
+              }
+            }
+            """);
+            DatPatchDocument pDisjoint = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "mod-c",
+              "tables": {
+                "CurrencyItems": {
+                  "modify": [ { "id": "Metadata/Items/Currency/CurrencyRerollRare", "fields": { "Description": "Other col" } } ]
+                }
+              }
+            }
+            """);
+
+            var conflictsSameCol = DualModPackageValidator.DetectDatPatchConflicts([pA, pB]);
+            Assert.Contains(conflictsSameCol, c => c.Code == "CNF010" && c.Kind == "DatPatchModify");
+
+            var conflictsDisjointCol = DualModPackageValidator.DetectDatPatchConflicts([pA, pDisjoint]);
+            Assert.DoesNotContain(conflictsDisjointCol, c => c.Code == "CNF010");
+
+            // Cross-mod spritePatches conflict detection (CNF011)
+            var m1 = new DualModManifest
+            {
+                Id = "sprite-a",
+                Version = "1.0.0",
+                CompatibleClientVersions = ["0.5.2-beta"],
+                NativeClient = new NativeClientManifest
+                {
+                    SdkVersionRange = ">=1.0.0 <2.0.0",
+                    SupportedBuilds = ["3.29.3d"],
+                    SpritePatches = [new("Art/2DArt/UIImages/Mods/SharedIcon", "Art/Textures/Mods/a.dds", 1, 1, 32, 32)],
+                },
+            };
+            var m2 = new DualModManifest
+            {
+                Id = "sprite-b",
+                Version = "1.0.0",
+                CompatibleClientVersions = ["0.5.2-beta"],
+                NativeClient = new NativeClientManifest
+                {
+                    SdkVersionRange = ">=1.0.0 <2.0.0",
+                    SupportedBuilds = ["3.29.3d"],
+                    SpritePatches = [new("Art/2DArt/UIImages/Mods/SharedIcon", "Art/Textures/Mods/b.dds", 1, 1, 32, 32)],
+                },
+            };
+            var spriteConflicts = DualModPackageValidator.DetectConflicts([m1, m2]);
+            Assert.Contains(spriteConflicts, c => c.Code == "CNF011" && c.Kind == "SpriteSheetEntry");
+        }
+        finally
+        {
+            DeleteTempDir(tempDir);
+        }
+    }
+
+    [Theory]
+    [InlineData(BundleCompressionMode.Stored, "stored")]
+    [InlineData(BundleCompressionMode.Deflate, "deflate")]
+    [InlineData(BundleCompressionMode.Brotli, "brotli")]
+    public void ModBundlePacker_RoundTripsAndVerifiesStoredDeflateAndBrotliModes(
+        BundleCompressionMode mode,
+        string expectedName)
+    {
+        string tempDir = CreateTempDir($"pack-{expectedName}");
+        string srcDir = Path.Combine(tempDir, "client");
+        string outDir = Path.Combine(tempDir, "out");
+        string unpackDir = Path.Combine(tempDir, "unpack");
+        try
+        {
+            string uiPath = Path.Combine(srcDir, "Metadata", "UI", "Mods", "comp-mod", "Big.ui");
+            Directory.CreateDirectory(Path.GetDirectoryName(uiPath)!);
+            var sb = new StringBuilder();
+            sb.AppendLine("// Compressible UI payload");
+            sb.AppendLine("<DEFINITIONS>");
+            for (int i = 0; i < 400; i++)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"// Repeated line {i % 10} for high compression ratio test");
+            }
+
+            File.WriteAllText(uiPath, sb.ToString());
+
+            PackedBundleResult packed = ModBundlePacker.Pack("comp-mod", "1.0.0", srcDir, outDir, encodeTextAsUtf16Le: true, compression: mode);
+            Assert.Equal(expectedName, packed.Manifest.Compression);
+
+            BundleVerificationResult ver = ModBundlePacker.Verify(packed.BundlePath, packed.ManifestPath);
+            Assert.True(ver.IsValid, string.Join("; ", ver.Errors));
+
+            byte[] readBack = ModBundlePacker.ReadEntry(packed.BundlePath, packed.ManifestPath, "metadata/ui/mods/comp-mod/big.ui");
+            Assert.Equal(0xFF, readBack[0]);
+            Assert.Equal(0xFE, readBack[1]);
+
+            var unpacked = ModBundlePacker.Unpack(packed.BundlePath, packed.ManifestPath, unpackDir);
+            Assert.Single(unpacked);
+
+            if (mode != BundleCompressionMode.Stored)
+            {
+                // Compressed bundle must be dramatically smaller than uncompressed size!
+                var entry = Assert.Single(packed.Manifest.Files);
+                Assert.True(entry.StoredSize < entry.UncompressedSize / 4,
+                    $"Expected {mode} stored size ({entry.StoredSize}) << uncompressed ({entry.UncompressedSize}).");
+
+                // Tampering a compressed payload byte MUST fail verification!
+                byte[] tampered = File.ReadAllBytes(packed.BundlePath);
+                tampered[^2] ^= 0xFF;
+                File.WriteAllBytes(packed.BundlePath, tampered);
+                BundleVerificationResult badVer = ModBundlePacker.Verify(packed.BundlePath, packed.ManifestPath);
+                Assert.False(badVer.IsValid);
+            }
+        }
+        finally
+        {
+            DeleteTempDir(tempDir);
+        }
+    }
+
+    [Fact]
+    public void WaypointModInstaller_MergesMultiModSpritePatchesAndTextPatchesIntoMergedCache()
+    {
+        string tempRoot = CreateTempDir("merged-sprites-text");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string stockClient = Path.Combine(localExileRoot, "Client");
+        string modADir = Path.Combine(tempRoot, "mod-sprite-a");
+        string modBDir = Path.Combine(tempRoot, "mod-sprite-b");
+        try
+        {
+            // Provide loose stock art/uiimages1.txt (No-BOM UTF-16LE CRLF) & Metadata/Items/Sample.ot (BOM UTF-16LE CRLF)
+            Directory.CreateDirectory(Path.Combine(stockClient, "art"));
+            Directory.CreateDirectory(Path.Combine(stockClient, "Metadata", "Items"));
+            File.WriteAllBytes(
+                Path.Combine(stockClient, "art", "uiimages1.txt"),
+                ModBundlePacker.EncodeClientTextNoBom("\"Art/2DArt/UIImages/Common/Base\" \"Art/Textures/Base.dds\" 1 1 32 32\r\n"));
+            File.WriteAllBytes(
+                Path.Combine(stockClient, "Metadata", "Items", "Sample.ot"),
+                ModBundlePacker.EncodeClientText("version 3\r\nextends \"Metadata/Items/Item\"\r\n\r\nPositioned\r\n{\r\n\tscale = 100\r\n}\r\n"));
+
+            // Mod A declares a spritePatch + a textPatch
+            Directory.CreateDirectory(Path.Combine(modADir, "client", "patches"));
+            File.WriteAllText(Path.Combine(modADir, "mod.json"), """
+            {
+              "id": "mod-sprite-a",
+              "name": "Sprite Mod A",
+              "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"],
+              "kind": "feature",
+              "assembly": "mod-sprite-a.dll",
+              "nativeClient": {
+                "required": true,
+                "sdkVersionRange": ">=1.0.0 <2.0.0",
+                "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "client",
+                "spritePatches": [
+                  { "name": "Art/2DArt/UIImages/Mods/mod-sprite-a/Gem", "texture": "Art/Textures/Mods/mod-sprite-a/atlas.dds", "x1": 1, "y1": 1, "x2": 64, "y2": 64 }
+                ],
+                "textPatches": [ "patches/sample.textpatch.json" ]
+              }
+            }
+            """);
+            File.WriteAllText(Path.Combine(modADir, "client", "patches", "sample.textpatch.json"), """
+            {
+              "schemaVersion": 1,
+              "modId": "mod-sprite-a",
+              "targetPath": "Metadata/Items/Sample.ot",
+              "operations": [
+                { "kind": "MergeBlock", "anchor": "Positioned", "content": "\tmod_flag = true" }
+              ]
+            }
+            """);
+
+            // Mod B declares a second non-conflicting spritePatch
+            Directory.CreateDirectory(Path.Combine(modBDir, "client"));
+            File.WriteAllText(Path.Combine(modBDir, "mod.json"), """
+            {
+              "id": "mod-sprite-b",
+              "name": "Sprite Mod B",
+              "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"],
+              "kind": "feature",
+              "assembly": "mod-sprite-b.dll",
+              "nativeClient": {
+                "required": true,
+                "sdkVersionRange": ">=1.0.0 <2.0.0",
+                "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "client",
+                "spritePatches": [
+                  { "name": "Art/2DArt/UIImages/Mods/mod-sprite-b/Orb", "texture": "Art/Textures/Mods/mod-sprite-b/atlas.dds", "x1": 65, "y1": 1, "x2": 128, "y2": 64 }
+                ]
+              }
+            }
+            """);
+
+            var installer = new WaypointModInstaller();
+            var opts = new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0), StockClientDirectory = stockClient };
+            var rA = installer.Install(modADir, localExileRoot, opts);
+            Assert.True(rA.Succeeded, rA.FailureReason);
+            var rB = installer.Install(modBDir, localExileRoot, opts);
+            Assert.True(rB.Succeeded, rB.FailureReason);
+
+            // Verify merged art/uiimages1.txt (strict No-BOM UTF-16LE CRLF with stock + both mods!)
+            string mergedSpritesPath = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache", "art", "uiimages1.txt");
+            Assert.True(File.Exists(mergedSpritesPath));
+            byte[] spriteBytes = File.ReadAllBytes(mergedSpritesPath);
+            Assert.False(spriteBytes[0] == 0xFF && spriteBytes[1] == 0xFE);
+            IReadOnlyList<SpriteSheetEntry> parsedSprites = SpriteSheetMerger.Parse(spriteBytes);
+            Assert.Equal(3, parsedSprites.Count);
+            Assert.Contains(parsedSprites, s => s.Name == "Art/2DArt/UIImages/Mods/mod-sprite-a/Gem");
+            Assert.Contains(parsedSprites, s => s.Name == "Art/2DArt/UIImages/Mods/mod-sprite-b/Orb");
+
+            // Verify merged Metadata/Items/Sample.ot (strict BOM UTF-16LE CRLF with structural merge applied!)
+            string mergedOtPath = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache", "Metadata", "Items", "Sample.ot");
+            Assert.True(File.Exists(mergedOtPath));
+            byte[] otBytes = File.ReadAllBytes(mergedOtPath);
+            Assert.Equal(0xFF, otBytes[0]);
+            Assert.Equal(0xFE, otBytes[1]);
+            string otText = Encoding.Unicode.GetString(otBytes[2..]);
+            Assert.Contains("mod_flag = true", otText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    private static void WriteSimpleServerMod(string dir, string id, string version, string settingsJson)
+    {
+        File.WriteAllText(Path.Combine(dir, "mod.json"), $$"""
+        {
+          "id": "{{id}}",
+          "name": "{{id}}",
+          "version": "{{version}}",
+          "compatibleClientVersions": ["0.5.2-beta"],
+          "kind": "script",
+          "assembly": "{{id}}.dll"
+        }
+        """);
+        File.WriteAllText(Path.Combine(dir, "settings.json"), settingsJson);
+    }
+
+    private static string CreateTempDir(string suffix)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"waypoint-lece160-{suffix}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void DeleteTempDir(string dir)
+    {
+        if (Directory.Exists(dir))
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+}

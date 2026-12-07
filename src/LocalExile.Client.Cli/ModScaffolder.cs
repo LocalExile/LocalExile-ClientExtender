@@ -12,6 +12,7 @@ public enum ModTemplateKind
     Tier1,
     Dual,
     Content,
+    Overlay,
 }
 
 /// <summary>
@@ -25,7 +26,8 @@ public sealed record ScaffoldResult(
 
 /// <summary>
 /// Scaffolds clean, validator-passing NativeMods projects for Tier 1 (Roslyn server-only),
-/// Tier 2 (dual-side client + server + <c>.ui</c>), and declarative <c>.datpatch.json</c> content mods.
+/// Tier 2 (dual-side client + server + <c>.ui</c>), declarative <c>.datpatch.json</c> content mods,
+/// and LECE 1.6 Dear ImGui / ImPlot Mod-Tab Hub <c>overlay</c> mods.
 /// </summary>
 public static class ModScaffolder
 {
@@ -33,6 +35,12 @@ public static class ModScaffolder
 
     /// <summary>SDK range compatible across 0.4.0 and 1.x releases.</summary>
     public const string DefaultSdkVersionRange = ">=0.4.0 <2.0.0";
+
+    /// <summary>SDK range for LECE 1.5/1.6+ Dear ImGui/ImPlot overlay mods.</summary>
+    public const string OverlaySdkVersionRange = ">=1.5.0 <2.0.0";
+
+    /// <summary>Fallback NuGet package version emitted in conditional <c>.csproj</c> templates.</summary>
+    public const string DefaultSdkPackageVersion = "1.6.0";
 
     public static ScaffoldResult Scaffold(
         ModTemplateKind template,
@@ -77,6 +85,9 @@ public static class ModScaffolder
                 break;
             case ModTemplateKind.Content:
                 ScaffoldContent(fullOutDir, canonicalId, pascal, resolvedDisplayName, resolvedAuthor, created);
+                break;
+            case ModTemplateKind.Overlay:
+                ScaffoldOverlay(fullOutDir, canonicalId, pascal, resolvedDisplayName, resolvedAuthor, created);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(template), template, "Unknown template kind.");
@@ -241,7 +252,7 @@ public static class ModScaffolder
                             ButtonId,
                             "{{displayName}}",
                             onClick: s => s.ShowToastAsync("{{displayName}}", _settings.GreetingMessage, ToastSeverity.Success),
-                            options: new SlotAttachmentOptions(Order: 40, Width: 110f, Height: 26f, Tooltip: "Trigger {{displayName}} (Alt+K)."));
+                            options: new SlotAttachmentOptions(Order: 40, Width: 110f, Height: 26f));
 
                         await session.RegisterHotkeyAsync(
                             HotkeyId,
@@ -415,14 +426,24 @@ public static class ModScaffolder
             <ImplicitUsings>enable</ImplicitUsings>
             <RootNamespace>DualMod.{{pascal}}.Client</RootNamespace>
             <AssemblyName>{{modId}}.Client</AssemblyName>
+            <LeceSdkProjectPath Condition="'$(LeceSdkProjectPath)' == ''">..\..\..\src\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj</LeceSdkProjectPath>
+            <LeceSdkPackageVersion Condition="'$(LeceSdkPackageVersion)' == ''">{{DefaultSdkPackageVersion}}</LeceSdkPackageVersion>
           </PropertyGroup>
           <ItemGroup>
             <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
           </ItemGroup>
-          <ItemGroup>
-            <!-- Point to your NativeMods checkout or NuGet package for LocalExile.Client.Sdk -->
-            <ProjectReference Include="..\..\..\src\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj" />
-          </ItemGroup>
+          <Choose>
+            <When Condition="Exists('$(LeceSdkProjectPath)')">
+              <ItemGroup>
+                <ProjectReference Include="$(LeceSdkProjectPath)" />
+              </ItemGroup>
+            </When>
+            <Otherwise>
+              <ItemGroup>
+                <PackageReference Include="LocalExile.Client.Sdk" Version="$(LeceSdkPackageVersion)" />
+              </ItemGroup>
+            </Otherwise>
+          </Choose>
         </Project>
         """;
 
@@ -453,7 +474,7 @@ public static class ModScaffolder
                     {{pascal}}Protocol.SlotButtonId,
                     "{{displayName}}",
                     TogglePanel,
-                    new SlotAttachmentOptions(Order: 50, Width: 108f, Height: 26f, Tooltip: "Open {{displayName}} panel (Alt+P).")));
+                    new SlotAttachmentOptions(Order: 50, Width: 108f, Height: 26f)));
 
                 context.TrackDisposable(context.Game.Input.Keybinds.Register(
                     {{pascal}}Protocol.ToggleKeybindId,
@@ -569,6 +590,8 @@ public static class ModScaffolder
             <ImplicitUsings>enable</ImplicitUsings>
             <RootNamespace>DualMod.{{pascal}}.Server</RootNamespace>
             <AssemblyName>{{modId}}</AssemblyName>
+            <LeceServerBridgeProjectPath Condition="'$(LeceServerBridgeProjectPath)' == ''">..\..\..\src\LocalExile.Client.ServerBridge\LocalExile.Client.ServerBridge.csproj</LeceServerBridgeProjectPath>
+            <LeceSdkPackageVersion Condition="'$(LeceSdkPackageVersion)' == ''">{{DefaultSdkPackageVersion}}</LeceSdkPackageVersion>
           </PropertyGroup>
           <ItemGroup>
             <Compile Remove="{{pascal}}LocalExileEntry.cs" />
@@ -576,8 +599,19 @@ public static class ModScaffolder
           </ItemGroup>
           <ItemGroup>
             <ProjectReference Include="..\Shared\DualMod.{{pascal}}.Shared.csproj" />
-            <ProjectReference Include="..\..\..\src\LocalExile.Client.ServerBridge\LocalExile.Client.ServerBridge.csproj" />
           </ItemGroup>
+          <Choose>
+            <When Condition="Exists('$(LeceServerBridgeProjectPath)')">
+              <ItemGroup>
+                <ProjectReference Include="$(LeceServerBridgeProjectPath)" />
+              </ItemGroup>
+            </When>
+            <Otherwise>
+              <ItemGroup>
+                <PackageReference Include="LocalExile.Client.ServerBridge" Version="$(LeceSdkPackageVersion)" />
+              </ItemGroup>
+            </Otherwise>
+          </Choose>
         </Project>
         """;
 
@@ -963,15 +997,6 @@ public static class ModScaffolder
                     "Description": "Custom currency item added declaratively by {{displayName}}"
                   }
                 }
-              ],
-              "modify": [
-                {
-                  "id": "Metadata/Items/Currency/CurrencyRemoveMod",
-                  "fields": {
-                    "StackSize": 5000,
-                    "CurrencyTab_StackSize": 5000
-                  }
-                }
               ]
             },
             "Mods": {
@@ -1014,6 +1039,233 @@ public static class ModScaffolder
 
         WriteTextFile(outDir, "mod.json", modJson, created);
         WriteTextFile(outDir, Path.Combine("client", "patches", $"{modId}.datpatch.json"), datPatchJson, created);
+        WriteTextFile(outDir, "README.md", readme, created);
+    }
+
+    private static void ScaffoldOverlay(
+        string outDir,
+        string modId,
+        string pascal,
+        string displayName,
+        string author,
+        List<string> created)
+    {
+        string modJson = $$"""
+        {
+          "id": "{{modId}}",
+          "name": "{{displayName}}",
+          "description": "LECE Dear ImGui + ImPlot Mod-Tab Hub overlay client mod.",
+          "author": "{{author}}",
+          "version": "1.0.0",
+          "compatibleClientVersions": [
+            "0.5.2-beta"
+          ],
+          "kind": "feature",
+          "depends": [
+            "Game"
+          ],
+          "assembly": "{{modId}}.Client.dll",
+          "enabled": true,
+          "nativeClient": {
+            "required": true,
+            "sdkVersionRange": "{{OverlaySdkVersionRange}}",
+            "supportedBuilds": [
+              "3.29.3d",
+              "3.29.3c"
+            ],
+            "assembly": "{{modId}}.Client.dll",
+            "payloadDir": "client",
+            "overlays": [],
+            "replaces": [],
+            "rawAccess": false,
+            "customOpcodes": [],
+            "gealBuiltins": [],
+            "customControls": [],
+            "contentRegistries": []
+          }
+        }
+        """;
+
+        string csproj = $$"""
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net10.0</TargetFramework>
+            <Nullable>enable</Nullable>
+            <ImplicitUsings>enable</ImplicitUsings>
+            <RootNamespace>OverlayMod.{{pascal}}</RootNamespace>
+            <AssemblyName>{{modId}}.Client</AssemblyName>
+            <LeceSdkProjectPath Condition="'$(LeceSdkProjectPath)' == ''">..\..\src\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj</LeceSdkProjectPath>
+            <LeceSdkPackageVersion Condition="'$(LeceSdkPackageVersion)' == ''">{{DefaultSdkPackageVersion}}</LeceSdkPackageVersion>
+          </PropertyGroup>
+          <Choose>
+            <When Condition="Exists('$(LeceSdkProjectPath)')">
+              <ItemGroup>
+                <ProjectReference Include="$(LeceSdkProjectPath)" />
+              </ItemGroup>
+            </When>
+            <Otherwise>
+              <ItemGroup>
+                <PackageReference Include="LocalExile.Client.Sdk" Version="$(LeceSdkPackageVersion)" />
+              </ItemGroup>
+            </Otherwise>
+          </Choose>
+        </Project>
+        """;
+
+        string modCode = $$"""
+        using System.Text.Json;
+        using LocalExile.Client.Sdk;
+        using LocalExile.Client.Sdk.Engine;
+
+        namespace OverlayMod.{{pascal}};
+
+        /// <summary>
+        /// Dear ImGui + ImPlot Mod-Tab Hub overlay client mod for <c>{{modId}}</c>.
+        /// Registers a sidebar tab via <see cref="IOverlayService.RegisterTab"/> and a diagnostic
+        /// control action via <see cref="IOverlayService.RegisterControlAction"/>.
+        /// </summary>
+        public sealed class {{pascal}}OverlayMod : IClientMod
+        {
+            private const int SampleCapacity = 120;
+            private readonly float[] _frameTimeSamples = new float[SampleCapacity];
+            private int _sampleCount;
+            private bool _showPlot = true;
+            private float _alertThresholdMs = 16.67f;
+            private IClientContext? _context;
+
+            public void Load(IClientContext context)
+            {
+                ArgumentNullException.ThrowIfNull(context);
+                _context = context;
+
+                var tab = new OverlayTabDescriptor(
+                    Id: "{{modId}}.main",
+                    Label: "{{displayName}}",
+                    Group: "MODS",
+                    Order: 100,
+                    Summary: "{{displayName}} live ImGui/ImPlot overlay tab.",
+                    OwnerModId: "{{modId}}");
+
+                context.TrackDisposable(context.Game.Overlay.RegisterTab(tab, DrawTab));
+
+                context.TrackDisposable(context.Game.Overlay.RegisterControlAction(
+                    "{{modId}}.status",
+                    _ => JsonSerializer.Serialize(new
+                    {
+                        modId = "{{modId}}",
+                        showPlot = _showPlot,
+                        alertThresholdMs = _alertThresholdMs,
+                        samples = _sampleCount,
+                    })));
+
+                context.Logger.Info("Loaded overlay mod '{{modId}}' into the LECE Mod-Tab Hub.");
+            }
+
+            public void Unload()
+            {
+                _context = null;
+            }
+
+            private void DrawTab(IOverlayDraw draw)
+            {
+                OverlayState state = draw.State;
+                RecordFrameSample(state.FrameMs);
+
+                draw.SeparatorText("{{displayName}}");
+                draw.BadgeChip(
+                    state.IsInitialized ? $"Backend: {state.Backend}" : "Overlay Inactive",
+                    state.IsInitialized ? OverlayColors.ChipOkBg : OverlayColors.ChipWarnBg,
+                    OverlayColors.Text);
+                draw.SameLine();
+                draw.TextColored(OverlayColors.Accent, $"{state.Fps:0.0} FPS ({state.FrameMs:0.00} ms)");
+
+                draw.Spacing();
+                draw.Checkbox("Show Frame-Time Plot", ref _showPlot);
+                draw.SetNextItemWidth(220f);
+                draw.SliderFloat("Frame Alert (ms)", ref _alertThresholdMs, 4f, 50f, "%.1f ms");
+
+                if (draw.Button("Reset Samples"))
+                {
+                    _sampleCount = 0;
+                    Array.Clear(_frameTimeSamples);
+                }
+
+                if (_showPlot && _sampleCount > 1)
+                {
+                    draw.Spacing();
+                    draw.BeginPlot("Frame Time (ms)", width: -1f, height: 150f, xLabel: "Frames", yLabel: "ms", autoFit: true);
+                    draw.PlotLine("FrameMs", _frameTimeSamples.AsSpan(0, _sampleCount), OverlayColors.Accent, shaded: true);
+                    draw.PlotHorizontalLine("Target", _alertThresholdMs, OverlayColors.Warn);
+                    draw.EndPlot();
+                }
+
+                if (_context is not null)
+                {
+                    draw.Spacing();
+                    draw.TextDisabled($"Mod ID: {{modId}} | Loaded mods: {_context.Game.Overlay.GetLoadedModSummaries().Count}");
+                }
+            }
+
+            private void RecordFrameSample(float frameMs)
+            {
+                if (_sampleCount < SampleCapacity)
+                {
+                    _frameTimeSamples[_sampleCount++] = frameMs;
+                    return;
+                }
+
+                Array.Copy(_frameTimeSamples, 1, _frameTimeSamples, 0, SampleCapacity - 1);
+                _frameTimeSamples[SampleCapacity - 1] = frameMs;
+            }
+        }
+        """;
+
+        string settingsJson = $$"""
+        {
+          "version": 1,
+          "settings": {
+            "showPlot": {
+              "type": "bool",
+              "default": true,
+              "label": "Show Frame-Time Plot",
+              "description": "Displays the live ImPlot frame-time chart in the {{displayName}} tab."
+            },
+            "alertThresholdMs": {
+              "type": "float",
+              "default": 16.67,
+              "label": "Frame Alert Threshold (ms)",
+              "description": "Horizontal reference threshold rendered on the ImPlot chart."
+            }
+          }
+        }
+        """;
+
+        string readme = $$"""
+        # {{displayName}} (`{{modId}}`)
+
+        LECE 1.6 Dear ImGui + ImPlot Mod-Tab Hub overlay client mod (`sdkVersionRange: "{{OverlaySdkVersionRange}}"`).
+
+        ## Files
+
+        - `mod.json` — NativeMods client overlay manifest
+        - `{{pascal}}OverlayMod.csproj` — builds against local `LocalExile.Client.Sdk` when present, or falls back to NuGet `PackageReference`
+        - `{{pascal}}OverlayMod.cs` — `IClientMod` contributing a sidebar tab via `IOverlayService.RegisterTab`
+        - `settings.json` — Waypoint-compatible mod settings
+
+        ## Workflow
+
+        ```bash
+        nativemods validate .
+        nativemods build .
+        nativemods pack . --compression brotli --zip
+        nativemods deploy . --target /path/to/LocalExile
+        ```
+        """;
+
+        WriteTextFile(outDir, "mod.json", modJson, created);
+        WriteTextFile(outDir, $"{pascal}OverlayMod.csproj", csproj, created);
+        WriteTextFile(outDir, $"{pascal}OverlayMod.cs", modCode, created);
+        WriteTextFile(outDir, "settings.json", settingsJson, created);
         WriteTextFile(outDir, "README.md", readme, created);
     }
 

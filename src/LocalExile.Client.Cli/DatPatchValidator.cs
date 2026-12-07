@@ -25,6 +25,7 @@ public sealed record DatPatchValidationResult(
 public static class DatPatchValidator
 {
     private const string RefPrefix = "$ref:";
+    private const string LookupPrefix = "$lookup:";
 
     private static readonly HashSet<string> ForbiddenStatsModifyColumns = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -72,6 +73,7 @@ public static class DatPatchValidator
         // First pass: register every symbolic (Table, EntryKey) across the combined set and detect cross-mod collisions.
         var modOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var symbolOwners = new Dictionary<(string Table, string Key), (string ModId, string FilePath)>(TupleKeyComparer.Instance);
+        var modifyOwners = new Dictionary<(string Table, string Target, string Column), (string ModId, string FilePath)>(ModifyTargetComparer.Instance);
         var preferredSlotOwners = new Dictionary<int, (string ModId, string Key)>();
         int totalDeadStatCount = 0;
 
@@ -270,6 +272,58 @@ public static class DatPatchValidator
                         }
                     }
                 }
+
+                // Track in-place modify targets per (Table, Row/Id, Column) to detect cross-mod modify conflicts.
+                foreach (DatModifyEntry modEntry in tablePatch.Modify)
+                {
+                    string? targetKey = modEntry.RowIndex.HasValue
+                        ? $"row:{modEntry.RowIndex.Value.ToString(CultureInfo.InvariantCulture)}"
+                        : (!string.IsNullOrWhiteSpace(modEntry.Id) ? $"id:{modEntry.Id.Trim()}" : null);
+                    if (targetKey is null)
+                    {
+                        continue;
+                    }
+
+                    var mutatedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string rawCol in modEntry.Fields.Keys)
+                    {
+                        mutatedColumns.Add(schema.TryResolveColumn(rawCol, out Dat64ColumnSchema? resolvedCol) && resolvedCol is not null
+                            ? resolvedCol.Name
+                            : rawCol.Trim());
+                    }
+
+                    foreach (var (rawCol, op) in modEntry.ArrayOps)
+                    {
+                        if (op is { HasOperations: true })
+                        {
+                            mutatedColumns.Add(schema.TryResolveColumn(rawCol, out Dat64ColumnSchema? resolvedCol) && resolvedCol is not null
+                                ? resolvedCol.Name
+                                : rawCol.Trim());
+                        }
+                    }
+
+                    foreach (string colName in mutatedColumns)
+                    {
+                        var modKey = (canonicalName, targetKey, colName);
+                        if (modifyOwners.TryGetValue(modKey, out var priorMod))
+                        {
+                            if (!string.Equals(priorMod.ModId, doc.ModId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                conflicts.Add(new CrossModConflict(
+                                    "DPF006",
+                                    "DatPatchModify",
+                                    $"{canonicalName}[{targetKey}].{colName}",
+                                    priorMod.ModId,
+                                    doc.ModId,
+                                    $"Conflicting in-place modify on '{canonicalName}[{targetKey}].{colName}' declared by both '{priorMod.ModId}' and '{doc.ModId}'."));
+                            }
+                        }
+                        else
+                        {
+                            modifyOwners[modKey] = (doc.ModId, filePath);
+                        }
+                    }
+                }
             }
         }
 
@@ -348,9 +402,18 @@ public static class DatPatchValidator
                     $"allocateDeadStat '{deadSpec.Key}'",
                     statsSchema,
                     deadSpec.Fields,
+                    registry,
                     symbolOwners,
                     forbidStatsId: true,
                     diagnostics);
+
+                if (deadSpec.Description is { AdditionalStats.Count: > 0 })
+                {
+                    foreach (string extraStat in deadSpec.Description.AdditionalStats)
+                    {
+                        ValidateStatDescriptionReference(filePath, doc.ModId, $"allocateDeadStat '{deadSpec.Key}'", extraStat, symbolOwners, diagnostics);
+                    }
+                }
 
                 if (!string.IsNullOrWhiteSpace(deadSpec.OutputPath))
                 {
@@ -361,6 +424,34 @@ public static class DatPatchValidator
                             $"Unsafe allocateDeadStat outputPath '{deadSpec.OutputPath}' in mod '{doc.ModId}'.",
                             filePath));
                     }
+                }
+            }
+        }
+
+        foreach (MultiStatDescriptionSpec multiSpec in doc.StatDescriptions)
+        {
+            if (multiSpec.Stats.Count == 0)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT031",
+                    $"statDescriptions entry in mod '{doc.ModId}' must specify at least one stat id or $ref:Stats:<key>.",
+                    filePath));
+            }
+            else
+            {
+                foreach (string statRef in multiSpec.Stats)
+                {
+                    ValidateStatDescriptionReference(filePath, doc.ModId, "statDescriptions", statRef, symbolOwners, diagnostics);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(multiSpec.OutputPath))
+            {
+                string normalized = multiSpec.OutputPath.Replace('\\', '/').Trim().TrimStart('/');
+                if (normalized.Contains("..", StringComparison.Ordinal) || normalized.Contains(':', StringComparison.Ordinal))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT015",
+                        $"Unsafe statDescriptions outputPath '{multiSpec.OutputPath}' in mod '{doc.ModId}'.",
+                        filePath));
                 }
             }
         }
@@ -389,12 +480,25 @@ public static class DatPatchValidator
                         filePath));
                 }
 
+                string entryCtx = $"append '{entry.Key}'";
                 ValidateFields(
                     filePath,
                     doc.ModId,
-                    $"append '{entry.Key}'",
+                    entryCtx,
                     schema,
                     entry.Fields,
+                    registry,
+                    symbolOwners,
+                    forbidStatsId: false,
+                    diagnostics);
+
+                ValidateExplicitArrayOps(
+                    filePath,
+                    doc.ModId,
+                    entryCtx,
+                    schema,
+                    entry.ArrayOps,
+                    registry,
                     symbolOwners,
                     forbidStatsId: false,
                     diagnostics);
@@ -424,16 +528,121 @@ public static class DatPatchValidator
                         filePath));
                 }
 
+                string entryCtx = $"modify {(hasId ? $"'{modEntry.Id}'" : $"row {modEntry.RowIndex}")}";
                 ValidateFields(
                     filePath,
                     doc.ModId,
-                    $"modify {(hasId ? $"'{modEntry.Id}'" : $"row {modEntry.RowIndex}")}",
+                    entryCtx,
                     schema,
                     modEntry.Fields,
+                    registry,
+                    symbolOwners,
+                    forbidStatsId: isStats,
+                    diagnostics);
+
+                ValidateExplicitArrayOps(
+                    filePath,
+                    doc.ModId,
+                    entryCtx,
+                    schema,
+                    modEntry.ArrayOps,
+                    registry,
                     symbolOwners,
                     forbidStatsId: isStats,
                     diagnostics);
             }
+        }
+    }
+
+    private static void ValidateStatDescriptionReference(
+        string filePath,
+        string modId,
+        string ctx,
+        string rawStat,
+        Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (string.IsNullOrWhiteSpace(rawStat))
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT031",
+                $"Empty stat reference in {ctx} for mod '{modId}'.", filePath));
+            return;
+        }
+
+        string trimmed = rawStat.Trim();
+        if (!trimmed.StartsWith(RefPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        string remainder = trimmed[RefPrefix.Length..];
+        int sep = remainder.IndexOf(':', StringComparison.Ordinal);
+        if (sep <= 0 || sep + 1 >= remainder.Length)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT023",
+                $"Malformed symbolic reference '{trimmed}' in {ctx} for mod '{modId}'. Expected '$ref:Stats:EntryKey'.", filePath));
+            return;
+        }
+
+        string targetTable = remainder[..sep].Trim();
+        string targetKey = remainder[(sep + 1)..].Trim();
+        if (!targetTable.Equals("Stats", StringComparison.OrdinalIgnoreCase))
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT024",
+                $"StatDescriptions reference '{trimmed}' in {ctx} must target table 'Stats', not '{targetTable}'.", filePath));
+            return;
+        }
+
+        if (!symbolOwners.ContainsKey(("Stats", targetKey)))
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT025",
+                $"Unresolved symbolic reference '{trimmed}' in {ctx}: no dead stat '{targetKey}' declared.", filePath));
+        }
+    }
+
+    private static void ValidateExplicitArrayOps(
+        string filePath,
+        string modId,
+        string entryContext,
+        Dat64TableSchema schema,
+        IReadOnlyDictionary<string, DatArrayOperation> arrayOps,
+        Dat64SchemaRegistry registry,
+        Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
+        bool forbidStatsId,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        foreach (var (fieldKey, op) in arrayOps)
+        {
+            if (op is null)
+            {
+                continue;
+            }
+
+            if (!schema.TryResolveColumn(fieldKey, out Dat64ColumnSchema? col) || col is null)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT019",
+                    $"Unknown column '{fieldKey}' in arrayOps on table '{schema.Name}' in mod '{modId}' ({entryContext}).",
+                    filePath));
+                continue;
+            }
+
+            if (forbidStatsId && (ForbiddenStatsModifyColumns.Contains(col.Name) || col.Offset == 0))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT020",
+                    $"Protected column 'Stats.{col.Name}' cannot be modified in mod '{modId}' ({entryContext}).",
+                    filePath));
+                continue;
+            }
+
+            if (!col.IsArray || col.IsOpaqueArray)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT030",
+                    $"Column '{schema.Name}.{col.Name}' in mod '{modId}' ({entryContext}) is not a typed array column and cannot accept array operations.",
+                    filePath));
+                continue;
+            }
+
+            ValidateArrayOperationElements(filePath, modId, entryContext, schema.Name, col, op, registry, symbolOwners, diagnostics);
         }
     }
 
@@ -443,6 +652,7 @@ public static class DatPatchValidator
         string entryContext,
         Dat64TableSchema schema,
         IReadOnlyDictionary<string, JsonElement> fields,
+        Dat64SchemaRegistry registry,
         Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
         bool forbidStatsId,
         List<ValidationDiagnostic> diagnostics)
@@ -465,25 +675,69 @@ public static class DatPatchValidator
                 continue;
             }
 
-            if (col.IsArray)
+            if (col.IsOpaqueArray)
             {
-                if (value.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (JsonElement el in value.EnumerateArray())
-                    {
-                        ValidateSymbolicRefIfString(filePath, modId, entryContext, schema.Name, col, el, symbolOwners, diagnostics);
-                    }
-                }
-                else if (value.ValueKind != JsonValueKind.Null)
+                if (value.ValueKind != JsonValueKind.Null && !(value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 0))
                 {
                     diagnostics.Add(new(DiagnosticSeverity.Error, "DAT021",
-                        $"Column '{schema.Name}.{col.Name}' expects a JSON array or null in mod '{modId}' ({entryContext}), got {value.ValueKind}.",
+                        $"Opaque array column '{schema.Name}.{col.Name}' only accepts null or [] in mod '{modId}' ({entryContext}).",
                         filePath));
                 }
+
+                continue;
+            }
+
+            if (col.IsArray)
+            {
+                if (value.ValueKind == JsonValueKind.Null)
+                {
+                    continue;
+                }
+
+                if (value.ValueKind == JsonValueKind.Object)
+                {
+                    if (!DatArrayOperation.TryParseFromJsonObject(value, out DatArrayOperation? inlineOp, out string? parseErr) ||
+                        parseErr is not null || inlineOp is null)
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT030",
+                            $"Invalid array operation object on '{schema.Name}.{col.Name}' in mod '{modId}' ({entryContext}): {parseErr ?? "malformed array op"}.",
+                            filePath));
+                    }
+                    else
+                    {
+                        ValidateArrayOperationElements(filePath, modId, entryContext, schema.Name, col, inlineOp, registry, symbolOwners, diagnostics);
+                    }
+
+                    continue;
+                }
+
+                if (value.ValueKind != JsonValueKind.Array)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT021",
+                        $"Column '{schema.Name}.{col.Name}' expects a JSON array, array operation object, or null in mod '{modId}' ({entryContext}), got {value.ValueKind}.",
+                        filePath));
+                    continue;
+                }
+
+                foreach (JsonElement el in value.EnumerateArray())
+                {
+                    if (col.IsInterval)
+                    {
+                        ValidateIntervalValue(filePath, modId, entryContext, schema.Name, col, el, registry, symbolOwners, diagnostics);
+                    }
+                    else
+                    {
+                        ValidateScalarValue(filePath, modId, entryContext, schema.Name, col, el, registry, symbolOwners, diagnostics);
+                    }
+                }
+            }
+            else if (col.IsInterval)
+            {
+                ValidateIntervalValue(filePath, modId, entryContext, schema.Name, col, value, registry, symbolOwners, diagnostics);
             }
             else
             {
-                ValidateSymbolicRefIfString(filePath, modId, entryContext, schema.Name, col, value, symbolOwners, diagnostics);
+                ValidateScalarValue(filePath, modId, entryContext, schema.Name, col, value, registry, symbolOwners, diagnostics);
 
                 if (col.Name.Equals("HASH16", StringComparison.OrdinalIgnoreCase) &&
                     value.ValueKind == JsonValueKind.Number &&
@@ -498,27 +752,404 @@ public static class DatPatchValidator
         }
     }
 
-    private static void ValidateSymbolicRefIfString(
+    private static void ValidateArrayOperationElements(
+        string filePath,
+        string modId,
+        string entryContext,
+        string tableName,
+        Dat64ColumnSchema col,
+        DatArrayOperation op,
+        Dat64SchemaRegistry registry,
+        Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        foreach (JsonElement el in op.AppendItems)
+        {
+            ValidateScalarValue(filePath, modId, $"{entryContext}.appendItems", tableName, col, el, registry, symbolOwners, diagnostics);
+        }
+
+        foreach (JsonElement el in op.RemoveItems)
+        {
+            ValidateScalarValue(filePath, modId, $"{entryContext}.removeItems", tableName, col, el, registry, symbolOwners, diagnostics);
+        }
+
+        foreach (var (idx, el) in op.SetIndex)
+        {
+            if (idx < 0)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT030",
+                    $"Negative setIndex ({idx}) on '{tableName}.{col.Name}' in mod '{modId}' ({entryContext}).",
+                    filePath));
+            }
+            else
+            {
+                ValidateScalarValue(filePath, modId, $"{entryContext}.setIndex[{idx}]", tableName, col, el, registry, symbolOwners, diagnostics);
+            }
+        }
+    }
+
+    private static void ValidateIntervalValue(
+        string filePath,
+        string modId,
+        string entryContext,
+        string tableName,
+        Dat64ColumnSchema col,
+        JsonElement value,
+        Dat64SchemaRegistry registry,
+        Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            if (value.GetArrayLength() != 2)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT030",
+                    $"Interval column '{tableName}.{col.Name}' requires a 2-element [min, max] array in mod '{modId}' ({entryContext}), got {value.GetArrayLength()} element(s).",
+                    filePath));
+                return;
+            }
+
+            ValidateScalarValue(filePath, modId, $"{entryContext}[min]", tableName, col, value[0], registry, symbolOwners, diagnostics);
+            ValidateScalarValue(filePath, modId, $"{entryContext}[max]", tableName, col, value[1], registry, symbolOwners, diagnostics);
+            return;
+        }
+
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            JsonElement minEl = default;
+            JsonElement maxEl = default;
+            bool hasMin = false;
+            bool hasMax = false;
+            foreach (JsonProperty p in value.EnumerateObject())
+            {
+                if (p.Name.Equals("min", StringComparison.OrdinalIgnoreCase)) { minEl = p.Value; hasMin = true; }
+                else if (p.Name.Equals("max", StringComparison.OrdinalIgnoreCase)) { maxEl = p.Value; hasMax = true; }
+            }
+
+            if (hasMin && hasMax)
+            {
+                ValidateScalarValue(filePath, modId, $"{entryContext}[min]", tableName, col, minEl, registry, symbolOwners, diagnostics);
+                ValidateScalarValue(filePath, modId, $"{entryContext}[max]", tableName, col, maxEl, registry, symbolOwners, diagnostics);
+                return;
+            }
+        }
+
+        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT030",
+            $"Interval column '{tableName}.{col.Name}' requires a 2-element [min, max] array or {{ \"min\", \"max\" }} object in mod '{modId}' ({entryContext}), got {value.ValueKind}.",
+            filePath));
+    }
+
+    private static void ValidateScalarValue(
         string filePath,
         string modId,
         string entryContext,
         string tableName,
         Dat64ColumnSchema col,
         JsonElement element,
+        Dat64SchemaRegistry registry,
         Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
         List<ValidationDiagnostic> diagnostics)
     {
-        if (element.ValueKind != JsonValueKind.String)
+        if (element.ValueKind == JsonValueKind.String)
         {
+            string raw = element.GetString() ?? string.Empty;
+            if (raw.StartsWith(RefPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (col.Type is Dat64ColumnType.Bool or Dat64ColumnType.F32 or Dat64ColumnType.F64 or Dat64ColumnType.String)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                        $"Column '{tableName}.{col.Name}' (type {col.Type}) does not accept $ref reference '{raw}' in mod '{modId}' ({entryContext}).",
+                        filePath));
+                    return;
+                }
+
+                ValidateSymbolicRef(filePath, modId, entryContext, tableName, col, raw, symbolOwners, diagnostics);
+                return;
+            }
+
+            if (raw.StartsWith(LookupPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (col.Type is Dat64ColumnType.Bool or Dat64ColumnType.F32 or Dat64ColumnType.F64 or Dat64ColumnType.String)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                        $"Column '{tableName}.{col.Name}' (type {col.Type}) does not accept $lookup reference '{raw}' in mod '{modId}' ({entryContext}).",
+                        filePath));
+                    return;
+                }
+
+                ValidateStockLookupRef(filePath, modId, entryContext, tableName, col, raw, registry, diagnostics);
+                return;
+            }
+        }
+
+        switch (col.Type)
+        {
+            case Dat64ColumnType.Bool:
+                if (element.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    if (!(element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out int bv) && bv is 0 or 1))
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                            $"Column '{tableName}.{col.Name}' expects a boolean (true/false) in mod '{modId}' ({entryContext}), got '{element}'.",
+                            filePath));
+                    }
+                }
+                break;
+
+            case Dat64ColumnType.I8:
+                ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element, sbyte.MinValue, sbyte.MaxValue, "i8", diagnostics);
+                break;
+
+            case Dat64ColumnType.U8:
+                ValidateUnsignedIntRange(filePath, modId, entryContext, tableName, col, element, byte.MaxValue, "u8", diagnostics);
+                break;
+
+            case Dat64ColumnType.I16:
+                ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element, short.MinValue, short.MaxValue, "i16", diagnostics);
+                break;
+
+            case Dat64ColumnType.U16:
+                ValidateUnsignedIntRange(filePath, modId, entryContext, tableName, col, element, ushort.MaxValue, "u16", diagnostics);
+                break;
+
+            case Dat64ColumnType.I32:
+                ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element, int.MinValue, int.MaxValue, "i32", diagnostics);
+                break;
+
+            case Dat64ColumnType.U32:
+                ValidateUnsignedIntRange(filePath, modId, entryContext, tableName, col, element, uint.MaxValue, "u32", diagnostics);
+                break;
+
+            case Dat64ColumnType.I64:
+                ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element, long.MinValue, long.MaxValue, "i64", diagnostics);
+                break;
+
+            case Dat64ColumnType.U64:
+                ValidateUnsignedIntRange(filePath, modId, entryContext, tableName, col, element, ulong.MaxValue, "u64", diagnostics);
+                break;
+
+            case Dat64ColumnType.F32:
+                if (element.ValueKind != JsonValueKind.Number || !element.TryGetSingle(out float f32) || !float.IsFinite(f32))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                        $"Column '{tableName}.{col.Name}' expects a finite f32 number in mod '{modId}' ({entryContext}), got '{element}'.",
+                        filePath));
+                }
+                break;
+
+            case Dat64ColumnType.F64:
+                if (element.ValueKind != JsonValueKind.Number || !element.TryGetDouble(out double f64) || !double.IsFinite(f64))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                        $"Column '{tableName}.{col.Name}' expects a finite f64 number in mod '{modId}' ({entryContext}), got '{element}'.",
+                        filePath));
+                }
+                break;
+
+            case Dat64ColumnType.String:
+                if (element.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                        $"Column '{tableName}.{col.Name}' expects a string or null in mod '{modId}' ({entryContext}), got {element.ValueKind}.",
+                        filePath));
+                }
+                break;
+
+            case Dat64ColumnType.Row:
+            case Dat64ColumnType.ForeignRow:
+                if (element.ValueKind == JsonValueKind.Null)
+                {
+                    break;
+                }
+
+                if (element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out _))
+                {
+                    break;
+                }
+
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                    $"Column '{tableName}.{col.Name}' ({col.Type}) expects null, an integer row index, '$ref:Table:Key', or '$lookup:Table:Id' in mod '{modId}' ({entryContext}), got '{element}'.",
+                    filePath));
+                break;
+
+            case Dat64ColumnType.EnumRow:
+                if (element.ValueKind == JsonValueKind.Null)
+                {
+                    break;
+                }
+
+                ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element, int.MinValue, uint.MaxValue, "enumrow", diagnostics);
+                break;
+        }
+    }
+
+    private static void ValidateSignedIntRange(
+        string filePath,
+        string modId,
+        string entryContext,
+        string tableName,
+        Dat64ColumnSchema col,
+        JsonElement element,
+        long min,
+        long max,
+        string typeLabel,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        long parsed;
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            if (!element.TryGetInt64(out parsed))
+            {
+                if (element.TryGetDouble(out double d) && Math.Truncate(d) == d)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT028",
+                        $"Value '{element}' on '{tableName}.{col.Name}' ({typeLabel}) is out of range [{min}, {max}] in mod '{modId}' ({entryContext}).",
+                        filePath));
+                }
+                else
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                        $"Column '{tableName}.{col.Name}' ({typeLabel}) expects an integer in mod '{modId}' ({entryContext}), got '{element}'.",
+                        filePath));
+                }
+
+                return;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            string s = element.GetString() ?? string.Empty;
+            if (!TryParseHexOrInt64(s, out parsed))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                    $"Column '{tableName}.{col.Name}' ({typeLabel}) expects an integer (or $ref/$lookup/0x hex) in mod '{modId}' ({entryContext}), got string '{s}'.",
+                    filePath));
+                return;
+            }
+        }
+        else
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                $"Column '{tableName}.{col.Name}' ({typeLabel}) expects an integer in mod '{modId}' ({entryContext}), got {element.ValueKind}.",
+                filePath));
             return;
         }
 
-        string raw = element.GetString() ?? string.Empty;
-        if (!raw.StartsWith(RefPrefix, StringComparison.OrdinalIgnoreCase))
+        if (parsed < min || parsed > max)
         {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT028",
+                $"Value {parsed} on '{tableName}.{col.Name}' ({typeLabel}) is out of range [{min}, {max}] in mod '{modId}' ({entryContext}).",
+                filePath));
+        }
+    }
+
+    private static void ValidateUnsignedIntRange(
+        string filePath,
+        string modId,
+        string entryContext,
+        string tableName,
+        Dat64ColumnSchema col,
+        JsonElement element,
+        ulong max,
+        string typeLabel,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        ulong parsed;
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            if (element.TryGetInt64(out long signedVal) && signedVal < 0)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT028",
+                    $"Negative value {signedVal} on unsigned column '{tableName}.{col.Name}' ({typeLabel}) is out of range [0, {max}] in mod '{modId}' ({entryContext}).",
+                    filePath));
+                return;
+            }
+
+            if (!element.TryGetUInt64(out parsed))
+            {
+                if (element.TryGetDouble(out double d) && Math.Truncate(d) == d)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT028",
+                        $"Value '{element}' on '{tableName}.{col.Name}' ({typeLabel}) is out of range [0, {max}] in mod '{modId}' ({entryContext}).",
+                        filePath));
+                }
+                else
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                        $"Column '{tableName}.{col.Name}' ({typeLabel}) expects an unsigned integer in mod '{modId}' ({entryContext}), got '{element}'.",
+                        filePath));
+                }
+
+                return;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            string s = element.GetString() ?? string.Empty;
+            if (TryParseHexOrInt64(s, out long signedStr) && signedStr < 0)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT028",
+                    $"Negative value {signedStr} on unsigned column '{tableName}.{col.Name}' ({typeLabel}) is out of range [0, {max}] in mod '{modId}' ({entryContext}).",
+                    filePath));
+                return;
+            }
+
+            if (!TryParseHexOrUInt64(s, out parsed))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                    $"Column '{tableName}.{col.Name}' ({typeLabel}) expects an unsigned integer in mod '{modId}' ({entryContext}), got string '{s}'.",
+                    filePath));
+                return;
+            }
+        }
+        else
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT027",
+                $"Column '{tableName}.{col.Name}' ({typeLabel}) expects an unsigned integer in mod '{modId}' ({entryContext}), got {element.ValueKind}.",
+                filePath));
             return;
         }
 
+        if (parsed > max)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT028",
+                $"Value {parsed} on '{tableName}.{col.Name}' ({typeLabel}) exceeds maximum {max} in mod '{modId}' ({entryContext}).",
+                filePath));
+        }
+    }
+
+    private static bool TryParseHexOrInt64(string text, out long value)
+    {
+        ReadOnlySpan<char> span = text.AsSpan().Trim();
+        if (span.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return long.TryParse(span[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        }
+
+        return long.TryParse(span, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static bool TryParseHexOrUInt64(string text, out ulong value)
+    {
+        ReadOnlySpan<char> span = text.AsSpan().Trim();
+        if (span.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return ulong.TryParse(span[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        }
+
+        return ulong.TryParse(span, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static void ValidateSymbolicRef(
+        string filePath,
+        string modId,
+        string entryContext,
+        string tableName,
+        Dat64ColumnSchema col,
+        string raw,
+        Dictionary<(string Table, string Key), (string ModId, string FilePath)> symbolOwners,
+        List<ValidationDiagnostic> diagnostics)
+    {
         string remainder = raw[RefPrefix.Length..];
         int sep = remainder.IndexOf(':', StringComparison.Ordinal);
         if (sep <= 0 || sep + 1 >= remainder.Length)
@@ -544,6 +1175,52 @@ public static class DatPatchValidator
         {
             diagnostics.Add(new(DiagnosticSeverity.Error, "DAT025",
                 $"Unresolved symbolic reference '{raw}' on '{tableName}.{col.Name}' in mod '{modId}' ({entryContext}): no entry '{targetKey}' declared for table '{targetTable}'.",
+                filePath));
+        }
+    }
+
+    private static void ValidateStockLookupRef(
+        string filePath,
+        string modId,
+        string entryContext,
+        string tableName,
+        Dat64ColumnSchema col,
+        string raw,
+        Dat64SchemaRegistry registry,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        string remainder = raw[LookupPrefix.Length..];
+        int sep = remainder.IndexOf(':', StringComparison.Ordinal);
+        if (sep <= 0 || sep + 1 >= remainder.Length)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT029",
+                $"Malformed stock lookup '{raw}' on '{tableName}.{col.Name}' in mod '{modId}' ({entryContext}). Expected '$lookup:TableName:RowId'.",
+                filePath));
+            return;
+        }
+
+        string targetTable = remainder[..sep].Trim();
+        string targetId = remainder[(sep + 1)..].Trim();
+        if (string.IsNullOrWhiteSpace(targetTable) || string.IsNullOrWhiteSpace(targetId))
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT029",
+                $"Malformed stock lookup '{raw}' on '{tableName}.{col.Name}' in mod '{modId}' ({entryContext}). Expected '$lookup:TableName:RowId'.",
+                filePath));
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(col.ReferenceTable) &&
+            !col.ReferenceTable.Equals(targetTable, StringComparison.OrdinalIgnoreCase))
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT024",
+                $"Cross-table $lookup type mismatch on '{tableName}.{col.Name}' in mod '{modId}' ({entryContext}): column references '{col.ReferenceTable}', but '{raw}' targets '{targetTable}'.",
+                filePath));
+        }
+
+        if (!registry.TryGetTable(targetTable, out _))
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT029",
+                $"Stock lookup '{raw}' on '{tableName}.{col.Name}' targets unknown table '{targetTable}' not present in the 3.29 schema registry.",
                 filePath));
         }
     }
@@ -627,6 +1304,22 @@ public static class DatPatchValidator
                 cycleMembers.Last(),
                 string.Create(CultureInfo.InvariantCulture, $"Dependency cycle detected among .datpatch.json mods: [{string.Join(", ", cycleMembers)}].")));
         }
+    }
+
+    private sealed class ModifyTargetComparer : IEqualityComparer<(string Table, string Target, string Column)>
+    {
+        public static readonly ModifyTargetComparer Instance = new();
+
+        public bool Equals((string Table, string Target, string Column) x, (string Table, string Target, string Column) y) =>
+            string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Target, y.Target, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Column, y.Column, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Table, string Target, string Column) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Table),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Target),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Column));
     }
 
     private sealed class TupleKeyComparer : IEqualityComparer<(string Table, string Key)>
