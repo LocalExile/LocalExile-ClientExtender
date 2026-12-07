@@ -826,7 +826,8 @@ void Phase2Services::install_live_hooks(
         return;
     }
 
-    auto arm_inline_detour = [&](const char* sym_name, void* detour, void** out_tramp, nm_hook_handle_t* out_handle) -> bool {
+    auto arm_inline_detour = [&](const char* sym_name, void* detour, void** out_tramp, nm_hook_handle_t* out_handle,
+                                 HookEngine::TrampolinePublishFn publish, void* publish_ctx) -> bool {
         const EmbeddedSymbol* sym = find_symbol(build_id, sym_name);
         if (!sym || sym->rva == 0 || sym->status == NM_SYM_STATUS_UNVERIFIED) return false;
         const uint64_t addr = image_base + sym->rva;
@@ -834,7 +835,8 @@ void Phase2Services::install_live_hooks(
 
         void* tramp = nullptr;
         nm_hook_handle_t handle = NM_HOOK_INVALID;
-        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, &tramp, &handle);
+        // The detours read the g_orig_* atomic, so it is stored before the hook goes live.
+        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, &tramp, &handle, publish, publish_ctx);
         if (st == NM_OK && tramp != nullptr && handle != NM_HOOK_INVALID) {
             if (out_tramp) *out_tramp = tramp;
             if (out_handle) *out_handle = handle;
@@ -866,12 +868,11 @@ void Phase2Services::install_live_hooks(
         "world.client_world_init_area",
         reinterpret_cast<void*>(&detour_client_world_init_area),
         &init_area_trampoline_,
-        &init_area_hook_handle_);
-    if (ok_init_area) {
-        g_orig_client_world_init_area.store(
-            reinterpret_cast<ClientWorldInitAreaFn>(init_area_trampoline_),
-            std::memory_order_release);
-    }
+        &init_area_hook_handle_,
+        [](void* t, void*) {
+            g_orig_client_world_init_area.store(reinterpret_cast<ClientWorldInitAreaFn>(t), std::memory_order_release);
+        },
+        nullptr);
     const bool ok_load_lv   = arm_chain("frame.area_loading_leave",     NM_HOOK_PHASE_POST, &hook_area_loading_leave_post);
     const bool ok_ig_leave  = arm_chain("frame.ingame_state_leave",     NM_HOOK_PHASE_PRE,  &hook_ingame_state_leave_pre_area);
     const bool ok_flt_load  = arm_chain("items.filter_notify_loaded",   NM_HOOK_PHASE_POST, &hook_filter_notify_loaded_post);

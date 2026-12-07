@@ -2929,6 +2929,102 @@ int NM_CALL tail_check_raw_detour(int x) {
 }
 } // namespace
 
+namespace {
+// Trampoline slot handed to nm_install_inline_hook_at as out_trampoline, read by the detour like a mod's static field.
+void*                 g_race_slot = nullptr;
+std::atomic<TailCheckFn> g_race_anchor_tramp{nullptr};
+std::atomic<int>      g_race_hits{0};
+std::atomic<int>      g_race_misses{0};
+
+int NM_CALL race_anchor_detour(int x) {
+    return g_race_anchor_tramp.load(std::memory_order_acquire)(x);
+}
+
+int NM_CALL race_detour(int x) {
+    void* const tramp = std::atomic_ref<void*>(g_race_slot).load(std::memory_order_acquire);
+    if (tramp == nullptr) {
+        // The hook went live before its trampoline was published: a real detour would call null here.
+        g_race_misses.fetch_add(1, std::memory_order_relaxed);
+        return x + 7;
+    }
+    g_race_hits.fetch_add(1, std::memory_order_relaxed);
+    return reinterpret_cast<TailCheckFn>(tramp)(x);
+}
+} // namespace
+
+// A game thread can enter a raw detour the moment its jump is linked, so out_trampoline must be written before that.
+// A spinner thread calls the target while a detour is installed and removed again and again; the detour must never see
+// its trampoline slot unset.
+int test_inline_hook_trampoline_published_before_live() {
+    using nativemods::HookEngine;
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+
+    void* code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(code_page != nullptr);
+    auto* code = static_cast<uint8_t*>(code_page);
+    std::memset(code, 0x90, 12);
+    code[12] = 0x48u; code[13] = 0x89u; code[14] = 0xC0u; // mov rax, rax (stolen_len == 15)
+#if defined(_WIN32)
+    code[15] = 0x8Du; code[16] = 0x41u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rcx + 7] ; ret
+    FlushInstructionCache(GetCurrentProcess(), code_page, 4096);
+#else
+    code[15] = 0x8Du; code[16] = 0x47u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rdi + 7] ; ret
+    __builtin___clear_cache(static_cast<char*>(code_page), static_cast<char*>(code_page) + 4096);
+#endif
+    auto target_fn = reinterpret_cast<TailCheckFn>(code_page);
+    const uint64_t target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code_page));
+    CHECK(target_fn(10) == 17);
+
+    // An anchor detour keeps the target patched for the whole test, so the loop below only relinks stub slots
+    // (atomic 8-byte stores) and never rewrites code the spinner is executing.
+    void* anchor_tramp = nullptr;
+    nm_hook_handle_t h_anchor = NM_HOOK_INVALID;
+    CHECK(nm_install_inline_hook_at(target_addr, nullptr, reinterpret_cast<void*>(&race_anchor_detour), &anchor_tramp, &h_anchor) == NM_OK);
+    g_race_anchor_tramp.store(reinterpret_cast<TailCheckFn>(anchor_tramp), std::memory_order_release);
+    CHECK(target_fn(10) == 17);
+
+    g_race_hits.store(0);
+    g_race_misses.store(0);
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> calls{0};
+    std::atomic<int> bad_results{0};
+    std::thread spinner([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            if (target_fn(10) != 17) bad_results.fetch_add(1, std::memory_order_relaxed);
+            calls.fetch_add(1, std::memory_order_release);
+        }
+    });
+
+    constexpr int kIterations = 3000;
+    for (int i = 0; i < kIterations; ++i) {
+        std::atomic_ref<void*>(g_race_slot).store(nullptr, std::memory_order_release);
+        nm_hook_handle_t h = NM_HOOK_INVALID;
+        if (nm_install_inline_hook_at(target_addr, nullptr, reinterpret_cast<void*>(&race_detour), &g_race_slot, &h) != NM_OK) break;
+        // Let the spinner run through the live detour, then remove it and wait until any call in flight has finished,
+        // so resetting the slot on the next iteration cannot be blamed on this hook.
+        const uint64_t seen = calls.load(std::memory_order_acquire);
+        while (calls.load(std::memory_order_acquire) < seen + 2) {}
+        if (nm_remove_hook(h) != NM_OK) break;
+        const uint64_t after = calls.load(std::memory_order_acquire);
+        while (calls.load(std::memory_order_acquire) < after + 2) {}
+    }
+    stop.store(true);
+    spinner.join();
+
+    std::printf("[trampoline-race] hits=%d misses=%d calls=%llu\n", g_race_hits.load(), g_race_misses.load(),
+                static_cast<unsigned long long>(calls.load()));
+    CHECK(g_race_hits.load() >= kIterations);
+    CHECK(g_race_misses.load() == 0);
+    CHECK(bad_results.load() == 0);
+
+    CHECK(nm_remove_hook(h_anchor) == NM_OK);
+    CHECK(target_fn(10) == 17);
+    CHECK(nm_shutdown() == NM_OK);
+    HookEngine::free_exec_page(code_page, 4096);
+    ++g_tests_passed;
+    return 0;
+}
+
 int test_multichain_expected_bytes_longer_than_stolen() {
     using nativemods::HookEngine;
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
@@ -4887,6 +4983,7 @@ int main(int argc, char** argv) {
     if (test_phase2_prologues_hookengine_safety() != 0) return 1;
     if (test_phase2_world_rbtree_stats_area_filter_camera() != 0) return 1;
     if (test_multichain_expected_bytes_longer_than_stolen() != 0) return 1;
+    if (test_inline_hook_trampoline_published_before_live() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
     if (test_phase4_rich_ui_tooltips_and_stash_affinity() != 0) return 1;

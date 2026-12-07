@@ -1667,11 +1667,13 @@ void HookEngine::relink_chain_locked(TargetChain* chain) {
 }
 
 nm_status_t HookEngine::install_inline(
-    uint64_t          target_address,
-    const char*       expected_bytes_hex,
-    void*             detour_fn,
-    void**            out_trampoline,
-    nm_hook_handle_t* out_handle) {
+    uint64_t            target_address,
+    const char*         expected_bytes_hex,
+    void*               detour_fn,
+    void**              out_trampoline,
+    nm_hook_handle_t*   out_handle,
+    TrampolinePublishFn publish,
+    void*               publish_ctx) {
     if (target_address == 0 || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -1709,12 +1711,18 @@ nm_status_t HookEngine::install_inline(
     node.next_stub_size = kNextStubSize;
     chain->raw_detours.push_back(node);
 
-    relink_chain_locked(chain);
-    handles_.emplace(handle, HandleLocation{NM_HOOK_INLINE_DETOUR, target_address, HandleLocation::RawDetour});
-
+    // Publish before relinking: from the relink on, the detour can run on a game thread and call its trampoline.
     if (out_trampoline) {
         *out_trampoline = next_stub;
     }
+    if (publish) {
+        publish(next_stub, publish_ctx);
+    }
+    std::atomic_thread_fence(std::memory_order_release);
+
+    relink_chain_locked(chain);
+    handles_.emplace(handle, HandleLocation{NM_HOOK_INLINE_DETOUR, target_address, HandleLocation::RawDetour});
+
     *out_handle = handle;
     return NM_OK;
 }
@@ -1765,12 +1773,15 @@ nm_status_t HookEngine::install_vtable(
     node.next_stub_size = kNextStubSize;
     chain->raw_detours.push_back(node);
 
-    relink_chain_locked(chain);
-    handles_.emplace(handle, HandleLocation{NM_HOOK_VTABLE_SLOT, target_key, HandleLocation::RawDetour});
-
+    // Publish before relinking, as in install_inline.
     if (out_original_fn) {
         *out_original_fn = next_stub;
     }
+    std::atomic_thread_fence(std::memory_order_release);
+
+    relink_chain_locked(chain);
+    handles_.emplace(handle, HandleLocation{NM_HOOK_VTABLE_SLOT, target_key, HandleLocation::RawDetour});
+
     *out_handle = handle;
     return NM_OK;
 }

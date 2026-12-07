@@ -36,12 +36,19 @@ public:
     HookEngine(const HookEngine&) = delete;
     HookEngine& operator=(const HookEngine&) = delete;
 
+    // Called with the trampoline before the detour goes live, for callers that keep it somewhere other than a void*.
+    using TrampolinePublishFn = void (*)(void* trampoline, void* ctx);
+
+    // *out_trampoline (and publish) are written before the detour goes live: a game thread can enter the detour the
+    // moment the jump is linked, so the trampoline must already be where the detour reads it.
     nm_status_t install_inline(
-        uint64_t          target_address,
-        const char*       expected_bytes_hex,
-        void*             detour_fn,
-        void**            out_trampoline,
-        nm_hook_handle_t* out_handle);
+        uint64_t            target_address,
+        const char*         expected_bytes_hex,
+        void*               detour_fn,
+        void**              out_trampoline,
+        nm_hook_handle_t*   out_handle,
+        TrampolinePublishFn publish = nullptr,
+        void*               publish_ctx = nullptr);
 
     nm_status_t install_vtable(
         void*             vtable_address,

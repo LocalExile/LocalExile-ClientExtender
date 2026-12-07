@@ -151,7 +151,11 @@ public interface IRawMemory
     /// </summary>
     /// <param name="symbolName">Canonical symbol name to hook.</param>
     /// <param name="detourTarget">Function pointer to the detour callback.</param>
-    /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function.</param>
+    /// <param name="originalTrampoline">
+    /// Receives the trampoline pointer for calling the original function. It is written before the hook goes live,
+    /// so pass the static field your detour reads (<c>out s_original</c>): a game thread can enter the detour before
+    /// this method returns.
+    /// </param>
     /// <param name="hookType">Hook installation strategy.</param>
     IDisposable InstallHook(
         string symbolName,

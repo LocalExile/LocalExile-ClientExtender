@@ -1292,10 +1292,13 @@ void LiveEngineHooks::install_live_hooks(
 
         void* tramp = nullptr;
         nm_hook_handle_t handle = NM_HOOK_INVALID;
-        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, &tramp, &handle);
+        using FnT = std::remove_reference_t<decltype(orig_atomic.load())>;
+        // The detour reads orig_atomic, so it is stored before the hook goes live.
+        const auto publish = [](void* t, void* ctx) {
+            static_cast<std::atomic<FnT>*>(ctx)->store(reinterpret_cast<FnT>(t), std::memory_order_release);
+        };
+        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, &tramp, &handle, publish, &orig_atomic);
         if (st == NM_OK && tramp != nullptr && handle != NM_HOOK_INVALID) {
-            using FnT = std::remove_reference_t<decltype(orig_atomic.load())>;
-            orig_atomic.store(reinterpret_cast<FnT>(tramp), std::memory_order_release);
             installed_handles_.push_back(handle);
             return true;
         }

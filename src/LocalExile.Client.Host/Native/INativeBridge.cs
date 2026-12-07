@@ -959,13 +959,15 @@ public sealed unsafe class NativeShimBridge : INativeBridge
         }
 
         byte[] utf8 = ToNullTerminatedUtf8(symbolName);
+
+        // The shim writes the trampoline before the detour goes live, so it goes straight into the caller's variable
+        // (a mod's static field via the out chain): a detour entered at once already finds it there.
         fixed (byte* pName = utf8)
+        fixed (nint* pTramp = &trampoline)
         {
-            void* tramp = null;
             ulong handle = 0;
-            NmStatus status = _table->InstallInlineHook(pName, (void*)detourTarget, &tramp, &handle);
+            NmStatus status = _table->InstallInlineHook(pName, (void*)detourTarget, (void**)pTramp, &handle);
             if (status != NmStatus.Ok) EnsureOk(status, $"InstallInlineHook({symbolName})");
-            trampoline = (nint)tramp;
             return handle;
         }
     }
@@ -979,12 +981,14 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             throw new NotSupportedException("Native shim does not expose install_vtable_hook.");
         }
 
-        void* orig = null;
-        ulong handle = 0;
-        NmStatus status = _table->InstallVtableHook((void*)vtableAddress, slotIndex, (void*)detourTarget, &orig, &handle);
-        if (status != NmStatus.Ok) EnsureOk(status, $"InstallVtableHook(slot={slotIndex})");
-        originalSlot = (nint)orig;
-        return handle;
+        // Written by the shim before the hook goes live, as in InstallInlineHook.
+        fixed (nint* pOrig = &originalSlot)
+        {
+            ulong handle = 0;
+            NmStatus status = _table->InstallVtableHook((void*)vtableAddress, slotIndex, (void*)detourTarget, (void**)pOrig, &handle);
+            if (status != NmStatus.Ok) EnsureOk(status, $"InstallVtableHook(slot={slotIndex})");
+            return handle;
+        }
     }
 
     /// <inheritdoc/>
