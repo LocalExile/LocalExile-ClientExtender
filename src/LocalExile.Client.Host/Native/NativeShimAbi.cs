@@ -4,12 +4,15 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.8.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (8 &lt;&lt; 8) | 0</c>.</summary>
-    public const uint AbiVersion = 0x00000800u;
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (9 &lt;&lt; 8) | 0</c>.</summary>
+    public const uint AbiVersion = 0x00000900u;
+
+    /// <summary>Largest decompressed (and compressed) size <c>nm_files_oodle_decompress</c> accepts (<c>NM_OODLE_MAX_DECOMPRESSED_BYTES</c>).</summary>
+    public const int OodleMaxDecompressedBytes = 16 * 1024 * 1024;
 
     /// <summary>Highest verified unoccupied native ruleset slot (<c>0xAE</c>; <c>0xA0</c> is occupied on 3.29.3d).</summary>
     public const byte RulesetFirstFreeNativeId = 0xAE;
@@ -79,6 +82,7 @@ public enum NmStatus : int
     ErrPayloadTooLarge = -15,
     ErrAlreadyExists = -16,
     ErrNotFound = -17,
+    ErrInvalidData = -18,
 }
 
 /// <summary>Matches <c>nm_host_flags_t</c> in <c>nativemods_abi.h</c>.</summary>
@@ -858,7 +862,7 @@ public unsafe struct NmOverlayConfig
     public byte* IniPathUtf8;
 }
 
-/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.8.0, 162 function pointers, 1304 bytes).
+/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0, 163 function pointers, 1312 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NmAbiTable
@@ -1095,4 +1099,7 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<ulong, byte*, uint, uint*, ulong*, NmStatus> OverlayReadLogs;
     public delegate* unmanaged[Cdecl]<int, int, int, NmStatus> OverlaySetWindowMode;
     public delegate* unmanaged[Cdecl]<uint, uint, int, int, int, NmStatus> OverlaySendInput;
+
+    /* ABI 0.9.0: Game data decompression (1; slot 162) */
+    public delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, NmStatus> FilesOodleDecompress;
 }

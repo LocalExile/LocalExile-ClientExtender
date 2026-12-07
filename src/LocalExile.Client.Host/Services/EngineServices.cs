@@ -35,7 +35,7 @@ public sealed record MergedCacheMountResult(
 /// with deterministic priority ordering, automatic UTF-16LE CRLF encoding for client text files,
 /// and asset invalidation.
 /// </summary>
-public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
+public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
 {
     private sealed record VirtualFileLayer(long Id, string NormalizedPath, byte[] Bytes, string OwnerModId, int Priority);
     private sealed record DirectoryLayer(long Id, string RootDirectory, string OwnerModId, int Priority, Dictionary<string, string> IndexedFiles, IReadOnlySet<string>? ExcludedNormalizedPaths = null);
@@ -259,6 +259,21 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     {
         string normalized = NativeShimBridge.NormalizeAndValidateVirtualPath(virtualPath);
         return _bridge.ReadStockGameFile(normalized);
+    }
+
+    /// <inheritdoc/>
+    public bool CanDecompressOodle => _bridge.SupportsOodleDecompress;
+
+    /// <inheritdoc/>
+    public void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)
+    {
+        // The bridge validates sizes (the trust boundary for mods calling this interface directly).
+        if (!_bridge.SupportsOodleDecompress)
+        {
+            throw new NotSupportedException("Oodle decompression is not available on this client.");
+        }
+
+        _bridge.DecompressOodle(compressed, output);
     }
 
     /// <inheritdoc/>

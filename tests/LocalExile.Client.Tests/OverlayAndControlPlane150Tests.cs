@@ -20,10 +20,10 @@ public sealed class OverlayAndControlPlane150Tests
     public unsafe void Abi080StructSizesAndOffsetsMatchNativeContract()
     {
         Assert.Equal("1.5.0", SdkVersion.Current);
-        Assert.Equal(0x00000800u, NativeShimConstants.AbiVersion);
+        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal(64, sizeof(NmOverlayState));
         Assert.Equal(32, sizeof(NmOverlayConfig));
-        Assert.Equal(1304, sizeof(NmAbiTable));
+        Assert.Equal(1312, sizeof(NmAbiTable));
     }
 
     [Fact]

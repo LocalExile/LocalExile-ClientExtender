@@ -513,7 +513,7 @@ public sealed class Phase2SdkAndHost040Tests
     public unsafe void NativeShimBridge_Abi040StructSizesOffsetsAndAllSlots89To106RoundTrip()
     {
         // Exact C ABI 0.4.0..0.7.0 struct sizes and key offsets matching nativemods_abi.h (x64).
-        Assert.Equal(0x00000800u, NativeShimConstants.AbiVersion);
+        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal(160, sizeof(NmWorldEntityQuery));
         Assert.Equal(760, sizeof(NmWorldEntitySnapshot));
         Assert.Equal(8, sizeof(NmStatEntry));
@@ -521,7 +521,7 @@ public sealed class Phase2SdkAndHost040Tests
         Assert.Equal(784, sizeof(NmItemFilterState));
         Assert.Equal(72, sizeof(NmItemFilterResult));
         Assert.Equal(120, sizeof(NmCameraState));
-        Assert.Equal(1304, sizeof(NmAbiTable));
+        Assert.Equal(1312, sizeof(NmAbiTable));
 
         Assert.Equal(32, (int)Marshal.OffsetOf<NmWorldEntityQuery>(nameof(NmWorldEntityQuery.MetadataPrefix)));
         Assert.Equal(56, (int)Marshal.OffsetOf<NmWorldEntitySnapshot>(nameof(NmWorldEntitySnapshot.MetadataPath)));

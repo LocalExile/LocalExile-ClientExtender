@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `85`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `86`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -14,6 +14,7 @@
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
 | [`IStockFileProvider`](#istockfileprovider) | `interface` | `LocalExile.Client.Sdk.Engine` | Optional capability interface implemented by `IFileOverlayService` providers that can read un-overlaid stock files from the running 3.29 client's GGPK/bundle archive. |
+| [`IGameDataDecompressor`](#igamedatadecompressor) | `interface` | `LocalExile.Client.Sdk.Engine` | Optional capability interface implemented by `IFileOverlayService` providers that can decompress Oodle-compressed game data (for example bundle chunks) with the running client's own decoder, so mods can read game data without raw memory access. Prefer the `FileOverlayServiceExtensions` helpers, which validate arguments and report availability. |
 | [`FileOverlayServiceExtensions`](#fileoverlayserviceextensions) | `class` | `LocalExile.Client.Sdk.Engine` | SDK `0.2.0` extension helpers for `IFileOverlayService`. |
 | [`FileOverlaySourceKind`](#fileoverlaysourcekind) | `enum` | `LocalExile.Client.Sdk.Engine` | Identifies the backing source of a registered file overlay. |
 | [`FileOverlayEntry`](#fileoverlayentry) | `record` | `LocalExile.Client.Sdk.Engine` | Describes a registered file overlay entry. |
@@ -119,6 +120,30 @@ public interface IStockFileProvider
 
 ---
 
+### `IGameDataDecompressor`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/FileOverlayExtensions.cs`
+
+Optional capability interface implemented by `IFileOverlayService` providers that can decompress Oodle-compressed game data (for example bundle chunks) with the running client's own decoder, so mods can read game data without raw memory access. Prefer the `FileOverlayServiceExtensions` helpers, which validate arguments and report availability.
+
+```csharp
+public interface IGameDataDecompressor
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool CanDecompressOodle { get; }` | Whether `DecompressOodle` can run (a live, verified client build). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block into exactly `output`.Length bytes. Safe to call from any thread. |
+
+---
+
 ### `FileOverlayServiceExtensions`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/FileOverlayExtensions.cs`
@@ -129,10 +154,19 @@ SDK `0.2.0` extension helpers for `IFileOverlayService`.
 public static class FileOverlayServiceExtensions
 ```
 
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxOodleDecompressedSize = 16 * 1024 * 1024` | Largest decompressed (and compressed) size accepted by `DecompressOodle(IFileOverlayService, ReadOnlySpan<byte>, Span<byte>)`: 16 MiB. |
+
 **Methods:**
 
 | Method | Summary |
 |---|---|
+| `public static bool CanDecompressOodle(this IFileOverlayService files)` | Whether `files` can decompress Oodle game data with the running client's decoder. |
+| `public static void DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block (for example a bundle chunk) with the running client's own decoder. |
+| `public static byte[] DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, int decompressedSize)` | Decompresses one Oodle block into a new array of exactly `decompressedSize` bytes. Returns: The decompressed bytes. |
 | `public static byte[]? ReadStockGameFile(this IFileOverlayService files, string virtualPath)` | Reads a stock game file directly from the underlying 3.29 client archive via `IStockFileProvider`. Returns: The stock file bytes, or `null` if absent or unsupported. |
 | `public static void InvalidateCachedAsset(this IFileOverlayService files, string virtualPath)` | Invalidates any cached engine representation of `virtualPath` (for hot-reloading assets). |
 

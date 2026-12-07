@@ -1417,7 +1417,7 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedFileOverlayService(FileOverlayService inner, string modId, Action<IDisposable> track) : IFileOverlayService, IStockFileProvider
+    private sealed class TrackedFileOverlayService(FileOverlayService inner, string modId, Action<IDisposable> track) : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
     {
         public IDisposable RegisterDirectory(string rootDirectory, int priority = 0) { IDisposable d = inner.RegisterDirectoryForMod(modId, rootDirectory, priority); track(d); return d; }
         public IDisposable RegisterVirtualFile(string virtualPath, ReadOnlyMemory<byte> rawBytes, int priority = 100) { IDisposable d = inner.RegisterVirtualFileForMod(modId, virtualPath, rawBytes, priority); track(d); return d; }
@@ -1427,6 +1427,8 @@ internal sealed class ScopedGameServices : IGameServices
         public byte[]? ReadAllBytes(string virtualPath) => inner.ReadAllBytes(virtualPath);
         public string? ReadAllText(string virtualPath) => inner.ReadAllText(virtualPath);
         public byte[]? ReadStockGameFile(string virtualPath) => inner.ReadStockGameFile(virtualPath);
+        public bool CanDecompressOodle => inner.CanDecompressOodle;
+        public void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output) => inner.DecompressOodle(compressed, output);
         public void Invalidate(string virtualPath) => inner.Invalidate(virtualPath);
         public IReadOnlyList<FileOverlayEntry> GetRegisteredOverlays() => inner.GetRegisteredOverlays();
     }

@@ -4,6 +4,13 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Game data decompression without raw memory access (C ABI `0.9.0`, `NM_ABI_VERSION = 0x00000900`, `163` slots `0..162`, `1312 B` `NmAbiTable`):**
+  - Added `FileOverlayServiceExtensions.CanDecompressOodle()` and `DecompressOodle(compressed, output)` / `DecompressOodle(compressed, decompressedSize)` (SDK `IGameDataDecompressor` capability on `IGameServices.Files`), so client mods can decompress Oodle bundle data with the running client's own decoder instead of calling `files.oodle_decompress` through raw access.
+  - Backed by native slot `162` / export `nm_files_oodle_decompress`: resolves the verified `files.oodle_decompress` symbol by build (prologue bytes checked before every call), validates sizes (`1..16 MiB`, `NM_OODLE_MAX_DECOMPRESSED_BYTES`) and runs the decoder fuzz-safe under the exception wall. Corrupt data or a short result returns the new `NM_ERR_INVALID_DATA` (`-18`) and surfaces as `InvalidDataException`; an unverified build or synthetic host is `NotSupportedException`.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

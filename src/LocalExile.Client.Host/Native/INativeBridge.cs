@@ -105,6 +105,18 @@ public interface INativeBridge : IDisposable
     /// <summary>Reads a file from the underlying game archive (stock fallback when overlays miss).</summary>
     byte[]? ReadStockGameFile(string virtualPath);
 
+    /// <summary>Whether <see cref="DecompressOodle"/> can run (live verified build with the game's decoder).</summary>
+    bool SupportsOodleDecompress => false;
+
+    /// <summary>
+    /// Decompresses one Oodle block with the game's own decoder into exactly <paramref name="output"/>.Length bytes.
+    /// Arguments are validated by the caller (non-empty, at most <see cref="NativeShimConstants.OodleMaxDecompressedBytes"/>).
+    /// </summary>
+    /// <exception cref="NotSupportedException">The bridge has no game decoder.</exception>
+    /// <exception cref="InvalidDataException">The data did not decode to exactly the requested size, or the decoder faulted.</exception>
+    void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output) =>
+        throw new NotSupportedException("Oodle decompression requires the live native shim.");
+
     /// <summary>Notifies the engine's asset invalidator (<c>0x141010560</c>) that a virtual path changed.</summary>
     void InvalidateCachedAsset(string virtualPath);
 
@@ -1490,6 +1502,51 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             {
                 _table->FreeFileOverlayBuffer(outData);
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsOodleDecompress =>
+        _table->FilesOodleDecompress is not null && NativeBuildId is not (NmBuildId.Unknown or NmBuildId.Synthetic);
+
+    /// <inheritdoc/>
+    public void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)
+    {
+        if (compressed.IsEmpty || compressed.Length > NativeShimConstants.OodleMaxDecompressedBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(compressed), compressed.Length, $"Compressed size must be 1..{NativeShimConstants.OodleMaxDecompressedBytes} bytes.");
+        }
+
+        if (output.IsEmpty || output.Length > NativeShimConstants.OodleMaxDecompressedBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(output), output.Length, $"Decompressed size must be 1..{NativeShimConstants.OodleMaxDecompressedBytes} bytes.");
+        }
+
+        if (_table->FilesOodleDecompress is null)
+        {
+            throw new NotSupportedException("The native shim does not export files_oodle_decompress.");
+        }
+
+        NmStatus status;
+        fixed (byte* src = compressed)
+        fixed (byte* dst = output)
+        {
+            status = _table->FilesOodleDecompress(src, (nuint)compressed.Length, dst, (nuint)output.Length);
+        }
+
+        switch (status)
+        {
+            case NmStatus.Ok:
+                return;
+            case NmStatus.ErrInvalidData:
+                throw new InvalidDataException($"Oodle data did not decompress to exactly {output.Length} bytes.");
+            case NmStatus.ErrGameException:
+                throw new InvalidDataException("The game's Oodle decoder faulted on this data (exception caught by the native wall).");
+            case NmStatus.ErrNotSupportedOnPlatform or NmStatus.ErrSymbolNotFound or NmStatus.ErrByteMismatch or NmStatus.ErrNotInitialized:
+                throw new NotSupportedException($"The game's Oodle decoder is unavailable on this client ({status}).");
+            default:
+                EnsureOk(status, "FilesOodleDecompress");
+                return;
         }
     }
 

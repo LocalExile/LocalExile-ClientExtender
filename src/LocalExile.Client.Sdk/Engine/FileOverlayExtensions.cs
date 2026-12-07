@@ -15,10 +15,100 @@ public interface IStockFileProvider
 }
 
 /// <summary>
+/// Optional capability interface implemented by <see cref="IFileOverlayService"/> providers that can
+/// decompress Oodle-compressed game data (for example bundle chunks) with the running client's own decoder,
+/// so mods can read game data without raw memory access. Prefer the
+/// <see cref="FileOverlayServiceExtensions"/> helpers, which validate arguments and report availability.
+/// </summary>
+public interface IGameDataDecompressor
+{
+    /// <summary>Whether <see cref="DecompressOodle"/> can run (a live, verified client build).</summary>
+    bool CanDecompressOodle { get; }
+
+    /// <summary>
+    /// Decompresses one Oodle block into exactly <paramref name="output"/>.Length bytes. Safe to call from any thread.
+    /// </summary>
+    /// <param name="compressed">Compressed bytes (1..<see cref="FileOverlayServiceExtensions.MaxOodleDecompressedSize"/>).</param>
+    /// <param name="output">Destination; its length is the exact decompressed size (1..<see cref="FileOverlayServiceExtensions.MaxOodleDecompressedSize"/>).</param>
+    /// <exception cref="ArgumentOutOfRangeException">A buffer is empty or larger than the limit.</exception>
+    /// <exception cref="NotSupportedException">Decompression is unavailable on this client.</exception>
+    /// <exception cref="InvalidDataException">The data did not decompress to exactly <paramref name="output"/>.Length bytes; <paramref name="output"/> contents are then unspecified.</exception>
+    void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output);
+}
+
+/// <summary>
 /// SDK <c>0.2.0</c> extension helpers for <see cref="IFileOverlayService"/>.
 /// </summary>
 public static class FileOverlayServiceExtensions
 {
+    /// <summary>Largest decompressed (and compressed) size accepted by <see cref="DecompressOodle(IFileOverlayService, ReadOnlySpan{byte}, Span{byte})"/>: 16 MiB.</summary>
+    public const int MaxOodleDecompressedSize = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Whether <paramref name="files"/> can decompress Oodle game data with the running client's decoder.
+    /// </summary>
+    /// <param name="files">The file overlay service.</param>
+    public static bool CanDecompressOodle(this IFileOverlayService files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        return files is IGameDataDecompressor { CanDecompressOodle: true };
+    }
+
+    /// <summary>
+    /// Decompresses one Oodle block (for example a bundle chunk) with the running client's own decoder.
+    /// </summary>
+    /// <param name="files">The file overlay service.</param>
+    /// <param name="compressed">Compressed bytes (1..<see cref="MaxOodleDecompressedSize"/>).</param>
+    /// <param name="output">Destination; its length is the exact decompressed size (1..<see cref="MaxOodleDecompressedSize"/>).</param>
+    /// <exception cref="ArgumentOutOfRangeException">A buffer is empty or larger than <see cref="MaxOodleDecompressedSize"/>.</exception>
+    /// <exception cref="NotSupportedException">Decompression is unavailable (see <see cref="CanDecompressOodle"/>).</exception>
+    /// <exception cref="InvalidDataException">The data did not decompress to exactly <paramref name="output"/>.Length bytes.</exception>
+    public static void DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, Span<byte> output)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ValidateOodleSize(compressed.Length, nameof(compressed));
+        ValidateOodleSize(output.Length, nameof(output));
+        if (files is not IGameDataDecompressor { CanDecompressOodle: true } decompressor)
+        {
+            throw new NotSupportedException("Oodle decompression is not available on this client.");
+        }
+
+        decompressor.DecompressOodle(compressed, output);
+    }
+
+    /// <summary>
+    /// Decompresses one Oodle block into a new array of exactly <paramref name="decompressedSize"/> bytes.
+    /// </summary>
+    /// <param name="files">The file overlay service.</param>
+    /// <param name="compressed">Compressed bytes (1..<see cref="MaxOodleDecompressedSize"/>).</param>
+    /// <param name="decompressedSize">Exact decompressed size (1..<see cref="MaxOodleDecompressedSize"/>).</param>
+    /// <returns>The decompressed bytes.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A size is not positive or larger than <see cref="MaxOodleDecompressedSize"/>.</exception>
+    /// <exception cref="NotSupportedException">Decompression is unavailable (see <see cref="CanDecompressOodle"/>).</exception>
+    /// <exception cref="InvalidDataException">The data did not decompress to exactly <paramref name="decompressedSize"/> bytes.</exception>
+    public static byte[] DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, int decompressedSize)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ValidateOodleSize(compressed.Length, nameof(compressed));
+        ValidateOodleSize(decompressedSize, nameof(decompressedSize));
+        if (!files.CanDecompressOodle())
+        {
+            throw new NotSupportedException("Oodle decompression is not available on this client.");
+        }
+
+        byte[] output = new byte[decompressedSize];
+        files.DecompressOodle(compressed, output.AsSpan());
+        return output;
+    }
+
+    private static void ValidateOodleSize(int size, string paramName)
+    {
+        if (size <= 0 || size > MaxOodleDecompressedSize)
+        {
+            throw new ArgumentOutOfRangeException(paramName, size, $"Size must be 1..{MaxOodleDecompressedSize} bytes.");
+        }
+    }
+
     /// <summary>
     /// Reads a stock game file directly from the underlying 3.29 client archive via <see cref="IStockFileProvider"/>.
     /// </summary>
