@@ -155,6 +155,24 @@ public sealed class RawMemoryPatternTests
     }
 
     [Fact]
+    public void DeclareSymbolByPattern_RejectsABadNameBeforeScanning()
+    {
+        byte[] image = BuildImage(codeSize: 0x400, dataSize: 0x100);
+        new byte[] { 0xE8, 0x11, 0x22, 0x33, 0x44, 0xC3 }.CopyTo(image, 0x1100);
+        using var fx = new Fixture(image);
+
+        Assert.ThrowsAny<ArgumentException>(() => fx.Raw.DeclareSymbolByPattern("", "E8 ?? ?? ?? ?? C3"));
+        Assert.ThrowsAny<ArgumentException>(() => fx.Raw.DeclareSymbolByPattern("  ", "E8 ?? ?? ?? ?? C3"));
+        var shadow = Assert.Throws<InvalidOperationException>(() => fx.Raw.DeclareSymbolByPattern(LibrarySymbol, "E8 ?? ?? ?? ?? C3"));
+        Assert.Contains("Address Library symbol", shadow.Message);
+        Assert.Equal(0, fx.Bridge.ReadOriginalCodeCallCount);
+
+        // A valid name still scans.
+        Assert.Equal(fx.Base + 0x1100, fx.Raw.DeclareSymbolByPattern("call.site", "E8 ?? ?? ?? ?? C3"));
+        Assert.True(fx.Bridge.ReadOriginalCodeCallCount > 0);
+    }
+
+    [Fact]
     public void DeclaredSymbols_ArePrivateToEachForModInstance()
     {
         byte[] image = BuildImage(codeSize: 0x400, dataSize: 0x100);
@@ -260,10 +278,80 @@ public sealed class RawMemoryPatternTests
     [InlineData(0u)]
     [InlineData(8u)]
     [InlineData(24u)]
+    [InlineData(8192u)]
     public void GameAlloc_RejectsBadAlignment(uint alignment)
     {
         using var fx = new Fixture(BuildImage(codeSize: 0x100, dataSize: 0x100));
         Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.GameAlloc(32, alignment));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.GameFree(0x1000, alignment));
+    }
+
+    [Fact]
+    public void GameAlloc_RejectsASizeThatWouldOverflowTheBlock()
+    {
+        using var fx = new Fixture(BuildImage(codeSize: 0x100, dataSize: 0x100));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.GameAlloc(nuint.MaxValue - 8, 16));
+        Assert.Equal(0, fx.Bridge.LiveGameAllocCount);
+    }
+
+    [Fact]
+    public void GameFree_WithAnotherAlignmentThanTheBlock_ThrowsAndKeepsTheBlock()
+    {
+        using var fx = new Fixture(BuildImage(codeSize: 0x100, dataSize: 0x100));
+        nint block = fx.Raw.GameAlloc(100, 64);
+
+        Assert.Throws<InvalidOperationException>(() => fx.Raw.GameFree(block));
+        Assert.Equal(1, fx.Bridge.LiveGameAllocCount);
+
+        fx.Raw.GameFree(block, 64);
+        Assert.Equal(0, fx.Bridge.LiveGameAllocCount);
+    }
+
+    [Fact]
+    public void Declare_RejectsAnRvaOrOffsetOutsideTheCodeBeforeReading()
+    {
+        byte[] image = BuildImage(codeSize: 0x400, dataSize: 0x100);
+        new byte[] { 0xE8, 0x11, 0x22, 0x33, 0x44, 0xC3 }.CopyTo(image, 0x1100);
+        image[0x13FF] = 0xAA;
+        using var fx = new Fixture(image);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("in.headers", 0x10, "00"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("in.data", 0x1410, "00"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("past.end", 0x13FF, "AA 00"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("va.as.rva", 0x1_4000_1100, "E8"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbol("huge", ulong.MaxValue, "E8"));
+        Assert.Equal(0, fx.Bridge.ReadOriginalCodeCallCount);
+        Assert.Equal(fx.Base + 0x13FF, fx.Raw.DeclareSymbol("last.byte", 0x13FF, "AA"));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbolByPattern("before", "E8 ?? ?? ?? ?? C3", offset: -0x200));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fx.Raw.DeclareSymbolByPattern("after", "E8 ?? ?? ?? ?? C3", offset: 0x2F9));
+        Assert.Throws<KeyNotFoundException>(() => fx.Raw.GetAddress("after"));
+        Assert.Equal(fx.Base + 0x13F8, fx.Raw.DeclareSymbolByPattern("last.eight", "E8 ?? ?? ?? ?? C3", offset: 0x2F8));
+    }
+
+    [Fact]
+    public void AddressHooks_ValidateExpectedBytesAndCompactSpacedHex()
+    {
+        using var fx = HookedImageFixture();
+        nint address = fx.Base + 0x1100;
+        int before = fx.Bridge.ActiveHookCount;
+
+        Assert.Throws<FormatException>(() => fx.Raw.InstallHook(address, "?? ?? ??", 0x1234, out _));
+        Assert.Throws<FormatException>(() => fx.Raw.InstallHook(address, "48 8Z", 0x1234, out _));
+        Assert.Throws<FormatException>(() => fx.Raw.InstallHookChain(address, "?? ??", HookPhase.Pre, _ => { }));
+        Assert.Throws<FormatException>(() => fx.Raw.InstallHookChain(address, "48 8Z", HookPhase.Pre, _ => { }));
+        Assert.Equal(before, fx.Bridge.ActiveHookCount);
+
+        // The bridge, like the shim, accepts only compact hex: spaced input works only if the service compacts it.
+        Assert.False(fx.Bridge.VerifyExpectedBytes(address, "48 89 5C 24"));
+        using (fx.Raw.InstallHookChain(address, "48 89 5C 24\t?? 57", HookPhase.Pre, _ => { }))
+        using (fx.Raw.InstallHook(address, "48 89 5C 24 ?? 57", 0x1234, out _))
+        {
+            Assert.Equal(before + 2, fx.Bridge.ActiveHookCount);
+        }
+
+        // null (no check) is still allowed for chains.
+        fx.Raw.InstallHookChain(address, null, HookPhase.Pre, _ => { }).Dispose();
     }
 
     [Fact]
@@ -283,7 +371,7 @@ public sealed class RawMemoryPatternTests
     }
 
     /// <summary>A minimal PE image: headers, an executable section of <paramref name="codeSize"/> bytes at <see cref="CodeRva"/>, then a data section.</summary>
-    private static byte[] BuildImage(int codeSize, int dataSize)
+    internal static byte[] BuildImage(int codeSize, int dataSize)
     {
         const int peOffset = 0x80;
         const int optionalSize = 0xF0;

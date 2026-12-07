@@ -230,6 +230,7 @@ public interface IRawMemory
     /// <summary>
     /// Finds byte <paramref name="pattern"/> (hex pairs, <c>??</c> wildcards, spaces optional) in the game executable's code sections.
     /// Code under an installed inline hook (from any mod) is matched as it was before the hook patched it.
+    /// Each section is scanned separately, so a match spanning two sections is not found.
     /// </summary>
     /// <param name="pattern">The pattern, e.g. <c>"48 8B 05 ?? ?? ?? ?? 48 85 C0"</c>.</param>
     /// <param name="maxResults">Stop after this many matches.</param>
@@ -242,7 +243,7 @@ public interface IRawMemory
     /// Declared symbols are private to the declaring mod and cannot shadow Address Library names.
     /// </summary>
     /// <param name="name">Symbol name, unique within the mod.</param>
-    /// <param name="rva">Offset from the executable's image base.</param>
+    /// <param name="rva">Offset from the executable's image base; the checked bytes must lie in a code section.</param>
     /// <param name="expectedBytesHex">Bytes that must be at the address (hex pairs, <c>??</c> wildcards).</param>
     /// <returns>The resolved runtime address.</returns>
     nint DeclareSymbol(string name, ulong rva, string expectedBytesHex);
@@ -253,18 +254,22 @@ public interface IRawMemory
     /// </summary>
     /// <param name="name">Symbol name, unique within the mod.</param>
     /// <param name="pattern">Byte pattern (hex pairs, <c>??</c> wildcards).</param>
-    /// <param name="offset">Bytes from the start of the match to the symbol.</param>
+    /// <param name="offset">Bytes from the start of the match to the symbol, which must stay in the same code section.</param>
     /// <returns>The resolved runtime address.</returns>
     nint DeclareSymbolByPattern(string name, string pattern, int offset = 0);
 
     /// <summary>
     /// Allocates <paramref name="size"/> bytes from the game's own allocator, so the game can later free or resize the block itself.
-    /// Blocks are not freed when the mod unloads.
+    /// Blocks are not freed when the mod unloads. If the shim could not verify the game's allocator for this build, the block comes
+    /// from the host heap instead and the game must not free or resize it.
     /// </summary>
     /// <param name="size">Size in bytes.</param>
-    /// <param name="alignment">Power-of-two alignment (at least 16).</param>
+    /// <param name="alignment">Power-of-two alignment from 16 to 4096.</param>
     nint GameAlloc(nuint size, nuint alignment = 16);
 
-    /// <summary>Frees a block from <see cref="GameAlloc"/> (or one the game allocated) with the alignment it was allocated with.</summary>
+    /// <summary>
+    /// Frees a block from <see cref="GameAlloc"/> (or one the game allocated) with the alignment it was allocated with;
+    /// a different alignment throws instead of freeing.
+    /// </summary>
     void GameFree(nint pointer, nuint alignment = 16);
 }

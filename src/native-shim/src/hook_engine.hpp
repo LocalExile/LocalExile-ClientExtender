@@ -71,9 +71,10 @@ public:
     nm_status_t remove(nm_hook_handle_t handle);
     void        remove_all();
 
-    // Copies, into buf, the pre-patch bytes of every installed inline hook that overlaps
-    // [address, address + len). Bytes outside any hooked prologue are left untouched.
-    void overlay_original_bytes(uint64_t address, uint8_t* buf, size_t len) const;
+    // Copies [address, address + len) into buf as it was before any installed inline hook patched it:
+    // live bytes, with the pre-patch bytes of every overlapping hooked prologue. The caller guarantees
+    // the range is readable and does not wrap.
+    void read_original_bytes(uint64_t address, uint8_t* buf, size_t len) const;
 
     // Diagnostic/test helpers for verifying quiescent reclamation & active_calls tracking.
     uint32_t chain_active_calls(nm_hook_kind_t kind, uint64_t target_address) const;

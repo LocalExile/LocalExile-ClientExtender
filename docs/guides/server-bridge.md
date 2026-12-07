@@ -337,7 +337,7 @@ context.TrackDisposable(context.Game.Opcodes.RegisterStreamHandler(
 
 Most mods never need `IRawMemory`. If you do:
 1. Declare `"rawAccess": true` and a non-empty `"rawAccessJustification"` in `mod.json` (otherwise `context.Raw` throws `RawAccessDeniedException` and Waypoint rejects with `NC008`).
-2. Always resolve via `context.Addresses` (`IAddressLibrary`) — never hardcode absolute addresses. For code outside the Address Library, declare a mod-private symbol with `DeclareSymbol` (RVA + expected bytes) or `DeclareSymbolByPattern` (unique byte pattern) and use it by name like a library symbol.
+2. Always resolve via `context.Addresses` (`IAddressLibrary`) — never hardcode absolute addresses. For code outside the Address Library, declare a mod-private symbol with `DeclareSymbol` (RVA + expected bytes) or `DeclareSymbolByPattern` (unique byte pattern) and use it by name through `context.Raw` (`context.Addresses` does not know declared names).
 3. Respect the **`HookEngine` `<= 8`-arg chain vs. `> 8`-arg raw detour** rule (see [Capabilities & Limits](capabilities-and-limits.md#8-hookengine-8-arg-chain-limit-vs-raw-detours)).
 
 ```csharp

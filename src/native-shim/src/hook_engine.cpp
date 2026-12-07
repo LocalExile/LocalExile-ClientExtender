@@ -2007,10 +2007,12 @@ void HookEngine::remove_all() {
     sweep_retired_stubs_locked(true);
 }
 
-void HookEngine::overlay_original_bytes(uint64_t address, uint8_t* buf, size_t len) const {
+void HookEngine::read_original_bytes(uint64_t address, uint8_t* buf, size_t len) const {
     if (buf == nullptr || len == 0) return;
     const uint64_t end = address + len;
+    // One critical section: a remove() between the live copy and the overlay would leave jump bytes in buf.
     std::lock_guard<std::mutex> lock(mutex_);
+    std::memcpy(buf, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)), len);
     for (const auto& entry : chains_) {
         const TargetChain* chain = entry.second;
         if (chain == nullptr || chain->kind != NM_HOOK_INLINE_DETOUR) continue;

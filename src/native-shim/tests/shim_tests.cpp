@@ -719,6 +719,14 @@ int test_game_allocator_header_abi() {
     // Invalid alignments must fail cleanly
     CHECK(nm_game_alloc(64, 8, 0, &ptr) == NM_ERR_INVALID_ARG);
     CHECK(nm_game_alloc(64, 24, 0, &ptr) == NM_ERR_INVALID_ARG);
+    CHECK(nm_game_alloc(64, 8192, 0, &ptr) == NM_ERR_INVALID_ARG);
+    // size + alignment would wrap to a tiny block.
+    CHECK(nm_game_alloc(SIZE_MAX - 8, 16, 0, &ptr) == NM_ERR_INVALID_ARG);
+
+    // Freeing with another alignment than the block's is refused instead of freeing a wrong pointer.
+    CHECK(nm_game_alloc(64, 64, 0, &ptr) == NM_OK);
+    CHECK(nm_game_free(ptr, 16) == NM_ERR_INVALID_ARG);
+    CHECK(nm_game_free(ptr, 64) == NM_OK);
 
     CHECK(nm_shutdown() == NM_OK);
     ++g_tests_passed;
@@ -4895,6 +4903,18 @@ int test_read_original_code_under_hooks() {
     // Entirely after the patch: plain live read.
     CHECK(nm_read_original_code(addr + 15, buf, 4) == NM_OK);
     CHECK(std::memcmp(buf, pristine + 15, 4) == 0);
+    // A range that would wrap the address space is refused before any read.
+    CHECK(nm_read_original_code(UINT64_MAX - 1, buf, 4) == NM_ERR_INVALID_ARG);
+
+    // Two hooked prologues inside one read: both come from their saved copies.
+    std::memcpy(code + 32, pristine, 19);
+    nm_hook_handle_t h2 = NM_HOOK_INVALID;
+    CHECK(nm_install_inline_chain_hook(addr + 32, "90909090", NM_HOOK_PHASE_PRE, 0, pre_cb, nullptr, &h2) == NM_OK);
+    uint8_t wide[51] = {};
+    CHECK(nm_read_original_code(addr, wide, sizeof(wide)) == NM_OK);
+    CHECK(std::memcmp(wide, pristine, 19) == 0);
+    CHECK(std::memcmp(wide + 32, pristine, 19) == 0);
+    CHECK(nm_remove_hook(h2) == NM_OK);
 
     CHECK(nm_remove_hook(h) == NM_OK);
     std::memset(buf, 0, sizeof(buf));
@@ -4907,6 +4927,7 @@ int test_read_original_code_under_hooks() {
     code[0] = 0x90u;
 
     CHECK(nm_shutdown() == NM_OK);
+    CHECK(nm_read_original_code(addr, buf, 1) == NM_ERR_NOT_INITIALIZED);
     HookEngine::free_exec_page(code_page, 4096);
     ++g_tests_passed;
     return 0;

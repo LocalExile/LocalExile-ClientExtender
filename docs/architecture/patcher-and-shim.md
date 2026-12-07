@@ -82,7 +82,7 @@ dump-addresses [--build <version|build-number>] [--category <cat>] [--addresses 
 
 | Group | Functions | Notes |
 |---|---|---|
-| **Info & Symbols** | `nm_get_abi_table`, `nm_get_host_info`, `nm_lookup_symbol`, `nm_get_symbol_at`, `nm_verify_bytes` | Resolves RVAs against the loaded `image_base` (`DYNAMIC_BASE` safe) and verifies hex byte patterns with `??` wildcards. |
+| **Info & Symbols** | `nm_get_abi_table`, `nm_get_host_info`, `nm_lookup_symbol`, `nm_get_symbol_at`, `nm_verify_bytes`, `nm_read_original_code` | Resolves RVAs against the loaded `image_base` (`DYNAMIC_BASE` safe) and verifies hex byte patterns with `??` wildcards. `nm_read_original_code` reads code as it was before any installed inline hook patched it; it is a `.def` export only with no ABI slot, so hosts resolve it with `GetProcAddress` and fall back to live reads. |
 | **Hooks** | `nm_install_inline_hook`, `nm_install_inline_hook_at`, `nm_install_vtable_hook`, `nm_remove_hook` | Byte-verified x64 inline detours + trampolines (`NM_HOOK_INLINE_DETOUR`) and vtable slot swaps (`NM_HOOK_VTABLE_SLOT`). |
 | **Frame & Queue** | `nm_register_frame_callback`, `nm_unregister_frame_callback`, `nm_enqueue_main_thread`, `nm_drain_main_thread_queue` | Drains queued work on the game thread at `StateStack::PassA` (`0x1528fbf`) with fallback draining when the state stack is empty. |
 | **Exception Wall** | `nm_call_guarded` | Catches Win64 SEH and MSVC C++ exceptions (`NM_MSVC_CXX_EXCEPTION_CODE = 0xE06D7363`), populating `nm_exception_info_t`. |

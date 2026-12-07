@@ -110,7 +110,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private bool _simulatedCompactSocketsEnabled;
     private readonly Dictionary<(uint ObjectId, string EntryName, bool IsEvent), Func<GealArguments, GealValue>> _gealObjectHandlers = [];
     private readonly List<nint> _allocatedBuffers = [];
-    private readonly HashSet<nint> _gameAllocBlocks = [];
+    private readonly Dictionary<nint, nuint> _gameAllocBlocks = []; // block -> alignment
     private readonly Dictionary<string, nint> _nativeUiWindowsByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<(nint Parent, string Key), nint> _nativeUiChildren = [];
     private readonly Dictionary<nint, SimulatedNativeUiControl> _nativeUiControls = [];
@@ -630,8 +630,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
             return false;
         }
 
-        string cleaned = expectedBytesHex.Replace(" ", string.Empty, StringComparison.Ordinal);
-        if (cleaned.Length == 0 || (cleaned.Length & 1) != 0)
+        // Like the shim's verify_memory_bytes: compact hex only, so callers must strip whitespace themselves.
+        string cleaned = expectedBytesHex;
+        if ((cleaned.Length & 1) != 0 || cleaned.Any(char.IsWhiteSpace))
         {
             return false;
         }
@@ -692,7 +693,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
         }
     }
 
-    private const int SimulatedPatchSize = 14; // FF 25 00 00 00 00 <u64 target>, as the shim writes
+    // FF 25 00 00 00 00 <u64 target>, as the shim writes. The shim saves stolen_len (>= 14, whole instructions)
+    // bytes, so expected bytes past byte 14 under a hook split between saved and live bytes slightly differently here.
+    private const int SimulatedPatchSize = 14;
 
     // Caller holds _gate.
     private void PatchSimulatedImage(nint address, ulong handle)
@@ -728,9 +731,15 @@ public sealed class SimulatedNativeBridge : INativeBridge
         }
     }
 
+    /// <summary>Number of <see cref="ReadOriginalCode"/> calls (pattern scans read code through it).</summary>
+    public int ReadOriginalCodeCallCount => Volatile.Read(ref _readOriginalCodeCalls);
+
+    private int _readOriginalCodeCalls;
+
     /// <inheritdoc/>
     public void ReadOriginalCode(nint address, Span<byte> destination)
     {
+        Interlocked.Increment(ref _readOriginalCodeCalls);
         ReadMemory(address, destination);
         lock (_gate)
         {
@@ -749,10 +758,16 @@ public sealed class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public unsafe nint GameAlloc(nuint size, nuint alignment)
     {
+        // The shim's GameAllocator limits (NM_ERR_INVALID_ARG there).
+        if (alignment < 16 || alignment > 4096 || !nuint.IsPow2(alignment) || size > nuint.MaxValue - alignment)
+        {
+            throw new InvalidOperationException($"GameAlloc({size}, {alignment}) failed with status InvalidArg.");
+        }
+
         nint ptr = (nint)NativeMemory.AlignedAlloc(size, alignment);
         lock (_gate)
         {
-            _gameAllocBlocks.Add(ptr);
+            _gameAllocBlocks.Add(ptr, alignment);
         }
 
         return ptr;
@@ -763,10 +778,18 @@ public sealed class SimulatedNativeBridge : INativeBridge
     {
         lock (_gate)
         {
-            if (!_gameAllocBlocks.Remove(pointer))
+            if (!_gameAllocBlocks.TryGetValue(pointer, out nuint allocated))
             {
                 throw new InvalidOperationException($"0x{(ulong)pointer:X} is not a live simulated game allocation.");
             }
+
+            // Like the shim, which compares against the block header's log2(alignment).
+            if (allocated != alignment)
+            {
+                throw new InvalidOperationException($"GameFree(0x{(ulong)pointer:X}) failed with status InvalidArg: allocated with alignment {allocated}, not {alignment}.");
+            }
+
+            _gameAllocBlocks.Remove(pointer);
         }
 
         NativeMemory.AlignedFree((void*)pointer);
@@ -4125,7 +4148,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
 
             _allocatedBuffers.Clear();
-            foreach (nint ptr in _gameAllocBlocks)
+            foreach (nint ptr in _gameAllocBlocks.Keys)
             {
                 NativeMemory.AlignedFree((void*)ptr);
             }
