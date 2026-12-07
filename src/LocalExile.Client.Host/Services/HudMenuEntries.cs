@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using LocalExile.Client.Host.Native;
@@ -28,8 +29,11 @@ public static class HudMenuPatcher
     /// <summary>Prefix of every host-written row id.</summary>
     public const string RowIdPrefix = "lece_menu_";
 
-    /// <summary>Suffix of the caption label inside a row.</summary>
-    public const string LabelIdSuffix = "_label";
+    /// <summary>Prefix of the caption label id inside a row; it never starts a row id, so a label id cannot equal one.</summary>
+    public const string LabelIdPrefix = "lece_menucap_";
+
+    /// <summary>Control id of the menu's parent in <c>HUD.ui</c>.</summary>
+    public const string MenuParentId = "HUDLeft";
 
     private static readonly Regex BlockBeginPattern = new(
         @"^[ \t]*begin\s+\w+",
@@ -51,6 +55,7 @@ public static class HudMenuPatcher
     /// Appends <paramref name="rows"/> to the end of the HUD menu block. Rows whose id is already present are skipped;
     /// the text is returned unchanged when there is nothing to add or no menu block is found.
     /// </summary>
+    // shortcut: the scan does not skip // or /* */ comments (stock HUD.ui has none); strip them first if a patch adds some.
     public static string PatchHudUi(string uiText, IReadOnlyList<HudMenuRow> rows)
     {
         ArgumentNullException.ThrowIfNull(uiText);
@@ -153,7 +158,7 @@ public static class HudMenuPatcher
         sb.Append(inner).Append("pressed_image = \"").Append(SanitizeUiQuotedText(row.PressedSprite)).Append("\";").Append(eol);
         sb.Append(inner).Append("hover_image = \"").Append(SanitizeUiQuotedText(row.HoverSprite)).Append("\";").Append(eol);
         sb.Append(inner).Append("begin Label").Append(eol);
-        sb.Append(labelInner).Append("id = ").Append(row.ControlId).Append(LabelIdSuffix).Append(';').Append(eol);
+        sb.Append(labelInner).Append("id = ").Append(BuildLabelId(row.ControlId)).Append(';').Append(eol);
         sb.Append(labelInner).Append("text = \"").Append(SanitizeUiQuotedText(row.Label)).Append("\";").Append(eol);
         sb.Append(labelInner).Append("auto_size = true, false;").Append(eol);
         sb.Append(labelInner).Append("auto_span = false, true;").Append(eol);
@@ -169,19 +174,43 @@ public static class HudMenuPatcher
     internal static string SanitizeUiQuotedText(string text) =>
         (text ?? string.Empty).Replace('"', '\'').Replace('\r', ' ').Replace('\n', ' ');
 
-    /// <summary>Builds a row control id from an owner and an entry id (letters, digits and <c>_</c> only).</summary>
+    /// <summary>
+    /// Builds a row control id <c>lece_menu_&lt;owner&gt;__&lt;entry&gt;</c> (lower case letters, digits and <c>_</c>).
+    /// Distinct (owner, entry) pairs always get distinct ids, even compared case-insensitively.
+    /// </summary>
     public static string BuildRowId(string ownerId, string entryId) =>
-        RowIdPrefix + SanitizeIdPart(ownerId) + "_" + SanitizeIdPart(entryId);
+        RowIdPrefix + EncodeIdPart(ownerId) + "__" + EncodeIdPart(entryId);
 
-    private static string SanitizeIdPart(string value)
+    /// <summary>Caption label id of the row <paramref name="rowId"/>.</summary>
+    public static string BuildLabelId(string rowId) =>
+        LabelIdPrefix + (rowId.StartsWith(RowIdPrefix, StringComparison.Ordinal) ? rowId[RowIdPrefix.Length..] : rowId);
+
+    // Injective: a-z and 0-9 as is, A-Z as "_c" + lower case, '_' as "_0", anything else as "_x" + 4 hex digits.
+    // A '_' is followed by 'c', '0', 'x' or (between the two parts) '_', so an id decodes to exactly one pair.
+    private static string EncodeIdPart(string value)
     {
         var sb = new StringBuilder(value.Length);
         foreach (char c in value.Trim())
         {
-            sb.Append(char.IsAsciiLetterOrDigit(c) || c == '_' ? char.ToLowerInvariant(c) : '_');
+            if (char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c))
+            {
+                sb.Append(c);
+            }
+            else if (char.IsAsciiLetterUpper(c))
+            {
+                sb.Append("_c").Append(char.ToLowerInvariant(c));
+            }
+            else if (c == '_')
+            {
+                sb.Append("_0");
+            }
+            else
+            {
+                sb.Append("_x").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            }
         }
 
-        return sb.Length == 0 ? "item" : sb.ToString();
+        return sb.ToString();
     }
 }
 
@@ -196,7 +225,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
     private readonly Action<string, string, string>? _log;
     private readonly Lock _gate = new();
     private readonly List<Entry> _entries = [];
-    private readonly Queue<(Entry Entry, nint Menu)> _pendingClicks = new();
+    private readonly Queue<Entry> _pendingClicks = new();
     private IDisposable? _patch;
     private IDisposable? _mouseSub;
     private bool _liveDirty;
@@ -235,10 +264,11 @@ internal sealed class HudMenuEntryRegistry : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            // Two rows with one id in the menu make Control::Load drop the menu's children.
+            // Two rows with one id in the menu make Control::Load drop the menu's children. Row ids are injective in
+            // (owner, id), so only the same id twice from one owner gets here.
             if (_entries.Any(e => string.Equals(e.ControlId, entry.ControlId, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new InvalidOperationException($"HUD menu entry '{entry.Id}' is already registered (control id '{entry.ControlId}').");
+                throw new InvalidOperationException($"HUD menu entry '{entry.Id}' is already registered by '{ownerId}'.");
             }
 
             _entries.Add(entry);
@@ -290,7 +320,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
     {
         lock (_gate)
         {
-            if (removed && !_entries.Remove(entry))
+            if (_disposed || (removed && !_entries.Remove(entry)))
             {
                 return;
             }
@@ -309,7 +339,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
         }
 
         nint control = _bridge.GetHoveredControlHandle();
-        // The hovered control is the row button or its caption label.
+        // The hovered control is the row button or its caption label (another id prefix; its row is the parent).
         for (int depth = 0; depth < 3 && control != nint.Zero; depth++, control = _bridge.GetNativeUiParent(control))
         {
             string? controlId = _bridge.GetNativeUiId(control);
@@ -320,22 +350,22 @@ internal sealed class HudMenuEntryRegistry : IDisposable
 
             lock (_gate)
             {
-                // The caption label shares the prefix; its row is the next parent.
                 Entry? entry = _entries.FirstOrDefault(e => string.Equals(e.ControlId, controlId, StringComparison.OrdinalIgnoreCase));
                 if (entry is not null)
                 {
                     args.Handled = true;
-                    _pendingClicks.Enqueue((entry, _bridge.GetNativeUiParent(control)));
-                    return;
+                    _pendingClicks.Enqueue(entry);
                 }
             }
+
+            return;
         }
     }
 
     /// <summary>Runs queued row clicks and pushes caption/removal changes to the live menu. Game thread.</summary>
     public void Tick()
     {
-        List<(Entry Entry, nint Menu)>? clicks = null;
+        List<Entry>? clicks = null;
         bool dirty;
         Entry[] entries;
         lock (_gate)
@@ -347,7 +377,8 @@ internal sealed class HudMenuEntryRegistry : IDisposable
 
             if (_pendingClicks.Count > 0)
             {
-                clicks = [.. _pendingClicks];
+                // A row disposed (or its mod unloaded) after the click was queued does not run.
+                clicks = [.. _pendingClicks.Where(_entries.Contains)];
                 _pendingClicks.Clear();
             }
 
@@ -361,18 +392,20 @@ internal sealed class HudMenuEntryRegistry : IDisposable
             SyncLiveMenu(entries);
         }
 
-        if (clicks is null)
+        if (clicks is not { Count: > 0 })
         {
             return;
         }
 
-        foreach ((Entry entry, nint menu) in clicks)
+        // Looked up now, not at click time: the HUD may have been rebuilt in between.
+        nint menu = FindMenu(_bridge.GetPanelControlHandle(GamePanel.Hud));
+        if (menu != nint.Zero)
         {
-            if (menu != nint.Zero)
-            {
-                _bridge.SetNativeUiVisible(menu, false);
-            }
+            _bridge.SetNativeUiVisible(menu, false);
+        }
 
+        foreach (Entry entry in clicks)
+        {
             try
             {
                 entry.OnClick();
@@ -411,7 +444,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
             {
                 foreach (nint child in _bridge.GetNativeUiChildren(row))
                 {
-                    if (string.Equals(_bridge.GetNativeUiId(child), rowId + HudMenuPatcher.LabelIdSuffix, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(_bridge.GetNativeUiId(child), HudMenuPatcher.BuildLabelId(entry.ControlId), StringComparison.OrdinalIgnoreCase))
                     {
                         _bridge.SetNativeUiText(child, entry.Label, isButton: false);
                     }
@@ -425,7 +458,8 @@ internal sealed class HudMenuEntryRegistry : IDisposable
         }
     }
 
-    // The menu sits a few levels under the HUD root; a full Find over the HUD tree is far too slow per call.
+    // HUD.ui puts the menu at HUD > HUDLeft > menu under the in-game UI root. Breadth-first and only a few levels deep
+    // (a full Find over the HUD tree is far too slow per call); only a "menu" whose parent is HUDLeft counts.
     private nint FindMenu(nint hud)
     {
         if (hud == nint.Zero)
@@ -433,20 +467,22 @@ internal sealed class HudMenuEntryRegistry : IDisposable
             return nint.Zero;
         }
 
-        var level = new List<nint> { hud };
-        for (int depth = 0; depth < 3 && level.Count > 0; depth++)
+        var level = new List<(nint Control, string? Id)> { (hud, null) };
+        for (int depth = 0; depth < 5 && level.Count > 0; depth++)
         {
-            var next = new List<nint>();
-            foreach (nint parent in level)
+            var next = new List<(nint Control, string? Id)>();
+            foreach ((nint parent, string? parentId) in level)
             {
                 foreach (nint child in _bridge.GetNativeUiChildren(parent))
                 {
-                    if (string.Equals(_bridge.GetNativeUiId(child), HudMenuPatcher.MenuId, StringComparison.OrdinalIgnoreCase))
+                    string? id = _bridge.GetNativeUiId(child);
+                    if (string.Equals(id, HudMenuPatcher.MenuId, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(parentId, HudMenuPatcher.MenuParentId, StringComparison.OrdinalIgnoreCase))
                     {
                         return child;
                     }
 
-                    next.Add(child);
+                    next.Add((child, id));
                 }
             }
 

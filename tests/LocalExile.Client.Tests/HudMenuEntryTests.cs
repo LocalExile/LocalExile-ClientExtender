@@ -64,7 +64,7 @@ public sealed class HudMenuEntryTests
             "\t\t\tpressed_image = \"ModA/IconDown\";\r\n" +
             "\t\t\thover_image = \"ModA/IconHover\";\r\n" +
             "\t\t\tbegin Label\r\n" +
-            "\t\t\t\tid = lece_menu_moda_open_label;\r\n" +
+            "\t\t\t\tid = lece_menucap_moda_open;\r\n" +
             "\t\t\t\ttext = \"Mod A\";\r\n",
             patched);
         Assert.Contains("text = \"Say 'hi'\";", patched);
@@ -88,10 +88,49 @@ public sealed class HudMenuEntryTests
     }
 
     [Fact]
-    public void BuildRowId_SanitizesOwnerAndEntry()
+    public void Patcher_KeepsLfAndSpaceIndentAndFindsMenuAfterOtherBlocks()
     {
-        Assert.Equal("lece_menu_spectre_manager_open_ui", HudMenuPatcher.BuildRowId("Spectre-Manager", " open.ui "));
-        Assert.Equal("lece_menu_host_item", HudMenuPatcher.BuildRowId("host", " "));
+        string ui =
+            "begin Frame\n" +
+            "    id = HUDLeft;\n" +
+            "    begin StackLayout\n" +
+            "        id = first;\n" +
+            "    end\n" +
+            "    begin StackLayout\n" +
+            "        id = menu;\n" +
+            "    end\n" +
+            "end\n";
+        string patched = HudMenuPatcher.PatchHudUi(ui, [RowA]);
+        Assert.DoesNotContain("\r", patched);
+        Assert.Contains(
+            "        id = first;\n    end\n    begin StackLayout\n        id = menu;\n" +
+            "        begin IconLabelButton\n            id = lece_menu_moda_open;\n            size = 47, 45;\n",
+            patched);
+        Assert.Contains("                id = lece_menucap_moda_open;\n", patched);
+        Assert.EndsWith("            end\n        end\n    end\nend\n", patched);
+    }
+
+    [Fact]
+    public void BuildRowId_IsInjectiveAndLabelIdsNeverEqualRowIds()
+    {
+        Assert.Equal("lece_menu_spectremanager__open", HudMenuPatcher.BuildRowId("spectremanager", " open "));
+        Assert.Equal("lece_menu_my_x002dmod__open_0panel_cx", HudMenuPatcher.BuildRowId("my-mod", "open_panelX"));
+        Assert.Equal("lece_menucap_spectremanager__open", HudMenuPatcher.BuildLabelId("lece_menu_spectremanager__open"));
+
+        // Pairs that a plain "non-alphanumeric to _" mapping would merge.
+        string[] ids =
+        [
+            HudMenuPatcher.BuildRowId("my-mod", "open"),
+            HudMenuPatcher.BuildRowId("my_mod", "open"),
+            HudMenuPatcher.BuildRowId("a", "b_open"),
+            HudMenuPatcher.BuildRowId("a_b", "open"),
+            HudMenuPatcher.BuildRowId("a", "Open"),
+            HudMenuPatcher.BuildRowId("a", "open"),
+            HudMenuPatcher.BuildRowId("a", "open_label"),
+        ];
+        Assert.Equal(ids.Length, ids.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.All(ids, id => Assert.Matches("^[a-z0-9_]+$", id));
+        Assert.DoesNotContain(HudMenuPatcher.BuildLabelId(HudMenuPatcher.BuildRowId("a", "open")), ids, StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -103,30 +142,36 @@ public sealed class HudMenuEntryTests
 
         int clicksA = 0;
         int clicksB = 0;
-        IHudMenuEntry a = host.Screens.RegisterHudMenuEntryForMod("modA", "open", "Mod A", "ModA/Icon", () => clicksA++);
-        IHudMenuEntry b = host.Screens.RegisterHudMenuEntryForMod("modB", "open", "Mod B", "ModB/Icon", () => clicksB++);
+        IHudMenuEntry a = host.Screens.RegisterHudMenuEntryForMod("moda", "open", "Mod A", "ModA/Icon", () => clicksA++);
+        IHudMenuEntry b = host.Screens.RegisterHudMenuEntryForMod("modb", "open", "Mod B", "ModB/Icon", () => clicksB++);
 
         // Same entry id from two mods gives two rows; the same id twice from one mod is refused.
-        Assert.Throws<InvalidOperationException>(() => host.Screens.RegisterHudMenuEntryForMod("modA", "OPEN", "Again", "X", () => { }));
-        Assert.Equal(["lece_menu_moda_open", "lece_menu_modb_open"], host.Screens.HudMenuRows.Select(r => r.ControlId));
+        Assert.Throws<InvalidOperationException>(() => host.Screens.RegisterHudMenuEntryForMod("moda", " open ", "Again", "X", () => { }));
+        Assert.Equal(["lece_menu_moda__open", "lece_menu_modb__open"], host.Screens.HudMenuRows.Select(r => r.ControlId));
         Assert.Equal("ModA/Icon", host.Screens.HudMenuRows[0].HoverSprite);
 
         string hudText = host.FileOverlayService.ReadAllText(HudMenuPatcher.HudVirtualPath)!;
-        Assert.Contains("id = lece_menu_moda_open;", hudText);
-        Assert.Contains("id = lece_menu_modb_open;", hudText);
+        Assert.Contains("id = lece_menu_moda__open;", hudText);
+        Assert.Contains("id = lece_menu_modb__open;", hudText);
 
-        // Live HUD as the game builds it from the patched text.
-        var hud = bridge.RegisterSimulatedStockControl("root");
-        var left = bridge.RegisterSimulatedStockControl("HUDLeft", hud.Handle);
+        // Live HUD as the game builds it from the patched text: in-game UI root > HUD > HUDLeft > menu, plus another
+        // panel with a "menu" of its own that must not be taken for the HUD menu.
+        var root = bridge.RegisterSimulatedStockControl("root");
+        var otherPanel = bridge.RegisterSimulatedStockControl("other_panel", root.Handle);
+        var otherMenu = bridge.RegisterSimulatedStockControl("menu", otherPanel.Handle);
+        var hudFrame = bridge.RegisterSimulatedStockControl("HUD", root.Handle);
+        var left = bridge.RegisterSimulatedStockControl("HUDLeft", hudFrame.Handle);
         var menu = bridge.RegisterSimulatedStockControl("menu", left.Handle);
         var options = bridge.RegisterSimulatedStockControl("optionsButton", menu.Handle);
-        var rowA = bridge.RegisterSimulatedStockControl("lece_menu_moda_open", menu.Handle);
-        var labelA = bridge.RegisterSimulatedStockControl("lece_menu_moda_open_label", rowA.Handle);
-        var rowB = bridge.RegisterSimulatedStockControl("lece_menu_modb_open", menu.Handle);
+        var rowA = bridge.RegisterSimulatedStockControl("lece_menu_moda__open", menu.Handle);
+        var labelA = bridge.RegisterSimulatedStockControl("lece_menucap_moda__open", rowA.Handle);
+        var rowB = bridge.RegisterSimulatedStockControl("lece_menu_modb__open", menu.Handle);
+        otherMenu.Visible = true;
+        menu.Visible = true;
         bridge.SimulatedPreGameScreen = PreGameScreen.InGame;
-        bridge.SimulatedInGameUiHandle = hud.Handle;
+        bridge.SimulatedInGameUiHandle = root.Handle;
         bridge.SimulatedActivePanels = GamePanel.Hud;
-        bridge.SetSimulatedPanelHandle(GamePanel.Hud, hud.Handle);
+        bridge.SetSimulatedPanelHandle(GamePanel.Hud, root.Handle);
         host.TickFrame();
 
         // A click on a stock row goes to the game.
@@ -140,6 +185,7 @@ public sealed class HudMenuEntryTests
         host.TickFrame();
         Assert.Equal((1, 0), (clicksA, clicksB));
         Assert.False(menu.Visible);
+        Assert.True(otherMenu.Visible);
 
         bridge.SimulatedHoveredControlHandle = rowB.Handle;
         Assert.False(bridge.SimulateMouseEvent(MouseButton.Right, InputEventKind.Down, 10, 10));
@@ -160,18 +206,27 @@ public sealed class HudMenuEntryTests
         Assert.False(rowB.Visible);
         Assert.True(rowA.Visible);
         Assert.True(menu.LayoutUpdateCount > layouts);
-        Assert.DoesNotContain("lece_menu_modb_open", host.FileOverlayService.ReadAllText(HudMenuPatcher.HudVirtualPath)!);
+        Assert.DoesNotContain("lece_menu_modb__open", host.FileOverlayService.ReadAllText(HudMenuPatcher.HudVirtualPath)!);
         bridge.SimulatedHoveredControlHandle = rowB.Handle;
         Assert.False(bridge.SimulateMouseEvent(MouseButton.Left, InputEventKind.Down, 10, 10));
 
         // Registering the id again re-shows the row still in the live menu.
-        using IHudMenuEntry b2 = host.Screens.RegisterHudMenuEntryForMod("modB", "open", "Mod B", "ModB/Icon", () => clicksB++);
+        using IHudMenuEntry b2 = host.Screens.RegisterHudMenuEntryForMod("modb", "open", "Mod B", "ModB/Icon", () => clicksB++);
         host.TickFrame();
         Assert.True(rowB.Visible);
 
+        // A click queued before its row is disposed does not run.
+        bridge.SimulatedHoveredControlHandle = rowA.Handle;
+        Assert.True(bridge.SimulateMouseEvent(MouseButton.Left, InputEventKind.Down, 10, 10));
         a.Dispose();
         a.Dispose();
-        Assert.Equal(["lece_menu_modb_open"], host.Screens.HudMenuRows.Select(r => r.ControlId));
+        host.TickFrame();
+        Assert.Equal(1, clicksA);
+        Assert.Equal(["lece_menu_modb__open"], host.Screens.HudMenuRows.Select(r => r.ControlId));
+
+        // Setting a caption after the host is gone is a no-op.
+        host.Dispose();
+        b2.Label = "late";
     }
 
     [Fact]
@@ -188,18 +243,28 @@ public sealed class HudMenuEntryTests
             });
             bridge.AddStockTextFile(HudMenuPatcher.HudVirtualPath, HudUi);
 
-            var hud = bridge.RegisterSimulatedStockControl("root");
-            var menu = bridge.RegisterSimulatedStockControl("menu", hud.Handle);
-            var row = bridge.RegisterSimulatedStockControl("lece_menu_hud_menu_bad_open", menu.Handle);
+            string rowId = HudMenuPatcher.BuildRowId("hud-menu-bad", "open");
+            var root = bridge.RegisterSimulatedStockControl("root");
+            var hudFrame = bridge.RegisterSimulatedStockControl("HUD", root.Handle);
+            var left = bridge.RegisterSimulatedStockControl("HUDLeft", hudFrame.Handle);
+            var menu = bridge.RegisterSimulatedStockControl("menu", left.Handle);
+            var row = bridge.RegisterSimulatedStockControl(rowId, menu.Handle);
             bridge.SimulatedPreGameScreen = PreGameScreen.InGame;
-            bridge.SetSimulatedPanelHandle(GamePanel.Hud, hud.Handle);
+            bridge.SetSimulatedPanelHandle(GamePanel.Hud, root.Handle);
 
+            var faults = new List<(string ModId, Exception Error)>();
+            host.Loader.ModFaulted += (modId, ex, _) => faults.Add((modId, ex));
             host.Loader.LoadInProcessMod(new ClientModManifest("hud-menu-bad", "Bad", "1.0.0"), new ThrowingMenuMod());
-            Assert.Contains("id = lece_menu_hud_menu_bad_open;", host.FileOverlayService.ReadAllText(HudMenuPatcher.HudVirtualPath)!);
+            Assert.Contains($"id = {rowId};", host.FileOverlayService.ReadAllText(HudMenuPatcher.HudVirtualPath)!);
 
             bridge.SimulatedHoveredControlHandle = row.Handle;
             Assert.True(bridge.SimulateMouseEvent(MouseButton.Left, InputEventKind.Down, 1, 1));
-            host.TickFrame(); // The mod's exception is contained by the loader.
+            host.TickFrame();
+
+            // The loader, not the registry's own catch, saw the mod's exception.
+            (string faultedMod, Exception error) = Assert.Single(faults);
+            Assert.Equal("hud-menu-bad", faultedMod);
+            Assert.Equal("intentional", error.Message);
 
             ModUnloadResult unload = await host.Loader.UnloadModAsync("hud-menu-bad");
             Assert.True(unload.WasLoaded);

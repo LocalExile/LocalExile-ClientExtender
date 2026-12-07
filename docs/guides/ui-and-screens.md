@@ -363,7 +363,7 @@ entry.Label = "My Mod (Alt+N)"; // e.g. after the keybind changes; updates the l
 - The host writes every registered row into the stock `hud.ui` (as a text patch at the end of the `menu` `StackLayout`), so the menu grows to fit, each row keeps its own icon, and the rows come back with the HUD after area changes.
 - Rows show the next time the HUD is built. Register in `OnLoad` and they are there when you enter the game; a row registered while in game shows after the next character-select round trip.
 - A click closes the menu, then runs `onClick` on the game thread. An exception in `onClick` is fault-isolated to your mod like any other callback.
-- Each row's control id is `lece_menu_<modId>_<id>`; registering the same `id` twice in one mod throws `InvalidOperationException`. Unloading the mod removes its rows.
+- Each row gets its own control id built from your mod id and `id` (`lece_menu_<modId>__<id>`, other characters escaped), so rows from different mods never clash. Registering the same `id` twice in one mod throws `InvalidOperationException`. Unloading the mod removes its rows.
 
 ---
 

@@ -497,6 +497,6 @@ public interface IHudMenuEntry : IDisposable
     /// <summary>Entry identifier passed at registration.</summary>
     string Id { get; }
 
-    /// <summary>Gets or sets the row caption. A change shows on the live menu right away.</summary>
+    /// <summary>Gets or sets the row caption. A change shows on the next frame if the row is in the current menu, otherwise with the next HUD build.</summary>
     string Label { get; set; }
 }

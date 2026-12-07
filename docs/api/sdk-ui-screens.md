@@ -675,7 +675,7 @@ public interface IHudMenuEntry: IDisposable
 | Property | Summary |
 |---|---|
 | `string Id { get; }` | Entry identifier passed at registration. |
-| `string Label { get; set; }` | Gets or sets the row caption. A change shows on the live menu right away. |
+| `string Label { get; set; }` | Gets or sets the row caption. A change shows on the next frame if the row is in the current menu, otherwise with the next HUD build. |
 
 ---
 
