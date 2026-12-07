@@ -1,0 +1,22 @@
+{
+  "id": "textureuploadmeter",
+  "name": "Texture Upload Meter",
+  "description": "Shows how many textures the client uploads to the GPU (Alt+T).",
+  "author": "PonyWarrior",
+  "version": "0.1.0",
+  "kind": "feature",
+  "nativeClient": {
+    "required": false,
+    "sdkVersionRange": ">=1.4.0 <2.0.0",
+    "supportedBuilds": [ "3.29.3d" ],
+    "assembly": "textureuploadmeter.Client.dll",
+    "overlays": [],
+    "replaces": [],
+    "rawAccess": true,
+    "rawAccessJustification": "Counts calls to TextureD3D12::Upload, which is not in the Address Library.",
+    "customOpcodes": [],
+    "gealBuiltins": [],
+    "customControls": [],
+    "contentRegistries": []
+  }
+}

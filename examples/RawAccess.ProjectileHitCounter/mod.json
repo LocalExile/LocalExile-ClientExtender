@@ -1,0 +1,22 @@
+{
+  "id": "projectilehitcounter",
+  "name": "Projectile Hit Counter",
+  "description": "Counts projectile collision checks with a raw detour (Alt+P).",
+  "author": "PonyWarrior",
+  "version": "0.1.0",
+  "kind": "feature",
+  "nativeClient": {
+    "required": false,
+    "sdkVersionRange": ">=1.4.0 <2.0.0",
+    "supportedBuilds": [ "3.29.3d" ],
+    "assembly": "projectilehitcounter.Client.dll",
+    "overlays": [],
+    "replaces": [],
+    "rawAccess": true,
+    "rawAccessJustification": "Detours ActionProjectile::CollideWith, which is not in the Address Library, to count collisions.",
+    "customOpcodes": [],
+    "gealBuiltins": [],
+    "customControls": [],
+    "contentRegistries": []
+  }
+}

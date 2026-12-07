@@ -30,6 +30,9 @@
     <Project Path="examples/DualMod.IdolsAndGearVault/Shared/DualMod.IdolsAndGearVault.Shared.csproj" />
     <Project Path="examples/DualMod.IdolsAndGearVault/Server/DualMod.IdolsAndGearVault.Server.csproj" />
     <Project Path="examples/DualMod.IdolsAndGearVault/Client/DualMod.IdolsAndGearVault.Client.csproj" />
+    <Project Path="examples/RawAccess.TextureUploadMeter/Client/RawAccess.TextureUploadMeter.Client.csproj" />
+    <Project Path="examples/RawAccess.UiQuadCounter/Client/RawAccess.UiQuadCounter.Client.csproj" />
+    <Project Path="examples/RawAccess.ProjectileHitCounter/Client/RawAccess.ProjectileHitCounter.Client.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/LocalExile.Client.Tests/LocalExile.Client.Tests.csproj" />
@@ -44,6 +47,7 @@
     <Project Path="tests/DualMod.LootTools.Tests/DualMod.LootTools.Tests.csproj" />
     <Project Path="tests/DualMod.ContentPackDemo.Tests/DualMod.ContentPackDemo.Tests.csproj" />
     <Project Path="tests/DualMod.IdolsAndGearVault.Tests/DualMod.IdolsAndGearVault.Tests.csproj" />
+    <Project Path="tests/RawAccess.Examples.Tests/RawAccess.Examples.Tests.csproj" />
     <Project Path="tests/LocalExile.Client.Phase0E2E/Shared/DualMod.Phase0E2E.Shared.csproj" />
     <Project Path="tests/LocalExile.Client.Phase0E2E/Client/DualMod.Phase0E2E.Client.csproj" />
     <Project Path="tests/LocalExile.Client.Phase0E2E/Server/DualMod.Phase0E2E.Server.csproj" />

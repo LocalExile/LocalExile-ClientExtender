@@ -91,6 +91,9 @@ Study these verified, tested examples before writing a new mod from scratch:
 | **Skip Campaign** *(Phase 1 `0.3.0`)* | `examples/DualMod.SkipCampaign/` | Pre-game `Skip Campaign` toggle on `ScreenSlot.LeagueCardModes` & `ScreenSlot.CreateCharacterBar`, `IPreGameService` `CreateCharacter.S78` option injection, `GameEvents.CharacterCreated` |
 | **Maxwell the Cat Pet** | `examples/DualMod.MaxwellPet/` | Brand-new Pet MTX (`MtxTypes`/`MtxTypeGameSpecific`/`Pet` `.datc64` appends, Cosmetics `K` menu via `LocalExilePetMtxRegistrar` + `OnCosmeticChanged`, `.glb`/`.dds`/`.ast` 3D pipeline, `MaxwellPanel.ui`, looping FMOD 2.03 `.ogg` audio) |
 | **Harvest Garden** | `examples/DualMod.HarvestGarden/` | Custom UI control (`GrowthGauge`), GEAL built-in (`GardenRipen`), custom ruleset (`0xA1`), custom opcode, async `On<T>` handlers, and graceful vanilla chat fallback |
+| **Texture Upload Meter** *(client-only, raw access)* | `examples/RawAccess.TextureUploadMeter/` | `IRawMemory.DeclareSymbol` by RVA with expected bytes + `InstallHookChain` counting texture uploads (`Alt+T`); 3.29.3d only |
+| **UI Quad Counter** *(client-only, raw access)* | `examples/RawAccess.UiQuadCounter/` | `FindPattern` + `DeclareSymbolByPattern` + `InstallHookChain` counting 2D quads per frame (`Alt+Q`); 3.29.3d only |
+| **Projectile Hit Counter** *(client-only, raw access)* | `examples/RawAccess.ProjectileHitCounter/` | `FindPattern` + raw `InstallHook(address, …, out trampoline)` with an `[UnmanagedCallersOnly]` detour, counters in `GameAlloc`/`GameFree` memory (`Alt+P`); 3.29.3d only |
 
 ---
 

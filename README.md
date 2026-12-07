@@ -47,6 +47,9 @@
 | `examples/DualMod.SkipCampaign/` | **Phase 1 (`0.3.0`):** `Skip Campaign` checkbox on `LeagueOverlay` & `CreateCharacterBar`, `C→S 0x12` option injection via `IPreGameService`, `GameEvents.CharacterCreated` |
 | `examples/DualMod.MaxwellPet/` | Brand-new Pet MTX (`MtxTypes`/`MtxTypeGameSpecific`/`Pet` `.datc64`, Cosmetics `K` menu equip, `.glb` 3D model, `MaxwellPanel.ui`, looping FMOD 2.03 `.ogg` audio) |
 | `examples/DualMod.HarvestGarden/` | Custom UI control (`GrowthGauge`), custom GEAL built-in (`GardenRipen`), custom ruleset (`0xA1`), custom opcode, hot reload, and vanilla chat fallback |
+| `examples/RawAccess.TextureUploadMeter/` | Client-only, `rawAccess`, 3.29.3d: `IRawMemory.DeclareSymbol` by RVA with expected bytes + `InstallHookChain` counting texture uploads (`Alt+T`) |
+| `examples/RawAccess.UiQuadCounter/` | Client-only, `rawAccess`, 3.29.3d: `FindPattern` + `DeclareSymbolByPattern` + `InstallHookChain` counting 2D quads per frame (`Alt+Q`) |
+| `examples/RawAccess.ProjectileHitCounter/` | Client-only, `rawAccess`, 3.29.3d: `FindPattern` + raw `InstallHook(address, …, out trampoline)` with an `[UnmanagedCallersOnly]` detour, counters in `GameAlloc`/`GameFree` memory (`Alt+P`) |
 
 ---
 

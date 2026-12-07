@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `DeclareSymbol(name, rva, expectedBytesHex)` and `DeclareSymbolByPattern(name, pattern, offset)` declare mod-private symbols usable by name in `GetAddress`, `InstallHook`, `InstallHookChain`, `Call` and `CallEx`; they cannot shadow Address Library names, and pattern symbols must match exactly once.
   - `FindPattern(pattern, maxResults)` scans `Game.exe`'s executable sections. `FindPattern` and both `DeclareSymbol` forms see code under installed inline hooks as its original bytes (new shim export `nm_read_original_code`, not an ABI table slot; with an older shim they read live bytes), so a function another mod already hooked can still be declared and hooked.
   - `GameAlloc` / `GameFree` use the game's own allocator (power-of-two alignment `16..4096`; freeing with another alignment than the block's throws; blocks are not freed on mod unload; freeing null is a no-op).
+- **Raw access example mods** (client-only, `rawAccess: true`, `3.29.3d` only), with manifest and installed-package tests in `tests/RawAccess.Examples.Tests/`:
+  - `examples/RawAccess.TextureUploadMeter/` (`Alt+T`): `DeclareSymbol` by RVA + `InstallHookChain`.
+  - `examples/RawAccess.UiQuadCounter/` (`Alt+Q`): `FindPattern` + `DeclareSymbolByPattern` + `InstallHookChain`.
+  - `examples/RawAccess.ProjectileHitCounter/` (`Alt+P`): `FindPattern` + `InstallHook(address, …, out trampoline)` + `GameAlloc`/`GameFree`.
 
 ### Changed
 - `IRawMemory.InstallHookChain(address, expectedBytesHex, …)` now accepts spaced hex (`"48 89 5C 24 ?? 57"`) and rejects malformed, all-wildcard (`"?? ??"`) or whitespace-only expected bytes with `FormatException`/`ArgumentException` before installing, instead of a shim error or an always-passing check; `null`/empty still means no check.
