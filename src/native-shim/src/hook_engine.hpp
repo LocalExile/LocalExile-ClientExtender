@@ -37,7 +37,9 @@ public:
     HookEngine& operator=(const HookEngine&) = delete;
 
     // Called with the trampoline before the detour goes live, for callers that keep it somewhere other than a void*.
-    using TrampolinePublishFn = void (*)(void* trampoline, void* ctx);
+    // It runs under the engine lock: it must not call back into HookEngine (deadlock) and must not throw (the node is
+    // already in the chain but not yet registered, so it could never be removed).
+    using TrampolinePublishFn = void (*)(void* trampoline, void* ctx) noexcept;
 
     // *out_trampoline (and publish) are written before the detour goes live: a game thread can enter the detour the
     // moment the jump is linked, so the trampoline must already be where the detour reads it.

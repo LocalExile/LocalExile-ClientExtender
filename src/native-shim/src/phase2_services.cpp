@@ -869,7 +869,7 @@ void Phase2Services::install_live_hooks(
         reinterpret_cast<void*>(&detour_client_world_init_area),
         &init_area_trampoline_,
         &init_area_hook_handle_,
-        [](void* t, void*) {
+        [](void* t, void*) noexcept {
             g_orig_client_world_init_area.store(reinterpret_cast<ClientWorldInitAreaFn>(t), std::memory_order_release);
         },
         nullptr);

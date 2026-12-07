@@ -847,6 +847,7 @@ typedef struct nm_abi_table_t {
     nm_status_t (NM_CALL *verify_bytes)(uint64_t address, const char* expected_bytes_hex);
 
     /* Hook engine (byte-verified inline detour & vtable swap) (4) */
+    /* out_trampoline / out_original_fn is written before the detour can run; see nm_install_inline_hook below. */
     nm_status_t (NM_CALL *install_inline_hook)(
         const char*       symbol_name,
         void*             detour_fn,
@@ -1404,6 +1405,9 @@ NM_API nm_status_t NM_CALL nm_lookup_symbol(const char* name, nm_symbol_info_t* 
 NM_API nm_status_t NM_CALL nm_get_symbol_at(uint32_t index, nm_symbol_info_t* out_symbol);
 NM_API nm_status_t NM_CALL nm_verify_bytes(uint64_t address, const char* expected_bytes_hex);
 
+/* Raw hooks: *out_trampoline / *out_original_fn is written before the detour becomes reachable, because a game thread
+ * can enter the detour as soon as it is linked, before this call returns. Pass the exact storage your detour reads the
+ * original from (e.g. a global), not a local you copy afterwards. The slot is written only on success. */
 NM_API nm_status_t NM_CALL nm_install_inline_hook(
     const char*       symbol_name,
     void*             detour_fn,

@@ -1214,7 +1214,7 @@ bool install_com_hook(
     const auto addr = reinterpret_cast<uint64_t>(vtable[slot]);
     // The detours call out_orig unchecked and the game's render thread can enter them as soon as the hook is linked,
     // so out_orig is set by the engine before the hook goes live.
-    const HookEngine::TrampolinePublishFn publish = [](void* t, void* ctx) {
+    const HookEngine::TrampolinePublishFn publish = [](void* t, void* ctx) noexcept {
         *static_cast<FnPtr*>(ctx) = reinterpret_cast<FnPtr>(t);
     };
     nm_status_t st = hooks->install_inline(addr, nullptr, detour, &tramp, &out_handle, publish, &out_orig);

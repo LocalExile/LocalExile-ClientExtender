@@ -1294,7 +1294,7 @@ void LiveEngineHooks::install_live_hooks(
         nm_hook_handle_t handle = NM_HOOK_INVALID;
         using FnT = std::remove_reference_t<decltype(orig_atomic.load())>;
         // The detour reads orig_atomic, so it is stored before the hook goes live.
-        const auto publish = [](void* t, void* ctx) {
+        const auto publish = [](void* t, void* ctx) noexcept {
             static_cast<std::atomic<FnT>*>(ctx)->store(reinterpret_cast<FnT>(t), std::memory_order_release);
         };
         const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, &tramp, &handle, publish, &orig_atomic);
@@ -2583,7 +2583,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
                 &orig,
                 &g_tb_changed_vt_hook,
                 // The detour reads g_orig_tb_text_changed, so it is stored before the hook goes live.
-                [](void* t, void*) {
+                [](void* t, void*) noexcept {
                     g_orig_tb_text_changed.store(reinterpret_cast<TbTextChangedFn>(t), std::memory_order_release);
                 },
                 nullptr);
@@ -2638,7 +2638,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
                 &orig,
                 &g_tb_submitted_vt_hook,
                 // The detour reads g_orig_tb_key_down, so it is stored before the hook goes live.
-                [](void* t, void*) {
+                [](void* t, void*) noexcept {
                     g_orig_tb_key_down.store(reinterpret_cast<TbKeyDownFn>(t), std::memory_order_release);
                 },
                 nullptr);

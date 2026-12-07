@@ -2995,20 +2995,35 @@ int test_inline_hook_trampoline_published_before_live() {
         }
     });
 
+    // Bounded wait for the spinner to make two more calls: a wedged spinner fails the test instead of hanging the suite.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    bool timed_out = false;
+    auto wait_two_calls = [&] {
+        const uint64_t from = calls.load(std::memory_order_acquire);
+        while (calls.load(std::memory_order_acquire) < from + 2) {
+            if (std::chrono::steady_clock::now() > deadline) { timed_out = true; return false; }
+        }
+        return true;
+    };
+
     constexpr int kIterations = 3000;
     for (int i = 0; i < kIterations; ++i) {
         std::atomic_ref<void*>(g_race_slot).store(nullptr, std::memory_order_release);
         nm_hook_handle_t h = NM_HOOK_INVALID;
+        // The engine writes g_race_slot with a plain store; that is fine because the detour is not live yet when it does.
         if (nm_install_inline_hook_at(target_addr, nullptr, reinterpret_cast<void*>(&race_detour), &g_race_slot, &h) != NM_OK) break;
         // Let the spinner run through the live detour, then remove it and wait until any call in flight has finished,
         // so resetting the slot on the next iteration cannot be blamed on this hook.
-        const uint64_t seen = calls.load(std::memory_order_acquire);
-        while (calls.load(std::memory_order_acquire) < seen + 2) {}
+        if (!wait_two_calls()) break;
         if (nm_remove_hook(h) != NM_OK) break;
-        const uint64_t after = calls.load(std::memory_order_acquire);
-        while (calls.load(std::memory_order_acquire) < after + 2) {}
+        if (!wait_two_calls()) break;
     }
     stop.store(true);
+    if (timed_out) {
+        // The spinner may be stuck inside a broken detour; joining would hang. The suite exits on this failure.
+        spinner.detach();
+        CHECK(!timed_out);
+    }
     spinner.join();
 
     std::printf("[trampoline-race] hits=%d misses=%d calls=%llu\n", g_race_hits.load(), g_race_misses.load(),
@@ -3041,7 +3056,7 @@ struct PubCtx {
     int       out_unset_at_publish;
 };
 
-void pub_check(void* t, void* raw) {
+void pub_check(void* t, void* raw) noexcept {
     auto* c = static_cast<PubCtx*>(raw);
     ++c->publishes;
     if (*c->out_slot != t) ++c->out_unset_at_publish;
@@ -3063,7 +3078,7 @@ int test_hook_publish_before_live() {
     g_pub_orig = nullptr;
     g_pub_detour_hits.store(0);
     struct VtCtx { PubCtx base; void** vt; } vt_ctx{{nullptr, 20, &orig, 0, 0, 0}, vt};
-    const HookEngine::TrampolinePublishFn vt_publish = [](void* t, void* raw) {
+    const HookEngine::TrampolinePublishFn vt_publish = [](void* t, void* raw) noexcept {
         auto* c = static_cast<VtCtx*>(raw);
         c->base.target = reinterpret_cast<TestAddFn>(c->vt[1]); // call through the slot as it is at publish time
         pub_check(t, &c->base);
