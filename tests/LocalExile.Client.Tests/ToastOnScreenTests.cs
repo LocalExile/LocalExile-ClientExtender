@@ -216,37 +216,6 @@ public sealed class ToastOnScreenTests
         Assert.Null(controlSeenByHandler);
     }
 
-    private static void AssertLeavingTheGameNeverTouchesTheOldSlot(Action<SimulatedNativeBridge, ClientHostRuntime> leave, Action<ClientHostRuntime>? inGame = null)
-    {
-        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
-        using var host = new ClientHostRuntime(bridge);
-        EnterInGame(bridge, host);
-        host.Toasts.Show("In game", "body");
-        host.TickFrame();
-        inGame?.Invoke(host);
-        IUiControl oldOverlay = host.Toasts.OverlayControl!;
-        Assert.Same(Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight)).Control, oldOverlay);
-        var oldControls = NativeControls((UiControlNode)oldOverlay).Select(h => bridge.GetSimulatedNativeUiControlByHandle(h)!).ToArray();
-        Assert.NotEmpty(oldControls);
-        var before = oldControls.Select(Fingerprint).ToArray();
-
-        leave(bridge, host);
-
-        Assert.Equal(before, oldControls.Select(Fingerprint).ToArray());
-        Assert.False(((IUiWindow)oldOverlay).IsOpen);
-        Assert.NotSame(oldOverlay, host.Toasts.OverlayControl);
-
-        static (int, int, int, bool) Fingerprint(SimulatedNativeBridge.SimulatedNativeUiControl c) =>
-            (c.SetVisibleCallCount, c.SetTextCallCount, c.LayoutUpdateCount, c.Destroyed);
-    }
-
-    private static void LeaveTheGame(SimulatedNativeBridge bridge)
-    {
-        bridge.SimulatedInGameUiHandle = nint.Zero;
-        bridge.SimulatedPreGameScreen = PreGameScreen.SelectCharacter;
-        bridge.SimulatedActivePanels = GamePanel.None;
-    }
-
     [Fact]
     public void The_fallback_overlay_is_loaded_into_the_active_ui_root()
     {
@@ -261,8 +230,10 @@ public sealed class ToastOnScreenTests
         Assert.Equal((nint)0x7E00, bridge.GetNativeUiParent(overlay.NativeControlHandle));
     }
 
-    [Fact]
-    public void A_fallback_overlay_freed_under_an_unchanged_root_pointer_is_dropped_without_touching_it()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_fallback_overlay_freed_under_an_unchanged_root_pointer_is_dropped_without_touching_it(bool stockControlAtItsAddress)
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
         using var host = new ClientHostRuntime(bridge);
@@ -271,8 +242,9 @@ public sealed class ToastOnScreenTests
         var oldControls = NativeControls(oldOverlay).Select(h => bridge.GetSimulatedNativeUiControlByHandle(h)!).ToArray();
         var before = oldControls.Select(c => (c.SetVisibleCallCount, c.SetTextCallCount)).ToArray();
 
-        // A new screen root allocated at the old root's address: the pointer matches but our window is gone.
-        foreach (var control in oldControls)
+        // A new screen root allocated at the old root's address: the pointer matches but our window is gone, and a
+        // stock child of the new root may sit at the window's old address.
+        foreach (var control in stockControlAtItsAddress ? oldControls.Skip(1) : oldControls)
         {
             control.Destroyed = true;
         }
@@ -309,6 +281,23 @@ public sealed class ToastOnScreenTests
         Assert.True(((IUiWindow)newOverlay).IsOpen);
         Assert.Equal((nint)0x7F00, bridge.GetNativeUiParent(newOverlay.NativeControlHandle));
     }
+
+    [Fact]
+    public void Entering_the_game_hides_the_fallback_overlay_instead_of_destroying_it()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        host.Toasts.Show("Login", "body");
+        var fallback = bridge.GetSimulatedNativeUiControlByHandle(((UiControlNode)host.Toasts.OverlayControl!).NativeControlHandle)!;
+
+        EnterInGame(bridge, host);
+        host.Toasts.Show("In game", "body");
+
+        Assert.Same(Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight)).Control, host.Toasts.OverlayControl);
+        Assert.False(fallback.Destroyed);
+        Assert.False(fallback.Visible);
+    }
+
     private static IEnumerable<nint> NativeControls(UiControlNode node)
     {
         if (node.NativeControlHandle != nint.Zero)
@@ -336,6 +325,37 @@ public sealed class ToastOnScreenTests
         bridge.SetSimulatedPanelHandle(GamePanel.Inventory, inv.Handle);
         host.TickFrame();
         return (hud, inv);
+    }
+
+    private static void AssertLeavingTheGameNeverTouchesTheOldSlot(Action<SimulatedNativeBridge, ClientHostRuntime> leave, Action<ClientHostRuntime>? inGame = null)
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        EnterInGame(bridge, host);
+        host.Toasts.Show("In game", "body");
+        host.TickFrame();
+        inGame?.Invoke(host);
+        IUiControl oldOverlay = host.Toasts.OverlayControl!;
+        Assert.Same(Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight)).Control, oldOverlay);
+        var oldControls = NativeControls((UiControlNode)oldOverlay).Select(h => bridge.GetSimulatedNativeUiControlByHandle(h)!).ToArray();
+        Assert.NotEmpty(oldControls);
+        var before = oldControls.Select(Fingerprint).ToArray();
+
+        leave(bridge, host);
+
+        Assert.Equal(before, oldControls.Select(Fingerprint).ToArray());
+        Assert.False(((IUiWindow)oldOverlay).IsOpen);
+        Assert.NotSame(oldOverlay, host.Toasts.OverlayControl);
+
+        static (int, int, int, bool) Fingerprint(SimulatedNativeBridge.SimulatedNativeUiControl c) =>
+            (c.SetVisibleCallCount, c.SetTextCallCount, c.LayoutUpdateCount, c.Destroyed);
+    }
+
+    private static void LeaveTheGame(SimulatedNativeBridge bridge)
+    {
+        bridge.SimulatedInGameUiHandle = nint.Zero;
+        bridge.SimulatedPreGameScreen = PreGameScreen.SelectCharacter;
+        bridge.SimulatedActivePanels = GamePanel.None;
     }
 
     private static (float X, float Y) ParsePair(string value)

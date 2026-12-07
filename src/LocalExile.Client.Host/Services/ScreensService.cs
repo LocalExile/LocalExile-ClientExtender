@@ -1045,12 +1045,26 @@ public sealed class ScreensService : IScreensService, IDisposable
 
     /// <summary>
     /// True when <paramref name="root"/> is still the active UI root and <paramref name="control"/> is one of its
-    /// children. Only the live root is queried, so a control freed with an old root is never dereferenced.
+    /// children, with <paramref name="marker"/> still its native child. Only live controls are queried, so a control
+    /// freed with an old root is never dereferenced; the marker tells our control from a stock one reallocated at its
+    /// address.
     /// </summary>
-    internal bool IsChildOfActiveUiRoot(nint root, UiControlNode control) =>
-        root != nint.Zero
-        && root == ActiveUiRoot
-        && (control.NativeControlHandle == nint.Zero || _bridge.GetNativeUiChildren(root).Contains(control.NativeControlHandle));
+    internal bool IsChildOfActiveUiRoot(nint root, UiControlNode control, UiControlNode? marker)
+    {
+        if (root == nint.Zero || root != ActiveUiRoot)
+        {
+            return false;
+        }
+
+        nint handle = control.NativeControlHandle;
+        if (handle == nint.Zero)
+        {
+            return true;
+        }
+
+        return _bridge.GetNativeUiChildren(root).Contains(handle)
+            && (marker is not { NativeControlHandle: not 0 } || _bridge.FindNativeUiChild(handle, marker.Id) == marker.NativeControlHandle);
+    }
 
     /// <summary>
     /// Detaches the in-game slot attachments now if the InGameUI pointer changed (rebuilt or gone), so callers between
