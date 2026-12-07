@@ -290,21 +290,21 @@ public sealed class AddressLibraryCatalog
     /// </summary>
     public AddressLibraryDocument? MatchByVerifiedCodeSignatures(Pe32PlusImage image)
     {
-        if (image.ImageBase != 0x140000000UL)
+        if (image.ImageBase != 0x140000000UL || image.TimeDateStamp == 0)
             return null;
 
         // Require all core anchor signatures to match, plus per-build PE TimeDateStamp and
-        // network.app_global_ref RIP-relative target RVA when declared in data/addresses/*.json,
+        // network.app_global_ref RIP-relative target RVA from the same build record,
         // so patched 3.29.3c executables are never misclassified as 3.29.3d (shared .text code).
-        string[] anchors =
+        (string Name, bool Required)[] anchors =
         [
-            "frame.state_stack_pass_a",
-            "frame.state_stack_pass_a_hook",
-            "network.app_global_ref",
-            "ui.control_load",
-            "files.text_stream_open",
-            "allocator.alloc",
-            "runtime.wstring_assign",
+            ("frame.state_stack_pass_a", true),
+            ("frame.state_stack_pass_a_hook", true),
+            ("network.app_global_ref", true),
+            ("ui.control_load", false),
+            ("files.text_stream_open", false),
+            ("allocator.alloc", false),
+            ("runtime.wstring_assign", false),
         ];
 
         foreach (var version in new[] { "3.29.3d", "3.29.3c" })
@@ -312,54 +312,42 @@ public sealed class AddressLibraryCatalog
             if (!_byVersion.TryGetValue(version, out var doc))
                 continue;
 
-            int matched = 0;
-            int required = 0;
-            bool hasAppGlobalRva = false;
+            bool anchorsMatch = true;
             ulong decodedAppGlobalRva = 0;
 
-            foreach (var anchorName in anchors)
+            foreach (var (anchorName, required) in anchors)
             {
                 var sym = doc.Symbols.FirstOrDefault(s => s.Name == anchorName);
                 if (sym?.RvaValue is null || string.IsNullOrWhiteSpace(sym.ExpectedBytes))
-                    continue;
+                {
+                    if (!required)
+                        continue;
+                    anchorsMatch = false;
+                    break;
+                }
 
-                required++;
                 int byteLen = sym.ExpectedBytes.Length / 2;
-                if (!image.TryRvaToFileOffset((uint)sym.RvaValue.Value, byteLen, out int fileOffset))
+                if (!image.TryRvaToFileOffset((uint)sym.RvaValue.Value, byteLen, out int fileOffset)
+                    || !HexParsers.MatchesPattern(image.RawBytes.AsSpan(fileOffset, byteLen), sym.ExpectedBytes))
+                {
+                    anchorsMatch = false;
                     break;
-
-                ReadOnlySpan<byte> slice = image.RawBytes.AsSpan(fileOffset, byteLen);
-                if (!HexParsers.MatchesPattern(slice, sym.ExpectedBytes))
-                    break;
-
-                matched++;
+                }
                 if (anchorName == "network.app_global_ref" && byteLen >= 7)
                 {
-                    int disp32 = BinaryPrimitives.ReadInt32LittleEndian(slice.Slice(3, 4));
+                    int disp32 = BinaryPrimitives.ReadInt32LittleEndian(image.RawBytes.AsSpan(fileOffset + 3, 4));
                     long target = (long)(sym.RvaValue.Value + 7UL) + disp32;
-                    if (target >= 0)
-                    {
+                    if (target > 0)
                         decodedAppGlobalRva = (ulong)target;
-                        hasAppGlobalRva = true;
-                    }
                 }
             }
 
-            if (required < 2 || matched != required)
+            if (!anchorsMatch || decodedAppGlobalRva == 0)
                 continue;
 
-            bool hasBuildDiscriminators = doc.Builds.Any(b => b.PeTimeDateStampValue.HasValue || b.AppGlobalRvaValue.HasValue);
-            if (!hasBuildDiscriminators)
+            if (doc.Builds.Any(build => build.PeTimeDateStampValue == image.TimeDateStamp
+                && build.AppGlobalRvaValue == decodedAppGlobalRva))
                 return doc;
-
-            foreach (var build in doc.Builds)
-            {
-                if (build.PeTimeDateStampValue is { } expTs && image.TimeDateStamp != expTs)
-                    continue;
-                if (build.AppGlobalRvaValue is { } expApp && (!hasAppGlobalRva || decodedAppGlobalRva != expApp))
-                    continue;
-                return doc;
-            }
         }
 
         return null;

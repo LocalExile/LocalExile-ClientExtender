@@ -117,6 +117,41 @@ public sealed class AddressLibraryTests
         Assert.Equal(expectedVersion, matched?.GameVersion);
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("0x6af26d5e", null)]
+    [InlineData(null, "0x45d6fe8")]
+    public void LegacyBuildRecords_OnlyMatchByExactHash(string? timestamp, string? appGlobalRva)
+    {
+        var catalog = AddressLibraryCatalog.LoadFromDirectory(AddressLibraryCatalog.LocateDefaultDirectory()!);
+        var doc = catalog.GetByGameVersion("3.29.3d")!;
+        string stockSha = Assert.Single(doc.Builds).ExecutableSha256;
+        doc.Builds[0] = new ClientBuildRecord
+        {
+            ExecutableSha256 = stockSha,
+            PeTimeDateStamp = timestamp,
+            AppGlobalRva = appGlobalRva,
+        };
+
+        var image = Pe32PlusImage.Parse(BuildSparseAnchorPe(doc, 0x6af26d5eu, 0x45d6fe8UL));
+        Assert.Null(catalog.MatchByVerifiedCodeSignatures(image));
+        Assert.Same(doc, catalog.MatchExecutableSha256(stockSha)?.Document);
+    }
+
+    [Theory]
+    [InlineData("frame.state_stack_pass_a")]
+    [InlineData("frame.state_stack_pass_a_hook")]
+    [InlineData("network.app_global_ref")]
+    public void SignatureMatch_RequiresEachCoreAnchor(string missingAnchor)
+    {
+        var catalog = AddressLibraryCatalog.LoadFromDirectory(AddressLibraryCatalog.LocateDefaultDirectory()!);
+        var doc = catalog.GetByGameVersion("3.29.3d")!;
+        var image = Pe32PlusImage.Parse(BuildSparseAnchorPe(doc, 0x6af26d5eu, 0x45d6fe8UL));
+        Assert.Equal(1, doc.Symbols.RemoveAll(s => s.Name == missingAnchor));
+
+        Assert.Null(catalog.MatchByVerifiedCodeSignatures(image));
+    }
+
     private static byte[] BuildSparseAnchorPe(AddressLibraryDocument doc3d, uint timeDateStamp, ulong appGlobalTargetRva)
     {
         string[] anchorNames =

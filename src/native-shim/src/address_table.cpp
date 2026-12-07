@@ -1800,7 +1800,7 @@ nm_build_id_t identify_build_by_signature(
             if (b.pe_time_date_stamp != pe_time_date_stamp) {
                 continue;
             }
-            if (b.app_global_rva != 0ull && app_global_rva != b.app_global_rva) {
+            if (app_global_rva == 0ull || app_global_rva != b.app_global_rva) {
                 set_src("signature-timestamp-mismatch");
                 return NM_BUILD_UNKNOWN;
             }

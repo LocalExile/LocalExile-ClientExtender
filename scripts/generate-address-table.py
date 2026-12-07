@@ -329,7 +329,7 @@ def generate_cpp(doc_3d: dict[str, Any], doc_c: dict[str, Any]) -> str:
         "            if (b.pe_time_date_stamp != pe_time_date_stamp) {",
         "                continue;",
         "            }",
-        "            if (b.app_global_rva != 0ull && app_global_rva != b.app_global_rva) {",
+        "            if (app_global_rva == 0ull || app_global_rva != b.app_global_rva) {",
         '                set_src("signature-timestamp-mismatch");',
         "                return NM_BUILD_UNKNOWN;",
         "            }",
