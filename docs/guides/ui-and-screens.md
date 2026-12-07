@@ -300,7 +300,7 @@ Multiple mods can attach buttons, panels, and toggles to the same stock PoE scre
 | `MapTabBar` | Active `MapStashPage` toolbar | Visible when a Map stash tab is selected |
 | `BlightTabBar` | Active `BlightStashPage` toolbar | Visible when a Blight stash tab is selected |
 | `PassiveTreeHeader` | `PassiveShellPC` header toolbar | Visible while passive tree is open |
-| `HudTopRight` | Top-right HUD overlay anchor | Auto-shifts left when right side panel or minimap is visible; also anchors `IToastService` |
+| `HudTopRight` | Top-right HUD overlay anchor | Auto-shifts left when right side panel or minimap is visible, placed via centre-offset `SlotFlowLayoutEngine.HudOffset` (`1.6.0`, `PR #15`) so 16:9 HUD widgets stay on-screen; also anchors `IToastService` |
 | `LeagueCardModes` | Mode checkbox `StackLayout` inside each `0xdc35` `LeagueCard` on `LeagueOverlay` | Auto-reinjected on every `LeagueOverlay::Fill`, equalizing widths with HC/SSF/Ruthless inside the `500×905` card budget |
 | `CreateCharacterBar` | Bottom bar on `CreateCharacterState` | Visible when `LeagueOverlay` is closed or skipped |
 
@@ -339,13 +339,13 @@ context.Game.Screens.ActiveStashTabChanged += ev =>
 };
 ```
 
-> **Lifecycle Safety:** `ScreensService.SyncSlotAttachments` destroys old native controls cleanly on same-zone panel close or parent switch (`destroyNative: true`) while avoiding double-free on `InGameState::Leave` / `CreateCharacterState::Leave` (`destroyNative: false`). For raw custom parenting outside the 9 slots, `AttachToControl` provides a managed escape hatch.
+> **Lifecycle Safety:** `ScreensService.SyncInGameUiHandle()` runs ahead of `PreGameScreenChanged`, `SyncSlotAttachments`, `AttachToControl`, and `Tick()` so pre-`Tick()` callbacks (e.g., `ItemFilterLoaded`) never double-mount onto a live `InGameUI` or double-free stale controls across zone transitions (`InGameState::Leave` / `CreateCharacterState::Leave`, `destroyNative: false`), while same-zone panel closes or parent switches destroy old native controls cleanly (`destroyNative: true`). For raw custom parenting outside the 9 slots, `AttachToControl` provides a managed escape hatch.
 
 ---
 
 ## 5. Queued HUD Toasts (`IToastService`)
 
-`context.Game.Toasts` renders non-blocking, auto-dismissing notifications anchored to `ScreenSlot.HudTopRight` with severity styling (`Info`, `Success`, `Warning`, `Error`), opaque background/border colors, click-to-dismiss, zero empty-state height reservation (`1.6.0`), FIFO queuing, configurable `MaxVisibleToasts` and `DefaultDuration`, and per-mod `Clear()` scoping:
+`context.Game.Toasts` renders non-blocking, auto-dismissing notifications anchored to `ScreenSlot.HudTopRight` (or mounted directly onto `ActiveUiRoot` when pre-game, with `IsChildOfActiveUiRoot` ABA protection) with centre-offset `88px` card stacking (`94px` stride), omitted root `id` (safe against duplicate-ID collisions), severity styling (`Info`, `Success`, `Warning`, `Error`), opaque `argb(...)` background/border colors, click-to-dismiss, in-place height resize, zero empty-state height reservation (`OverlayControl == null`), FIFO queuing with `MaxVisibleToasts` excess requeue + deferred game-thread remount, configurable `DefaultDuration`, and per-mod `Clear()` scoping (`PR #15` + `1.6.0`):
 
 ```csharp
 using LocalExile.Client.Sdk.Engine;

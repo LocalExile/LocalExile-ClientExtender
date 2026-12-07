@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `159`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `161`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -37,6 +37,7 @@
 | [`IDatTableService`](#idattableservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Read-only runtime `.datc64`, `ClientStrings`, and active PoE language service backed by `IFileOverlayService` and the embedded 3.29 table schema. Automatically observes mod-patched tables mounted in `.merged-cache/` or virtual overlays. |
 | [`NullDatTableService`](#nulldattableservice) | `class` | `LocalExile.Client.Sdk.Engine` | No-op fallback `IDatTableService` used only as a default interface fallback. |
 | [`IStockFileProvider`](#istockfileprovider) | `interface` | `LocalExile.Client.Sdk.Engine` | Optional capability interface implemented by `IFileOverlayService` providers that can read un-overlaid stock files from the running 3.29 client's GGPK/bundle archive. |
+| [`IGameDataDecompressor`](#igamedatadecompressor) | `interface` | `LocalExile.Client.Sdk.Engine` | Optional capability interface implemented by `IFileOverlayService` providers that can decompress Oodle-compressed game data (for example bundle chunks) with the running client's own decoder, so mods can read game data without raw memory access. Prefer the `FileOverlayServiceExtensions` helpers, which validate arguments and report availability. |
 | [`FileOverlayServiceExtensions`](#fileoverlayserviceextensions) | `class` | `LocalExile.Client.Sdk.Engine` | SDK `0.2.0` extension helpers for `IFileOverlayService`. |
 | [`FileOverlaySourceKind`](#fileoverlaysourcekind) | `enum` | `LocalExile.Client.Sdk.Engine` | Identifies the backing source of a registered file overlay. |
 | [`FileOverlayEntry`](#fileoverlayentry) | `record` | `LocalExile.Client.Sdk.Engine` | Describes a registered file overlay entry. |
@@ -166,6 +167,7 @@
 | [`EnvelopeChunkReassembler`](#envelopechunkreassembler) | `class` | `LocalExile.Client.Sdk.Protocol` | Thread-safe, memory-bounded reassembler for `NMCK` v1 chunked `ModEnvelope` frames. Also accepts unchunked `NMOD` frames directly for seamless backward compatibility. |
 | [`RpcRequestEnvelope`](#rpcrequestenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Wire payload envelope for correlated RPC requests sent by `RequestAsync<TReq,TResp>` (SDK 1.6.0+). |
 | [`RpcResponseEnvelope`](#rpcresponseenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Wire payload envelope for correlated RPC responses matching `RpcRequestEnvelope` (SDK 1.6.0+). |
+| [`HookOriginal`](#hookoriginal) | `class` | `LocalExile.Client.Sdk.Raw` | Stable native storage for a raw hook's original-function pointer (inline trampoline or previous vtable entry). |
 | [`HookType`](#hooktype) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies the native hook installation mechanism. |
 | [`HookPhase`](#hookphase) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies when a chained hook callback executes relative to the original target function. |
 | [`HookContext`](#hookcontext) | `class` | `LocalExile.Client.Sdk.Raw` | Shared register/argument context passed to managed pre/post hook-chain callbacks (`nm_hook_context_t`). |
@@ -863,6 +865,30 @@ public interface IStockFileProvider
 
 ---
 
+### `IGameDataDecompressor`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/FileOverlayExtensions.cs`
+
+Optional capability interface implemented by `IFileOverlayService` providers that can decompress Oodle-compressed game data (for example bundle chunks) with the running client's own decoder, so mods can read game data without raw memory access. Prefer the `FileOverlayServiceExtensions` helpers, which validate arguments and report availability.
+
+```csharp
+public interface IGameDataDecompressor
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool CanDecompressOodle { get; }` | Whether `DecompressOodle` can run (a live, verified client build). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block into exactly `output`.Length bytes. Safe to call from any thread. The game's decoder does not check CRCs: success means the stream was well formed and had the expected size, not that the content is intact; check hashes when that matters. |
+
+---
+
 ### `FileOverlayServiceExtensions`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/FileOverlayExtensions.cs`
@@ -873,10 +899,19 @@ SDK `0.2.0` extension helpers for `IFileOverlayService`.
 public static class FileOverlayServiceExtensions
 ```
 
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxOodleDecompressedSize = 16 * 1024 * 1024` | Largest decompressed (and compressed) size accepted by `DecompressOodle(IFileOverlayService, ReadOnlySpan<byte>, Span<byte>)`: 16 MiB. |
+
 **Methods:**
 
 | Method | Summary |
 |---|---|
+| `public static bool CanDecompressOodle(this IFileOverlayService files)` | Whether `files` can decompress Oodle game data with the running client's decoder. |
+| `public static void DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block (for example a bundle chunk) with the running client's own decoder. Success does not prove the content is intact (no CRC check); check hashes when that matters. |
+| `public static byte[] DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, int decompressedSize)` | Decompresses one Oodle block into a new array of exactly `decompressedSize` bytes. Returns: The decompressed bytes. |
 | `public static byte[]? ReadStockGameFile(this IFileOverlayService files, string virtualPath)` | Reads a stock game file directly from the underlying 3.29 client archive via `IStockFileProvider`. Returns: The stock file bytes, or `null` if absent or unsupported. |
 | `public static void InvalidateCachedAsset(this IFileOverlayService files, string virtualPath)` | Invalidates any cached engine representation of `virtualPath` (for hot-reloading assets). |
 
@@ -4600,6 +4635,40 @@ public sealed record RpcResponseEnvelope(string CorrelationId, bool Succeeded, s
 
 ## Namespace `LocalExile.Client.Sdk.Raw`
 
+### `HookOriginal`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Raw` · **Source:** `LocalExile.Client.Sdk/Raw/HookOriginal.cs`
+
+Stable native storage for a raw hook's original-function pointer (inline trampoline or previous vtable entry).
+
+> Pass it to `IRawMemory.InstallHook(string, nint, HookOriginal, HookType)`, `IRawMemory.InstallHook(nint, string, nint, HookOriginal)`, `IRawMemory.InstallHookAt(nint, string?, nint, HookOriginal)`, or `IRawMemory.InstallVtableHook(nint, uint, nint, HookOriginal)`. The shim writes the original into this slot before the detour goes live, so a game thread that enters the detour while the install call is still running already reads a valid pointer from `Value`. The `out nint` overloads only give that guarantee when the `out` argument is the very field the detour reads; copying it afterwards (`out var t; s_orig = t;`) leaves a window in which the detour calls a null or stale original. Create it once before installing (typically a `static readonly` field) and use one instance per live hook. Reuse an instance only to hook the same target again: a detour of the old hook that runs late would otherwise read the new target's original. The native slot itself is never freed or cleared, so reading `Value` is always safe: after removal or `Dispose` it keeps returning the last original. Each instance therefore costs one pointer-sized native allocation for the life of the process; do not create them per call. The pointer it holds is the shim's per-hook stub, which stays callable while the hook is installed and for at least the shim's retire grace period (50 ms) after the hook is removed; after that the shim may free it. A detour entered just before the removal must therefore call the original within that period: do not block or wait in a detour before calling the original. (A thread preempted for longer than the grace period at that exact moment is not covered; the same retire policy applies to every hook the shim removes.)
+
+```csharp
+public sealed unsafe class HookOriginal: IDisposable
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public HookOriginal()` | Allocates a zeroed, pointer-aligned native slot. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public nint Value { get; }` | The original-function pointer (acquire read), or `0` before the first successful install. It is never reset: after the hook is removed or the slot disposed it still returns the last original. Read it on every detour call rather than caching it. |
+| `public nint SlotAddress { get; }` | Native address of the slot (a `void**`), for detours that read it through an unmanaged pointer. Valid for the life of the process. |
+| `public bool IsDisposed { get; }` | Whether `Dispose` was called. A disposed slot accepts no new installs. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public void Dispose()` | Retires the slot: no further installs are accepted. The native memory is not freed and `Value` keeps its last original, so a detour still running reads a valid slot (see the remarks for how long the original it points to stays callable after removal). It does not remove a hook installed with this slot. Repeated calls do nothing. |
+
+---
+
 ### `HookType`
 
 **Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Raw` · **Source:** `LocalExile.Client.Sdk/Raw/RawMemoryTypes.cs`
@@ -4755,16 +4824,25 @@ public interface IRawMemory
 | `byte[] ReadBytes(nint address, int count)` | Reads `count` raw bytes starting at `address`. |
 | `void WriteBytes(nint address, ReadOnlySpan<byte> data)` | Writes raw bytes starting at `address`. |
 | `IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType = HookType.InlineDetour)` | Installs a byte-verified native hook at `symbolName`, returning a disposable handle that removes the hook when disposed (or when the owning mod unloads). |
-| `IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType, uint vtableSlotIndex)` | Installs a native hook at `symbolName` using an explicit `vtableSlotIndex` when `hookType` is `VtableSlot`. |
-| `IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)` | Installs a raw detour on a vtable slot by vtable address and `slotIndex`. |
+| `IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType, uint vtableSlotIndex)` | Installs a native hook at `symbolName` using an explicit `vtableSlotIndex` when `hookType` is `VtableSlot`. The same race note as `InstallHook(string, nint, out nint, HookType)` applies to `originalTrampoline`. |
+| `IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)` | Installs a raw detour on a vtable slot by vtable address and `slotIndex`. The same race note as `InstallHook(string, nint, out nint, HookType)` applies to `originalSlot`. |
+| `IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType = HookType.InlineDetour)` | Installs a byte-verified native hook at `symbolName` and publishes the original function into `original` before the detour goes live. The detour reads `Value`. |
+| `IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType, uint vtableSlotIndex)` | Installs a native hook at `symbolName` (explicit `vtableSlotIndex` for `VtableSlot`) and publishes the original into `original` before the detour goes live. |
+| `IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, HookOriginal original)` | Installs a raw detour on a vtable slot and publishes the previous entry into `original` before the detour goes live. |
 | `IDisposable InstallHookChain(string symbolName, HookPhase phase, Action<HookContext> callback, int priority = 0)` | Installs a shared multi-mod pre/post hook-chain callback on a verified symbol. |
 | `IDisposable InstallHookChain(nint address, string? expectedBytesHex, HookPhase phase, Action<HookContext> callback, int priority = 0)` | Installs a shared multi-mod pre/post hook-chain callback at an explicit address. |
 | `IDisposable InstallVtableHookChain(nint vtableAddress, uint slotIndex, HookPhase phase, Action<HookContext> callback, int priority = 0)` | Installs a shared multi-mod pre/post hook-chain callback on a vtable slot. |
 | `nint Call(string symbolName, params nint[] args)` | Invokes a native Win64 function at `symbolName` inside the shim's SEH/C++ exception wall. Returns: The raw 64-bit return register value. |
 | `NativeCallResult CallEx(string symbolName, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false)` | Invokes a native Win64 function at `symbolName` with up to 8 mixed integer/float arguments inside the SEH/C++ exception wall. |
 | `NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false)` | Invokes a native Win64 function at `targetAddress` with up to 8 mixed integer/float arguments inside the SEH/C++ exception wall. |
-| `nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500)` | Allocates memory through Path of Exile's native Win64 game allocator (`nm_game_alloc`) with its 16-byte prefix header (SDK 1.6.0+). Returns: Allocated payload pointer, or `Zero` on failure. |
-| `void GameFree(nint ptr, nuint alignment = 16)` | Releases a pointer previously allocated via `GameAlloc` (`nm_game_free`) (SDK 1.6.0+). |
-| `IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)` | Installs a byte-verified inline detour at an explicit runtime address (SDK 1.6.0+). Disposing the returned handle removes the hook (also removed automatically on mod unload). |
+| `nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500)` | Allocates `size` bytes through Path of Exile's native Win64 game allocator (`nm_game_alloc`) with its 16-byte prefix header (SDK 1.6.0+), so the game can later free or resize the block itself. Blocks are not freed automatically when the mod unloads. Returns: Allocated payload pointer, or `Zero` on failure. |
+| `void GameFree(nint ptr, nuint alignment = 16)` | Releases a pointer previously allocated via `GameAlloc` (or one the game allocated) (`nm_game_free`) (SDK 1.6.0+). Passing a different alignment than the block was allocated with throws instead of freeing. Freeing `Zero` is a no-op. |
+| `IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)` | Installs a byte-verified inline detour at an explicit runtime address (SDK 1.6.0+). Disposing the returned handle removes the hook (also removed automatically on mod unload). The same race note as `InstallHook(string, nint, out nint, HookType)` applies to `originalTrampoline`. |
+| `IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, HookOriginal original)` | Installs a byte-verified inline detour at an explicit runtime `address` and publishes the trampoline into `original` before the detour goes live (SDK 1.6.0+). |
+| `IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, out nint originalTrampoline)` | Installs a raw inline detour at any `address` after checking the bytes there against `expectedBytesHex` (hex pairs, `??` wildcards), so code outside the Address Library can be hooked. The same race note as `InstallHook(string, nint, out nint, HookType)` applies to `originalTrampoline`. |
+| `IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, HookOriginal original)` | Installs a raw inline detour at any `address` after checking `expectedBytesHex` and publishes the trampoline into `original` before the detour goes live. |
+| `IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16)` | Finds byte `pattern` (hex pairs, `??` wildcards, spaces optional) in the game executable's code sections. Code under an installed inline hook (from any mod) is matched as it was before the hook patched it. Each section is scanned separately, so a match spanning two sections is not found. Returns: Matching addresses in ascending order. |
+| `nint DeclareSymbol(string name, ulong rva, string expectedBytesHex)` | Declares a mod-owned symbol at executable-relative `rva` after checking its bytes, so it can be used by name with `GetAddress`, `InstallHook`, `InstallHookChain`, `Call` and `CallEx` like an Address Library symbol. Declared symbols are private to the declaring mod and cannot shadow Address Library names. Returns: The resolved runtime address. |
+| `nint DeclareSymbolByPattern(string name, string pattern, int offset = 0)` | Declares a mod-owned symbol found by a byte `pattern` that must match exactly once in the executable's code; the symbol is the match plus `offset`. Survives client builds that move code without changing it. Returns: The resolved runtime address. |
 
 ---
