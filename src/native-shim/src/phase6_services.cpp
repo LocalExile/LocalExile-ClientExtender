@@ -66,13 +66,14 @@ static_assert(sizeof(nm_item_filter_entry_t) == 400u, "nm_item_filter_entry_t mu
 static_assert(offsetof(nm_item_filter_entry_t, name) == 0x10u, "filter_entry.name at +0x10");
 static_assert(offsetof(nm_item_filter_entry_t, path) == 0x90u, "filter_entry.path at +0x90");
 
-static_assert(sizeof(nm_abi_table_t) == 1792u, "nm_abi_table_t must be 1792 bytes (8 + 223*8)");
+static_assert(sizeof(nm_abi_table_t) == 1800u, "nm_abi_table_t must be 1800 bytes (8 + 224*8)");
 static_assert(offsetof(nm_abi_table_t, item_get_details) == 8u + 201u * 8u, "Stage 2 Batch 1 starts at slot 201");
 static_assert(offsetof(nm_abi_table_t, world_list_entity_buffs) == 8u + 204u * 8u, "Stage 2 Batch 2 starts at slot 204");
 static_assert(offsetof(nm_abi_table_t, world_get_player_identity) == 8u + 206u * 8u, "Stage 2 Batch 3 starts at slot 206");
 static_assert(offsetof(nm_abi_table_t, world_get_terrain_info) == 8u + 211u * 8u, "Stage 2 Batch 4 starts at slot 211");
 static_assert(offsetof(nm_abi_table_t, screens_get_p2_panels) == 8u + 220u * 8u, "Stage 2 Batch 5 starts at slot 220");
-static_assert(offsetof(nm_abi_table_t, net_unregister_packet_observer) == 8u + 222u * 8u, "ABI 0.9.0 ends at slot 222");
+static_assert(offsetof(nm_abi_table_t, net_unregister_packet_observer) == 8u + 222u * 8u, "Stage 2 Batch 5 ends at slot 222");
+static_assert(offsetof(nm_abi_table_t, files_oodle_decompress) == 8u + 223u * 8u, "ABI 0.9.0 ends at slot 223 (Oodle decompress)");
 
 static_assert(sizeof(nm_item_details_t) == 320u, "nm_item_details_t must be 320 bytes");
 static_assert(offsetof(nm_item_details_t, item_name) == 0x90u, "item_details.item_name at +0x90");

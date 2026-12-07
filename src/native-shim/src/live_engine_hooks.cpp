@@ -13,7 +13,9 @@
 #include "readable_cache.hpp"
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -161,18 +163,18 @@ using TbKeyDownFn         = void(NM_CALL*)(void* textbox, void* input_event);
 std::atomic<OverlayAndChannels*> g_live_overlay{nullptr};
 std::atomic<GameAllocator*>      g_live_alloc{nullptr};
 std::atomic<HashToWStringViewFn> g_hash_to_wv{nullptr};
-std::atomic<FsExistsFn>          g_orig_fs_exists{nullptr};
-std::atomic<FsSizeFn>            g_orig_fs_size{nullptr};
-std::atomic<FsReadRangeFn>       g_orig_fs_read_range{nullptr};
-std::atomic<FsReadWholeFn>       g_orig_fs_read_whole{nullptr};
-std::atomic<FsReadWholeFn>       g_orig_fs_read_v5{nullptr};
-std::atomic<UiControlLoadFn>     g_orig_ui_control_load{nullptr};
-std::atomic<ChatListenerFn>      g_orig_chat_listener{nullptr};
-std::atomic<RulesetS2cFilterFn>  g_orig_ruleset_s2c{nullptr};
-std::atomic<MessagePumpFn>       g_orig_message_pump{nullptr};
+HookOriginal<FsExistsFn>         g_orig_fs_exists;
+HookOriginal<FsSizeFn>           g_orig_fs_size;
+HookOriginal<FsReadRangeFn>      g_orig_fs_read_range;
+HookOriginal<FsReadWholeFn>      g_orig_fs_read_whole;
+HookOriginal<FsReadWholeFn>      g_orig_fs_read_v5;
+HookOriginal<UiControlLoadFn>    g_orig_ui_control_load;
+HookOriginal<ChatListenerFn>     g_orig_chat_listener;
+HookOriginal<RulesetS2cFilterFn> g_orig_ruleset_s2c;
+HookOriginal<MessagePumpFn>      g_orig_message_pump;
 std::atomic<RegisterGroupFn>     g_register_handler_group{nullptr};
-std::atomic<TbTextChangedFn>     g_orig_tb_text_changed{nullptr};
-std::atomic<TbKeyDownFn>         g_orig_tb_key_down{nullptr};
+HookOriginal<TbTextChangedFn>    g_orig_tb_text_changed;
+HookOriginal<TbKeyDownFn>        g_orig_tb_key_down;
 std::atomic<void*>               g_last_registered_pump{nullptr};
 std::mutex                       g_pumps_mutex;
 std::unordered_set<void*>        g_registered_pumps;
@@ -382,7 +384,7 @@ bool resolve_hash_if_overlay_candidate(
 // --- Route A FileSystem Detours ---
 
 uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
-    auto orig = g_orig_fs_exists.load(std::memory_order_acquire);
+    auto orig = g_orig_fs_exists.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path && path->ptr && path->len > 0 && path->len < 4096) {
         auto idx_guard = ov->acquire_index();
@@ -417,7 +419,7 @@ uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
 }
 
 uint64_t NM_CALL detour_fs_size(void* fs, const uint64_t* path_hash) {
-    auto orig = g_orig_fs_size.load(std::memory_order_acquire);
+    auto orig = g_orig_fs_size.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path_hash) {
         auto idx_guard = ov->acquire_index();
@@ -446,7 +448,7 @@ uint64_t NM_CALL detour_fs_read_range(
     uint64_t        offset,
     uint64_t        count,
     void*           dst_buf) {
-    auto orig = g_orig_fs_read_range.load(std::memory_order_acquire);
+    auto orig = g_orig_fs_read_range.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path_hash) {
         auto idx_guard = ov->acquire_index();
@@ -520,11 +522,11 @@ FsReadResult* serve_whole_file_common(
 }
 
 FsReadResult* NM_CALL detour_fs_read_whole(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_whole", g_orig_fs_read_whole.load(std::memory_order_acquire), fs, out, path_hash);
+    return serve_whole_file_common("read_whole", g_orig_fs_read_whole.load(), fs, out, path_hash);
 }
 
 FsReadResult* NM_CALL detour_fs_read_v5(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_v5", g_orig_fs_read_v5.load(std::memory_order_acquire), fs, out, path_hash);
+    return serve_whole_file_common("read_v5", g_orig_fs_read_v5.load(), fs, out, path_hash);
 }
 
 // --- UI Control::Load Root Observer Detour ---
@@ -558,7 +560,7 @@ void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
             }
         }
     }
-    auto orig = g_orig_ui_control_load.load(std::memory_order_acquire);
+    auto orig = g_orig_ui_control_load.load();
     if (orig) {
         orig(control, wstring_path);
     }
@@ -582,7 +584,7 @@ void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
             }
         }
     }
-    auto orig = g_orig_chat_listener.load(std::memory_order_acquire);
+    auto orig = g_orig_chat_listener.load();
     if (orig) {
         orig(panel, message);
     }
@@ -659,7 +661,7 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
         snap_ok = (ring_begin0 != nullptr && ring_end0 > ring_begin0);
     }
 
-    auto orig = g_orig_message_pump.load(std::memory_order_acquire);
+    auto orig = g_orig_message_pump.load();
     const uint8_t ret = orig ? orig(pump, stream) : 0u;
 
     if (ret != 0u && snap_ok && stream && ptr_readable_cached(stream, 0x2A8u)) {
@@ -711,7 +713,7 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
             }
         }
     }
-    auto orig = g_orig_ruleset_s2c.load(std::memory_order_acquire);
+    auto orig = g_orig_ruleset_s2c.load();
     return orig ? orig(client, msg_ptr_ptr) : 0;
 }
 
@@ -754,7 +756,7 @@ void*                                                           g_ui_windows_roo
 std::unordered_map<UiWindowCacheKey, void*, UiWindowCacheKeyHash> g_ui_loaded_windows;
 
 void NM_CALL detour_tb_text_changed(void* textbox) {
-    auto orig = g_orig_tb_text_changed.load(std::memory_order_acquire);
+    auto orig = g_orig_tb_text_changed.load();
     if (orig) {
         orig(textbox);
     }
@@ -782,7 +784,7 @@ void NM_CALL detour_tb_text_changed(void* textbox) {
 }
 
 void NM_CALL detour_tb_key_down(void* textbox, void* input_event) {
-    auto orig = g_orig_tb_key_down.load(std::memory_order_acquire);
+    auto orig = g_orig_tb_key_down.load();
     if (orig) {
         orig(textbox, input_event);
     }
@@ -1333,18 +1335,16 @@ void LiveEngineHooks::install_live_hooks(
         }
     }
 
-    auto arm_hook = [&](const char* sym_name, void* detour, auto& orig_atomic) -> bool {
+    auto arm_hook = [&](const char* sym_name, void* detour, auto& orig_slot) -> bool {
         const EmbeddedSymbol* sym = find_symbol(build_id, sym_name);
         if (!sym || sym->rva == 0) return false;
         const uint64_t addr = image_base + sym->rva;
         if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), 24)) return false;
 
-        void* tramp = nullptr;
         nm_hook_handle_t handle = NM_HOOK_INVALID;
-        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, &tramp, &handle);
-        if (st == NM_OK && tramp != nullptr && handle != NM_HOOK_INVALID) {
-            using FnT = std::remove_reference_t<decltype(orig_atomic.load())>;
-            orig_atomic.store(reinterpret_cast<FnT>(tramp), std::memory_order_release);
+        // The detour reads orig_slot; the engine stores the trampoline there before the hook goes live.
+        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle);
+        if (st == NM_OK && orig_slot.load() != nullptr && handle != NM_HOOK_INVALID) {
             installed_handles_.push_back(handle);
             return true;
         }
@@ -1419,18 +1419,18 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
     g_live_overlay.store(nullptr, std::memory_order_release);
     g_live_alloc.store(nullptr, std::memory_order_release);
     g_hash_to_wv.store(nullptr, std::memory_order_release);
-    g_orig_fs_exists.store(nullptr, std::memory_order_release);
-    g_orig_fs_size.store(nullptr, std::memory_order_release);
-    g_orig_fs_read_range.store(nullptr, std::memory_order_release);
-    g_orig_fs_read_whole.store(nullptr, std::memory_order_release);
-    g_orig_fs_read_v5.store(nullptr, std::memory_order_release);
-    g_orig_ui_control_load.store(nullptr, std::memory_order_release);
-    g_orig_chat_listener.store(nullptr, std::memory_order_release);
-    g_orig_ruleset_s2c.store(nullptr, std::memory_order_release);
-    g_orig_message_pump.store(nullptr, std::memory_order_release);
+    g_orig_fs_exists.reset();
+    g_orig_fs_size.reset();
+    g_orig_fs_read_range.reset();
+    g_orig_fs_read_whole.reset();
+    g_orig_fs_read_v5.reset();
+    g_orig_ui_control_load.reset();
+    g_orig_chat_listener.reset();
+    g_orig_ruleset_s2c.reset();
+    g_orig_message_pump.reset();
     g_register_handler_group.store(nullptr, std::memory_order_release);
-    g_orig_tb_text_changed.store(nullptr, std::memory_order_release);
-    g_orig_tb_key_down.store(nullptr, std::memory_order_release);
+    g_orig_tb_text_changed.reset();
+    g_orig_tb_key_down.reset();
     g_last_registered_pump.store(nullptr, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_pumps_mutex);
@@ -1593,7 +1593,7 @@ nm_status_t LiveEngineHooks::files_read_stock(
     const std::string norm = OverlayAndChannels::normalize_virtual_path(virtual_path_utf8);
     if (norm.empty()) return NM_ERR_INVALID_ARG;
 
-    auto orig_read = g_orig_fs_read_whole.load(std::memory_order_acquire);
+    auto orig_read = g_orig_fs_read_whole.load();
     const uint64_t read_addr = orig_read
                                    ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(orig_read))
                                    : (image_base_ + sym_read->rva);
@@ -1688,6 +1688,151 @@ nm_status_t LiveEngineHooks::files_read_stock(
 #else
     (void)overlay;
     (void)allocator;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+namespace {
+
+constexpr size_t kOodleScratchBytes = 4u * 1024u * 1024u;
+constexpr size_t kOodleMaxIdleScratch = 4;
+// Kraken-family decoders may write up to 64 bytes past rawLen; the decoder writes into a
+// padded native buffer and only raw_len bytes reach the caller.
+constexpr size_t kOodleOutputSlack = 64;
+std::mutex                              g_oodle_scratch_mutex;
+std::vector<std::unique_ptr<uint8_t[]>> g_oodle_scratch_pool; // idle buffers, at most kOodleMaxIdleScratch
+std::atomic<bool>                       g_oodle_faulted{false}; // a decoder fault disables the API for the process
+
+class OodleScratchLease {
+public:
+    OodleScratchLease() {
+        {
+            std::lock_guard<std::mutex> lock(g_oodle_scratch_mutex);
+            if (!g_oodle_scratch_pool.empty()) {
+                buf_ = std::move(g_oodle_scratch_pool.back());
+                g_oodle_scratch_pool.pop_back();
+            }
+        }
+        if (!buf_) buf_.reset(new (std::nothrow) uint8_t[kOodleScratchBytes]);
+    }
+    ~OodleScratchLease() {
+        if (!buf_) return;
+        try {
+            std::lock_guard<std::mutex> lock(g_oodle_scratch_mutex);
+            if (g_oodle_scratch_pool.size() < kOodleMaxIdleScratch) g_oodle_scratch_pool.push_back(std::move(buf_));
+        } catch (...) {
+            // Never terminate the client over a pool; buf_ is freed instead.
+        }
+    }
+    OodleScratchLease(const OodleScratchLease&) = delete;
+    OodleScratchLease& operator=(const OodleScratchLease&) = delete;
+    uint8_t* get() const noexcept { return buf_.get(); }
+
+private:
+    std::unique_ptr<uint8_t[]> buf_;
+};
+
+nm_status_t validate_oodle_args(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    const uint8_t* out_raw,
+    size_t         raw_len) {
+    if (!compressed || !out_raw || compressed_len == 0 || raw_len == 0) return NM_ERR_INVALID_ARG;
+    if (compressed_len > NM_OODLE_MAX_DECOMPRESSED_BYTES || raw_len > NM_OODLE_MAX_DECOMPRESSED_BYTES) {
+        return NM_ERR_PAYLOAD_TOO_LARGE;
+    }
+    return NM_OK;
+}
+
+} // namespace
+
+nm_status_t oodle_decompress_guarded(
+    uint64_t       decoder_address,
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    const nm_status_t arg_st = validate_oodle_args(compressed, compressed_len, out_raw, raw_len);
+    if (arg_st != NM_OK) return arg_st;
+    if (decoder_address == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+
+    // Decoder scratch handed to the game's decoder (it works per 256 KiB block, so this
+    // does not grow with raw_len). Borrowed from a pool so concurrent callers never share one.
+    OodleScratchLease scratch;
+    if (!scratch.get()) return NM_ERR_ALLOC_FAILED;
+    std::unique_ptr<uint8_t[]> padded(new (std::nothrow) uint8_t[raw_len + kOodleOutputSlack]);
+    if (!padded) return NM_ERR_ALLOC_FAILED;
+
+    struct OodleCtx {
+        uint64_t       fn_addr;
+        const uint8_t* src;
+        int64_t        src_len;
+        uint8_t*       dst;
+        int64_t        dst_len;
+        uint8_t*       mem;
+        int64_t        mem_len;
+    } ctx{decoder_address, compressed, static_cast<int64_t>(compressed_len), padded.get(),
+          static_cast<int64_t>(raw_len), scratch.get(), static_cast<int64_t>(kOodleScratchBytes)};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<OodleCtx*>(raw);
+        // OodleLZ_Decompress(compBuf, compLen, rawBuf, rawLen, fuzzSafe, checkCRC, verbosity,
+        //                    decBufBase, decBufSize, fpCallback, callbackUserData,
+        //                    decoderMemory, decoderMemorySize, threadPhase)
+        using OodleFn = int64_t(NM_CALL*)(const void*, int64_t, void*, int64_t, int32_t, int32_t, int32_t,
+                                          void*, int64_t, void*, void*, void*, int64_t, int32_t);
+        return reinterpret_cast<OodleFn>(static_cast<uintptr_t>(c->fn_addr))(
+            c->src, c->src_len, c->dst, c->dst_len, 1 /*fuzz safe*/, 0, 0,
+            nullptr, 0, nullptr, nullptr, c->mem, c->mem_len, 3 /*all thread phases*/);
+    };
+
+    int64_t written = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &written, &ex);
+    if (st != NM_OK) {
+        logger_logf("WARN", "[FILES] oodle_decompress faulted (0x%08X at 0x%llx): %s",
+                    ex.exception_code, static_cast<unsigned long long>(ex.exception_address), ex.message);
+        return st;
+    }
+    if (written != static_cast<int64_t>(raw_len)) return NM_ERR_INVALID_DATA;
+    std::memcpy(out_raw, padded.get(), raw_len);
+    return NM_OK;
+}
+
+nm_status_t oodle_decompress_latched(
+    uint64_t       decoder_address,
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    // The decoder runs fuzz-safe, so a fault means it is not what we verified: stop using it.
+    if (g_oodle_faulted.load(std::memory_order_acquire)) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const nm_status_t st = oodle_decompress_guarded(decoder_address, compressed, compressed_len, out_raw, raw_len);
+    if (st == NM_ERR_GAME_EXCEPTION) g_oodle_faulted.store(true, std::memory_order_release);
+    return st;
+}
+
+void oodle_reset_fault_latch_for_tests() noexcept {
+    g_oodle_faulted.store(false, std::memory_order_release);
+}
+
+nm_status_t LiveEngineHooks::files_oodle_decompress(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len) {
+    const nm_status_t arg_st = validate_oodle_args(compressed, compressed_len, out_raw, raw_len);
+    if (arg_st != NM_OK) return arg_st;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const EmbeddedSymbol* sym = find_symbol(build_id_, "files.oodle_decompress");
+    if (!sym || sym->rva == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    const uint64_t addr = image_base_ + sym->rva;
+    if (sym->expected_bytes_hex && verify_memory_bytes(addr, sym->expected_bytes_hex) != NM_OK) {
+        return NM_ERR_BYTE_MISMATCH;
+    }
+    return oodle_decompress_latched(addr, compressed, compressed_len, out_raw, raw_len);
+#else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }
@@ -2635,15 +2780,14 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         if (g_tb_changed_vt_hook == NM_HOOK_INVALID) {
-            void* orig = nullptr;
+            // The detour reads g_orig_tb_text_changed; the engine stores the original there before the hook goes live.
             const nm_status_t hst = hooks_->install_vtable(
                 reinterpret_cast<void*>(static_cast<uintptr_t>(image_base_ + sym_vt->rva)),
                 129u,
                 reinterpret_cast<void*>(&detour_tb_text_changed),
-                &orig,
+                g_orig_tb_text_changed.slot(),
                 &g_tb_changed_vt_hook);
             if (hst != NM_OK) return hst;
-            g_orig_tb_text_changed.store(reinterpret_cast<TbTextChangedFn>(orig), std::memory_order_release);
         }
 
         auto it = g_ui_tb_changed_slots.find(textbox_control);
@@ -2686,15 +2830,14 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         if (g_tb_submitted_vt_hook == NM_HOOK_INVALID) {
-            void* orig = nullptr;
+            // The detour reads g_orig_tb_key_down; the engine stores the original there before the hook goes live.
             const nm_status_t hst = hooks_->install_vtable(
                 reinterpret_cast<void*>(static_cast<uintptr_t>(image_base_ + sym_vt->rva)),
                 72u,
                 reinterpret_cast<void*>(&detour_tb_key_down),
-                &orig,
+                g_orig_tb_key_down.slot(),
                 &g_tb_submitted_vt_hook);
             if (hst != NM_OK) return hst;
-            g_orig_tb_key_down.store(reinterpret_cast<TbKeyDownFn>(orig), std::memory_order_release);
         }
 
         auto it = g_ui_tb_submitted_slots.find(textbox_control);

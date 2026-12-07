@@ -89,8 +89,12 @@ typedef enum nm_status_t {
     NM_ERR_NOT_SUPPORTED_ON_PLATFORM = -14,
     NM_ERR_PAYLOAD_TOO_LARGE        = -15,
     NM_ERR_ALREADY_EXISTS           = -16,
-    NM_ERR_NOT_FOUND                = -17
+    NM_ERR_NOT_FOUND                = -17,
+    NM_ERR_INVALID_DATA             = -18
 } nm_status_t;
+
+/* Largest output nm_files_oodle_decompress accepts (also the compressed-input cap). */
+#define NM_OODLE_MAX_DECOMPRESSED_BYTES  (16u * 1024u * 1024u)
 
 /* Host runtime feature / state flags. */
 typedef enum nm_host_flags_t {
@@ -1341,6 +1345,7 @@ typedef struct nm_abi_table_t {
     nm_status_t (NM_CALL *verify_bytes)(uint64_t address, const char* expected_bytes_hex);
 
     /* Hook engine (byte-verified inline detour & vtable swap) (4) */
+    /* out_trampoline / out_original_fn is written before the detour can run; see nm_install_inline_hook below. */
     nm_status_t (NM_CALL *install_inline_hook)(
         const char*       symbol_name,
         void*             detour_fn,
@@ -2153,6 +2158,13 @@ typedef struct nm_abi_table_t {
         void*                         user_data,
         uint64_t*                     out_token);
     nm_status_t (NM_CALL *net_unregister_packet_observer)(uint64_t token);
+
+    /* ABI 0.9.0: Game data decompression (1; slot 223) */
+    nm_status_t (NM_CALL *files_oodle_decompress)(
+        const uint8_t* compressed,
+        size_t         compressed_len,
+        uint8_t*       out_raw,
+        size_t         raw_len);
 } nm_abi_table_t;
 
 /* Exported C ABI functions. */
@@ -2161,7 +2173,14 @@ NM_API nm_status_t NM_CALL nm_get_host_info(nm_host_info_t* out_info);
 NM_API nm_status_t NM_CALL nm_lookup_symbol(const char* name, nm_symbol_info_t* out_symbol);
 NM_API nm_status_t NM_CALL nm_get_symbol_at(uint32_t index, nm_symbol_info_t* out_symbol);
 NM_API nm_status_t NM_CALL nm_verify_bytes(uint64_t address, const char* expected_bytes_hex);
+/* Reads length bytes at address as they were before any installed inline hook patched them
+ * (live bytes elsewhere). Export only, not an ABI table slot: hosts resolve it by name and fall
+ * back to a live read when it is missing. */
+NM_API nm_status_t NM_CALL nm_read_original_code(uint64_t address, void* buffer, size_t length);
 
+/* Raw hooks: *out_trampoline / *out_original_fn is written before the detour becomes reachable, because a game thread
+ * can enter the detour as soon as it is linked, before this call returns. Pass the exact storage your detour reads the
+ * original from (e.g. a global), not a local you copy afterwards. The slot is written only on success. */
 NM_API nm_status_t NM_CALL nm_install_inline_hook(
     const char*       symbol_name,
     void*             detour_fn,
@@ -2977,6 +2996,19 @@ NM_API void NM_CALL nm_dispatch_packet_observed(
     uint32_t       ruleset_id,
     const uint8_t* payload,
     uint32_t       payload_len);
+
+/* ABI 0.9.0: decompresses one Oodle block with the game's own decoder (files.oodle_decompress),
+ * under the exception wall. raw_len is the exact decompressed size (1..NM_OODLE_MAX_DECOMPRESSED_BYTES);
+ * compressed_len is 1..NM_OODLE_MAX_DECOMPRESSED_BYTES. The decoder writes into a padded internal buffer;
+ * only raw_len bytes are copied to out_raw, on success. NM_ERR_INVALID_DATA when the stream is structurally
+ * invalid or does not produce exactly raw_len bytes (no CRC check: success does not prove the content is
+ * intact). NM_ERR_GAME_EXCEPTION when the decoder faults; later calls then return
+ * NM_ERR_NOT_SUPPORTED_ON_PLATFORM. Callable from any thread once initialized. */
+NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
+    const uint8_t* compressed,
+    size_t         compressed_len,
+    uint8_t*       out_raw,
+    size_t         raw_len);
 
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(

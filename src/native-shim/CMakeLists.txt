@@ -194,7 +194,8 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     if(MSVC)
-        target_compile_options(nativemods_shim_tests PRIVATE /W4 /WX /wd4324)
+        # /EHa like LocalExile.ClientHost: the exception wall must be tested under the model it ships with.
+        target_compile_options(nativemods_shim_tests PRIVATE /W4 /WX /wd4324 /EHa)
     else()
         target_compile_options(nativemods_shim_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
