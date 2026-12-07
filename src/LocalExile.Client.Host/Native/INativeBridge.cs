@@ -41,10 +41,13 @@ public interface INativeBridge : IDisposable
     /// <summary>Verifies expected hex bytes (with optional <c>??</c> wildcards) at a runtime address.</summary>
     bool VerifyExpectedBytes(nint address, string expectedBytesHex);
 
-    /// <summary>Installs a byte-verified inline detour at a named symbol.</summary>
+    /// <summary>
+    /// Installs a byte-verified inline detour at a named symbol. Implementations write <paramref name="trampoline"/>
+    /// in place (the caller's storage, e.g. a <c>HookOriginal</c> slot) before the detour goes live.
+    /// </summary>
     ulong InstallInlineHook(string symbolName, nint detourTarget, out nint trampoline);
 
-    /// <summary>Installs a vtable slot hook.</summary>
+    /// <summary>Installs a vtable slot hook; <paramref name="originalSlot"/> is written in place before the hook goes live.</summary>
     ulong InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot);
 
     /// <summary>Installs a pre/post inline hook chain callback on a named verified symbol.</summary>
@@ -64,6 +67,12 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Reads raw bytes from process (or simulated) memory.</summary>
     void ReadMemory(nint address, Span<byte> destination);
+
+    /// <summary>
+    /// Reads code bytes as they were before any installed inline hook patched them; bytes no hook covers are read live.
+    /// Bridges that cannot tell fall back to <see cref="ReadMemory"/>.
+    /// </summary>
+    void ReadOriginalCode(nint address, Span<byte> destination) => ReadMemory(address, destination);
 
     /// <summary>Writes raw bytes to process (or simulated) memory.</summary>
     void WriteMemory(nint address, ReadOnlySpan<byte> data);
@@ -107,6 +116,21 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Reads a file from the underlying game archive (stock fallback when overlays miss).</summary>
     byte[]? ReadStockGameFile(string virtualPath);
+
+    /// <summary>Whether <see cref="DecompressOodle"/> can run (live verified build with the game's decoder).</summary>
+    bool SupportsOodleDecompress => false;
+
+    /// <summary>
+    /// Decompresses one Oodle block with the game's own decoder into exactly <paramref name="output"/>.Length bytes.
+    /// Implementations are the trust boundary: they must reject empty buffers and buffers larger than
+    /// <see cref="NativeShimConstants.OodleMaxDecompressedBytes"/> with <see cref="ArgumentOutOfRangeException"/>.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">A buffer is empty or over the limit.</exception>
+    /// <exception cref="NotSupportedException">The bridge has no game decoder (or it was disabled after a fault).</exception>
+    /// <exception cref="InvalidDataException">The data did not decode to exactly the requested size.</exception>
+    /// <exception cref="InvalidOperationException">The decoder faulted; decompression is disabled from then on.</exception>
+    void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output) =>
+        throw new NotSupportedException("Oodle decompression requires the live native shim.");
 
     /// <summary>Notifies the engine's asset invalidator (<c>0x141010560</c>) that a virtual path changed.</summary>
     void InvalidateCachedAsset(string virtualPath);
@@ -657,7 +681,11 @@ public interface INativeBridge : IDisposable
     void GameFree(nint ptr, nuint alignment = 16) =>
         throw new NotSupportedException("GameFree is not supported by this bridge.");
 
-    /// <summary>Installs a byte-verified inline detour at an explicit runtime address (<c>nm_install_inline_hook_at</c>) (SDK 1.6.0+).</summary>
+    /// <summary>
+    /// Installs a byte-verified inline detour at an explicit runtime address (<c>nm_install_inline_hook_at</c>) (SDK 1.6.0+).
+    /// Implementations write <paramref name="trampoline"/> in place (the caller's storage, e.g. a <c>HookOriginal</c> slot)
+    /// before the detour goes live.
+    /// </summary>
     ulong InstallInlineHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint trampoline)
     {
         trampoline = nint.Zero;
@@ -1177,20 +1205,22 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public ulong InstallInlineHook(string symbolName, nint detourTarget, out nint trampoline)
     {
-        trampoline = nint.Zero;
+        // No pre-zero: a reused slot may still be read by a detour of its previous hook. The shim writes only on success.
         if (_table->InstallInlineHook is null)
         {
             throw new NotSupportedException("Native shim does not expose install_inline_hook.");
         }
 
         byte[] utf8 = ToNullTerminatedUtf8(symbolName);
+
+        // The shim writes the trampoline before the detour goes live, so it goes straight into the caller's variable
+        // (a mod's static field or HookOriginal slot via the out chain): a detour entered at once already finds it there.
         fixed (byte* pName = utf8)
+        fixed (nint* pTramp = &trampoline)
         {
-            void* tramp = null;
             ulong handle = 0;
-            NmStatus status = _table->InstallInlineHook(pName, (void*)detourTarget, &tramp, &handle);
+            NmStatus status = _table->InstallInlineHook(pName, (void*)detourTarget, (void**)pTramp, &handle);
             if (status != NmStatus.Ok) EnsureOk(status, $"InstallInlineHook({symbolName})");
-            trampoline = (nint)tramp;
             return handle;
         }
     }
@@ -1198,18 +1228,20 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public ulong InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)
     {
-        originalSlot = nint.Zero;
+        // No pre-zero, as in InstallInlineHook.
         if (_table->InstallVtableHook is null)
         {
             throw new NotSupportedException("Native shim does not expose install_vtable_hook.");
         }
 
-        void* orig = null;
-        ulong handle = 0;
-        NmStatus status = _table->InstallVtableHook((void*)vtableAddress, slotIndex, (void*)detourTarget, &orig, &handle);
-        if (status != NmStatus.Ok) EnsureOk(status, $"InstallVtableHook(slot={slotIndex})");
-        originalSlot = (nint)orig;
-        return handle;
+        // Written by the shim before the hook goes live, as in InstallInlineHook.
+        fixed (nint* pOrig = &originalSlot)
+        {
+            ulong handle = 0;
+            NmStatus status = _table->InstallVtableHook((void*)vtableAddress, slotIndex, (void*)detourTarget, (void**)pOrig, &handle);
+            if (status != NmStatus.Ok) EnsureOk(status, $"InstallVtableHook(slot={slotIndex})");
+            return handle;
+        }
     }
 
     /// <inheritdoc/>
@@ -1346,6 +1378,41 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
 
         new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
+    }
+
+    // nm_read_original_code is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<ulong, void*, nuint, NmStatus> s_readOriginalCode = ResolveReadOriginalCode();
+
+    private static delegate* unmanaged[Cdecl]<ulong, void*, nuint, NmStatus> ResolveReadOriginalCode() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_read_original_code", out nint export)
+            ? (delegate* unmanaged[Cdecl]<ulong, void*, nuint, NmStatus>)export
+            : null;
+
+    /// <inheritdoc/>
+    public void ReadOriginalCode(nint address, Span<byte> destination)
+    {
+        if (s_readOriginalCode is null)
+        {
+            ReadMemory(address, destination);
+            return;
+        }
+
+        if (address == nint.Zero)
+        {
+            throw new ArgumentException("Cannot read from null address.", nameof(address));
+        }
+
+        if (destination.IsEmpty)
+        {
+            return;
+        }
+
+        fixed (byte* pDest = destination)
+        {
+            NmStatus status = s_readOriginalCode(unchecked((ulong)address), pDest, (nuint)destination.Length);
+            if (status != NmStatus.Ok) EnsureOk(status, $"ReadOriginalCode(0x{(ulong)address:X})");
+        }
     }
 
     /// <inheritdoc/>
@@ -1715,6 +1782,60 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             {
                 _table->FreeFileOverlayBuffer(outData);
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsOodleDecompress =>
+        !_oodleFaulted && _table->FilesOodleDecompress is not null && NativeBuildId is not (NmBuildId.Unknown or NmBuildId.Synthetic);
+
+    // Set once the game's decoder faulted (the native side disables it too).
+    private volatile bool _oodleFaulted;
+
+    /// <inheritdoc/>
+    public void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)
+    {
+        if (compressed.IsEmpty || compressed.Length > NativeShimConstants.OodleMaxDecompressedBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(compressed), compressed.Length, $"Compressed size must be 1..{NativeShimConstants.OodleMaxDecompressedBytes} bytes.");
+        }
+
+        if (output.IsEmpty || output.Length > NativeShimConstants.OodleMaxDecompressedBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(output), output.Length, $"Decompressed size must be 1..{NativeShimConstants.OodleMaxDecompressedBytes} bytes.");
+        }
+
+        if (_table->FilesOodleDecompress is null)
+        {
+            throw new NotSupportedException("The native shim does not export files_oodle_decompress.");
+        }
+
+        if (!SupportsOodleDecompress)
+        {
+            throw new NotSupportedException("Oodle decompression is not available on this client.");
+        }
+
+        NmStatus status;
+        fixed (byte* src = compressed)
+        fixed (byte* dst = output)
+        {
+            status = _table->FilesOodleDecompress(src, (nuint)compressed.Length, dst, (nuint)output.Length);
+        }
+
+        switch (status)
+        {
+            case NmStatus.Ok:
+                return;
+            case NmStatus.ErrInvalidData:
+                throw new InvalidDataException($"Oodle data did not decompress to exactly {output.Length} bytes.");
+            case NmStatus.ErrGameException:
+                _oodleFaulted = true;
+                throw new InvalidOperationException("The game's Oodle decoder faulted (caught by the native wall); Oodle decompression is now disabled for this session.");
+            case NmStatus.ErrNotSupportedOnPlatform or NmStatus.ErrSymbolNotFound or NmStatus.ErrByteMismatch or NmStatus.ErrNotInitialized:
+                throw new NotSupportedException($"The game's Oodle decoder is unavailable on this client ({status}).");
+            default:
+                EnsureOk(status, "FilesOodleDecompress");
+                return;
         }
     }
 

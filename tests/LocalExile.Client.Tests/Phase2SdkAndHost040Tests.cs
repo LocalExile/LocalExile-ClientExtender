@@ -521,7 +521,7 @@ public sealed class Phase2SdkAndHost040Tests
         Assert.Equal(784, sizeof(NmItemFilterState));
         Assert.Equal(72, sizeof(NmItemFilterResult));
         Assert.Equal(120, sizeof(NmCameraState));
-        Assert.Equal(1792, sizeof(NmAbiTable));
+        Assert.Equal(1800, sizeof(NmAbiTable));
 
         Assert.Equal(32, (int)Marshal.OffsetOf<NmWorldEntityQuery>(nameof(NmWorldEntityQuery.MetadataPrefix)));
         Assert.Equal(56, (int)Marshal.OffsetOf<NmWorldEntitySnapshot>(nameof(NmWorldEntitySnapshot.MetadataPath)));

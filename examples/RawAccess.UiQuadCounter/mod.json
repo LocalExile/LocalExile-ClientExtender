@@ -1,0 +1,22 @@
+{
+  "id": "uiquadcounter",
+  "name": "UI Quad Counter",
+  "description": "Shows how many textured 2D quads the client draws per frame (Alt+Q).",
+  "author": "PonyWarrior",
+  "version": "0.1.0",
+  "kind": "feature",
+  "nativeClient": {
+    "required": false,
+    "sdkVersionRange": ">=1.6.0 <2.0.0",
+    "supportedBuilds": [ "3.29.3d" ],
+    "assembly": "uiquadcounter.Client.dll",
+    "overlays": [],
+    "replaces": [],
+    "rawAccess": true,
+    "rawAccessJustification": "Finds the 2D textured-quad draw function by byte pattern and counts its calls.",
+    "customOpcodes": [],
+    "gealBuiltins": [],
+    "customControls": [],
+    "contentRegistries": []
+  }
+}

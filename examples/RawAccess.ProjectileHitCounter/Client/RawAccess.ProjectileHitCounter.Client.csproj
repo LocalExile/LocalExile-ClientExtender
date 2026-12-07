@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>RawAccess.ProjectileHitCounter.Client</RootNamespace>
+    <AssemblyName>projectilehitcounter.Client</AssemblyName>
+    <!-- The detour is an unmanaged function pointer and the counters live in game memory. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj" />
+  </ItemGroup>
+</Project>

@@ -35,7 +35,7 @@ public sealed class Phase7Abi090AndGameState160Tests
     public unsafe void Abi090StructsAndTableMatchNativeHeaderLayoutByteForByte()
     {
         Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
-        Assert.Equal(1792, sizeof(NmAbiTable));
+        Assert.Equal(1800, sizeof(NmAbiTable));
 
         // Verify zero-hidden-padding sizes of every ABI 0.9.0 Stage 1 & Stage 2 struct
         Assert.Equal(24, sizeof(NmInventoryInfo));
@@ -90,6 +90,7 @@ public sealed class Phase7Abi090AndGameState160Tests
         Assert.Equal(SlotOffset(220), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.ScreensGetP2Panels)));
         Assert.Equal(SlotOffset(221), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.NetRegisterPacketObserver)));
         Assert.Equal(SlotOffset(222), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.NetUnregisterPacketObserver)));
+        Assert.Equal(SlotOffset(223), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.FilesOodleDecompress)));
 
         // Key critical internal struct offsets
         Assert.Equal(0x20, Marshal.OffsetOf<NmItemSockets>(nameof(NmItemSockets.SocketedGems)));

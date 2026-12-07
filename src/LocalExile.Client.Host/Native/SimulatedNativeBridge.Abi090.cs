@@ -319,14 +319,20 @@ public sealed partial class SimulatedNativeBridge
     // ── INativeBridge ABI 0.9.0 Implementations ────────────────────────────────────────────────
 
     /// <inheritdoc/>
-    public nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = NativeShimConstants.DefaultAllocTag)
+    public unsafe nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = NativeShimConstants.DefaultAllocTag)
     {
         if (size == 0)
         {
             throw new ArgumentOutOfRangeException(nameof(size), "Allocation size must be positive.");
         }
 
-        nint ptr = Marshal.AllocHGlobal(checked((int)size));
+        // The shim's GameAllocator limits (NM_ERR_INVALID_ARG there).
+        if (alignment < 16 || alignment > 4096 || !nuint.IsPow2(alignment) || size > nuint.MaxValue - alignment)
+        {
+            throw new InvalidOperationException($"GameAlloc({size}, {alignment}) failed with status InvalidArg.");
+        }
+
+        nint ptr = (nint)NativeMemory.AlignedAlloc(size, alignment);
         lock (_gate)
         {
             _simGameAllocs[ptr] = (size, alignment, tag);
@@ -336,23 +342,32 @@ public sealed partial class SimulatedNativeBridge
     }
 
     /// <inheritdoc/>
-    public void GameFree(nint ptr, nuint alignment = 16)
+    public unsafe void GameFree(nint ptr, nuint alignment = 16)
     {
+        // Like the shim: null is a no-op before the alignment is checked.
         if (ptr == nint.Zero)
         {
             return;
         }
 
-        bool owned;
+        OnGameFree?.Invoke(ptr);
         lock (_gate)
         {
-            owned = _simGameAllocs.Remove(ptr);
+            if (!_simGameAllocs.TryGetValue(ptr, out (nuint Size, nuint Alignment, ushort Tag) allocated))
+            {
+                throw new InvalidOperationException($"0x{(ulong)ptr:X} is not a live simulated game allocation.");
+            }
+
+            // Like the shim, which compares against the block header's log2(alignment).
+            if (allocated.Alignment != alignment)
+            {
+                throw new InvalidOperationException($"GameFree(0x{(ulong)ptr:X}) failed with status InvalidArg: allocated with alignment {allocated.Alignment}, not {alignment}.");
+            }
+
+            _simGameAllocs.Remove(ptr);
         }
 
-        if (owned)
-        {
-            Marshal.FreeHGlobal(ptr);
-        }
+        NativeMemory.AlignedFree((void*)ptr);
     }
 
     /// <inheritdoc/>
@@ -368,13 +383,18 @@ public sealed partial class SimulatedNativeBridge
             throw new InvalidOperationException($"Byte verification failed at 0x{(ulong)address:X} for expected pattern '{expectedBytesHex}'.");
         }
 
+        // Like the shim: publish the original into the caller's storage first, then make the detour live.
+        trampoline = address;
+        ulong handle;
         lock (_gate)
         {
-            ulong handle = _nextHookHandle++;
-            trampoline = address;
+            handle = _nextHookHandle++;
             _activeHooks[handle] = ($"@0x{(ulong)address:X}", detourTarget);
-            return handle;
+            PatchSimulatedImage(address, handle);
         }
+
+        OnRawHookLive?.Invoke(handle, detourTarget);
+        return handle;
     }
 
     /// <inheritdoc/>

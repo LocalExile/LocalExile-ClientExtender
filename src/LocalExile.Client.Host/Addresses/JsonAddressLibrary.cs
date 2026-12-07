@@ -432,13 +432,13 @@ public sealed class JsonAddressLibrary : IAddressLibrary
             return false;
         }
 
-        return _bridge.VerifyExpectedBytes(addr, entry.ExpectedBytes);
+        return _bridge.VerifyExpectedBytes(addr, Services.PatternScanner.Compact(entry.ExpectedBytes));
     }
 
     /// <inheritdoc/>
     public bool VerifyExpectedBytes(nint address, string expectedBytesHex) =>
         _bridge is not null && address != nint.Zero && !string.IsNullOrWhiteSpace(expectedBytesHex) &&
-        _bridge.VerifyExpectedBytes(address, expectedBytesHex);
+        _bridge.VerifyExpectedBytes(address, Services.PatternScanner.Compact(expectedBytesHex));
 
     /// <inheritdoc/>
     public bool TryGetEntry(string symbolName, out AddressEntry? entry) =>

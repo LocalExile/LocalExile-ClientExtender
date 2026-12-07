@@ -630,7 +630,7 @@ public sealed class Phase4RichUiAndExtend110Tests
         Assert.Equal(32, sizeof(NmAffinityRouteResult));
         Assert.Equal(64, sizeof(NmNativeRulesetCallbacks));
         Assert.Equal(32, sizeof(NmCustomUiControlCallbacks));
-        Assert.Equal(1792, sizeof(NmAbiTable));
+        Assert.Equal(1800, sizeof(NmAbiTable));
 
         Assert.Equal(16, (int)Marshal.OffsetOf<NmAffinityRouteResult>(nameof(NmAffinityRouteResult.Target0)));
         Assert.Equal(8, (int)Marshal.OffsetOf<NmNativeRulesetCallbacks>(nameof(NmNativeRulesetCallbacks.OnCreated)));
