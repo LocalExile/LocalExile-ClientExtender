@@ -114,11 +114,29 @@ public sealed record ClientBridgeOptions
     /// </summary>
     public ContentRowMap? ContentRowMap { get; init; }
 
+    /// <summary>
+    /// Maximum raw payload bytes carried per outbound <c>NMCK</c> chunk over <see cref="NetTransportKind.HostRuleset"/>
+    /// when an encoded <c>NMOD</c> envelope exceeds <see cref="MessageCodec.MaxRulesetPayloadBytes"/> (65,535 B).
+    /// </summary>
+    public int MaxRulesetChunkPayloadBytes { get; init; } = ServerBridgeChunkCodec.DefaultHostRulesetChunkPayloadBytes;
+
+    /// <summary>
+    /// Maximum raw payload bytes carried per outbound <c>NMCK</c> chunk over <see cref="NetTransportKind.ChatFallback"/>.
+    /// </summary>
+    public int MaxChatChunkPayloadBytes { get; init; } = ServerBridgeChunkCodec.DefaultChatFallbackChunkPayloadBytes;
+
+    /// <summary>
+    /// Maximum total reassembled byte length accepted for incoming chunked <c>NMCK</c> transfers (default 16 MiB).
+    /// </summary>
+    public int MaxReassembledEnvelopeBytes { get; init; } = ServerBridgeChunkCodec.DefaultMaxReassembledBytes;
+
     /// <summary>Server capabilities advertised in <see cref="ServerHandshake"/>.</summary>
     public IReadOnlyList<string> ServerCapabilities { get; init; } =
     [
         "ruleset.0x2c9",
         "chat.fallback",
+        "transport.chunking",
+        "rpc.correlation",
         "ui.server-driven",
         "tier1.slots",
         "tier1.toasts",
@@ -134,6 +152,15 @@ public sealed record ClientBridgeOptions
         "tier1.rich-ui",
         "tier1.audio-ex",
         "tier1.stacks-u32",
+        "tier1.overlay",
+        "tier1.gamestate",
+        "tier1.inventory",
+        "tier1.clipboard",
+        "tier1.chat",
+        "tier1.files",
+        "tier1.scripts",
+        "tier1.ui-ex",
+        "tier1.phase5",
         "content.row-map",
     ];
 }
@@ -717,7 +744,13 @@ public sealed class ServerUiWindowHandle
 /// <summary>
 /// Per-connection NativeMods session tracked by <see cref="ClientBridgeHost"/> on the LocalExile Gateway.
 /// </summary>
-public interface IClientSession : IClientPhase1Session, IClientPhase2Session, IClientPhase4Session
+public interface IClientSession :
+    IClientPhase1Session,
+    IClientPhase2Session,
+    IClientPhase4Session,
+    IClientOverlaySession,
+    IClientGameStateSession,
+    IClientPhase5Session
 {
     /// <summary>Unique connection identifier.</summary>
     string ConnectionId { get; }
@@ -770,6 +803,15 @@ public interface IClientSession : IClientPhase1Session, IClientPhase2Session, IC
     /// <summary>Tier 1 <c>1.2.0</c> Phase 4+5 session facade (tooltips, stash affinity, rich UI / ItemGrid, spatial/ex audio, client objects, u32 stacks, compact sockets).</summary>
     IClientPhase4Session Phase4 { get; }
 
+    /// <summary>Tier 1 <c>1.6.0</c> Overlay session facade (remote declarative ImGui tabs, overlay visibility/state, screenshots, logs, control actions).</summary>
+    IClientOverlaySession Overlay => this;
+
+    /// <summary>Tier 1 <c>1.6.0</c> Game-State session facade (inventories, stash tabs, deep item details, buffs, player identity, actor skills, terrain grid, passives, lifecycle events).</summary>
+    IClientGameStateSession GameState => this;
+
+    /// <summary>Tier 1 <c>1.6.0</c> Phase 5 gap-closing session facade (clipboard, chat, files, GEAL scripts, dynamic UI controls, local stats, audio, toasts, item filters, camera).</summary>
+    IClientPhase5Session Phase5 => this;
+
     /// <summary>
     /// Checks whether this client has installed the client mod <paramref name="modId"/>
     /// (and optionally verifies that its reported payload hash matches <paramref name="expectedPayloadHash"/>).
@@ -812,4 +854,55 @@ public interface IClientSession : IClientPhase1Session, IClientPhase2Session, IC
 
     /// <summary>Executes <paramref name="action"/> inside a session batch with cancellation, flushing on success or discarding on exception.</summary>
     Task BatchAsync(Func<IClientSession, CancellationToken, Task> action, CancellationToken cancellationToken = default);
+
+    /// <summary>Returns a scoped <see cref="IServerModChannel"/> bound to <paramref name="channelId"/> on this session.</summary>
+    IServerModChannel GetChannel(string channelId) => new ServerModChannel(this, channelId);
+
+    /// <summary>
+    /// Sends a correlated request <typeparamref name="TReq"/> on <paramref name="channel"/> and awaits
+    /// the matching <typeparamref name="TResp"/> response within <paramref name="timeout"/> (default 5 seconds).
+    /// </summary>
+    Task<TResp> RequestAsync<TReq, TResp>(
+        string channel,
+        TReq request,
+        TimeSpan? timeout = null,
+        string? requestMessageType = null,
+        string? responseMessageType = null,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Correlated RPC RequestAsync is not implemented by this IClientSession.");
+
+    /// <summary>
+    /// Sends a correlated request <typeparamref name="TReq"/> on the host's default channel and awaits
+    /// the matching <typeparamref name="TResp"/> response within <paramref name="timeout"/>.
+    /// </summary>
+    Task<TResp> RequestAsync<TReq, TResp>(
+        TReq request,
+        TimeSpan? timeout = null,
+        string? requestMessageType = null,
+        string? responseMessageType = null,
+        CancellationToken cancellationToken = default) =>
+        RequestAsync<TReq, TResp>(MessageCodec.SystemChannel, request, timeout, requestMessageType, responseMessageType, cancellationToken);
+
+    /// <summary>Registers a synchronous RPC handler on <paramref name="channel"/> answering client-initiated <c>RequestAsync</c> calls.</summary>
+    IDisposable OnRequest<TReq, TResp>(
+        string channel,
+        Func<IClientSession, TReq, TResp> handler,
+        string? requestMessageType = null,
+        string? responseMessageType = null) =>
+        OnRequest<TReq, TResp>(channel, (s, req, _) => Task.FromResult(handler(s, req)), requestMessageType, responseMessageType);
+
+    /// <summary>Registers an asynchronous RPC handler on <paramref name="channel"/> answering client-initiated <c>RequestAsync</c> calls.</summary>
+    IDisposable OnRequest<TReq, TResp>(
+        string channel,
+        Func<IClientSession, TReq, Task<TResp>> handler,
+        string? requestMessageType = null,
+        string? responseMessageType = null) =>
+        OnRequest<TReq, TResp>(channel, (s, req, _) => handler(s, req), requestMessageType, responseMessageType);
+
+    /// <summary>Registers an asynchronous RPC handler with cancellation support on <paramref name="channel"/>.</summary>
+    IDisposable OnRequest<TReq, TResp>(
+        string channel,
+        Func<IClientSession, TReq, CancellationToken, Task<TResp>> handler,
+        string? requestMessageType = null,
+        string? responseMessageType = null) => ClientBridgeHost.NoOpDisposable.Instance;
 }

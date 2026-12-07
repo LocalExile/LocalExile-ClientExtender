@@ -116,7 +116,8 @@ public static class GatewayBridgeBus
         Func<string, string?, object?, string, bool, string[]?, string[]?, CancellationToken, Task<int>> chatHandler =
             async (connectionId, characterName, gatewayContext, commandLine, suppressHandshakeReply, mergedRequiredMods, mergedCapabilities, ct) =>
             {
-                if (!MessageCodec.TryDecodeClientChatEnvelope(commandLine, out _))
+                if (!MessageCodec.TryDecodeClientChatEnvelope(commandLine, out _) &&
+                    !ServerBridgeChunkCodec.TryDecodeClientChatChunk(commandLine, out _))
                 {
                     return ResultNone;
                 }
@@ -282,12 +283,20 @@ public static class GatewayBridgeBus
             return false;
         }
 
-        ModEnvelope envelope;
-        try
+        bool isChunkFrame = ServerBridgeChunkCodec.IsChunkFrame(inner.Span);
+        ModEnvelope? envelope = null;
+        if (!isChunkFrame)
         {
-            envelope = MessageCodec.DecodeEnvelope(inner.Span);
+            try
+            {
+                envelope = MessageCodec.DecodeEnvelope(inner.Span);
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
         }
-        catch (InvalidDataException)
+        else if (!ServerBridgeChunkCodec.TryDecodeChunkFrame(inner, out _))
         {
             return false;
         }
@@ -303,7 +312,7 @@ public static class GatewayBridgeBus
             return false;
         }
 
-        bool isClientHandshake = IsClientHandshakeEnvelope(envelope);
+        bool isClientHandshake = envelope is not null && IsClientHandshakeEnvelope(envelope);
         string[]? mergedRequiredMods = null;
         string[]? mergedCapabilities = null;
 
@@ -378,9 +387,16 @@ public static class GatewayBridgeBus
         Action<string, Exception>? onDispatchError,
         CancellationToken cancellationToken)
     {
+        bool isChunkCommand = false;
         if (!MessageCodec.TryDecodeClientChatEnvelope(commandLine, out ModEnvelope? envelope) || envelope is null)
         {
-            return false;
+            if (!ServerBridgeChunkCodec.TryDecodeClientChatChunk(commandLine, out byte[] chunkFrame) ||
+                !ServerBridgeChunkCodec.TryDecodeChunkFrame(chunkFrame, out _))
+            {
+                return false;
+            }
+
+            isChunkCommand = true;
         }
 
         if (AppDomain.CurrentDomain.GetData(domainKey) is not ConcurrentDictionary<string, object> state)
@@ -394,11 +410,11 @@ public static class GatewayBridgeBus
             return false;
         }
 
-        bool isClientHandshake = IsClientHandshakeEnvelope(envelope);
+        bool isClientHandshake = !isChunkCommand && envelope is not null && IsClientHandshakeEnvelope(envelope);
         string[]? mergedRequiredMods = null;
         string[]? mergedCapabilities = null;
 
-        if (isClientHandshake)
+        if (isClientHandshake && envelope is not null)
         {
             CacheHandshake(state, connectionId, rulesetId: 0, MessageCodec.EncodeEnvelope(envelope), isChatFallback: true);
             (mergedRequiredMods, mergedCapabilities) = MergeHandshakeMetadata(participants, rulesetId: 0, filterByRuleset: false);

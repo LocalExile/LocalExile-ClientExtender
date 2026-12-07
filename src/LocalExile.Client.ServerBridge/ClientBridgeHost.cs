@@ -29,6 +29,7 @@ public sealed class ClientBridgeHost : IDisposable
     private string? _expectedContentRowMapDigest;
     private ContentRowMap? _contentRowMap;
     private long _sequence;
+    private uint _transferId;
     private int _disposed;
 
     /// <summary>Active bridge configuration options.</summary>
@@ -87,6 +88,21 @@ public sealed class ClientBridgeHost : IDisposable
         if (_options.HostRulesetId > IRulesetRegistry.MaxRulesetId)
         {
             throw new ArgumentOutOfRangeException(nameof(options), $"HostRulesetId 0x{_options.HostRulesetId:X2} exceeds maximum 0x{IRulesetRegistry.MaxRulesetId:X2}.");
+        }
+
+        if (_options.MaxRulesetChunkPayloadBytes <= 0 || _options.MaxRulesetChunkPayloadBytes > ServerBridgeChunkCodec.MaxRulesetChunkPayloadBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaxRulesetChunkPayloadBytes must be in range 1..{ServerBridgeChunkCodec.MaxRulesetChunkPayloadBytes}.");
+        }
+
+        if (_options.MaxChatChunkPayloadBytes <= 0 || _options.MaxChatChunkPayloadBytes > ServerBridgeChunkCodec.MaxRulesetChunkPayloadBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaxChatChunkPayloadBytes must be in range 1..{ServerBridgeChunkCodec.MaxRulesetChunkPayloadBytes}.");
+        }
+
+        if (_options.MaxReassembledEnvelopeBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxReassembledEnvelopeBytes must be positive.");
         }
     }
 
@@ -535,6 +551,83 @@ public sealed class ClientBridgeHost : IDisposable
         CancellationToken cancellationToken = default) =>
         GetOrCreateSession(connectionId).QueryPlayerQuestFlagsAsync(isLeagueFlag, entityId, timeout, cancellationToken);
 
+    /// <summary>Returns a scoped <see cref="IServerModChannel"/> bound to <paramref name="channelId"/> on <paramref name="connectionId"/>.</summary>
+    public IServerModChannel GetChannel(string connectionId, string channelId) =>
+        GetOrCreateSession(connectionId).GetChannel(channelId);
+
+    /// <summary>Sends a correlated RPC request on <paramref name="channel"/> to <paramref name="connectionId"/> and awaits the typed response.</summary>
+    public Task<TResp> RequestAsync<TReq, TResp>(
+        string connectionId,
+        string channel,
+        TReq request,
+        TimeSpan? timeout = null,
+        string? requestMessageType = null,
+        string? responseMessageType = null,
+        CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).RequestAsync<TReq, TResp>(channel, request, timeout, requestMessageType, responseMessageType, cancellationToken);
+
+    /// <summary>Sends a correlated RPC request on <see cref="DefaultChannel"/> to <paramref name="connectionId"/> and awaits the typed response.</summary>
+    public Task<TResp> RequestAsync<TReq, TResp>(
+        string connectionId,
+        TReq request,
+        TimeSpan? timeout = null,
+        string? requestMessageType = null,
+        string? responseMessageType = null,
+        CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).RequestAsync<TReq, TResp>(ResolveDefaultChannel(), request, timeout, requestMessageType, responseMessageType, cancellationToken);
+
+    /// <summary>Queries the client's Dear ImGui <see cref="OverlayState"/> snapshot on <paramref name="connectionId"/>.</summary>
+    public Task<OverlayState> QueryOverlayStateAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryOverlayStateAsync(timeout, cancellationToken);
+
+    /// <summary>Captures a backbuffer PNG screenshot from <paramref name="connectionId"/>.</summary>
+    public Task<ClientScreenshotResult> CaptureScreenshotAsync(string connectionId, bool includeOverlay = true, int timeoutMs = 3000, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).CaptureScreenshotAsync(includeOverlay, timeoutMs, timeout, cancellationToken);
+
+    /// <summary>Queries all items inside <paramref name="inventoryId"/> on <paramref name="connectionId"/>.</summary>
+    public Task<ClientInventorySnapshot> QueryInventoryItemsAsync(string connectionId, uint inventoryId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryInventoryItemsAsync(inventoryId, timeout, cancellationToken);
+
+    /// <summary>Queries all stash tabs visible on <paramref name="connectionId"/>.</summary>
+    public Task<IReadOnlyList<StashTabInfo>> QueryStashTabsAsync(string connectionId, bool includeGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryStashTabsAsync(includeGuild, timeout, cancellationToken);
+
+    /// <summary>Queries deep item details for an item on <paramref name="connectionId"/>.</summary>
+    public Task<ClientItemDetailsSnapshot?> QueryItemDetailsAsync(string connectionId, uint inventoryId, uint itemId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryItemDetailsAsync(inventoryId, itemId, timeout, cancellationToken);
+
+    /// <summary>Queries active buffs, debuffs, and flasks on an entity (or local player when <paramref name="entityId"/> is <c>0</c>) on <paramref name="connectionId"/>.</summary>
+    public Task<IReadOnlyList<ClientBuffSnapshot>> QueryEntityBuffsAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryEntityBuffsAsync(entityId, timeout, cancellationToken);
+
+    /// <summary>Queries player character identity, class/ascendancy, level/XP, and death state on <paramref name="connectionId"/>.</summary>
+    public Task<ClientPlayerIdentitySnapshot?> QueryPlayerIdentityAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryPlayerIdentityAsync(entityId, timeout, cancellationToken);
+
+    /// <summary>Queries actor skills, cooldowns, and deployed objects on <paramref name="connectionId"/>.</summary>
+    public Task<ClientActorSkillsSnapshot?> QueryActorSkillsAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryActorSkillsAsync(entityId, timeout, cancellationToken);
+
+    /// <summary>Queries the active area terrain walkability grid and minimap icons on <paramref name="connectionId"/>.</summary>
+    public Task<ClientTerrainGridSnapshot?> QueryTerrainGridAsync(string connectionId, bool includeMinimapIcons = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryTerrainGridAsync(includeMinimapIcons, timeout, cancellationToken);
+
+    /// <summary>Queries allocated passive or Atlas passive tree nodes on <paramref name="connectionId"/>.</summary>
+    public Task<ClientPassiveTreeSnapshot> QueryAllocatedPassivesAsync(string connectionId, bool atlasTree = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryAllocatedPassivesAsync(atlasTree, timeout, cancellationToken);
+
+    /// <summary>Queries the world entity currently hovered under the cursor on <paramref name="connectionId"/>.</summary>
+    public Task<ClientWorldEntitySnapshot?> QueryHoveredWorldEntityAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).QueryHoveredWorldEntityAsync(timeout, cancellationToken);
+
+    /// <summary>Reads the OS clipboard text from <paramref name="connectionId"/>.</summary>
+    public Task<string?> GetClipboardTextAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).GetClipboardTextAsync(timeout, cancellationToken);
+
+    /// <summary>Writes text to the OS clipboard on <paramref name="connectionId"/>.</summary>
+    public Task SetClipboardTextAsync(string connectionId, string text, CancellationToken cancellationToken = default) =>
+        GetOrCreateSession(connectionId).SetClipboardTextAsync(text, cancellationToken);
+
     internal string ResolveDefaultChannel() => DefaultChannel ?? MessageCodec.SystemChannel;
 
     /// <summary>
@@ -565,6 +658,26 @@ public sealed class ClientBridgeHost : IDisposable
                     gatewayContext,
                     cancellationToken).ConfigureAwait(false);
             }
+
+            uint transferId = NextTransferId();
+            byte[][] chunks = ServerBridgeChunkCodec.SplitEnvelopeBytes(encoded, transferId, _options.MaxRulesetChunkPayloadBytes);
+            bool anyHandled = false;
+            foreach (byte[] chunkFrame in chunks)
+            {
+                byte[] body = MessageCodec.EncodeRulesetBody(_options.HostRulesetId, chunkFrame);
+                if (await bus.DispatchPacketAsync(
+                    connectionId,
+                    IOpcodeRegistry.ClientRulesetOpcode,
+                    body,
+                    characterName,
+                    gatewayContext,
+                    cancellationToken).ConfigureAwait(false))
+                {
+                    anyHandled = true;
+                }
+            }
+
+            return anyHandled;
         }
 
         ClientSession session = (ClientSession)GetOrCreateSession(connectionId);
@@ -704,6 +817,23 @@ public sealed class ClientBridgeHost : IDisposable
             return GatewayBridgeBus.ResultNone;
         }
 
+        if (ServerBridgeChunkCodec.IsChunkFrame(inner.Span))
+        {
+            ClientSession chunkSession = (ClientSession)GetOrCreateSession(connectionId);
+            chunkSession.SetActiveTransport(NetTransportKind.HostRuleset);
+            if (!chunkSession.ChunkReassembler.TryFeedChunk(inner, out byte[]? reassembled))
+            {
+                return GatewayBridgeBus.ResultNone;
+            }
+
+            if (reassembled is null)
+            {
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            inner = reassembled;
+        }
+
         ModEnvelope envelope;
         try
         {
@@ -737,7 +867,31 @@ public sealed class ClientBridgeHost : IDisposable
     {
         if (!MessageCodec.TryDecodeClientChatEnvelope(commandLine, out ModEnvelope? envelope) || envelope is null)
         {
-            return GatewayBridgeBus.ResultNone;
+            if (!ServerBridgeChunkCodec.TryDecodeClientChatChunk(commandLine, out byte[] chunkFrame))
+            {
+                return GatewayBridgeBus.ResultNone;
+            }
+
+            ClientSession chunkSession = (ClientSession)GetOrCreateSession(connectionId);
+            chunkSession.SetActiveTransport(NetTransportKind.ChatFallback);
+            if (!chunkSession.ChunkReassembler.TryFeedChunk(chunkFrame, out byte[]? reassembled))
+            {
+                return GatewayBridgeBus.ResultNone;
+            }
+
+            if (reassembled is null)
+            {
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            try
+            {
+                envelope = MessageCodec.DecodeEnvelope(reassembled);
+            }
+            catch (InvalidDataException)
+            {
+                return GatewayBridgeBus.ResultNone;
+            }
         }
 
         ClientSession session = (ClientSession)GetOrCreateSession(connectionId);
@@ -799,29 +953,70 @@ public sealed class ClientBridgeHost : IDisposable
         }
     }
 
-    internal GatewayBatchItem EncodeBatchItem(ClientSession session, ModEnvelope envelope)
+    internal void AppendEncodedBatchItems(ClientSession session, ModEnvelope envelope, List<GatewayBatchItem> target)
     {
+        byte[] inner = MessageCodec.EncodeEnvelope(envelope);
+
         if (session.ActiveTransport == NetTransportKind.ChatFallback)
         {
-            string line = MessageCodec.EncodeServerChatEnvelope(envelope);
-            return new GatewayBatchItem(IsChatReply: true, Opcode: 0, Payload: ReadOnlyMemory<byte>.Empty, ChatText: line);
+            if (inner.Length <= _options.MaxChatChunkPayloadBytes)
+            {
+                string line = $"{MessageCodec.ServerChatPrefix}env {Convert.ToBase64String(inner)}";
+                target.Add(new GatewayBatchItem(IsChatReply: true, Opcode: 0, Payload: ReadOnlyMemory<byte>.Empty, ChatText: line));
+                return;
+            }
+
+            uint transferId = NextTransferId();
+            byte[][] chunks = ServerBridgeChunkCodec.SplitEnvelopeBytes(inner, transferId, _options.MaxChatChunkPayloadBytes);
+            foreach (byte[] chunkFrame in chunks)
+            {
+                string line = ServerBridgeChunkCodec.EncodeServerChatChunk(chunkFrame);
+                target.Add(new GatewayBatchItem(IsChatReply: true, Opcode: 0, Payload: ReadOnlyMemory<byte>.Empty, ChatText: line));
+            }
+
+            return;
         }
 
-        byte[] inner = MessageCodec.EncodeEnvelope(envelope);
-        byte[] rulesetBody = MessageCodec.EncodeRulesetBody(_options.HostRulesetId, inner);
-        return new GatewayBatchItem(IsChatReply: false, Opcode: IOpcodeRegistry.ServerRulesetOpcode, Payload: rulesetBody, ChatText: null);
+        if (inner.Length <= MessageCodec.MaxRulesetPayloadBytes)
+        {
+            byte[] rulesetBody = MessageCodec.EncodeRulesetBody(_options.HostRulesetId, inner);
+            target.Add(new GatewayBatchItem(IsChatReply: false, Opcode: IOpcodeRegistry.ServerRulesetOpcode, Payload: rulesetBody, ChatText: null));
+            return;
+        }
+
+        uint rulesetTransferId = NextTransferId();
+        byte[][] rulesetChunks = ServerBridgeChunkCodec.SplitEnvelopeBytes(inner, rulesetTransferId, _options.MaxRulesetChunkPayloadBytes);
+        foreach (byte[] chunkFrame in rulesetChunks)
+        {
+            byte[] rulesetBody = MessageCodec.EncodeRulesetBody(_options.HostRulesetId, chunkFrame);
+            target.Add(new GatewayBatchItem(IsChatReply: false, Opcode: IOpcodeRegistry.ServerRulesetOpcode, Payload: rulesetBody, ChatText: null));
+        }
     }
 
     internal async Task SendEnvelopeAsync(ClientSession session, ModEnvelope envelope, CancellationToken cancellationToken)
     {
-        GatewayBatchItem item = EncodeBatchItem(session, envelope);
-        if (item.IsChatReply)
+        var items = new List<GatewayBatchItem>(1);
+        AppendEncodedBatchItems(session, envelope, items);
+        if (items.Count == 1)
         {
-            await _sink.SendChatReplyAsync(session.ConnectionId, item.ChatText ?? string.Empty, cancellationToken).ConfigureAwait(false);
+            GatewayBatchItem item = items[0];
+            if (item.IsChatReply)
+            {
+                await _sink.SendChatReplyAsync(session.ConnectionId, item.ChatText ?? string.Empty, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            await _sink.SendPacketAsync(session.ConnectionId, item.Opcode, item.Payload, cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        await _sink.SendPacketAsync(session.ConnectionId, item.Opcode, item.Payload, cancellationToken).ConfigureAwait(false);
+        await SendBatchItemsAsync(session, items, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal uint NextTransferId()
+    {
+        uint id = Interlocked.Increment(ref _transferId);
+        return id == 0 ? Interlocked.Increment(ref _transferId) : id;
     }
 
     internal async Task SendBatchItemsAsync(ClientSession session, IReadOnlyList<GatewayBatchItem> items, CancellationToken cancellationToken)
@@ -1107,6 +1302,217 @@ public sealed class ClientBridgeHost : IDisposable
                 session.HandleTier1PlayerQuestFlagsResponse(flagsResp);
                 return GatewayBridgeBus.ResultHandled;
             }
+
+            // ---- Phase 7 (1.6.0) Overlay ----
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.OverlayWidgetEvent, StringComparison.Ordinal))
+            {
+                ClientOverlayWidgetEvent widgetEvt = MessageCodec.DeserializePayload<ClientOverlayWidgetEvent>(envelope);
+                await session.DispatchTier1OverlayWidgetEventAsync(widgetEvt, cancellationToken).ConfigureAwait(false);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.OverlayStateResponse, StringComparison.Ordinal))
+            {
+                Tier1OverlayStateResponsePayload overlayResp = MessageCodec.DeserializePayload<Tier1OverlayStateResponsePayload>(envelope);
+                session.HandleTier1OverlayStateResponse(overlayResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.CaptureScreenshotResponse, StringComparison.Ordinal))
+            {
+                Tier1CaptureScreenshotResponsePayload shotResp = MessageCodec.DeserializePayload<Tier1CaptureScreenshotResponsePayload>(envelope);
+                session.HandleTier1CaptureScreenshotResponse(shotResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.RecentLogsResponse, StringComparison.Ordinal))
+            {
+                Tier1RecentLogsResponsePayload logsResp = MessageCodec.DeserializePayload<Tier1RecentLogsResponsePayload>(envelope);
+                session.HandleTier1RecentLogsResponse(logsResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.InvokeControlActionResponse, StringComparison.Ordinal))
+            {
+                Tier1InvokeControlActionResponsePayload ctlResp = MessageCodec.DeserializePayload<Tier1InvokeControlActionResponsePayload>(envelope);
+                session.HandleTier1InvokeControlActionResponse(ctlResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            // ---- Phase 7 (1.6.0) GameState ----
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.InventoryItemsResponse, StringComparison.Ordinal))
+            {
+                Tier1InventoryItemsResponsePayload invResp = MessageCodec.DeserializePayload<Tier1InventoryItemsResponsePayload>(envelope);
+                session.HandleTier1InventoryItemsResponse(invResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.StashTabsResponse, StringComparison.Ordinal))
+            {
+                Tier1StashTabsResponsePayload tabsResp = MessageCodec.DeserializePayload<Tier1StashTabsResponsePayload>(envelope);
+                session.HandleTier1StashTabsResponse(tabsResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.SelectStashTabResponse, StringComparison.Ordinal))
+            {
+                Tier1SelectStashTabResponsePayload selResp = MessageCodec.DeserializePayload<Tier1SelectStashTabResponsePayload>(envelope);
+                session.HandleTier1SelectStashTabResponse(selResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ItemDetailsResponse, StringComparison.Ordinal))
+            {
+                Tier1ItemDetailsResponsePayload itemResp = MessageCodec.DeserializePayload<Tier1ItemDetailsResponsePayload>(envelope);
+                session.HandleTier1ItemDetailsResponse(itemResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.EntityBuffsResponse, StringComparison.Ordinal))
+            {
+                Tier1EntityBuffsResponsePayload buffsResp = MessageCodec.DeserializePayload<Tier1EntityBuffsResponsePayload>(envelope);
+                session.HandleTier1EntityBuffsResponse(buffsResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.PlayerIdentityResponse, StringComparison.Ordinal))
+            {
+                Tier1PlayerIdentityResponsePayload idResp = MessageCodec.DeserializePayload<Tier1PlayerIdentityResponsePayload>(envelope);
+                session.HandleTier1PlayerIdentityResponse(idResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ActorSkillsResponse, StringComparison.Ordinal))
+            {
+                Tier1ActorSkillsResponsePayload skillsResp = MessageCodec.DeserializePayload<Tier1ActorSkillsResponsePayload>(envelope);
+                session.HandleTier1ActorSkillsResponse(skillsResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.TerrainGridResponse, StringComparison.Ordinal))
+            {
+                Tier1TerrainGridResponsePayload terrainResp = MessageCodec.DeserializePayload<Tier1TerrainGridResponsePayload>(envelope);
+                session.HandleTier1TerrainGridResponse(terrainResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.AllocatedPassivesResponse, StringComparison.Ordinal))
+            {
+                Tier1AllocatedPassivesResponsePayload passivesResp = MessageCodec.DeserializePayload<Tier1AllocatedPassivesResponsePayload>(envelope);
+                session.HandleTier1AllocatedPassivesResponse(passivesResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.HoveredWorldEntityResponse, StringComparison.Ordinal))
+            {
+                Tier1HoveredWorldEntityResponsePayload hweResp = MessageCodec.DeserializePayload<Tier1HoveredWorldEntityResponsePayload>(envelope);
+                session.HandleTier1HoveredWorldEntityResponse(hweResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.PlayerDied, StringComparison.Ordinal))
+            {
+                ClientPlayerDiedEvent diedEvt = MessageCodec.DeserializePayload<ClientPlayerDiedEvent>(envelope);
+                await session.DispatchTier1PlayerDiedAsync(diedEvt, cancellationToken).ConfigureAwait(false);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.PlayerRespawned, StringComparison.Ordinal))
+            {
+                ClientPlayerRespawnedEvent respawnEvt = MessageCodec.DeserializePayload<ClientPlayerRespawnedEvent>(envelope);
+                await session.DispatchTier1PlayerRespawnedAsync(respawnEvt, cancellationToken).ConfigureAwait(false);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.EntitySpawned, StringComparison.Ordinal))
+            {
+                ClientWorldEntitySnapshot spawnedEvt = MessageCodec.DeserializePayload<ClientWorldEntitySnapshot>(envelope);
+                await session.DispatchTier1EntitySpawnedAsync(spawnedEvt, cancellationToken).ConfigureAwait(false);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.EntityRemoved, StringComparison.Ordinal))
+            {
+                ClientEntityRemovedEvent removedEvt = MessageCodec.DeserializePayload<ClientEntityRemovedEvent>(envelope);
+                await session.DispatchTier1EntityRemovedAsync(removedEvt, cancellationToken).ConfigureAwait(false);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            // ---- Phase 7 (1.6.0) Phase 5 Gaps ----
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ClipboardTextResponse, StringComparison.Ordinal))
+            {
+                Tier1ClipboardTextResponsePayload clipResp = MessageCodec.DeserializePayload<Tier1ClipboardTextResponsePayload>(envelope);
+                session.HandleTier1ClipboardTextResponse(clipResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ChatMessageMatched, StringComparison.Ordinal))
+            {
+                ClientChatMessageMatchedEvent chatEvt = MessageCodec.DeserializePayload<ClientChatMessageMatchedEvent>(envelope);
+                await session.DispatchTier1ChatMessageMatchedAsync(chatEvt, cancellationToken).ConfigureAwait(false);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ReadStockGameFileResponse, StringComparison.Ordinal))
+            {
+                Tier1ReadStockGameFileResponsePayload fileResp = MessageCodec.DeserializePayload<Tier1ReadStockGameFileResponsePayload>(envelope);
+                session.HandleTier1ReadStockGameFileResponse(fileResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.InvokeGealFunctionResponse, StringComparison.Ordinal))
+            {
+                Tier1InvokeGealFunctionResponsePayload gealResp = MessageCodec.DeserializePayload<Tier1InvokeGealFunctionResponsePayload>(envelope);
+                session.HandleTier1InvokeGealFunctionResponse(gealResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.GealBuiltinsResponse, StringComparison.Ordinal))
+            {
+                Tier1GealBuiltinsResponsePayload builtinsResp = MessageCodec.DeserializePayload<Tier1GealBuiltinsResponsePayload>(envelope);
+                session.HandleTier1GealBuiltinsResponse(builtinsResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.AudioChannelPlayingResponse, StringComparison.Ordinal))
+            {
+                Tier1AudioChannelPlayingResponsePayload playingResp = MessageCodec.DeserializePayload<Tier1AudioChannelPlayingResponsePayload>(envelope);
+                session.HandleTier1AudioChannelPlayingResponse(playingResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ShowToastWithIdResponse, StringComparison.Ordinal))
+            {
+                Tier1ShowToastWithIdResponsePayload toastResp = MessageCodec.DeserializePayload<Tier1ShowToastWithIdResponsePayload>(envelope);
+                session.HandleTier1ShowToastWithIdResponse(toastResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ListItemFiltersResponse, StringComparison.Ordinal))
+            {
+                Tier1ListItemFiltersResponsePayload listResp = MessageCodec.DeserializePayload<Tier1ListItemFiltersResponsePayload>(envelope);
+                session.HandleTier1ListItemFiltersResponse(listResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.SelectItemFilterResponse, StringComparison.Ordinal))
+            {
+                Tier1SelectItemFilterResponsePayload selectResp = MessageCodec.DeserializePayload<Tier1SelectItemFilterResponsePayload>(envelope);
+                session.HandleTier1SelectItemFilterResponse(selectResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+
+            if (string.Equals(envelope.MessageType, Tier1MessageTypes.ScreenToWorldResponse, StringComparison.Ordinal))
+            {
+                Tier1ScreenToWorldResponsePayload s2wResp = MessageCodec.DeserializePayload<Tier1ScreenToWorldResponsePayload>(envelope);
+                session.HandleTier1ScreenToWorldResponse(s2wResp);
+                return GatewayBridgeBus.ResultHandled;
+            }
+        }
+
+        if (await session.TryHandleRpcEnvelopeAsync(envelope, cancellationToken).ConfigureAwait(false))
+        {
+            return GatewayBridgeBus.ResultHandled;
         }
 
         await session.DispatchEnvelopeAsync(envelope, cancellationToken).ConfigureAwait(false);
@@ -1333,12 +1739,18 @@ internal sealed class ClientSession : IClientSession
     private readonly ClientPhase1Session _phase1;
     private readonly ClientPhase2Session _phase2;
     private readonly ClientPhase4Session _phase4;
+    private readonly ClientOverlaySession _overlay;
+    private readonly ClientGameStateSession _gameState;
+    private readonly ClientPhase5Session _phase5;
+    private readonly SessionRpcCoordinator _rpc;
     private readonly Dictionary<(string Channel, string MessageType), List<Func<IClientSession, ModEnvelope, CancellationToken, Task>>> _handlers = [];
     private readonly List<PendingBatchEntry> _batchQueue = [];
     private readonly Lock _gate = new();
     private readonly Lock _batchGate = new();
     private int _batchDepth;
     private int _closed;
+
+    internal ServerBridgeChunkReassembler ChunkReassembler { get; }
 
     public string ConnectionId { get; }
     internal bool IsClosed => Volatile.Read(ref _closed) != 0;
@@ -1370,16 +1782,24 @@ internal sealed class ClientSession : IClientSession
     public IClientPhase1Session Phase1 => _phase1;
     public IClientPhase2Session Phase2 => _phase2;
     public IClientPhase4Session Phase4 => _phase4;
+    public IClientOverlaySession Overlay => _overlay;
+    public IClientGameStateSession GameState => _gameState;
+    public IClientPhase5Session Phase5 => _phase5;
 
     public ClientSession(ClientBridgeHost host, string connectionId, NetTransportKind defaultTransport)
     {
         _host = host;
         ConnectionId = connectionId;
         ActiveTransport = defaultTransport;
+        ChunkReassembler = new ServerBridgeChunkReassembler(host.Options.MaxReassembledEnvelopeBytes);
         _ui = new ClientUiSession(this, host);
         _phase1 = new ClientPhase1Session(this, host);
         _phase2 = new ClientPhase2Session(this, host);
         _phase4 = new ClientPhase4Session(this, host);
+        _overlay = new ClientOverlaySession(this, host);
+        _gameState = new ClientGameStateSession(this, host);
+        _phase5 = new ClientPhase5Session(this, host);
+        _rpc = new SessionRpcCoordinator(this, host);
     }
 
     internal void SetActiveTransport(NetTransportKind kind)
@@ -1716,6 +2136,292 @@ internal sealed class ClientSession : IClientSession
     public Task SetCompactSocketsAsync(bool enabled, CancellationToken cancellationToken = default) =>
         _phase4.SetCompactSocketsAsync(enabled, cancellationToken);
 
+    // ---- IClientOverlaySession forwarding ----
+
+    public Task<ServerOverlayTabHandle> RegisterOverlayTabAsync(ServerOverlayTab tab, CancellationToken cancellationToken = default) =>
+        _overlay.RegisterOverlayTabAsync(tab, cancellationToken);
+
+    public Task UpdateOverlayTabContentAsync(string tabId, IReadOnlyList<ServerOverlayElement> elements, CancellationToken cancellationToken = default) =>
+        _overlay.UpdateOverlayTabContentAsync(tabId, elements, cancellationToken);
+
+    public Task UnregisterOverlayTabAsync(string tabId, CancellationToken cancellationToken = default) =>
+        _overlay.UnregisterOverlayTabAsync(tabId, cancellationToken);
+
+    public Task<IDisposable> OnOverlayWidgetEventAsync(string tabId, string elementId, Action<IClientSession, ClientOverlayWidgetEvent> handler, CancellationToken cancellationToken = default) =>
+        _overlay.OnOverlayWidgetEventAsync(tabId, elementId, handler, cancellationToken);
+
+    public Task<IDisposable> OnOverlayWidgetEventAsync(string tabId, string elementId, Func<IClientSession, ClientOverlayWidgetEvent, Task> handler, CancellationToken cancellationToken = default) =>
+        _overlay.OnOverlayWidgetEventAsync(tabId, elementId, handler, cancellationToken);
+
+    public Task<IDisposable> OnOverlayWidgetEventAsync(string tabId, string elementId, Func<IClientSession, ClientOverlayWidgetEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) =>
+        _overlay.OnOverlayWidgetEventAsync(tabId, elementId, handler, cancellationToken);
+
+    public Task SetOverlayVisibleAsync(bool visible, CancellationToken cancellationToken = default) =>
+        _overlay.SetOverlayVisibleAsync(visible, cancellationToken);
+
+    public Task<OverlayState> QueryOverlayStateAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _overlay.QueryOverlayStateAsync(timeout, cancellationToken);
+
+    public Task<ClientScreenshotResult> CaptureScreenshotAsync(bool includeOverlay = true, int timeoutMs = 3000, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _overlay.CaptureScreenshotAsync(includeOverlay, timeoutMs, timeout, cancellationToken);
+
+    public Task<IReadOnlyList<OverlayLogEntry>> QueryRecentLogsAsync(int maxCount = 500, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _overlay.QueryRecentLogsAsync(maxCount, timeout, cancellationToken);
+
+    public Task<ClientControlActionResult> InvokeControlActionAsync(string actionName, string? requestJson = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _overlay.InvokeControlActionAsync(actionName, requestJson, timeout, cancellationToken);
+
+    // ---- IClientGameStateSession forwarding ----
+
+    public Task<ClientInventorySnapshot> QueryInventoryItemsAsync(uint inventoryId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryInventoryItemsAsync(inventoryId, timeout, cancellationToken);
+
+    public Task<IReadOnlyList<StashTabInfo>> QueryStashTabsAsync(bool includeGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryStashTabsAsync(includeGuild, timeout, cancellationToken);
+
+    public Task<bool> SelectStashTabAsync(int tabIndex, bool isGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.SelectStashTabAsync(tabIndex, isGuild, timeout, cancellationToken);
+
+    public Task<ClientItemDetailsSnapshot?> QueryItemDetailsAsync(uint inventoryId, uint itemId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryItemDetailsAsync(inventoryId, itemId, timeout, cancellationToken);
+
+    public Task<IReadOnlyList<ClientBuffSnapshot>> QueryEntityBuffsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryEntityBuffsAsync(entityId, timeout, cancellationToken);
+
+    public Task<ClientPlayerIdentitySnapshot?> QueryPlayerIdentityAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryPlayerIdentityAsync(entityId, timeout, cancellationToken);
+
+    public Task<ClientActorSkillsSnapshot?> QueryActorSkillsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryActorSkillsAsync(entityId, timeout, cancellationToken);
+
+    public Task<ClientTerrainGridSnapshot?> QueryTerrainGridAsync(bool includeMinimapIcons = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryTerrainGridAsync(includeMinimapIcons, timeout, cancellationToken);
+
+    public Task<ClientPassiveTreeSnapshot> QueryAllocatedPassivesAsync(bool atlasTree = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryAllocatedPassivesAsync(atlasTree, timeout, cancellationToken);
+
+    public Task<ClientWorldEntitySnapshot?> QueryHoveredWorldEntityAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _gameState.QueryHoveredWorldEntityAsync(timeout, cancellationToken);
+
+    public Task CloseAllPanelsAsync(CancellationToken cancellationToken = default) =>
+        _gameState.CloseAllPanelsAsync(cancellationToken);
+
+    public event Action<IClientSession, ClientPlayerDiedEvent>? PlayerDied
+    {
+        add => _gameState.PlayerDied += value;
+        remove => _gameState.PlayerDied -= value;
+    }
+
+    public event Action<IClientSession, ClientPlayerRespawnedEvent>? PlayerRespawned
+    {
+        add => _gameState.PlayerRespawned += value;
+        remove => _gameState.PlayerRespawned -= value;
+    }
+
+    public event Action<IClientSession, ClientWorldEntitySnapshot>? EntitySpawned
+    {
+        add => _gameState.EntitySpawned += value;
+        remove => _gameState.EntitySpawned -= value;
+    }
+
+    public event Action<IClientSession, ClientEntityRemovedEvent>? EntityRemoved
+    {
+        add => _gameState.EntityRemoved += value;
+        remove => _gameState.EntityRemoved -= value;
+    }
+
+    public Task<IDisposable> OnPlayerDiedAsync(Action<IClientSession, ClientPlayerDiedEvent> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnPlayerDiedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnPlayerDiedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnPlayerDiedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnPlayerRespawnedAsync(Action<IClientSession, ClientPlayerRespawnedEvent> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnPlayerRespawnedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnPlayerRespawnedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnPlayerRespawnedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnEntitySpawnedAsync(Action<IClientSession, ClientWorldEntitySnapshot> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnEntitySpawnedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnEntitySpawnedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, CancellationToken, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnEntitySpawnedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnEntityRemovedAsync(Action<IClientSession, ClientEntityRemovedEvent> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnEntityRemovedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnEntityRemovedAsync(handler, cancellationToken);
+
+    public Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) =>
+        _gameState.OnEntityRemovedAsync(handler, cancellationToken);
+
+    // ---- IClientPhase5Session forwarding ----
+
+    public Task<string?> GetClipboardTextAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.GetClipboardTextAsync(timeout, cancellationToken);
+
+    public Task SetClipboardTextAsync(string text, CancellationToken cancellationToken = default) =>
+        _phase5.SetClipboardTextAsync(text, cancellationToken);
+
+    public Task SendChatLineAsync(string text, CancellationToken cancellationToken = default) =>
+        _phase5.SendChatLineAsync(text, cancellationToken);
+
+    public Task<ServerChatFilterHandle> RegisterChatFilterAsync(ServerChatFilterRule rule, CancellationToken cancellationToken = default) =>
+        _phase5.RegisterChatFilterAsync(rule, cancellationToken);
+
+    public Task RemoveChatFilterAsync(string filterId, CancellationToken cancellationToken = default) =>
+        _phase5.RemoveChatFilterAsync(filterId, cancellationToken);
+
+    public Task<IDisposable> OnChatMessageMatchedAsync(string filterId, Action<IClientSession, ClientChatMessageMatchedEvent> handler, CancellationToken cancellationToken = default) =>
+        _phase5.OnChatMessageMatchedAsync(filterId, handler, cancellationToken);
+
+    public Task<IDisposable> OnChatMessageMatchedAsync(string filterId, Func<IClientSession, ClientChatMessageMatchedEvent, Task> handler, CancellationToken cancellationToken = default) =>
+        _phase5.OnChatMessageMatchedAsync(filterId, handler, cancellationToken);
+
+    public Task<IDisposable> OnChatMessageMatchedAsync(string filterId, Func<IClientSession, ClientChatMessageMatchedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) =>
+        _phase5.OnChatMessageMatchedAsync(filterId, handler, cancellationToken);
+
+    public Task<ServerVirtualFileHandle> RegisterVirtualTextFileAsync(string virtualPath, string text, int priority = 100, CancellationToken cancellationToken = default) =>
+        _phase5.RegisterVirtualTextFileAsync(virtualPath, text, priority, cancellationToken);
+
+    public Task RemoveVirtualFileAsync(string virtualPath, CancellationToken cancellationToken = default) =>
+        _phase5.RemoveVirtualFileAsync(virtualPath, cancellationToken);
+
+    public Task<ClientGameFileReadResult> ReadStockGameFileAsync(string virtualPath, bool asText = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.ReadStockGameFileAsync(virtualPath, asText, timeout, cancellationToken);
+
+    public Task InvalidateAssetAsync(string virtualPath, CancellationToken cancellationToken = default) =>
+        _phase5.InvalidateAssetAsync(virtualPath, cancellationToken);
+
+    public Task<GealInvocationResult> InvokeGealFunctionAsync(uint objectId, string functionName, IReadOnlyList<GealValue>? arguments = null, bool isEvent = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.InvokeGealFunctionAsync(objectId, functionName, arguments, isEvent, timeout, cancellationToken);
+
+    public Task<IReadOnlyList<string>> QueryGealBuiltinsAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.QueryGealBuiltinsAsync(timeout, cancellationToken);
+
+    public Task CreateControlAsync(string windowId, string parentControlPath, UiControlKind kind, string controlId, string? initialText = null, string? texturePath = null, CancellationToken cancellationToken = default) =>
+        _phase5.CreateControlAsync(windowId, parentControlPath, kind, controlId, initialText, texturePath, cancellationToken);
+
+    public Task SetControlPositionAsync(string windowId, string controlPath, float x, float y, CancellationToken cancellationToken = default) =>
+        _phase5.SetControlPositionAsync(windowId, controlPath, x, y, cancellationToken);
+
+    public Task SetControlSizeAsync(string windowId, string controlPath, float width, float height, CancellationToken cancellationToken = default) =>
+        _phase5.SetControlSizeAsync(windowId, controlPath, width, height, cancellationToken);
+
+    public Task SetControlEnabledAsync(string windowId, string controlPath, bool enabled, CancellationToken cancellationToken = default) =>
+        _phase5.SetControlEnabledAsync(windowId, controlPath, enabled, cancellationToken);
+
+    public Task DestroyControlAsync(string windowId, string controlPath, CancellationToken cancellationToken = default) =>
+        _phase5.DestroyControlAsync(windowId, controlPath, cancellationToken);
+
+    public Task AddComboBoxItemAsync(string windowId, string controlPath, string text, bool enabled = true, uint tag = 0, CancellationToken cancellationToken = default) =>
+        _phase5.AddComboBoxItemAsync(windowId, controlPath, text, enabled, tag, cancellationToken);
+
+    public Task AddTabAsync(string windowId, string controlPath, string title, string? iconPath = null, bool hidden = false, CancellationToken cancellationToken = default) =>
+        _phase5.AddTabAsync(windowId, controlPath, title, iconPath, hidden, cancellationToken);
+
+    public Task ClearTabsAsync(string windowId, string controlPath, CancellationToken cancellationToken = default) =>
+        _phase5.ClearTabsAsync(windowId, controlPath, cancellationToken);
+
+    public Task SetLocalStatAsync(int statId, int value, uint entityId = 0, CancellationToken cancellationToken = default) =>
+        _phase5.SetLocalStatAsync(statId, value, entityId, cancellationToken);
+
+    public Task SetLocalStatAsync(string statKey, int value, CancellationToken cancellationToken = default) =>
+        _phase5.SetLocalStatAsync(statKey, value, cancellationToken);
+
+    public Task SetAudioChannelVolumeAsync(AudioChannelHandle channel, float volume, CancellationToken cancellationToken = default) =>
+        _phase5.SetAudioChannelVolumeAsync(channel, volume, cancellationToken);
+
+    public Task<bool> QueryAudioChannelPlayingAsync(AudioChannelHandle channel, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.QueryAudioChannelPlayingAsync(channel, timeout, cancellationToken);
+
+    public Task<ulong> ShowToastWithIdAsync(string title, string message, ToastSeverity severity = ToastSeverity.Info, int durationMs = 4000, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.ShowToastWithIdAsync(title, message, severity, durationMs, timeout, cancellationToken);
+
+    public Task DismissToastAsync(ulong toastId, CancellationToken cancellationToken = default) =>
+        _phase5.DismissToastAsync(toastId, cancellationToken);
+
+    public Task ClearToastsAsync(CancellationToken cancellationToken = default) =>
+        _phase5.ClearToastsAsync(cancellationToken);
+
+    public Task<IReadOnlyList<ClientItemFilterEntry>> ListItemFiltersAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.ListItemFiltersAsync(timeout, cancellationToken);
+
+    public Task<bool> SelectItemFilterAsync(string filterNameOrPath, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.SelectItemFilterAsync(filterNameOrPath, timeout, cancellationToken);
+
+    public Task SetCameraRotationAsync(float? zRotationRadians, float? offsetX = null, float? offsetY = null, float? offsetZ = null, CancellationToken cancellationToken = default) =>
+        _phase5.SetCameraRotationAsync(zRotationRadians, offsetX, offsetY, offsetZ, cancellationToken);
+
+    public Task<ClientScreenToWorldResult> ScreenToWorldAsync(float screenX, float screenY, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        _phase5.ScreenToWorldAsync(screenX, screenY, timeout, cancellationToken);
+
+    // ---- Scoped channel & correlated RPC ----
+
+    public IServerModChannel GetChannel(string channelId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
+        return new ServerModChannel(this, channelId.Trim());
+    }
+
+    public Task<TResp> RequestAsync<TReq, TResp>(
+        string channel,
+        TReq request,
+        TimeSpan? timeout = null,
+        string? requestMessageType = null,
+        string? responseMessageType = null,
+        CancellationToken cancellationToken = default) =>
+        _rpc.RequestAsync<TReq, TResp>(channel, request, timeout, requestMessageType, responseMessageType, cancellationToken);
+
+    public Task<TResp> RequestAsync<TReq, TResp>(
+        TReq request,
+        TimeSpan? timeout = null,
+        string? requestMessageType = null,
+        string? responseMessageType = null,
+        CancellationToken cancellationToken = default) =>
+        _rpc.RequestAsync<TReq, TResp>(_host.ResolveDefaultChannel(), request, timeout, requestMessageType, responseMessageType, cancellationToken);
+
+    public IDisposable OnRequest<TReq, TResp>(
+        string channel,
+        Func<IClientSession, TReq, TResp> handler,
+        string? requestMessageType = null,
+        string? responseMessageType = null)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return _rpc.OnRequest<TReq, TResp>(channel, (s, req, _) => Task.FromResult(handler(s, req)), requestMessageType, responseMessageType);
+    }
+
+    public IDisposable OnRequest<TReq, TResp>(
+        string channel,
+        Func<IClientSession, TReq, Task<TResp>> handler,
+        string? requestMessageType = null,
+        string? responseMessageType = null)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return _rpc.OnRequest<TReq, TResp>(channel, (s, req, _) => handler(s, req), requestMessageType, responseMessageType);
+    }
+
+    public IDisposable OnRequest<TReq, TResp>(
+        string channel,
+        Func<IClientSession, TReq, CancellationToken, Task<TResp>> handler,
+        string? requestMessageType = null,
+        string? responseMessageType = null) =>
+        _rpc.OnRequest(channel, handler, requestMessageType, responseMessageType);
+
+    internal Task<bool> TryHandleRpcEnvelopeAsync(ModEnvelope envelope, CancellationToken cancellationToken) =>
+        _rpc.TryHandleEnvelopeAsync(envelope, cancellationToken);
+
     private Task<bool> QueueOrSendAsync(ModEnvelope envelope, ServerUiCommand? uiCommand, CancellationToken cancellationToken)
     {
         lock (_batchGate)
@@ -1976,10 +2682,10 @@ internal sealed class ClientSession : IClientSession
         }
 
         List<PendingBatchEntry> coalesced = CoalesceBatchEntries(snapshot);
-        var wireItems = new GatewayBatchItem[coalesced.Count];
+        var wireItems = new List<GatewayBatchItem>(coalesced.Count);
         for (int i = 0; i < coalesced.Count; i++)
         {
-            wireItems[i] = _host.EncodeBatchItem(this, coalesced[i].Envelope);
+            _host.AppendEncodedBatchItems(this, coalesced[i].Envelope, wireItems);
         }
 
         return _host.SendBatchItemsAsync(this, wireItems, cancellationToken);
@@ -2128,6 +2834,93 @@ internal sealed class ClientSession : IClientSession
     internal Task DispatchTier1GridCellClickAsync(ClientGridCellClickedEvent evt, CancellationToken cancellationToken) =>
         _phase4.DispatchGridCellClickAsync(evt, cancellationToken);
 
+    internal Task DispatchTier1OverlayWidgetEventAsync(ClientOverlayWidgetEvent evt, CancellationToken cancellationToken) =>
+        _overlay.DispatchWidgetEventAsync(evt, cancellationToken);
+
+    internal void HandleTier1OverlayStateResponse(Tier1OverlayStateResponsePayload payload) =>
+        _overlay.HandleOverlayStateResponse(payload);
+
+    internal void HandleTier1CaptureScreenshotResponse(Tier1CaptureScreenshotResponsePayload payload) =>
+        _overlay.HandleCaptureScreenshotResponse(payload);
+
+    internal void HandleTier1RecentLogsResponse(Tier1RecentLogsResponsePayload payload) =>
+        _overlay.HandleRecentLogsResponse(payload);
+
+    internal void HandleTier1InvokeControlActionResponse(Tier1InvokeControlActionResponsePayload payload) =>
+        _overlay.HandleInvokeControlActionResponse(payload);
+
+    internal void HandleTier1InventoryItemsResponse(Tier1InventoryItemsResponsePayload payload) =>
+        _gameState.HandleInventoryItemsResponse(payload);
+
+    internal void HandleTier1StashTabsResponse(Tier1StashTabsResponsePayload payload) =>
+        _gameState.HandleStashTabsResponse(payload);
+
+    internal void HandleTier1SelectStashTabResponse(Tier1SelectStashTabResponsePayload payload) =>
+        _gameState.HandleSelectStashTabResponse(payload);
+
+    internal void HandleTier1ItemDetailsResponse(Tier1ItemDetailsResponsePayload payload) =>
+        _gameState.HandleItemDetailsResponse(payload);
+
+    internal void HandleTier1EntityBuffsResponse(Tier1EntityBuffsResponsePayload payload) =>
+        _gameState.HandleEntityBuffsResponse(payload);
+
+    internal void HandleTier1PlayerIdentityResponse(Tier1PlayerIdentityResponsePayload payload) =>
+        _gameState.HandlePlayerIdentityResponse(payload);
+
+    internal void HandleTier1ActorSkillsResponse(Tier1ActorSkillsResponsePayload payload) =>
+        _gameState.HandleActorSkillsResponse(payload);
+
+    internal void HandleTier1TerrainGridResponse(Tier1TerrainGridResponsePayload payload) =>
+        _gameState.HandleTerrainGridResponse(payload);
+
+    internal void HandleTier1AllocatedPassivesResponse(Tier1AllocatedPassivesResponsePayload payload) =>
+        _gameState.HandleAllocatedPassivesResponse(payload);
+
+    internal void HandleTier1HoveredWorldEntityResponse(Tier1HoveredWorldEntityResponsePayload payload) =>
+        _gameState.HandleHoveredWorldEntityResponse(payload);
+
+    internal Task DispatchTier1PlayerDiedAsync(ClientPlayerDiedEvent evt, CancellationToken cancellationToken) =>
+        _gameState.DispatchPlayerDiedAsync(evt, cancellationToken);
+
+    internal Task DispatchTier1PlayerRespawnedAsync(ClientPlayerRespawnedEvent evt, CancellationToken cancellationToken) =>
+        _gameState.DispatchPlayerRespawnedAsync(evt, cancellationToken);
+
+    internal Task DispatchTier1EntitySpawnedAsync(ClientWorldEntitySnapshot evt, CancellationToken cancellationToken) =>
+        _gameState.DispatchEntitySpawnedAsync(evt, cancellationToken);
+
+    internal Task DispatchTier1EntityRemovedAsync(ClientEntityRemovedEvent evt, CancellationToken cancellationToken) =>
+        _gameState.DispatchEntityRemovedAsync(evt, cancellationToken);
+
+    internal void HandleTier1ClipboardTextResponse(Tier1ClipboardTextResponsePayload payload) =>
+        _phase5.HandleClipboardTextResponse(payload);
+
+    internal Task DispatchTier1ChatMessageMatchedAsync(ClientChatMessageMatchedEvent evt, CancellationToken cancellationToken) =>
+        _phase5.DispatchChatMessageMatchedAsync(evt, cancellationToken);
+
+    internal void HandleTier1ReadStockGameFileResponse(Tier1ReadStockGameFileResponsePayload payload) =>
+        _phase5.HandleReadStockGameFileResponse(payload);
+
+    internal void HandleTier1InvokeGealFunctionResponse(Tier1InvokeGealFunctionResponsePayload payload) =>
+        _phase5.HandleInvokeGealFunctionResponse(payload);
+
+    internal void HandleTier1GealBuiltinsResponse(Tier1GealBuiltinsResponsePayload payload) =>
+        _phase5.HandleGealBuiltinsResponse(payload);
+
+    internal void HandleTier1AudioChannelPlayingResponse(Tier1AudioChannelPlayingResponsePayload payload) =>
+        _phase5.HandleAudioChannelPlayingResponse(payload);
+
+    internal void HandleTier1ShowToastWithIdResponse(Tier1ShowToastWithIdResponsePayload payload) =>
+        _phase5.HandleShowToastWithIdResponse(payload);
+
+    internal void HandleTier1ListItemFiltersResponse(Tier1ListItemFiltersResponsePayload payload) =>
+        _phase5.HandleListItemFiltersResponse(payload);
+
+    internal void HandleTier1SelectItemFilterResponse(Tier1SelectItemFilterResponsePayload payload) =>
+        _phase5.HandleSelectItemFilterResponse(payload);
+
+    internal void HandleTier1ScreenToWorldResponse(Tier1ScreenToWorldResponsePayload payload) =>
+        _phase5.HandleScreenToWorldResponse(payload);
+
     internal async Task CloseSessionAsync(CancellationToken cancellationToken)
     {
         Interlocked.Exchange(ref _closed, 1);
@@ -2142,9 +2935,14 @@ internal sealed class ClientSession : IClientSession
             _batchDepth = 0;
         }
 
+        ChunkReassembler.Clear();
+        _rpc.CloseSession();
         _phase1.CloseSession();
         _phase2.CloseSession();
         _phase4.CloseSession();
+        _overlay.CloseSession();
+        _gameState.CloseSession();
+        _phase5.CloseSession();
         await _ui.CloseAllWindowsAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -2162,9 +2960,14 @@ internal sealed class ClientSession : IClientSession
             _batchDepth = 0;
         }
 
+        ChunkReassembler.Clear();
+        _rpc.CloseSession();
         _phase1.CloseSession();
         _phase2.CloseSession();
         _phase4.CloseSession();
+        _overlay.CloseSession();
+        _gameState.CloseSession();
+        _phase5.CloseSession();
         _ui.CloseAllWindowsNonBlocking();
     }
 
