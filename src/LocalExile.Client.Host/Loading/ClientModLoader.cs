@@ -1182,6 +1182,28 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
         return sub;
     }
 
+    // The slot is tracked before the hook so the LIFO unload removes the hook first and frees the slot after it.
+    public IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType = HookType.InlineDetour) =>
+        InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex: 0);
+
+    public IDisposable InstallHook(string symbolName, nint detourTarget, HookOriginal original, HookType hookType, uint vtableSlotIndex)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        track(original);
+        IDisposable sub = inner.InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex);
+        track(sub);
+        return sub;
+    }
+
+    public IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        track(original);
+        IDisposable sub = inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, original);
+        track(sub);
+        return sub;
+    }
+
     public IDisposable InstallHookChain(string symbolName, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
         IDisposable sub = inner.InstallHookChain(symbolName, phase, callback, priority);

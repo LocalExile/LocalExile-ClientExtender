@@ -660,26 +660,39 @@ public sealed class SimulatedNativeBridge : INativeBridge
             throw new KeyNotFoundException($"Cannot install hook: symbol '{symbolName}' is missing or unverified.");
         }
 
+        // Like the shim: publish the original into the caller's storage first, then make the detour live.
+        trampoline = addr;
+        ulong handle;
         lock (_gate)
         {
-            ulong handle = _nextHookHandle++;
+            handle = _nextHookHandle++;
             _activeHooks[handle] = (symbolName, detourTarget);
-            trampoline = addr;
-            return handle;
         }
+
+        OnRawHookLive?.Invoke(handle, detourTarget);
+        return handle;
     }
 
     /// <inheritdoc/>
     public ulong InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)
     {
+        originalSlot = vtableAddress + (nint)(slotIndex * 8);
+        ulong handle;
         lock (_gate)
         {
-            ulong handle = _nextHookHandle++;
+            handle = _nextHookHandle++;
             _activeHooks[handle] = ($"vtable:0x{(ulong)vtableAddress:X}[{slotIndex}]", detourTarget);
-            originalSlot = vtableAddress + (nint)(slotIndex * 8);
-            return handle;
         }
+
+        OnRawHookLive?.Invoke(handle, detourTarget);
+        return handle;
     }
+
+    /// <summary>
+    /// Test hook: runs inside <see cref="InstallInlineHook"/> / <see cref="InstallVtableHook"/> right after the raw
+    /// detour goes live and before the install returns, modelling a game thread that enters the detour at once.
+    /// </summary>
+    public Action<ulong, nint>? OnRawHookLive { get; set; }
 
     /// <inheritdoc/>
     public ulong InstallInlineHookChain(string symbolName, HookPhase phase, int priority, Action<HookContext> callback)

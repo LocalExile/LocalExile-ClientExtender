@@ -41,10 +41,13 @@ public interface INativeBridge : IDisposable
     /// <summary>Verifies expected hex bytes (with optional <c>??</c> wildcards) at a runtime address.</summary>
     bool VerifyExpectedBytes(nint address, string expectedBytesHex);
 
-    /// <summary>Installs a byte-verified inline detour at a named symbol.</summary>
+    /// <summary>
+    /// Installs a byte-verified inline detour at a named symbol. Implementations write <paramref name="trampoline"/>
+    /// in place (the caller's storage, e.g. a <c>HookOriginal</c> slot) before the detour goes live.
+    /// </summary>
     ulong InstallInlineHook(string symbolName, nint detourTarget, out nint trampoline);
 
-    /// <summary>Installs a vtable slot hook.</summary>
+    /// <summary>Installs a vtable slot hook; <paramref name="originalSlot"/> is written in place before the hook goes live.</summary>
     ulong InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot);
 
     /// <summary>Installs a pre/post inline hook chain callback on a named verified symbol.</summary>

@@ -154,7 +154,8 @@ public interface IRawMemory
     /// <param name="originalTrampoline">
     /// Receives the trampoline pointer for calling the original function. It is written before the hook goes live,
     /// so pass the static field your detour reads (<c>out s_original</c>): a game thread can enter the detour before
-    /// this method returns.
+    /// this method returns. Copying it afterwards (<c>out var t; s_original = t;</c>) is racy: the detour can call a
+    /// null or stale original. Prefer the <see cref="HookOriginal"/> overload.
     /// </param>
     /// <param name="hookType">Hook installation strategy.</param>
     IDisposable InstallHook(
@@ -165,6 +166,7 @@ public interface IRawMemory
 
     /// <summary>
     /// Installs a native hook at <paramref name="symbolName"/> using an explicit <paramref name="vtableSlotIndex"/> when <paramref name="hookType"/> is <see cref="HookType.VtableSlot"/>.
+    /// The same race note as <see cref="InstallHook(string, nint, out nint, HookType)"/> applies to <paramref name="originalTrampoline"/>.
     /// </summary>
     IDisposable InstallHook(
         string symbolName,
@@ -173,12 +175,59 @@ public interface IRawMemory
         HookType hookType,
         uint vtableSlotIndex);
 
-    /// <summary>Installs a raw detour on a vtable slot by vtable address and <paramref name="slotIndex"/>.</summary>
+    /// <summary>
+    /// Installs a raw detour on a vtable slot by vtable address and <paramref name="slotIndex"/>.
+    /// The same race note as <see cref="InstallHook(string, nint, out nint, HookType)"/> applies to <paramref name="originalSlot"/>.
+    /// </summary>
     IDisposable InstallVtableHook(
         nint vtableAddress,
         uint slotIndex,
         nint detourTarget,
         out nint originalSlot);
+
+    /// <summary>
+    /// Installs a byte-verified native hook at <paramref name="symbolName"/> and publishes the original function into
+    /// <paramref name="original"/> before the detour goes live. The detour reads <see cref="HookOriginal.Value"/>.
+    /// </summary>
+    /// <param name="symbolName">Canonical symbol name to hook.</param>
+    /// <param name="detourTarget">Function pointer to the detour callback.</param>
+    /// <param name="original">Slot that receives the trampoline (inline) or previous vtable entry; one per live hook.</param>
+    /// <param name="hookType">Hook installation strategy.</param>
+    IDisposable InstallHook(
+        string symbolName,
+        nint detourTarget,
+        HookOriginal original,
+        HookType hookType = HookType.InlineDetour) =>
+        InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex: 0);
+
+    /// <summary>
+    /// Installs a native hook at <paramref name="symbolName"/> (explicit <paramref name="vtableSlotIndex"/> for
+    /// <see cref="HookType.VtableSlot"/>) and publishes the original into <paramref name="original"/> before the detour goes live.
+    /// </summary>
+    IDisposable InstallHook(
+        string symbolName,
+        nint detourTarget,
+        HookOriginal original,
+        HookType hookType,
+        uint vtableSlotIndex)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return InstallHook(symbolName, detourTarget, out original.Slot, hookType, vtableSlotIndex);
+    }
+
+    /// <summary>
+    /// Installs a raw detour on a vtable slot and publishes the previous entry into <paramref name="original"/> before
+    /// the detour goes live.
+    /// </summary>
+    IDisposable InstallVtableHook(
+        nint vtableAddress,
+        uint slotIndex,
+        nint detourTarget,
+        HookOriginal original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        return InstallVtableHook(vtableAddress, slotIndex, detourTarget, out original.Slot);
+    }
 
     /// <summary>Installs a shared multi-mod pre/post hook-chain callback on a verified symbol.</summary>
     IDisposable InstallHookChain(
