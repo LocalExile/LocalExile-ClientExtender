@@ -476,4 +476,74 @@ public sealed class OverlayAndControlPlane150Tests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ControlServerWaitReturnsTimeoutJsonInsteadOfDroppingConnectionWhenStepCancels()
+    {
+        // Regression test for Issue #26: POST /wait for game-thread conditions (in_game/area/mod_loaded)
+        // must return {"ok":false,"matched":false,"error":"timeout"} instead of dropping the connection
+        // when the per-step CancellationToken expires before the game thread runs the final check.
+        var bridge = new SimulatedNativeBridge();
+        string tmpDir = Path.Combine(Path.GetTempPath(), "lece-wait-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            using var runtime = new ClientHostRuntime(bridge);
+            runtime.Start();
+            // Do NOT pump the game thread so stepCts is guaranteed to cancel before OnGameThreadAsync completes.
+            using var ctl = OverlayControlServer.Start(runtime, port: 0, explicitToken: new string('b', 40), tokenDirectory: tmpDir);
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{ctl.Port}") };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
+
+            foreach (string payload in new[]
+            {
+                """{"condition":"area","value":"NoSuchArea","timeoutMs":60}""",
+                """{"condition":"mod_loaded","value":"no-such-mod","timeoutMs":60}""",
+                """{"condition":"in_game","timeoutMs":60}""",
+            })
+            {
+                using HttpResponseMessage resp = await http.PostAsync(
+                    "/wait",
+                    new StringContent(payload, Encoding.UTF8, "application/json"));
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                string body = await resp.Content.ReadAsStringAsync();
+                using JsonDocument doc = JsonDocument.Parse(body);
+                Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("matched").GetBoolean());
+                Assert.Equal("timeout", doc.RootElement.GetProperty("error").GetString());
+            }
+
+            // Also verify normal active-pump polling returns timeout JSON cleanly when condition never matches.
+            using var pumpCts = new CancellationTokenSource();
+            Task pumpTask = Task.Run(async () =>
+            {
+                while (!pumpCts.IsCancellationRequested)
+                {
+                    runtime.TickFrame();
+                    try { await Task.Delay(15, pumpCts.Token); } catch (OperationCanceledException) { break; }
+                }
+            });
+            try
+            {
+                using HttpResponseMessage resp = await http.PostAsync(
+                    "/wait",
+                    new StringContent("""{"condition":"area","value":"NoSuchArea","timeoutMs":120}""", Encoding.UTF8, "application/json"));
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                string body = await resp.Content.ReadAsStringAsync();
+                using JsonDocument doc = JsonDocument.Parse(body);
+                Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("matched").GetBoolean());
+                Assert.Equal("timeout", doc.RootElement.GetProperty("error").GetString());
+            }
+            finally
+            {
+                pumpCts.Cancel();
+                await pumpTask;
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
 }

@@ -897,6 +897,10 @@ public sealed class OverlayControlServer : IDisposable
                 {
                     matched = false;
                 }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    matched = false;
+                }
             }
             else
             {
@@ -915,8 +919,9 @@ public sealed class OverlayControlServer : IDisposable
                 return (200, "OK", """{"ok":true,"matched":true}""");
             }
 
-            if (deadline - Environment.TickCount64 <= 0) break;
-            await Task.Delay(50, ct).ConfigureAwait(false);
+            long afterPollRemaining = deadline - Environment.TickCount64;
+            if (afterPollRemaining <= 0) break;
+            await Task.Delay((int)Math.Min(50, afterPollRemaining), ct).ConfigureAwait(false);
         }
 
         return (200, "OK", """{"ok":false,"matched":false,"error":"timeout"}""");
