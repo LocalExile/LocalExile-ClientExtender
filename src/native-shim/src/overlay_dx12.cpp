@@ -129,13 +129,13 @@ struct Dx12State {
     nm_hook_handle_t h_exec_alt = NM_HOOK_INVALID;
     nm_hook_handle_t h_create_sc_hwnd = NM_HOOK_INVALID;
 
-    PresentFn                orig_present = nullptr;
-    Present1Fn               orig_present1 = nullptr;
-    ResizeBuffersFn          orig_resize = nullptr;
-    ResizeBuffers1Fn         orig_resize1 = nullptr;
-    ExecuteCmdListsFn        orig_exec = nullptr;
-    ExecuteCmdListsFn        orig_exec_alt = nullptr;
-    CreateSwapChainForHwndFn orig_create_sc_hwnd = nullptr;
+    HookOriginal<PresentFn>                orig_present;
+    HookOriginal<Present1Fn>               orig_present1;
+    HookOriginal<ResizeBuffersFn>          orig_resize;
+    HookOriginal<ResizeBuffers1Fn>         orig_resize1;
+    HookOriginal<ExecuteCmdListsFn>        orig_exec;
+    HookOriginal<ExecuteCmdListsFn>        orig_exec_alt;
+    HookOriginal<CreateSwapChainForHwndFn> orig_create_sc_hwnd;
 
     // Observed DIRECT command queues keyed by canonical COM IUnknown identity (strong AddRef'd refs).
     std::mutex queue_mutex;
@@ -269,7 +269,7 @@ bool install_com_hook(
     void** vtable,
     uint32_t slot,
     void* detour,
-    FnPtr& out_orig,
+    HookOriginal<FnPtr>& out_orig,
     nm_hook_handle_t& out_handle,
     const char* label);
 
@@ -1030,7 +1030,7 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* sc, UINT sync, UINT flags
     if (guard.entered && !g_dx12_stopping.load(std::memory_order_acquire)) {
         render_on_present(sc, flags);
     }
-    const HRESULT hr = g_dx12.orig_present(sc, sync, flags);
+    const HRESULT hr = g_dx12.orig_present.load()(sc, sync, flags);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         std::lock_guard<std::mutex> lock(g_dx12.mutex);
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
@@ -1046,7 +1046,7 @@ HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1* sc, UINT sync, UINT fla
     if (guard.entered && !g_dx12_stopping.load(std::memory_order_acquire)) {
         render_on_present(sc, flags);
     }
-    const HRESULT hr = g_dx12.orig_present1(sc, sync, flags, params);
+    const HRESULT hr = g_dx12.orig_present1.load()(sc, sync, flags, params);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         std::lock_guard<std::mutex> lock(g_dx12.mutex);
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
@@ -1065,7 +1065,7 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers(IDXGISwapChain* sc, UINT count, UI
             release_backbuffers_locked();
         }
     }
-    const HRESULT hr = g_dx12.orig_resize(sc, count, w, h, fmt, flags);
+    const HRESULT hr = g_dx12.orig_resize.load()(sc, count, w, h, fmt, flags);
     if (SUCCEEDED(hr)) {
         std::lock_guard<std::mutex> lock(g_dx12.mutex);
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
@@ -1092,7 +1092,7 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
             release_backbuffers_locked();
         }
     }
-    const HRESULT hr = g_dx12.orig_resize1(sc, count, w, h, fmt, flags, node_mask, present_queues);
+    const HRESULT hr = g_dx12.orig_resize1.load()(sc, count, w, h, fmt, flags, node_mask, present_queues);
     if (SUCCEEDED(hr)) {
         std::lock_guard<std::mutex> lock(g_dx12.mutex);
         DXGI_SWAP_CHAIN_DESC1 desc{};
@@ -1147,7 +1147,7 @@ void STDMETHODCALLTYPE hook_execute_command_lists(ID3D12CommandQueue* queue, UIN
     if (!g_in_overlay_exec && queue != nullptr) {
         record_direct_queue(queue);
     }
-    g_dx12.orig_exec(queue, count, lists);
+    g_dx12.orig_exec.load()(queue, count, lists);
 }
 
 void STDMETHODCALLTYPE hook_execute_command_lists_alt(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
@@ -1155,7 +1155,7 @@ void STDMETHODCALLTYPE hook_execute_command_lists_alt(ID3D12CommandQueue* queue,
     if (!g_in_overlay_exec && queue != nullptr) {
         record_direct_queue(queue);
     }
-    g_dx12.orig_exec_alt(queue, count, lists);
+    g_dx12.orig_exec_alt.load()(queue, count, lists);
 }
 
 HRESULT STDMETHODCALLTYPE hook_create_swapchain_for_hwnd(
@@ -1167,7 +1167,7 @@ HRESULT STDMETHODCALLTYPE hook_create_swapchain_for_hwnd(
     IDXGIOutput* restrict_out,
     IDXGISwapChain1** out_sc) {
     InflightGuard inflight;
-    const HRESULT hr = g_dx12.orig_create_sc_hwnd(factory, device_or_queue, hwnd, desc, fs_desc, restrict_out, out_sc);
+    const HRESULT hr = g_dx12.orig_create_sc_hwnd.load()(factory, device_or_queue, hwnd, desc, fs_desc, restrict_out, out_sc);
     if (SUCCEEDED(hr) && device_or_queue && out_sc && *out_sc && !g_dx12_stopping.load(std::memory_order_acquire)) {
         ID3D12CommandQueue* q = nullptr;
         if (SUCCEEDED(device_or_queue->QueryInterface(IID_PPV_ARGS(&q))) && q) {
@@ -1206,26 +1206,21 @@ bool install_com_hook(
     void** vtable,
     uint32_t slot,
     void* detour,
-    FnPtr& out_orig,
+    HookOriginal<FnPtr>& out_orig,
     nm_hook_handle_t& out_handle,
     const char* label) {
     if (!hooks || !vtable || !vtable[slot]) return false;
-    void* tramp = nullptr;
     const auto addr = reinterpret_cast<uint64_t>(vtable[slot]);
-    // The detours call out_orig unchecked and the game's render thread can enter them as soon as the hook is linked,
-    // so out_orig is set by the engine before the hook goes live.
-    const HookEngine::TrampolinePublishFn publish = [](void* t, void* ctx) noexcept {
-        *static_cast<FnPtr*>(ctx) = reinterpret_cast<FnPtr>(t);
-    };
-    nm_status_t st = hooks->install_inline(addr, nullptr, detour, &tramp, &out_handle, publish, &out_orig);
-    if (st == NM_OK && tramp != nullptr) {
+    // The detours call out_orig unchecked on the game's render thread, which can enter them as soon as the hook is
+    // linked: the engine release-stores the original into out_orig before that, and the detours acquire-load it.
+    nm_status_t st = hooks->install_inline(addr, nullptr, detour, out_orig.slot(), &out_handle);
+    if (st == NM_OK && out_orig.load() != nullptr) {
         logger_logf("INFO", "[OVERLAY] DX12 inline hook '%s' installed at 0x%llX", label, static_cast<unsigned long long>(addr));
         return true;
     }
     // Fallback to vtable slot patch when a Windows COM wrapper stub is <14 bytes.
-    void* orig = nullptr;
-    st = hooks->install_vtable(vtable, slot, detour, &orig, &out_handle, publish, &out_orig);
-    if (st == NM_OK && orig != nullptr) {
+    st = hooks->install_vtable(vtable, slot, detour, out_orig.slot(), &out_handle);
+    if (st == NM_OK && out_orig.load() != nullptr) {
         logger_logf("INFO", "[OVERLAY] DX12 vtable hook '%s' slot=%u installed", label, slot);
         return true;
     }

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace nativemods {
@@ -27,6 +28,19 @@ struct DecodedX64Insn {
     uint8_t opcode_byte2 = 0;
 };
 
+// Where a hook's original (trampoline) lives when a detour reads it. Pass slot() as out_trampoline/out_original_fn:
+// the engine release-stores into it before the hook goes live, and load() is the matching acquire load.
+template <typename FnT>
+class HookOriginal {
+public:
+    FnT    load() const noexcept { return reinterpret_cast<FnT>(std::atomic_ref<void*>(raw_).load(std::memory_order_acquire)); }
+    void   reset() noexcept { std::atomic_ref<void*>(raw_).store(nullptr, std::memory_order_release); }
+    void** slot() noexcept { return &raw_; }
+
+private:
+    alignas(std::atomic_ref<void*>::required_alignment) mutable void* raw_ = nullptr;
+};
+
 // Byte-verified inline x64 detour, vtable slot hook, and multi-mod pre/post chain manager.
 class HookEngine {
 public:
@@ -36,31 +50,23 @@ public:
     HookEngine(const HookEngine&) = delete;
     HookEngine& operator=(const HookEngine&) = delete;
 
-    // Called with the trampoline before the detour goes live, for callers that keep it somewhere other than a void*.
-    // It runs under the engine lock: it must not call back into HookEngine (deadlock) and must not throw (the node is
-    // already in the chain but not yet registered, so it could never be removed).
-    using TrampolinePublishFn = void (*)(void* trampoline, void* ctx) noexcept;
-
-    // *out_trampoline (and publish) are written before the detour goes live: a game thread can enter the detour the
-    // moment the jump is linked, so the trampoline must already be where the detour reads it.
+    // *out_trampoline is release-stored before the detour goes live, and only on success: a game thread can enter the
+    // detour the moment the jump is linked, so pass the storage the detour reads (e.g. a HookOriginal slot).
+    // None of the install/remove functions throw; allocation failures return NM_ERR_ALLOC_FAILED with nothing live.
     nm_status_t install_inline(
-        uint64_t            target_address,
-        const char*         expected_bytes_hex,
-        void*               detour_fn,
-        void**              out_trampoline,
-        nm_hook_handle_t*   out_handle,
-        TrampolinePublishFn publish = nullptr,
-        void*               publish_ctx = nullptr);
+        uint64_t          target_address,
+        const char*       expected_bytes_hex,
+        void*             detour_fn,
+        void**            out_trampoline,
+        nm_hook_handle_t* out_handle) noexcept;
 
     // Same publish-before-live contract as install_inline.
     nm_status_t install_vtable(
-        void*               vtable_address,
-        uint32_t            slot_index,
-        void*               detour_fn,
-        void**              out_original_fn,
-        nm_hook_handle_t*   out_handle,
-        TrampolinePublishFn publish = nullptr,
-        void*               publish_ctx = nullptr);
+        void*             vtable_address,
+        uint32_t          slot_index,
+        void*             detour_fn,
+        void**            out_original_fn,
+        nm_hook_handle_t* out_handle) noexcept;
 
     nm_status_t install_inline_chain(
         uint64_t                 target_address,
@@ -69,7 +75,7 @@ public:
         int32_t                  priority,
         nm_hook_chain_callback_t cb,
         void*                    user_data,
-        nm_hook_handle_t*        out_handle);
+        nm_hook_handle_t*        out_handle) noexcept;
 
     nm_status_t install_vtable_chain(
         void*                    vtable_address,
@@ -78,10 +84,10 @@ public:
         int32_t                  priority,
         nm_hook_chain_callback_t cb,
         void*                    user_data,
-        nm_hook_handle_t*        out_handle);
+        nm_hook_handle_t*        out_handle) noexcept;
 
-    nm_status_t remove(nm_hook_handle_t handle);
-    void        remove_all();
+    nm_status_t remove(nm_hook_handle_t handle) noexcept;
+    void        remove_all() noexcept;
 
     // Diagnostic/test helpers for verifying quiescent reclamation & active_calls tracking.
     uint32_t chain_active_calls(nm_hook_kind_t kind, uint64_t target_address) const;
@@ -102,7 +108,8 @@ public:
         const uint8_t*        orig_code,
         size_t                stolen_len,
         uint64_t              tramp_base,
-        std::vector<uint8_t>& out_bytes);
+        std::vector<uint8_t>& out_bytes,
+        std::vector<std::pair<uint16_t, uint16_t>>* out_insn_map = nullptr); // (orig offset, trampoline offset) per insn
 
     static void* alloc_exec_page(size_t size);
     static void* alloc_exec_near(uint64_t target_address, size_t size);
@@ -136,6 +143,8 @@ private:
         nm_hook_kind_t        kind = NM_HOOK_INLINE_DETOUR;
         uint64_t              target_address = 0;
         std::vector<uint8_t>  original_bytes;
+        std::vector<std::pair<uint16_t, uint16_t>> insn_map; // stolen insn offset -> trampoline offset
+        size_t                relocated_size = 0;
         void*                 trampoline_page = nullptr;
         size_t                trampoline_page_size = 0;
         void*                 original_vtable_fn = nullptr;
@@ -186,8 +195,20 @@ private:
         std::chrono::steady_clock::time_point retired_at{};
     };
 
+    nm_status_t install_raw_locked(TargetChain* chain, nm_hook_kind_t kind, uint64_t target_key, void* detour_fn,
+                                   void** out_trampoline, nm_hook_handle_t* out_handle);
+    nm_status_t install_chain_locked(TargetChain* chain, nm_hook_kind_t kind, uint64_t target_key,
+                                     nm_hook_phase_t phase, int32_t priority, nm_hook_chain_callback_t cb,
+                                     void* user_data, nm_hook_handle_t* out_handle);
+    nm_status_t remove_locked(nm_hook_handle_t handle);
+    // Unpatches and retires a chain that has no hooks left (used by remove and by failed installs).
+    void        retire_empty_chain_locked(TargetChain* chain);
+
     static uint64_t make_chain_key(nm_hook_kind_t kind, uint64_t target_address);
     static bool     write_protected_memory(void* dst, const void* src, size_t len);
+    // Rewrites the inline target's prologue with every other thread suspended, moving threads out of the rewritten
+    // bytes (into the trampoline when installing, back to the original when restoring).
+    static bool     patch_prologue(const TargetChain* chain, const uint8_t* bytes, bool installing);
     static void*    build_dispatcher_stub(TargetChain* chain, size_t& out_size);
     static void     dispatch_chain_body(TargetChain* chain, nm_hook_context_t* ctx);
     static void     dispatch_pre(TargetChain* chain, nm_hook_context_t* ctx);

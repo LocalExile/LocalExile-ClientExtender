@@ -160,18 +160,18 @@ using TbKeyDownFn         = void(NM_CALL*)(void* textbox, void* input_event);
 std::atomic<OverlayAndChannels*> g_live_overlay{nullptr};
 std::atomic<GameAllocator*>      g_live_alloc{nullptr};
 std::atomic<HashToWStringViewFn> g_hash_to_wv{nullptr};
-std::atomic<FsExistsFn>          g_orig_fs_exists{nullptr};
-std::atomic<FsSizeFn>            g_orig_fs_size{nullptr};
-std::atomic<FsReadRangeFn>       g_orig_fs_read_range{nullptr};
-std::atomic<FsReadWholeFn>       g_orig_fs_read_whole{nullptr};
-std::atomic<FsReadWholeFn>       g_orig_fs_read_v5{nullptr};
-std::atomic<UiControlLoadFn>     g_orig_ui_control_load{nullptr};
-std::atomic<ChatListenerFn>      g_orig_chat_listener{nullptr};
-std::atomic<RulesetS2cFilterFn>  g_orig_ruleset_s2c{nullptr};
-std::atomic<MessagePumpFn>       g_orig_message_pump{nullptr};
+HookOriginal<FsExistsFn>         g_orig_fs_exists;
+HookOriginal<FsSizeFn>           g_orig_fs_size;
+HookOriginal<FsReadRangeFn>      g_orig_fs_read_range;
+HookOriginal<FsReadWholeFn>      g_orig_fs_read_whole;
+HookOriginal<FsReadWholeFn>      g_orig_fs_read_v5;
+HookOriginal<UiControlLoadFn>    g_orig_ui_control_load;
+HookOriginal<ChatListenerFn>     g_orig_chat_listener;
+HookOriginal<RulesetS2cFilterFn> g_orig_ruleset_s2c;
+HookOriginal<MessagePumpFn>      g_orig_message_pump;
 std::atomic<RegisterGroupFn>     g_register_handler_group{nullptr};
-std::atomic<TbTextChangedFn>     g_orig_tb_text_changed{nullptr};
-std::atomic<TbKeyDownFn>         g_orig_tb_key_down{nullptr};
+HookOriginal<TbTextChangedFn>    g_orig_tb_text_changed;
+HookOriginal<TbKeyDownFn>        g_orig_tb_key_down;
 std::atomic<void*>               g_last_registered_pump{nullptr};
 std::mutex                       g_pumps_mutex;
 std::unordered_set<void*>        g_registered_pumps;
@@ -381,7 +381,7 @@ bool resolve_hash_if_overlay_candidate(
 // --- Route A FileSystem Detours ---
 
 uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
-    auto orig = g_orig_fs_exists.load(std::memory_order_acquire);
+    auto orig = g_orig_fs_exists.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path && path->ptr && path->len > 0 && path->len < 4096) {
         auto idx_guard = ov->acquire_index();
@@ -416,7 +416,7 @@ uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
 }
 
 uint64_t NM_CALL detour_fs_size(void* fs, const uint64_t* path_hash) {
-    auto orig = g_orig_fs_size.load(std::memory_order_acquire);
+    auto orig = g_orig_fs_size.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path_hash) {
         auto idx_guard = ov->acquire_index();
@@ -445,7 +445,7 @@ uint64_t NM_CALL detour_fs_read_range(
     uint64_t        offset,
     uint64_t        count,
     void*           dst_buf) {
-    auto orig = g_orig_fs_read_range.load(std::memory_order_acquire);
+    auto orig = g_orig_fs_read_range.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path_hash) {
         auto idx_guard = ov->acquire_index();
@@ -519,11 +519,11 @@ FsReadResult* serve_whole_file_common(
 }
 
 FsReadResult* NM_CALL detour_fs_read_whole(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_whole", g_orig_fs_read_whole.load(std::memory_order_acquire), fs, out, path_hash);
+    return serve_whole_file_common("read_whole", g_orig_fs_read_whole.load(), fs, out, path_hash);
 }
 
 FsReadResult* NM_CALL detour_fs_read_v5(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_v5", g_orig_fs_read_v5.load(std::memory_order_acquire), fs, out, path_hash);
+    return serve_whole_file_common("read_v5", g_orig_fs_read_v5.load(), fs, out, path_hash);
 }
 
 // --- UI Control::Load Root Observer Detour ---
@@ -557,7 +557,7 @@ void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
             }
         }
     }
-    auto orig = g_orig_ui_control_load.load(std::memory_order_acquire);
+    auto orig = g_orig_ui_control_load.load();
     if (orig) {
         orig(control, wstring_path);
     }
@@ -581,7 +581,7 @@ void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
             }
         }
     }
-    auto orig = g_orig_chat_listener.load(std::memory_order_acquire);
+    auto orig = g_orig_chat_listener.load();
     if (orig) {
         orig(panel, message);
     }
@@ -631,7 +631,7 @@ void NM_CALL detour_network_message_pump(void* pump, void* stream) {
             g_last_registered_pump.store(pump, std::memory_order_release);
         }
     }
-    auto orig = g_orig_message_pump.load(std::memory_order_acquire);
+    auto orig = g_orig_message_pump.load();
     if (orig) {
         orig(pump, stream);
     }
@@ -662,7 +662,7 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
             }
         }
     }
-    auto orig = g_orig_ruleset_s2c.load(std::memory_order_acquire);
+    auto orig = g_orig_ruleset_s2c.load();
     return orig ? orig(client, msg_ptr_ptr) : 0;
 }
 
@@ -705,7 +705,7 @@ void*                                                           g_ui_windows_roo
 std::unordered_map<UiWindowCacheKey, void*, UiWindowCacheKeyHash> g_ui_loaded_windows;
 
 void NM_CALL detour_tb_text_changed(void* textbox) {
-    auto orig = g_orig_tb_text_changed.load(std::memory_order_acquire);
+    auto orig = g_orig_tb_text_changed.load();
     if (orig) {
         orig(textbox);
     }
@@ -733,7 +733,7 @@ void NM_CALL detour_tb_text_changed(void* textbox) {
 }
 
 void NM_CALL detour_tb_key_down(void* textbox, void* input_event) {
-    auto orig = g_orig_tb_key_down.load(std::memory_order_acquire);
+    auto orig = g_orig_tb_key_down.load();
     if (orig) {
         orig(textbox, input_event);
     }
@@ -1284,21 +1284,16 @@ void LiveEngineHooks::install_live_hooks(
         }
     }
 
-    auto arm_hook = [&](const char* sym_name, void* detour, auto& orig_atomic) -> bool {
+    auto arm_hook = [&](const char* sym_name, void* detour, auto& orig_slot) -> bool {
         const EmbeddedSymbol* sym = find_symbol(build_id, sym_name);
         if (!sym || sym->rva == 0) return false;
         const uint64_t addr = image_base + sym->rva;
         if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), 24)) return false;
 
-        void* tramp = nullptr;
         nm_hook_handle_t handle = NM_HOOK_INVALID;
-        using FnT = std::remove_reference_t<decltype(orig_atomic.load())>;
-        // The detour reads orig_atomic, so it is stored before the hook goes live.
-        const auto publish = [](void* t, void* ctx) noexcept {
-            static_cast<std::atomic<FnT>*>(ctx)->store(reinterpret_cast<FnT>(t), std::memory_order_release);
-        };
-        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, &tramp, &handle, publish, &orig_atomic);
-        if (st == NM_OK && tramp != nullptr && handle != NM_HOOK_INVALID) {
+        // The detour reads orig_slot; the engine stores the trampoline there before the hook goes live.
+        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle);
+        if (st == NM_OK && orig_slot.load() != nullptr && handle != NM_HOOK_INVALID) {
             installed_handles_.push_back(handle);
             return true;
         }
@@ -1373,18 +1368,18 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
     g_live_overlay.store(nullptr, std::memory_order_release);
     g_live_alloc.store(nullptr, std::memory_order_release);
     g_hash_to_wv.store(nullptr, std::memory_order_release);
-    g_orig_fs_exists.store(nullptr, std::memory_order_release);
-    g_orig_fs_size.store(nullptr, std::memory_order_release);
-    g_orig_fs_read_range.store(nullptr, std::memory_order_release);
-    g_orig_fs_read_whole.store(nullptr, std::memory_order_release);
-    g_orig_fs_read_v5.store(nullptr, std::memory_order_release);
-    g_orig_ui_control_load.store(nullptr, std::memory_order_release);
-    g_orig_chat_listener.store(nullptr, std::memory_order_release);
-    g_orig_ruleset_s2c.store(nullptr, std::memory_order_release);
-    g_orig_message_pump.store(nullptr, std::memory_order_release);
+    g_orig_fs_exists.reset();
+    g_orig_fs_size.reset();
+    g_orig_fs_read_range.reset();
+    g_orig_fs_read_whole.reset();
+    g_orig_fs_read_v5.reset();
+    g_orig_ui_control_load.reset();
+    g_orig_chat_listener.reset();
+    g_orig_ruleset_s2c.reset();
+    g_orig_message_pump.reset();
     g_register_handler_group.store(nullptr, std::memory_order_release);
-    g_orig_tb_text_changed.store(nullptr, std::memory_order_release);
-    g_orig_tb_key_down.store(nullptr, std::memory_order_release);
+    g_orig_tb_text_changed.reset();
+    g_orig_tb_key_down.reset();
     g_last_registered_pump.store(nullptr, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_pumps_mutex);
@@ -1547,7 +1542,7 @@ nm_status_t LiveEngineHooks::files_read_stock(
     const std::string norm = OverlayAndChannels::normalize_virtual_path(virtual_path_utf8);
     if (norm.empty()) return NM_ERR_INVALID_ARG;
 
-    auto orig_read = g_orig_fs_read_whole.load(std::memory_order_acquire);
+    auto orig_read = g_orig_fs_read_whole.load();
     const uint64_t read_addr = orig_read
                                    ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(orig_read))
                                    : (image_base_ + sym_read->rva);
@@ -2575,18 +2570,13 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         if (g_tb_changed_vt_hook == NM_HOOK_INVALID) {
-            void* orig = nullptr;
+            // The detour reads g_orig_tb_text_changed; the engine stores the original there before the hook goes live.
             const nm_status_t hst = hooks_->install_vtable(
                 reinterpret_cast<void*>(static_cast<uintptr_t>(image_base_ + sym_vt->rva)),
                 129u,
                 reinterpret_cast<void*>(&detour_tb_text_changed),
-                &orig,
-                &g_tb_changed_vt_hook,
-                // The detour reads g_orig_tb_text_changed, so it is stored before the hook goes live.
-                [](void* t, void*) noexcept {
-                    g_orig_tb_text_changed.store(reinterpret_cast<TbTextChangedFn>(t), std::memory_order_release);
-                },
-                nullptr);
+                g_orig_tb_text_changed.slot(),
+                &g_tb_changed_vt_hook);
             if (hst != NM_OK) return hst;
         }
 
@@ -2630,18 +2620,13 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         if (g_tb_submitted_vt_hook == NM_HOOK_INVALID) {
-            void* orig = nullptr;
+            // The detour reads g_orig_tb_key_down; the engine stores the original there before the hook goes live.
             const nm_status_t hst = hooks_->install_vtable(
                 reinterpret_cast<void*>(static_cast<uintptr_t>(image_base_ + sym_vt->rva)),
                 72u,
                 reinterpret_cast<void*>(&detour_tb_key_down),
-                &orig,
-                &g_tb_submitted_vt_hook,
-                // The detour reads g_orig_tb_key_down, so it is stored before the hook goes live.
-                [](void* t, void*) noexcept {
-                    g_orig_tb_key_down.store(reinterpret_cast<TbKeyDownFn>(t), std::memory_order_release);
-                },
-                nullptr);
+                g_orig_tb_key_down.slot(),
+                &g_tb_submitted_vt_hook);
             if (hst != NM_OK) return hst;
         }
 

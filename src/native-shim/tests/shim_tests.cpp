@@ -17,9 +17,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -34,6 +36,23 @@
 #    undef exception_code
 #  endif
 #endif
+
+// Fault injection for test_hook_install_alloc_failure_rolls_back: operator new throws on this thread's Nth call.
+thread_local long t_fail_alloc_in = -1;
+
+void* operator new(std::size_t n) {
+    if (t_fail_alloc_in >= 0 && t_fail_alloc_in-- == 0) throw std::bad_alloc();
+    if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
+    throw std::bad_alloc();
+}
+// Not inlined: GCC would otherwise flag the free() inside an inlined delete as mismatched with operator new.
+#if defined(__GNUC__) && !defined(__clang__)
+#  define NM_TEST_NOINLINE __attribute__((noinline))
+#else
+#  define NM_TEST_NOINLINE
+#endif
+NM_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+NM_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -2950,6 +2969,57 @@ int NM_CALL race_detour(int x) {
     g_race_hits.fetch_add(1, std::memory_order_relaxed);
     return reinterpret_cast<TailCheckFn>(tramp)(x);
 }
+
+// Spinner thread for the stress tests. Its state is static: on a timeout the spinner may be wedged in a broken
+// detour, so it is abandoned and the process exits instead of unwinding a stack the spinner still reads.
+std::atomic<TailCheckFn> g_spin_target{nullptr};
+std::atomic<bool>        g_spin_stop{false};
+std::atomic<uint64_t>    g_spin_calls{0};
+std::atomic<int>         g_spin_bad{0};
+
+void spinner_body() {
+    const TailCheckFn target = g_spin_target.load(std::memory_order_acquire);
+    while (!g_spin_stop.load(std::memory_order_relaxed)) {
+        if (target(10) != 17) g_spin_bad.fetch_add(1, std::memory_order_relaxed);
+        g_spin_calls.fetch_add(1, std::memory_order_release);
+    }
+}
+
+std::thread start_spinner(TailCheckFn target) {
+    g_spin_target.store(target, std::memory_order_release);
+    g_spin_stop.store(false);
+    g_spin_calls.store(0);
+    g_spin_bad.store(0);
+    return std::thread(&spinner_body);
+}
+
+// Waits (10 s per wait) until the spinner made two more calls; a wedged spinner ends the run instead of hanging it.
+void wait_spinner_calls(const char* test) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const uint64_t from = g_spin_calls.load(std::memory_order_acquire);
+    while (g_spin_calls.load(std::memory_order_acquire) < from + 2) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            std::fprintf(stderr, "FAIL in %s: spinner made no progress for 10 s\n", test);
+            std::fflush(stderr);
+            std::fflush(stdout);
+            std::_Exit(1);
+        }
+        std::this_thread::yield();
+    }
+}
+
+void make_add7_function(void* code_page) {
+    auto* code = static_cast<uint8_t*>(code_page);
+    std::memset(code, 0x90, 12);
+    code[12] = 0x48u; code[13] = 0x89u; code[14] = 0xC0u; // mov rax, rax (stolen_len == 15)
+#if defined(_WIN32)
+    code[15] = 0x8Du; code[16] = 0x41u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rcx + 7] ; ret
+    FlushInstructionCache(GetCurrentProcess(), code_page, 4096);
+#else
+    code[15] = 0x8Du; code[16] = 0x47u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rdi + 7] ; ret
+    __builtin___clear_cache(static_cast<char*>(code_page), static_cast<char*>(code_page) + 4096);
+#endif
+}
 } // namespace
 
 // A game thread can enter a raw detour the moment its jump is linked, so out_trampoline must be written before that.
@@ -2961,22 +3031,13 @@ int test_inline_hook_trampoline_published_before_live() {
 
     void* code_page = HookEngine::alloc_exec_page(4096);
     CHECK(code_page != nullptr);
-    auto* code = static_cast<uint8_t*>(code_page);
-    std::memset(code, 0x90, 12);
-    code[12] = 0x48u; code[13] = 0x89u; code[14] = 0xC0u; // mov rax, rax (stolen_len == 15)
-#if defined(_WIN32)
-    code[15] = 0x8Du; code[16] = 0x41u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rcx + 7] ; ret
-    FlushInstructionCache(GetCurrentProcess(), code_page, 4096);
-#else
-    code[15] = 0x8Du; code[16] = 0x47u; code[17] = 0x07u; code[18] = 0xC3u; // lea eax, [rdi + 7] ; ret
-    __builtin___clear_cache(static_cast<char*>(code_page), static_cast<char*>(code_page) + 4096);
-#endif
+    make_add7_function(code_page);
     auto target_fn = reinterpret_cast<TailCheckFn>(code_page);
     const uint64_t target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code_page));
     CHECK(target_fn(10) == 17);
 
-    // An anchor detour keeps the target patched for the whole test, so the loop below only relinks stub slots
-    // (atomic 8-byte stores) and never rewrites code the spinner is executing.
+    // An anchor detour keeps the target patched for the whole test, so the loop below only relinks stub slots and
+    // isolates the publish order from the prologue rewrite (covered by test_inline_hook_prologue_rewrite_under_load).
     void* anchor_tramp = nullptr;
     nm_hook_handle_t h_anchor = NM_HOOK_INVALID;
     CHECK(nm_install_inline_hook_at(target_addr, nullptr, reinterpret_cast<void*>(&race_anchor_detour), &anchor_tramp, &h_anchor) == NM_OK);
@@ -2985,52 +3046,30 @@ int test_inline_hook_trampoline_published_before_live() {
 
     g_race_hits.store(0);
     g_race_misses.store(0);
-    std::atomic<bool> stop{false};
-    std::atomic<uint64_t> calls{0};
-    std::atomic<int> bad_results{0};
-    std::thread spinner([&] {
-        while (!stop.load(std::memory_order_relaxed)) {
-            if (target_fn(10) != 17) bad_results.fetch_add(1, std::memory_order_relaxed);
-            calls.fetch_add(1, std::memory_order_release);
-        }
-    });
-
-    // Bounded wait for the spinner to make two more calls: a wedged spinner fails the test instead of hanging the suite.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    bool timed_out = false;
-    auto wait_two_calls = [&] {
-        const uint64_t from = calls.load(std::memory_order_acquire);
-        while (calls.load(std::memory_order_acquire) < from + 2) {
-            if (std::chrono::steady_clock::now() > deadline) { timed_out = true; return false; }
-        }
-        return true;
-    };
+    std::thread spinner = start_spinner(target_fn);
 
     constexpr int kIterations = 3000;
-    for (int i = 0; i < kIterations; ++i) {
+    bool ok = true;
+    for (int i = 0; i < kIterations && ok; ++i) {
         std::atomic_ref<void*>(g_race_slot).store(nullptr, std::memory_order_release);
         nm_hook_handle_t h = NM_HOOK_INVALID;
-        // The engine writes g_race_slot with a plain store; that is fine because the detour is not live yet when it does.
-        if (nm_install_inline_hook_at(target_addr, nullptr, reinterpret_cast<void*>(&race_detour), &g_race_slot, &h) != NM_OK) break;
+        ok = nm_install_inline_hook_at(target_addr, nullptr, reinterpret_cast<void*>(&race_detour), &g_race_slot, &h) == NM_OK;
+        if (!ok) break;
         // Let the spinner run through the live detour, then remove it and wait until any call in flight has finished,
         // so resetting the slot on the next iteration cannot be blamed on this hook.
-        if (!wait_two_calls()) break;
-        if (nm_remove_hook(h) != NM_OK) break;
-        if (!wait_two_calls()) break;
+        wait_spinner_calls(__func__);
+        ok = nm_remove_hook(h) == NM_OK;
+        wait_spinner_calls(__func__);
     }
-    stop.store(true);
-    if (timed_out) {
-        // The spinner may be stuck inside a broken detour; joining would hang. The suite exits on this failure.
-        spinner.detach();
-        CHECK(!timed_out);
-    }
+    g_spin_stop.store(true);
     spinner.join();
 
     std::printf("[trampoline-race] hits=%d misses=%d calls=%llu\n", g_race_hits.load(), g_race_misses.load(),
-                static_cast<unsigned long long>(calls.load()));
+                static_cast<unsigned long long>(g_spin_calls.load()));
+    CHECK(ok);
     CHECK(g_race_hits.load() >= kIterations);
     CHECK(g_race_misses.load() == 0);
-    CHECK(bad_results.load() == 0);
+    CHECK(g_spin_bad.load() == 0);
 
     CHECK(nm_remove_hook(h_anchor) == NM_OK);
     CHECK(target_fn(10) == 17);
@@ -3040,90 +3079,271 @@ int test_inline_hook_trampoline_published_before_live() {
     return 0;
 }
 
+#if defined(_WIN32)
 namespace {
-TestAddFn        g_pub_orig = nullptr;
-std::atomic<int> g_pub_detour_hits{0};
-int pub_detour(int x) {
-    g_pub_detour_hits.fetch_add(1);
-    return g_pub_orig ? g_pub_orig(x) + 7 : -1;
-}
-struct PubCtx {
-    TestAddFn target;      // calls the hooked function the way a game thread would
-    int       expected;    // target(10) while the hook is not live yet
-    void**    out_slot;    // out_trampoline / out_original_fn as passed to the engine
-    int       publishes;
-    int       detour_live_at_publish;
-    int       out_unset_at_publish;
-};
+void* g_unanchored_slot = nullptr;
 
-void pub_check(void* t, void* raw) noexcept {
-    auto* c = static_cast<PubCtx*>(raw);
-    ++c->publishes;
-    if (*c->out_slot != t) ++c->out_unset_at_publish;
-    g_pub_orig = reinterpret_cast<TestAddFn>(t);
-    if (c->target(10) != c->expected || g_pub_detour_hits.load() != 0) ++c->detour_live_at_publish;
+int NM_CALL unanchored_detour(int x) {
+    const auto tramp = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_unanchored_slot).load(std::memory_order_acquire));
+    return tramp ? tramp(x) : -1;
 }
 } // namespace
+#endif
 
-// The engine writes out_trampoline, then runs the publish callback (used by live/phase2 hooks, the DX12 overlay and the
-// textbox hooks), and only then links the detour. Deterministic counterpart of the inline stress test above: when the
-// callback runs, out_trampoline must already be set and a call to the target must still reach the original.
+// Without an anchor hook every install patches the target prologue and every removal restores it, while a spinner
+// thread keeps executing it. A thread caught inside the bytes being rewritten must be moved (into the trampoline on
+// install, back to the target on removal) instead of resuming in a torn instruction stream.
+int test_inline_hook_prologue_rewrite_under_load() {
+#if defined(_WIN32)
+    using nativemods::HookEngine;
+    HookEngine engine;
+    void* code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(code_page != nullptr);
+    make_add7_function(code_page);
+    auto target_fn = reinterpret_cast<TailCheckFn>(code_page);
+    const uint64_t target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code_page));
+    uint8_t original[19];
+    std::memcpy(original, code_page, sizeof(original));
+    CHECK(target_fn(10) == 17);
+
+    std::thread spinner = start_spinner(target_fn);
+    constexpr int kIterations = 2000;
+    bool ok = true;
+    for (int i = 0; i < kIterations && ok; ++i) {
+        nm_hook_handle_t h = NM_HOOK_INVALID;
+        ok = engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                   &g_unanchored_slot, &h) == NM_OK;
+        if (!ok) break;
+        wait_spinner_calls(__func__);
+        ok = engine.remove(h) == NM_OK && std::memcmp(code_page, original, sizeof(original)) == 0;
+        wait_spinner_calls(__func__);
+    }
+    g_spin_stop.store(true);
+    spinner.join();
+
+    std::printf("[prologue-rewrite] iterations=%d calls=%llu bad=%d\n", kIterations,
+                static_cast<unsigned long long>(g_spin_calls.load()), g_spin_bad.load());
+    CHECK(ok);
+    CHECK(g_spin_bad.load() == 0);
+    CHECK(target_fn(10) == 17);
+    engine.sweep_retired_now();
+    HookEngine::free_exec_page(code_page, 4096);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
+namespace {
+// Detour for the publish-order test: reads its original from the slot the engine published into.
+std::atomic<int> g_pub_detour_hits{0};
+void**           g_pub_slot = nullptr;
+int pub_detour(int x) {
+    g_pub_detour_hits.fetch_add(1);
+    const auto orig = reinterpret_cast<TestAddFn>(std::atomic_ref<void*>(*g_pub_slot).load(std::memory_order_acquire));
+    return orig ? orig(x) + 7 : -1;
+}
+
+#if defined(_WIN32)
+// The out slot lives on a read-only page: the engine's store into it faults, and this handler checks that the
+// hook is not live yet at that exact moment, then makes the page writable and lets the store complete.
+struct PublishGuard {
+    uint8_t* page = nullptr;
+    bool (*not_live_yet)() = nullptr;
+    int  faults = 0;
+    int  live_at_publish = 0;
+};
+PublishGuard g_publish_guard;
+
+LONG CALLBACK publish_guard_veh(EXCEPTION_POINTERS* ep) {
+    const EXCEPTION_RECORD* rec = ep->ExceptionRecord;
+    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec->NumberParameters < 2 || rec->ExceptionInformation[0] != 1) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    auto* addr = reinterpret_cast<uint8_t*>(rec->ExceptionInformation[1]);
+    if (g_publish_guard.page == nullptr || addr < g_publish_guard.page || addr >= g_publish_guard.page + 4096) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    ++g_publish_guard.faults;
+    if (!g_publish_guard.not_live_yet()) ++g_publish_guard.live_at_publish;
+    DWORD old = 0;
+    VirtualProtect(g_publish_guard.page, 4096, PAGE_READWRITE, &old);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+void* g_guard_vt[2] = {nullptr, nullptr};
+TestAddFn g_guard_inline_target = nullptr;
+bool vt_not_live_yet() { return reinterpret_cast<TestAddFn>(g_guard_vt[1])(10) == 20 && g_pub_detour_hits.load() == 0; }
+bool inline_not_live_yet() { return g_guard_inline_target(10) == 17 && g_pub_detour_hits.load() == 0; }
+
+void* guarded_slot_page() {
+    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    return page;
+}
+void arm_publish_guard(void* page, bool (*not_live_yet)()) {
+    std::memset(page, 0, 4096);
+    g_publish_guard.page = static_cast<uint8_t*>(page);
+    g_publish_guard.not_live_yet = not_live_yet;
+    g_publish_guard.faults = 0;
+    g_publish_guard.live_at_publish = 0;
+    DWORD old = 0;
+    VirtualProtect(page, 4096, PAGE_READONLY, &old);
+}
+#endif
+} // namespace
+
+// The engine release-stores the original into the caller's out slot (the storage the detour reads) and only then
+// links the detour. Deterministic counterpart of the stress test above: on Windows the slot sits on a read-only
+// page, so the engine's store faults and a vectored handler checks at that moment that the target still reaches
+// the original.
 int test_hook_publish_before_live() {
     using nativemods::HookEngine;
     HookEngine engine;
+#if defined(_WIN32)
+    void* guard_page = guarded_slot_page();
+    CHECK(guard_page != nullptr);
+    void* veh = AddVectoredExceptionHandler(1, &publish_guard_veh);
+    CHECK(veh != nullptr);
+    void** slot = static_cast<void**>(guard_page);
+#else
+    void* plain_slot = nullptr;
+    void** slot = &plain_slot;
+#endif
+    g_pub_slot = slot;
 
     // vtable slot
-    void* vt[2] = {nullptr, reinterpret_cast<void*>(&vtable_orig_fn)};
-    void* orig = nullptr;
-    g_pub_orig = nullptr;
+#if defined(_WIN32)
+    void** vt = g_guard_vt;
+    arm_publish_guard(guard_page, &vt_not_live_yet);
+#else
+    void* vt[2] = {nullptr, nullptr};
+#endif
+    vt[1] = reinterpret_cast<void*>(&vtable_orig_fn);
     g_pub_detour_hits.store(0);
-    struct VtCtx { PubCtx base; void** vt; } vt_ctx{{nullptr, 20, &orig, 0, 0, 0}, vt};
-    const HookEngine::TrampolinePublishFn vt_publish = [](void* t, void* raw) noexcept {
-        auto* c = static_cast<VtCtx*>(raw);
-        c->base.target = reinterpret_cast<TestAddFn>(c->vt[1]); // call through the slot as it is at publish time
-        pub_check(t, &c->base);
-    };
     nm_hook_handle_t h = NM_HOOK_INVALID;
-    CHECK(engine.install_vtable(vt, 1u, reinterpret_cast<void*>(&pub_detour), &orig, &h, vt_publish, &vt_ctx) == NM_OK);
-    CHECK(vt_ctx.base.publishes == 1);
-    CHECK(vt_ctx.base.out_unset_at_publish == 0);
-    CHECK(vt_ctx.base.detour_live_at_publish == 0);
-    CHECK(orig != nullptr && reinterpret_cast<void*>(g_pub_orig) == orig);
+    CHECK(engine.install_vtable(vt, 1u, reinterpret_cast<void*>(&pub_detour), slot, &h) == NM_OK);
+#if defined(_WIN32)
+    CHECK(g_publish_guard.faults == 1);
+    CHECK(g_publish_guard.live_at_publish == 0);
+#endif
+    CHECK(*slot != nullptr);
     CHECK(reinterpret_cast<TestAddFn>(vt[1])(10) == 27);
     CHECK(g_pub_detour_hits.load() == 1);
     CHECK(engine.remove(h) == NM_OK);
     CHECK(vt[1] == reinterpret_cast<void*>(&vtable_orig_fn));
 
-    // inline: same 15-byte stolen prologue as the stress test, then lea eax, [arg + 7] ; ret
+    // inline: same 15-byte stolen prologue as the stress tests, then lea eax, [arg + 7] ; ret
     void* code_page = HookEngine::alloc_exec_page(4096);
     CHECK(code_page != nullptr);
-    auto* code = static_cast<uint8_t*>(code_page);
-    std::memset(code, 0x90, 12);
-    code[12] = 0x48u; code[13] = 0x89u; code[14] = 0xC0u;
-#if defined(_WIN32)
-    code[15] = 0x8Du; code[16] = 0x41u; code[17] = 0x07u; code[18] = 0xC3u;
-    FlushInstructionCache(GetCurrentProcess(), code_page, 4096);
-#else
-    code[15] = 0x8Du; code[16] = 0x47u; code[17] = 0x07u; code[18] = 0xC3u;
-    __builtin___clear_cache(static_cast<char*>(code_page), static_cast<char*>(code_page) + 4096);
-#endif
+    make_add7_function(code_page);
     auto target_fn = reinterpret_cast<TestAddFn>(code_page);
     CHECK(target_fn(10) == 17);
-    void* tramp = nullptr;
-    PubCtx ictx{target_fn, 17, &tramp, 0, 0, 0};
-    g_pub_orig = nullptr;
+#if defined(_WIN32)
+    g_guard_inline_target = target_fn;
+    arm_publish_guard(guard_page, &inline_not_live_yet);
+#else
+    *slot = nullptr;
+#endif
     g_pub_detour_hits.store(0);
     CHECK(engine.install_inline(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code_page)), nullptr,
-                                reinterpret_cast<void*>(&pub_detour), &tramp, &h, &pub_check, &ictx) == NM_OK);
-    CHECK(ictx.publishes == 1);
-    CHECK(ictx.out_unset_at_publish == 0);
-    CHECK(ictx.detour_live_at_publish == 0);
-    CHECK(tramp != nullptr && reinterpret_cast<void*>(g_pub_orig) == tramp);
+                                reinterpret_cast<void*>(&pub_detour), slot, &h) == NM_OK);
+#if defined(_WIN32)
+    CHECK(g_publish_guard.faults == 1);
+    CHECK(g_publish_guard.live_at_publish == 0);
+    g_publish_guard.page = nullptr;
+    RemoveVectoredExceptionHandler(veh);
+#endif
+    CHECK(*slot != nullptr);
     CHECK(target_fn(10) == 24);
     CHECK(g_pub_detour_hits.load() == 1);
     CHECK(engine.remove(h) == NM_OK);
     engine.sweep_retired_now();
     CHECK(target_fn(10) == 17);
+    HookEngine::free_exec_page(code_page, 4096);
+#if defined(_WIN32)
+    VirtualFree(guard_page, 0, MEM_RELEASE);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
+namespace {
+int g_alloc_chain_hits = 0;
+void NM_CALL alloc_chain_cb(nm_hook_context_t*, void*) { ++g_alloc_chain_hits; }
+int alloc_raw_detour(int x) {
+    const auto orig = reinterpret_cast<TestAddFn>(std::atomic_ref<void*>(*g_pub_slot).load(std::memory_order_acquire));
+    return orig ? orig(x) + 100 : -1;
+}
+} // namespace
+
+// Every allocation an install makes is failed in turn (operator new throws on the Nth call). Each install must
+// then return NM_ERR_ALLOC_FAILED with nothing live (target bytes / vtable slot untouched, out slot not written),
+// never let the exception out (the functions are noexcept, so an escaping one terminates the run), and the
+// engine must stay usable.
+int test_hook_install_alloc_failure_rolls_back() {
+    using nativemods::HookEngine;
+    HookEngine engine;
+    void* code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(code_page != nullptr);
+    make_add7_function(code_page);
+    auto target_fn = reinterpret_cast<TestAddFn>(code_page);
+    const uint64_t target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code_page));
+    uint8_t original[19];
+    std::memcpy(original, code_page, sizeof(original));
+    void* vt[2] = {nullptr, reinterpret_cast<void*>(&vtable_orig_fn)};
+    void* out = nullptr;
+    g_pub_slot = &out;
+
+    for (int kind = 0; kind < 4; ++kind) {
+        bool completed = false;
+        int injected_failures = 0;
+        for (long n = 0; n < 1000 && !completed; ++n) {
+            out = nullptr;
+            g_alloc_chain_hits = 0;
+            nm_hook_handle_t h = NM_HOOK_INVALID;
+            t_fail_alloc_in = n;
+            nm_status_t st = NM_OK;
+            switch (kind) {
+            case 0: st = engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&alloc_raw_detour), &out, &h); break;
+            case 1: st = engine.install_vtable(vt, 1u, reinterpret_cast<void*>(&alloc_raw_detour), &out, &h); break;
+            case 2: st = engine.install_inline_chain(target_addr, nullptr, NM_HOOK_PHASE_PRE, 0, &alloc_chain_cb, nullptr, &h); break;
+            default: st = engine.install_vtable_chain(vt, 1u, NM_HOOK_PHASE_PRE, 0, &alloc_chain_cb, nullptr, &h); break;
+            }
+            const bool budget_hit = t_fail_alloc_in < 0;
+            t_fail_alloc_in = -1;
+            const bool is_vt = (kind == 1 || kind == 3);
+            const int  expect_orig = is_vt ? 20 : 17;
+            auto call = [&] { return is_vt ? reinterpret_cast<TestAddFn>(vt[1])(10) : target_fn(10); };
+            if (st != NM_OK) {
+                CHECK(st == NM_ERR_ALLOC_FAILED);
+                CHECK(budget_hit);
+                CHECK(h == NM_HOOK_INVALID);
+                CHECK(out == nullptr);
+                CHECK(std::memcmp(code_page, original, sizeof(original)) == 0);
+                CHECK(vt[1] == reinterpret_cast<void*>(&vtable_orig_fn));
+                CHECK(call() == expect_orig);
+                CHECK(g_alloc_chain_hits == 0);
+                ++injected_failures;
+                continue;
+            }
+            CHECK(h != NM_HOOK_INVALID);
+            if (kind < 2) {
+                CHECK(out != nullptr);
+                CHECK(call() == expect_orig + 100);
+            } else {
+                CHECK(call() == expect_orig);
+                CHECK(g_alloc_chain_hits == 1);
+            }
+            CHECK(engine.remove(h) == NM_OK);
+            engine.sweep_retired_now();
+            CHECK(std::memcmp(code_page, original, sizeof(original)) == 0);
+            CHECK(vt[1] == reinterpret_cast<void*>(&vtable_orig_fn));
+            CHECK(call() == expect_orig);
+            completed = !budget_hit; // every allocation of the install succeeded
+        }
+        std::printf("[alloc-failure] kind=%d injected_failures=%d\n", kind, injected_failures);
+        CHECK(completed);
+        CHECK(injected_failures > 0);
+    }
     HookEngine::free_exec_page(code_page, 4096);
     ++g_tests_passed;
     return 0;
@@ -5089,6 +5309,8 @@ int main(int argc, char** argv) {
     if (test_multichain_expected_bytes_longer_than_stolen() != 0) return 1;
     if (test_hook_publish_before_live() != 0) return 1;
     if (test_inline_hook_trampoline_published_before_live() != 0) return 1;
+    if (test_inline_hook_prologue_rewrite_under_load() != 0) return 1;
+    if (test_hook_install_alloc_failure_rolls_back() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
     if (test_phase4_rich_ui_tooltips_and_stash_affinity() != 0) return 1;
