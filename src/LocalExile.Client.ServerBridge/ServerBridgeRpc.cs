@@ -393,7 +393,7 @@ internal sealed class SessionRpcCoordinator(ClientSession session, ClientBridgeH
     private readonly Dictionary<(string Channel, string RequestType), Func<IClientSession, string, string, CancellationToken, Task<(string ResponseType, string PayloadJson)>>> _requestHandlers = [];
     private readonly Lock _gate = new();
     private long _nextSeq;
-    private bool _closed;
+    private int _closed;
 
     public async Task<TResp> RequestAsync<TReq, TResp>(
         string channel,
@@ -404,7 +404,7 @@ internal sealed class SessionRpcCoordinator(ClientSession session, ClientBridgeH
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(channel);
-        if (session.IsClosed || _closed)
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
         {
             throw new InvalidOperationException($"Cannot send RPC request on closed client session '{session.ConnectionId}'.");
         }
@@ -430,6 +430,11 @@ internal sealed class SessionRpcCoordinator(ClientSession session, ClientBridgeH
 
         var tcs = new TaskCompletionSource<RpcResponseDelivery>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[correlationId] = tcs;
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
+        {
+            _pending.TryRemove(correlationId, out _);
+            throw new InvalidOperationException($"Cannot send RPC request on closed client session '{session.ConnectionId}'.");
+        }
 
         try
         {
@@ -483,7 +488,7 @@ internal sealed class SessionRpcCoordinator(ClientSession session, ClientBridgeH
 
         lock (_gate)
         {
-            if (_closed || session.IsClosed)
+            if (Volatile.Read(ref _closed) != 0 || session.IsClosed)
             {
                 return ClientBridgeHost.NoOpDisposable.Instance;
             }
@@ -603,9 +608,9 @@ internal sealed class SessionRpcCoordinator(ClientSession session, ClientBridgeH
 
     public void CloseSession()
     {
+        Interlocked.Exchange(ref _closed, 1);
         lock (_gate)
         {
-            _closed = true;
             _requestHandlers.Clear();
         }
 

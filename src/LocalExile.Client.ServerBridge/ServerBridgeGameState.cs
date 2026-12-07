@@ -491,7 +491,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
 
     private readonly Lock _gate = new();
     private long _nextRequestSeq;
-    private bool _closed;
+    private int _closed;
 
     public Task<ClientInventorySnapshot> QueryInventoryItemsAsync(
         uint inventoryId,
@@ -803,9 +803,9 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
 
     internal void CloseSession()
     {
+        Interlocked.Exchange(ref _closed, 1);
         lock (_gate)
         {
-            _closed = true;
             _playerDiedHandlers.Clear();
             _playerRespawnedHandlers.Clear();
             _entitySpawnedHandlers.Clear();
@@ -837,7 +837,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
         bool shouldEnable;
         lock (_gate)
         {
-            if (_closed || session.IsClosed || map.ContainsKey(handler))
+            if (Volatile.Read(ref _closed) != 0 || session.IsClosed || map.ContainsKey(handler))
             {
                 return;
             }
@@ -877,7 +877,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
                 int totalAfter = isPlayer
                     ? _playerDiedHandlers.Count + _playerRespawnedHandlers.Count
                     : _entitySpawnedHandlers.Count + _entityRemovedHandlers.Count;
-                shouldDisable = !_closed && !session.IsClosed && totalAfter == 0;
+                shouldDisable = Volatile.Read(ref _closed) == 0 && !session.IsClosed && totalAfter == 0;
             }
         }
 
@@ -898,7 +898,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
         bool shouldEnable;
         lock (_gate)
         {
-            if (_closed || session.IsClosed)
+            if (Volatile.Read(ref _closed) != 0 || session.IsClosed)
             {
                 return ClientBridgeHost.NoOpDisposable.Instance;
             }
@@ -936,7 +936,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
                 if (targetList.Remove(handler))
                 {
                     int totalAfter = _playerDiedHandlers.Count + _playerRespawnedHandlers.Count;
-                    shouldDisable = !_closed && !session.IsClosed && totalAfter == 0;
+                    shouldDisable = Volatile.Read(ref _closed) == 0 && !session.IsClosed && totalAfter == 0;
                 }
             }
 
@@ -956,7 +956,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
         bool shouldEnable;
         lock (_gate)
         {
-            if (_closed || session.IsClosed)
+            if (Volatile.Read(ref _closed) != 0 || session.IsClosed)
             {
                 return ClientBridgeHost.NoOpDisposable.Instance;
             }
@@ -994,7 +994,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
                 if (targetList.Remove(handler))
                 {
                     int totalAfter = _entitySpawnedHandlers.Count + _entityRemovedHandlers.Count;
-                    shouldDisable = !_closed && !session.IsClosed && totalAfter == 0;
+                    shouldDisable = Volatile.Read(ref _closed) == 0 && !session.IsClosed && totalAfter == 0;
                 }
             }
 
@@ -1060,7 +1060,7 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
         TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
-        if (session.IsClosed || _closed)
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
         {
             throw new InvalidOperationException($"Cannot execute {operationName} on closed client session '{session.ConnectionId}'.");
         }
@@ -1074,6 +1074,11 @@ internal sealed class ClientGameStateSession(ClientSession session, ClientBridge
         string requestId = $"{prefix}-{_sessionNonce}-{Interlocked.Increment(ref _nextRequestSeq)}";
         var tcs = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[requestId] = tcs;
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
+        {
+            pending.TryRemove(requestId, out _);
+            throw new InvalidOperationException($"Cannot execute {operationName} on closed client session '{session.ConnectionId}'.");
+        }
 
         try
         {

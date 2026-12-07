@@ -622,7 +622,7 @@ internal sealed class ClientOverlaySession(ClientSession session, ClientBridgeHo
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ClientControlActionResult>> _pendingControlActions = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
     private long _nextRequestSeq;
-    private bool _closed;
+    private int _closed;
 
     public async Task<ServerOverlayTabHandle> RegisterOverlayTabAsync(
         ServerOverlayTab tab,
@@ -641,7 +641,7 @@ internal sealed class ClientOverlaySession(ClientSession session, ClientBridgeHo
         bool isClosed;
         lock (_gate)
         {
-            isClosed = _closed || session.IsClosed;
+            isClosed = Volatile.Read(ref _closed) != 0 || session.IsClosed;
             if (!isClosed)
             {
                 _tabHandles.TryGetValue(trimmedId, out replaced);
@@ -748,7 +748,7 @@ internal sealed class ClientOverlaySession(ClientSession session, ClientBridgeHo
         var key = (tabId.Trim(), elementId.Trim());
         lock (_gate)
         {
-            if (_closed || session.IsClosed)
+            if (Volatile.Read(ref _closed) != 0 || session.IsClosed)
             {
                 return Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance);
             }
@@ -925,10 +925,10 @@ internal sealed class ClientOverlaySession(ClientSession session, ClientBridgeHo
 
     internal void CloseSession()
     {
+        Interlocked.Exchange(ref _closed, 1);
         ServerOverlayTabHandle[] tabs;
         lock (_gate)
         {
-            _closed = true;
             tabs = [.. _tabHandles.Values];
             _tabHandles.Clear();
             _widgetHandlers.Clear();
@@ -954,7 +954,7 @@ internal sealed class ClientOverlaySession(ClientSession session, ClientBridgeHo
         TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
-        if (session.IsClosed || _closed)
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
         {
             throw new InvalidOperationException($"Cannot execute {operationName} on closed client session '{session.ConnectionId}'.");
         }
@@ -968,6 +968,11 @@ internal sealed class ClientOverlaySession(ClientSession session, ClientBridgeHo
         string requestId = $"{prefix}-{_sessionNonce}-{Interlocked.Increment(ref _nextRequestSeq)}";
         var tcs = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[requestId] = tcs;
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
+        {
+            pending.TryRemove(requestId, out _);
+            throw new InvalidOperationException($"Cannot execute {operationName} on closed client session '{session.ConnectionId}'.");
+        }
 
         try
         {

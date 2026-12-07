@@ -565,7 +565,7 @@ internal sealed class ClientPhase5Session(ClientSession session, ClientBridgeHos
 
     private readonly Lock _gate = new();
     private long _nextRequestSeq;
-    private bool _closed;
+    private int _closed;
 
     // ---- Clipboard ----
 
@@ -614,7 +614,7 @@ internal sealed class ClientPhase5Session(ClientSession session, ClientBridgeHos
         bool isClosed;
         lock (_gate)
         {
-            isClosed = _closed || session.IsClosed;
+            isClosed = Volatile.Read(ref _closed) != 0 || session.IsClosed;
             if (!isClosed)
             {
                 _chatFilterHandles.TryGetValue(trimmedId, out replaced);
@@ -687,7 +687,7 @@ internal sealed class ClientPhase5Session(ClientSession session, ClientBridgeHos
         string trimmedId = filterId.Trim();
         lock (_gate)
         {
-            if (_closed || session.IsClosed)
+            if (Volatile.Read(ref _closed) != 0 || session.IsClosed)
             {
                 return Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance);
             }
@@ -737,7 +737,7 @@ internal sealed class ClientPhase5Session(ClientSession session, ClientBridgeHos
         bool isClosed;
         lock (_gate)
         {
-            isClosed = _closed || session.IsClosed;
+            isClosed = Volatile.Read(ref _closed) != 0 || session.IsClosed;
             if (!isClosed)
             {
                 _virtualFileHandles.TryGetValue(normalized, out replaced);
@@ -1239,11 +1239,11 @@ internal sealed class ClientPhase5Session(ClientSession session, ClientBridgeHos
 
     internal void CloseSession()
     {
+        Interlocked.Exchange(ref _closed, 1);
         ServerChatFilterHandle[] filters;
         ServerVirtualFileHandle[] files;
         lock (_gate)
         {
-            _closed = true;
             filters = [.. _chatFilterHandles.Values];
             _chatFilterHandles.Clear();
             _chatMatchHandlers.Clear();
@@ -1281,7 +1281,7 @@ internal sealed class ClientPhase5Session(ClientSession session, ClientBridgeHos
         TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
-        if (session.IsClosed || _closed)
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
         {
             throw new InvalidOperationException($"Cannot execute {operationName} on closed client session '{session.ConnectionId}'.");
         }
@@ -1295,6 +1295,11 @@ internal sealed class ClientPhase5Session(ClientSession session, ClientBridgeHos
         string requestId = $"{prefix}-{_sessionNonce}-{Interlocked.Increment(ref _nextRequestSeq)}";
         var tcs = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[requestId] = tcs;
+        if (session.IsClosed || Volatile.Read(ref _closed) != 0)
+        {
+            pending.TryRemove(requestId, out _);
+            throw new InvalidOperationException($"Cannot execute {operationName} on closed client session '{session.ConnectionId}'.");
+        }
 
         try
         {

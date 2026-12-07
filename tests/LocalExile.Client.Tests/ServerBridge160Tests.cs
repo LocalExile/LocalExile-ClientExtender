@@ -1409,6 +1409,137 @@ public sealed class ServerBridge160Tests
         Assert.Equal("test", legacy.GetChannel("test").ChannelId);
     }
 
+    // =========================================================================
+    // 8. Security, Validation & Lifecycle Regression Tests
+    // =========================================================================
+
+    [Fact]
+    public async Task ServerBridgeLite_Rpc_RejectsCrossClientSpoofingAndFailsImmediatelyOnRemoveClearDispose()
+    {
+        string busKey = $"Test.LiteSec.{Guid.NewGuid():N}";
+        try
+        {
+            var playerA = new FakePlayer("player-a");
+            var playerB = new FakePlayer("player-b");
+            var playerC = new FakePlayer("player-c");
+            var capturedCorrIds = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            Task CaptureOutbound(FakePlayer p, byte[] fullPacket, string logLabel)
+            {
+                _ = logLabel;
+                if (LiteWireCodec.TryDecodeRulesetBody(fullPacket.AsMemory(2), out _, out ReadOnlyMemory<byte> inner) &&
+                    LiteWireCodec.TryDecodeEnvelope(inner.Span, out LiteEnvelope? env) &&
+                    env is not null &&
+                    env.MessageType.StartsWith(LiteWireCodec.RpcRequestPrefix, StringComparison.Ordinal) &&
+                    ServerBridgeRpcCodec.TryParseRequestWrapperJson(env.PayloadJson, out string corrId, out _, out _, out _))
+                {
+                    capturedCorrIds[p.Id] = corrId;
+                }
+
+                return Task.CompletedTask;
+            }
+
+            static byte[] BuildRpcResponsePacket(string channel, string corrId, RpcPong pong)
+            {
+                string respWrapper = ServerBridgeRpcCodec.EncodeResponseWrapperJson(corrId, succeeded: true, error: null, LiteJsonCodec.Serialize(pong));
+                byte[] envBytes = LiteWireCodec.EncodeEnvelope(channel, $"{LiteWireCodec.RpcResponsePrefix}{nameof(RpcPong)}", respWrapper, sequence: 10);
+                return LiteWireCodec.EncodeFullRulesetPacket(LiteWireCodec.ClientRulesetOpcode, LiteWireCodec.DefaultHostRulesetId, envBytes);
+            }
+
+            using var lite = new ServerBridgeLite<FakePlayer>(
+                new LiteBridgeOptions { Channel = "trade", GatewayBusDomainKey = busKey },
+                CaptureOutbound,
+                getConnectionKey: p => p.Id);
+
+            // 1. Cross-client RPC spoofing: playerB sends playerA's correlationId — MUST be ignored!
+            Task<RpcPong> reqA = lite.RequestAsync<RpcPing, RpcPong>(playerA, new RpcPing(1, "secret"), timeout: TimeSpan.FromSeconds(30));
+            Assert.True(capturedCorrIds.TryGetValue(playerA.Id, out string? corrA));
+
+            await lite.TryHandleRulesetActionAsync(playerB, BuildRpcResponsePacket("trade", corrA!, new RpcPong(1, "spoofed-by-B")));
+            Assert.False(reqA.IsCompleted, "Cross-client RPC response from playerB must not complete playerA's request.");
+
+            // Genuine response from playerA still succeeds!
+            await lite.TryHandleRulesetActionAsync(playerA, BuildRpcResponsePacket("trade", corrA!, new RpcPong(1, "real-from-A")));
+            RpcPong resolvedA = await reqA.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal("real-from-A", resolvedA.Reply);
+
+            // 2. Remove(playerA) immediately fails playerA's in-flight RPC without affecting playerB
+            Task<RpcPong> reqA2 = lite.RequestAsync<RpcPing, RpcPong>(playerA, new RpcPing(2, "wait"), timeout: TimeSpan.FromSeconds(30));
+            Task<RpcPong> reqB = lite.RequestAsync<RpcPing, RpcPong>(playerB, new RpcPing(3, "wait"), timeout: TimeSpan.FromSeconds(30));
+
+            lite.Remove(playerA);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => reqA2.WaitAsync(TimeSpan.FromSeconds(1)));
+            Assert.False(reqB.IsCompleted, "Removing playerA must not fail playerB's in-flight RPC.");
+
+            // 3. Clear() immediately fails all remaining clients' in-flight RPCs
+            lite.Clear();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => reqB.WaitAsync(TimeSpan.FromSeconds(1)));
+
+            // 4. Dispose() immediately fails in-flight RPCs with ObjectDisposedException
+            Task<RpcPong> reqC = lite.RequestAsync<RpcPing, RpcPong>(playerC, new RpcPing(4, "dispose"), timeout: TimeSpan.FromSeconds(30));
+            lite.Dispose();
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => reqC.WaitAsync(TimeSpan.FromSeconds(1)));
+        }
+        finally
+        {
+            GatewayBridgeBus.Clear(busKey);
+        }
+    }
+
+    [Fact]
+    public void ServerBridgeLite_ChunkingAndOptions_RejectInvalidArguments()
+    {
+        // LiteWireCodec.SplitEnvelopeBytes validation
+        Assert.Throws<ArgumentException>(() => LiteWireCodec.SplitEnvelopeBytes(ReadOnlySpan<byte>.Empty, transferId: 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LiteWireCodec.SplitEnvelopeBytes(new byte[16], transferId: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LiteWireCodec.SplitEnvelopeBytes(new byte[16], transferId: 1, maxChunkPayloadBytes: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LiteWireCodec.SplitEnvelopeBytes(new byte[16], transferId: 1, maxChunkPayloadBytes: -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LiteWireCodec.SplitEnvelopeBytes(new byte[16], transferId: 1, maxChunkPayloadBytes: LiteWireCodec.MaxRulesetChunkPayloadBytes + 1));
+        Assert.Throws<ArgumentException>(() => LiteWireCodec.SplitEnvelopeBytes(new byte[ushort.MaxValue + 1], transferId: 1, maxChunkPayloadBytes: 1));
+
+        // Exact max boundary (65,513 B payload + 22 B header == 65,535 B) succeeds
+        byte[][] maxFrames = LiteWireCodec.SplitEnvelopeBytes(new byte[LiteWireCodec.MaxRulesetChunkPayloadBytes], transferId: 1, maxChunkPayloadBytes: LiteWireCodec.MaxRulesetChunkPayloadBytes);
+        Assert.Single(maxFrames);
+        Assert.Equal(LiteWireCodec.MaxRulesetPayloadBytes, maxFrames[0].Length);
+
+        // ServerBridgeLite ctor validation
+        static Task NoOpSend(FakePlayer _, byte[] __, string ___) => Task.CompletedTask;
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerBridgeLite<FakePlayer>(new LiteBridgeOptions { Channel = "x", MaxRulesetChunkPayloadBytes = 0 }, NoOpSend));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerBridgeLite<FakePlayer>(new LiteBridgeOptions { Channel = "x", MaxRulesetChunkPayloadBytes = LiteWireCodec.MaxRulesetChunkPayloadBytes + 1 }, NoOpSend));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerBridgeLite<FakePlayer>(new LiteBridgeOptions { Channel = "x", MaxChatChunkPayloadBytes = 0 }, NoOpSend));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerBridgeLite<FakePlayer>(new LiteBridgeOptions { Channel = "x", MaxChatChunkPayloadBytes = LiteWireCodec.MaxRulesetChunkPayloadBytes + 1 }, NoOpSend));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerBridgeLite<FakePlayer>(new LiteBridgeOptions { Channel = "x", MaxReassembledBytes = 0 }, NoOpSend));
+    }
+
+    [Fact]
+    public async Task ClientBridgeHost_RemoveSession_ImmediatelyFailsInFlightRpcOverlayGameStateAndPhase5Queries()
+    {
+        using var harness = new WirePeerHarness();
+        await harness.CompleteHandshakeAsync();
+
+        IServerModChannel channel = harness.Session.GetChannel("trade");
+        TimeSpan longTimeout = TimeSpan.FromSeconds(30);
+
+        Task<RpcPong> rpcTask = channel.RequestAsync<RpcPing, RpcPong>(new RpcPing(1, "hang"), timeout: longTimeout);
+        Task<OverlayState> overlayTask = harness.Session.QueryOverlayStateAsync(timeout: longTimeout);
+        Task<ClientInventorySnapshot> gameStateTask = harness.Session.QueryInventoryItemsAsync(1u, timeout: longTimeout);
+        Task<string?> phase5Task = harness.Session.GetClipboardTextAsync(timeout: longTimeout);
+
+        // Closing the session must fail all in-flight queries immediately (well before the 30s timeout).
+        Assert.True(harness.Host.RemoveSession(ConnId));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rpcTask.WaitAsync(TimeSpan.FromSeconds(1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => overlayTask.WaitAsync(TimeSpan.FromSeconds(1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => gameStateTask.WaitAsync(TimeSpan.FromSeconds(1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => phase5Task.WaitAsync(TimeSpan.FromSeconds(1)));
+
+        // Subsequent calls on the closed session fail immediately as well.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => channel.RequestAsync<RpcPing, RpcPong>(new RpcPing(2, "after-close"), timeout: longTimeout));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Session.QueryOverlayStateAsync(timeout: longTimeout));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Session.QueryInventoryItemsAsync(1u, timeout: longTimeout));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Session.GetClipboardTextAsync(timeout: longTimeout));
+    }
+
     private sealed class NullGatewaySink : IGatewayPacketSink
     {
         public Task SendPacketAsync(string connectionId, ushort opcode, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default) => Task.CompletedTask;

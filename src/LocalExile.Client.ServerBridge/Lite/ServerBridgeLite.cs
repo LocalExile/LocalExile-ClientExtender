@@ -963,6 +963,9 @@ public static class LiteWireCodec
     /// <summary>Maximum payload length accepted by the 3.29 ruleset packet filter (<c>65,535</c> B).</summary>
     public const int MaxRulesetPayloadBytes = 0xFFFF;
 
+    /// <summary>Maximum allowed payload bytes inside a single <c>NMCK</c> ruleset chunk frame (<c>65,535 - 22 = 65,513</c> B).</summary>
+    public const int MaxRulesetChunkPayloadBytes = MaxRulesetPayloadBytes - ChunkHeaderBytes;
+
     /// <summary>Default payload bytes per outbound <c>NMCK</c> ruleset chunk.</summary>
     public const int DefaultHostRulesetChunkPayloadBytes = 60_000;
 
@@ -1180,7 +1183,31 @@ public static class LiteWireCodec
     /// <summary>Splits an encoded <c>NMOD</c> buffer into <c>NMCK</c> binary chunk frames.</summary>
     public static byte[][] SplitEnvelopeBytes(ReadOnlySpan<byte> encodedEnvelope, uint transferId, int maxChunkPayloadBytes = DefaultHostRulesetChunkPayloadBytes)
     {
+        if (encodedEnvelope.IsEmpty)
+        {
+            throw new ArgumentException("Encoded envelope must not be empty.", nameof(encodedEnvelope));
+        }
+
+        if (transferId == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(transferId), "TransferId must be non-zero.");
+        }
+
+        if (maxChunkPayloadBytes <= 0 || maxChunkPayloadBytes > MaxRulesetChunkPayloadBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxChunkPayloadBytes),
+                $"Chunk payload size must be in range 1..{MaxRulesetChunkPayloadBytes}.");
+        }
+
         int totalChunks = checked((int)(((long)encodedEnvelope.Length + maxChunkPayloadBytes - 1) / maxChunkPayloadBytes));
+        if (totalChunks > ushort.MaxValue)
+        {
+            throw new ArgumentException(
+                $"Envelope ({encodedEnvelope.Length} bytes) requires {totalChunks} chunks at {maxChunkPayloadBytes} B/chunk, exceeding maximum {ushort.MaxValue}.",
+                nameof(encodedEnvelope));
+        }
+
         var frames = new byte[totalChunks][];
         int offset = 0;
         for (int i = 0; i < totalChunks; i++)
@@ -1642,11 +1669,28 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
 {
     private sealed class ClientState(int maxReassembledBytes)
     {
+        private int _removed;
+
         public bool HasNativeHost;
         public bool HasTargetPlugin;
         public bool UseChatFallback;
         public LiteClientHandshake? Handshake;
         public LiteChunkReassembler Reassembler { get; } = new(maxReassembledBytes);
+        public ConcurrentDictionary<string, TaskCompletionSource<RpcDelivery>> PendingRpcs { get; } = new(StringComparer.Ordinal);
+        public bool IsRemoved => Volatile.Read(ref _removed) != 0;
+
+        public void MarkRemovedAndFailPending(Exception failure)
+        {
+            Interlocked.Exchange(ref _removed, 1);
+            Reassembler.Clear();
+            foreach (KeyValuePair<string, TaskCompletionSource<RpcDelivery>> kv in PendingRpcs)
+            {
+                if (PendingRpcs.TryRemove(kv.Key, out var tcs))
+                {
+                    tcs.TrySetException(failure);
+                }
+            }
+        }
     }
 
     private readonly record struct RpcDelivery(bool Succeeded, string? Error, string PayloadJson);
@@ -1665,7 +1709,6 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
     private readonly ConditionalWeakTable<TClient, ClientState> _clients = new();
     private readonly Dictionary<string, List<Func<TClient, LiteEnvelope, CancellationToken, Task>>> _handlers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<TClient, string, CancellationToken, Task<(string ResponseType, string PayloadJson)>>> _rpcHandlers = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<RpcDelivery>> _pendingRpcs = new(StringComparer.Ordinal);
     private readonly List<Func<TClient, LiteClientHandshake, CancellationToken, Task>> _clientReadyHandlers = [];
     private readonly List<Func<TClient, LiteClientHandshake, CancellationToken, Task>> _pluginReadyHandlers = [];
     private readonly Lock _gate = new();
@@ -1695,6 +1738,25 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
         if (_options.HostRulesetId > LiteWireCodec.MaxRulesetId)
         {
             throw new ArgumentOutOfRangeException(nameof(options), $"HostRulesetId 0x{_options.HostRulesetId:X2} exceeds maximum 0x{LiteWireCodec.MaxRulesetId:X2}.");
+        }
+
+        if (_options.MaxRulesetChunkPayloadBytes <= 0 || _options.MaxRulesetChunkPayloadBytes > LiteWireCodec.MaxRulesetChunkPayloadBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"MaxRulesetChunkPayloadBytes must be in range 1..{LiteWireCodec.MaxRulesetChunkPayloadBytes}.");
+        }
+
+        if (_options.MaxChatChunkPayloadBytes <= 0 || _options.MaxChatChunkPayloadBytes > LiteWireCodec.MaxRulesetChunkPayloadBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"MaxChatChunkPayloadBytes must be in range 1..{LiteWireCodec.MaxRulesetChunkPayloadBytes}.");
+        }
+
+        if (_options.MaxReassembledBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxReassembledBytes must be positive.");
         }
 
         _sendFullPacketAsync = sendFullPacketAsync ?? throw new ArgumentNullException(nameof(sendFullPacketAsync));
@@ -1735,21 +1797,35 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
         return TryGetOrHydrateState(client)?.Handshake;
     }
 
-    /// <summary>Removes per-client state (call on <c>PlayerLeaving</c> / disconnect).</summary>
+    /// <summary>Removes per-client state and fails any in-flight RPCs for <paramref name="client"/> (call on <c>PlayerLeaving</c> / disconnect).</summary>
     public void Remove(TClient client)
     {
         ArgumentNullException.ThrowIfNull(client);
-        if (_clients.TryGetValue(client, out ClientState? state))
-        {
-            state.Reassembler.Clear();
-        }
-
+        bool hadState = _clients.TryGetValue(client, out ClientState? state);
         _clients.Remove(client);
         ClearClientFromBus(ResolveConnectionKey(client));
+        if (hadState && state is not null)
+        {
+            state.MarkRemovedAndFailPending(new InvalidOperationException($"Client '{ResolveConnectionKey(client)}' was removed before RPC response arrived."));
+        }
     }
 
-    /// <summary>Clears all tracked client states.</summary>
-    public void Clear() => _clients.Clear();
+    /// <summary>Clears all tracked client states and fails any in-flight RPCs.</summary>
+    public void Clear()
+    {
+        var snapshot = new List<ClientState>();
+        foreach (KeyValuePair<TClient, ClientState> kv in _clients)
+        {
+            snapshot.Add(kv.Value);
+        }
+
+        _clients.Clear();
+        var failure = new InvalidOperationException("Bridge client table was cleared before RPC response arrived.");
+        foreach (ClientState state in snapshot)
+        {
+            state.MarkRemovedAndFailPending(failure);
+        }
+    }
 
     /// <summary>Subscribes synchronously to client handshakes.</summary>
     public IDisposable OnClientReady(Action<TClient, LiteClientHandshake> handler)
@@ -1967,8 +2043,17 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
 
         string innerJson = LiteJsonCodec.Serialize(request, request?.GetType() ?? typeof(TReq));
         string wrapperJson = LiteWireCodec.EncodeRpcRequestJson(correlationId, reqType, respType, innerJson);
+        ClientState state = GetOrCreateState(client);
         var tcs = new TaskCompletionSource<RpcDelivery>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingRpcs[correlationId] = tcs;
+        state.PendingRpcs[correlationId] = tcs;
+
+        // Store-load barrier: re-check disposal/removal AFTER inserting into PendingRpcs so a concurrent
+        // Remove(client) / Clear() / Dispose() cannot leave tcs orphaned until timeout.
+        if (Volatile.Read(ref _disposed) != 0 || state.IsRemoved || (_isClientClosed is not null && _isClientClosed(client)))
+        {
+            state.PendingRpcs.TryRemove(correlationId, out _);
+            throw new InvalidOperationException("Cannot send RPC request on a disposed bridge or removed/closed client.");
+        }
 
         try
         {
@@ -1998,7 +2083,7 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
         }
         finally
         {
-            _pendingRpcs.TryRemove(correlationId, out _);
+            state.PendingRpcs.TryRemove(correlationId, out _);
         }
     }
 
@@ -2189,15 +2274,18 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
             _pluginReadyHandlers.Clear();
         }
 
-        foreach (KeyValuePair<string, TaskCompletionSource<RpcDelivery>> kv in _pendingRpcs)
+        var snapshot = new List<ClientState>();
+        foreach (KeyValuePair<TClient, ClientState> kv in _clients)
         {
-            if (_pendingRpcs.TryRemove(kv.Key, out var tcs))
-            {
-                tcs.TrySetException(new ObjectDisposedException(nameof(ServerBridgeLite<TClient>)));
-            }
+            snapshot.Add(kv.Value);
         }
 
         _clients.Clear();
+        var disposedFailure = new ObjectDisposedException(nameof(ServerBridgeLite<TClient>));
+        foreach (ClientState state in snapshot)
+        {
+            state.MarkRemovedAndFailPending(disposedFailure);
+        }
     }
 
     private async Task<bool> DispatchIncomingEnvelopeAsync(
@@ -2243,7 +2331,7 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
         state.HasNativeHost = true;
         state.HasTargetPlugin = true;
 
-        // Correlated RPC response
+        // Correlated RPC response (strictly scoped to the sending client's ClientState!)
         if (envelope.MessageType.StartsWith(LiteWireCodec.RpcResponsePrefix, StringComparison.Ordinal))
         {
             if (LiteWireCodec.TryParseRpcResponseJson(
@@ -2252,7 +2340,7 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
                     out bool succeeded,
                     out string? error,
                     out string payloadJson) &&
-                _pendingRpcs.TryRemove(corrId, out var tcs))
+                state.PendingRpcs.TryRemove(corrId, out var tcs))
             {
                 tcs.TrySetResult(new RpcDelivery(succeeded, error, payloadJson));
             }
