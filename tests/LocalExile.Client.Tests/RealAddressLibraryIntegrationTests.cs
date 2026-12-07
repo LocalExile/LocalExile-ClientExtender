@@ -1,3 +1,4 @@
+using LocalExile.Client.Host;
 using LocalExile.Client.Host.Addresses;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Addresses;
@@ -57,41 +58,41 @@ public sealed class RealAddressLibraryIntegrationTests
     }
 
     [Fact]
-    public void Real3293cJson_LoadsAll122SymbolsAndBlocksAll35UnverifiedEntries()
+    public void Real3293cJson_LoadsAllSymbolsVerifiedForBoth3293cBuilds()
     {
         string addressesDir = FindAddressesDirectory();
         JsonAddressLibrary lib3d = JsonAddressLibrary.LoadFromFile(Path.Combine(addressesDir, "3.29.3d.json"));
-        JsonAddressLibrary lib = JsonAddressLibrary.LoadFromFile(Path.Combine(addressesDir, "3.29.3c.json"));
+        JsonAddressLibrary lib327984 = JsonAddressLibrary.LoadFromFile(Path.Combine(addressesDir, "3.29.3c.json"));
+        JsonAddressLibrary lib328126 = JsonAddressLibrary.LoadFromFile(Path.Combine(addressesDir, "3.29.3c-328126.json"));
 
-        Assert.Equal(ClientBuildId.Build3293c, lib.Build);
-        Assert.Equal("3.29.3c", lib.BuildVersion);
-        Assert.Equal(lib3d.Entries.Count, lib.Entries.Count);
-        Assert.Equal(lib3d.Offsets.Count, lib.Offsets.Count);
-        Assert.Equal(lib3d.Constants.Count, lib.Constants.Count);
-        Assert.Equal(2, lib.KnownBuilds.Count);
-        Assert.True(lib.MatchesExecutableSha256(Sha3293cBuild327984));
-        Assert.True(lib.MatchesExecutableSha256(Sha3293cBuild328126));
-
-        AddressEntry[] unverified = [.. lib.Entries.Where(e => string.Equals(e.Status, "unverified_3_29_3c", StringComparison.Ordinal))];
-        Assert.True(unverified.Length >= 35, $"Expected at least 35 unverified_3_29_3c symbols, found {unverified.Length}.");
-
-        foreach (AddressEntry entry in unverified)
+        foreach ((JsonAddressLibrary lib, string expectedSha, string otherSha) in new[]
         {
-            Assert.Null(entry.Rva);
-            Assert.False(entry.IsVerified);
-            Assert.False(lib.TryResolveRva(entry.Name, out _));
-            Assert.False(lib.TryResolveAddress(entry.Name, out _));
-            Assert.Throws<InvalidOperationException>(() => lib.ResolveAddress(entry.Name));
+            (lib327984, Sha3293cBuild327984, Sha3293cBuild328126),
+            (lib328126, Sha3293cBuild328126, Sha3293cBuild327984),
+        })
+        {
+            Assert.Equal(ClientBuildId.Build3293c, lib.Build);
+            Assert.Equal("3.29.3c", lib.BuildVersion);
+            Assert.Equal(lib3d.Entries.Count, lib.Entries.Count);
+            Assert.Equal(lib3d.Offsets.Count, lib.Offsets.Count);
+            Assert.Equal(lib3d.Constants.Count, lib.Constants.Count);
+            Assert.Single(lib.KnownBuilds);
+            Assert.True(lib.MatchesExecutableSha256(expectedSha));
+            Assert.False(lib.MatchesExecutableSha256(otherSha));
+
+            Assert.DoesNotContain(lib.Entries, e => !e.IsVerified || string.Equals(e.Status, "unverified_3_29_3c", StringComparison.Ordinal));
+            foreach (AddressEntry entry in lib.Entries)
+            {
+                Assert.True(lib.TryResolveRva(entry.Name, out ulong rva));
+                Assert.True(rva > 0);
+            }
         }
 
-        AddressEntry[] verified = [.. lib.Entries.Where(e => e.IsVerified)];
-        Assert.Equal(lib.Entries.Count - unverified.Length, verified.Length);
-        Assert.True(verified.Length >= 87, $"Expected at least 87 verified symbols in 3.29.3c.json, found {verified.Length}.");
-        foreach (AddressEntry entry in verified)
-        {
-            Assert.True(lib.TryResolveRva(entry.Name, out ulong rva));
-            Assert.True(rva > 0);
-        }
+        Assert.True(lib327984.TryResolveRva("rulesets.creator_table", out ulong rt79));
+        Assert.True(lib328126.TryResolveRva("rulesets.creator_table", out ulong rt81));
+        Assert.Equal(0x475dc70ul, rt79);
+        Assert.Equal(0x475dc80ul, rt81);
+        Assert.Equal(24, lib327984.Entries.Count(e => lib328126.TryResolveRva(e.Name, out ulong r) && r != e.Rva));
     }
 
     [Fact]
@@ -156,11 +157,102 @@ public sealed class RealAddressLibraryIntegrationTests
 
         Assert.NotNull(lib3cOrig);
         Assert.Equal(ClientBuildId.Build3293c, lib3cOrig!.Build);
+        Assert.True(lib3cOrig.TryResolveRva("items.vtable_stack", out ulong stack79));
+        Assert.Equal(0x363f6e8ul, stack79);
 
         Assert.NotNull(lib3cHotfix);
         Assert.Equal(ClientBuildId.Build3293c, lib3cHotfix!.Build);
+        Assert.True(lib3cHotfix.TryResolveRva("items.vtable_stack", out ulong stack81));
+        Assert.Equal(0x363f6b8ul, stack81);
 
         Assert.Null(unknown);
+    }
+
+    [Fact]
+    public void ResolveAddressLibraryFilePath_DoesNotFallBackTo3293dFor3293c()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "lece-addr-fallback-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string file3d = Path.Combine(tempDir, "3.29.3d.json");
+            File.WriteAllText(file3d, "{}");
+
+            Assert.Equal(file3d, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3d"));
+            Assert.Equal(file3d, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "synthetic"));
+            Assert.Null(NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c"));
+            Assert.Null(NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c", NmBuildId.Build3293c328126));
+            Assert.Null(NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "unknown"));
+
+            string file3c = Path.Combine(tempDir, "3.29.3c.json");
+            File.WriteAllText(file3c, "{}");
+            Assert.Equal(file3c, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c"));
+            Assert.Equal(file3c, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c", NmBuildId.Build3293c327984));
+            // Never cross-load build 327984's 3.29.3c.json when shim identified build 328126.
+            Assert.Null(NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c", NmBuildId.Build3293c328126));
+
+            string file3cHotfix = Path.Combine(tempDir, "3.29.3c-328126.json");
+            File.WriteAllText(file3cHotfix, "{}");
+            Assert.Equal(file3cHotfix, NativeEntryPoint.ResolveAddressLibraryFilePath(tempDir, "3.29.3c", NmBuildId.Build3293c328126));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(NmBuildId.Build3293c327984, "3.29.3c", Sha3293cBuild327984, 327984)]
+    [InlineData(NmBuildId.Build3293c328126, "3.29.3c", Sha3293cBuild328126, 328126)]
+    [InlineData(NmBuildId.Build3293d328228, "3.29.3d", Sha3293dBuild328228, 328228)]
+    public void HostLoadsTheExactBuildForStockAndPatchedExecutables(NmBuildId id, string version, string sha, int number)
+    {
+        string directory = FindAddressesDirectory();
+        foreach (string executableSha in new[] { sha, new string('f', 64) })
+        {
+            var loaded = NativeEntryPoint.LoadAddressLibraryFromDirectory(directory, version, id, 0, executableSha);
+            Assert.NotNull(loaded);
+            Assert.Equal(number, Assert.Single(loaded.KnownBuilds).BuildNumber);
+            Assert.All(loaded.Entries, entry => Assert.True(entry.IsVerified));
+        }
+    }
+
+    [Fact]
+    public void HostRejectsAmbiguousOrWrongHotfixTablesAndHonorsCustomExactHashes()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("lece-hotfix-catalog-");
+        try
+        {
+            var release = new { buildNumber = 327984, executableSha256 = Sha3293cBuild327984 };
+            var hotfix = new { buildNumber = 328126, executableSha256 = Sha3293cBuild328126 };
+            void Write(string name, object[] builds) =>
+                File.WriteAllText(Path.Combine(directory.FullName, name), System.Text.Json.JsonSerializer.Serialize(new { gameVersion = "3.29.3c", builds }));
+            JsonAddressLibrary? Load(string sha) => NativeEntryPoint.LoadAddressLibraryFromDirectory(
+                directory.FullName, "3.29.3c", NmBuildId.Build3293c328126, 0, sha);
+
+            Write("3.29.3c.json", [release, hotfix]); // Legacy combined file claims both stock hashes.
+            Write("3.29.3c-328126.json", [release]); // Wrong table under the expected filename.
+            Assert.Null(Load(Sha3293cBuild328126));
+            Assert.Null(Load(new string('f', 64)));
+
+            string patchedSha = new('f', 64);
+            Write("custom.json", [new { buildNumber = 328126, executableSha256 = patchedSha }]);
+            Write("3.29.3c-328126.json", [hotfix]);
+            var custom = Load(patchedSha);
+            Assert.NotNull(custom);
+            Assert.Equal(patchedSha, Assert.Single(custom.KnownBuilds).ExecutableSha256);
+
+            File.WriteAllText(Path.Combine(directory.FullName, "3.29.3c-328126.json"), """{"builds":[42]}""");
+            var warnings = new List<string>();
+            Assert.Null(NativeEntryPoint.LoadAddressLibraryFromDirectory(directory.FullName, "3.29.3c",
+                NmBuildId.Build3293c328126, 0, null, (_, _, message) => warnings.Add(message)));
+            Assert.Contains("3.29.3c-328126.json", Assert.Single(warnings), StringComparison.Ordinal);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     private static string FindAddressesDirectory()

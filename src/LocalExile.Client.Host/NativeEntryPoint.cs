@@ -311,38 +311,74 @@ public static class NativeEntryPoint
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(bridge.ExecutableSha256))
+            JsonAddressLibrary? loaded;
+            try
             {
-                JsonAddressLibrary? bySha = JsonAddressLibrary.TryLoadForExecutableSha256(dir, bridge.ExecutableSha256, bridge.ImageBase);
-                if (bySha is not null)
-                {
-                    log("INFO", "addresses", $"Loaded JsonAddressLibrary by SHA-256 from '{dir}' (build={bySha.BuildVersion}, symbols={bySha.Entries.Count}, offsets={bySha.Offsets.Count}).");
-                    return bySha;
-                }
+                loaded = LoadAddressLibraryFromDirectory(
+                    dir, bridge.BuildVersion, bridge.NativeBuildId, bridge.ImageBase, bridge.ExecutableSha256, log);
             }
-
-            string versionFile = Path.Combine(dir, $"{bridge.BuildVersion}.json");
-            if (!File.Exists(versionFile))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                versionFile = Path.Combine(dir, "3.29.3d.json");
+                log("WARN", "addresses", $"Failed to read address library directory '{dir}': {ex.Message}");
+                continue;
             }
-
-            if (File.Exists(versionFile))
+            if (loaded is not null)
             {
-                try
-                {
-                    JsonAddressLibrary loaded = JsonAddressLibrary.LoadFromFile(versionFile, bridge.ImageBase, bridge.ExecutableSha256);
-                    log("INFO", "addresses", $"Loaded JsonAddressLibrary from '{versionFile}' (build={loaded.BuildVersion}, symbols={loaded.Entries.Count}, offsets={loaded.Offsets.Count}).");
-                    return loaded;
-                }
-                catch (Exception ex)
-                {
-                    log("WARN", "addresses", $"Failed to parse '{versionFile}': {ex.Message}");
-                }
+                log("INFO", "addresses", $"Loaded JsonAddressLibrary from '{dir}' (build={loaded.BuildVersion}, symbols={loaded.Entries.Count}, offsets={loaded.Offsets.Count}).");
+                return loaded;
             }
         }
 
         log("INFO", "addresses", "No external JSON address library found; using embedded shim symbol table.");
+        return null;
+    }
+
+    internal static JsonAddressLibrary? LoadAddressLibraryFromDirectory(
+        string directory, string buildVersion, NmBuildId nativeBuildId, nint imageBase, string? executableSha256,
+        Action<string, string, string>? log = null)
+    {
+        int? buildNumber = nativeBuildId switch
+        {
+            NmBuildId.Build3293c327984 => 327984,
+            NmBuildId.Build3293c328126 => 328126,
+            NmBuildId.Build3293d328228 => 328228,
+            _ => null,
+        };
+        string? versionFile = ResolveAddressLibraryFilePath(directory, buildVersion, nativeBuildId);
+        return JsonAddressLibrary.TryLoadMatchingFile(directory, executableSha256, imageBase, buildNumber, versionFile, log);
+    }
+
+    internal static string? ResolveAddressLibraryFilePath(
+        string directory,
+        string? buildVersion,
+        NmBuildId nativeBuildId = NmBuildId.Unknown)
+    {
+        // Build 328126 (3.29.3.5 hotfix) shifts 24 data/vtable RVAs vs build 327984; never cross-load 3.29.3c.json.
+        if (nativeBuildId == NmBuildId.Build3293c328126)
+        {
+            string hotfix = Path.Combine(directory, "3.29.3c-328126.json");
+            return File.Exists(hotfix) ? hotfix : null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(buildVersion))
+        {
+            string exact = Path.Combine(directory, $"{buildVersion}.json");
+            if (File.Exists(exact))
+            {
+                return exact;
+            }
+        }
+
+        // Never cross-load 3.29.3d.json for another real game build such as 3.29.3c.
+        if (string.Equals(buildVersion, "synthetic", StringComparison.OrdinalIgnoreCase))
+        {
+            string synth = Path.Combine(directory, "3.29.3d.json");
+            if (File.Exists(synth))
+            {
+                return synth;
+            }
+        }
+
         return null;
     }
 

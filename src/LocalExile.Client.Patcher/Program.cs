@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace LocalExile.Client.Patcher;
@@ -164,12 +165,14 @@ public static class Program
             throw new DirectoryNotFoundException("Could not locate data/addresses; specify --addresses <dir>.");
 
         var catalog = AddressLibraryCatalog.LoadFromDirectory(addrDir);
-        string buildVersion = GetOption(args, "--build") ?? "3.29.3d";
+        string build = GetOption(args, "--build") ?? "3.29.3d";
         string? category = GetOption(args, "--category");
         bool jsonOut = HasFlag(args, "--json");
 
-        var doc = catalog.GetByGameVersion(buildVersion)
-            ?? throw new KeyNotFoundException($"Build '{buildVersion}' not found in address library.");
+        var doc = (int.TryParse(build, NumberStyles.None, CultureInfo.InvariantCulture, out int number)
+            ? catalog.GetByBuildNumber(number)
+            : catalog.GetByGameVersion(build))
+            ?? throw new KeyNotFoundException($"Build '{build}' not found in address library.");
 
         var symbols = doc.Symbols
             .Where(s => string.IsNullOrWhiteSpace(category) || string.Equals(s.Category, category, StringComparison.OrdinalIgnoreCase))
@@ -272,7 +275,7 @@ public static class Program
               verify --proxy-dll --client-dir <dir>
               unpatch <exe> [--output <out>]
               unpatch --proxy-dll --client-dir <dir>
-              dump-addresses [--build <3.29.3d|3.29.3c>] [--category <cat>] [--addresses <dir>] [--json]
+              dump-addresses [--build <version|build-number>] [--category <cat>] [--addresses <dir>] [--json]
             """);
     }
 }

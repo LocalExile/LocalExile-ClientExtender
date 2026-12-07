@@ -178,6 +178,7 @@ public sealed class ClientPatcherTests
             Assert.Equal(0, Program.Main(["unpatch", patchedPath, "--output", restoredPath]));
             Assert.Equal(original, File.ReadAllBytes(restoredPath));
             Assert.Equal(0, Program.Main(["dump-addresses", "--build", "3.29.3d", "--category", "frame"]));
+            Assert.Equal(0, Program.Main(["dump-addresses", "--build", "328126", "--category", "frame"]));
         }
         finally
         {

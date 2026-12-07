@@ -28,6 +28,7 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(ADDRESS_CODEGEN_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/generate-address-table.py")
 set(ADDRESS_JSON_3D "${CMAKE_CURRENT_SOURCE_DIR}/../../data/addresses/3.29.3d.json")
 set(ADDRESS_JSON_3C "${CMAKE_CURRENT_SOURCE_DIR}/../../data/addresses/3.29.3c.json")
+set(ADDRESS_JSON_3C_328126 "${CMAKE_CURRENT_SOURCE_DIR}/../../data/addresses/3.29.3c-328126.json")
 set(ADDRESS_SCHEMA "${CMAKE_CURRENT_SOURCE_DIR}/../../data/addresses/address-library.schema.json")
 set(ADDRESS_STAMP "${CMAKE_CURRENT_BINARY_DIR}/address_table_generated.stamp")
 
@@ -40,6 +41,7 @@ add_custom_command(
         "${ADDRESS_CODEGEN_SCRIPT}"
         "${ADDRESS_JSON_3D}"
         "${ADDRESS_JSON_3C}"
+        "${ADDRESS_JSON_3C_328126}"
         "${ADDRESS_SCHEMA}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/address_table.cpp"
     COMMENT "Generating and verifying address_table.cpp from data/addresses/*.json"

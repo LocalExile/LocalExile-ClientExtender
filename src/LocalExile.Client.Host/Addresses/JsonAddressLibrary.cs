@@ -34,6 +34,12 @@ public sealed record KnownBuildRecord(
 /// </summary>
 public sealed class JsonAddressLibrary : IAddressLibrary
 {
+    private static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        AllowTrailingCommas = true,
+        CommentHandling = JsonCommentHandling.Skip,
+    };
+
     private readonly Dictionary<string, AddressEntry> _entries;
     private readonly Dictionary<string, StructOffsetEntry> _offsets;
     private readonly Dictionary<string, string> _constants;
@@ -129,42 +135,69 @@ public sealed class JsonAddressLibrary : IAddressLibrary
             return null;
         }
 
-        string targetSha = executableSha256.Trim().ToLowerInvariant();
-        foreach (string file in Directory.GetFiles(directoryPath, "*.json"))
+        return TryLoadMatchingFile(directoryPath, executableSha256, runtimeImageBase, null, null);
+    }
+
+    internal static JsonAddressLibrary? TryLoadMatchingFile(
+        string directoryPath, string? executableSha256, nint? runtimeImageBase, int? buildNumber, string? versionFile,
+        Action<string, string, string>? log = null)
+    {
+        string? targetSha = executableSha256?.Trim();
+        JsonAddressLibrary? fallback = null;
+        foreach (string file in Directory.EnumerateFiles(directoryPath, "*.json"))
         {
-            if (file.EndsWith(".schema.json", StringComparison.OrdinalIgnoreCase))
+            bool isVersionFile = string.Equals(file, versionFile,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            if (file.EndsWith(".schema.json", StringComparison.OrdinalIgnoreCase) || (!isVersionFile && string.IsNullOrEmpty(targetSha)))
             {
                 continue;
             }
 
             try
             {
-                JsonAddressLibrary candidate = LoadFromFile(file, runtimeImageBase, targetSha);
-                if (candidate.MatchesExecutableSha256(targetSha))
+                // Only materialize symbols and offsets for a candidate the host can actually use.
+                using FileStream stream = File.OpenRead(file);
+                using JsonDocument doc = JsonDocument.Parse(stream, DocumentOptions);
+                List<KnownBuildRecord> builds = ReadKnownBuilds(doc.RootElement);
+                if (buildNumber.HasValue && (builds.Count != 1 || builds[0].BuildNumber != buildNumber))
                 {
-                    return candidate;
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(targetSha) && builds.Any(b =>
+                    string.Equals(b.ExecutableSha256, targetSha, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return Parse(doc.RootElement, runtimeImageBase, targetSha, builds);
+                }
+
+                if (isVersionFile)
+                {
+                    fallback = Parse(doc.RootElement, runtimeImageBase, targetSha, builds);
                 }
             }
-            catch (Exception ex) when (ex is JsonException or FormatException)
+            catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException or IOException or UnauthorizedAccessException)
             {
-                // Skip non-library JSON files in the directory.
+                if (isVersionFile)
+                {
+                    log?.Invoke("WARN", "addresses", $"Failed to load '{file}': {ex.Message}");
+                }
             }
         }
 
-        return null;
+        return fallback;
     }
 
     /// <summary>Parses a JSON address library document conforming to <c>address-library.schema.json</c>.</summary>
     public static JsonAddressLibrary Parse(string json, nint? runtimeImageBase = null, string? executableSha256 = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        using JsonDocument doc = JsonDocument.Parse(json, new JsonDocumentOptions
-        {
-            AllowTrailingCommas = true,
-            CommentHandling = JsonCommentHandling.Skip,
-        });
+        using JsonDocument doc = JsonDocument.Parse(json, DocumentOptions);
+        return Parse(doc.RootElement, runtimeImageBase, executableSha256, ReadKnownBuilds(doc.RootElement));
+    }
 
-        JsonElement root = doc.RootElement;
+    private static JsonAddressLibrary Parse(
+        JsonElement root, nint? runtimeImageBase, string? executableSha256, List<KnownBuildRecord> builds)
+    {
         if (root.TryGetProperty("schemaVersion", out JsonElement sv) && sv.ValueKind == JsonValueKind.Number && sv.GetInt32() != 1)
         {
             throw new FormatException($"Unsupported address library schemaVersion {sv.GetInt32()}; expected 1.");
@@ -188,21 +221,6 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         }
 
         nint effectiveBase = runtimeImageBase ?? unchecked((nint)nominalBase);
-
-        var builds = new List<KnownBuildRecord>();
-        if (root.TryGetProperty("builds", out JsonElement buildsElem) && buildsElem.ValueKind == JsonValueKind.Array)
-        {
-            foreach (JsonElement b in buildsElem.EnumerateArray())
-            {
-                int buildNum = b.TryGetProperty("buildNumber", out JsonElement bn) && bn.ValueKind == JsonValueKind.Number ? bn.GetInt32() : 0;
-                string label = GetOptString(b, "label") ?? gameVersion;
-                string sha = GetOptString(b, "executableSha256") ?? string.Empty;
-                long size = b.TryGetProperty("executableSize", out JsonElement sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0;
-                string? steamSha = GetOptString(b, "steamIndexSha256");
-                string source = GetOptString(b, "source") ?? string.Empty;
-                builds.Add(new KnownBuildRecord(buildNum, label, sha, size, steamSha, source));
-            }
-        }
 
         var entries = new List<AddressEntry>();
         if (root.TryGetProperty("symbols", out JsonElement symsElem) && symsElem.ValueKind == JsonValueKind.Array)
@@ -267,6 +285,28 @@ public sealed class JsonAddressLibrary : IAddressLibrary
 
         string? effectiveSha = executableSha256 ?? builds.FirstOrDefault()?.ExecutableSha256;
         return new JsonAddressLibrary(buildId, gameVersion, effectiveBase, entries, effectiveSha, offsets, constants, builds);
+    }
+
+    private static List<KnownBuildRecord> ReadKnownBuilds(JsonElement root)
+    {
+        var builds = new List<KnownBuildRecord>();
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("builds", out JsonElement records)
+            || records.ValueKind != JsonValueKind.Array)
+        {
+            return builds;
+        }
+
+        string gameVersion = GetOptString(root, "gameVersion") ?? "unknown";
+        foreach (JsonElement b in records.EnumerateArray())
+        {
+            int buildNum = b.TryGetProperty("buildNumber", out JsonElement bn) && bn.ValueKind == JsonValueKind.Number ? bn.GetInt32() : 0;
+            string label = GetOptString(b, "label") ?? gameVersion;
+            string sha = GetOptString(b, "executableSha256") ?? string.Empty;
+            long size = b.TryGetProperty("executableSize", out JsonElement sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0;
+            builds.Add(new KnownBuildRecord(buildNum, label, sha, size, GetOptString(b, "steamIndexSha256"), GetOptString(b, "source") ?? string.Empty));
+        }
+
+        return builds;
     }
 
     /// <summary>Returns <c>true</c> if any build record in this library matches <paramref name="sha256"/>.</summary>

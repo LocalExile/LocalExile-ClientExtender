@@ -1853,25 +1853,30 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         return 0;
     }
     const uint32_t image_size = nt->OptionalHeader.SizeOfImage;
+    const uint32_t pe_timestamp = nt->FileHeader.TimeDateStamp;
 
     std::string exe_sha256;
     if (exe_path_len > 0 && sha256_hex_file_wide(exe_path_w, exe_sha256)) {
-        logger_logf("INFO", "Main executable: '%s' (image_base=0x%llX, image_size=0x%X, sha256=%s)",
+        logger_logf("INFO", "Main executable: '%s' (image_base=0x%llX, image_size=0x%X, timestamp=0x%08X, sha256=%s)",
                     exe_path_utf8.c_str(),
                     static_cast<unsigned long long>(base),
                     image_size,
+                    pe_timestamp,
                     exe_sha256.c_str());
     } else {
-        logger_logf("WARN", "Main executable: '%s' (image_base=0x%llX, image_size=0x%X, sha256=<unavailable>)",
+        logger_logf("WARN", "Main executable: '%s' (image_base=0x%llX, image_size=0x%X, timestamp=0x%08X, sha256=<unavailable>)",
                     exe_path_utf8.c_str(),
                     static_cast<unsigned long long>(base),
-                    image_size);
+                    image_size,
+                    pe_timestamp);
     }
 
     nm_build_id_t detected_build = identify_build_by_sha256(exe_sha256);
     const char* match_source = (detected_build != NM_BUILD_UNKNOWN) ? "exact-sha256" : "none";
 
-    // Check in-memory 3.29 code signatures from address table (handles key-patched and .nmimp builds).
+    // Check shared in-memory 3.29 code anchors and disambiguate patched executables
+    // (login-key patch, loose-files patch, or .nmimp import table) by PE TimeDateStamp
+    // plus the RIP-relative target RVA encoded in network.app_global_ref (0x0f3b30).
     const nm_build_id_t probe_build = (detected_build != NM_BUILD_UNKNOWN) ? detected_build : NM_BUILD_3_29_3D_328228;
     const EmbeddedSymbol* pass_a_sym      = find_symbol(probe_build, "frame.state_stack_pass_a");
     const EmbeddedSymbol* pass_a_hook_sym = find_symbol(probe_build, "frame.state_stack_pass_a_hook");
@@ -1890,28 +1895,60 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     const bool pass_a_hook_ok = check_sym(pass_a_hook_sym);
     const bool app_global_ok  = check_sym(app_global_sym);
 
+    uint64_t app_global_target_rva = 0;
+    if (app_global_ok && app_global_sym) {
+        const auto* instr = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(base + app_global_sym->rva));
+        (void)decode_rip_relative_target_rva(app_global_sym->rva, instr, 7u, app_global_target_rva);
+    }
+
     if (pass_a_sym && pass_a_hook_sym && app_global_sym) {
-        logger_logf("INFO", "3.29 signature check: pass_a(0x%llX)=%s pass_a_hook(0x%llX)=%s app_global_ref(0x%llX)=%s",
+        logger_logf("INFO", "3.29 signature check: pass_a(0x%llX)=%s pass_a_hook(0x%llX)=%s app_global_ref(0x%llX)=%s app_global_rva=0x%llX pe_timestamp=0x%08X",
                     static_cast<unsigned long long>(pass_a_sym->rva),
                     pass_a_ok ? "OK" : "MISMATCH",
                     static_cast<unsigned long long>(pass_a_hook_sym->rva),
                     pass_a_hook_ok ? "OK" : "MISMATCH",
                     static_cast<unsigned long long>(app_global_sym->rva),
-                    app_global_ok ? "OK" : "MISMATCH");
+                    app_global_ok ? "OK" : "MISMATCH",
+                    static_cast<unsigned long long>(app_global_target_rva),
+                    pe_timestamp);
 
-        if (detected_build == NM_BUILD_UNKNOWN && pass_a_ok && pass_a_hook_ok && app_global_ok) {
-            detected_build = NM_BUILD_3_29_3D_328228;
-            match_source = "signature-match-3.29.3d";
+        if (detected_build == NM_BUILD_UNKNOWN) {
+            detected_build = identify_build_by_signature(
+                pe_timestamp,
+                app_global_target_rva,
+                pass_a_ok && pass_a_hook_ok && app_global_ok,
+                &match_source);
         }
     }
 
     if (detected_build == NM_BUILD_UNKNOWN) {
-        logger_logf("INFO", "Host executable is not a recognized 3.29.3c/3.29.3d game client; leaving process stock (manual nm_initialize_for_build available)");
+        logger_logf("INFO", "Host executable is not a recognized 3.29.3c/3.29.3d game client (reason=%s, pe_timestamp=0x%08X, app_global_rva=0x%llX); leaving process stock (manual nm_initialize_for_build available)",
+                    match_source,
+                    pe_timestamp,
+                    static_cast<unsigned long long>(app_global_target_rva));
         return 0;
     }
 
     logger_logf("INFO", "Recognized client build: %s (id=%d, match=%s)",
                 build_version_string(detected_build), static_cast<int>(detected_build), match_source);
+
+    {
+        uint32_t sym_count = 0;
+        const EmbeddedSymbol* syms = get_symbol_table(detected_build, sym_count);
+        uint32_t unverified_count = 0;
+        for (uint32_t i = 0; i < sym_count; ++i) {
+            if (syms[i].status == NM_SYM_STATUS_UNVERIFIED || syms[i].rva == 0) {
+                ++unverified_count;
+            }
+        }
+        if (unverified_count > 0) {
+            logger_logf("WARN", "Build %s (id=%d) has %u/%u unverified symbols disabled to prevent crashes; features requiring those symbols will report unavailable (full coverage is on 3.29.3d build 328228).",
+                        build_version_string(detected_build),
+                        static_cast<int>(detected_build),
+                        unverified_count,
+                        sym_count);
+        }
+    }
 
     const nm_status_t init_st = nm_initialize_for_build(
         detected_build,

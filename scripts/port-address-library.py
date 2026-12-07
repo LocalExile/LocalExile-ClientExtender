@@ -13,6 +13,9 @@ Win64 Path of Exile executable using four deterministic strategies:
   3. Import slot symbols (3): PE32+ Import Directory / IAT (dll, name) lookup.
   4. Constant .rdata data (geal.precedence_table, 1): unique 32-byte constant scan.
 
+Struct offsets are not derived by this tool. They are retained only from a
+catalog that already covers the target executable SHA-256.
+
 Usage:
     # Self-verify 455/455 (100%) exact resolution on 3.29.3d Game.exe:
     python3 scripts/port-address-library.py \\
@@ -83,7 +86,7 @@ class Pe64Image:
             raise ValueError(f"{path}: invalid PE signature")
 
         coff_off = e_lfanew + 4
-        machine, num_sections, _, _, _, opt_size, _ = struct.unpack_from(
+        machine, num_sections, self.time_date_stamp, _, _, opt_size, _ = struct.unpack_from(
             "<HHIIIHH", self.data, coff_off
         )
         if machine != 0x8664:
@@ -481,11 +484,13 @@ def build_masked_sig(img: Pe64Image, rva: int, max_len: int = 48) -> MaskedSig |
     """Build a masked-RIP x64 signature starting at rva (respecting .pdata function end)."""
     fn = img.find_pdata_function(rva)
     limit = max_len
+    fn_avail = img.size
     if fn is not None and fn[1] > rva:
-        limit = min(max_len, max(16, fn[1] - rva))
+        fn_avail = fn[1] - rva
+        limit = min(max_len, max(16, fn_avail))
         # Clamp strictly to function end if the function is very short (< 16B) so padding doesn't vary.
-        if fn[1] - rva < 16:
-            limit = fn[1] - rva
+        if fn_avail < 16:
+            limit = fn_avail
 
     off = img.rva_to_offset(rva)
     if off is None or off + limit > img.size:
@@ -493,9 +498,11 @@ def build_masked_sig(img: Pe64Image, rva: int, max_len: int = 48) -> MaskedSig |
     chunk = img.data[off : off + limit]
     mask = [True] * limit
 
+    # Decode up to one x64 instruction past `limit` so a straddling RIP-relative/rel32 disp32 is still masked.
+    decode_end = min(img.size, off + min(fn_avail, limit + 15))
     pos = 0
     while pos < limit:
-        insn = decode_x64_insn(chunk, pos, limit)
+        insn = decode_x64_insn(img.data, off + pos, decode_end)
         if insn.length <= 0:
             break
         if (insn.is_rip_rel or insn.is_rel_branch) and insn.disp_size == 4:
@@ -1118,25 +1125,50 @@ def build_output_json(
     existing_out_doc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     out = json.loads(json.dumps(source_doc))
-    if game_version:
-        out["gameVersion"] = game_version
+    # A symbol port covers exactly one executable. A sibling build can share
+    # its version string and even have different addresses in the same table.
+    target_doc = None
+    prev = {}
+    for doc in (existing_out_doc, source_doc):
+        if doc is not None:
+            prev = next((b for b in doc["builds"] if b["executableSha256"] == dst_img.sha256), {})
+            if prev:
+                target_doc = doc
+                break
+    if prev and build_number is not None and build_number != prev["buildNumber"]:
+        raise ValueError(f"Target executable matches build {prev['buildNumber']}, not {build_number}")
+    if build_number is None:
+        if not prev:
+            raise ValueError("Target executable has no known build record; supply --build-number")
+        build_number = prev["buildNumber"]
 
-    if existing_out_doc is not None and build_number is None:
-        out["builds"] = existing_out_doc["builds"]
-    elif build_number is not None:
-        out["builds"] = [
-            {
-                "buildNumber": build_number,
-                "label": label or f"ported build {build_number}",
-                "executableSha256": dst_img.sha256,
-                "executableSize": dst_img.size,
-                "steamIndexSha256": None,
-                "source": f"scripts/port-address-library.py ({dst_img.path.name})",
-            }
-        ]
+    out["gameVersion"] = game_version or (target_doc or source_doc)["gameVersion"]
+    out["offsets"] = target_doc["offsets"] if target_doc is not None else []
+    if target_doc is not None:
+        out["constants"] = target_doc["constants"]
+
+    res_map = {r.name: r for r in results}
+    app_global_res = res_map.get("network.app_global")
+    app_global_rva_hex = (
+        f"0x{app_global_res.dst_rva:x}"
+        if app_global_res is not None and app_global_res.dst_rva is not None
+        else None
+    )
+
+    out["builds"] = [
+        {
+            "buildNumber": build_number,
+            "label": label or prev.get("label") or f"ported build {build_number}",
+            "executableSha256": dst_img.sha256,
+            "executableSize": dst_img.size,
+            "steamIndexSha256": prev.get("steamIndexSha256"),
+            "peTimeDateStamp": f"0x{dst_img.time_date_stamp:08x}",
+            "appGlobalRva": app_global_rva_hex or prev.get("appGlobalRva"),
+            "source": prev.get("source") or f"scripts/port-address-library.py ({dst_img.path.name})",
+        }
+    ]
 
     image_base = int(out["imageBase"], 16)
-    res_map = {r.name: r for r in results}
 
     for sym in out["symbols"]:
         r = res_map[sym["name"]]
@@ -1163,7 +1195,7 @@ def main() -> int:
     parser.add_argument("--target-exe", type=Path, help="Target Win64 executable to port symbols into.")
     parser.add_argument("--out", type=Path, help="Output ported address library JSON path.")
     parser.add_argument("--game-version", type=str, help="Override output gameVersion (e.g. 3.29.3c).")
-    parser.add_argument("--build-number", type=int, help="Optional target buildNumber metadata.")
+    parser.add_argument("--build-number", type=int, help="Target build number (required for an uncataloged executable).")
     parser.add_argument("--label", type=str, help="Optional target build label metadata.")
     parser.add_argument(
         "--verify-self",
@@ -1223,15 +1255,18 @@ def main() -> int:
         return 0
 
     existing_out = json.loads(args.out.read_text(encoding="utf-8")) if args.out.exists() else None
-    out_doc = build_output_json(
-        source_doc,
-        results,
-        dst_img,
-        game_version=args.game_version,
-        build_number=args.build_number,
-        label=args.label,
-        existing_out_doc=existing_out,
-    )
+    try:
+        out_doc = build_output_json(
+            source_doc,
+            results,
+            dst_img,
+            game_version=args.game_version,
+            build_number=args.build_number,
+            label=args.label,
+            existing_out_doc=existing_out,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out_doc, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
     print(f"Wrote ported address library to {args.out} ({resolved}/{total} resolved).")

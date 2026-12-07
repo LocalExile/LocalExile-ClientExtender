@@ -2,7 +2,7 @@
 
 The **Address Library** (`data/addresses/`) decouples the NativeMods script extender, managed host, and client mods from hardcoded binary addresses. Because Path of Exile 3.29 is compiled with `DYNAMIC_BASE` (ASLR), every runtime address is computed from a verified **RVA** (`runtimeAddress = loadedImageBase + rva`) and checked against expected instruction bytes before any detour is installed.
 
-The repository ships **`455` symbols**, **`373` struct offsets**, and **`18` verified constants** across `3.29.3d` and `3.29.3c` (single source of truth in `data/addresses/{3.29.3d,3.29.3c}.json`, code-generated into `src/native-shim/src/address_table.cpp` and verified via `python3 scripts/generate-address-table.py --check`, plus automated cross-build porting via `scripts/port-address-library.py`).
+Each supported executable has a catalog under `data/addresses/` with 455 symbols, 394 struct offsets and 18 constants. The generator embeds those catalogs in `src/native-shim/src/address_table.cpp`. Run `python3 scripts/generate-address-table.py --check` to verify they agree.
 
 ---
 
@@ -13,10 +13,10 @@ Official unpatched SHA-256 digests matching LocalExile's `ClientBuilds.cs`:
 | Game Version | Build Number | Executable SHA-256 (Unpatched) | Address File | Notes |
 |---|---|---|---|---|
 | **3.29.3d** | `328228` | `e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d` | `data/addresses/3.29.3d.json` | Primary live- and static-verified build (`79,394,136` bytes, `ImageBase = 0x140000000`, `455/455` verified; all `kind: "vtable"` entries store `expectedBytes: null` for `DYNAMIC_BASE` ASLR safety). |
-| **3.29.3c** | `327984` | `cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c` | `data/addresses/3.29.3c.json` | `87` verified/shared code RVAs (`code_shared_3_29_3c`); `360` unverified entries explicitly carry `rva: null` (`unverified_3_29_3c`, ready for one-command batch porting via `scripts/port-address-library.py` when a `3.29.3c` `Game.exe` is supplied); `network.hnc_mask` verified at `0x2feaed0`. |
-| **3.29.3c** (3.29.3.5 hotfix) | `328126` | `01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf` | `data/addresses/3.29.3c.json` | Same cross-build rule as 327984. |
+| **3.29.3c** | `327984` | `cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c` | `data/addresses/3.29.3c.json` | 455 statically verified symbols. |
+| **3.29.3c** (3.29.3.5 hotfix) | `328126` | `01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf` | `data/addresses/3.29.3c-328126.json` | 455 statically verified symbols. 24 data and vtable addresses differ from build 327984. |
 
-> **Critical 3.29.3c Rule:** `.text` code addresses match between 3.29.3c and 3.29.3d, **but `.data` / `.rdata` addresses (globals, vtables, IAT slots, static tables) drift between builds**. Never copy a 3.29.3d data RVA into `3.29.3c.json` without verifying it against the 3.29.3c executable via `scripts/port-address-library.py`.
+Both 3.29.3c builds use the same version string in mod manifests. To inspect the hotfix catalog, run `dotnet run --project src/LocalExile.Client.Patcher -- dump-addresses --build 328126 --addresses data/addresses`. The version selector `--build 3.29.3c` selects build 327984.
 
 ### Automated Cross-Build Porting (`scripts/port-address-library.py`)
 
@@ -29,12 +29,13 @@ python3 scripts/port-address-library.py \
   --source-exe /home/nam/Git/LocalExile/Client/Game.exe \
   --verify-self
 
-# Port onto a target 3.29.3c Game.exe:
+# Update the catalog for the 3.29.3c release (build 327984):
 python3 scripts/port-address-library.py \
   --source-json data/addresses/3.29.3d.json \
   --source-exe /path/to/3.29.3d/Game.exe \
-  --target-exe /path/to/3.29.3c/Game.exe \
-  --target-json data/addresses/3.29.3c.json
+  --target-exe /path/to/327984/Game.exe \
+  --game-version 3.29.3c --build-number 327984 \
+  --out data/addresses/3.29.3c.json
 ```
 
 ---
@@ -50,7 +51,7 @@ Every Address Library file conforms to `schemaVersion: 1` (`$id: https://localex
 | `schemaVersion` | `integer` (`const: 1`) | Schema format version. |
 | `gameVersion` | `"3.29.3c" \| "3.29.3d"` | Target client version. |
 | `imageBase` | `string` (`"0x140000000"`) | Nominal PE32+ image base (`va = imageBase + rva`). |
-| `builds` | `array<ClientBuildRecord>` | Recognized executables (`buildNumber`, `label`, `executableSha256`, `executableSize`, optional `steamIndexSha256`, `source`). |
+| `builds` | `array<ClientBuildRecord>` | Recognized executables (`buildNumber`, `label`, `executableSha256`, `executableSize`, `source`, optional `steamIndexSha256`, `peTimeDateStamp` and `appGlobalRva`). |
 | `symbols` | `array<AddressSymbolRecord>` | Named functions, globals, vtables, import slots, and RIP-relative global references. |
 | `offsets` | `array<StructOffsetRecord>` | Verified struct/object field offsets (`name`, `struct`, `offset`, `type`, `status`, optional `notes`, `source`). |
 | `constants` | `AddressConstants` | Verified protocol, VM, bundle, and PE constants (§4). |
@@ -90,8 +91,8 @@ Every Address Library file conforms to `schemaVersion: 1` (`$id: https://localex
 | `files.text_stream_open` | `files` | `0x1421d5b50` | `0x21d5b50` | `code` | `live_verified` | Route A text overlay hook (`.ui`, `.mat`) |
 | `files.read_whole_file` | `files` | `0x140e564d0` | `0xe564d0` | `code` | `static_verified` | Consults bundle index at `fs+0xc900` |
 | `files.hot_reload_invalidate_ext` | `files` | `0x141010560` | `0x1010560` | `code` | `static_verified` | Dormant hot-reload per-extension invalidator |
-| `files.variant_tag_wstring` | `files` | `0x1444a6930` | `0x44a6930` | `data` | `static_verified` | 3.29.3d data only (`unverified_3_29_3c` on 3.29.3c) |
-| `rulesets.creator_table` | `rulesets` | `0x14475dc70` | `0x475dc70` | `data` | `static_verified` | Writable array (`0xaf` slots: **68 occupied incl. `0xA0`, 107 free incl. `0xAE`**; 3.29.3d data only) |
+| `files.variant_tag_wstring` | `files` | `0x1444a6930` | `0x44a6930` | `data` | `static_verified` | Variant tag string |
+| `rulesets.creator_table` | `rulesets` | `0x14475dc70` | `0x475dc70` | `data` | `static_verified` | Writable array (`0xaf` slots: **68 occupied incl. `0xA0`, 107 free incl. `0xAE`**) |
 | `rulesets.create` | `rulesets` | `0x1415a6800` | `0x15a6800` | `code` | `static_verified` | Instantiates ruleset by ID (`client+0xcfd8`) |
 | `rulesets.s2c_0x2c9_filter` | `rulesets` | `0x1415a6b50` | `0x15a6b50` | `code` | `static_verified` | Routes S→C `0x2c9` to slot 8; silently drops unknown IDs |
 | `rulesets.c2s_0x2ca_writer` / `rulesets.c2s_0x2ca_sender` | `rulesets` | `0x141fa7c10` / `0x1421a1960` | `0x1fa7c10` / `0x21a1960` | `code` | `static_verified` | C→S `0x2ca` writer & sender |
@@ -131,7 +132,7 @@ Every Address Library file conforms to `schemaVersion: 1` (`$id: https://localex
 
 ## 5. Expected-Byte Safety Checks
 
-Before installing any inline detour, the native shim calls `nm_verify_bytes(runtimeAddr, expectedHex)` (and `AddressLibraryCatalog.MatchByVerifiedCodeSignatures` checks 6 core anchors to identify LocalExile key-patched `Game.patched.exe` builds):
+Before installing any inline detour, the native shim calls `nm_verify_bytes(runtimeAddr, expectedHex)`:
 
 1. Every fixed hex byte pair is compared against live memory at `imageBase + rva`.
 2. `??` wildcards skip relocatable RIP-relative displacements (e.g., `network.app_global_ref`: `488b05????????488907488b05`).
@@ -144,7 +145,7 @@ Before installing any inline detour, the native shim calls `nm_verify_bytes(runt
 1. **Derive on 3.29.3d** via Ghidra / `objdump` / live validation; compute `rva = va - 0x140000000`.
 2. **Extract real prologue bytes** directly from an unpatched 3.29.3d executable (using `??` for relocatable RIP-relative offsets). Never fabricate bytes.
 3. **Add the entry to `data/addresses/3.29.3d.json`** matching `address-library.schema.json` with accurate `category`, `kind`, `callingConvention`, `signature`, `status`, and `source`.
-4. **Update `data/addresses/3.29.3c.json`**:
+4. **Update both 3.29.3c catalogs.** Verify each entry against the executable named in its build record.
    - For `kind: "code"` verified to match 3.29.3c, record the shared RVA with `status: "code_shared_3_29_3c"`.
    - For `kind: "data"`, `"vtable"`, or `"import_slot"` not yet verified on 3.29.3c, set `"rva": null`, `"va": null`, `"expectedBytes": null`, and `"status": "unverified_3_29_3c"`.
 5. **Validate against schema and tests:**
