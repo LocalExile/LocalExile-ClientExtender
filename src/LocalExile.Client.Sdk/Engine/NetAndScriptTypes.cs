@@ -1,3 +1,5 @@
+using LocalExile.Client.Sdk.Protocol;
+
 namespace LocalExile.Client.Sdk.Engine;
 
 /// <summary>
@@ -70,6 +72,52 @@ public interface INetChannel
     /// <param name="opcode">Wire opcode identifier.</param>
     /// <param name="handler">Callback receiving raw payload bytes.</param>
     IDisposable OnRaw(ushort opcode, Action<ReadOnlyMemory<byte>> handler);
+
+    /// <summary>Gets whether the client/server extender handshake has completed on the current connection (SDK 1.6.0+).</summary>
+    bool IsHandshakeComplete => false;
+
+    /// <summary>Raised when the client/server extender handshake completes on a connection (SDK 1.6.0+).</summary>
+    event Action<ServerHandshake>? HandshakeCompleted { add { } remove { } }
+
+    /// <summary>
+    /// Subscribes to incoming typed messages from the server and marshals every callback invocation
+    /// onto the game thread via <see cref="IModScheduler"/> (SDK 1.6.0+).
+    /// </summary>
+    /// <typeparam name="T">Expected message payload type.</typeparam>
+    /// <param name="handler">Game-thread callback invoked on receipt.</param>
+    /// <param name="messageType">Optional explicit message type discriminator; defaults to <c>typeof(T).Name</c>.</param>
+    IDisposable OnGameThread<T>(Action<T> handler, string? messageType = null) => On(handler, messageType);
+
+    /// <summary>
+    /// Sends a correlated typed RPC request and awaits the matching typed response (SDK 1.6.0+).
+    /// </summary>
+    /// <typeparam name="TReq">Request payload type.</typeparam>
+    /// <typeparam name="TResp">Expected response payload type.</typeparam>
+    /// <param name="request">Request payload instance.</param>
+    /// <param name="timeout">Optional timeout (defaults to 10 seconds).</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    Task<TResp> RequestAsync<TReq, TResp>(TReq request, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Correlated RPC RequestAsync is not supported by this INetChannel implementation.");
+
+    /// <summary>
+    /// Registers a correlated typed RPC request handler for requests sent via <see cref="RequestAsync{TReq,TResp}"/> (SDK 1.6.0+).
+    /// </summary>
+    /// <typeparam name="TReq">Request payload type.</typeparam>
+    /// <typeparam name="TResp">Response payload type.</typeparam>
+    /// <param name="handler">Synchronous handler returning the response.</param>
+    /// <param name="requestMessageType">Optional explicit request type discriminator; defaults to <c>typeof(TReq).Name</c>.</param>
+    IDisposable OnRequest<TReq, TResp>(Func<TReq, TResp> handler, string? requestMessageType = null) =>
+        throw new NotSupportedException("Correlated RPC OnRequest is not supported by this INetChannel implementation.");
+
+    /// <summary>
+    /// Registers an asynchronous correlated typed RPC request handler (SDK 1.6.0+).
+    /// </summary>
+    /// <typeparam name="TReq">Request payload type.</typeparam>
+    /// <typeparam name="TResp">Response payload type.</typeparam>
+    /// <param name="handler">Async handler returning the response.</param>
+    /// <param name="requestMessageType">Optional explicit request type discriminator; defaults to <c>typeof(TReq).Name</c>.</param>
+    IDisposable OnRequestAsync<TReq, TResp>(Func<TReq, Task<TResp>> handler, string? requestMessageType = null) =>
+        throw new NotSupportedException("Correlated RPC OnRequestAsync is not supported by this INetChannel implementation.");
 }
 
 /// <summary>
@@ -293,6 +341,9 @@ public interface IScriptService
     /// <summary>Returns all built-in names currently registered in the client VM (stock + mod extensions).</summary>
     IReadOnlyCollection<string> GetRegisteredBuiltins();
 
+    /// <summary>Returns all live stock GEAL client built-in names queried from the engine's factory table (SDK 1.6.0+).</summary>
+    IReadOnlyList<string> GetStockBuiltins() => [];
+
     /// <summary>Registers a custom GEAL built-in function returning a <see cref="GealValue"/>.</summary>
     IDisposable Register(string name, Func<uint, GealArguments, GealValue> callback);
 
@@ -320,4 +371,13 @@ public interface IChatService
     /// <summary>Sends a C→S <c>0x15</c> chat line or slash command to the server.</summary>
     /// <param name="text">Chat message or command line.</param>
     void SendLine(string text);
+
+    /// <summary>
+    /// Appends a strictly local client-side message to Path of Exile's in-game chat box without sending any
+    /// <c>C→S 0x15</c> network traffic to the server (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="text">Message body text.</param>
+    /// <param name="sender">Optional sender prefix (empty/null for a system notice).</param>
+    /// <param name="argbColor">Optional packed ARGB text color (<c>0</c> = stock default notice color).</param>
+    void AddLocalMessage(string text, string? sender = null, uint argbColor = 0) { }
 }

@@ -50,6 +50,26 @@ public sealed class ItemFilterService : IItemFilterService, IDisposable
     /// <inheritdoc/>
     public ItemFilterResult EvaluateItem(uint entityId) => _bridge.EvaluateItemFilter(entityId);
 
+    /// <inheritdoc/>
+    public IReadOnlyList<ItemFilterEntry> ListInstalledFilters() => _bridge.ListInstalledItemFilters();
+
+    /// <inheritdoc/>
+    public bool SelectFilter(string nameOrPath, uint filterKind = 1)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nameOrPath);
+        return _bridge.SelectItemFilter(nameOrPath, filterKind);
+    }
+
+    /// <inheritdoc/>
+    public ItemFilterResult ParseAndEvaluate(string filterText, uint entityId, out string? customSound)
+    {
+        ArgumentNullException.ThrowIfNull(filterText);
+        return _bridge.ParseAndEvaluateItemFilter(filterText, entityId, out customSound);
+    }
+
+    /// <inheritdoc/>
+    public string? GetWorldItemCustomSound(uint entityId) => _bridge.GetWorldItemCustomSound(entityId);
+
     private void HandleNativeFilterReloaded(bool succeeded, string statusMessage, ItemFilterState? providedState)
     {
         if (_disposed)

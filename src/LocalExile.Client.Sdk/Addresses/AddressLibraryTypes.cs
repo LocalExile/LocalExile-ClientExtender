@@ -95,4 +95,74 @@ public interface IAddressLibrary
     /// <exception cref="KeyNotFoundException">Thrown when <paramref name="symbolName"/> is not in the library.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the entry is unverified or lacks an RVA on the active build.</exception>
     nint ResolveAddress(string symbolName);
+
+    /// <summary>Named struct field offsets exposed by the loaded address library (SDK 1.6.0+).</summary>
+    IReadOnlyDictionary<string, uint> Offsets => AddressLibraryDefaults.EmptyOffsets;
+
+    /// <summary>Named protocol and engine constants exposed by the loaded address library (SDK 1.6.0+).</summary>
+    IReadOnlyDictionary<string, string> Constants => AddressLibraryDefaults.EmptyConstants;
+
+    /// <summary>Attempts to look up a named struct field byte offset (SDK 1.6.0+).</summary>
+    /// <param name="offsetName">Canonical offset key (for example <c>items.inventory.cols</c>).</param>
+    /// <param name="offset">Resolved byte offset when found.</param>
+    /// <returns><c>true</c> if the offset exists; otherwise <c>false</c>.</returns>
+    bool TryGetOffset(string offsetName, out uint offset)
+    {
+        if (string.IsNullOrWhiteSpace(offsetName))
+        {
+            offset = 0;
+            return false;
+        }
+
+        return Offsets.TryGetValue(offsetName, out offset);
+    }
+
+    /// <summary>Attempts to look up an integer constant (supports decimal and <c>0x</c> hex strings) (SDK 1.6.0+).</summary>
+    bool TryGetIntConstant(string constantName, out long value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(constantName) || !Constants.TryGetValue(constantName, out string? raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        string s = raw.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return long.TryParse(s[2..], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+
+        return long.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
+    }
+
+    /// <summary>Attempts to look up a string constant by name (SDK 1.6.0+).</summary>
+    bool TryGetStringConstant(string constantName, out string value)
+    {
+        if (string.IsNullOrWhiteSpace(constantName) || !Constants.TryGetValue(constantName, out string? found))
+        {
+            value = string.Empty;
+            return false;
+        }
+
+        value = found;
+        return true;
+    }
+
+    /// <summary>
+    /// Verifies that live process memory at <paramref name="symbolName"/> matches the symbol's pinned
+    /// <see cref="AddressEntry.ExpectedBytes"/> hex pattern (SDK 1.6.0+).
+    /// </summary>
+    bool VerifyExpectedBytes(string symbolName) => false;
+
+    /// <summary>
+    /// Verifies that live process memory at <paramref name="address"/> matches <paramref name="expectedBytesHex"/>
+    /// (with optional <c>??</c> wildcard bytes) (SDK 1.6.0+).
+    /// </summary>
+    bool VerifyExpectedBytes(nint address, string expectedBytesHex) => false;
+}
+
+internal static class AddressLibraryDefaults
+{
+    public static readonly IReadOnlyDictionary<string, uint> EmptyOffsets = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+    public static readonly IReadOnlyDictionary<string, string> EmptyConstants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 }

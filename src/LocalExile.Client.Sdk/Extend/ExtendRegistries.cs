@@ -96,6 +96,19 @@ public interface IClientRuleset
 
     /// <summary>Called when leaving the area.</summary>
     void OnAreaLeft();
+
+    /// <summary>Optional callback invoked when the native <c>ClientRuleset</c> instance is constructed (vtable slot 1) (SDK 1.6.0+).</summary>
+    /// <param name="instanceClientHandle">Native <c>InstanceClient*</c> handle, or <see cref="nint.Zero"/> when simulated.</param>
+    void OnCreated(nint instanceClientHandle) { }
+
+    /// <summary>Optional callback invoked when a GEAL object script dispatches a ruleset script event (vtable slot 3) (SDK 1.6.0+).</summary>
+    /// <param name="sourceEntityId">Entity identifier that emitted the script event.</param>
+    /// <param name="eventName">Event name string.</param>
+    void OnScriptEvent(uint sourceEntityId, string eventName) { }
+
+    /// <summary>Optional fixed-timestep tick callback invoked by the client ruleset loop (vtable slot 5) (SDK 1.6.0+).</summary>
+    /// <param name="fixedDeltaSeconds">Fixed simulation tick delta in seconds.</param>
+    void OnTick(float fixedDeltaSeconds) { }
 }
 
 /// <summary>

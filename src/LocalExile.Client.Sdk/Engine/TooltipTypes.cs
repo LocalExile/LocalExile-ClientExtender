@@ -1,6 +1,21 @@
 namespace LocalExile.Client.Sdk.Engine;
 
 /// <summary>
+/// Insertion mode controlling where an augmented <see cref="TooltipSection"/> is placed relative to stock or other mod sections (SDK 1.6.0+).
+/// </summary>
+public enum TooltipAugmentMode
+{
+    /// <summary>Append after stock tooltip sections (default).</summary>
+    Append = 0,
+
+    /// <summary>Prepend ahead of appended sections.</summary>
+    Prepend = 1,
+
+    /// <summary>Replace previously accumulated sections with this augmenter's sections.</summary>
+    Replace = 2,
+}
+
+/// <summary>
 /// Single styled line inside a stock item tooltip augmentation or custom mod tooltip.
 /// </summary>
 /// <param name="Text">UTF-8 display text for the line.</param>
@@ -22,6 +37,9 @@ public sealed record TooltipSection(
     IReadOnlyList<TooltipLine> Lines,
     bool PrependSeparator = true)
 {
+    /// <summary>Insertion mode for this section when returned by an item tooltip augmenter (SDK 1.6.0+).</summary>
+    public TooltipAugmentMode Mode { get; init; } = TooltipAugmentMode.Append;
+
     /// <summary>Creates a <see cref="TooltipSection"/> from a single line of text.</summary>
     public static TooltipSection SingleLine(string text, string? color = null, bool prependSeparator = true, uint rgbaColor = 0) =>
         new([new TooltipLine(text, color, Centered: false, RgbaColor: rgbaColor)], prependSeparator);
@@ -95,6 +113,28 @@ public interface ITooltipService
     /// <param name="priority">Execution priority (lower values run first).</param>
     /// <returns>Disposable handle that unregisters the augmenter.</returns>
     IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, int priority = 0);
+
+    /// <summary>
+    /// Registers a stock item tooltip augmenter with an explicit default <see cref="TooltipAugmentMode"/>
+    /// (<see cref="TooltipAugmentMode.Append"/>, <see cref="TooltipAugmentMode.Prepend"/>, or <see cref="TooltipAugmentMode.Replace"/>) (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="augmenter">Callback returning sections to apply.</param>
+    /// <param name="mode">Default insertion mode applied to returned sections.</param>
+    /// <param name="priority">Execution priority (lower values run first).</param>
+    IDisposable RegisterItemTooltipAugmenter(
+        Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter,
+        TooltipAugmentMode mode,
+        int priority = 0) =>
+        RegisterItemTooltipAugmenter(ctx =>
+        {
+            IReadOnlyList<TooltipSection> raw = augmenter(ctx);
+            if (raw is null || raw.Count == 0 || mode == TooltipAugmentMode.Append)
+            {
+                return raw ?? [];
+            }
+
+            return [.. raw.Select(s => s with { Mode = mode })];
+        }, priority);
 
     /// <summary>
     /// Displays a custom anchored tooltip at screen coordinates <c>(screenX, screenY)</c>.

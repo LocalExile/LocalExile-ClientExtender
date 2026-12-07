@@ -4,12 +4,12 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.8.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (8 &lt;&lt; 8) | 0</c>.</summary>
-    public const uint AbiVersion = 0x00000800u;
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (9 &lt;&lt; 8) | 0</c>.</summary>
+    public const uint AbiVersion = 0x00000900u;
 
     /// <summary>Highest verified unoccupied native ruleset slot (<c>0xAE</c>; <c>0xA0</c> is occupied on 3.29.3d).</summary>
     public const byte RulesetFirstFreeNativeId = 0xAE;
@@ -147,6 +147,7 @@ public enum NmPanelFlags : uint
     Minimap = 1u << 14,
     RightSide = 1u << 15,
     LeftSide = 1u << 16,
+    EscapeMenu = 1u << 17,
 }
 
 /// <summary>Matches <c>nm_screen_event_kind_t</c> in <c>nativemods_abi.h</c>.</summary>
@@ -227,9 +228,10 @@ public enum NmAreaEventKind : int
     Left = 2,
 }
 
-/// <summary>Matches <c>nm_ui_control_kind_t</c> in <c>nativemods_abi.h</c> (ABI 0.5.0).</summary>
+/// <summary>Matches <c>nm_ui_control_kind_t</c> in <c>nativemods_abi.h</c> (ABI 0.5.0 / 0.9.0).</summary>
 public enum NmUiControlKind : int
 {
+    Unknown = -1,
     Frame = 0,
     Label = 1,
     Button = 2,
@@ -241,6 +243,11 @@ public enum NmUiControlKind : int
     TabContainer = 8,
     ComboBox = 9,
     ListBox = 10,
+    ScrollBar = 11,
+    FlowLayout = 12,
+    ItemPopup = 13,
+    TooltipBubble = 14,
+    WorldItemLabel = 15,
 }
 
 /// <summary>Matches <c>nm_affinity_route_action_t</c> in <c>nativemods_abi.h</c> (ABI 0.5.0).</summary>
@@ -858,7 +865,626 @@ public unsafe struct NmOverlayConfig
     public byte* IniPathUtf8;
 }
 
-/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.8.0, 162 function pointers, 1304 bytes).
+// ── ABI 0.9.0 Stage 1 Enums & Structs ──────────────────────────────────────────────────────────
+
+/// <summary>Matches <c>nm_entity_lifecycle_event_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+public enum NmEntityLifecycleEvent : int
+{
+    Spawned = 1,
+    Removed = 2,
+}
+
+/// <summary>Matches <c>nm_camera_override_mask_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+[Flags]
+public enum NmCameraOverrideMask : uint
+{
+    None = 0u,
+    ZRotation = 1u << 0,
+    Offset = 1u << 1,
+    DisableShake = 1u << 2,
+}
+
+/// <summary>Matches <c>nm_inventory_info_t</c> (24 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NmInventoryInfo
+{
+    public uint StructSize;
+    public uint InventoryId;
+    public uint InvType;
+    public uint Cols;
+    public uint Rows;
+    public uint ItemCount;
+}
+
+/// <summary>Matches <c>nm_item_extra_t</c> (32 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmItemExtra
+{
+    public uint StructSize;
+    public int Quality;
+    public uint ReqLevel;
+    public uint SocketCount;
+    public uint BaseHash32;
+    public byte AccountBound;
+    public byte Corrupted;
+    public byte InfluencesMask;
+    public byte HasQuality;
+    public byte HasSockets;
+    public byte Mirrored;
+    public byte Split;
+    public byte Synthesised;
+    public byte Foil;
+    public fixed byte Reserved[3];
+}
+
+/// <summary>Matches <c>nm_stash_tab_info_t</c> (160 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmStashTabInfo
+{
+    public uint StructSize;
+    public uint TabIndex;
+    public uint TabId;
+    public uint Colour;
+    public uint StashType;
+    public int ParentFolderIndex;
+    public uint Flags;
+    public uint StashMode;
+    public fixed byte Name[128];
+
+    public readonly string GetName()
+    {
+        fixed (byte* p = Name)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 128).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_world_entity_extra_t</c> (168 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmWorldEntityExtra
+{
+    public uint StructSize;
+    public uint EntityId;
+    public uint TeamFlags;
+    public float Rotation;
+    public float BoundsX;
+    public float BoundsY;
+    public float BoundsZ;
+    public uint TileHash;
+    public byte HasTransitionable;
+    public byte TransitionableState;
+    public byte IsHovered;
+    public byte IsStrongbox;
+    public byte IsLocked;
+    public byte IsDestroyed;
+    public fixed byte Reserved[2];
+    public fixed byte RenderName[128];
+
+    public readonly string GetRenderName()
+    {
+        fixed (byte* p = RenderName)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 128).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_world_label_state_t</c> (32 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmWorldLabelState
+{
+    public uint StructSize;
+    public uint HoveredEntityId;
+    public void* HoveredEntityPtr;
+    public void* HoveredLabelPtr;
+    public byte AlwaysHighlightToggle;
+    public fixed byte Reserved[7];
+}
+
+/// <summary>Matches <c>nm_screens_panels_ex_t</c> (112 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmScreensPanelsEx
+{
+    public uint StructSize;
+    public uint VisiblePanels;
+    public void* AtlasPassivePanel;
+    public void* NpcDialoguePanel;
+    public void* PlayerTradePanel;
+    public void* VendorBuyPanel;
+    public void* VendorSellPanel;
+    public void* CosmeticsPanel;
+    public void* MinimapPanel;
+    public void* LeftSidePanel;
+    public void* RightSidePanel;
+    public void* GuildStashPanel;
+    public void* TradeStashPanel;
+    public void* EscapeMenuPanel;
+    public void* ChatBoxPanel;
+}
+
+/// <summary>Matches <c>nm_camera_state_ex_t</c> (240 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmCameraStateEx
+{
+    public uint StructSize;
+    public byte Valid;
+    public fixed byte Reserved[3];
+    public fixed float Offset[3];
+    public float ZRotation;
+    public fixed float FocusWorld[3];
+    public float NearPlane;
+    public float FarPlane;
+    public float ReservedF;
+    public fixed float ViewMatrix[16];
+    public fixed float ProjMatrix[16];
+    public fixed float ViewNoShake[16];
+}
+
+/// <summary>Matches <c>nm_camera_override_t</c> (32 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmCameraOverride
+{
+    public uint StructSize;
+    public uint Mask;
+    public float ZRotation;
+    public float OffsetX;
+    public float OffsetY;
+    public float OffsetZ;
+    public byte DisableShake;
+    public fixed byte Reserved[7];
+}
+
+/// <summary>Matches <c>nm_item_filter_entry_t</c> (400 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmItemFilterEntry
+{
+    public uint StructSize;
+    public uint Index;
+    public uint FilterKind;
+    public byte IsActive;
+    public byte IsOnline;
+    public fixed byte Reserved[2];
+    public fixed byte Name[128];
+    public fixed byte Path[256];
+
+    public readonly string GetName()
+    {
+        fixed (byte* p = Name)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 128).TrimEnd('\0');
+        }
+    }
+
+    public readonly string GetPath()
+    {
+        fixed (byte* p = Path)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 256).TrimEnd('\0');
+        }
+    }
+}
+
+// ── ABI 0.9.0 Stage 2 Enums & Structs ──────────────────────────────────────────────────────────
+
+/// <summary>Matches <c>nm_item_mod_kind_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+public enum NmItemModKind : int
+{
+    Implicit = 0,
+    Explicit = 1,
+    Enchant = 2,
+    Scourge = 3,
+    Hidden = 4,
+}
+
+/// <summary>Matches <c>nm_item_mod_mask_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+[Flags]
+public enum NmItemModMask : uint
+{
+    All = 0u,
+    Implicit = 1u << 0,
+    Explicit = 1u << 1,
+    Enchant = 1u << 2,
+    Scourge = 1u << 3,
+    Hidden = 1u << 4,
+}
+
+/// <summary>Matches <c>nm_item_details_has_flags_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+[Flags]
+public enum NmItemDetailsHasFlags : uint
+{
+    None = 0u,
+    Mods = 1u << 0,
+    Sockets = 1u << 1,
+    Quality = 1u << 2,
+    Gem = 1u << 3,
+    Map = 1u << 4,
+    Armour = 1u << 5,
+    Weapon = 1u << 6,
+    Charges = 1u << 7,
+}
+
+/// <summary>Matches <c>nm_buff_event_kind_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+public enum NmBuffEventKind : int
+{
+    Added = 1,
+    Removed = 2,
+}
+
+/// <summary>Matches <c>nm_player_lifecycle_event_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+public enum NmPlayerLifecycleEvent : int
+{
+    Died = 1,
+    Respawned = 2,
+    LevelUp = 3,
+}
+
+/// <summary>Matches <c>nm_panel_p2_flags_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+[Flags]
+public enum NmPanelP2Flags : uint
+{
+    None = 0u,
+    DeathScreen = 1u << 0,
+    CharacterPanel = 1u << 1,
+    HideoutMapDevice = 1u << 2,
+    MapReceptacle = 1u << 3,
+    CraftingBench = 1u << 4,
+    DynamicCraftBench = 1u << 5,
+    TradeMarket = 1u << 6,
+    CurrencyExchange = 1u << 7,
+}
+
+/// <summary>Matches <c>nm_packet_dir_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+public enum NmPacketDir : int
+{
+    S2c = 0,
+    C2s = 1,
+}
+
+/// <summary>Matches <c>nm_packet_observer_flags_t</c> in <c>nativemods_abi.h</c> (ABI 0.9.0).</summary>
+[Flags]
+public enum NmPacketObserverFlags : uint
+{
+    None = 0u,
+    S2cRaw = 1u << 0,
+    C2sRaw = 1u << 1,
+    RulesetS2c = 1u << 2,
+    RulesetC2s = 1u << 3,
+    All = 0x0Fu,
+}
+
+/// <summary>Matches <c>nm_item_details_t</c> (320 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmItemDetails
+{
+    public uint StructSize;
+    public int Quality;
+    public uint ItemLevel;
+    public uint ReqLevel;
+    public uint Rarity;
+    public uint BaseHash32;
+    public byte Identified;
+    public byte Corrupted;
+    public byte AccountBound;
+    public byte InfluencesMask;
+    public byte Mirrored;
+    public byte Split;
+    public byte Synthesised;
+    public byte Foil;
+    public byte FracturedCount;
+    public byte CannotUse;
+    public byte GemFlags;
+    public byte HasFlags;
+    public uint GemLevel;
+    public uint GemMaxLevel;
+    public uint GemExperience;
+    public int MapTier;
+    public int Armour;
+    public int Evasion;
+    public int EnergyShield;
+    public int Ward;
+    public int BlockChance;
+    public int PhysMin;
+    public int PhysMax;
+    public int FireMin;
+    public int FireMax;
+    public int ColdMin;
+    public int ColdMax;
+    public int LightningMin;
+    public int LightningMax;
+    public int ChaosMin;
+    public int ChaosMax;
+    public int CritChance;
+    public int AttackTimeMs;
+    public int WeaponRange;
+    public int CurrentCharges;
+    public int MaxCharges;
+    public int ChargesPerUse;
+    public uint MemoryStrands;
+    public uint Reserved0;
+    public fixed byte ItemName[176];
+
+    public readonly string GetItemName()
+    {
+        fixed (byte* p = ItemName)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 176).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_item_mod_t</c> (192 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmItemMod
+{
+    public uint StructSize;
+    public uint ModKind;
+    public int Domain;
+    public int GenerationType;
+    public uint Hash32;
+    public ushort Hash16;
+    public byte IsCrafted;
+    public byte IsFractured;
+    public uint ValueCount;
+    public fixed int Values[8];
+    public uint Reserved0;
+    public fixed byte Id[64];
+    public fixed byte Name[64];
+
+    public readonly string GetId()
+    {
+        fixed (byte* p = Id)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 64).TrimEnd('\0');
+        }
+    }
+
+    public readonly string GetName()
+    {
+        fixed (byte* p = Name)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 64).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_item_sockets_t</c> (80 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmItemSockets
+{
+    public uint StructSize;
+    public uint SocketCount;
+    public uint LinkGroupCount;
+    public fixed byte LinkGroups[6];
+    public fixed byte Colors[6];
+    public byte HiddenSockets;
+    public fixed byte Reserved[7];
+    public fixed ulong SocketedGems[6];
+}
+
+/// <summary>Matches <c>nm_buff_info_t</c> (240 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmBuffInfo
+{
+    public uint StructSize;
+    public uint SourceEntityId;
+    public float Duration;
+    public float TimeLeft;
+    public float TimeRate;
+    public int Charges;
+    public int BuffCategory;
+    public ushort InstanceId;
+    public ushort SkillId;
+    public ushort FlaskSlot;
+    public byte IsDebuff;
+    public byte IsFlask;
+    public byte IsInvisible;
+    public byte IsRemovable;
+    public byte DisplayMode;
+    public byte Flags;
+    public fixed byte Id[96];
+    public fixed byte Name[104];
+
+    public readonly string GetId()
+    {
+        fixed (byte* p = Id)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 96).TrimEnd('\0');
+        }
+    }
+
+    public readonly string GetName()
+    {
+        fixed (byte* p = Name)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 104).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_player_identity_t</c> (104 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmPlayerIdentity
+{
+    public uint StructSize;
+    public uint EntityId;
+    public uint AllocationKey;
+    public uint Experience;
+    public byte Level;
+    public byte ClassId;
+    public byte AscendancyId;
+    public byte IsDead;
+    public ushort PortraitFrame;
+    public ushort PortraitId;
+    public fixed byte CharacterName[80];
+
+    public readonly string GetCharacterName()
+    {
+        fixed (byte* p = CharacterName)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 80).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_actor_state_t</c> (64 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmActorState
+{
+    public uint StructSize;
+    public uint EntityId;
+    public uint CurrentAnimationId;
+    public uint PrevAnimationId;
+    public byte Flags;
+    public byte Flags2;
+    public ushort CurrentSkillId;
+    public ushort CurrentActionSeq;
+    public ushort CurrentActionFlags;
+    public uint CurrentTargetEntityId;
+    public int CurrentTargetGridX;
+    public int CurrentTargetGridY;
+    public ushort QueuedSkillId;
+    public ushort Reserved0;
+    public uint SkillCount;
+    public uint DeployedCount;
+    public fixed ulong Reserved1[2];
+}
+
+/// <summary>Matches <c>nm_actor_skill_t</c> (112 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmActorSkill
+{
+    public uint StructSize;
+    public ushort SkillId;
+    public ushort ActionTypeId;
+    public int BaseCooldownMs;
+    public int CooldownMs;
+    public int MaxUses;
+    public int ActiveUses;
+    public float NextChargeRemainingSec;
+    public float NextChargeTotalSec;
+    public uint VaalSoulsCurrent;
+    public uint VaalSoulsCapacity;
+    public byte IsVaal;
+    public byte OnCooldown;
+    public fixed byte Reserved[6];
+    public fixed byte InternalId[64];
+
+    public readonly string GetInternalId()
+    {
+        fixed (byte* p = InternalId)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 64).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_deployed_object_t</c> (16 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmDeployedObject
+{
+    public uint EntityId;
+    public uint SkillId;
+    public ushort ObjectTypeId;
+    public fixed ushort Reserved[3];
+}
+
+/// <summary>Matches <c>nm_terrain_info_t</c> (40 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NmTerrainInfo
+{
+    public uint StructSize;
+    public uint TilesX;
+    public uint TilesY;
+    public uint CellsX;
+    public uint CellsY;
+    public uint RowStrideBytes;
+    public uint Layer0ByteLen;
+    public uint Layer1ByteLen;
+    public short HeightStep;
+    public ushort Reserved0;
+    public uint TileHash;
+}
+
+/// <summary>Matches <c>nm_minimap_icon_t</c> (112 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmMinimapIcon
+{
+    public uint StructSize;
+    public uint EntityId;
+    public float WorldX;
+    public float WorldY;
+    public int GridX;
+    public int GridY;
+    public int MinimapRadius;
+    public int LargeMapRadius;
+    public byte IsHidden;
+    public byte HasVisOverride;
+    public fixed byte Reserved[6];
+    public fixed byte IconId[72];
+
+    public readonly string GetIconId()
+    {
+        fixed (byte* p = IconId)
+        {
+            return Marshal.PtrToStringUTF8((nint)p, 72).TrimEnd('\0');
+        }
+    }
+}
+
+/// <summary>Matches <c>nm_passive_tree_state_t</c> (48 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NmPassiveTreeState
+{
+    public uint StructSize;
+    public uint IsAtlas;
+    public uint AllocatedCount;
+    public uint ClusterCount;
+    public uint UnspentPoints;
+    public uint UnspentAscendancy;
+    public uint RefundPoints;
+    public uint AscendancyTotal;
+    public uint AscendancyAllocated;
+    public uint AtlasPresetIndex;
+    public byte ClassId;
+    public byte AscendancyId;
+    public ushort Reserved0;
+    public uint Level;
+}
+
+/// <summary>Matches <c>nm_ground_effect_t</c> (40 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmGroundEffect
+{
+    public uint StructSize;
+    public uint EntityId;
+    public uint EffectKind;
+    public float Scale;
+    public byte IsHidden;
+    public fixed byte Reserved[7];
+    public void* GroundEffectRow;
+    public ulong Reserved1;
+}
+
+/// <summary>Matches <c>nm_screens_panels_p2_t</c> (88 bytes, zero hidden padding; ABI 0.9.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmScreensPanelsP2
+{
+    public uint StructSize;
+    public uint VisibleP2Panels;
+    public void* DeathScreen;
+    public void* CharacterPanel;
+    public void* HideoutMapDevice;
+    public void* MapReceptacle;
+    public void* CraftingBench;
+    public void* DynamicCraftBench;
+    public void* TradeMarket;
+    public void* CurrencyExchange;
+    public fixed ulong Reserved[2];
+}
+
+/// <summary>
+/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0, 223 function pointers, 1792 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NmAbiTable
@@ -1095,4 +1721,91 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<ulong, byte*, uint, uint*, ulong*, NmStatus> OverlayReadLogs;
     public delegate* unmanaged[Cdecl]<int, int, int, NmStatus> OverlaySetWindowMode;
     public delegate* unmanaged[Cdecl]<uint, uint, int, int, int, NmStatus> OverlaySendInput;
+
+    /* ABI 0.9.0 Stage 1: UI Completeness (14; slots 162..175) */
+    public delegate* unmanaged[Cdecl]<void*, byte*, int, NmStatus> UiPictureSetTextureEx;
+    public delegate* unmanaged[Cdecl]<void*, float, float, NmStatus> UiScrollableSetRange;
+    public delegate* unmanaged[Cdecl]<void*, NmStatus> UiScrollableUpdateBounds;
+    public delegate* unmanaged[Cdecl]<void*, byte*, byte*, uint, int, void**, NmStatus> UiTabContainerAddTabEx;
+    public delegate* unmanaged[Cdecl]<void*, NmStatus> UiTabContainerClearTabs;
+    public delegate* unmanaged[Cdecl]<void*, byte*, nuint, nuint*, NmStatus> UiComboBoxGetSelectedText;
+    public delegate* unmanaged[Cdecl]<void*, int, NmStatus> UiSetAutoWidth;
+    public delegate* unmanaged[Cdecl]<void*, uint, NmStatus> UiLabelSetColor;
+    public delegate* unmanaged[Cdecl]<void*, byte*, nuint, nuint*, NmStatus> UiGetText;
+    public delegate* unmanaged[Cdecl]<void*, int*, NmStatus> UiClassifyControl;
+    public delegate* unmanaged[Cdecl]<void*, void*, int, NmStatus> UiAddChild;
+    public delegate* unmanaged[Cdecl]<NmStatus> UiInGameCloseAllPanels;
+    public delegate* unmanaged[Cdecl]<uint, uint, uint, ushort, ushort, NmStatus> UiSplitWindowShow;
+    public delegate* unmanaged[Cdecl]<int, NmStatus> UiInventorySetCosmetics;
+
+    /* ABI 0.9.0 Stage 1: 3D Spatial Audio (3; slots 176..178) */
+    public delegate* unmanaged[Cdecl]<byte*, float, float, float, float, float, float, int, int*, NmStatus> AudioPlayOgg3d;
+    public delegate* unmanaged[Cdecl]<int, float, float, float, float, float, NmStatus> AudioSetChannel3d;
+    public delegate* unmanaged[Cdecl]<float, float, float, float, float, float, float, float, float, NmStatus> AudioSetListener3d;
+
+    /* ABI 0.9.0 Stage 1: Inventory, Stash & Enriched Item Snapshot (6; slots 179..184) */
+    public delegate* unmanaged[Cdecl]<uint, NmInventoryInfo*, NmStatus> InvGetInfo;
+    public delegate* unmanaged[Cdecl]<uint, NmItemSnapshot*, uint, uint*, uint*, NmStatus> InvListItems;
+    public delegate* unmanaged[Cdecl]<void*, NmItemExtra*, NmStatus> ItemGetExtra;
+    public delegate* unmanaged[Cdecl]<uint, NmStashTabInfo*, uint, uint*, uint*, NmStatus> StashListTabs;
+    public delegate* unmanaged[Cdecl]<uint, uint, NmStatus> StashSelectTab;
+    public delegate* unmanaged[Cdecl]<uint, NmAffinityTarget*, uint, uint*, uint*, NmStatus> StashGetAffinities;
+
+    /* ABI 0.9.0 Stage 1: Enriched WorldEntity, WorldLabel & Entity Lifecycle (3; slots 185..187) */
+    public delegate* unmanaged[Cdecl]<uint, NmWorldEntityExtra*, NmStatus> WorldGetEntityExtra;
+    public delegate* unmanaged[Cdecl]<NmWorldLabelState*, NmStatus> WorldGetLabelState;
+    public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<int, uint, NmWorldEntitySnapshot*, void*, void>, void*, NmStatus> WorldSetEntityLifecycleCallback;
+
+    /* ABI 0.9.0 Stage 1: Extended Screens Panels & Local Chat (2; slots 188..189) */
+    public delegate* unmanaged[Cdecl]<NmScreensPanelsEx*, NmStatus> ScreensGetPanelHandles;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, uint, NmStatus> ChatAddLocal;
+
+    /* ABI 0.9.0 Stage 1: Extended Camera & Overrides (2; slots 190..191) */
+    public delegate* unmanaged[Cdecl]<NmCameraStateEx*, NmStatus> CameraGetStateEx;
+    public delegate* unmanaged[Cdecl]<NmCameraOverride*, NmStatus> CameraSetOverrides;
+
+    /* ABI 0.9.0 Stage 1: Extended Item Filter (4; slots 192..195) */
+    public delegate* unmanaged[Cdecl]<NmItemFilterEntry*, uint, uint*, uint*, NmStatus> FilterListInstalled;
+    public delegate* unmanaged[Cdecl]<byte*, uint, NmStatus> FilterSelect;
+    public delegate* unmanaged[Cdecl]<byte*, uint, NmItemFilterResult*, byte*, nuint, nuint*, NmStatus> FilterParseAndEvaluate;
+    public delegate* unmanaged[Cdecl]<uint, byte*, nuint, nuint*, NmStatus> FilterGetWorldItemCustomSound;
+
+    /* ABI 0.9.0 Stage 1: Live Stats Callback, GEAL Builtins & Address Library Lookup (5; slots 196..200) */
+    public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<uint, int, int, void*, void>, void*, NmStatus> StatsSetChangedCallback;
+    public delegate* unmanaged[Cdecl]<uint*, NmStatus> GealGetStockBuiltinCount;
+    public delegate* unmanaged[Cdecl]<uint, byte*, nuint, nuint*, NmStatus> GealGetStockBuiltinAt;
+    public delegate* unmanaged[Cdecl]<byte*, uint*, NmStatus> LookupOffset;
+    public delegate* unmanaged[Cdecl]<byte*, long*, byte*, nuint, nuint*, int*, NmStatus> LookupConstant;
+
+    /* ABI 0.9.0 Stage 2 Batch 1: Deep Item Inspection (3; slots 201..203) */
+    public delegate* unmanaged[Cdecl]<void*, NmItemDetails*, NmStatus> ItemGetDetails;
+    public delegate* unmanaged[Cdecl]<void*, uint, NmItemMod*, uint, uint*, uint*, NmStatus> ItemListMods;
+    public delegate* unmanaged[Cdecl]<void*, NmItemSockets*, NmStatus> ItemGetSockets;
+
+    /* ABI 0.9.0 Stage 2 Batch 2: Active Buffs / Debuffs / Flasks (2; slots 204..205) */
+    public delegate* unmanaged[Cdecl]<uint, NmBuffInfo*, uint, uint*, uint*, NmStatus> WorldListEntityBuffs;
+    public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<int, uint, ushort, NmBuffInfo*, void*, void>, void*, NmStatus> WorldSetBuffCallback;
+
+    /* ABI 0.9.0 Stage 2 Batch 3: Player Identity, Lifecycle & Actor/Skills (5; slots 206..210) */
+    public delegate* unmanaged[Cdecl]<uint, NmPlayerIdentity*, NmStatus> WorldGetPlayerIdentity;
+    public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<int, uint, uint, uint, void*, void>, void*, NmStatus> WorldSetPlayerLifecycleCallback;
+    public delegate* unmanaged[Cdecl]<uint, NmActorState*, NmStatus> WorldGetActorState;
+    public delegate* unmanaged[Cdecl]<uint, NmActorSkill*, uint, uint*, uint*, NmStatus> WorldListActorSkills;
+    public delegate* unmanaged[Cdecl]<uint, NmDeployedObject*, uint, uint*, uint*, NmStatus> WorldListDeployedObjects;
+
+    /* ABI 0.9.0 Stage 2 Batch 4: Terrain/Minimap, Passive/Atlas Tree, Monster Mods & GroundEffect (9; slots 211..219) */
+    public delegate* unmanaged[Cdecl]<NmTerrainInfo*, NmStatus> WorldGetTerrainInfo;
+    public delegate* unmanaged[Cdecl]<uint, byte*, uint, uint*, NmStatus> WorldReadTerrainWalkability;
+    public delegate* unmanaged[Cdecl]<float, float, int, float*, NmStatus> WorldGetTerrainHeight;
+    public delegate* unmanaged[Cdecl]<NmMinimapIcon*, uint, uint*, uint*, NmStatus> WorldListMinimapIcons;
+    public delegate* unmanaged[Cdecl]<int, NmPassiveTreeState*, NmStatus> PassiveGetTreeState;
+    public delegate* unmanaged[Cdecl]<int, int, ushort*, uint, uint*, uint*, NmStatus> PassiveListAllocated;
+    public delegate* unmanaged[Cdecl]<int, byte*, NmStatus> PassiveSetSearchText;
+    public delegate* unmanaged[Cdecl]<uint, uint, NmItemMod*, uint, uint*, uint*, NmStatus> WorldListMonsterMods;
+    public delegate* unmanaged[Cdecl]<uint, NmGroundEffect*, NmStatus> WorldGetGroundEffect;
+
+    /* ABI 0.9.0 Stage 2 Batch 5: Missing InGameUI P2 Panels & Read-Only Stock Packet Observer (3; slots 220..222) */
+    public delegate* unmanaged[Cdecl]<NmScreensPanelsP2*, NmStatus> ScreensGetP2Panels;
+    public delegate* unmanaged[Cdecl]<uint, delegate* unmanaged[Cdecl]<int, ushort, uint, byte*, uint, void*, void>, void*, ulong*, NmStatus> NetRegisterPacketObserver;
+    public delegate* unmanaged[Cdecl]<ulong, NmStatus> NetUnregisterPacketObserver;
 }

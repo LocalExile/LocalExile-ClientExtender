@@ -62,6 +62,60 @@ public enum GamePanel
 
     /// <summary>Player-to-player trade window (<c>PlayerTradeWindow</c>).</summary>
     PlayerTrade = 1 << 9,
+
+    /// <summary>Pause / Escape menu overlay (<c>EscapeMenu</c> in <c>EscapeState</c>) (SDK 1.6.0+).</summary>
+    EscapeMenu = 1 << 10,
+
+    /// <summary>Resurrect / death overlay screen (<c>InGameUI+0xb78</c>) (SDK 1.6.0+).</summary>
+    DeathScreen = 1 << 11,
+
+    /// <summary>Character sheet / stats panel (<c>InGameUI+0x670</c>) (SDK 1.6.0+).</summary>
+    CharacterSheet = 1 << 12,
+
+    /// <summary>Hideout map device panel (<c>InGameUI+0x908</c>) (SDK 1.6.0+).</summary>
+    MapDevice = 1 << 13,
+
+    /// <summary>Hideout crafting bench panel (<c>InGameUI+0x880</c>) (SDK 1.6.0+).</summary>
+    CraftingBench = 1 << 14,
+
+    /// <summary>Asynchronous trade market / merchant panel (<c>InGameUI+0xb50</c>) (SDK 1.6.0+).</summary>
+    TradeMarket = 1 << 15,
+
+    /// <summary>Currency exchange panel (<c>InGameUI+0xa78</c>) (SDK 1.6.0+).</summary>
+    CurrencyExchange = 1 << 16,
+
+    /// <summary>NPC vendor purchase window (<c>InGameUI+0x7b8</c>) (SDK 1.6.0+).</summary>
+    VendorBuy = 1 << 17,
+
+    /// <summary>NPC vendor sell window (<c>InGameUI+0x7c8</c>) (SDK 1.6.0+).</summary>
+    VendorSell = 1 << 18,
+
+    /// <summary>Inventory cosmetics tab (<c>InventoryPanel+0x520</c>) (SDK 1.6.0+).</summary>
+    Cosmetics = 1 << 19,
+
+    /// <summary>Corner/overlay minimap control (<c>InGameUI+0x6e0</c>) (SDK 1.6.0+).</summary>
+    Minimap = 1 << 20,
+
+    /// <summary>Left-side panel container (<c>InGameUI+0x608</c>) (SDK 1.6.0+).</summary>
+    LeftSide = 1 << 21,
+
+    /// <summary>Right-side panel container (<c>InGameUI+0x610</c>) (SDK 1.6.0+).</summary>
+    RightSide = 1 << 22,
+
+    /// <summary>Guild stash panel (<c>InGameUI+0x638</c>) (SDK 1.6.0+).</summary>
+    GuildStash = 1 << 23,
+
+    /// <summary>Trade/merchant stash panel (<c>InGameUI+0x640</c>) (SDK 1.6.0+).</summary>
+    TradeStash = 1 << 24,
+
+    /// <summary>In-game chat box panel (<c>InGameUI+0x540</c>) (SDK 1.6.0+).</summary>
+    ChatBox = 1 << 25,
+
+    /// <summary>World map receptacle panel (<c>InGameUI+0x7d8</c>) (SDK 1.6.0+).</summary>
+    MapReceptacle = 1 << 26,
+
+    /// <summary>Dynamic / league crafting bench panel (<c>InGameUI+0xa88</c>) (SDK 1.6.0+).</summary>
+    DynamicCraftingBench = 1 << 27,
 }
 
 /// <summary>
@@ -148,7 +202,14 @@ public sealed record StashTabInfo(
     bool IsGuild = false,
     bool IsRemoveOnly = false,
     uint Color = 0,
-    int? ParentFolderIndex = null);
+    int? ParentFolderIndex = null)
+{
+    /// <summary>Raw <c>StashTabInfo+0x3d</c> flags bitmask (<c>0x08</c> remove-only, <c>0x20</c> hidden child) (SDK 1.6.0+).</summary>
+    public uint Flags { get; init; }
+
+    /// <summary>Stash container mode (Personal, Guild, Trade) (SDK 1.6.0+).</summary>
+    public StashMode Mode { get; init; }
+}
 
 /// <summary>
 /// Managed conflict-free auto-flow attachment slots on stock in-game and pre-game screens.
@@ -271,6 +332,12 @@ public interface ISlotAttachment : IDisposable
 
     /// <summary>The computed layout rectangle assigned by the slot auto-flow engine.</summary>
     UiRect ComputedRect { get; }
+
+    /// <summary>Raised on the game thread whenever this attachment is mounted (or re-mounted after a zone change) (SDK 1.6.0+).</summary>
+    event Action<IUiControl>? Mounted { add { } remove { } }
+
+    /// <summary>Raised on the game thread whenever this attachment is unmounted (panel closed, zone left, or disposed) (SDK 1.6.0+).</summary>
+    event Action? Unmounted { add { } remove { } }
 }
 
 /// <summary>
@@ -397,4 +464,13 @@ public interface IScreensService
 
     /// <summary>Raised on the game thread after <c>LeagueOverlay::Fill</c> rebuilds cards and re-injects mod mode checkboxes.</summary>
     event Action<LeagueOverlayFilledEventArgs>? LeagueOverlayFilled;
+
+    /// <summary>Closes all currently open in-game panels (<c>InGameUI::CloseAllPanels</c>) (SDK 1.6.0+).</summary>
+    bool CloseAllPanels() => false;
+
+    /// <summary>Opens Path of Exile's native stack-split dialog for the specified item (SDK 1.6.0+).</summary>
+    bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0) => false;
+
+    /// <summary>Switches the inventory panel between main inventory (<c>false</c>) and cosmetics (<c>true</c>) (SDK 1.6.0+).</summary>
+    bool SetInventoryCosmeticsTab(bool showCosmetics) => false;
 }

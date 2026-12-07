@@ -1,3 +1,4 @@
+using System.Numerics;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Engine;
 
@@ -13,9 +14,11 @@ public sealed class CameraService : ICameraService, IDisposable
     public const float StockZoomOverride = -1.0f;
 
     private const string HostOwnerKey = "__host__";
+    private const float WorldUnitsPerGridCell = 250.0f / 23.0f;
 
     private readonly INativeBridge _bridge;
     private readonly List<(string OwnerId, float Zoom)> _overrideStack = [];
+    private readonly List<(string OwnerId, CameraOverrides Overrides)> _cameraOverridesStack = [];
     private readonly Lock _gate = new();
     private bool _disposed;
 
@@ -65,6 +68,180 @@ public sealed class CameraService : ICameraService, IDisposable
     /// <inheritdoc/>
     public bool TryWorldToUiPosition(WorldPosition3D worldPosition, out float uiX, out float uiY) =>
         TryWorldToUiPosition(worldPosition.X, worldPosition.Y, worldPosition.Z, out uiX, out uiY);
+
+    /// <inheritdoc/>
+    public bool TryClientPixelsToVirtualUi(float clientX, float clientY, out float uiX, out float uiY) =>
+        _bridge.GetCameraState().TryClientPixelsToVirtualUi(clientX, clientY, out uiX, out uiY);
+
+    /// <inheritdoc/>
+    public bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY) =>
+        _bridge.GetCameraState().TryVirtualUiToClientPixels(uiX, uiY, out clientX, out clientY);
+
+    /// <inheritdoc/>
+    public bool TryClientPixelsToSwapchain(float clientX, float clientY, out float swapX, out float swapY)
+    {
+        CameraState cam = _bridge.GetCameraState();
+        OverlayState ov = _bridge.OverlayGetState();
+        if (ov.DisplayWidth > 0 && ov.DisplayHeight > 0 && cam.ViewportWidth > 0f && cam.ViewportHeight > 0f)
+        {
+            return cam.TryClientPixelsToSwapchain(clientX, clientY, ov.DisplayWidth, ov.DisplayHeight, out swapX, out swapY);
+        }
+
+        swapX = clientX;
+        swapY = clientY;
+        return cam.ViewportWidth > 0f && cam.ViewportHeight > 0f;
+    }
+
+    /// <inheritdoc/>
+    public CameraStateEx GetStateEx() => _bridge.GetCameraStateEx();
+
+    /// <inheritdoc/>
+    public void SetOverrides(CameraOverrides? overrides) => SetOverridesForOwner(HostOwnerKey, overrides);
+
+    internal void SetOverridesForOwner(string ownerId, CameraOverrides? overrides)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerId);
+        CameraOverrides? toApply;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _cameraOverridesStack.RemoveAll(e => string.Equals(e.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
+            if (overrides is not null &&
+                (overrides.ZRotationRadians.HasValue ||
+                 overrides.OffsetX.HasValue ||
+                 overrides.OffsetY.HasValue ||
+                 overrides.OffsetZ.HasValue ||
+                 overrides.DisableShake.HasValue))
+            {
+                _cameraOverridesStack.Add((ownerId, overrides));
+            }
+
+            toApply = _cameraOverridesStack.Count > 0 ? _cameraOverridesStack[^1].Overrides : null;
+        }
+
+        _bridge.SetCameraOverrides(toApply);
+    }
+
+    internal void ClearOverridesForOwner(string ownerId)
+    {
+        if (string.IsNullOrWhiteSpace(ownerId))
+        {
+            return;
+        }
+
+        CameraOverrides? toApply;
+        bool hadEntry;
+        lock (_gate)
+        {
+            hadEntry = _cameraOverridesStack.RemoveAll(e => string.Equals(e.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)) > 0;
+            toApply = _cameraOverridesStack.Count > 0 ? _cameraOverridesStack[^1].Overrides : null;
+        }
+
+        if (hadEntry)
+        {
+            _bridge.SetCameraOverrides(toApply);
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TryScreenToWorld(float screenX, float screenY, out WorldPosition3D worldPosition, out int gridX, out int gridY)
+    {
+        worldPosition = default;
+        gridX = 0;
+        gridY = 0;
+
+        CameraState cam = _bridge.GetCameraState();
+        if (!cam.IsValid || cam.ViewProjectionMatrix is null || cam.ViewProjectionMatrix.Count < 16 ||
+            cam.ViewportWidth <= 0f || cam.ViewportHeight <= 0f)
+        {
+            return false;
+        }
+
+        IReadOnlyList<float> m = cam.ViewProjectionMatrix;
+        var vp = new Matrix4x4(
+            m[0], m[1], m[2], m[3],
+            m[4], m[5], m[6], m[7],
+            m[8], m[9], m[10], m[11],
+            m[12], m[13], m[14], m[15]);
+        if (!Matrix4x4.Invert(vp, out Matrix4x4 invVp))
+        {
+            return false;
+        }
+
+        float ndcX = ((2.0f * screenX) / cam.ViewportWidth) - 1.0f;
+        float ndcY = 1.0f - ((2.0f * screenY) / cam.ViewportHeight);
+
+        // Unproject interior NDC depths (0.25 and 0.75) so standard Z [0,1], OpenGL [-1,1],
+        // and infinite reversed-Z [1,0] (where ndcZ = 0 maps to infinity with W = 0) all yield
+        // finite, well-conditioned world points.
+        Vector4 clipA = Vector4.Transform(new Vector4(ndcX, ndcY, 0.25f, 1.0f), invVp);
+        Vector4 clipB = Vector4.Transform(new Vector4(ndcX, ndcY, 0.75f, 1.0f), invVp);
+        if (MathF.Abs(clipA.W) < 1e-6f || MathF.Abs(clipB.W) < 1e-6f)
+        {
+            return false;
+        }
+
+        Vector3 worldA = new(clipA.X / clipA.W, clipA.Y / clipA.W, clipA.Z / clipA.W);
+        Vector3 worldB = new(clipB.X / clipB.W, clipB.Y / clipB.W, clipB.Z / clipB.W);
+        Vector3 camPos = new(cam.Position.X, cam.Position.Y, cam.Position.Z);
+        Vector3 camTarget = new(cam.Target.X, cam.Target.Y, cam.Target.Z);
+        Vector3 camFwd = camTarget - camPos;
+        bool hasCamFwd = camFwd.LengthSquared() > 1e-6f;
+
+        Vector3 rayOrigin = worldA;
+        Vector3 dir = worldB - worldA;
+        if (hasCamFwd && Vector3.Dot(dir, camFwd) < 0f)
+        {
+            // Reversed-Z projection maps larger NDC Z closer to the camera; orient ray forward.
+            rayOrigin = worldB;
+            dir = worldA - worldB;
+        }
+
+        float planeZ = _bridge.GetLocalPlayerEntity()?.Position.Z ?? cam.Target.Z;
+        if (MathF.Abs(dir.Z) < 1e-6f)
+        {
+            return false;
+        }
+
+        float t = (planeZ - rayOrigin.Z) / dir.Z;
+        if (!float.IsFinite(t))
+        {
+            return false;
+        }
+
+        Vector3 hit = rayOrigin + (dir * t);
+        if (hasCamFwd ? Vector3.Dot(hit - camPos, camFwd) <= 0f : t < 0f)
+        {
+            return false;
+        }
+
+        // Refine elevation against live terrain heightmap when available (up to 2 iterations).
+        if (_bridge.TryGetTerrainHeight(hit.X, hit.Y, isGridCoords: false, out float terrainZ) && float.IsFinite(terrainZ))
+        {
+            float t2 = (terrainZ - rayOrigin.Z) / dir.Z;
+            if (float.IsFinite(t2))
+            {
+                Vector3 candidate = rayOrigin + (dir * t2);
+                if (hasCamFwd ? Vector3.Dot(candidate - camPos, camFwd) > 0f : t2 >= 0f)
+                {
+                    hit = candidate;
+                    if (_bridge.TryGetTerrainHeight(hit.X, hit.Y, isGridCoords: false, out float refinedZ) && float.IsFinite(refinedZ))
+                    {
+                        hit.Z = refinedZ;
+                    }
+                }
+            }
+        }
+
+        worldPosition = new WorldPosition3D(hit.X, hit.Y, hit.Z);
+        gridX = (int)MathF.Round(hit.X / WorldUnitsPerGridCell);
+        gridY = (int)MathF.Round(hit.Y / WorldUnitsPerGridCell);
+        return true;
+    }
 
     /// <inheritdoc/>
     public void SetZoomOverride(float? zoomOverride) => SetZoomOverrideForOwner(HostOwnerKey, zoomOverride);
@@ -117,7 +294,8 @@ public sealed class CameraService : ICameraService, IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
-        bool hadAny;
+        bool hadAnyZoom;
+        bool hadAnyCameraOverrides;
         lock (_gate)
         {
             if (_disposed)
@@ -126,11 +304,13 @@ public sealed class CameraService : ICameraService, IDisposable
             }
 
             _disposed = true;
-            hadAny = _overrideStack.Count > 0;
+            hadAnyZoom = _overrideStack.Count > 0;
+            hadAnyCameraOverrides = _cameraOverridesStack.Count > 0;
             _overrideStack.Clear();
+            _cameraOverridesStack.Clear();
         }
 
-        if (hadAny)
+        if (hadAnyZoom)
         {
             try
             {
@@ -139,6 +319,17 @@ public sealed class CameraService : ICameraService, IDisposable
             catch
             {
                 // Ignore teardown errors if the native bridge is already shutting down.
+            }
+        }
+
+        if (hadAnyCameraOverrides)
+        {
+            try
+            {
+                _bridge.SetCameraOverrides(null);
+            }
+            catch
+            {
             }
         }
     }

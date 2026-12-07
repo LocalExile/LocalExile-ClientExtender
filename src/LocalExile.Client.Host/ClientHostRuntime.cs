@@ -63,6 +63,22 @@ public sealed record ClientHostOptions
     /// avoiding spurious disconnect events during rapid zone-transition socket handoffs.
     /// </summary>
     public TimeSpan DisconnectDebounce { get; init; } = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>
+    /// Enables opt-in live directory hot-reload watching (<c>LECE_HOT_RELOAD=1</c>) on <see cref="ModsRootDirectory"/>
+    /// for mod DLLs, <c>mod.json</c>, and overlay assets (<c>.ui</c>, <c>.dds</c>, <c>.ot</c>, <c>.ao</c>, etc.).
+    /// </summary>
+    public bool EnableHotReload { get; init; }
+
+    /// <summary>Debounce window used when <see cref="EnableHotReload"/> is enabled (default <c>250ms</c>).</summary>
+    public TimeSpan HotReloadDebounce { get; init; } = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Whether to register the built-in ImGui <c>"Mod Settings"</c> tab (<c>lece.mod_settings</c>) on
+    /// <see cref="ClientHostRuntime.Overlay"/> (default <c>true</c>). Automatically superseded if another service
+    /// or mod registers tab id <c>"lece.mod_settings"</c>.
+    /// </summary>
+    public bool EnableBuiltInModSettingsTab { get; init; } = true;
 }
 
 /// <summary>
@@ -90,12 +106,16 @@ public sealed class ClientHostRuntime : IDisposable
 
     private readonly INativeBridge _bridge;
     private readonly ClientHostOptions _options;
+    private readonly GameThreadScheduler _gameThreadScheduler;
     private readonly IDisposable _frameSub;
     private readonly InputOptionsKeybindRows? _inputOptionsRows;
     private readonly INetChannel _systemChannel;
     private readonly List<IDisposable> _systemSubs = [];
     private readonly Dictionary<(string WindowId, string ControlPath, string EventName), Action> _subscribedUiEvents = new(UiEventKeyComparer.Instance);
+    private readonly EnvelopeChunkReassembler _passiveChatChunkReassembler = new();
     private IDisposable? _mergedCacheOverlayHandle;
+    private IDisposable? _hotReloadWatcherHandle;
+    private IDisposable? _builtInModSettingsTabHandle;
     private bool _started;
     private bool _disposed;
     private long _frameCount;
@@ -215,6 +235,36 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Collectible mod loader with hot reload and fault isolation.</summary>
     public ClientModLoader Loader { get; }
 
+    /// <summary>Mod-to-mod IPC &amp; dependency injection service registry.</summary>
+    public ServiceRegistry Services { get; }
+
+    /// <summary>Mod-to-mod publish/subscribe event bus.</summary>
+    public ModEventBus Events { get; }
+
+    /// <summary>Structured mod metadata, health/fault telemetry, profiler stats, and settings lookup registry.</summary>
+    public ModRegistryService Mods { get; }
+
+    /// <summary>Read-only runtime <c>.datc64</c>, <c>ClientStrings</c>, and PoE localization lookup service.</summary>
+    public DatTableService DatTables { get; }
+
+    /// <summary>Inventory, stash tabs, and deep item inspection service (SDK 1.6.0+).</summary>
+    public InventoryService Inventory { get; }
+
+    /// <summary>Live entity buffs, debuffs, and active flasks service (SDK 1.6.0+).</summary>
+    public BuffsService Buffs { get; }
+
+    /// <summary>Player identity, lifecycle events, and actor skills/cooldowns service (SDK 1.6.0+).</summary>
+    public PlayerService Player { get; }
+
+    /// <summary>Terrain walkability grid, height queries, and minimap icons service (SDK 1.6.0+).</summary>
+    public TerrainService Terrain { get; }
+
+    /// <summary>Character and Atlas passive skill tree allocation and search service (SDK 1.6.0+).</summary>
+    public PassiveTreeService PassiveTree { get; }
+
+    /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
+    public PacketObserverService PacketObserver { get; }
+
     /// <summary>Most recent <see cref="ServerHandshake"/> received from the LocalExile server, if negotiated.</summary>
     public ServerHandshake? LastServerHandshake { get; private set; }
 
@@ -231,8 +281,11 @@ public sealed class ClientHostRuntime : IDisposable
         _options = options ?? new ClientHostOptions();
 
         Addresses = _options.AddressLibrary ?? JsonAddressLibrary.FromBridge(_bridge);
-        Scheduler = new GameThreadScheduler(_bridge);
+        _gameThreadScheduler = new GameThreadScheduler(_bridge);
+        Scheduler = _gameThreadScheduler;
         FileOverlayService = new FileOverlayService(_bridge);
+        DatTables = new DatTableService(FileOverlayService);
+        FileOverlayService.AssetInvalidated += DatTables.HandleAssetInvalidated;
         UiControls = new UiControlRegistry(_bridge);
         Ui = new UiService(FileOverlayService, UiControls, _bridge);
         Ui.WindowTreeInvalidated += DetachWindowUiEvents;
@@ -252,21 +305,31 @@ public sealed class ClientHostRuntime : IDisposable
                 : null;
         Keybinds = new KeybindRegistry(resolvedKeybindsPath, Log);
         Input = new InputService(_bridge, Keybinds);
-        _inputOptionsRows = InputOptionsKeybindRows.TryInstall(_bridge, Addresses, Keybinds, Log);
+        _inputOptionsRows = InputOptionsKeybindRows.TryInstall(_bridge, Addresses, Keybinds, Log, Input);
         Hover = new HoverService(_bridge, Ui);
+        Camera = new CameraService(_bridge);
         Tooltips = new TooltipService(_bridge, Ui, FileOverlayService, Hover);
-        Ui.AttachPhase4Services(Tooltips, Input);
+        Tooltips.AttachCameraService(Camera);
+        Screens.AttachTooltipService(Tooltips);
+        Ui.AttachPhase4Services(Tooltips, Input, Camera);
         StashAffinity = new StashAffinityService(_bridge);
         StackExtension = new StackExtensionService(_bridge);
         Toasts = new ToastService(Ui, FileOverlayService, Screens);
         PreGame = new PreGameService(_bridge, Log);
         World = new WorldService(_bridge, Lifecycle);
         ItemFilter = new ItemFilterService(_bridge, World, Log);
-        Camera = new CameraService(_bridge);
+        Inventory = new InventoryService(_bridge);
+        Buffs = new BuffsService(_bridge, Log);
+        Player = new PlayerService(_bridge, Lifecycle, Log);
+        Terrain = new TerrainService(_bridge, Lifecycle);
+        PassiveTree = new PassiveTreeService(_bridge);
+        PacketObserver = new PacketObserverService(_bridge, Log);
         Rulesets = new RulesetRegistry(_bridge);
         Opcodes = new OpcodeRegistry(_bridge);
         Content = new ContentRegistry(FileOverlayService);
         RawMemory = new RawMemoryService(Addresses, _bridge);
+        Services = new ServiceRegistry();
+        Events = new ModEventBus();
 
         // t=0: mount Client/Mods/.merged-cache/ BEFORE any mod loads or game .datc64 tables are read!
         if (_options.AutoMountMergedCache)
@@ -279,12 +342,19 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         IClientTransport transport = CreateTransport(_options.TransportKind, _options.HostRulesetId);
-        Router = new ClientChannelRouter(_bridge, Opcodes, transport);
+        Router = new ClientChannelRouter(_bridge, Opcodes, transport, Scheduler);
         Overlay = new OverlayService(
             _bridge,
             Log,
             () => [.. Loader!.LoadedMods.Select(static m => $"{m.Manifest.Id} v{m.Manifest.Version} (gen={m.Generation})")]);
         Loader = new ClientModLoader(this, _options.ShadowCopyRoot, _options.MaxModFaults);
+        Mods = new ModRegistryService(Loader);
+
+        if (_options.EnableBuiltInModSettingsTab)
+        {
+            Loader.ModLoaded += HandleModSettingsTabSync;
+            Loader.ModUnloaded += HandleModSettingsTabSyncUnload;
+        }
 
         _systemChannel = Router.CreateChannel(MessageCodec.SystemChannel);
         _systemSubs.Add(_systemChannel.On<ServerHandshake>(HandleServerHandshake));
@@ -307,10 +377,20 @@ public sealed class ClientHostRuntime : IDisposable
             StashAffinity,
             Audio,
             StackExtension,
+            Overlay,
+            Clipboard,
+            Chat,
+            FileOverlayService,
+            Scripts,
+            Inventory,
+            Buffs,
+            Player,
+            Terrain,
+            PassiveTree,
             Log);
 
         // Passive S->C ##NM chat fallback listener when HostRuleset is primary so servers
-        // sending either 0x2c9 ruleset packets OR ##NM chat lines reach client mods seamlessly.
+        // sending either 0x2c9 ruleset packets OR ##NM chat lines (including ##NM chk chunks) reach client mods seamlessly.
         if (_options.TransportKind == NetTransportKind.HostRuleset)
         {
             _systemSubs.Add(_bridge.RegisterChatInterceptor((_, text) =>
@@ -318,6 +398,16 @@ public sealed class ClientHostRuntime : IDisposable
                 if (Router.TransportInfo.Kind == NetTransportKind.ChatFallback)
                 {
                     return false;
+                }
+
+                if (MessageCodec.TryDecodeServerChatChunk(text, out byte[]? chunkFrame) && chunkFrame is not null)
+                {
+                    if (_passiveChatChunkReassembler.TryProcessFrame(chunkFrame, out ModEnvelope? envFromChunks) && envFromChunks is not null)
+                    {
+                        Router.DispatchEnvelope(envFromChunks);
+                    }
+
+                    return true;
                 }
 
                 if (!MessageCodec.TryDecodeServerChatEnvelope(text, out ModEnvelope? env) || env is null)
@@ -333,6 +423,81 @@ public sealed class ClientHostRuntime : IDisposable
         _frameSub = _bridge.RegisterFrameCallback(OnFrame);
     }
 
+    private void HandleModSettingsTabSync(LoadedClientMod _) => RefreshBuiltInModSettingsTab();
+
+    private void HandleModSettingsTabSyncUnload(ModUnloadResult _) => RefreshBuiltInModSettingsTab();
+
+    internal void RefreshBuiltInModSettingsTab()
+    {
+        if (!_options.EnableBuiltInModSettingsTab || Volatile.Read(ref _disposed))
+        {
+            return;
+        }
+
+        bool anySettings = Loader.LoadedMods.Any(static m => !m.IsDisabled && m.SettingsService.HasSettings);
+        if (anySettings)
+        {
+            if (_builtInModSettingsTabHandle is null &&
+                !Overlay.RegisteredTabs.Any(static t =>
+                    string.Equals(t.Descriptor.Id, "lece.mod_settings", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(t.Descriptor.OwnerModId, "host", StringComparison.OrdinalIgnoreCase)))
+            {
+                _builtInModSettingsTabHandle = Overlay.RegisterTab(
+                    new OverlayTabDescriptor(
+                        Id: "lece.mod_settings",
+                        Label: "Mod Settings",
+                        Group: "MODS",
+                        Order: 50,
+                        Summary: "Auto-generated settings editor for loaded LECE mods",
+                        OwnerModId: "host"),
+                    ui => ModSettingsService.DrawModSettingsImGuiTab(ui, Mods));
+            }
+        }
+        else
+        {
+            Interlocked.Exchange(ref _builtInModSettingsTabHandle, null)?.Dispose();
+        }
+    }
+
+    internal string ResolveModDataDirectory(string modId, string modDirectory)
+    {
+        string safeId = SanitizeModIdForPath(modId);
+        if (!string.IsNullOrWhiteSpace(_options.ModsRootDirectory))
+        {
+            return Path.Combine(Path.GetFullPath(_options.ModsRootDirectory), ".data", safeId);
+        }
+
+        string fullModDir = Path.GetFullPath(modDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string? parent = Path.GetDirectoryName(fullModDir);
+        if (!string.IsNullOrWhiteSpace(parent))
+        {
+            return Path.Combine(parent, ".data", safeId);
+        }
+
+        return Path.Combine(Path.GetTempPath(), "localexile-mod-data", safeId);
+    }
+
+    private static string SanitizeModIdForPath(string modId)
+    {
+        if (string.IsNullOrWhiteSpace(modId))
+        {
+            return "unknown";
+        }
+
+        char[] invalid = Path.GetInvalidFileNameChars();
+        char[] chars = modId.Trim().ToCharArray();
+        for (int i = 0; i < chars.Length; i++)
+        {
+            if (Array.IndexOf(invalid, chars[i]) >= 0 || chars[i] is '/' or '\\')
+            {
+                chars[i] = '_';
+            }
+        }
+
+        string cleaned = new string(chars);
+        return cleaned is "." or ".." ? "_" : cleaned;
+    }
+
     /// <summary>Starts the managed host runtime.</summary>
     public void Start()
     {
@@ -342,6 +507,21 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         _started = true;
+        if (_options.EnableHotReload &&
+            !string.IsNullOrWhiteSpace(_options.ModsRootDirectory) &&
+            Directory.Exists(_options.ModsRootDirectory))
+        {
+            try
+            {
+                _hotReloadWatcherHandle = Loader.WatchDirectoryForHotReload(_options.ModsRootDirectory, _options.HotReloadDebounce);
+                Log("INFO", "loader", $"Hot-reload file watcher active on '{_options.ModsRootDirectory}' (debounce={_options.HotReloadDebounce.TotalMilliseconds:F0}ms).");
+            }
+            catch (Exception ex)
+            {
+                Log("WARN", "loader", $"Failed to start hot-reload watcher on '{_options.ModsRootDirectory}': {ex.Message}");
+            }
+        }
+
         if (_options.ControlPort > 0)
         {
             try
@@ -460,6 +640,20 @@ public sealed class ClientHostRuntime : IDisposable
                 "audio.spatial",
                 "world.play-effect",
                 "overlay.imgui",
+                "transport.chunking",
+                "rpc.correlation",
+                "platform.settings",
+                "platform.ipc",
+                "platform.dat-tables",
+                "files.sprites",
+                "files.text-patches",
+                "tier1.overlay",
+                "tier1.clipboard",
+                "tier1.chat",
+                "tier1.files",
+                "tier1.scripts",
+                "tier1.ui-ex",
+                "tier1.phase5",
             ],
             ContentRowMapDigest: Content.ContentRowMapDigest);
 
@@ -541,6 +735,8 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Notifies lifecycle that the client disconnected from an instance server.</summary>
     public void NotifyDisconnected(string? reason = null)
     {
+        LastServerHandshake = null;
+        Router.ResetHandshakeState();
         Tier1Handler.HandleDisconnected();
         StackExtension.HandleDisconnected();
         Toasts.HandleDisconnected();
@@ -605,6 +801,7 @@ public sealed class ClientHostRuntime : IDisposable
                         if (prevToken != 0 || LastServerHandshake is not null)
                         {
                             LastServerHandshake = null;
+                            Router.ResetHandshakeState();
                             _handshakeConnectionToken = 0;
                             Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, 0);
                             Log("INFO", "host", $"Detected new instance connection (token=0x{currentToken:X16}, prev=0x{prevToken:X16}); resetting handshake state for automatic re-handshake.");
@@ -621,6 +818,7 @@ public sealed class ClientHostRuntime : IDisposable
                         if (LastServerHandshake is not null)
                         {
                             LastServerHandshake = null;
+                            Router.ResetHandshakeState();
                             _handshakeConnectionToken = 0;
                             Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, 0);
                         }
@@ -691,6 +889,8 @@ public sealed class ClientHostRuntime : IDisposable
             }
         }
 
+        _gameThreadScheduler.TickTimers(deltaSeconds);
+        Input.Tick(deltaSeconds);
         Screens.Tick();
         Hover.Tick();
         Toasts.Tick(deltaSeconds);
@@ -706,6 +906,7 @@ public sealed class ClientHostRuntime : IDisposable
     {
         LastServerHandshake = handshake;
         _handshakeConnectionToken = _lastObservedConnectionToken;
+        Router.NotifyHandshakeCompleted(handshake);
         Log("INFO", "host", $"Handshake acknowledged by server {handshake.ServerVersion} (preferred transport {handshake.PreferredTransport}, token=0x{_handshakeConnectionToken:X16}).");
         HandshakeCompleted?.Invoke(handshake);
     }
@@ -911,6 +1112,9 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         Volatile.Write(ref _disposed, true);
+        Loader.ModLoaded -= HandleModSettingsTabSync;
+        Loader.ModUnloaded -= HandleModSettingsTabSyncUnload;
+        FileOverlayService.AssetInvalidated -= DatTables.HandleAssetInvalidated;
         Ui.WindowTreeInvalidated -= DetachWindowUiEvents;
         Ui.ControlSubtreeRemoved -= DetachControlSubtreeUiEvents;
 
@@ -927,7 +1131,10 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         _systemSubs.Clear();
+        (_systemChannel as IDisposable)?.Dispose();
         _frameSub.Dispose();
+        Interlocked.Exchange(ref _hotReloadWatcherHandle, null)?.Dispose();
+        Interlocked.Exchange(ref _builtInModSettingsTabHandle, null)?.Dispose();
         Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
         ControlServer?.Dispose();
         ControlServer = null;
@@ -940,6 +1147,10 @@ public sealed class ClientHostRuntime : IDisposable
         Tooltips.Dispose();
         Camera.Dispose();
         ItemFilter.Dispose();
+        Player.Dispose();
+        Buffs.Dispose();
+        World.Dispose();
+        Stats.Dispose();
         Toasts.Dispose();
         Screens.Dispose();
         _inputOptionsRows?.Dispose();

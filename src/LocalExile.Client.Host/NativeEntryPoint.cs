@@ -203,6 +203,11 @@ public static class NativeEntryPoint
                     ? Path.GetFullPath(Path.Combine(hostDir, ".."))
                     : Path.GetFullPath(hostDir);
 
+                string? hotReloadRaw = GetEnvAlias("LECE_HOT_RELOAD", "NATIVEMODS_HOT_RELOAD");
+                bool enableHotReload = string.Equals(hotReloadRaw?.Trim(), "1", StringComparison.Ordinal)
+                    || string.Equals(hotReloadRaw?.Trim(), "true", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(hotReloadRaw?.Trim(), "on", StringComparison.OrdinalIgnoreCase);
+
                 var options = new ClientHostOptions
                 {
                     AddressLibrary = addressLib,
@@ -211,6 +216,7 @@ public static class NativeEntryPoint
                     ControlPort = ctlPort,
                     ControlToken = ctlToken,
                     ControlTokenDirectory = tokenDir,
+                    EnableHotReload = enableHotReload,
                 };
 
                 var runtime = new ClientHostRuntime(bridge, options);

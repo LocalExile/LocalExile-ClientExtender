@@ -42,12 +42,17 @@ public static class ClientTextEncoding
 
     private static readonly HashSet<string> Utf16ClientExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act", ".epk", ".ddt", ".pet", ".trl",
+        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act", ".epk", ".ddt", ".pet", ".trl", ".txt", ".xml",
     };
 
     private static readonly HashSet<string> Utf16NoBomClientExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".sm", ".mat", ".amd",
+    };
+
+    private static readonly HashSet<string> Utf16NoBomPathExceptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "art/uiimages1.txt",
     };
 
     /// <summary>Normalizes a virtual game path to lowercase with forward slashes and no leading slash.</summary>
@@ -57,16 +62,37 @@ public static class ClientTextEncoding
         return virtualPath.Replace('\\', '/').Trim().TrimStart('/').ToLowerInvariant();
     }
 
+    private static bool IsNoBomPathException(string virtualPath)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            return false;
+        }
+
+        string normalized = virtualPath.Replace('\\', '/').Trim().TrimStart('/');
+        return Utf16NoBomPathExceptions.Contains(normalized);
+    }
+
     /// <summary>Returns <c>true</c> when the virtual path extension requires UTF-16LE BOM CRLF encoding in the 3.29 client.</summary>
     public static bool RequiresUtf16LeBomCrlf(string virtualPath)
     {
+        if (IsNoBomPathException(virtualPath))
+        {
+            return false;
+        }
+
         string ext = Path.GetExtension(virtualPath);
         return Utf16ClientExtensions.Contains(ext);
     }
 
-    /// <summary>Returns <c>true</c> when the virtual path extension requires BOM-less UTF-16LE CRLF encoding in the 3.29 client (<c>.sm</c>, <c>.mat</c>, <c>.amd</c>).</summary>
+    /// <summary>Returns <c>true</c> when the virtual path requires BOM-less UTF-16LE CRLF encoding in the 3.29 client (<c>.sm</c>, <c>.mat</c>, <c>.amd</c>, or <c>art/uiimages1.txt</c>).</summary>
     public static bool RequiresUtf16LeNoBomCrlf(string virtualPath)
     {
+        if (IsNoBomPathException(virtualPath))
+        {
+            return true;
+        }
+
         string ext = Path.GetExtension(virtualPath);
         return Utf16NoBomClientExtensions.Contains(ext);
     }
@@ -252,4 +278,46 @@ public interface IFileOverlayService
 
     /// <summary>Returns a snapshot of all currently registered overlays.</summary>
     IReadOnlyList<FileOverlayEntry> GetRegisteredOverlays();
+
+    /// <summary>
+    /// Enumerates sorted normalized virtual paths currently registered in any overlay layer whose path starts
+    /// with <paramref name="virtualPrefix"/> (case-insensitive; empty/null returns all overlaid paths) (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="virtualPrefix">Optional virtual path prefix (for example <c>Metadata/UI/</c> or <c>Data/</c>).</param>
+    IReadOnlyList<string> EnumerateFiles(string? virtualPrefix = null) => [];
+
+    /// <summary>
+    /// Registers a named UI sprite definition backed by <paramref name="ddsPath"/> into a dynamically merged
+    /// virtual <c>art/uiimages1.txt</c> (UTF-16LE No-BOM CRLF), allowing multiple mods to add sprites without
+    /// clobbering each other's <c>art/uiimages1.txt</c> overlays (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="spriteName">Logical sprite name referenced by <c>.ui</c> files (for example <c>Art/2DArt/UIImages/Mods/MyIcon</c>).</param>
+    /// <param name="ddsPath">Virtual path to the backing <c>.dds</c> texture (for example <c>Art/2DArt/UIImages/Mods/MyIcon.dds</c>).</param>
+    /// <param name="x1">Left inclusive pixel coordinate on the texture (default <c>0</c>).</param>
+    /// <param name="y1">Top inclusive pixel coordinate on the texture (default <c>0</c>).</param>
+    /// <param name="x2">Right inclusive pixel coordinate on the texture (when &lt; <paramref name="x1"/> or 0 with <paramref name="y2"/>=0, derived from <paramref name="width"/>/<paramref name="height"/>).</param>
+    /// <param name="y2">Bottom inclusive pixel coordinate on the texture.</param>
+    /// <param name="width">Optional sprite width in pixels (used when <paramref name="x2"/> == 0).</param>
+    /// <param name="height">Optional sprite height in pixels (used when <paramref name="y2"/> == 0).</param>
+    IDisposable RegisterSprite(
+        string spriteName,
+        string ddsPath,
+        int x1 = 0,
+        int y1 = 0,
+        int x2 = 0,
+        int y2 = 0,
+        int width = 0,
+        int height = 0) =>
+        throw new NotSupportedException("Dynamic sprite registration is not supported by this IFileOverlayService implementation.");
+
+    /// <summary>
+    /// Registers a composable text patch function applied in priority order to the decoded text content of
+    /// <paramref name="virtualPath"/> (such as <c>.ui</c>, <c>.ot</c>, <c>.ao</c>, or <c>.txt</c>), allowing multiple
+    /// mods to patch the same stock asset without overwriting each other (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="virtualPath">Target virtual game path.</param>
+    /// <param name="patcher">Pure transformation function taking current decoded text and returning patched text.</param>
+    /// <param name="priority">Execution order (lower runs earlier; ties broken by registration order).</param>
+    IDisposable RegisterTextPatch(string virtualPath, Func<string, string> patcher, int priority = 0) =>
+        throw new NotSupportedException("Composable text patching is not supported by this IFileOverlayService implementation.");
 }

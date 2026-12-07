@@ -165,10 +165,10 @@ public sealed class Phase5AndLeagueGaps120Tests
     [Fact]
     public unsafe void Abi060_StructSizeOffsetsAndAll6Phase5SlotsRoundTripThroughNativeShimBridge()
     {
-        Assert.Equal("1.5.0", SdkVersion.Current);
-        Assert.Equal(new Version(1, 5, 0), SdkVersion.Parsed);
-        Assert.Equal(0x00000800u, NativeShimConstants.AbiVersion);
-        Assert.Equal(1304, sizeof(NmAbiTable));
+        Assert.Equal("1.6.0", SdkVersion.Current);
+        Assert.Equal(new Version(1, 6, 0), SdkVersion.Parsed);
+        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1792, sizeof(NmAbiTable));
 
         Assert.Equal(1120, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.StackSetU32WireEnabled)));
         Assert.Equal(1128, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.StackSetFormatMillionsEnabled)));
@@ -443,7 +443,8 @@ public sealed class Phase5AndLeagueGaps120Tests
 
         bridge.SimulatedCameraState = CreateCameraState(targetX: 0f, targetY: 0f, targetZ: 0f, viewportW: 1920f, viewportH: 1080f);
 
-        // Play at distance 500 with maxDistance 1000 and base volume 0.8 => attenuated = 0.8 * (1 - 0.5) = 0.4
+        // Play .ogg via native 3D linear rolloff (minDistance=10, maxDistance=1000, baseVolume=0.8):
+        // dist=500 => 0.8 * (1 - (500 - 10) / (1000 - 10)) = 0.8 * (500 / 990) ≈ 0.404 (single rolloff, NO double attenuation!)
         AudioChannelHandle ch = runtime.Audio.PlaySoundAtPosition("Audio/Mods/League/monolith_hum.ogg", 500f, 0f, 0f, volume: 0.8f, maxDistance: 1000f, loop: true);
         Assert.True(ch.IsValid);
         Assert.True(bridge.TryGetSimulatedAudioChannel(ch, out string path, out bool isFmod, out float vol, out bool loop, out bool active));
@@ -451,13 +452,13 @@ public sealed class Phase5AndLeagueGaps120Tests
         Assert.False(isFmod);
         Assert.True(loop);
         Assert.True(active);
-        Assert.Equal(0.4f, vol, precision: 3);
+        Assert.Equal(0.8f * (500f / 990f), vol, precision: 3);
 
-        // Move camera target closer to (250, 0, 0) => distance 250 => gain 0.75 => volume 0.6 on next frame!
+        // Move camera target closer to (250, 0, 0) => distance 250 => 0.8 * (750 / 990) ≈ 0.606 on next frame!
         bridge.SimulatedCameraState = CreateCameraState(targetX: 250f, targetY: 0f, targetZ: 0f, viewportW: 1920f, viewportH: 1080f);
         runtime.TickFrame();
         Assert.True(bridge.TryGetSimulatedAudioChannel(ch, out _, out _, out vol, out _, out _));
-        Assert.Equal(0.6f, vol, precision: 3);
+        Assert.Equal(0.8f * (750f / 990f), vol, precision: 3);
 
         // Move sound beyond maxDistance => clamped to 0.0f
         runtime.Audio.SetChannelPosition(ch, 2000f, 0f, 0f, maxDistance: 1000f);
@@ -473,6 +474,21 @@ public sealed class Phase5AndLeagueGaps120Tests
         runtime.Audio.SetChannelVolume(ch, 0.5f);
         Assert.True(bridge.TryGetSimulatedAudioChannel(ch, out _, out _, out vol, out _, out _));
         Assert.Equal(0.5f, vol, precision: 3);
+
+        // Software 2D attenuation still works identically for FMOD events (event:/...)
+        bridge.SimulatedCameraState = CreateCameraState(targetX: 0f, targetY: 0f, targetZ: 0f, viewportW: 1920f, viewportH: 1080f);
+        AudioChannelHandle fmodCh = runtime.Audio.PlaySoundAtPosition("event:/League/Ambient", 500f, 0f, 0f, volume: 0.8f, maxDistance: 1000f, loop: true);
+        Assert.True(bridge.TryGetSimulatedAudioChannel(fmodCh, out _, out bool isFmod2, out float fmodVol, out _, out _));
+        Assert.True(isFmod2);
+        Assert.Equal(0.4f, fmodVol, precision: 3);
+        runtime.Audio.StopChannel(fmodCh);
+
+        // Short maxDistance <= 10f works cleanly (minDist scaled to 0.1 * maxDistance = 0.5f < 5f).
+        AudioChannelHandle shortCh = runtime.Audio.PlaySoundAtPosition("Audio/Mods/League/spark.ogg", 2.75f, 0f, 0f, volume: 1.0f, maxDistance: 5f, loop: false);
+        Assert.True(shortCh.IsValid);
+        Assert.True(bridge.TryGetSimulatedAudioChannel(shortCh, out _, out _, out float shortVol, out _, out _));
+        Assert.Equal(0.5f, shortVol, precision: 3);
+        runtime.Audio.StopChannel(shortCh);
 
         runtime.Audio.StopChannel(ch);
         Assert.Equal(0, runtime.Audio.SpatialChannelCount);

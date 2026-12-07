@@ -49,14 +49,24 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         int BlockSize = 0x40000,
         string? Sha256 = null);
     private sealed record BundleLayer(long Id, string BundlePath, string ManifestPath, string OwnerModId, int Priority, Dictionary<string, BundleEntrySlice> Entries);
+    private sealed record SpriteRegistration(long Id, string OwnerModId, string SpriteName, string DdsPath, int X1, int Y1, int X2, int Y2);
+    private sealed record TextPatchRegistration(long Id, string OwnerModId, string NormalizedPath, int Priority, Func<string, string> Patcher);
+
+    private const string UiImagesVirtualPath = "art/uiimages1.txt";
 
     private readonly INativeBridge _bridge;
     private readonly List<VirtualFileLayer> _virtualFiles = [];
     private readonly List<DirectoryLayer> _directories = [];
     private readonly List<BundleLayer> _bundles = [];
+    private readonly List<SpriteRegistration> _sprites = [];
+    private readonly List<TextPatchRegistration> _textPatches = [];
     private readonly Lock _gate = new();
     private Dictionary<string, Func<byte[]?>> _resolvedIndex = new(StringComparer.Ordinal);
+    private Dictionary<string, Func<bool>> _existsIndex = new(StringComparer.Ordinal);
     private long _nextLayerId = 1;
+
+    /// <summary>Optional hook notified whenever a virtual asset path is invalidated (used by <see cref="DatTableService"/>).</summary>
+    internal event Action<string>? AssetInvalidated;
 
     /// <summary>Creates a new <see cref="FileOverlayService"/> wired to <paramref name="bridge"/>.</summary>
     public FileOverlayService(INativeBridge bridge)
@@ -245,7 +255,146 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     }
 
     /// <inheritdoc/>
-    public bool Exists(string virtualPath) => ReadAllBytes(virtualPath) is not null;
+    public bool Exists(string virtualPath)
+    {
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        Dictionary<string, Func<bool>> existsIndex = Volatile.Read(ref _existsIndex);
+        if (existsIndex.TryGetValue(normalized, out Func<bool>? probe))
+        {
+            if (probe())
+            {
+                return true;
+            }
+        }
+
+        return _bridge.HasStockGameFile(normalized);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> EnumerateFiles(string? virtualPrefix = null)
+    {
+        Dictionary<string, Func<byte[]?>> index = Volatile.Read(ref _resolvedIndex);
+        if (index.Count == 0)
+        {
+            return [];
+        }
+
+        string prefix = string.IsNullOrWhiteSpace(virtualPrefix)
+            ? string.Empty
+            : ClientTextEncoding.NormalizeVirtualPath(virtualPrefix);
+
+        var matches = new List<string>();
+        foreach (string key in index.Keys)
+        {
+            if (prefix.Length == 0 || key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                matches.Add(key);
+            }
+        }
+
+        matches.Sort(StringComparer.Ordinal);
+        return matches;
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterSprite(
+        string spriteName,
+        string ddsPath,
+        int x1 = 0,
+        int y1 = 0,
+        int x2 = 0,
+        int y2 = 0,
+        int width = 0,
+        int height = 0) =>
+        RegisterSpriteForMod("host", spriteName, ddsPath, x1, y1, x2, y2, width, height);
+
+    internal IDisposable RegisterSpriteForMod(
+        string ownerModId,
+        string spriteName,
+        string ddsPath,
+        int x1 = 0,
+        int y1 = 0,
+        int x2 = 0,
+        int y2 = 0,
+        int width = 0,
+        int height = 0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(spriteName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(ddsPath);
+
+        int resolvedX2 = x2;
+        int resolvedY2 = y2;
+        if (resolvedX2 == 0 && width > 0)
+        {
+            resolvedX2 = x1 + width - 1;
+        }
+
+        if (resolvedY2 == 0 && height > 0)
+        {
+            resolvedY2 = y1 + height - 1;
+        }
+
+        long id = Interlocked.Increment(ref _nextLayerId);
+        var reg = new SpriteRegistration(id, ownerModId, spriteName.Trim(), ddsPath.Trim().Replace('\\', '/'), x1, y1, resolvedX2, resolvedY2);
+        string[] knownPaths;
+        lock (_gate)
+        {
+            _sprites.Add(reg);
+            knownPaths = RebuildResolvedIndexLocked();
+        }
+
+        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        _bridge.InvalidateCachedAsset(UiImagesVirtualPath);
+
+        return new ActionDisposable(() =>
+        {
+            string[] updated;
+            lock (_gate)
+            {
+                _sprites.RemoveAll(s => s.Id == id);
+                updated = RebuildResolvedIndexLocked();
+            }
+
+            _bridge.SetFileOverlayKnownPaths(updated);
+            _bridge.InvalidateCachedAsset(UiImagesVirtualPath);
+        });
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterTextPatch(string virtualPath, Func<string, string> patcher, int priority = 0) =>
+        RegisterTextPatchForMod("host", virtualPath, patcher, priority);
+
+    internal IDisposable RegisterTextPatchForMod(string ownerModId, string virtualPath, Func<string, string> patcher, int priority = 0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
+        ArgumentNullException.ThrowIfNull(patcher);
+
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        long id = Interlocked.Increment(ref _nextLayerId);
+        var reg = new TextPatchRegistration(id, ownerModId, normalized, priority, patcher);
+        string[] knownPaths;
+        lock (_gate)
+        {
+            _textPatches.Add(reg);
+            knownPaths = RebuildResolvedIndexLocked();
+        }
+
+        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        _bridge.InvalidateCachedAsset(normalized);
+
+        return new ActionDisposable(() =>
+        {
+            string[] updated;
+            lock (_gate)
+            {
+                _textPatches.RemoveAll(p => p.Id == id);
+                updated = RebuildResolvedIndexLocked();
+            }
+
+            _bridge.SetFileOverlayKnownPaths(updated);
+            _bridge.InvalidateCachedAsset(normalized);
+        });
+    }
 
     /// <inheritdoc/>
     public byte[]? ReadAllBytes(string virtualPath)
@@ -293,6 +442,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         }
 
         _bridge.InvalidateCachedAsset(normalized);
+        AssetInvalidated?.Invoke(normalized);
     }
 
     /// <inheritdoc/>
@@ -332,9 +482,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
     private string[] RebuildResolvedIndexLocked()
     {
-        var winners = new Dictionary<string, (int Priority, int KindRank, long Id, Func<byte[]?> Reader)>(StringComparer.Ordinal);
+        var winners = new Dictionary<string, (int Priority, int KindRank, long Id, Func<byte[]?> Reader, Func<bool> ExistsProbe)>(StringComparer.Ordinal);
 
-        void Consider(string normalizedPath, int priority, int kindRank, long id, Func<byte[]?> reader)
+        void Consider(string normalizedPath, int priority, int kindRank, long id, Func<byte[]?> reader, Func<bool> existsProbe)
         {
             if (winners.TryGetValue(normalizedPath, out var existing))
             {
@@ -348,7 +498,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 }
             }
 
-            winners[normalizedPath] = (priority, kindRank, id, reader);
+            winners[normalizedPath] = (priority, kindRank, id, reader, existsProbe);
         }
 
         foreach (BundleLayer bundle in _bundles)
@@ -362,7 +512,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             foreach (KeyValuePair<string, BundleEntrySlice> kv in bundle.Entries)
             {
                 BundleEntrySlice slice = kv.Value;
-                Consider(kv.Key, bundle.Priority, 1, bundle.Id, () => ReadBundleSlice(bundlePath, slice));
+                Consider(kv.Key, bundle.Priority, 1, bundle.Id, () => ReadBundleSlice(bundlePath, slice), () => File.Exists(bundlePath));
             }
         }
 
@@ -371,24 +521,135 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             foreach (KeyValuePair<string, string> kv in dir.IndexedFiles)
             {
                 string diskPath = kv.Value;
-                Consider(kv.Key, dir.Priority, 2, dir.Id, () => File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null);
+                Consider(kv.Key, dir.Priority, 2, dir.Id, () => File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null, () => File.Exists(diskPath));
             }
         }
 
         foreach (VirtualFileLayer vf in _virtualFiles)
         {
             byte[] captured = vf.Bytes;
-            Consider(vf.NormalizedPath, vf.Priority, 3, vf.Id, () => (byte[])captured.Clone());
+            Consider(vf.NormalizedPath, vf.Priority, 3, vf.Id, () => (byte[])captured.Clone(), static () => true);
+        }
+
+        // Compose dynamically registered UI sprites into virtual art/uiimages1.txt (UTF-16LE No-BOM CRLF).
+        if (_sprites.Count > 0)
+        {
+            SpriteRegistration[] spriteSnapshot = [.. _sprites];
+            Func<byte[]?>? baseReader = winners.TryGetValue(UiImagesVirtualPath, out var existingUiImages)
+                ? existingUiImages.Reader
+                : null;
+            Func<byte[]?> mergedSpriteReader = () => BuildMergedUiImagesBytes(baseReader, spriteSnapshot);
+            winners[UiImagesVirtualPath] = (int.MaxValue - 1, 4, long.MaxValue - 1, mergedSpriteReader, static () => true);
+        }
+
+        // Layer composable multi-mod text patches on top of whichever base source (overlay or stock) exists.
+        if (_textPatches.Count > 0)
+        {
+            foreach (IGrouping<string, TextPatchRegistration> group in _textPatches.GroupBy(p => p.NormalizedPath, StringComparer.Ordinal))
+            {
+                string targetPath = group.Key;
+                TextPatchRegistration[] orderedPatches = [.. group.OrderBy(p => p.Priority).ThenBy(p => p.Id)];
+                Func<byte[]?>? baseReader = winners.TryGetValue(targetPath, out var existingEntry)
+                    ? existingEntry.Reader
+                    : null;
+                Func<bool>? baseExists = winners.TryGetValue(targetPath, out var existingForExists)
+                    ? existingForExists.ExistsProbe
+                    : null;
+
+                Func<byte[]?> patchedReader = () => ApplyTextPatches(targetPath, baseReader, orderedPatches);
+                Func<bool> patchedExists = () => (baseExists is not null && baseExists()) || _bridge.HasStockGameFile(targetPath);
+                winners[targetPath] = (int.MaxValue, 5, long.MaxValue, patchedReader, patchedExists);
+            }
         }
 
         var next = new Dictionary<string, Func<byte[]?>>(winners.Count, StringComparer.Ordinal);
-        foreach (KeyValuePair<string, (int Priority, int KindRank, long Id, Func<byte[]?> Reader)> kv in winners)
+        var nextExists = new Dictionary<string, Func<bool>>(winners.Count, StringComparer.Ordinal);
+        foreach (var kv in winners)
         {
             next[kv.Key] = kv.Value.Reader;
+            nextExists[kv.Key] = kv.Value.ExistsProbe;
         }
 
         Volatile.Write(ref _resolvedIndex, next);
+        Volatile.Write(ref _existsIndex, nextExists);
         return [.. next.Keys];
+    }
+
+    private byte[] BuildMergedUiImagesBytes(Func<byte[]?>? baseReader, SpriteRegistration[] sprites)
+    {
+        byte[]? baseBytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(UiImagesVirtualPath);
+        string baseText = baseBytes is not null ? ClientTextEncoding.DecodeText(baseBytes) : string.Empty;
+
+        var lines = new List<string>();
+        var existingIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrEmpty(baseText))
+        {
+            string[] split = baseText.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\r", "\n", StringComparison.Ordinal).Split('\n');
+            foreach (string rawLine in split)
+            {
+                if (string.IsNullOrEmpty(rawLine) && lines.Count > 0 && rawLine == split[^1])
+                {
+                    continue;
+                }
+
+                string? parsedName = ExtractLeadingQuotedToken(rawLine);
+                if (!string.IsNullOrEmpty(parsedName))
+                {
+                    existingIndexByName[parsedName] = lines.Count;
+                }
+
+                lines.Add(rawLine);
+            }
+        }
+
+        foreach (SpriteRegistration sprite in sprites)
+        {
+            string formatted = string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"\"{sprite.SpriteName}\" \"{sprite.DdsPath}\" {sprite.X1} {sprite.Y1} {sprite.X2} {sprite.Y2}");
+            if (existingIndexByName.TryGetValue(sprite.SpriteName, out int existingIdx))
+            {
+                lines[existingIdx] = formatted;
+            }
+            else
+            {
+                existingIndexByName[sprite.SpriteName] = lines.Count;
+                lines.Add(formatted);
+            }
+        }
+
+        string mergedText = string.Join("\r\n", lines) + "\r\n";
+        return ClientTextEncoding.EncodeUtf16LeNoBomCrlf(mergedText);
+    }
+
+    private static string? ExtractLeadingQuotedToken(string line)
+    {
+        ReadOnlySpan<char> span = line.AsSpan().TrimStart();
+        if (span.Length < 2 || span[0] != '"')
+        {
+            return null;
+        }
+
+        int closing = span[1..].IndexOf('"');
+        return closing > 0 ? span.Slice(1, closing).ToString() : null;
+    }
+
+    private byte[]? ApplyTextPatches(string normalizedPath, Func<byte[]?>? baseReader, TextPatchRegistration[] patches)
+    {
+        byte[]? baseBytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(normalizedPath);
+        if (baseBytes is null)
+        {
+            return null;
+        }
+
+        string text = ClientTextEncoding.DecodeText(baseBytes);
+        foreach (TextPatchRegistration patch in patches)
+        {
+            text = patch.Patcher(text) ?? text;
+        }
+
+        return ClientTextEncoding.EncodeTextForPath(normalizedPath, text);
     }
 
     private static Dictionary<string, string> IndexDirectory(
@@ -832,12 +1093,27 @@ public sealed class ScriptService : IScriptService
     public IReadOnlyCollection<string> GetRegisteredBuiltins()
     {
         var all = new HashSet<string>(CoreStockClientBuiltins, StringComparer.OrdinalIgnoreCase);
+        foreach (string liveStock in _bridge.GetStockGealBuiltins())
+        {
+            if (!string.IsNullOrWhiteSpace(liveStock))
+            {
+                all.Add(liveStock);
+            }
+        }
+
         foreach (string custom in _builtins.RegisteredNames)
         {
             all.Add(custom);
         }
 
         return all;
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> GetStockBuiltins()
+    {
+        IReadOnlyList<string> live = _bridge.GetStockGealBuiltins();
+        return live.Count > 0 ? live : [.. CoreStockClientBuiltins];
     }
 
     /// <inheritdoc/>
@@ -884,6 +1160,13 @@ public sealed class ChatService(INativeBridge bridge) : IChatService
         ArgumentException.ThrowIfNullOrEmpty(text);
         bridge.SendChatLine(text);
     }
+
+    /// <inheritdoc/>
+    public void AddLocalMessage(string text, string? sender = null, uint argbColor = 0)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(text);
+        bridge.AddLocalChatMessage(text, sender, argbColor);
+    }
 }
 
 /// <summary>Managed <see cref="IAudioService"/> implementation with live 3D camera-distance spatial attenuation.</summary>
@@ -895,7 +1178,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         float Z,
         float BaseVolume,
         float MaxDistance,
-        float LastAppliedVolume);
+        float LastAppliedVolume,
+        bool IsNative3d);
+
+    private static float ComputeNativeMinDistance(float maxDistance) =>
+        MathF.Min(10f, maxDistance * 0.1f);
 
     private readonly HashSet<int> _activeChannels = [];
     private readonly Dictionary<int, SpatialChannelState> _spatialChannels = [];
@@ -957,16 +1244,31 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         ValidateSpatialParams(x, y, z, maxDistance);
 
         float baseVolume = Math.Clamp(float.IsNaN(volume) ? 0f : volume, 0f, 1f);
-        float attenuated = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
         bool isFmodEvent = !pathOrEvent.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
 
-        int handle = bridge.PlayAudio(pathOrEvent, isFmodEvent, attenuated, loop);
+        int handle = 0;
+        bool isNative3d = false;
+        if (!isFmodEvent)
+        {
+            PushNativeListener3d();
+            float minDist = ComputeNativeMinDistance(maxDistance);
+            handle = bridge.PlayAudio3d(pathOrEvent, x, y, z, baseVolume, minDist, maxDistance, loop);
+            isNative3d = handle > 0;
+        }
+
+        float initialVolume = baseVolume;
+        if (!isNative3d)
+        {
+            initialVolume = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
+            handle = bridge.PlayAudio(pathOrEvent, isFmodEvent, initialVolume, loop);
+        }
+
         if (handle > 0)
         {
             lock (_gate)
             {
                 _activeChannels.Add(handle);
-                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated);
+                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, initialVolume, isNative3d);
             }
         }
 
@@ -984,18 +1286,39 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         }
 
         float baseVolume;
+        bool isNative3d;
         lock (_gate)
         {
-            baseVolume = _spatialChannels.TryGetValue(handle, out SpatialChannelState? existing)
-                ? existing.BaseVolume
-                : 1.0f;
+            if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? existing))
+            {
+                baseVolume = existing.BaseVolume;
+                isNative3d = existing.IsNative3d;
+            }
+            else
+            {
+                baseVolume = 1.0f;
+                isNative3d = false;
+            }
+        }
+
+        if (isNative3d)
+        {
+            lock (_gate)
+            {
+                _activeChannels.Add(handle);
+                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, baseVolume, IsNative3d: true);
+            }
+
+            PushNativeListener3d();
+            bridge.SetAudioChannel3d(handle, x, y, z, ComputeNativeMinDistance(maxDistance), maxDistance);
+            return;
         }
 
         float attenuated = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
         lock (_gate)
         {
             _activeChannels.Add(handle);
-            _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated);
+            _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated, IsNative3d: false);
         }
 
         bridge.SetAudioVolume(handle, attenuated);
@@ -1013,6 +1336,20 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
         if (spatial is not null)
         {
+            if (spatial.IsNative3d)
+            {
+                lock (_gate)
+                {
+                    if (_spatialChannels.ContainsKey(channelHandle))
+                    {
+                        _spatialChannels[channelHandle] = spatial with { BaseVolume = clamped, LastAppliedVolume = clamped };
+                    }
+                }
+
+                bridge.SetAudioVolume(channelHandle, clamped);
+                return;
+            }
+
             float attenuated = ComputeAttenuatedVolume(spatial.X, spatial.Y, spatial.Z, clamped, spatial.MaxDistance);
             lock (_gate)
             {
@@ -1062,6 +1399,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         }
 
         WorldPosition3D? listener = TryGetListenerPosition();
+        PushNativeListener3d();
         List<int>? ended = null;
 
         foreach (var (handle, state) in snapshot)
@@ -1070,6 +1408,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             {
                 ended ??= [];
                 ended.Add(handle);
+                continue;
+            }
+
+            if (state.IsNative3d)
+            {
                 continue;
             }
 
@@ -1111,6 +1454,55 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         return bridge.GetLocalPlayerEntity()?.Position;
     }
 
+    private void PushNativeListener3d()
+    {
+        CameraState camera = bridge.GetCameraState();
+        if (!camera.IsValid)
+        {
+            return;
+        }
+
+        float fx = camera.Target.X - camera.Position.X;
+        float fy = camera.Target.Y - camera.Position.Y;
+        float fz = camera.Target.Z - camera.Position.Z;
+        float fLen = MathF.Sqrt((fx * fx) + (fy * fy) + (fz * fz));
+        if (fLen < 1e-5f)
+        {
+            fx = 0f; fy = 1f; fz = 0f;
+        }
+        else
+        {
+            fx /= fLen; fy /= fLen; fz /= fLen;
+        }
+
+        // Gram-Schmidt orthogonalize up against fwd so FMOD always receives perpendicular unit vectors.
+        float ux = 0f, uy = 0f, uz = 1f;
+        float dot = (ux * fx) + (uy * fy) + (uz * fz);
+        if (MathF.Abs(dot) > 0.99f)
+        {
+            ux = 0f; uy = 1f; uz = 0f;
+            dot = (ux * fx) + (uy * fy) + (uz * fz);
+        }
+
+        ux -= dot * fx;
+        uy -= dot * fy;
+        uz -= dot * fz;
+        float uLen = MathF.Sqrt((ux * ux) + (uy * uy) + (uz * uz));
+        if (uLen < 1e-5f)
+        {
+            ux = 0f; uy = 0f; uz = 1f;
+        }
+        else
+        {
+            ux /= uLen; uy /= uLen; uz /= uLen;
+        }
+
+        bridge.SetAudioListener3d(
+            camera.Target.X, camera.Target.Y, camera.Target.Z,
+            fx, fy, fz,
+            ux, uy, uz);
+    }
+
     private float ComputeAttenuatedVolume(float x, float y, float z, float baseVolume, float maxDistance) =>
         ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance, TryGetListenerPosition());
 
@@ -1150,10 +1542,14 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 }
 
 /// <summary>Managed <see cref="IStatsService"/> implementation.</summary>
-public sealed class StatsService(INativeBridge bridge) : IStatsService
+public sealed class StatsService(INativeBridge bridge) : IStatsService, IDisposable
 {
     private readonly Dictionary<string, List<Action<int>>> _listeners = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(uint EntityId, int StatId), List<Action<int>>> _numericListeners = [];
+    private readonly List<Action<uint, int, int>> _anyNumericListeners = [];
     private readonly Lock _gate = new();
+    private IDisposable? _nativeStatSub;
+    private bool _disposed;
 
     /// <inheritdoc/>
     public int GetStat(string statKey, int defaultValue = 0) => bridge.ReadStat(statKey, defaultValue);
@@ -1213,8 +1609,11 @@ public sealed class StatsService(INativeBridge bridge) : IStatsService
         bridge.TryReadEntityStat(entityId, statId, out value);
 
     /// <inheritdoc/>
-    public void SetLocalStat(uint entityId, int statId, int value) =>
+    public void SetLocalStat(uint entityId, int statId, int value)
+    {
         bridge.SetLocalEntityStat(entityId, statId, value);
+        DispatchNumericStatChanged(entityId, statId, value);
+    }
 
     /// <inheritdoc/>
     public IReadOnlyDictionary<int, int> GetAllStats(uint entityId) =>
@@ -1228,11 +1627,166 @@ public sealed class StatsService(INativeBridge bridge) : IStatsService
 
     /// <inheritdoc/>
     public IReadOnlyDictionary<int, int> GetLocalPlayerStats() => GetAllStats(0u);
+
+    /// <inheritdoc/>
+    public IDisposable OnStatChanged(uint entityId, int statId, Action<int> listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        var key = (entityId, statId);
+        lock (_gate)
+        {
+            if (!_numericListeners.TryGetValue(key, out List<Action<int>>? list))
+            {
+                list = [];
+                _numericListeners[key] = list;
+            }
+
+            list.Add(listener);
+            EnsureNativeStatSubscribedLocked();
+        }
+
+        return new ActionDisposable(() =>
+        {
+            lock (_gate)
+            {
+                if (_numericListeners.TryGetValue(key, out List<Action<int>>? list))
+                {
+                    list.Remove(listener);
+                    if (list.Count == 0)
+                    {
+                        _numericListeners.Remove(key);
+                    }
+                }
+
+                ReleaseNativeStatIfUnusedLocked();
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public IDisposable OnAnyStatChanged(Action<uint, int, int> listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        lock (_gate)
+        {
+            _anyNumericListeners.Add(listener);
+            EnsureNativeStatSubscribedLocked();
+        }
+
+        return new ActionDisposable(() =>
+        {
+            lock (_gate)
+            {
+                _anyNumericListeners.Remove(listener);
+                ReleaseNativeStatIfUnusedLocked();
+            }
+        });
+    }
+
+    private void EnsureNativeStatSubscribedLocked()
+    {
+        if (!_disposed && _nativeStatSub is null && (_numericListeners.Count > 0 || _anyNumericListeners.Count > 0))
+        {
+            _nativeStatSub = bridge.RegisterStatChangedCallback(DispatchNumericStatChanged);
+        }
+    }
+
+    private void ReleaseNativeStatIfUnusedLocked()
+    {
+        if (_numericListeners.Count == 0 && _anyNumericListeners.Count == 0 && _nativeStatSub is not null)
+        {
+            _nativeStatSub.Dispose();
+            _nativeStatSub = null;
+        }
+    }
+
+    private void DispatchNumericStatChanged(uint entityId, int statId, int newValue)
+    {
+        uint? localPlayerId = null;
+        Action<int>[] exactListeners;
+        Action<int>[] localAliasListeners = [];
+        Action<uint, int, int>[] anyListeners;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            exactListeners = _numericListeners.TryGetValue((entityId, statId), out List<Action<int>>? exact) ? [.. exact] : [];
+            if (entityId != 0 && _numericListeners.TryGetValue((0u, statId), out List<Action<int>>? zeroList))
+            {
+                localPlayerId = bridge.GetLocalPlayerEntity()?.EntityId;
+                if (localPlayerId.HasValue && localPlayerId.Value == entityId)
+                {
+                    localAliasListeners = [.. zeroList];
+                }
+            }
+
+            anyListeners = _anyNumericListeners.Count > 0 ? [.. _anyNumericListeners] : [];
+        }
+
+        foreach (Action<int> cb in exactListeners)
+        {
+            try { cb(newValue); } catch { }
+        }
+
+        foreach (Action<int> cb in localAliasListeners)
+        {
+            try { cb(newValue); } catch { }
+        }
+
+        foreach (Action<uint, int, int> cb in anyListeners)
+        {
+            try { cb(entityId, statId, newValue); } catch { }
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        IDisposable? sub;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            sub = _nativeStatSub;
+            _nativeStatSub = null;
+            _numericListeners.Clear();
+            _anyNumericListeners.Clear();
+            _listeners.Clear();
+        }
+
+        sub?.Dispose();
+    }
 }
 
 /// <summary>Managed <see cref="IWorldService"/> implementation.</summary>
-public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) : IWorldService
+public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) : IWorldService, IDisposable
 {
+    private readonly Lock _lifecycleGate = new();
+    private IDisposable? _entityLifecycleSub;
+    private event Action<EntityLifecycleEventArgs>? _entitySpawned;
+    private event Action<EntityLifecycleEventArgs>? _entityRemoved;
+    private bool _disposed;
+
+    /// <inheritdoc/>
+    public event Action<EntityLifecycleEventArgs>? EntitySpawned
+    {
+        add { lock (_lifecycleGate) { _entitySpawned += value; EnsureEntityLifecycleSubscribedLocked(); } }
+        remove { lock (_lifecycleGate) { _entitySpawned -= value; ReleaseEntityLifecycleIfUnusedLocked(); } }
+    }
+
+    /// <inheritdoc/>
+    public event Action<EntityLifecycleEventArgs>? EntityRemoved
+    {
+        add { lock (_lifecycleGate) { _entityRemoved += value; EnsureEntityLifecycleSubscribedLocked(); } }
+        remove { lock (_lifecycleGate) { _entityRemoved -= value; ReleaseEntityLifecycleIfUnusedLocked(); } }
+    }
     /// <inheritdoc/>
     public string CurrentAreaId => lifecycle.CurrentAreaId ?? string.Empty;
 
@@ -1385,6 +1939,126 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
     /// <inheritdoc/>
     public IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) =>
         bridge.GetPlayerQuestFlags(isLeagueFlag, entityId);
+
+    /// <inheritdoc/>
+    public WorldEntityExtraInfo? GetEntityExtra(uint entityId) => bridge.GetWorldEntityExtra(entityId);
+
+    /// <inheritdoc/>
+    public WorldLabelStateInfo GetWorldLabelState() => bridge.GetWorldLabelState();
+
+    /// <inheritdoc/>
+    public WorldEntitySnapshot? GetHoveredWorldEntity()
+    {
+        WorldLabelStateInfo label = bridge.GetWorldLabelState();
+        if (label.HoveredEntityId != 0 && bridge.GetWorldEntity(label.HoveredEntityId) is { } labelEntity)
+        {
+            return EnrichSnapshot(labelEntity);
+        }
+
+        foreach (WorldEntitySnapshot entity in bridge.GetWorldEntities(new WorldEntityQuery(RequiredKind: WorldEntityKind.Targetable)))
+        {
+            WorldEntityExtraInfo? extra = bridge.GetWorldEntityExtra(entity.EntityId);
+            if (extra is { IsHovered: true })
+            {
+                return ApplyExtra(entity, extra);
+            }
+        }
+
+        return null;
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<ItemModInfo> GetMonsterMods(uint entityId, ItemModKindMask mask = ItemModKindMask.All) =>
+        bridge.GetMonsterMods(entityId, mask);
+
+    /// <inheritdoc/>
+    public GroundEffectInfo? GetGroundEffect(uint entityId) => bridge.GetGroundEffect(entityId);
+
+    private WorldEntitySnapshot EnrichSnapshot(WorldEntitySnapshot snapshot)
+    {
+        WorldEntityExtraInfo? extra = bridge.GetWorldEntityExtra(snapshot.EntityId);
+        return extra is not null ? ApplyExtra(snapshot, extra) : snapshot;
+    }
+
+    private static WorldEntitySnapshot ApplyExtra(WorldEntitySnapshot snapshot, WorldEntityExtraInfo extra) =>
+        snapshot with
+        {
+            HasTransitionable = extra.HasTransitionable,
+            TransitionableState = extra.TransitionableState,
+            TeamFlags = extra.TeamFlags,
+            Rotation = extra.Rotation,
+            DisplayName = string.IsNullOrEmpty(extra.DisplayName) ? snapshot.DisplayName : extra.DisplayName,
+            BoundsX = extra.BoundsX,
+            BoundsY = extra.BoundsY,
+            BoundsZ = extra.BoundsZ,
+            IsStrongbox = extra.IsStrongbox,
+            IsLocked = extra.IsLocked,
+            IsDestroyed = extra.IsDestroyed,
+            IsHovered = extra.IsHovered,
+            TileHash = extra.TileHash,
+        };
+
+    private void EnsureEntityLifecycleSubscribedLocked()
+    {
+        if (!_disposed && _entityLifecycleSub is null && (_entitySpawned is not null || _entityRemoved is not null))
+        {
+            _entityLifecycleSub = bridge.RegisterEntityLifecycleCallback(HandleEntityLifecycle);
+        }
+    }
+
+    private void ReleaseEntityLifecycleIfUnusedLocked()
+    {
+        if (_entitySpawned is null && _entityRemoved is null && _entityLifecycleSub is not null)
+        {
+            _entityLifecycleSub.Dispose();
+            _entityLifecycleSub = null;
+        }
+    }
+
+    private void HandleEntityLifecycle(EntityLifecycleEventArgs args)
+    {
+        Action<EntityLifecycleEventArgs>? handlers;
+        lock (_lifecycleGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            handlers = args.IsSpawned ? _entitySpawned : _entityRemoved;
+        }
+
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Delegate d in handlers.GetInvocationList())
+        {
+            try { ((Action<EntityLifecycleEventArgs>)d)(args); } catch { }
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        IDisposable? sub;
+        lock (_lifecycleGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            sub = _entityLifecycleSub;
+            _entityLifecycleSub = null;
+            _entitySpawned = null;
+            _entityRemoved = null;
+        }
+
+        sub?.Dispose();
+    }
 
     private static bool MatchesQuery(WorldEntitySnapshot entity, WorldEntityQuery query, WorldPosition3D? origin, float? maxDistSq)
     {
@@ -1669,6 +2343,21 @@ public sealed class RulesetRegistry : IRulesetRegistry
                     () =>
                     {
                         try { instance.OnAreaLeft(); }
+                        catch { }
+                    },
+                    instanceClient =>
+                    {
+                        try { instance.OnCreated(instanceClient); }
+                        catch { }
+                    },
+                    (sourceEntityId, eventName) =>
+                    {
+                        try { instance.OnScriptEvent(sourceEntityId, eventName); }
+                        catch { }
+                    },
+                    fixedDt =>
+                    {
+                        try { instance.OnTick(fixedDt); }
                         catch { }
                     })
                 : _bridge.RegisterRulesetReceiver(rulesetId, payload =>
@@ -2247,11 +2936,41 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
     /// <inheritdoc/>
     public NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false) =>
         bridge.InvokeNativeEx(targetAddress, args, returnIsFloat);
+
+    /// <inheritdoc/>
+    public nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500) =>
+        bridge.GameAlloc(size, alignment, tag);
+
+    /// <inheritdoc/>
+    public void GameFree(nint ptr, nuint alignment = 16) =>
+        bridge.GameFree(ptr, alignment);
+
+    /// <inheritdoc/>
+    public IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)
+    {
+        ulong handle = bridge.InstallInlineHookAt(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        return new ActionDisposable(() => bridge.RemoveHook(handle));
+    }
 }
 
-/// <summary>Per-mod <see cref="IModScheduler"/> marshaling work onto the game thread via <see cref="INativeBridge"/>.</summary>
+/// <summary>Per-mod <see cref="IModScheduler"/> marshaling work onto the game thread via <see cref="INativeBridge"/>, with deterministic frame-driven delayed/repeating timers.</summary>
 public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
 {
+    private sealed class ScheduledTimer
+    {
+        public required long Id { get; init; }
+        public required double IntervalSeconds { get; init; }
+        public required bool Repeating { get; init; }
+        public required Action Callback { get; init; }
+        public double RemainingSeconds { get; set; }
+        public bool Cancelled { get; set; }
+    }
+
+    private readonly List<ScheduledTimer> _timers = [];
+    private readonly List<Action> _nextFrameQueue = [];
+    private readonly Lock _timerGate = new();
+    private long _nextTimerId;
+
     /// <inheritdoc/>
     public bool IsOnGameThread => bridge.IsOnGameThread;
 
@@ -2342,6 +3061,126 @@ public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
         }
 
         return tcs.Task;
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RunAfter(TimeSpan delay, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        return RegisterTimer(delay < TimeSpan.Zero ? 0.0 : delay.TotalSeconds, repeating: false, action);
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RunEvery(TimeSpan interval, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (interval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(interval), "Repeating scheduler interval must be positive.");
+        }
+
+        return RegisterTimer(interval.TotalSeconds, repeating: true, action);
+    }
+
+    /// <inheritdoc/>
+    public void NextFrame(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_timerGate)
+        {
+            _nextFrameQueue.Add(action);
+        }
+    }
+
+    /// <summary>
+    /// Advances frame-scheduled callbacks (<see cref="NextFrame"/>, <see cref="RunAfter"/>, <see cref="RunEvery"/>)
+    /// on the game thread using elapsed <paramref name="deltaSeconds"/>.
+    /// </summary>
+    public void TickTimers(float deltaSeconds)
+    {
+        Action[] nextFrameSnapshot;
+        List<Action>? dueCallbacks = null;
+        double dt = deltaSeconds > 0f && float.IsFinite(deltaSeconds) ? deltaSeconds : 0.0;
+
+        lock (_timerGate)
+        {
+            if (_nextFrameQueue.Count > 0)
+            {
+                nextFrameSnapshot = [.. _nextFrameQueue];
+                _nextFrameQueue.Clear();
+            }
+            else
+            {
+                nextFrameSnapshot = [];
+            }
+
+            for (int i = _timers.Count - 1; i >= 0; i--)
+            {
+                ScheduledTimer timer = _timers[i];
+                if (timer.Cancelled)
+                {
+                    _timers.RemoveAt(i);
+                    continue;
+                }
+
+                timer.RemainingSeconds -= dt;
+                if (timer.RemainingSeconds <= 1e-9)
+                {
+                    dueCallbacks ??= [];
+                    dueCallbacks.Add(timer.Callback);
+                    if (timer.Repeating)
+                    {
+                        timer.RemainingSeconds = timer.IntervalSeconds;
+                    }
+                    else
+                    {
+                        _timers.RemoveAt(i);
+                    }
+                }
+            }
+        }
+
+        foreach (Action cb in nextFrameSnapshot)
+        {
+            try { cb(); }
+            catch { }
+        }
+
+        if (dueCallbacks is not null)
+        {
+            for (int i = dueCallbacks.Count - 1; i >= 0; i--)
+            {
+                try { dueCallbacks[i](); }
+                catch { }
+            }
+        }
+    }
+
+    private ActionDisposable RegisterTimer(double seconds, bool repeating, Action action)
+    {
+        long id = Interlocked.Increment(ref _nextTimerId);
+        var entry = new ScheduledTimer
+        {
+            Id = id,
+            IntervalSeconds = seconds,
+            Repeating = repeating,
+            RemainingSeconds = seconds,
+            Callback = action,
+        };
+
+        lock (_timerGate)
+        {
+            _timers.Add(entry);
+        }
+
+        return new ActionDisposable(() =>
+        {
+            lock (_timerGate)
+            {
+                entry.Cancelled = true;
+                _timers.Remove(entry);
+            }
+        });
     }
 }
 

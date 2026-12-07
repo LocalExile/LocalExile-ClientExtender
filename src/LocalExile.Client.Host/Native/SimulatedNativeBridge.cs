@@ -15,7 +15,7 @@ namespace LocalExile.Client.Host.Native;
 /// frame ticking, file overlay resolution, GEAL script/event invocation, audio/stats/world state,
 /// and bidirectional packet/chat loopback for automated tests without a Windows client process.
 /// </summary>
-public sealed class SimulatedNativeBridge : INativeBridge
+public sealed partial class SimulatedNativeBridge : INativeBridge
 {
     private const int MaxQueueCapacity = 4096;
 
@@ -107,6 +107,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private bool _simulatedCompactSocketsEnabled;
     private readonly Dictionary<(uint ObjectId, string EntryName, bool IsEvent), Func<GealArguments, GealValue>> _gealObjectHandlers = [];
     private readonly List<nint> _allocatedBuffers = [];
+    private readonly List<(nint Base, int Size)> _allocatedBufferRanges = [];
     private readonly Dictionary<string, nint> _nativeUiWindowsByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<(nint Parent, string Key), nint> _nativeUiChildren = [];
     private readonly Dictionary<nint, SimulatedNativeUiControl> _nativeUiControls = [];
@@ -115,6 +116,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
     private readonly Dictionary<ScreenSlot, nint> _simulatedSlotParentHandles = [];
     private readonly List<Action<nint, IReadOnlyList<LeagueCardInfo>>> _leagueFillCallbacks = [];
     private readonly List<Func<KeyEventArgs, bool>> _keyCallbacks = [];
+    private readonly List<Func<CharEventArgs, bool>> _charCallbacks = [];
     private readonly List<Func<MouseEventArgs, bool>> _mouseCallbacks = [];
     private readonly List<Func<string, string, string, string?>> _charCreatingCallbacks = [];
     private readonly List<Action<string, string, ushort>> _charCreatedCallbacks = [];
@@ -204,6 +206,7 @@ public sealed class SimulatedNativeBridge : INativeBridge
         public Action<int>? ActiveComboSelectionChangedHandler { get; set; }
         public List<(nint ChildHandle, ulong UserData)> ListBoxItems { get; } = [];
         public Action<int>? ActiveListBoxSelectionChangedHandler { get; set; }
+        public uint? LabelColorRgba { get; set; }
         public bool Destroyed { get; set; }
     }
 
@@ -295,6 +298,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
 
     /// <summary>Recorded outgoing chat lines sent by the client.</summary>
     public List<string> SentChatLines { get; } = [];
+
+    /// <summary>Strictly local client-side chat messages appended via <see cref="AddLocalChatMessage"/> (never sent over C→S 0x15).</summary>
+    public List<(string Text, string? Sender, uint ArgbColor)> LocalChatMessages { get; } = [];
 
     /// <summary>Enables simulated instance-connection token tracking in <see cref="ClientHostRuntime"/>.</summary>
     public bool SimulateConnectionLifecycle { get; set; }
@@ -405,11 +411,13 @@ public sealed class SimulatedNativeBridge : INativeBridge
     /// <summary>Allocates a real unmanaged memory buffer tracked and freed on disposal (for safe <c>IRawMemory</c> tests).</summary>
     public unsafe nint AllocateSimulatedMemory(int byteCount)
     {
-        void* ptr = NativeMemory.AllocZeroed((nuint)Math.Max(1, byteCount));
+        int actualSize = Math.Max(1, byteCount);
+        void* ptr = NativeMemory.AllocZeroed((nuint)actualSize);
         nint addr = (nint)ptr;
         lock (_gate)
         {
             _allocatedBuffers.Add(addr);
+            _allocatedBufferRanges.Add((addr, actualSize));
         }
 
         return addr;
@@ -633,8 +641,14 @@ public sealed class SimulatedNativeBridge : INativeBridge
         }
 
         // If the address points into one of our real simulated allocations, compare actual bytes.
+        int byteCount = cleaned.Length / 2;
         lock (_gate)
         {
+            if (TryMatchAllocatedBytesLocked(address, cleaned, byteCount, out bool matched))
+            {
+                return matched;
+            }
+
             foreach (AddressEntry sym in _symbols.Values)
             {
                 if (sym.IsVerified && sym.Rva.HasValue && unchecked((nint)((ulong)ImageBase + sym.Rva.Value)) == address)
@@ -649,6 +663,76 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
         }
 
+        return false;
+    }
+
+    private unsafe bool TryMatchAllocatedBytesLocked(nint address, string cleanedHex, int byteCount, out bool matched)
+    {
+        matched = false;
+        ulong target = unchecked((ulong)address);
+
+        bool inBounds = false;
+        foreach ((nint basePtr, int size) in _allocatedBufferRanges)
+        {
+            ulong start = unchecked((ulong)basePtr);
+            if (target >= start && target - start + (ulong)byteCount <= (ulong)size)
+            {
+                inBounds = true;
+                break;
+            }
+        }
+
+        if (!inBounds)
+        {
+            foreach ((nint basePtr, (nuint Size, nuint Alignment, ushort Tag) info) in _simGameAllocs)
+            {
+                ulong start = unchecked((ulong)basePtr);
+                if (target >= start && target - start + (ulong)byteCount <= info.Size)
+                {
+                    inBounds = true;
+                    break;
+                }
+            }
+        }
+
+        if (!inBounds)
+        {
+            return false;
+        }
+
+        byte* p = (byte*)address;
+        for (int i = 0; i < byteCount; i++)
+        {
+            char hi = cleanedHex[i * 2];
+            char lo = cleanedHex[i * 2 + 1];
+            if (hi == '?' && lo == '?')
+            {
+                continue;
+            }
+
+            if (!TryParseHexNibble(hi, out int h) || !TryParseHexNibble(lo, out int l))
+            {
+                matched = false;
+                return true;
+            }
+
+            if (p[i] != (byte)((h << 4) | l))
+            {
+                matched = false;
+                return true;
+            }
+        }
+
+        matched = true;
+        return true;
+    }
+
+    private static bool TryParseHexNibble(char c, out int value)
+    {
+        if (c is >= '0' and <= '9') { value = c - '0'; return true; }
+        if (c is >= 'a' and <= 'f') { value = c - 'a' + 10; return true; }
+        if (c is >= 'A' and <= 'F') { value = c - 'A' + 10; return true; }
+        value = 0;
         return false;
     }
 
@@ -966,6 +1050,16 @@ public sealed class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public bool HasStockGameFile(string virtualPath)
+    {
+        string normalized = NativeShimBridge.NormalizeAndValidateVirtualPath(virtualPath);
+        lock (_gate)
+        {
+            return _stockFiles.ContainsKey(normalized);
+        }
+    }
+
+    /// <inheritdoc/>
     public byte[]? ReadStockGameFile(string virtualPath)
     {
         string normalized = NativeShimBridge.NormalizeAndValidateVirtualPath(virtualPath);
@@ -1044,6 +1138,15 @@ public sealed class SimulatedNativeBridge : INativeBridge
         }
 
         OnOutgoingChatLine?.Invoke(text);
+    }
+
+    /// <inheritdoc/>
+    public void AddLocalChatMessage(string text, string? sender = null, uint argbColor = 0)
+    {
+        lock (_gate)
+        {
+            LocalChatMessages.Add((text, sender, argbColor));
+        }
     }
 
     /// <inheritdoc/>
@@ -1160,11 +1263,21 @@ public sealed class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public void SetAudioVolume(int channelHandle, float volume)
     {
+        float clamped = Math.Clamp(volume, 0f, 1f);
         lock (_gate)
         {
             if (_audioChannels.TryGetValue(channelHandle, out var entry))
             {
-                _audioChannels[channelHandle] = entry with { Volume = Math.Clamp(volume, 0f, 1f) };
+                if (_simAudio3d.TryGetValue(channelHandle, out var s3d))
+                {
+                    _simAudio3d[channelHandle] = s3d with { BaseVolume = clamped };
+                    float effVol = ComputeSimulated3dAttenuationLocked(clamped, s3d.X, s3d.Y, s3d.Z, s3d.MinDist, s3d.MaxDist);
+                    _audioChannels[channelHandle] = entry with { Volume = effVol };
+                }
+                else
+                {
+                    _audioChannels[channelHandle] = entry with { Volume = clamped };
+                }
             }
         }
     }
@@ -1211,6 +1324,8 @@ public sealed class SimulatedNativeBridge : INativeBridge
             {
                 _audioChannels[channelHandle] = entry with { Active = false };
             }
+
+            _simAudio3d.Remove(channelHandle);
         }
     }
 
@@ -2221,6 +2336,38 @@ public sealed class SimulatedNativeBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(onMouse);
         lock (_gate) { _mouseCallbacks.Add(onMouse); }
         return new ActionDisposable(() => { lock (_gate) { _mouseCallbacks.Remove(onMouse); } });
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterCharCallback(Func<CharEventArgs, bool> onChar)
+    {
+        ArgumentNullException.ThrowIfNull(onChar);
+        lock (_gate) { _charCallbacks.Add(onChar); }
+        return new ActionDisposable(() => { lock (_gate) { _charCallbacks.Remove(onChar); } });
+    }
+
+    /// <summary>Simulates a native character (<c>WM_CHAR</c>) event. Returns <c>true</c> if suppressed.</summary>
+    public bool SimulateCharEvent(char character, KeyModifiers modifiers = KeyModifiers.None)
+    {
+        Func<CharEventArgs, bool>[] handlers;
+        bool textFocused;
+        lock (_gate)
+        {
+            handlers = [.. _charCallbacks];
+            textFocused = _simulatedTextInputFocused;
+        }
+
+        var args = new CharEventArgs(character, modifiers, textFocused);
+        using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
+        foreach (Func<CharEventArgs, bool> h in handlers)
+        {
+            if (h(args))
+            {
+                args.Handled = true;
+            }
+        }
+
+        return args.Handled;
     }
 
     /// <summary>Simulates a native key event through <c>StateStack::OnWindowMessage</c>. Returns <c>true</c> if suppressed.</summary>
@@ -3997,6 +4144,16 @@ public sealed class SimulatedNativeBridge : INativeBridge
             }
 
             _allocatedBuffers.Clear();
+            _allocatedBufferRanges.Clear();
+            foreach (nint ptr in _simGameAllocs.Keys)
+            {
+                if (ptr != nint.Zero)
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+
+            _simGameAllocs.Clear();
         }
     }
 
@@ -4151,6 +4308,9 @@ public sealed class SimulatedNativeBridge : INativeBridge
 
     /// <inheritdoc/>
     public OverlayState OverlayGetState() { lock (_gate) return _simOverlayState; }
+
+    /// <summary>Updates the simulated overlay state snapshot (used by tests).</summary>
+    public void SetSimulatedOverlayState(OverlayState state) { lock (_gate) _simOverlayState = state; }
 
     /// <inheritdoc/>
     public void OverlaySetVisible(bool visible)

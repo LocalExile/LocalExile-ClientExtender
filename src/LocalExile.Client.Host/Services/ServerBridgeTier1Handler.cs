@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Protocol;
@@ -11,7 +12,7 @@ namespace LocalExile.Client.Host.Services;
 /// <see cref="GameLifecycle"/>, <see cref="ItemFilterService"/>, and <see cref="CameraService"/> on the game thread,
 /// and tears down all server-owned client resources cleanly on session disconnect or host disposal.
 /// </summary>
-public sealed class ServerBridgeTier1Handler : IDisposable
+public sealed partial class ServerBridgeTier1Handler : IDisposable
 {
     private const string ServerBridgeModOwner = "server-bridge";
 
@@ -97,6 +98,67 @@ public sealed class ServerBridgeTier1Handler : IDisposable
     private const string MsgQueryPlayerQuestFlags = "Tier1QueryPlayerQuestFlags";
     private const string MsgPlayerQuestFlagsResponse = "Tier1PlayerQuestFlagsResponse";
 
+    // LECE 1.6.0 — Overlay
+    private const string MsgRegisterOverlayTab = "Tier1RegisterOverlayTab";
+    private const string MsgUpdateOverlayTabContent = "Tier1UpdateOverlayTabContent";
+    private const string MsgUnregisterOverlayTab = "Tier1UnregisterOverlayTab";
+    private const string MsgOverlayWidgetEvent = "Tier1OverlayWidgetEvent";
+    private const string MsgSetOverlayVisible = "Tier1SetOverlayVisible";
+    private const string MsgQueryOverlayState = "Tier1QueryOverlayState";
+    private const string MsgOverlayStateResponse = "Tier1OverlayStateResponse";
+    private const string MsgCaptureScreenshot = "Tier1CaptureScreenshot";
+    private const string MsgCaptureScreenshotResponse = "Tier1CaptureScreenshotResponse";
+    private const string MsgQueryRecentLogs = "Tier1QueryRecentLogs";
+    private const string MsgRecentLogsResponse = "Tier1RecentLogsResponse";
+    private const string MsgInvokeControlAction = "Tier1InvokeControlAction";
+    private const string MsgInvokeControlActionResponse = "Tier1InvokeControlActionResponse";
+
+    // LECE 1.6.0 — Phase 5 Gaps (Clipboard, Chat, Files, Scripts, UI, Stats, Audio, Toasts)
+    private const string MsgGetClipboardText = "Tier1GetClipboardText";
+    private const string MsgClipboardTextResponse = "Tier1ClipboardTextResponse";
+    private const string MsgSetClipboardText = "Tier1SetClipboardText";
+    private const string MsgSendChatLine = "Tier1SendChatLine";
+    private const string MsgRegisterChatFilter = "Tier1RegisterChatFilter";
+    private const string MsgRemoveChatFilter = "Tier1RemoveChatFilter";
+    private const string MsgChatMessageMatched = "Tier1ChatMessageMatched";
+    private const string MsgRegisterVirtualTextFile = "Tier1RegisterVirtualTextFile";
+    private const string MsgRemoveVirtualFile = "Tier1RemoveVirtualFile";
+    private const string MsgReadStockGameFile = "Tier1ReadStockGameFile";
+    private const string MsgReadStockGameFileResponse = "Tier1ReadStockGameFileResponse";
+    private const string MsgInvalidateAsset = "Tier1InvalidateAsset";
+    private const string MsgInvokeGealFunction = "Tier1InvokeGealFunction";
+    private const string MsgInvokeGealFunctionResponse = "Tier1InvokeGealFunctionResponse";
+    private const string MsgQueryGealBuiltins = "Tier1QueryGealBuiltins";
+    private const string MsgGealBuiltinsResponse = "Tier1GealBuiltinsResponse";
+    private const string MsgCreateControl = "Tier1CreateControl";
+    private const string MsgSetControlPosition = "Tier1SetControlPosition";
+    private const string MsgSetControlSize = "Tier1SetControlSize";
+    private const string MsgSetControlEnabled = "Tier1SetControlEnabled";
+    private const string MsgDestroyControl = "Tier1DestroyControl";
+    private const string MsgAddComboBoxItem = "Tier1AddComboBoxItem";
+    private const string MsgAddTab = "Tier1AddTab";
+    private const string MsgClearTabs = "Tier1ClearTabs";
+    private const string MsgSetLocalStat = "Tier1SetLocalStat";
+    private const string MsgSetAudioChannelVolume = "Tier1SetAudioChannelVolume";
+    private const string MsgQueryAudioChannelPlaying = "Tier1QueryAudioChannelPlaying";
+    private const string MsgAudioChannelPlayingResponse = "Tier1AudioChannelPlayingResponse";
+    private const string MsgShowToastWithId = "Tier1ShowToastWithId";
+    private const string MsgShowToastWithIdResponse = "Tier1ShowToastWithIdResponse";
+    private const string MsgDismissToast = "Tier1DismissToast";
+    private const string MsgClearToasts = "Tier1ClearToasts";
+
+    private sealed class ServerOverlayTabState
+    {
+        public required string TabId { get; init; }
+        public IDisposable? Registration { get; set; }
+        public IReadOnlyList<ServerOverlayElementDto> Elements { get; set; } = [];
+        public Dictionary<string, bool> BoolStates { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> IntStates { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, float> FloatStates { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> StringStates { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Lock Gate { get; } = new();
+    }
+
     private sealed class GridKeyComparer : IEqualityComparer<(string WindowId, string GridPath)>
     {
         public static readonly GridKeyComparer Instance = new();
@@ -138,11 +200,24 @@ public sealed class ServerBridgeTier1Handler : IDisposable
     private readonly StashAffinityService? _stashAffinity;
     private readonly AudioService? _audio;
     private readonly StackExtensionService? _stackExtension;
+    private readonly OverlayService? _overlay;
+    private readonly ClipboardService? _clipboard;
+    private readonly ChatService? _chat;
+    private readonly FileOverlayService? _files;
+    private readonly ScriptService? _scripts;
+    private readonly InventoryService? _inventory;
+    private readonly BuffsService? _buffs;
+    private readonly PlayerService? _player;
+    private readonly TerrainService? _terrain;
+    private readonly PassiveTreeService? _passiveTree;
     private readonly Action<string, string, string>? _log;
     private readonly Dictionary<(ScreenSlot Slot, string Id), ISlotAttachment> _slotButtons = new(SlotButtonKeyComparer.Instance);
     private readonly Dictionary<string, IDisposable> _hotkeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IDisposable> _tooltipRules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IDisposable> _affinityRoutes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ServerOverlayTabState> _overlayTabs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IDisposable> _chatFilters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IDisposable> _virtualFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(string WindowId, string GridPath), IUiItemGrid> _ownedGrids = new(GridKeyComparer.Instance);
     private readonly Dictionary<(string WindowId, string GridPath), Action> _gridClickSubs = new(GridKeyComparer.Instance);
     private readonly HashSet<int> _ownedAudioChannels = [];
@@ -301,6 +376,121 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         AudioService? audio,
         StackExtensionService? stackExtension,
         Action<string, string, string>? log = null)
+        : this(
+            systemChannel,
+            scheduler,
+            screens,
+            input,
+            hover,
+            toasts,
+            world,
+            stats,
+            lifecycle,
+            itemFilter,
+            camera,
+            ui,
+            tooltips,
+            stashAffinity,
+            audio,
+            stackExtension,
+            overlay: null,
+            clipboard: null,
+            chat: null,
+            files: null,
+            scripts: null,
+            inventory: null,
+            buffs: null,
+            player: null,
+            terrain: null,
+            passiveTree: null,
+            log: log)
+    {
+    }
+
+    /// <summary>Creates and wires a new <see cref="ServerBridgeTier1Handler"/> onto <paramref name="systemChannel"/> with full 1.6.0 Stage 1 services.</summary>
+    public ServerBridgeTier1Handler(
+        INetChannel systemChannel,
+        IModScheduler scheduler,
+        ScreensService screens,
+        InputService input,
+        HoverService hover,
+        ToastService toasts,
+        WorldService? world,
+        StatsService? stats,
+        GameLifecycle? lifecycle,
+        ItemFilterService? itemFilter,
+        CameraService? camera,
+        UiService? ui,
+        TooltipService? tooltips,
+        StashAffinityService? stashAffinity,
+        AudioService? audio,
+        StackExtensionService? stackExtension,
+        OverlayService? overlay,
+        ClipboardService? clipboard,
+        ChatService? chat,
+        FileOverlayService? files,
+        ScriptService? scripts,
+        Action<string, string, string>? log = null)
+        : this(
+            systemChannel,
+            scheduler,
+            screens,
+            input,
+            hover,
+            toasts,
+            world,
+            stats,
+            lifecycle,
+            itemFilter,
+            camera,
+            ui,
+            tooltips,
+            stashAffinity,
+            audio,
+            stackExtension,
+            overlay,
+            clipboard,
+            chat,
+            files,
+            scripts,
+            inventory: null,
+            buffs: null,
+            player: null,
+            terrain: null,
+            passiveTree: null,
+            log: log)
+    {
+    }
+
+    /// <summary>Creates and wires a new <see cref="ServerBridgeTier1Handler"/> onto <paramref name="systemChannel"/> with full 1.6.0 Stage 1 + Stage 2 services.</summary>
+    public ServerBridgeTier1Handler(
+        INetChannel systemChannel,
+        IModScheduler scheduler,
+        ScreensService screens,
+        InputService input,
+        HoverService hover,
+        ToastService toasts,
+        WorldService? world,
+        StatsService? stats,
+        GameLifecycle? lifecycle,
+        ItemFilterService? itemFilter,
+        CameraService? camera,
+        UiService? ui,
+        TooltipService? tooltips,
+        StashAffinityService? stashAffinity,
+        AudioService? audio,
+        StackExtensionService? stackExtension,
+        OverlayService? overlay,
+        ClipboardService? clipboard,
+        ChatService? chat,
+        FileOverlayService? files,
+        ScriptService? scripts,
+        InventoryService? inventory,
+        BuffsService? buffs,
+        PlayerService? player,
+        TerrainService? terrain,
+        PassiveTreeService? passiveTree,
+        Action<string, string, string>? log = null)
     {
         _systemChannel = systemChannel ?? throw new ArgumentNullException(nameof(systemChannel));
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
@@ -318,6 +508,16 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         _stashAffinity = stashAffinity;
         _audio = audio;
         _stackExtension = stackExtension;
+        _overlay = overlay;
+        _clipboard = clipboard;
+        _chat = chat;
+        _files = files;
+        _scripts = scripts;
+        _inventory = inventory;
+        _buffs = buffs;
+        _player = player;
+        _terrain = terrain;
+        _passiveTree = passiveTree;
         _log = log;
 
         // Phase 1 (0.3.0)
@@ -376,6 +576,45 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         _channelSubs.Add(_systemChannel.On<QueryEntityLifePoolsDto>(HandleQueryEntityLifePools, MsgQueryEntityLifePools));
         _channelSubs.Add(_systemChannel.On<QueryPlayerQuestFlagDto>(HandleQueryPlayerQuestFlag, MsgQueryPlayerQuestFlag));
         _channelSubs.Add(_systemChannel.On<QueryPlayerQuestFlagsDto>(HandleQueryPlayerQuestFlags, MsgQueryPlayerQuestFlags));
+
+        // LECE 1.6.0 — Overlay
+        _channelSubs.Add(_systemChannel.On<RegisterOverlayTabDto>(HandleRegisterOverlayTab, MsgRegisterOverlayTab));
+        _channelSubs.Add(_systemChannel.On<UpdateOverlayTabContentDto>(HandleUpdateOverlayTabContent, MsgUpdateOverlayTabContent));
+        _channelSubs.Add(_systemChannel.On<UnregisterOverlayTabDto>(HandleUnregisterOverlayTab, MsgUnregisterOverlayTab));
+        _channelSubs.Add(_systemChannel.On<SetOverlayVisibleDto>(HandleSetOverlayVisible, MsgSetOverlayVisible));
+        _channelSubs.Add(_systemChannel.On<QueryOverlayStateDto>(HandleQueryOverlayState, MsgQueryOverlayState));
+        _channelSubs.Add(_systemChannel.On<CaptureScreenshotDto>(HandleCaptureScreenshot, MsgCaptureScreenshot));
+        _channelSubs.Add(_systemChannel.On<QueryRecentLogsDto>(HandleQueryRecentLogs, MsgQueryRecentLogs));
+        _channelSubs.Add(_systemChannel.On<InvokeControlActionDto>(HandleInvokeControlAction, MsgInvokeControlAction));
+
+        // LECE 1.6.0 — Phase 5 Gaps (Clipboard, Chat, Files, Scripts, UI, Stats, Audio, Toasts)
+        _channelSubs.Add(_systemChannel.On<GetClipboardTextDto>(HandleGetClipboardText, MsgGetClipboardText));
+        _channelSubs.Add(_systemChannel.On<SetClipboardTextDto>(HandleSetClipboardText, MsgSetClipboardText));
+        _channelSubs.Add(_systemChannel.On<SendChatLineDto>(HandleSendChatLine, MsgSendChatLine));
+        _channelSubs.Add(_systemChannel.On<RegisterChatFilterDto>(HandleRegisterChatFilter, MsgRegisterChatFilter));
+        _channelSubs.Add(_systemChannel.On<RemoveChatFilterDto>(HandleRemoveChatFilter, MsgRemoveChatFilter));
+        _channelSubs.Add(_systemChannel.On<RegisterVirtualTextFileDto>(HandleRegisterVirtualTextFile, MsgRegisterVirtualTextFile));
+        _channelSubs.Add(_systemChannel.On<RemoveVirtualFileDto>(HandleRemoveVirtualFile, MsgRemoveVirtualFile));
+        _channelSubs.Add(_systemChannel.On<ReadStockGameFileDto>(HandleReadStockGameFile, MsgReadStockGameFile));
+        _channelSubs.Add(_systemChannel.On<InvalidateAssetDto>(HandleInvalidateAsset, MsgInvalidateAsset));
+        _channelSubs.Add(_systemChannel.On<InvokeGealFunctionDto>(HandleInvokeGealFunction, MsgInvokeGealFunction));
+        _channelSubs.Add(_systemChannel.On<QueryGealBuiltinsDto>(HandleQueryGealBuiltins, MsgQueryGealBuiltins));
+        _channelSubs.Add(_systemChannel.On<CreateControlDto>(HandleCreateControl, MsgCreateControl));
+        _channelSubs.Add(_systemChannel.On<SetControlPositionDto>(HandleSetControlPosition, MsgSetControlPosition));
+        _channelSubs.Add(_systemChannel.On<SetControlSizeDto>(HandleSetControlSize, MsgSetControlSize));
+        _channelSubs.Add(_systemChannel.On<SetControlEnabledDto>(HandleSetControlEnabled, MsgSetControlEnabled));
+        _channelSubs.Add(_systemChannel.On<DestroyControlDto>(HandleDestroyControl, MsgDestroyControl));
+        _channelSubs.Add(_systemChannel.On<AddComboBoxItemDto>(HandleAddComboBoxItem, MsgAddComboBoxItem));
+        _channelSubs.Add(_systemChannel.On<AddTabDto>(HandleAddTab, MsgAddTab));
+        _channelSubs.Add(_systemChannel.On<ClearTabsDto>(HandleClearTabs, MsgClearTabs));
+        _channelSubs.Add(_systemChannel.On<SetLocalStatDto>(HandleSetLocalStat, MsgSetLocalStat));
+        _channelSubs.Add(_systemChannel.On<SetAudioChannelVolumeDto>(HandleSetAudioChannelVolume, MsgSetAudioChannelVolume));
+        _channelSubs.Add(_systemChannel.On<QueryAudioChannelPlayingDto>(HandleQueryAudioChannelPlaying, MsgQueryAudioChannelPlaying));
+        _channelSubs.Add(_systemChannel.On<ShowToastWithIdDto>(HandleShowToastWithId, MsgShowToastWithId));
+        _channelSubs.Add(_systemChannel.On<DismissToastDto>(HandleDismissToast, MsgDismissToast));
+        _channelSubs.Add(_systemChannel.On<ClearToastsDto>(HandleClearToasts, MsgClearToasts));
+
+        RegisterGameState160Handlers();
 
         if (_ui is not null)
         {
@@ -2006,6 +2245,1166 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         });
     }
 
+    // -------------------------------------------------------------------------
+    // LECE 1.6.0 — Overlay & Phase 5 Gap Handlers
+    // -------------------------------------------------------------------------
+
+    private void HandleRegisterOverlayTab(RegisterOverlayTabDto cmd)
+    {
+        if (_overlay is null || string.IsNullOrWhiteSpace(cmd.Id) || string.IsNullOrWhiteSpace(cmd.Label))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            string tabId = cmd.Id.Trim();
+            ServerOverlayTabState? existing;
+            lock (_gate)
+            {
+                _overlayTabs.Remove(tabId, out existing);
+            }
+
+            existing?.Registration?.Dispose();
+
+            var state = new ServerOverlayTabState
+            {
+                TabId = tabId,
+                Elements = cmd.Elements ?? [],
+            };
+            SeedElementStates(state, state.Elements);
+
+            var desc = new OverlayTabDescriptor(
+                Id: tabId,
+                Label: cmd.Label.Trim(),
+                Group: string.IsNullOrWhiteSpace(cmd.Group) ? "SERVER" : cmd.Group.Trim(),
+                Order: cmd.Order,
+                Summary: cmd.Summary,
+                OwnerModId: ServerBridgeModOwner);
+
+            IDisposable reg = _overlay.RegisterTab(desc, ui => DrawServerOverlayTab(ui, state));
+            state.Registration = reg;
+
+            bool disposeImmediately = false;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    disposeImmediately = true;
+                }
+                else
+                {
+                    _overlayTabs[tabId] = state;
+                }
+            }
+
+            if (disposeImmediately)
+            {
+                reg.Dispose();
+            }
+        });
+    }
+
+    private void HandleUpdateOverlayTabContent(UpdateOverlayTabContentDto cmd)
+    {
+        if (_overlay is null || string.IsNullOrWhiteSpace(cmd.TabId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            ServerOverlayTabState? state;
+            lock (_gate)
+            {
+                _overlayTabs.TryGetValue(cmd.TabId.Trim(), out state);
+            }
+
+            if (state is null)
+            {
+                return;
+            }
+
+            IReadOnlyList<ServerOverlayElementDto> elements = cmd.Elements ?? [];
+            lock (state.Gate)
+            {
+                state.Elements = elements;
+                SeedElementStates(state, elements);
+            }
+        });
+    }
+
+    private void HandleUnregisterOverlayTab(UnregisterOverlayTabDto cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd.TabId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            ServerOverlayTabState? existing;
+            lock (_gate)
+            {
+                _overlayTabs.Remove(cmd.TabId.Trim(), out existing);
+            }
+
+            existing?.Registration?.Dispose();
+        });
+    }
+
+    private void HandleSetOverlayVisible(SetOverlayVisibleDto cmd)
+    {
+        if (_overlay is null)
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed())
+            {
+                _overlay.IsVisible = cmd.Visible;
+            }
+        });
+    }
+
+    private void HandleQueryOverlayState(QueryOverlayStateDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            OverlayState state = _overlay?.GetState() ?? OverlayState.Empty;
+            _systemChannel.Send(new OverlayStateResponseDto(req.RequestId, state), MsgOverlayStateResponse);
+        });
+    }
+
+    private void HandleCaptureScreenshot(CaptureScreenshotDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        if (_overlay is null)
+        {
+            _systemChannel.Send(new CaptureScreenshotResponseDto(req.RequestId, false, null, "Overlay service unavailable."), MsgCaptureScreenshotResponse);
+            return;
+        }
+
+        int timeoutMs = req.TimeoutMs > 0 ? req.TimeoutMs : 3000;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                byte[]? png = await _overlay.CaptureScreenshotPngAsync(req.IncludeOverlay, timeoutMs).ConfigureAwait(false);
+                if (!IsDisposed())
+                {
+                    _systemChannel.Send(
+                        new CaptureScreenshotResponseDto(req.RequestId, png is { Length: > 0 }, png, png is { Length: > 0 } ? null : "Screenshot capture returned empty image."),
+                        MsgCaptureScreenshotResponse);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed())
+                {
+                    _systemChannel.Send(
+                        new CaptureScreenshotResponseDto(req.RequestId, false, null, ex.Message),
+                        MsgCaptureScreenshotResponse);
+                }
+            }
+        });
+    }
+
+    private void HandleQueryRecentLogs(QueryRecentLogsDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            IReadOnlyList<OverlayLogEntry> entries = _overlay?.GetRecentLogs(req.MaxCount > 0 ? req.MaxCount : 500) ?? [];
+            _systemChannel.Send(new RecentLogsResponseDto(req.RequestId, entries), MsgRecentLogsResponse);
+        });
+    }
+
+    private void HandleInvokeControlAction(InvokeControlActionDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            if (_overlay is null || string.IsNullOrWhiteSpace(req.ActionName))
+            {
+                _systemChannel.Send(new InvokeControlActionResponseDto(req.RequestId, false, "{}", "Overlay control action unavailable."), MsgInvokeControlActionResponse);
+                return;
+            }
+
+            try
+            {
+                bool found = _overlay.TryInvokeControlAction(req.ActionName, req.RequestJson, out string responseJson);
+                _systemChannel.Send(
+                    new InvokeControlActionResponseDto(req.RequestId, found, responseJson ?? "{}", found ? null : $"Control action '{req.ActionName}' not found."),
+                    MsgInvokeControlActionResponse);
+            }
+            catch (Exception ex)
+            {
+                _systemChannel.Send(
+                    new InvokeControlActionResponseDto(req.RequestId, true, "{}", ex.Message),
+                    MsgInvokeControlActionResponse);
+            }
+        });
+    }
+
+    private static void SeedElementStates(ServerOverlayTabState state, IReadOnlyList<ServerOverlayElementDto> elements)
+    {
+        foreach (ServerOverlayElementDto el in elements)
+        {
+            if (!string.IsNullOrWhiteSpace(el.Id))
+            {
+                string id = el.Id.Trim();
+                switch (el.Kind)
+                {
+                    case 13: // Checkbox
+                        state.BoolStates[id] = el.BoolValue;
+                        break;
+                    case 14: // SliderFloat
+                        state.FloatStates[id] = el.FloatValue;
+                        break;
+                    case 15: // SliderInt
+                    case 17: // Combo
+                        state.IntStates[id] = el.IntValue;
+                        break;
+                    case 16: // InputText
+                        state.StringStates[id] = el.Text ?? string.Empty;
+                        break;
+                }
+            }
+
+            if (el.Children is { Count: > 0 })
+            {
+                SeedElementStates(state, el.Children);
+            }
+        }
+    }
+
+    private void DrawServerOverlayTab(IOverlayDraw ui, ServerOverlayTabState state)
+    {
+        IReadOnlyList<ServerOverlayElementDto> snapshot;
+        lock (state.Gate)
+        {
+            snapshot = state.Elements;
+        }
+
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            DrawServerOverlayElement(ui, state, snapshot[i], i);
+        }
+    }
+
+    private void DrawServerOverlayElement(IOverlayDraw ui, ServerOverlayTabState state, ServerOverlayElementDto el, int index)
+    {
+        string elId = string.IsNullOrWhiteSpace(el.Id) ? $"el_{index}" : el.Id.Trim();
+        string label = string.IsNullOrWhiteSpace(el.Label) ? (el.Text ?? elId) : el.Label;
+        string widgetLabel = $"{label}##{elId}";
+
+        switch (el.Kind)
+        {
+            case 0: // Text
+                ui.Text(el.Text ?? string.Empty);
+                break;
+            case 1: // TextColored
+                ui.TextColored(el.ColorAbgr ?? OverlayColors.Text, el.Text ?? string.Empty);
+                break;
+            case 2: // TextWrapped
+                ui.TextWrapped(el.Text ?? string.Empty, el.ColorAbgr);
+                break;
+            case 3: // TextDisabled
+                ui.TextDisabled(el.Text ?? string.Empty);
+                break;
+            case 4: // BulletText
+                ui.BulletText(el.Text ?? string.Empty);
+                break;
+            case 5: // Separator
+                ui.Separator();
+                break;
+            case 6: // SeparatorText
+                ui.SeparatorText(el.Label ?? el.Text ?? string.Empty);
+                break;
+            case 7: // Spacing
+                ui.Spacing();
+                break;
+            case 8: // SameLine
+                ui.SameLine(el.Width, el.Height > 0f ? el.Height : -1f);
+                break;
+            case 9: // ProgressBar
+                ui.ProgressBar(el.FloatValue, el.Width != 0f ? el.Width : -1f, el.Height, el.Text);
+                break;
+            case 10: // BadgeChip
+                ui.BadgeChip(el.Label ?? el.Text ?? string.Empty, el.BackgroundAbgr ?? OverlayColors.ChipBg, el.ColorAbgr ?? OverlayColors.Text);
+                break;
+            case 11: // Button
+                if (ui.Button(widgetLabel, el.Width, el.Height))
+                {
+                    EmitOverlayWidgetEvent(state.TabId, elId, "Clicked");
+                }
+                break;
+            case 12: // SmallButton
+                if (ui.SmallButton(widgetLabel))
+                {
+                    EmitOverlayWidgetEvent(state.TabId, elId, "Clicked");
+                }
+                break;
+            case 13: // Checkbox
+            {
+                bool val;
+                lock (state.Gate) { val = state.BoolStates.TryGetValue(elId, out bool cur) ? cur : el.BoolValue; }
+                if (ui.Checkbox(widgetLabel, ref val))
+                {
+                    lock (state.Gate) { state.BoolStates[elId] = val; }
+                    EmitOverlayWidgetEvent(state.TabId, elId, "Changed", boolValue: val);
+                }
+                break;
+            }
+            case 14: // SliderFloat
+            {
+                float val;
+                lock (state.Gate) { val = state.FloatStates.TryGetValue(elId, out float cur) ? cur : el.FloatValue; }
+                float max = el.MaxFloat > el.MinFloat ? el.MaxFloat : el.MinFloat + 1f;
+                if (ui.SliderFloat(widgetLabel, ref val, el.MinFloat, max))
+                {
+                    lock (state.Gate) { state.FloatStates[elId] = val; }
+                    EmitOverlayWidgetEvent(state.TabId, elId, "Changed", floatValue: val);
+                }
+                break;
+            }
+            case 15: // SliderInt
+            {
+                int val;
+                lock (state.Gate) { val = state.IntStates.TryGetValue(elId, out int cur) ? cur : el.IntValue; }
+                int max = el.MaxInt > el.MinInt ? el.MaxInt : el.MinInt + 1;
+                if (ui.SliderInt(widgetLabel, ref val, el.MinInt, max))
+                {
+                    lock (state.Gate) { state.IntStates[elId] = val; }
+                    EmitOverlayWidgetEvent(state.TabId, elId, "Changed", intValue: val);
+                }
+                break;
+            }
+            case 16: // InputText
+            {
+                string val;
+                lock (state.Gate) { val = state.StringStates.TryGetValue(elId, out string? cur) ? cur : (el.Text ?? string.Empty); }
+                string? hint = el.Items is { Count: > 0 } ? el.Items[0] : null;
+                OverlayInputTextResult res = ui.InputText(widgetLabel, ref val, hint);
+                if (res.Submitted || res.Changed)
+                {
+                    lock (state.Gate) { state.StringStates[elId] = val; }
+                    EmitOverlayWidgetEvent(state.TabId, elId, res.Submitted ? "Submitted" : "Changed", stringValue: val);
+                }
+                break;
+            }
+            case 17: // Combo
+            {
+                IReadOnlyList<string> items = el.Items ?? [];
+                int idx;
+                lock (state.Gate) { idx = state.IntStates.TryGetValue(elId, out int cur) ? cur : el.IntValue; }
+                if (items.Count > 0 && ui.Combo(widgetLabel, ref idx, items))
+                {
+                    lock (state.Gate) { state.IntStates[elId] = idx; }
+                    string? selectedStr = idx >= 0 && idx < items.Count ? items[idx] : null;
+                    EmitOverlayWidgetEvent(state.TabId, elId, "Selected", intValue: idx, stringValue: selectedStr);
+                }
+                break;
+            }
+            case 18: // Selectable
+                if (ui.Selectable(widgetLabel, el.BoolValue, OverlaySelectableFlags.None, el.Width, el.Height))
+                {
+                    EmitOverlayWidgetEvent(state.TabId, elId, "Selected", boolValue: !el.BoolValue);
+                }
+                break;
+            case 19: // CollapsingHeader
+                if (ui.BeginCollapsingHeader(widgetLabel, el.BoolValue ? OverlayTreeNodeFlags.DefaultOpen : OverlayTreeNodeFlags.None))
+                {
+                    if (el.Children is { Count: > 0 })
+                    {
+                        for (int c = 0; c < el.Children.Count; c++)
+                        {
+                            DrawServerOverlayElement(ui, state, el.Children[c], c);
+                        }
+                    }
+                }
+                ui.EndCollapsingHeader();
+                break;
+            case 20: // Group
+                ui.BeginGroup();
+                if (el.Children is { Count: > 0 })
+                {
+                    for (int c = 0; c < el.Children.Count; c++)
+                    {
+                        DrawServerOverlayElement(ui, state, el.Children[c], c);
+                    }
+                }
+                ui.EndGroup();
+                break;
+            case 21: // Table
+                if (el.Table is { Columns.Count: > 0 } tbl)
+                {
+                    ui.BeginTable(string.IsNullOrWhiteSpace(tbl.Id) ? elId : tbl.Id, tbl.Columns.Count, tbl.Flags);
+                    foreach (string col in tbl.Columns)
+                    {
+                        ui.TableSetupColumn(col ?? string.Empty);
+                    }
+                    ui.TableHeadersRow();
+                    if (tbl.Rows is not null)
+                    {
+                        foreach (string[] row in tbl.Rows)
+                        {
+                            ui.TableNextRow();
+                            for (int colIdx = 0; colIdx < tbl.Columns.Count; colIdx++)
+                            {
+                                ui.TableNextColumn();
+                                ui.Text(row is not null && colIdx < row.Length ? (row[colIdx] ?? string.Empty) : string.Empty);
+                            }
+                        }
+                    }
+                    ui.EndTable();
+                }
+                break;
+            case 22: // Plot
+                if (el.Plot is { } plot)
+                {
+                    ui.BeginPlot(
+                        plot.Title ?? elId,
+                        plot.Width != 0f ? plot.Width : -1f,
+                        plot.Height > 0f ? plot.Height : 160f,
+                        plot.XLabel,
+                        plot.YLabel,
+                        plot.AutoFit,
+                        plot.YMin,
+                        plot.YMax);
+                    if (plot.Series is not null)
+                    {
+                        foreach (ServerOverlayPlotSeriesDto series in plot.Series)
+                        {
+                            string sLabel = series.Label ?? "Series";
+                            uint sColor = series.ColorAbgr != 0 ? series.ColorAbgr : OverlayColors.Accent;
+                            if (series.Kind == 3)
+                            {
+                                ui.PlotHorizontalLine(sLabel, series.YValue, sColor);
+                            }
+                            else if (series.Xs is { Length: > 0 } && series.Ys is { Length: > 0 })
+                            {
+                                int len = Math.Min(series.Xs.Length, series.Ys.Length);
+                                ui.PlotLineXY(sLabel, series.Xs.AsSpan(0, len), series.Ys.AsSpan(0, len), sColor);
+                            }
+                            else if (series.Values is { Length: > 0 })
+                            {
+                                ui.PlotLine(sLabel, series.Values, sColor, series.Shaded, series.XStart, series.XStep != 0f ? series.XStep : 1f);
+                            }
+                        }
+                    }
+                    ui.EndPlot();
+                }
+                break;
+            case 23: // Canvas
+                if (el.Canvas is { } canvas)
+                {
+                    ui.BeginCanvas(
+                        string.IsNullOrWhiteSpace(canvas.Id) ? elId : canvas.Id,
+                        canvas.Width > 0f ? canvas.Width : 320f,
+                        canvas.Height > 0f ? canvas.Height : 200f,
+                        canvas.BackgroundAbgr != 0 ? canvas.BackgroundAbgr : OverlayColors.CanvasBg);
+                    if (canvas.Primitives is not null)
+                    {
+                        foreach (ServerOverlayDrawPrimitiveDto p in canvas.Primitives)
+                        {
+                            uint c = p.ColorAbgr != 0 ? p.ColorAbgr : OverlayColors.Text;
+                            float thick = p.Thickness > 0f ? p.Thickness : 1f;
+                            switch (p.Kind)
+                            {
+                                case 0: // Line
+                                    ui.CanvasLine(p.X0, p.Y0, p.X1, p.Y1, c, thick);
+                                    break;
+                                case 1: // Rect
+                                    ui.CanvasRect(p.X0, p.Y0, p.X1, p.Y1, c, p.Filled, thick);
+                                    break;
+                                case 2: // Circle
+                                    ui.CanvasCircle(p.X0, p.Y0, p.Radius, c, p.Filled, thick);
+                                    break;
+                                case 3: // Triangle
+                                    ui.CanvasTriangle(p.X0, p.Y0, p.X1, p.Y1, p.X2, p.Y2, c, p.Filled);
+                                    break;
+                                case 4: // Text
+                                    ui.CanvasText(p.X0, p.Y0, c, p.Text ?? string.Empty);
+                                    break;
+                                case 5: // Polyline
+                                    if (p.Points is { Count: >= 2 })
+                                    {
+                                        for (int k = 1; k < p.Points.Count; k++)
+                                        {
+                                            ui.CanvasLine(p.Points[k - 1].X, p.Points[k - 1].Y, p.Points[k].X, p.Points[k].Y, c, thick);
+                                        }
+                                    }
+                                    break;
+                            }
+                        }
+                    }
+                    ui.EndCanvas();
+                }
+                break;
+        }
+    }
+
+    private void EmitOverlayWidgetEvent(
+        string tabId,
+        string elementId,
+        string eventKind,
+        bool? boolValue = null,
+        int? intValue = null,
+        float? floatValue = null,
+        string? stringValue = null)
+    {
+        if (!IsDisposed())
+        {
+            _systemChannel.Send(
+                new OverlayWidgetEventDto(tabId, elementId, eventKind, boolValue, intValue, floatValue, stringValue),
+                MsgOverlayWidgetEvent);
+        }
+    }
+
+    private void HandleGetClipboardText(GetClipboardTextDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            string? text = _clipboard?.GetText();
+            _systemChannel.Send(new ClipboardTextResponseDto(req.RequestId, text), MsgClipboardTextResponse);
+        });
+    }
+
+    private void HandleSetClipboardText(SetClipboardTextDto cmd)
+    {
+        if (_clipboard is null)
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed())
+            {
+                _clipboard.SetText(cmd.Text ?? string.Empty);
+            }
+        });
+    }
+
+    private void HandleSendChatLine(SendChatLineDto cmd)
+    {
+        if (_chat is null || string.IsNullOrWhiteSpace(cmd.Text))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed())
+            {
+                _chat.SendLine(cmd.Text);
+            }
+        });
+    }
+
+    private void HandleRegisterChatFilter(RegisterChatFilterDto cmd)
+    {
+        if (_chat is null || string.IsNullOrWhiteSpace(cmd.Id))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            string id = cmd.Id.Trim();
+            IDisposable? existing;
+            lock (_gate)
+            {
+                _chatFilters.Remove(id, out existing);
+            }
+
+            existing?.Dispose();
+
+            StringComparison cmp = cmd.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            Regex? regex = null;
+            if (!string.IsNullOrWhiteSpace(cmd.RegexPattern))
+            {
+                try
+                {
+                    RegexOptions opts = RegexOptions.CultureInvariant | (cmd.IgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+                    regex = new Regex(cmd.RegexPattern, opts, TimeSpan.FromMilliseconds(100));
+                }
+                catch (ArgumentException ex)
+                {
+                    _log?.Invoke("WARN", ServerBridgeModOwner, $"Invalid regex in chat filter '{id}': {ex.Message}");
+                    return;
+                }
+            }
+
+            IDisposable reg = _chat.RegisterInterceptor((sender, text) =>
+            {
+                if (!string.IsNullOrEmpty(cmd.SenderContains) &&
+                    (sender is null || !sender.Contains(cmd.SenderContains, cmp)))
+                {
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(cmd.TextContains) &&
+                    (text is null || !text.Contains(cmd.TextContains, cmp)))
+                {
+                    return false;
+                }
+
+                if (regex is not null)
+                {
+                    try
+                    {
+                        if (!regex.IsMatch(text ?? string.Empty))
+                        {
+                            return false;
+                        }
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        return false;
+                    }
+                }
+
+                if (cmd.ForwardToServer && !IsDisposed())
+                {
+                    _systemChannel.Send(new ChatMessageMatchedDto(id, sender ?? string.Empty, text ?? string.Empty, cmd.Suppress), MsgChatMessageMatched);
+                }
+
+                return cmd.Suppress;
+            });
+
+            bool disposeImmediately = false;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    disposeImmediately = true;
+                }
+                else
+                {
+                    _chatFilters[id] = reg;
+                }
+            }
+
+            if (disposeImmediately)
+            {
+                reg.Dispose();
+            }
+        });
+    }
+
+    private void HandleRemoveChatFilter(RemoveChatFilterDto cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd.Id))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            IDisposable? existing;
+            lock (_gate)
+            {
+                _chatFilters.Remove(cmd.Id.Trim(), out existing);
+            }
+
+            existing?.Dispose();
+        });
+    }
+
+    private void HandleRegisterVirtualTextFile(RegisterVirtualTextFileDto cmd)
+    {
+        if (_files is null || string.IsNullOrWhiteSpace(cmd.VirtualPath))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            string key = ClientTextEncoding.NormalizeVirtualPath(cmd.VirtualPath);
+            IDisposable? existing;
+            lock (_gate)
+            {
+                _virtualFiles.Remove(key, out existing);
+            }
+
+            existing?.Dispose();
+
+            IDisposable reg = _files.RegisterVirtualTextFileForMod(ServerBridgeModOwner, key, cmd.Text ?? string.Empty, cmd.Priority);
+            bool disposeImmediately = false;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    disposeImmediately = true;
+                }
+                else
+                {
+                    _virtualFiles[key] = reg;
+                }
+            }
+
+            if (disposeImmediately)
+            {
+                reg.Dispose();
+            }
+        });
+    }
+
+    private void HandleRemoveVirtualFile(RemoveVirtualFileDto cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd.VirtualPath))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            string key = ClientTextEncoding.NormalizeVirtualPath(cmd.VirtualPath);
+            IDisposable? existing;
+            lock (_gate)
+            {
+                _virtualFiles.Remove(key, out existing);
+            }
+
+            existing?.Dispose();
+        });
+    }
+
+    private void HandleReadStockGameFile(ReadStockGameFileDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            string vp = req.VirtualPath ?? string.Empty;
+            byte[]? raw = _files?.ReadStockGameFile(vp);
+            if (raw is null)
+            {
+                _systemChannel.Send(new ReadStockGameFileResponseDto(req.RequestId, false, vp, null, null), MsgReadStockGameFileResponse);
+                return;
+            }
+
+            string? text = req.AsText ? ClientTextEncoding.DecodeText(raw) : null;
+            byte[]? bytesOut = req.AsText ? null : raw;
+            _systemChannel.Send(new ReadStockGameFileResponseDto(req.RequestId, true, vp, text, bytesOut), MsgReadStockGameFileResponse);
+        });
+    }
+
+    private void HandleInvalidateAsset(InvalidateAssetDto cmd)
+    {
+        if (_files is null || string.IsNullOrWhiteSpace(cmd.VirtualPath))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed())
+            {
+                _files.Invalidate(cmd.VirtualPath);
+            }
+        });
+    }
+
+    private void HandleInvokeGealFunction(InvokeGealFunctionDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            if (_scripts is null || string.IsNullOrWhiteSpace(req.FunctionName))
+            {
+                _systemChannel.Send(
+                    new InvokeGealFunctionResponseDto(req.RequestId, false, new GealValueDto(GealValueKind.Null), "Script service unavailable."),
+                    MsgInvokeGealFunctionResponse);
+                return;
+            }
+
+            GealValue[] args = req.Arguments is { Count: > 0 }
+                ? [.. req.Arguments.Select(MapToGealValue)]
+                : [];
+            GealInvocationResult res = req.IsEvent
+                ? _scripts.InvokeEvent(req.ObjectId, req.FunctionName, args)
+                : _scripts.InvokeFunction(req.ObjectId, req.FunctionName, args);
+
+            _systemChannel.Send(
+                new InvokeGealFunctionResponseDto(req.RequestId, res.Succeeded, MapFromGealValue(res.ReturnValue), res.Error),
+                MsgInvokeGealFunctionResponse);
+        });
+    }
+
+    private void HandleQueryGealBuiltins(QueryGealBuiltinsDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            IReadOnlyList<string> builtins = _scripts is not null ? [.. _scripts.GetRegisteredBuiltins()] : [];
+            _systemChannel.Send(new GealBuiltinsResponseDto(req.RequestId, builtins), MsgGealBuiltinsResponse);
+        });
+    }
+
+    private void HandleCreateControl(CreateControlDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            IUiControl? parent = FindUiControl(cmd.WindowId, cmd.ParentControlPath);
+            if (parent is null)
+            {
+                return;
+            }
+
+            IUiControl ctrl = _ui.CreateControl(parent, cmd.Kind, string.IsNullOrWhiteSpace(cmd.ControlId) ? null : cmd.ControlId.Trim());
+            if (!string.IsNullOrEmpty(cmd.InitialText))
+            {
+                ctrl.Text = cmd.InitialText;
+            }
+
+            if (!string.IsNullOrWhiteSpace(cmd.TexturePath) && ctrl is IPicture pic)
+            {
+                pic.SetTexture(cmd.TexturePath);
+            }
+        });
+    }
+
+    private void HandleSetControlPosition(SetControlPositionDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is { } ctrl)
+            {
+                ctrl.SetPosition(cmd.X, cmd.Y);
+            }
+        });
+    }
+
+    private void HandleSetControlSize(SetControlSizeDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is { } ctrl)
+            {
+                ctrl.SetSize(cmd.Width, cmd.Height);
+            }
+        });
+    }
+
+    private void HandleSetControlEnabled(SetControlEnabledDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is { } ctrl)
+            {
+                ctrl.IsEnabled = cmd.Enabled;
+            }
+        });
+    }
+
+    private void HandleDestroyControl(DestroyControlDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId) || string.IsNullOrWhiteSpace(cmd.ControlPath))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is { } ctrl)
+            {
+                ctrl.Destroy();
+            }
+        });
+    }
+
+    private void HandleAddComboBoxItem(AddComboBoxItemDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId) || string.IsNullOrWhiteSpace(cmd.ControlPath))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is IComboBox combo)
+            {
+                combo.AddItem(cmd.Text ?? string.Empty, cmd.Enabled, cmd.Tag);
+            }
+        });
+    }
+
+    private void HandleAddTab(AddTabDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId) || string.IsNullOrWhiteSpace(cmd.ControlPath))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is ITabContainer tabs)
+            {
+                tabs.AddTab(cmd.Title ?? string.Empty, cmd.IconPath, cmd.Hidden);
+            }
+        });
+    }
+
+    private void HandleClearTabs(ClearTabsDto cmd)
+    {
+        if (_ui is null || string.IsNullOrWhiteSpace(cmd.WindowId) || string.IsNullOrWhiteSpace(cmd.ControlPath))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is ITabContainer tabs)
+            {
+                tabs.ClearTabs();
+            }
+        });
+    }
+
+    private void HandleSetLocalStat(SetLocalStatDto cmd)
+    {
+        if (_stats is null)
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            if (cmd.StatId.HasValue)
+            {
+                _stats.SetLocalStat(cmd.EntityId, cmd.StatId.Value, cmd.Value);
+            }
+            else if (!string.IsNullOrWhiteSpace(cmd.StatKey))
+            {
+                _stats.SetLocalStat(cmd.StatKey, cmd.Value);
+            }
+        });
+    }
+
+    private void HandleSetAudioChannelVolume(SetAudioChannelVolumeDto cmd)
+    {
+        if (_audio is null || cmd.ChannelHandle <= 0)
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed())
+            {
+                _audio.SetChannelVolume(cmd.ChannelHandle, cmd.Volume);
+            }
+        });
+    }
+
+    private void HandleQueryAudioChannelPlaying(QueryAudioChannelPlayingDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            bool isPlaying = _audio is not null && req.ChannelHandle > 0 && _audio.IsChannelPlaying(req.ChannelHandle);
+            _systemChannel.Send(new AudioChannelPlayingResponseDto(req.RequestId, isPlaying), MsgAudioChannelPlayingResponse);
+        });
+    }
+
+    private void HandleShowToastWithId(ShowToastWithIdDto req)
+    {
+        if (string.IsNullOrWhiteSpace(req.RequestId))
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            TimeSpan? duration = req.DurationMs > 0 ? TimeSpan.FromMilliseconds(req.DurationMs) : null;
+            ulong toastId = _toasts.ShowForMod(ServerBridgeModOwner, req.Title ?? string.Empty, req.Message ?? string.Empty, req.Severity, duration);
+            _systemChannel.Send(new ShowToastWithIdResponseDto(req.RequestId, toastId), MsgShowToastWithIdResponse);
+        });
+    }
+
+    private void HandleDismissToast(DismissToastDto cmd)
+    {
+        if (cmd.ToastId == 0)
+        {
+            return;
+        }
+
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed())
+            {
+                _toasts.Dismiss(cmd.ToastId);
+            }
+        });
+    }
+
+    private void HandleClearToasts(ClearToastsDto _)
+    {
+        RunOnGameThreadGuarded(() =>
+        {
+            if (!IsDisposed())
+            {
+                _toasts.ClearForMod(ServerBridgeModOwner);
+            }
+        });
+    }
+
+    private static GealValue MapToGealValue(GealValueDto dto) => dto.Kind switch
+    {
+        GealValueKind.Integer => GealValue.FromInt(dto.IntValue),
+        GealValueKind.Float => GealValue.FromFloat(dto.FloatValue),
+        GealValueKind.Bool => GealValue.FromBool(dto.BoolValue),
+        GealValueKind.String => GealValue.FromString(dto.StringValue ?? string.Empty),
+        GealValueKind.ObjectId => GealValue.FromObjectId(dto.ObjectIdValue),
+        _ => GealValue.Null,
+    };
+
+    private static GealValueDto MapFromGealValue(GealValue val) => new(
+        val.Kind,
+        val.IntValue,
+        val.FloatValue,
+        val.BoolValue,
+        val.StringValue,
+        val.ObjectIdValue);
+
     private IUiControl? FindUiControl(string windowId, string? controlPath)
     {
         if (_ui is null)
@@ -2255,6 +3654,9 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         IDisposable[] hotkeys;
         IDisposable[] tooltipRules;
         IDisposable[] affinityRoutes;
+        ServerOverlayTabState[] overlayTabs;
+        IDisposable[] chatFilters;
+        IDisposable[] virtualFiles;
         Action[] gridClickDetaches;
         IUiItemGrid[] ownedGrids;
         int[] ownedAudioChannels;
@@ -2274,6 +3676,12 @@ public sealed class ServerBridgeTier1Handler : IDisposable
             _tooltipRules.Clear();
             affinityRoutes = [.. _affinityRoutes.Values];
             _affinityRoutes.Clear();
+            overlayTabs = [.. _overlayTabs.Values];
+            _overlayTabs.Clear();
+            chatFilters = [.. _chatFilters.Values];
+            _chatFilters.Clear();
+            virtualFiles = [.. _virtualFiles.Values];
+            _virtualFiles.Clear();
             gridClickDetaches = [.. _gridClickSubs.Values];
             _gridClickSubs.Clear();
             ownedGrids = [.. _ownedGrids.Values];
@@ -2329,6 +3737,8 @@ public sealed class ServerBridgeTier1Handler : IDisposable
             }
         }
 
+        ClearGameState160ResourcesCore();
+
         foreach (Action detach in gridClickDetaches)
         {
             try { detach(); }
@@ -2353,6 +3763,24 @@ public sealed class ServerBridgeTier1Handler : IDisposable
         foreach (IDisposable route in affinityRoutes)
         {
             try { route.Dispose(); }
+            catch { }
+        }
+
+        foreach (ServerOverlayTabState tab in overlayTabs)
+        {
+            try { tab.Registration?.Dispose(); }
+            catch { }
+        }
+
+        foreach (IDisposable filter in chatFilters)
+        {
+            try { filter.Dispose(); }
+            catch { }
+        }
+
+        foreach (IDisposable vf in virtualFiles)
+        {
+            try { vf.Dispose(); }
             catch { }
         }
 
@@ -2734,4 +4162,217 @@ public sealed class ServerBridgeTier1Handler : IDisposable
     private sealed record QueryPlayerQuestFlagsDto(string RequestId, bool IsLeagueFlag = false, uint EntityId = 0);
 
     private sealed record PlayerQuestFlagsResponseDto(string RequestId, IReadOnlyList<uint> FlagIds);
+
+    // LECE 1.6.0 Wire DTOs — Overlay
+
+    private sealed record ServerOverlayPointDto(float X, float Y);
+
+    private sealed record ServerOverlayTableDataDto(
+        string Id,
+        IReadOnlyList<string> Columns,
+        IReadOnlyList<string[]>? Rows = null,
+        OverlayTableFlags Flags = OverlayTableFlags.DataTable);
+
+    private sealed record ServerOverlayPlotSeriesDto(
+        int Kind,
+        string Label,
+        uint ColorAbgr = 0,
+        float[]? Values = null,
+        float[]? Xs = null,
+        float[]? Ys = null,
+        bool Shaded = false,
+        float XStart = 0f,
+        float XStep = 1f,
+        double YValue = 0.0);
+
+    private sealed record ServerOverlayPlotDataDto(
+        string Title,
+        IReadOnlyList<ServerOverlayPlotSeriesDto>? Series = null,
+        float Width = -1f,
+        float Height = 160f,
+        string? XLabel = null,
+        string? YLabel = null,
+        bool AutoFit = true,
+        double YMin = 0.0,
+        double YMax = 0.0);
+
+    private sealed record ServerOverlayDrawPrimitiveDto(
+        int Kind,
+        float X0 = 0f,
+        float Y0 = 0f,
+        float X1 = 0f,
+        float Y1 = 0f,
+        float X2 = 0f,
+        float Y2 = 0f,
+        float Radius = 0f,
+        uint ColorAbgr = 0,
+        bool Filled = false,
+        float Thickness = 1f,
+        string? Text = null,
+        IReadOnlyList<ServerOverlayPointDto>? Points = null);
+
+    private sealed record ServerOverlayCanvasDataDto(
+        string Id,
+        float Width = 320f,
+        float Height = 200f,
+        uint BackgroundAbgr = 0,
+        IReadOnlyList<ServerOverlayDrawPrimitiveDto>? Primitives = null);
+
+    private sealed record ServerOverlayElementDto(
+        int Kind,
+        string? Id = null,
+        string? Label = null,
+        string? Text = null,
+        uint? ColorAbgr = null,
+        uint? BackgroundAbgr = null,
+        float Width = 0f,
+        float Height = 0f,
+        bool BoolValue = false,
+        int IntValue = 0,
+        float FloatValue = 0f,
+        float MinFloat = 0f,
+        float MaxFloat = 1f,
+        int MinInt = 0,
+        int MaxInt = 100,
+        IReadOnlyList<string>? Items = null,
+        ServerOverlayTableDataDto? Table = null,
+        ServerOverlayPlotDataDto? Plot = null,
+        ServerOverlayCanvasDataDto? Canvas = null,
+        IReadOnlyList<ServerOverlayElementDto>? Children = null);
+
+    private sealed record RegisterOverlayTabDto(
+        string Id,
+        string Label,
+        string Group = "SERVER",
+        int Order = 100,
+        string? Summary = null,
+        IReadOnlyList<ServerOverlayElementDto>? Elements = null);
+
+    private sealed record UpdateOverlayTabContentDto(string TabId, IReadOnlyList<ServerOverlayElementDto>? Elements = null);
+
+    private sealed record UnregisterOverlayTabDto(string TabId);
+
+    private sealed record OverlayWidgetEventDto(
+        string TabId,
+        string ElementId,
+        string EventKind,
+        bool? BoolValue = null,
+        int? IntValue = null,
+        float? FloatValue = null,
+        string? StringValue = null);
+
+    private sealed record SetOverlayVisibleDto(bool Visible);
+
+    private sealed record QueryOverlayStateDto(string RequestId);
+
+    private sealed record OverlayStateResponseDto(string RequestId, OverlayState State);
+
+    private sealed record CaptureScreenshotDto(string RequestId, bool IncludeOverlay = true, int TimeoutMs = 3000);
+
+    private sealed record CaptureScreenshotResponseDto(string RequestId, bool Succeeded, byte[]? PngBytes = null, string? Error = null);
+
+    private sealed record QueryRecentLogsDto(string RequestId, int MaxCount = 500);
+
+    private sealed record RecentLogsResponseDto(string RequestId, IReadOnlyList<OverlayLogEntry> Entries);
+
+    private sealed record InvokeControlActionDto(string RequestId, string ActionName, string? RequestJson = null);
+
+    private sealed record InvokeControlActionResponseDto(string RequestId, bool Found, string ResponseJson, string? Error = null);
+
+    // LECE 1.6.0 Wire DTOs — Phase 5 Gaps
+
+    private sealed record GetClipboardTextDto(string RequestId);
+
+    private sealed record ClipboardTextResponseDto(string RequestId, string? Text);
+
+    private sealed record SetClipboardTextDto(string Text);
+
+    private sealed record SendChatLineDto(string Text);
+
+    private sealed record RegisterChatFilterDto(
+        string Id,
+        string? SenderContains = null,
+        string? TextContains = null,
+        string? RegexPattern = null,
+        bool Suppress = false,
+        bool ForwardToServer = true,
+        bool IgnoreCase = true);
+
+    private sealed record RemoveChatFilterDto(string Id);
+
+    private sealed record ChatMessageMatchedDto(string FilterId, string Sender, string Text, bool Suppressed);
+
+    private sealed record RegisterVirtualTextFileDto(string VirtualPath, string Text, int Priority = 100);
+
+    private sealed record RemoveVirtualFileDto(string VirtualPath);
+
+    private sealed record ReadStockGameFileDto(string RequestId, string VirtualPath, bool AsText = false);
+
+    private sealed record ReadStockGameFileResponseDto(string RequestId, bool Found, string VirtualPath, string? Text = null, byte[]? RawBytes = null);
+
+    private sealed record InvalidateAssetDto(string VirtualPath);
+
+    private sealed record GealValueDto(
+        GealValueKind Kind,
+        long IntValue = 0,
+        float FloatValue = 0f,
+        bool BoolValue = false,
+        string? StringValue = null,
+        uint ObjectIdValue = 0);
+
+    private sealed record InvokeGealFunctionDto(
+        string RequestId,
+        uint ObjectId,
+        string FunctionName,
+        IReadOnlyList<GealValueDto>? Arguments = null,
+        bool IsEvent = false);
+
+    private sealed record InvokeGealFunctionResponseDto(string RequestId, bool Succeeded, GealValueDto ReturnValue, string? Error = null);
+
+    private sealed record QueryGealBuiltinsDto(string RequestId);
+
+    private sealed record GealBuiltinsResponseDto(string RequestId, IReadOnlyList<string> Builtins);
+
+    private sealed record CreateControlDto(
+        string WindowId,
+        string? ParentControlPath,
+        UiControlKind Kind,
+        string ControlId,
+        string? InitialText = null,
+        string? TexturePath = null);
+
+    private sealed record SetControlPositionDto(string WindowId, string? ControlPath, float X, float Y);
+
+    private sealed record SetControlSizeDto(string WindowId, string? ControlPath, float Width, float Height);
+
+    private sealed record SetControlEnabledDto(string WindowId, string? ControlPath, bool Enabled);
+
+    private sealed record DestroyControlDto(string WindowId, string ControlPath);
+
+    private sealed record AddComboBoxItemDto(string WindowId, string ControlPath, string Text, bool Enabled = true, uint Tag = 0);
+
+    private sealed record AddTabDto(string WindowId, string ControlPath, string Title, string? IconPath = null, bool Hidden = false);
+
+    private sealed record ClearTabsDto(string WindowId, string ControlPath);
+
+    private sealed record SetLocalStatDto(uint EntityId, int? StatId = null, string? StatKey = null, int Value = 0);
+
+    private sealed record SetAudioChannelVolumeDto(int ChannelHandle, float Volume);
+
+    private sealed record QueryAudioChannelPlayingDto(string RequestId, int ChannelHandle);
+
+    private sealed record AudioChannelPlayingResponseDto(string RequestId, bool IsPlaying);
+
+    private sealed record ShowToastWithIdDto(
+        string RequestId,
+        string Title,
+        string Message,
+        ToastSeverity Severity = ToastSeverity.Info,
+        int DurationMs = 4000);
+
+    private sealed record ShowToastWithIdResponseDto(string RequestId, ulong ToastId);
+
+    private sealed record DismissToastDto(ulong ToastId);
+
+    private sealed record ClearToastsDto();
 }

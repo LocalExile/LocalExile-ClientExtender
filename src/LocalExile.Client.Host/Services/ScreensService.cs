@@ -139,7 +139,7 @@ public static class SlotFlowLayoutEngine
         _ => new SlotLayoutSpec(OriginX: 0f, OriginY: 0f, MaxSpan: 426f, DefaultItemWidth: 220f, DefaultItemHeight: 48f, IsVertical: true),
     };
 
-    /// <summary>Computes non-overlapping rectangles for all ordered items in a slot.</summary>
+    /// <summary>Computes non-overlapping rectangles for all ordered items in a slot, wrapping cleanly whenever <see cref="SlotLayoutSpec.MaxSpan"/> is exceeded.</summary>
     public static UiRect[] ComputeRects(SlotLayoutSpec spec, ReadOnlySpan<SlotFlowItem> items)
     {
         if (items.Length == 0)
@@ -149,6 +149,9 @@ public static class SlotFlowLayoutEngine
 
         var results = new UiRect[items.Length];
         float cursor = 0f;
+        float crossOffset = 0f;
+        float lineCrossMax = 0f;
+        float wrapGap = 6f;
 
         for (int i = 0; i < items.Length; i++)
         {
@@ -158,17 +161,35 @@ public static class SlotFlowLayoutEngine
 
             if (spec.IsVertical)
             {
-                float x = spec.RightToLeft ? Math.Max(0f, spec.OriginX - w) : spec.OriginX;
+                if (spec.MaxSpan > 0f && cursor > 0f && cursor + h > spec.MaxSpan)
+                {
+                    crossOffset += lineCrossMax + wrapGap;
+                    cursor = 0f;
+                    lineCrossMax = 0f;
+                }
+
+                float x = spec.RightToLeft
+                    ? Math.Max(0f, spec.OriginX - crossOffset - w)
+                    : spec.OriginX + crossOffset;
                 float y = spec.OriginY + cursor;
                 results[i] = new UiRect(x, y, w, h);
                 cursor += h + gap;
+                lineCrossMax = Math.Max(lineCrossMax, w);
             }
             else
             {
+                if (spec.MaxSpan > 0f && cursor > 0f && cursor + w > spec.MaxSpan)
+                {
+                    crossOffset += lineCrossMax + wrapGap;
+                    cursor = 0f;
+                    lineCrossMax = 0f;
+                }
+
                 float x = spec.RightToLeft ? Math.Max(0f, spec.OriginX - cursor - w) : spec.OriginX + cursor;
-                float y = spec.OriginY;
+                float y = spec.OriginY + crossOffset;
                 results[i] = new UiRect(x, y, w, h);
                 cursor += w + gap;
+                lineCrossMax = Math.Max(lineCrossMax, h);
             }
         }
 
@@ -227,12 +248,20 @@ public sealed class ScreensService : IScreensService, IDisposable
         public Action? ButtonClickCallback { get; }
         public IDisposable? GeneratedOverlay { get; }
         public bool IsRawAttachment => RawParentHandle != nint.Zero;
+        public bool AttachedInGame { get; internal set; }
         public int Order => Options.Order;
         public bool IsAttached { get; internal set; }
         public IUiControl? Control { get; internal set; }
         public UiRect ComputedRect { get; internal set; }
         internal nint MountedParentHandle { get; set; }
         internal string? MountedWindowId { get; set; }
+        internal IDisposable? TooltipBinding { get; set; }
+
+        public event Action<IUiControl>? Mounted;
+        public event Action? Unmounted;
+
+        internal void RaiseMounted(IUiControl control) => Mounted?.Invoke(control);
+        internal void RaiseUnmounted() => Unmounted?.Invoke();
 
         public void Dispose()
         {
@@ -365,6 +394,7 @@ public sealed class ScreensService : IScreensService, IDisposable
     private readonly INativeBridge _bridge;
     private readonly UiService _ui;
     private readonly FileOverlayService _files;
+    private TooltipService? _tooltips;
     private readonly Lock _gate = new();
     private readonly List<ManagedSlotAttachment> _slotAttachments = [];
     private readonly List<ManagedLeagueModeRegistration> _leagueModes = [];
@@ -389,6 +419,8 @@ public sealed class ScreensService : IScreensService, IDisposable
         _files = files ?? throw new ArgumentNullException(nameof(files));
         _leagueFillSub = _bridge.RegisterLeagueOverlayFilledCallback(HandleLeagueOverlayFilled);
     }
+
+    internal void AttachTooltipService(TooltipService? tooltips) => _tooltips = tooltips;
 
     /// <inheritdoc/>
     public PreGameScreen CurrentPreGameScreen => _currentPreGameScreen;
@@ -577,6 +609,8 @@ public sealed class ScreensService : IScreensService, IDisposable
             buttonClickCallback: null,
             generatedOverlay: null,
             onDispose: () => RemoveSlotAttachment(attachment!));
+
+        attachment.AttachedInGame = _currentPreGameScreen == PreGameScreen.InGame || _lastInGameUiHandle != nint.Zero;
 
         lock (_gate)
         {
@@ -952,9 +986,19 @@ public sealed class ScreensService : IScreensService, IDisposable
             win.SetSize(rect.Width, rect.Height);
         }
 
-        if (attachment.ButtonClickCallback is not null && win.Find<IButton>("btn") is { } button)
+        IButton? button = attachment.ButtonClickCallback is not null ? win.Find<IButton>("btn") : null;
+        if (attachment.ButtonClickCallback is not null && button is not null)
         {
             button.Clicked += attachment.ButtonClickCallback;
+        }
+
+        attachment.TooltipBinding?.Dispose();
+        attachment.TooltipBinding = null;
+        if (!string.IsNullOrWhiteSpace(attachment.Options.Tooltip) && _tooltips is not null)
+        {
+            string tipText = attachment.Options.Tooltip.Trim();
+            IUiControl tipTarget = (IUiControl?)button ?? win;
+            attachment.TooltipBinding = _tooltips.AttachTooltip(tipTarget, () => TooltipContent.FromLines(tipText, []));
         }
 
         attachment.Control = win;
@@ -962,10 +1006,15 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.MountedParentHandle = parentHandle;
         attachment.MountedWindowId = winId;
         attachment.IsAttached = true;
+        attachment.RaiseMounted(win);
     }
 
     private static void UnmountAttachment(ManagedSlotAttachment attachment, bool destroyNative)
     {
+        bool wasAttached = attachment.IsAttached;
+        attachment.TooltipBinding?.Dispose();
+        attachment.TooltipBinding = null;
+
         if (attachment.Control is UiWindowNode win)
         {
             if (destroyNative)
@@ -989,6 +1038,10 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.MountedParentHandle = nint.Zero;
         attachment.MountedWindowId = null;
         attachment.IsAttached = false;
+        if (wasAttached)
+        {
+            attachment.RaiseUnmounted();
+        }
     }
 
     private static void ClearNativeHandlesRecursive(UiControlNode node)
@@ -1022,7 +1075,9 @@ public sealed class ScreensService : IScreensService, IDisposable
         ManagedSlotAttachment[] items;
         lock (_gate)
         {
-            items = [.. _slotAttachments.Where(a => !a.IsRawAttachment && a.Slot is not (ScreenSlot.CreateCharacterBar or ScreenSlot.LeagueCardModes))];
+            items = [.. _slotAttachments.Where(a =>
+                (!a.IsRawAttachment && a.Slot is not (ScreenSlot.CreateCharacterBar or ScreenSlot.LeagueCardModes))
+                || (a.IsRawAttachment && a.AttachedInGame))];
         }
 
         foreach (ManagedSlotAttachment item in items)
@@ -1075,6 +1130,24 @@ public sealed class ScreensService : IScreensService, IDisposable
             GamePanel.AtlasPassiveTree,
             GamePanel.NpcDialogue,
             GamePanel.PlayerTrade,
+            GamePanel.EscapeMenu,
+            GamePanel.DeathScreen,
+            GamePanel.CharacterSheet,
+            GamePanel.MapDevice,
+            GamePanel.CraftingBench,
+            GamePanel.TradeMarket,
+            GamePanel.CurrencyExchange,
+            GamePanel.VendorBuy,
+            GamePanel.VendorSell,
+            GamePanel.Cosmetics,
+            GamePanel.Minimap,
+            GamePanel.LeftSide,
+            GamePanel.RightSide,
+            GamePanel.GuildStash,
+            GamePanel.TradeStash,
+            GamePanel.ChatBox,
+            GamePanel.MapReceptacle,
+            GamePanel.DynamicCraftingBench,
         ];
 
         List<GamePanel> list = [];
@@ -1105,6 +1178,16 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         return len > 0 ? new string(buffer[..len]) : "item";
     }
+
+    /// <inheritdoc/>
+    public bool CloseAllPanels() => _bridge.CloseAllInGamePanels();
+
+    /// <inheritdoc/>
+    public bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0) =>
+        _bridge.OpenSplitStackDialog(inventoryId, itemId, maxStack, flags, extra);
+
+    /// <inheritdoc/>
+    public bool SetInventoryCosmeticsTab(bool showCosmetics) => _bridge.SetInventoryCosmeticsTab(showCosmetics);
 
     /// <inheritdoc/>
     public void Dispose()

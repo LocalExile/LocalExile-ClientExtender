@@ -216,4 +216,40 @@ public interface IRawMemory
     /// Invokes a native Win64 function at <paramref name="targetAddress"/> with up to 8 mixed integer/float arguments inside the SEH/C++ exception wall.
     /// </summary>
     NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false);
+
+    /// <summary>
+    /// Allocates memory through Path of Exile's native Win64 game allocator (<c>nm_game_alloc</c>) with its 16-byte prefix header (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="size">Payload size in bytes.</param>
+    /// <param name="alignment">Power-of-two alignment in bytes (default <c>16</c>).</param>
+    /// <param name="tag">16-bit allocator tag (default <c>0x0500</c>).</param>
+    /// <returns>Allocated payload pointer, or <see cref="nint.Zero"/> on failure.</returns>
+    nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500) =>
+        throw new NotSupportedException("GameAlloc is not supported by this IRawMemory implementation.");
+
+    /// <summary>
+    /// Releases a pointer previously allocated via <see cref="GameAlloc"/> (<c>nm_game_free</c>) (SDK 1.6.0+).
+    /// </summary>
+    /// <param name="ptr">Payload pointer returned by <see cref="GameAlloc"/>.</param>
+    /// <param name="alignment">Alignment matching the original allocation (default <c>16</c>).</param>
+    void GameFree(nint ptr, nuint alignment = 16) =>
+        throw new NotSupportedException("GameFree is not supported by this IRawMemory implementation.");
+
+    /// <summary>
+    /// Installs a byte-verified inline detour at an explicit runtime address (SDK 1.6.0+).
+    /// Disposing the returned handle removes the hook (also removed automatically on mod unload).
+    /// </summary>
+    /// <param name="address">Target runtime address.</param>
+    /// <param name="expectedBytesHex">Optional expected prologue hex pattern (may contain <c>??</c> wildcards), or <c>null</c>.</param>
+    /// <param name="detourTarget">Function pointer to the detour callback.</param>
+    /// <param name="originalTrampoline">Receives the trampoline pointer for calling the original function.</param>
+    IDisposable InstallHookAt(
+        nint address,
+        string? expectedBytesHex,
+        nint detourTarget,
+        out nint originalTrampoline)
+    {
+        originalTrampoline = nint.Zero;
+        throw new NotSupportedException("InstallHookAt is not supported by this IRawMemory implementation.");
+    }
 }

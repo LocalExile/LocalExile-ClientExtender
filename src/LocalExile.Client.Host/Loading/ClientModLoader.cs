@@ -1,5 +1,8 @@
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using LocalExile.Client.Host.Native;
@@ -82,6 +85,109 @@ public sealed class ClientModLoadContext : AssemblyLoadContext
         return null;
     }
 
+    /// <inheritdoc/>
+    protected override nint LoadUnmanagedDll(string unmanagedDllName)
+    {
+        if (string.IsNullOrWhiteSpace(unmanagedDllName))
+        {
+            return nint.Zero;
+        }
+
+        string? resolved = ResolveUnmanagedDllPath(unmanagedDllName);
+        if (resolved is null)
+        {
+            return nint.Zero;
+        }
+
+        try
+        {
+            string nativeShadowDir = Path.Combine(_shadowDirectory, "native");
+            Directory.CreateDirectory(nativeShadowDir);
+            string shadowPath = Path.Combine(nativeShadowDir, Path.GetFileName(resolved));
+            if (!File.Exists(shadowPath))
+            {
+                File.Copy(resolved, shadowPath, overwrite: true);
+            }
+
+            return LoadUnmanagedDllFromPath(shadowPath);
+        }
+        catch
+        {
+            return LoadUnmanagedDllFromPath(resolved);
+        }
+    }
+
+    internal string? ResolveUnmanagedDllPath(string unmanagedDllName)
+    {
+        List<string> fileNames = [unmanagedDllName];
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            if (!unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                fileNames.Add(unmanagedDllName + ".dll");
+            }
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            if (!unmanagedDllName.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
+            {
+                fileNames.Add(unmanagedDllName + ".so");
+                if (!unmanagedDllName.StartsWith("lib", StringComparison.Ordinal))
+                {
+                    fileNames.Add("lib" + unmanagedDllName + ".so");
+                }
+            }
+            else if (!unmanagedDllName.StartsWith("lib", StringComparison.Ordinal))
+            {
+                fileNames.Add("lib" + unmanagedDllName);
+            }
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            if (!unmanagedDllName.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase))
+            {
+                fileNames.Add(unmanagedDllName + ".dylib");
+                if (!unmanagedDllName.StartsWith("lib", StringComparison.Ordinal))
+                {
+                    fileNames.Add("lib" + unmanagedDllName + ".dylib");
+                }
+            }
+        }
+
+        string archRid = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? "win-x64"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "osx-x64"
+                : "linux-x64";
+
+        string[] probeDirs =
+        [
+            _modDirectory,
+            Path.Combine(_modDirectory, "native"),
+            Path.Combine(_modDirectory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native"),
+            Path.Combine(_modDirectory, "runtimes", archRid, "native"),
+        ];
+
+        foreach (string dir in probeDirs)
+        {
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            foreach (string fileName in fileNames)
+            {
+                string candidate = Path.Combine(dir, fileName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return null;
+    }
+
     internal void TryCleanupShadowDirectory()
     {
         try
@@ -107,6 +213,7 @@ public enum ModLoadStatus
     CyclicDependency = 5,
     DependencyFailed = 6,
     LoadFailed = 7,
+    Conflict = 8,
 }
 
 /// <summary>Diagnostic outcome for a single mod discovered during batch directory loading.</summary>
@@ -133,6 +240,9 @@ public sealed class LoadedClientMod
     /// <summary>Source directory on disk.</summary>
     public string ModDirectory { get; }
 
+    /// <summary>Writable per-mod persistent data directory outside <see cref="ModDirectory"/>.</summary>
+    public string ModDataDirectory { get; }
+
     /// <summary>Resolved source assembly path (null for data-only payload mods).</summary>
     public string? AssemblyPath { get; }
 
@@ -151,19 +261,58 @@ public sealed class LoadedClientMod
     /// <summary>Most recent exception caught inside the fault wall, if any.</summary>
     public Exception? LastFault { get; internal set; }
 
+    /// <summary>Per-mod persistent settings service.</summary>
+    public ModSettingsService SettingsService { get; }
+
+    /// <summary>Latest per-mod CPU profiler statistics snapshot.</summary>
+    public PerModProfilerStats ProfilerStats => Profiler.ToSnapshot();
+
+    internal ModProfilerBucket Profiler { get; } = new();
+    internal ModReloadStateBag ReloadState { get; }
+    internal string? PayloadDirectory { get; set; }
     internal Lock SyncRoot { get; } = new();
     internal ClientModLoadContext? LoadContext { get; set; }
     internal IClientMod? Instance { get; set; }
     internal List<IDisposable> TrackedDisposables { get; } = [];
     internal List<Action<float>> FrameCallbacks { get; } = [];
 
-    internal LoadedClientMod(ClientModManifest manifest, string modDirectory, string? assemblyPath, int generation)
+    internal LoadedClientMod(
+        ClientModManifest manifest,
+        string modDirectory,
+        string modDataDirectory,
+        string? assemblyPath,
+        int generation,
+        ModSettingsService settingsService,
+        ModReloadStateBag reloadState)
     {
         Manifest = manifest;
         ModDirectory = modDirectory;
+        ModDataDirectory = modDataDirectory;
         AssemblyPath = assemblyPath;
         Generation = generation;
+        SettingsService = settingsService;
+        ReloadState = reloadState;
     }
+
+    /// <summary>Builds an immutable <see cref="ModInfo"/> diagnostic snapshot for this loaded mod.</summary>
+    public ModInfo ToModInfo() => new(
+        Id: Manifest.Id,
+        Name: Manifest.Name,
+        Version: Manifest.Version,
+        Author: Manifest.Author,
+        Description: Manifest.Description,
+        ModDirectory: ModDirectory,
+        ModDataDirectory: ModDataDirectory,
+        Generation: Generation,
+        IsDisabled: IsDisabled,
+        DisabledReason: DisabledReason,
+        FaultCount: FaultCount,
+        LastFault: LastFault,
+        HasSettings: SettingsService.HasSettings,
+        Profiler: Profiler.ToSnapshot(),
+        Depends: Manifest.EffectiveDepends,
+        OptionalDepends: Manifest.EffectiveOptionalDepends,
+        Conflicts: Manifest.EffectiveConflicts);
 }
 
 /// <summary>
@@ -177,10 +326,17 @@ public sealed class ClientModLoader : IDisposable
     private readonly int _maxFaultsBeforeDisable;
     private readonly Dictionary<string, LoadedClientMod> _mods = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _generations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ModReloadStateBag> _reloadStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly Dictionary<string, CancellationTokenSource> _reloadDebounces = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CancellationTokenSource> _assetReloadDebounces = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private bool _disposed;
+
+    private static readonly HashSet<string> HotReloadAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".ui", ".dds", ".ot", ".ao", ".txt", ".xml", ".hlsl", ".fx", ".ogg", ".wav", ".png", ".json", ".mat", ".sm", ".arm", ".tdt",
+    };
 
     /// <summary>Raised when a mod throws an unhandled exception inside the host fault wall.</summary>
     public event Action<string, Exception, bool>? ModFaulted;
@@ -190,6 +346,9 @@ public sealed class ClientModLoader : IDisposable
 
     /// <summary>Raised when a mod is unloaded.</summary>
     public event Action<ModUnloadResult>? ModUnloaded;
+
+    /// <summary>Raised when a mod asset file is hot-reloaded without unloading the mod DLL (<c>(modId, virtualPath)</c>).</summary>
+    public event Action<string, string>? AssetHotReloaded;
 
     /// <summary>Creates a new <see cref="ClientModLoader"/> bound to <paramref name="runtime"/>.</summary>
     public ClientModLoader(ClientHostRuntime runtime, string? shadowRoot = null, int maxFaultsBeforeDisable = 3)
@@ -243,7 +402,15 @@ public sealed class ClientModLoader : IDisposable
         Array.Sort(subdirs, StringComparer.OrdinalIgnoreCase);
 
         var diagnostics = new List<ModLoadDiagnostic>();
-        var enabledEntries = new Dictionary<string, (ClientModManifest Manifest, string ModDir, string? AssemblyPath, List<string> Deps)>(StringComparer.OrdinalIgnoreCase);
+        var enabledEntries = new Dictionary<string, (
+            ClientModManifest Manifest,
+            string ModDir,
+            string? AssemblyPath,
+            List<string> Deps,
+            List<string> OptionalDeps,
+            List<string> Conflicts,
+            List<string> LoadAfter,
+            List<string> LoadBefore)>(StringComparer.OrdinalIgnoreCase);
         var disabledIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (string modDir in subdirs)
@@ -279,16 +446,66 @@ public sealed class ClientModLoader : IDisposable
             }
 
             string? assemblyPath = ResolveAssemblyPath(manifest, modDir);
-            var deps = manifest.EffectiveDepends
-                .Where(d => !string.IsNullOrWhiteSpace(d) && !string.Equals(d, "Game", StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            List<string> deps = NormalizeModIdList(manifest.EffectiveDepends);
+            List<string> optDeps = NormalizeModIdList(manifest.EffectiveOptionalDepends);
+            List<string> conflicts = NormalizeModIdList(manifest.EffectiveConflicts);
+            List<string> loadAfter = NormalizeModIdList(manifest.EffectiveLoadAfter);
+            List<string> loadBefore = NormalizeModIdList(manifest.EffectiveLoadBefore);
 
-            enabledEntries[manifest.Id] = (manifest, modDir, assemblyPath, deps);
+            enabledEntries[manifest.Id] = (manifest, modDir, assemblyPath, deps, optDeps, conflicts, loadAfter, loadBefore);
         }
 
-        // Iteratively prune mods with missing or disabled dependencies until fixpoint.
         var prunedReasons = new Dictionary<string, (ModLoadStatus Status, string Message)>(StringComparer.OrdinalIgnoreCase);
+
+        // Enforce Conflicts against already-loaded mods first, then deterministically across batch entries.
+        IReadOnlyCollection<LoadedClientMod> alreadyLoaded = LoadedMods;
+        foreach (string id in enabledEntries.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            var entry = enabledEntries[id];
+            foreach (LoadedClientMod loadedMod in alreadyLoaded)
+            {
+                if (loadedMod.IsDisabled)
+                {
+                    continue;
+                }
+
+                if (entry.Conflicts.Contains(loadedMod.Manifest.Id, StringComparer.OrdinalIgnoreCase) ||
+                    loadedMod.Manifest.EffectiveConflicts.Contains(id, StringComparer.OrdinalIgnoreCase))
+                {
+                    prunedReasons[id] = (ModLoadStatus.Conflict, $"Mod '{id}' conflicts with already-loaded mod '{loadedMod.Manifest.Id}'.");
+                    break;
+                }
+            }
+        }
+
+        string[] sortedBatchIds = [.. enabledEntries.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase)];
+        for (int i = 0; i < sortedBatchIds.Length; i++)
+        {
+            string a = sortedBatchIds[i];
+            if (prunedReasons.ContainsKey(a))
+            {
+                continue;
+            }
+
+            var entryA = enabledEntries[a];
+            for (int j = i + 1; j < sortedBatchIds.Length; j++)
+            {
+                string b = sortedBatchIds[j];
+                if (prunedReasons.ContainsKey(b))
+                {
+                    continue;
+                }
+
+                var entryB = enabledEntries[b];
+                if (entryA.Conflicts.Contains(b, StringComparer.OrdinalIgnoreCase) ||
+                    entryB.Conflicts.Contains(a, StringComparer.OrdinalIgnoreCase))
+                {
+                    prunedReasons[b] = (ModLoadStatus.Conflict, $"Mod '{b}' conflicts with '{a}'.");
+                }
+            }
+        }
+
+        // Iteratively prune mods with missing, disabled, or conflicted hard dependencies until fixpoint.
         bool changed = true;
         while (changed)
         {
@@ -335,13 +552,13 @@ public sealed class ClientModLoader : IDisposable
             enabledEntries.Remove(id);
         }
 
-        // Kahn topological sort over remaining enabled mods with deterministic OrdinalIgnoreCase ordering.
-        var indegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var dependents = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        // Step 1: Validate hard Depends graph via Kahn's algorithm so genuine hard cycles are rejected cleanly.
+        var hardIndegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var hardDependents = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (string id in enabledEntries.Keys)
         {
-            indegree[id] = 0;
-            dependents[id] = [];
+            hardIndegree[id] = 0;
+            hardDependents[id] = [];
         }
 
         foreach (var kv in enabledEntries)
@@ -351,39 +568,37 @@ public sealed class ClientModLoader : IDisposable
             {
                 if (enabledEntries.ContainsKey(dep) && !string.Equals(dep, id, StringComparison.OrdinalIgnoreCase))
                 {
-                    indegree[id]++;
-                    dependents[dep].Add(id);
+                    hardIndegree[id]++;
+                    hardDependents[dep].Add(id);
                 }
                 else if (string.Equals(dep, id, StringComparison.OrdinalIgnoreCase))
                 {
-                    indegree[id]++;
-                    dependents[id].Add(id);
+                    hardIndegree[id]++;
+                    hardDependents[id].Add(id);
                 }
             }
         }
 
-        var ready = indegree.Where(kv => kv.Value == 0).Select(kv => kv.Key).ToList();
-        ready.Sort(StringComparer.OrdinalIgnoreCase);
-        var loadOrder = new List<string>(enabledEntries.Count);
-
-        while (ready.Count > 0)
+        var hardCheckIndegree = new Dictionary<string, int>(hardIndegree, StringComparer.OrdinalIgnoreCase);
+        var hardReady = hardCheckIndegree.Where(kv => kv.Value == 0).Select(kv => kv.Key).ToList();
+        hardReady.Sort(StringComparer.OrdinalIgnoreCase);
+        while (hardReady.Count > 0)
         {
-            string current = ready[0];
-            ready.RemoveAt(0);
-            loadOrder.Add(current);
-
-            foreach (string dependent in dependents[current])
+            string current = hardReady[0];
+            hardReady.RemoveAt(0);
+            foreach (string dependent in hardDependents[current])
             {
-                indegree[dependent]--;
-                if (indegree[dependent] == 0)
+                hardCheckIndegree[dependent]--;
+                if (hardCheckIndegree[dependent] == 0)
                 {
-                    ready.Add(dependent);
-                    ready.Sort(StringComparer.OrdinalIgnoreCase);
+                    hardReady.Add(dependent);
+                    hardReady.Sort(StringComparer.OrdinalIgnoreCase);
                 }
             }
         }
 
-        foreach (string cyclicId in indegree.Where(kv => kv.Value > 0).Select(kv => kv.Key).OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        var cyclicIds = hardCheckIndegree.Where(kv => kv.Value > 0).Select(kv => kv.Key).OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+        foreach (string cyclicId in cyclicIds)
         {
             var entry = enabledEntries[cyclicId];
             diagnostics.Add(new ModLoadDiagnostic(
@@ -391,6 +606,93 @@ public sealed class ClientModLoader : IDisposable
                 entry.ModDir,
                 ModLoadStatus.CyclicDependency,
                 $"Cyclic dependency detected involving '{cyclicId}' (depends: [{string.Join(", ", entry.Deps)}])."));
+            enabledEntries.Remove(cyclicId);
+            hardIndegree.Remove(cyclicId);
+            hardDependents.Remove(cyclicId);
+        }
+
+        // Step 2: Combined topological sort honoring hard Depends + soft OptionalDepends/LoadAfter/LoadBefore.
+        // Because hard edges are verified acyclic above, any remaining cycle is purely soft and broken deterministically.
+        var combinedEdges = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var combinedIndegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var remainingHardIndegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in enabledEntries.Keys)
+        {
+            combinedEdges[id] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            combinedIndegree[id] = 0;
+            remainingHardIndegree[id] = 0;
+        }
+
+        void AddEdge(string before, string after, bool isHard)
+        {
+            if (string.Equals(before, after, StringComparison.OrdinalIgnoreCase) ||
+                !enabledEntries.ContainsKey(before) ||
+                !enabledEntries.ContainsKey(after))
+            {
+                return;
+            }
+
+            if (combinedEdges[before].Add(after))
+            {
+                combinedIndegree[after]++;
+            }
+
+            if (isHard)
+            {
+                remainingHardIndegree[after]++;
+            }
+        }
+
+        foreach (var kv in enabledEntries)
+        {
+            string id = kv.Key;
+            foreach (string dep in kv.Value.Deps) AddEdge(dep, id, isHard: true);
+            foreach (string opt in kv.Value.OptionalDeps) AddEdge(opt, id, isHard: false);
+            foreach (string after in kv.Value.LoadAfter) AddEdge(after, id, isHard: false);
+            foreach (string before in kv.Value.LoadBefore) AddEdge(id, before, isHard: false);
+        }
+
+        var remaining = new HashSet<string>(enabledEntries.Keys, StringComparer.OrdinalIgnoreCase);
+        var loadOrder = new List<string>(enabledEntries.Count);
+
+        while (remaining.Count > 0)
+        {
+            string? next = remaining
+                .Where(id => combinedIndegree[id] == 0)
+                .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+
+            if (next is null)
+            {
+                // Break soft-only cycle deterministically by picking lexicographically first node with all hard deps satisfied.
+                next = remaining
+                    .Where(id => remainingHardIndegree[id] == 0)
+                    .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+                    .First();
+                _runtime.Log("WARN", "loader", $"Breaking soft ordering cycle (optionalDepends/loadAfter/loadBefore) by loading '{next}' next.");
+            }
+
+            remaining.Remove(next);
+            loadOrder.Add(next);
+
+            foreach (string dependent in combinedEdges[next])
+            {
+                if (remaining.Contains(dependent))
+                {
+                    combinedIndegree[dependent] = Math.Max(0, combinedIndegree[dependent] - 1);
+                }
+            }
+
+            if (hardDependents.TryGetValue(next, out List<string>? hDeps))
+            {
+                foreach (string hd in hDeps)
+                {
+                    if (remaining.Contains(hd))
+                    {
+                        remainingHardIndegree[hd] = Math.Max(0, remainingHardIndegree[hd] - 1);
+                    }
+                }
+            }
         }
 
         var failedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -423,6 +725,12 @@ public sealed class ClientModLoader : IDisposable
 
         return diagnostics;
     }
+
+    private static List<string> NormalizeModIdList(IReadOnlyList<string> ids) =>
+        ids.Where(d => !string.IsNullOrWhiteSpace(d) && !string.Equals(d, "Game", StringComparison.OrdinalIgnoreCase))
+            .Select(d => d.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     /// <summary>
     /// Loads a client mod from a directory containing <c>mod.json</c> (and optionally a client DLL and/or <c>files/</c> payload).
@@ -474,6 +782,7 @@ public sealed class ClientModLoader : IDisposable
 
         string fullDir = Path.GetFullPath(modDirectory);
         int generation;
+        ModReloadStateBag reloadState;
         lock (_gate)
         {
             if (_mods.ContainsKey(manifest.Id))
@@ -481,11 +790,28 @@ public sealed class ClientModLoader : IDisposable
                 throw new InvalidOperationException($"Client mod '{manifest.Id}' is already loaded. Use ReloadModAsync to reload it.");
             }
 
+            foreach (LoadedClientMod existingMod in _mods.Values)
+            {
+                if (existingMod.IsDisabled)
+                {
+                    continue;
+                }
+
+                if (manifest.EffectiveConflicts.Contains(existingMod.Manifest.Id, StringComparer.OrdinalIgnoreCase) ||
+                    existingMod.Manifest.EffectiveConflicts.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Client mod '{manifest.Id}' conflicts with already-loaded mod '{existingMod.Manifest.Id}'.");
+                }
+            }
+
             generation = _generations.TryGetValue(manifest.Id, out int prev) ? prev + 1 : 1;
             _generations[manifest.Id] = generation;
+            reloadState = GetOrCreateReloadStateLocked(manifest.Id);
         }
 
-        var loaded = new LoadedClientMod(manifest, fullDir, assemblyPath, generation);
+        string modDataDir = _runtime.ResolveModDataDirectory(manifest.Id, fullDir);
+        var settingsService = new ModSettingsService(manifest.Id, manifest.Name, fullDir, modDataDir, _runtime.Log, _runtime.RefreshBuiltInModSettingsTab);
+        var loaded = new LoadedClientMod(manifest, fullDir, modDataDir, assemblyPath, generation, settingsService, reloadState);
 
         // Register loose payload directory if present.
         // WaypointModInstaller copies mod.json (with payloadDir: "client") into Client/Mods/<id>/mod.json
@@ -512,6 +838,7 @@ public sealed class ClientModLoader : IDisposable
 
         if (payloadDir is not null)
         {
+            loaded.PayloadDirectory = Path.GetFullPath(payloadDir);
             TrackModDisposable(loaded, _runtime.FileOverlayService.RegisterDirectoryForMod(manifest.Id, payloadDir, priority: 0));
         }
 
@@ -618,6 +945,7 @@ public sealed class ClientModLoader : IDisposable
         }
 
         int generation;
+        ModReloadStateBag reloadState;
         lock (_gate)
         {
             if (_mods.ContainsKey(manifest.Id))
@@ -625,11 +953,29 @@ public sealed class ClientModLoader : IDisposable
                 throw new InvalidOperationException($"Client mod '{manifest.Id}' is already loaded.");
             }
 
+            foreach (LoadedClientMod existingMod in _mods.Values)
+            {
+                if (existingMod.IsDisabled)
+                {
+                    continue;
+                }
+
+                if (manifest.EffectiveConflicts.Contains(existingMod.Manifest.Id, StringComparer.OrdinalIgnoreCase) ||
+                    existingMod.Manifest.EffectiveConflicts.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Client mod '{manifest.Id}' conflicts with already-loaded mod '{existingMod.Manifest.Id}'.");
+                }
+            }
+
             generation = _generations.TryGetValue(manifest.Id, out int prev) ? prev + 1 : 1;
             _generations[manifest.Id] = generation;
+            reloadState = GetOrCreateReloadStateLocked(manifest.Id);
         }
 
-        var loaded = new LoadedClientMod(manifest, modDirectory ?? Environment.CurrentDirectory, null, generation)
+        string resolvedModDir = modDirectory ?? Environment.CurrentDirectory;
+        string modDataDir = _runtime.ResolveModDataDirectory(manifest.Id, resolvedModDir);
+        var settingsService = new ModSettingsService(manifest.Id, manifest.Name, resolvedModDir, modDataDir, _runtime.Log, _runtime.RefreshBuiltInModSettingsTab);
+        var loaded = new LoadedClientMod(manifest, resolvedModDir, modDataDir, null, generation, settingsService, reloadState)
         {
             Instance = instance,
         };
@@ -763,34 +1109,273 @@ public sealed class ClientModLoader : IDisposable
         }
     }
 
-    /// <summary>
-    /// Unloads an existing client mod cleanly and reloads it from its original directory/assembly path.
-    /// </summary>
-    public async Task<(ModUnloadResult Unload, LoadedClientMod Reloaded)> ReloadModAsync(string modId)
+    private ModReloadStateBag GetOrCreateReloadStateLocked(string modId)
     {
-        LoadedClientMod? existing = GetMod(modId)
-            ?? throw new KeyNotFoundException($"Client mod '{modId}' is not currently loaded.");
+        if (!_reloadStates.TryGetValue(modId, out ModReloadStateBag? bag))
+        {
+            bag = new ModReloadStateBag();
+            _reloadStates[modId] = bag;
+        }
 
-        string dir = existing.ModDirectory;
-        string? asmPath = existing.AssemblyPath;
-        ClientModManifest manifest = File.Exists(Path.Combine(dir, "mod.json"))
-            ? ClientModManifest.LoadFromFile(Path.Combine(dir, "mod.json"))
-            : existing.Manifest;
+        return bag;
+    }
 
-        ModUnloadResult unload = await UnloadModAsync(modId).ConfigureAwait(false);
-        LoadedClientMod reloaded = LoadMod(manifest, dir, asmPath);
-        return (unload, reloaded);
+    private sealed record ReloadDescriptor(string ModId, ClientModManifest Manifest, string ModDirectory, string? AssemblyPath);
+
+    /// <summary>
+    /// Collects <paramref name="rootModId"/> plus all currently loaded mods that directly or transitively
+    /// depend on it, ordered topologically (root first, dependents after).
+    /// </summary>
+    private List<ReloadDescriptor> CollectCascadeReloadOrder(string rootModId)
+    {
+        Dictionary<string, LoadedClientMod> snapshot;
+        lock (_gate)
+        {
+            snapshot = new Dictionary<string, LoadedClientMod>(_mods, StringComparer.OrdinalIgnoreCase);
+        }
+
+        if (!snapshot.TryGetValue(rootModId, out LoadedClientMod? root))
+        {
+            throw new KeyNotFoundException($"Client mod '{rootModId}' is not currently loaded.");
+        }
+
+        // Build reverse adjacency: dep -> mods that depend on dep (Depends, OptionalDepends, LoadAfter).
+        var reverseDeps = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (LoadedClientMod mod in snapshot.Values)
+        {
+            foreach (string dep in mod.Manifest.EffectiveDepends
+                .Concat(mod.Manifest.EffectiveOptionalDepends)
+                .Concat(mod.Manifest.EffectiveLoadAfter)
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!reverseDeps.TryGetValue(dep, out List<string>? list))
+                {
+                    list = [];
+                    reverseDeps[dep] = list;
+                }
+
+                list.Add(mod.Manifest.Id);
+            }
+        }
+
+        // BFS from rootModId to gather affected mods.
+        var affected = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { root.Manifest.Id };
+        var queue = new Queue<string>();
+        queue.Enqueue(root.Manifest.Id);
+        while (queue.Count > 0)
+        {
+            string cur = queue.Dequeue();
+            if (reverseDeps.TryGetValue(cur, out List<string>? kids))
+            {
+                foreach (string kid in kids)
+                {
+                    if (affected.Add(kid))
+                    {
+                        queue.Enqueue(kid);
+                    }
+                }
+            }
+        }
+
+        // Topological sort over affected set (root first).
+        var indegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var forward = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in affected)
+        {
+            indegree[id] = 0;
+            forward[id] = [];
+        }
+
+        foreach (string id in affected)
+        {
+            LoadedClientMod mod = snapshot[id];
+            foreach (string dep in mod.Manifest.EffectiveDepends
+                .Concat(mod.Manifest.EffectiveOptionalDepends)
+                .Concat(mod.Manifest.EffectiveLoadAfter)
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (affected.Contains(dep) && !string.Equals(dep, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    indegree[id]++;
+                    forward[dep].Add(id);
+                }
+            }
+        }
+
+        var orderedIds = new List<string>(affected.Count);
+        var remaining = new HashSet<string>(affected, StringComparer.OrdinalIgnoreCase);
+        while (remaining.Count > 0)
+        {
+            string next = remaining
+                .Where(id => indegree[id] == 0)
+                .OrderBy(id => string.Equals(id, root.Manifest.Id, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(id => id, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault()
+                ?? remaining.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).First();
+
+            remaining.Remove(next);
+            orderedIds.Add(next);
+            foreach (string dep in forward[next])
+            {
+                if (remaining.Contains(dep))
+                {
+                    indegree[dep] = Math.Max(0, indegree[dep] - 1);
+                }
+            }
+        }
+
+        var result = new List<ReloadDescriptor>(orderedIds.Count);
+        foreach (string id in orderedIds)
+        {
+            LoadedClientMod existing = snapshot[id];
+            string dir = existing.ModDirectory;
+            string manifestPath = Path.Combine(dir, "mod.json");
+            ClientModManifest manifest = File.Exists(manifestPath)
+                ? ClientModManifest.LoadFromFile(manifestPath)
+                : existing.Manifest;
+            string? asmPath = existing.AssemblyPath ?? ResolveAssemblyPath(manifest, dir);
+            result.Add(new ReloadDescriptor(id, manifest, dir, asmPath));
+        }
+
+        return result;
     }
 
     /// <summary>
-    /// Starts watching <paramref name="modsRootDirectory"/> for DLL or <c>mod.json</c> changes and automatically
-    /// triggers debounced hot reloads on affected mods.
+    /// Unloads an existing client mod cleanly (cascading any dependent mods first), reloads it from its
+    /// original directory/assembly path, and reloads cascaded dependents in topological order while
+    /// preserving each mod's <see cref="IModReloadState"/> bag.
+    /// </summary>
+    public async Task<(ModUnloadResult Unload, LoadedClientMod Reloaded)> ReloadModAsync(string modId)
+    {
+        List<ReloadDescriptor> cascade = CollectCascadeReloadOrder(modId);
+
+        // Unload dependents in reverse topological order before unloading target mod.
+        ModUnloadResult? targetUnload = null;
+        for (int i = cascade.Count - 1; i >= 0; i--)
+        {
+            ReloadDescriptor desc = cascade[i];
+            ModUnloadResult res = await UnloadModAsync(desc.ModId).ConfigureAwait(false);
+            if (string.Equals(desc.ModId, modId, StringComparison.OrdinalIgnoreCase))
+            {
+                targetUnload = res;
+            }
+        }
+
+        // Reload target mod first, then dependents in topological order.
+        LoadedClientMod? targetReloaded = null;
+        foreach (ReloadDescriptor desc in cascade)
+        {
+            LoadedClientMod reloaded = LoadMod(desc.Manifest, desc.ModDirectory, desc.AssemblyPath);
+            if (string.Equals(desc.ModId, modId, StringComparison.OrdinalIgnoreCase))
+            {
+                targetReloaded = reloaded;
+            }
+        }
+
+        return (targetUnload!, targetReloaded!);
+    }
+
+    /// <summary>
+    /// Non-blocking game-thread hot reload used by <see cref="WatchDirectoryForHotReload"/>:
+    /// detaches on the game thread, runs non-blocking GC verification &amp; shadow cleanup on the thread pool
+    /// (avoiding 12 blocking game-thread GC stalls), and reloads on the game thread.
+    /// </summary>
+    private async Task ReloadModOffThreadGcAsync(string modId, CancellationToken ct)
+    {
+        List<ReloadDescriptor>? cascade = null;
+        List<(string ModId, WeakReference? AlcRef, string? ShadowDir)> detached = [];
+
+        await _runtime.Scheduler.RunOnGameThreadAsync(() =>
+        {
+            if (GetMod(modId) is null)
+            {
+                return;
+            }
+
+            cascade = CollectCascadeReloadOrder(modId);
+            for (int i = cascade.Count - 1; i >= 0; i--)
+            {
+                string id = cascade[i].ModId;
+                (bool found, WeakReference? alcRef, string? shadowDir) = DetachAndInitiateUnload(id);
+                if (found)
+                {
+                    detached.Add((id, alcRef, shadowDir));
+                }
+            }
+        }, ct).ConfigureAwait(false);
+
+        if (cascade is null || detached.Count == 0)
+        {
+            return;
+        }
+
+        // Perform lightweight GC passes OFF the game thread so frames never stall.
+        var unloadResults = new List<ModUnloadResult>(detached.Count);
+        foreach ((string id, WeakReference? alcRef, string? shadowDir) in detached)
+        {
+            int passes = 0;
+            bool clean = alcRef is null;
+            while (alcRef is not null && alcRef.IsAlive && passes < 4)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+                await Task.Delay(10, ct).ConfigureAwait(false);
+                passes++;
+            }
+
+            if (alcRef is not null)
+            {
+                clean = !alcRef.IsAlive;
+            }
+
+            if (shadowDir is not null)
+            {
+                try
+                {
+                    if (Directory.Exists(shadowDir))
+                    {
+                        Directory.Delete(shadowDir, recursive: true);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            unloadResults.Add(new ModUnloadResult(id, WasLoaded: true, UnloadedCleanly: clean, GcPasses: passes));
+        }
+
+        await _runtime.Scheduler.RunOnGameThreadAsync(() =>
+        {
+            foreach (ModUnloadResult res in unloadResults)
+            {
+                ModUnloaded?.Invoke(res);
+            }
+
+            foreach (ReloadDescriptor desc in cascade)
+            {
+                try
+                {
+                    LoadMod(desc.Manifest, desc.ModDirectory, desc.AssemblyPath);
+                }
+                catch (Exception ex)
+                {
+                    _runtime.Log("ERROR", desc.ModId, $"Cascaded hot reload failed: {ex.Message}");
+                }
+            }
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts watching <paramref name="modsRootDirectory"/> for DLL, <c>mod.json</c>, and overlay asset
+    /// (<c>.ui</c>, <c>.dds</c>, <c>.ot</c>, <c>.ao</c>, <c>.txt</c>, etc.) changes and automatically
+    /// triggers debounced hot reloads (full reload for DLL/manifest; fast in-place asset invalidation &amp; UI reload for assets).
     /// </summary>
     public IDisposable WatchDirectoryForHotReload(string modsRootDirectory, TimeSpan? debounce = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modsRootDirectory);
         TimeSpan delay = debounce ?? TimeSpan.FromMilliseconds(250);
-        var watcher = new FileSystemWatcher(Path.GetFullPath(modsRootDirectory))
+        string fullRoot = Path.GetFullPath(modsRootDirectory);
+        Directory.CreateDirectory(fullRoot);
+        var watcher = new FileSystemWatcher(fullRoot)
         {
             IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
@@ -799,20 +1384,30 @@ public sealed class ClientModLoader : IDisposable
 
         void OnChange(object sender, FileSystemEventArgs e)
         {
-            string ext = Path.GetExtension(e.FullPath);
-            if (!string.Equals(ext, ".dll", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(Path.GetFileName(e.FullPath), "mod.json", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
             string? modId = FindOwningModId(e.FullPath);
             if (modId is null)
             {
                 return;
             }
 
-            ScheduleDebouncedReload(modId, delay);
+            string ext = Path.GetExtension(e.FullPath);
+            string fileName = Path.GetFileName(e.FullPath);
+
+            if (string.Equals(ext, ".dll", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(fileName, "mod.json", StringComparison.OrdinalIgnoreCase))
+            {
+                ScheduleDebouncedReload(modId, delay);
+                return;
+            }
+
+            if (HotReloadAssetExtensions.Contains(ext) &&
+                !string.Equals(fileName, "user-settings.json", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryResolveVirtualAssetPath(modId, e.FullPath, out string? virtualPath) && virtualPath is not null)
+                {
+                    ScheduleDebouncedAssetReload(modId, virtualPath, delay);
+                }
+            }
         }
 
         watcher.Changed += OnChange;
@@ -861,6 +1456,7 @@ public sealed class ClientModLoader : IDisposable
                 callbacks = [.. mod.FrameCallbacks];
             }
 
+            long startTs = Stopwatch.GetTimestamp();
             foreach (Action<float> cb in callbacks)
             {
                 if (mod.IsDisabled)
@@ -870,6 +1466,8 @@ public sealed class ClientModLoader : IDisposable
 
                 ExecuteFaultIsolated(mod.Manifest.Id, () => cb(deltaSeconds));
             }
+
+            mod.Profiler.RecordFrame(Stopwatch.GetTimestamp() - startTs);
         }
     }
 
@@ -969,21 +1567,129 @@ public sealed class ClientModLoader : IDisposable
         }
     }
 
-    private string? FindOwningModId(string filePath)
+    internal string? FindOwningModId(string filePath)
     {
         string full = Path.GetFullPath(filePath);
+        string? bestMatch = null;
+        int bestLength = -1;
         lock (_gate)
         {
             foreach (LoadedClientMod mod in _mods.Values)
             {
-                if (full.StartsWith(mod.ModDirectory, StringComparison.OrdinalIgnoreCase))
+                string trimmedDir = mod.ModDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(full, trimmedDir, StringComparison.OrdinalIgnoreCase) ||
+                    (full.Length > trimmedDir.Length &&
+                     full.StartsWith(trimmedDir, StringComparison.OrdinalIgnoreCase) &&
+                     (full[trimmedDir.Length] == Path.DirectorySeparatorChar ||
+                      full[trimmedDir.Length] == Path.AltDirectorySeparatorChar)))
                 {
-                    return mod.Manifest.Id;
+                    if (trimmedDir.Length > bestLength)
+                    {
+                        bestLength = trimmedDir.Length;
+                        bestMatch = mod.Manifest.Id;
+                    }
                 }
             }
         }
 
-        return null;
+        return bestMatch;
+    }
+
+    private bool TryResolveVirtualAssetPath(string modId, string fullPath, out string? virtualPath)
+    {
+        virtualPath = null;
+        LoadedClientMod? mod = GetMod(modId);
+        if (mod is null)
+        {
+            return false;
+        }
+
+        string? payloadDir = mod.PayloadDirectory;
+        if (string.IsNullOrWhiteSpace(payloadDir))
+        {
+            string candidate = Path.Combine(mod.ModDirectory, "files");
+            if (Directory.Exists(candidate))
+            {
+                payloadDir = Path.GetFullPath(candidate);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(payloadDir))
+        {
+            return false;
+        }
+
+        string trimmedPayload = payloadDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string full = Path.GetFullPath(fullPath);
+        if (full.Length <= trimmedPayload.Length ||
+            !full.StartsWith(trimmedPayload, StringComparison.OrdinalIgnoreCase) ||
+            (full[trimmedPayload.Length] != Path.DirectorySeparatorChar && full[trimmedPayload.Length] != Path.AltDirectorySeparatorChar))
+        {
+            return false;
+        }
+
+        string rel = Path.GetRelativePath(trimmedPayload, full).Replace('\\', '/').TrimStart('/');
+        if (string.IsNullOrWhiteSpace(rel))
+        {
+            return false;
+        }
+
+        virtualPath = rel;
+        return true;
+    }
+
+    private void ScheduleDebouncedAssetReload(string modId, string virtualPath, TimeSpan delay)
+    {
+        string key = $"{modId}|{virtualPath}";
+        CancellationTokenSource cts;
+        lock (_gate)
+        {
+            if (_assetReloadDebounces.TryGetValue(key, out CancellationTokenSource? prev))
+            {
+                prev.Cancel();
+                prev.Dispose();
+            }
+
+            cts = new CancellationTokenSource();
+            _assetReloadDebounces[key] = cts;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+                await _runtime.Scheduler.RunOnGameThreadAsync(() =>
+                {
+                    HotReloadAssetOnGameThread(modId, virtualPath);
+                }, cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _runtime.Log("ERROR", modId, $"Asset hot reload failed for '{virtualPath}': {ex.Message}");
+            }
+        });
+    }
+
+    internal void HotReloadAssetOnGameThread(string modId, string virtualPath)
+    {
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        _runtime.FileOverlayService.Invalidate(normalized);
+
+        if (normalized.EndsWith(".ui", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (IUiWindow win in _runtime.Ui.OpenWindows.ToArray())
+            {
+                if (string.Equals(ClientTextEncoding.NormalizeVirtualPath(win.SourcePath), normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    _runtime.Ui.ReloadWindow(win.Id);
+                }
+            }
+        }
+
+        _runtime.Log("INFO", modId, $"Hot-reloaded asset '{normalized}'.");
+        AssetHotReloaded?.Invoke(modId, normalized);
     }
 
     private void ScheduleDebouncedReload(string modId, TimeSpan delay)
@@ -1006,10 +1712,7 @@ public sealed class ClientModLoader : IDisposable
             try
             {
                 await Task.Delay(delay, cts.Token).ConfigureAwait(false);
-                await _runtime.Scheduler.RunOnGameThreadAsync(() =>
-                {
-                    ReloadModAsync(modId).GetAwaiter().GetResult();
-                }, cts.Token).ConfigureAwait(false);
+                await ReloadModOffThreadGcAsync(modId, cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -1060,6 +1763,14 @@ public sealed class ClientModLoader : IDisposable
 
         _reloadDebounces.Clear();
 
+        foreach (CancellationTokenSource cts in _assetReloadDebounces.Values)
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+
+        _assetReloadDebounces.Clear();
+
         string[] ids;
         lock (_gate)
         {
@@ -1094,20 +1805,31 @@ internal sealed class ScopedClientContext : IClientContext
         _runtime = runtime;
         _mod = mod;
         Logger = new ModLogger(mod.Manifest.Id, runtime.Log);
+        Scheduler = new TrackedModScheduler(runtime.Scheduler, loader, mod.Manifest.Id, TrackDisposable);
+        Services = new TrackedServiceRegistry(runtime.Services, loader, mod.Manifest.Id, TrackDisposable);
+        Events = new TrackedModEventBus(runtime.Events, loader, mod.Manifest.Id, TrackDisposable);
         INetChannel innerNet = runtime.Router.CreateChannel(mod.Manifest.Id, (id, action) => loader.ExecuteFaultIsolated(id, action));
-        Net = new TrackedNetChannel(innerNet, TrackDisposable);
-        Game = new ScopedGameServices(runtime, loader, mod, TrackDisposable);
+        var trackedNet = new TrackedNetChannel(innerNet, loader, mod.Manifest.Id, TrackDisposable);
+        TrackDisposable(trackedNet);
+        Net = trackedNet;
+        Game = new ScopedGameServices(runtime, loader, mod, Services, Events, TrackDisposable);
         _scopedRaw = new ScopedRawMemory(runtime.RawMemory, TrackDisposable);
     }
 
     public ClientModManifest Manifest => _mod.Manifest;
     public string ModDirectory => _mod.ModDirectory;
+    public string ModDataDirectory => _mod.ModDataDirectory;
     public string SdkVersion => Sdk.SdkVersion.Current;
     public IModLogger Logger { get; }
-    public IModScheduler Scheduler => _runtime.Scheduler;
+    public IModScheduler Scheduler { get; }
     public IAddressLibrary Addresses => _runtime.Addresses;
     public IGameServices Game { get; }
     public INetChannel Net { get; }
+    public IModSettingsService Settings => _mod.SettingsService;
+    public IServiceRegistry Services { get; }
+    public IModEventBus Events { get; }
+    public IModRegistryService Mods => _runtime.Mods;
+    public IModReloadState ReloadState => _mod.ReloadState;
 
     public IRawMemory Raw
     {
@@ -1126,10 +1848,156 @@ internal sealed class ScopedClientContext : IClientContext
         ClientModLoader.TrackModDisposable(_mod, resource);
 }
 
-internal sealed class TrackedNetChannel(INetChannel inner, Action<IDisposable> track) : INetChannel
+internal sealed class TrackedModScheduler(IModScheduler inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IModScheduler
 {
+    public bool IsOnGameThread => inner.IsOnGameThread;
+
+    public void RunOnGameThread(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        inner.RunOnGameThread(() => loader.ExecuteFaultIsolated(modId, action));
+    }
+
+    public Task RunOnGameThreadAsync(Action action, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        return inner.RunOnGameThreadAsync(() => loader.ExecuteFaultIsolated(modId, action), cancellationToken);
+    }
+
+    public Task<T> RunOnGameThreadAsync<T>(Func<T> func, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(func);
+        return inner.RunOnGameThreadAsync(func, cancellationToken);
+    }
+
+    public IDisposable RunAfter(TimeSpan delay, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        IDisposable handle = inner.RunAfter(delay, () => loader.ExecuteFaultIsolated(modId, action));
+        track(handle);
+        return handle;
+    }
+
+    public IDisposable RunEvery(TimeSpan interval, Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        IDisposable handle = inner.RunEvery(interval, () => loader.ExecuteFaultIsolated(modId, action));
+        track(handle);
+        return handle;
+    }
+
+    public void NextFrame(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        inner.NextFrame(() => loader.ExecuteFaultIsolated(modId, action));
+    }
+}
+
+internal sealed class TrackedServiceRegistry(ServiceRegistry inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IServiceRegistry
+{
+    public IDisposable Register<TService>(TService instance, string? name = null) where TService : class
+    {
+        IDisposable handle = inner.RegisterForMod(modId, instance, name);
+        track(handle);
+        return handle;
+    }
+
+    public bool TryGet<TService>([NotNullWhen(true)] out TService? service, string? name = null) where TService : class =>
+        inner.TryGet(out service, name);
+
+    public TService GetRequired<TService>(string? name = null) where TService : class =>
+        inner.GetRequired<TService>(name);
+
+    public IDisposable RegisterJsonContract(string contractName, Func<string, string?> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        IDisposable handle = inner.RegisterJsonContractForMod(modId, contractName, reqJson =>
+        {
+            string? result = null;
+            loader.ExecuteFaultIsolated(modId, () => result = handler(reqJson));
+            return result;
+        });
+        track(handle);
+        return handle;
+    }
+
+    public bool TryInvokeContract<TRequest, TResponse>(string contractName, TRequest request, [MaybeNullWhen(false)] out TResponse response) =>
+        inner.TryInvokeContract(contractName, request, out response);
+
+    public IReadOnlyList<ServiceRegistrationInfo> GetRegisteredServices() => inner.GetRegisteredServices();
+}
+
+internal sealed class TrackedModEventBus(ModEventBus inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IModEventBus
+{
+    public void Publish<T>(T payload, string? topic = null) => inner.Publish(payload, topic);
+
+    public IDisposable Subscribe<T>(Action<T> handler, string? topic = null)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        IDisposable sub = inner.Subscribe<T>(payload => loader.ExecuteFaultIsolated(modId, () => handler(payload)), topic);
+        track(sub);
+        return sub;
+    }
+
+    public void PublishJson(string topic, string payloadJson) => inner.PublishJson(topic, payloadJson);
+
+    public IDisposable SubscribeJson(string topic, Action<string> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        IDisposable sub = inner.SubscribeJson(topic, json => loader.ExecuteFaultIsolated(modId, () => handler(json)));
+        track(sub);
+        return sub;
+    }
+}
+
+internal sealed class TrackedNetChannel(INetChannel inner, ClientModLoader loader, string modId, Action<IDisposable> track) : INetChannel, IDisposable
+{
+    private readonly List<(Action<ServerHandshake> Orig, Action<ServerHandshake> Wrapped)> _handshakeSubs = [];
+    private readonly Lock _gate = new();
+    private bool _disposed;
+
     public string ChannelId => inner.ChannelId;
     public NetTransportInfo Transport => inner.Transport;
+    public bool IsHandshakeComplete => inner.IsHandshakeComplete;
+
+    public event Action<ServerHandshake>? HandshakeCompleted
+    {
+        add
+        {
+            if (value is null) return;
+            Action<ServerHandshake> wrapped = hs => loader.ExecuteFaultIsolated(modId, () => value(hs));
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _handshakeSubs.Add((value, wrapped));
+            }
+
+            inner.HandshakeCompleted += wrapped;
+        }
+        remove
+        {
+            if (value is null) return;
+            Action<ServerHandshake>? wrapped = null;
+            lock (_gate)
+            {
+                for (int i = _handshakeSubs.Count - 1; i >= 0; i--)
+                {
+                    if (_handshakeSubs[i].Orig.Equals(value))
+                    {
+                        wrapped = _handshakeSubs[i].Wrapped;
+                        _handshakeSubs.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
+
+            if (wrapped is not null)
+            {
+                inner.HandshakeCompleted -= wrapped;
+            }
+        }
+    }
+
     public void Send<T>(T message, string? messageType = null) => inner.Send(message, messageType);
     public void SendRaw(ushort opcode, ReadOnlySpan<byte> payload) => inner.SendRaw(opcode, payload);
 
@@ -1140,11 +2008,61 @@ internal sealed class TrackedNetChannel(INetChannel inner, Action<IDisposable> t
         return sub;
     }
 
+    public IDisposable OnGameThread<T>(Action<T> handler, string? messageType = null)
+    {
+        IDisposable sub = inner.OnGameThread(handler, messageType);
+        track(sub);
+        return sub;
+    }
+
+    public Task<TResp> RequestAsync<TReq, TResp>(
+        TReq request,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        inner.RequestAsync<TReq, TResp>(request, timeout, cancellationToken);
+
+    public IDisposable OnRequest<TReq, TResp>(
+        Func<TReq, TResp> handler,
+        string? requestMessageType = null)
+    {
+        IDisposable sub = inner.OnRequest(handler, requestMessageType);
+        track(sub);
+        return sub;
+    }
+
+    public IDisposable OnRequestAsync<TReq, TResp>(
+        Func<TReq, Task<TResp>> handler,
+        string? requestMessageType = null)
+    {
+        IDisposable sub = inner.OnRequestAsync(handler, requestMessageType);
+        track(sub);
+        return sub;
+    }
+
     public IDisposable OnRaw(ushort opcode, Action<ReadOnlyMemory<byte>> handler)
     {
         IDisposable sub = inner.OnRaw(opcode, handler);
         track(sub);
         return sub;
+    }
+
+    public void Dispose()
+    {
+        (Action<ServerHandshake> Orig, Action<ServerHandshake> Wrapped)[] snapshot;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            snapshot = [.. _handshakeSubs];
+            _handshakeSubs.Clear();
+        }
+
+        foreach (var (_, wrapped) in snapshot)
+        {
+            inner.HandshakeCompleted -= wrapped;
+        }
+
+        (inner as IDisposable)?.Dispose();
     }
 }
 
@@ -1160,6 +2078,19 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
         inner.CallEx(symbolName, args, returnIsFloat);
     public NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false) =>
         inner.CallEx(targetAddress, args, returnIsFloat);
+
+    public nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500) =>
+        inner.GameAlloc(size, alignment, tag);
+
+    public void GameFree(nint ptr, nuint alignment = 16) =>
+        inner.GameFree(ptr, alignment);
+
+    public IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)
+    {
+        IDisposable sub = inner.InstallHookAt(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        track(sub);
+        return sub;
+    }
 
     public IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType = HookType.InlineDetour)
     {
@@ -1210,11 +2141,19 @@ internal sealed class ScopedGameServices : IGameServices
     private readonly ClientModLoader _loader;
     private readonly LoadedClientMod _mod;
 
-    public ScopedGameServices(ClientHostRuntime runtime, ClientModLoader loader, LoadedClientMod mod, Action<IDisposable> track)
+    public ScopedGameServices(
+        ClientHostRuntime runtime,
+        ClientModLoader loader,
+        LoadedClientMod mod,
+        IServiceRegistry services,
+        IModEventBus events,
+        Action<IDisposable> track)
     {
         _runtime = runtime;
         _loader = loader;
         _mod = mod;
+        Services = services;
+        Events = events;
         var ui = new TrackedUiService(runtime.Ui, mod.Manifest.Id, track);
         track(ui);
         Ui = ui;
@@ -1225,16 +2164,23 @@ internal sealed class ScopedGameServices : IGameServices
         track(audio);
         Audio = audio;
         Stats = new TrackedStatsService(runtime.Stats, loader, mod.Manifest.Id, track);
-        var world = new TrackedWorldService(runtime.World);
+        var world = new TrackedWorldService(runtime.World, loader, mod.Manifest.Id);
         track(world);
         World = world;
+        var buffs = new TrackedBuffsService(runtime.Buffs, loader, mod.Manifest.Id);
+        track(buffs);
+        Buffs = buffs;
+        var player = new TrackedPlayerService(runtime.Player, loader, mod.Manifest.Id);
+        track(player);
+        Player = player;
+        PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
         var screens = new TrackedScreensService(runtime.Screens, loader, mod.Manifest.Id, track);
         track(screens);
         Screens = screens;
-        Input = new TrackedInputService(runtime.Input, loader, mod.Manifest.Id, track);
+        Input = new TrackedInputService(runtime.Input, loader, mod, track);
         var hover = new TrackedHoverService(runtime.Hover, loader, mod.Manifest.Id);
         track(hover);
         Hover = hover;
@@ -1262,7 +2208,7 @@ internal sealed class ScopedGameServices : IGameServices
         Rulesets = new TrackedRulesetRegistry(runtime.Rulesets, loader, mod.Manifest.Id, track);
         Opcodes = new TrackedOpcodeRegistry(runtime.Opcodes, loader, mod.Manifest.Id, track);
         Content = new TrackedContentRegistry(runtime.Content, track);
-        var overlay = new TrackedOverlayService(runtime.Overlay, loader, mod.Manifest.Id, track);
+        var overlay = new TrackedOverlayService(runtime.Overlay, loader, mod, track);
         track(overlay);
         Overlay = overlay;
     }
@@ -1292,6 +2238,16 @@ internal sealed class ScopedGameServices : IGameServices
     public IOpcodeRegistry Opcodes { get; }
     public IContentRegistry Content { get; }
     public IOverlayService Overlay { get; }
+    public IServiceRegistry Services { get; }
+    public IModEventBus Events { get; }
+    public IModRegistryService Mods => _runtime.Mods;
+    public IDatTableService DatTables => _runtime.DatTables;
+    public IInventoryService Inventory => _runtime.Inventory;
+    public IBuffsService Buffs { get; }
+    public IPlayerService Player { get; }
+    public ITerrainService Terrain => _runtime.Terrain;
+    public IPassiveTreeService PassiveTree => _runtime.PassiveTree;
+    public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
     {
@@ -1429,6 +2385,29 @@ internal sealed class ScopedGameServices : IGameServices
         public byte[]? ReadStockGameFile(string virtualPath) => inner.ReadStockGameFile(virtualPath);
         public void Invalidate(string virtualPath) => inner.Invalidate(virtualPath);
         public IReadOnlyList<FileOverlayEntry> GetRegisteredOverlays() => inner.GetRegisteredOverlays();
+        public IReadOnlyList<string> EnumerateFiles(string? virtualPrefix = null) => inner.EnumerateFiles(virtualPrefix);
+
+        public IDisposable RegisterSprite(
+            string spriteName,
+            string ddsPath,
+            int x1 = 0,
+            int y1 = 0,
+            int x2 = 0,
+            int y2 = 0,
+            int width = 0,
+            int height = 0)
+        {
+            IDisposable d = inner.RegisterSpriteForMod(modId, spriteName, ddsPath, x1, y1, x2, y2, width, height);
+            track(d);
+            return d;
+        }
+
+        public IDisposable RegisterTextPatch(string virtualPath, Func<string, string> patcher, int priority = 0)
+        {
+            IDisposable d = inner.RegisterTextPatchForMod(modId, virtualPath, patcher, priority);
+            track(d);
+            return d;
+        }
     }
 
     private sealed class TrackedChatService(IChatService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IChatService
@@ -1447,6 +2426,9 @@ internal sealed class ScopedGameServices : IGameServices
         }
 
         public void SendLine(string text) => inner.SendLine(text);
+
+        public void AddLocalMessage(string text, string? sender = null, uint argbColor = 0) =>
+            inner.AddLocalMessage(text, sender, argbColor);
     }
 
     private sealed class TrackedScriptService(IScriptService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IScriptService
@@ -1455,6 +2437,7 @@ internal sealed class ScopedGameServices : IGameServices
         public GealInvocationResult InvokeEvent(uint objectId, string eventName, params GealValue[] arguments) => inner.InvokeEvent(objectId, eventName, arguments);
         public IReadOnlyList<GealScriptDiagnostic> ValidateScript(string gealSource) => inner.ValidateScript(gealSource);
         public IReadOnlyCollection<string> GetRegisteredBuiltins() => inner.GetRegisteredBuiltins();
+        public IReadOnlyList<string> GetStockBuiltins() => inner.GetStockBuiltins();
         public IDisposable Register(string name, Func<uint, GealArguments, GealValue> callback) { IDisposable d = inner.Register(name, callback); track(d); return d; }
         public IDisposable Register(string name, Action<uint, GealArguments> callback) { IDisposable d = inner.Register(name, callback); track(d); return d; }
         public IDisposable RegisterChatInterceptor(Func<string, string, bool> interceptor)
@@ -1550,10 +2533,12 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedWorldService(IWorldService inner) : IWorldService, IDisposable
+    private sealed class TrackedWorldService(IWorldService inner, ClientModLoader loader, string modId) : IWorldService, IDisposable
     {
         private readonly HashSet<uint> _ownedObjects = [];
+        private readonly List<(bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)> _lifecycleSubs = [];
         private readonly Lock _gate = new();
+        private bool _disposed;
 
         public string CurrentAreaId => inner.CurrentAreaId;
         public IReadOnlyCollection<WorldObjectInfo> Objects => inner.Objects;
@@ -1590,14 +2575,82 @@ internal sealed class ScopedGameServices : IGameServices
         public EntityLifePoolsSnapshot? GetEntityLifePools(uint entityId = 0) => inner.GetEntityLifePools(entityId);
         public bool HasPlayerQuestFlag(uint flagId, bool isLeagueFlag = false, uint entityId = 0) => inner.HasPlayerQuestFlag(flagId, isLeagueFlag, entityId);
         public IReadOnlyList<uint> GetPlayerQuestFlags(bool isLeagueFlag = false, uint entityId = 0) => inner.GetPlayerQuestFlags(isLeagueFlag, entityId);
+        public WorldEntityExtraInfo? GetEntityExtra(uint entityId) => inner.GetEntityExtra(entityId);
+        public WorldLabelStateInfo GetWorldLabelState() => inner.GetWorldLabelState();
+        public WorldEntitySnapshot? GetHoveredWorldEntity() => inner.GetHoveredWorldEntity();
+        public IReadOnlyList<ItemModInfo> GetMonsterMods(uint entityId, ItemModKindMask mask = ItemModKindMask.All) => inner.GetMonsterMods(entityId, mask);
+        public GroundEffectInfo? GetGroundEffect(uint entityId) => inner.GetGroundEffect(entityId);
+
+        public event Action<EntityLifecycleEventArgs>? EntitySpawned
+        {
+            add
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((true, value, wrapped)); }
+                inner.EntitySpawned += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs>? wrapped = RemoveLifecycleSub(true, value);
+                if (wrapped is not null) inner.EntitySpawned -= wrapped;
+            }
+        }
+
+        public event Action<EntityLifecycleEventArgs>? EntityRemoved
+        {
+            add
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((false, value, wrapped)); }
+                inner.EntityRemoved += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<EntityLifecycleEventArgs>? wrapped = RemoveLifecycleSub(false, value);
+                if (wrapped is not null) inner.EntityRemoved -= wrapped;
+            }
+        }
+
+        private Action<EntityLifecycleEventArgs>? RemoveLifecycleSub(bool isSpawned, Action<EntityLifecycleEventArgs> original)
+        {
+            lock (_gate)
+            {
+                for (int i = _lifecycleSubs.Count - 1; i >= 0; i--)
+                {
+                    if (_lifecycleSubs[i].IsSpawned == isSpawned && _lifecycleSubs[i].Original.Equals(original))
+                    {
+                        Action<EntityLifecycleEventArgs> w = _lifecycleSubs[i].Wrapped;
+                        _lifecycleSubs.RemoveAt(i);
+                        return w;
+                    }
+                }
+            }
+
+            return null;
+        }
 
         public void Dispose()
         {
             uint[] ids;
+            (bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)[] subs;
             lock (_gate)
             {
+                if (_disposed) return;
+                _disposed = true;
                 ids = [.. _ownedObjects];
                 _ownedObjects.Clear();
+                subs = [.. _lifecycleSubs];
+                _lifecycleSubs.Clear();
+            }
+
+            foreach (var sub in subs)
+            {
+                if (sub.IsSpawned) inner.EntitySpawned -= sub.Wrapped;
+                else inner.EntityRemoved -= sub.Wrapped;
             }
 
             foreach (uint id in ids)
@@ -1605,6 +2658,223 @@ internal sealed class ScopedGameServices : IGameServices
                 try { inner.RemoveClientObject(id); }
                 catch { }
             }
+        }
+    }
+
+    private sealed class TrackedBuffsService(BuffsService inner, ClientModLoader loader, string modId) : IBuffsService, IDisposable
+    {
+        private readonly List<(bool IsAdded, Action<BuffChangedEventArgs> Original, Action<BuffChangedEventArgs> Wrapped)> _subs = [];
+        private readonly Lock _gate = new();
+        private bool _disposed;
+
+        public IReadOnlyList<ActiveBuffInfo> GetBuffs(uint entityId = 0) => inner.GetBuffs(entityId);
+        public bool HasBuff(string buffId, uint entityId = 0) => inner.HasBuff(buffId, entityId);
+
+        public event Action<BuffChangedEventArgs>? BuffAdded
+        {
+            add
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((true, value, wrapped)); }
+                inner.BuffAdded += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs>? wrapped = RemoveSub(true, value);
+                if (wrapped is not null) inner.BuffAdded -= wrapped;
+            }
+        }
+
+        public event Action<BuffChangedEventArgs>? BuffRemoved
+        {
+            add
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((false, value, wrapped)); }
+                inner.BuffRemoved += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<BuffChangedEventArgs>? wrapped = RemoveSub(false, value);
+                if (wrapped is not null) inner.BuffRemoved -= wrapped;
+            }
+        }
+
+        private Action<BuffChangedEventArgs>? RemoveSub(bool isAdded, Action<BuffChangedEventArgs> original)
+        {
+            lock (_gate)
+            {
+                for (int i = _subs.Count - 1; i >= 0; i--)
+                {
+                    if (_subs[i].IsAdded == isAdded && _subs[i].Original.Equals(original))
+                    {
+                        Action<BuffChangedEventArgs> w = _subs[i].Wrapped;
+                        _subs.RemoveAt(i);
+                        return w;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        public void Dispose()
+        {
+            (bool IsAdded, Action<BuffChangedEventArgs> Original, Action<BuffChangedEventArgs> Wrapped)[] snapshot;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                snapshot = [.. _subs];
+                _subs.Clear();
+            }
+
+            foreach (var s in snapshot)
+            {
+                if (s.IsAdded) inner.BuffAdded -= s.Wrapped;
+                else inner.BuffRemoved -= s.Wrapped;
+            }
+        }
+    }
+
+    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, string modId) : IPlayerService, IDisposable
+    {
+        private enum PlayerEvtKind : byte { Died, Respawned, LevelUp }
+        private readonly List<(PlayerEvtKind Kind, Delegate Original, Delegate Wrapped)> _subs = [];
+        private readonly Lock _gate = new();
+        private bool _disposed;
+
+        public PlayerIdentityInfo? GetIdentity(uint entityId = 0) => inner.GetIdentity(entityId);
+        public ActorStateInfo? GetActorState(uint entityId = 0) => inner.GetActorState(entityId);
+        public ActorSkillsSnapshot? GetActorSkills(uint entityId = 0) => inner.GetActorSkills(entityId);
+        public IReadOnlyList<ActorSkillInfo> GetSkills(uint entityId = 0) => inner.GetSkills(entityId);
+        public IReadOnlyList<DeployedObjectInfo> GetDeployedObjects(uint entityId = 0) => inner.GetDeployedObjects(entityId);
+
+        public event Action<PlayerDiedEventArgs>? PlayerDied
+        {
+            add
+            {
+                if (value is null) return;
+                Action<PlayerDiedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((PlayerEvtKind.Died, value, wrapped)); }
+                inner.PlayerDied += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSub(PlayerEvtKind.Died, value) is Action<PlayerDiedEventArgs> w) inner.PlayerDied -= w;
+            }
+        }
+
+        public event Action<PlayerRespawnedEventArgs>? PlayerRespawned
+        {
+            add
+            {
+                if (value is null) return;
+                Action<PlayerRespawnedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((PlayerEvtKind.Respawned, value, wrapped)); }
+                inner.PlayerRespawned += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSub(PlayerEvtKind.Respawned, value) is Action<PlayerRespawnedEventArgs> w) inner.PlayerRespawned -= w;
+            }
+        }
+
+        public event Action<PlayerLevelUpEventArgs>? LevelUp
+        {
+            add
+            {
+                if (value is null) return;
+                Action<PlayerLevelUpEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate) { if (_disposed) return; _subs.Add((PlayerEvtKind.LevelUp, value, wrapped)); }
+                inner.LevelUp += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSub(PlayerEvtKind.LevelUp, value) is Action<PlayerLevelUpEventArgs> w) inner.LevelUp -= w;
+            }
+        }
+
+        private Delegate? RemoveSub(PlayerEvtKind kind, Delegate original)
+        {
+            lock (_gate)
+            {
+                for (int i = _subs.Count - 1; i >= 0; i--)
+                {
+                    if (_subs[i].Kind == kind && _subs[i].Original.Equals(original))
+                    {
+                        Delegate w = _subs[i].Wrapped;
+                        _subs.RemoveAt(i);
+                        return w;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        public void Dispose()
+        {
+            (PlayerEvtKind Kind, Delegate Original, Delegate Wrapped)[] snapshot;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                snapshot = [.. _subs];
+                _subs.Clear();
+            }
+
+            foreach (var s in snapshot)
+            {
+                switch (s.Kind)
+                {
+                    case PlayerEvtKind.Died: inner.PlayerDied -= (Action<PlayerDiedEventArgs>)s.Wrapped; break;
+                    case PlayerEvtKind.Respawned: inner.PlayerRespawned -= (Action<PlayerRespawnedEventArgs>)s.Wrapped; break;
+                    case PlayerEvtKind.LevelUp: inner.LevelUp -= (Action<PlayerLevelUpEventArgs>)s.Wrapped; break;
+                }
+            }
+        }
+    }
+
+    private sealed class TrackedPacketObserverService(PacketObserverService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IPacketObserverService
+    {
+        public IDisposable ObservePackets(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObservePackets(flags, args => loader.ExecuteFaultIsolated(modId, () => callback(args)));
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable ObserveServerPackets(ushort? opcodeFilter, Action<ObservedPacketEventArgs> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObserveServerPackets(opcodeFilter, args => loader.ExecuteFaultIsolated(modId, () => callback(args)));
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable ObserveClientPackets(ushort? opcodeFilter, Action<ObservedPacketEventArgs> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObserveClientPackets(opcodeFilter, args => loader.ExecuteFaultIsolated(modId, () => callback(args)));
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable ObserveRulesetPackets(byte? rulesetIdFilter, Action<ObservedPacketEventArgs> callback, bool includeClientToServer = false)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable sub = inner.ObserveRulesetPackets(rulesetIdFilter, args => loader.ExecuteFaultIsolated(modId, () => callback(args)), includeClientToServer);
+            track(sub);
+            return sub;
         }
     }
 
@@ -1825,6 +3095,15 @@ internal sealed class ScopedGameServices : IGameServices
 
         public void OnAreaLeft() =>
             loader.ExecuteFaultIsolated(modId, inner.OnAreaLeft);
+
+        public void OnCreated(nint instanceClientHandle) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnCreated(instanceClientHandle));
+
+        public void OnScriptEvent(uint sourceEntityId, string eventName) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnScriptEvent(sourceEntityId, eventName));
+
+        public void OnTick(float fixedDeltaSeconds) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnTick(fixedDeltaSeconds));
     }
 
     private sealed class TrackedStatsService(IStatsService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IStatsService
@@ -1847,6 +3126,22 @@ internal sealed class ScopedGameServices : IGameServices
         public int ReadLocalPlayerStat(int statId) => inner.ReadLocalPlayerStat(statId);
         public bool TryReadLocalPlayerStat(int statId, out int value) => inner.TryReadLocalPlayerStat(statId, out value);
         public IReadOnlyDictionary<int, int> GetLocalPlayerStats() => inner.GetLocalPlayerStats();
+
+        public IDisposable OnStatChanged(uint entityId, int statId, Action<int> listener)
+        {
+            ArgumentNullException.ThrowIfNull(listener);
+            IDisposable d = inner.OnStatChanged(entityId, statId, val => loader.ExecuteFaultIsolated(modId, () => listener(val)));
+            track(d);
+            return d;
+        }
+
+        public IDisposable OnAnyStatChanged(Action<uint, int, int> listener)
+        {
+            ArgumentNullException.ThrowIfNull(listener);
+            IDisposable d = inner.OnAnyStatChanged((e, s, v) => loader.ExecuteFaultIsolated(modId, () => listener(e, s, v)));
+            track(d);
+            return d;
+        }
     }
 
     private sealed class FaultIsolatedCustomUiControlProxy(ICustomUiControl inner, ClientModLoader loader, string modId) : ICustomUiControl
@@ -2024,6 +3319,10 @@ internal sealed class ScopedGameServices : IGameServices
         public StashTabInfo? ActiveStashTab => inner.ActiveStashTab;
         public IReadOnlyList<LeagueCardInfo> ActiveLeagueCards => inner.ActiveLeagueCards;
         public IReadOnlyList<ISlotAttachment> GetSlotAttachments(ScreenSlot slot) => inner.GetSlotAttachments(slot);
+        public bool CloseAllPanels() => inner.CloseAllPanels();
+        public bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0) =>
+            inner.OpenSplitStackDialog(inventoryId, itemId, maxStack, flags, extra);
+        public bool SetInventoryCosmeticsTab(bool showCosmetics) => inner.SetInventoryCosmeticsTab(showCosmetics);
 
         public ISlotAttachment RegisterSlot(ScreenSlot slot, string id, string virtualUiPath, SlotAttachmentOptions? options = null)
         {
@@ -2207,16 +3506,18 @@ internal sealed class ScopedGameServices : IGameServices
     {
         private readonly InputService _inner;
         private readonly ClientModLoader _loader;
+        private readonly LoadedClientMod _mod;
         private readonly string _modId;
         private readonly Action<IDisposable> _track;
 
-        public TrackedInputService(InputService inner, ClientModLoader loader, string modId, Action<IDisposable> track)
+        public TrackedInputService(InputService inner, ClientModLoader loader, LoadedClientMod mod, Action<IDisposable> track)
         {
             _inner = inner;
             _loader = loader;
-            _modId = modId;
+            _mod = mod;
+            _modId = mod.Manifest.Id;
             _track = track;
-            var keybinds = new TrackedKeybindRegistry(inner.KeybindRegistry, loader, modId, track);
+            var keybinds = new TrackedKeybindRegistry(inner.KeybindRegistry, loader, mod, track);
             track(keybinds);
             Keybinds = keybinds;
         }
@@ -2225,11 +3526,18 @@ internal sealed class ScopedGameServices : IGameServices
         public KeyModifiers ActiveModifiers => _inner.ActiveModifiers;
         public (int X, int Y) MousePosition => _inner.MousePosition;
         public IKeybindRegistry Keybinds { get; }
+        public bool IsKeyDown(int virtualKey) => _inner.IsKeyDown(virtualKey);
+        public bool IsMouseButtonDown(MouseButton button) => _inner.IsMouseButtonDown(button);
 
         public IDisposable OnKey(Action<KeyEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false)
         {
             ArgumentNullException.ThrowIfNull(handler);
-            IDisposable sub = _inner.OnKey(args => _loader.ExecuteFaultIsolated(_modId, () => handler(args)), priority, allowWhenTextInputFocused);
+            IDisposable sub = _inner.OnKey(args =>
+            {
+                long ts = Stopwatch.GetTimestamp();
+                _loader.ExecuteFaultIsolated(_modId, () => handler(args));
+                _mod.Profiler.RecordInput(Stopwatch.GetTimestamp() - ts);
+            }, priority, allowWhenTextInputFocused);
             _track(sub);
             return sub;
         }
@@ -2237,14 +3545,33 @@ internal sealed class ScopedGameServices : IGameServices
         public IDisposable OnMouse(Action<MouseEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false)
         {
             ArgumentNullException.ThrowIfNull(handler);
-            IDisposable sub = _inner.OnMouse(args => _loader.ExecuteFaultIsolated(_modId, () => handler(args)), priority, allowWhenTextInputFocused);
+            IDisposable sub = _inner.OnMouse(args =>
+            {
+                long ts = Stopwatch.GetTimestamp();
+                _loader.ExecuteFaultIsolated(_modId, () => handler(args));
+                _mod.Profiler.RecordInput(Stopwatch.GetTimestamp() - ts);
+            }, priority, allowWhenTextInputFocused);
+            _track(sub);
+            return sub;
+        }
+
+        public IDisposable OnChar(Action<CharEventArgs> handler, int priority = 0, bool allowWhenTextInputFocused = false)
+        {
+            ArgumentNullException.ThrowIfNull(handler);
+            IDisposable sub = _inner.OnChar(args =>
+            {
+                long ts = Stopwatch.GetTimestamp();
+                _loader.ExecuteFaultIsolated(_modId, () => handler(args));
+                _mod.Profiler.RecordInput(Stopwatch.GetTimestamp() - ts);
+            }, priority, allowWhenTextInputFocused);
             _track(sub);
             return sub;
         }
     }
 
-    private sealed class TrackedKeybindRegistry(KeybindRegistry inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IKeybindRegistry, IDisposable
+    private sealed class TrackedKeybindRegistry(KeybindRegistry inner, ClientModLoader loader, LoadedClientMod mod, Action<IDisposable> track) : IKeybindRegistry, IDisposable
     {
+        private readonly string _modId = mod.Manifest.Id;
         private readonly List<(Action<KeybindConflict> Original, Action<KeybindConflict> Wrapped)> _conflictSubs = [];
         private readonly Lock _gate = new();
         private bool _disposed;
@@ -2263,13 +3590,56 @@ internal sealed class ScopedGameServices : IGameServices
         {
             ArgumentNullException.ThrowIfNull(onTriggered);
             IDisposable sub = inner.RegisterForMod(
-                modId,
+                _modId,
                 id,
                 displayName,
                 defaultChord,
-                () => loader.ExecuteFaultIsolated(modId, onTriggered),
+                () =>
+                {
+                    long ts = Stopwatch.GetTimestamp();
+                    loader.ExecuteFaultIsolated(_modId, onTriggered);
+                    mod.Profiler.RecordInput(Stopwatch.GetTimestamp() - ts);
+                },
                 allowWhenTextInputFocused,
                 suppressGameInput);
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable Register(
+            string id,
+            string displayName,
+            KeyChord defaultChord,
+            Func<bool> onTriggered,
+            bool allowWhenTextInputFocused = false) =>
+            Register(id, displayName, defaultChord, onTriggered, KeybindTriggerMode.Press, TimeSpan.Zero, allowWhenTextInputFocused);
+
+        public IDisposable Register(
+            string id,
+            string displayName,
+            KeyChord defaultChord,
+            Func<bool> onTriggered,
+            KeybindTriggerMode triggerMode,
+            TimeSpan holdDuration = default,
+            bool allowWhenTextInputFocused = false)
+        {
+            ArgumentNullException.ThrowIfNull(onTriggered);
+            IDisposable sub = inner.RegisterForMod(
+                _modId,
+                id,
+                displayName,
+                defaultChord,
+                () =>
+                {
+                    long ts = Stopwatch.GetTimestamp();
+                    bool suppress = false;
+                    loader.ExecuteFaultIsolated(_modId, () => suppress = onTriggered());
+                    mod.Profiler.RecordInput(Stopwatch.GetTimestamp() - ts);
+                    return suppress;
+                },
+                triggerMode,
+                holdDuration,
+                allowWhenTextInputFocused);
             track(sub);
             return sub;
         }
@@ -2285,7 +3655,7 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null) return;
-                Action<KeybindConflict> wrapped = c => loader.ExecuteFaultIsolated(modId, () => value(c));
+                Action<KeybindConflict> wrapped = c => loader.ExecuteFaultIsolated(_modId, () => value(c));
                 lock (_gate)
                 {
                     if (_disposed) return;
@@ -2540,6 +3910,11 @@ internal sealed class ScopedGameServices : IGameServices
         public ItemFilterResult GetWorldItemResult(uint entityId) => inner.GetWorldItemResult(entityId);
         public IReadOnlyList<WorldEntitySnapshot> GetVisibleGroundItems(float? maxDistance = null) => inner.GetVisibleGroundItems(maxDistance);
         public ItemFilterResult EvaluateItem(uint entityId) => inner.EvaluateItem(entityId);
+        public IReadOnlyList<ItemFilterEntry> ListInstalledFilters() => inner.ListInstalledFilters();
+        public bool SelectFilter(string nameOrPath, uint filterKind = 1) => inner.SelectFilter(nameOrPath, filterKind);
+        public ItemFilterResult ParseAndEvaluate(string filterText, uint entityId, out string? customSound) =>
+            inner.ParseAndEvaluate(filterText, entityId, out customSound);
+        public string? GetWorldItemCustomSound(uint entityId) => inner.GetWorldItemCustomSound(entityId);
 
         public event Action<ItemFilterReloadedEventArgs>? FilterReloaded
         {
@@ -2609,6 +3984,30 @@ internal sealed class ScopedGameServices : IGameServices
         public bool TryWorldToUiPosition(float worldX, float worldY, float worldZ, out float uiX, out float uiY) =>
             inner.TryWorldToUiPosition(worldX, worldY, worldZ, out uiX, out uiY);
 
+        public bool TryClientPixelsToVirtualUi(float clientX, float clientY, out float uiX, out float uiY) =>
+            inner.TryClientPixelsToVirtualUi(clientX, clientY, out uiX, out uiY);
+
+        public bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY) =>
+            inner.TryVirtualUiToClientPixels(uiX, uiY, out clientX, out clientY);
+
+        public bool TryClientPixelsToSwapchain(float clientX, float clientY, out float swapX, out float swapY) =>
+            inner.TryClientPixelsToSwapchain(clientX, clientY, out swapX, out swapY);
+
+        public CameraStateEx GetStateEx() => inner.GetStateEx();
+
+        public void SetOverrides(CameraOverrides? overrides)
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            inner.SetOverridesForOwner(modId, overrides);
+        }
+
+        public bool TryScreenToWorld(float screenX, float screenY, out WorldPosition3D worldPosition, out int gridX, out int gridY) =>
+            inner.TryScreenToWorld(screenX, screenY, out worldPosition, out gridX, out gridY);
+
         public void SetZoomOverride(float? zoomOverride)
         {
             if (Volatile.Read(ref _disposed))
@@ -2627,6 +4026,7 @@ internal sealed class ScopedGameServices : IGameServices
             }
 
             inner.ClearZoomOverrideForOwner(modId);
+            inner.ClearOverridesForOwner(modId);
         }
     }
 
@@ -2638,7 +4038,13 @@ internal sealed class ScopedGameServices : IGameServices
         public TooltipContent? ActiveCustomTooltip => inner.ActiveCustomTooltip;
         public (float X, float Y) CustomTooltipPosition => inner.CustomTooltipPosition;
 
-        public IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, int priority = 0)
+        public IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, int priority = 0) =>
+            RegisterItemTooltipAugmenter(augmenter, TooltipAugmentMode.Append, priority);
+
+        public IDisposable RegisterItemTooltipAugmenter(
+            Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter,
+            TooltipAugmentMode mode,
+            int priority = 0)
         {
             ArgumentNullException.ThrowIfNull(augmenter);
             IDisposable sub = inner.RegisterItemTooltipAugmenter(ctx =>
@@ -2646,7 +4052,7 @@ internal sealed class ScopedGameServices : IGameServices
                 IReadOnlyList<TooltipSection> sections = [];
                 loader.ExecuteFaultIsolated(modId, () => sections = augmenter(ctx) ?? []);
                 return sections;
-            }, priority);
+            }, mode, priority);
             track(sub);
             return sub;
         }
@@ -2768,9 +4174,10 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedOverlayService(OverlayService inner, ClientModLoader loader, string modId, Action<IDisposable> track)
+    private sealed class TrackedOverlayService(OverlayService inner, ClientModLoader loader, LoadedClientMod mod, Action<IDisposable> track)
         : IOverlayService, IDisposable
     {
+        private readonly string _modId = mod.Manifest.Id;
         private readonly List<OverlayTextureHandle> _ownedTextures = [];
         private readonly Lock _texGate = new();
         private readonly List<(Action<bool> Orig, Action<bool> Wrapped)> _visHandlers = [];
@@ -2791,7 +4198,7 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null || Volatile.Read(ref _disposed)) return;
-                Action<bool> w = v => loader.ExecuteFaultIsolated(modId, () => value(v));
+                Action<bool> w = v => loader.ExecuteFaultIsolated(_modId, () => value(v));
                 lock (_texGate) _visHandlers.Add((value, w));
                 inner.VisibilityChanged += w;
             }
@@ -2813,7 +4220,7 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null || Volatile.Read(ref _disposed)) return;
-                Action w = () => loader.ExecuteFaultIsolated(modId, value);
+                Action w = () => loader.ExecuteFaultIsolated(_modId, value);
                 lock (_texGate) _snapHandlers.Add((value, w));
                 inner.SnapshotRequested += w;
             }
@@ -2835,7 +4242,7 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null || Volatile.Read(ref _disposed)) return;
-                Action<OverlayShortcut> w = s => loader.ExecuteFaultIsolated(modId, () => value(s));
+                Action<OverlayShortcut> w = s => loader.ExecuteFaultIsolated(_modId, () => value(s));
                 lock (_texGate) _scHandlers.Add((value, w));
                 inner.ShortcutPressed += w;
             }
@@ -2857,7 +4264,7 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null || Volatile.Read(ref _disposed)) return;
-                Action<ushort> w = vk => loader.ExecuteFaultIsolated(modId, () => value(vk));
+                Action<ushort> w = vk => loader.ExecuteFaultIsolated(_modId, () => value(vk));
                 lock (_texGate) _ptHandlers.Add((value, w));
                 inner.PassthroughHotkeyPressed += w;
             }
@@ -2879,7 +4286,7 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null || Volatile.Read(ref _disposed)) return;
-                Action<ushort> w = vk => loader.ExecuteFaultIsolated(modId, () => value(vk));
+                Action<ushort> w = vk => loader.ExecuteFaultIsolated(_modId, () => value(vk));
                 lock (_texGate) _capHandlers.Add((value, w));
                 inner.HotkeyCaptured += w;
             }
@@ -2903,13 +4310,16 @@ internal sealed class ScopedGameServices : IGameServices
         {
             ArgumentNullException.ThrowIfNull(onDraw);
             IDisposable sub = inner.RegisterRenderer(
-                $"{modId}:{id}",
+                $"{_modId}:{id}",
                 ui =>
                 {
-                    if (!loader.ExecuteFaultIsolated(modId, () => onDraw(ui)))
+                    long ts = Stopwatch.GetTimestamp();
+                    if (!loader.ExecuteFaultIsolated(_modId, () => onDraw(ui)))
                     {
                         OverlayService.MarkDrawFaulted(ui);
                     }
+
+                    mod.Profiler.RecordOverlay(Stopwatch.GetTimestamp() - ts);
                 },
                 priority,
                 drawWhenHidden);
@@ -2921,13 +4331,16 @@ internal sealed class ScopedGameServices : IGameServices
         {
             ArgumentNullException.ThrowIfNull(descriptor);
             ArgumentNullException.ThrowIfNull(onDraw);
-            OverlayTabDescriptor owned = descriptor with { OwnerModId = string.IsNullOrWhiteSpace(descriptor.OwnerModId) ? modId : descriptor.OwnerModId };
+            OverlayTabDescriptor owned = descriptor with { OwnerModId = string.IsNullOrWhiteSpace(descriptor.OwnerModId) ? _modId : descriptor.OwnerModId };
             IDisposable sub = inner.RegisterTab(owned, ui =>
             {
-                if (!loader.ExecuteFaultIsolated(modId, () => onDraw(ui)))
+                long ts = Stopwatch.GetTimestamp();
+                if (!loader.ExecuteFaultIsolated(_modId, () => onDraw(ui)))
                 {
                     OverlayService.MarkDrawFaulted(ui);
                 }
+
+                mod.Profiler.RecordOverlay(Stopwatch.GetTimestamp() - ts);
             });
             track(sub);
             return sub;
@@ -2967,7 +4380,7 @@ internal sealed class ScopedGameServices : IGameServices
             IDisposable sub = inner.RegisterControlAction(name, req =>
             {
                 string result = "{}";
-                loader.ExecuteFaultIsolated(modId, () => result = handler(req));
+                loader.ExecuteFaultIsolated(_modId, () => result = handler(req));
                 return result;
             });
             track(sub);
