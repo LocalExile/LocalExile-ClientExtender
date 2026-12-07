@@ -10,9 +10,9 @@ Intercept and suppress keyboard/mouse chords, register player-remappable keybind
 
 `context.Game.Input` hooks PoE's Win32 message dispatch (`WndProc` + keyboard/mouse handlers) and exposes:
 
-- **Priority-ordered low-level hooks:** `OnKey` / `OnMouse` handlers that can set `args.Handled = true` to suppress both button-down and the matching button-up event from reaching Path of Exile.
+- **Priority-ordered low-level hooks & live state queries (`1.6.0`):** `OnKey` / `OnMouse` / `OnChar` (`CharEventArgs`) handlers that can set `args.Handled = true` to suppress both button-down and the matching button-up event from reaching Path of Exile (with strict KeyDown→KeyUp suppression parity and `WM_MOUSEWHEEL` `ScreenToClient` client-pixel parity in `1.6.0`), plus synchronous `IsKeyDown(vk)` and `IsMouseButtonDown(button)` polling.
 - **Text-input focus guard:** `IsTextInputFocused` inspects PoE's live focus control via `TextBox::AsTextInput` (vtable slot 6 `0x14015f2b0`) so hotkeys never fire while the player is typing in chat, stash search, or a mod `TextBox`.
-- **Centralized `KeybindRegistry` (`Client/Mods/keybinds.json`):** Supports both keyboard chords (`Alt+M`, `Ctrl+Shift+F`) and mouse chords (`Ctrl+Shift+RMB`), persists user overrides to `Client/Mods/keybinds.json` (outside `Mods/Binaries`, so zero `ModHost` reload hazard), and exposes live `KeybindConflict` warnings when two mods claim the same chord.
+- **Centralized `KeybindRegistry` (`Client/Mods/keybinds.json`):** Supports keyboard chords (including OEM/numpad keys), mouse chords (`Ctrl+Shift+RMB`, `MouseButton.WheelUp` / `WheelDown`), `KeybindTriggerMode` (`Press`, `Release`, `Hold` with `HoldDuration`), conditional suppression (`Register(..., Func<bool> onTriggered)` returning `true` to suppress), atomic `Save()` persistence to `Client/Mods/keybinds.json`, live `KeybindConflict` warnings (including `IsStockConflict` against stock PoE bindings), and automatic native rows in **Options → Input** (`1.4.0`).
 
 ### Pattern: `Ctrl+Shift+RMB` Bulk Currency Use (With Input Suppression)
 

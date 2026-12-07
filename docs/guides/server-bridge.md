@@ -357,23 +357,22 @@ if (gatewayHost.SupportsCatalogRegistration)
 ### Typed Client Messaging & Chat Interception (`INetChannel` / `IChatService`)
 
 ```csharp
-// Subscribe to S->C typed messages (marshal UI mutations onto game thread):
-context.TrackDisposable(context.Net.On<EffectStateSync>(sync =>
-{
-    if (context.Scheduler.IsOnGameThread)
-        statusLabel.Text = sync.Status;
-    else
-        context.Scheduler.RunOnGameThread(() => statusLabel.Text = sync.Status);
-}));
+// Subscribe to S->C typed messages (1.6.0 OnGameThread<T> marshals onto the game thread automatically!):
+context.TrackDisposable(context.Net.OnGameThread<EffectStateSync>(sync => statusLabel.Text = sync.Status));
 
-// Send typed C->S message (routes collectible-ALC types through CollectibleJsonCodec automatically):
+// Send typed C->S message (transparently chunked via NMCK when > 65,535 B; collectible-ALC safe):
 context.Net.Send(new ToggleEffectRequest(Enabled: true, Intensity: 0.85f));
 
-// Raw packet send/receive & S->C chat interception (return true to suppress):
+// 1.6.0: Correlated RPC request/response & HandshakeCompleted notification:
+context.Net.HandshakeCompleted += hs => context.Logger.Info($"Handshake ready: {hs.ServerVersion}");
+QuoteReply quote = await context.Net.RequestAsync<QuoteRequest, QuoteReply>(new QuoteRequest(itemId), TimeSpan.FromSeconds(5), ct);
+
+// Raw packet send/receive, S->C chat interception (return true to suppress), & local-only chat line (1.6.0):
 context.TrackDisposable(context.Net.OnRaw(1202, bytes => context.Logger.Debug($"Raw {bytes.Length} B")));
 context.Net.SendRaw(1202, [0x01, 0x02]);
 context.TrackDisposable(context.Game.Chat.RegisterInterceptor((sender, text) =>
     text.Contains("[SUPPRESS]", StringComparison.Ordinal)));
+context.Game.Chat.AddLocalMessage("Local diagnostic notice (zero C->S 0x15 traffic).", argbColor: 0xFF88CCFFu);
 ```
 
 ### Custom GEAL Built-Ins, Per-Area Rulesets & Custom Opcodes (Live Native `1.1.0`)
@@ -390,9 +389,13 @@ context.TrackDisposable(context.Game.GealBuiltins.Register("IdolBoardCount", (ui
     return GealValue.FromInt(boost);
 }));
 // Validate .ot GEAL scripts statically: context.Game.Scripts.ValidateScript(source)
-// Invoke entity Functions{} entry live: context.Game.Scripts.InvokeFunction(entityId, "OnPulse", ...)
+// Invoke entity Functions{} entry live (1.6.0 fixes 0xC278 + arg1..arg8 call frame & flat 16B component scan):
+//   context.Game.Scripts.InvokeFunction(entityId, "OnPulse", ...)
+// Enumerate all 724 live stock GEAL built-in names (1.6.0):
+//   IReadOnlyList<string> stockBuiltins = context.Game.Scripts.GetStockBuiltins();
 
 // 2. Live Native Per-Area Ruleset (registers into rulesets.creator_table[0x00..0xAE] via RegisterNative;
+//    1.6.0 wires all 7 lifecycle callbacks incl. OnCreated, OnScriptEvent, and OnTick!
 //    IMPORTANT: 0xA0 is occupied by a stock ruleset on 3.29.3d and reserved solely for the 0x02C9 filter-hook host transport!
 //    Always pick a verified free slot such as IRulesetRegistry.FirstFreeNativeRulesetId (0xAE) or check IsNativeSlotFree(id))
 context.TrackDisposable(context.Game.Rulesets.RegisterNative<MyAreaRuleset>());
@@ -426,6 +429,13 @@ if (context.Addresses.TryResolveAddress("frame.state_stack_pass_a", out nint add
 {
     byte[] prologue = context.Raw.ReadBytes(addr, 16);
 }
+
+// 1.6.0 IAddressLibrary offset/constant lookup & live expected-byte check + IRawMemory game allocator & raw address detour:
+context.Addresses.TryGetOffset("InGameUI.chat_box", out uint chatBoxOff);
+context.Addresses.TryGetIntConstant("rulesetMaxPayload", out long maxRulesetPayload);
+bool bytesOk = context.Addresses.VerifyExpectedBytes("frame.state_stack_pass_a_hook");
+nint gameBuf = context.Raw.GameAlloc(size: 64, alignment: 16);
+context.Raw.GameFree(gameBuf, alignment: 16);
 
 // Native calls run inside nm_call_guarded (0xE06D7363 SEH/C++ exception wall):
 nint result = context.Raw.Call("audio.get_holder");

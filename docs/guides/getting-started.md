@@ -80,11 +80,11 @@ flowchart TD
 
 - **Target game builds:** Path of Exile **3.29.3c** and **3.29.3d** only (Win64 / Proton).
 - **.NET SDK:** `.NET 10 SDK` (`net10.0`, `<Nullable>enable</Nullable>`, `<ImplicitUsings>enable</ImplicitUsings>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`).
-- **Library references (project reference or `dist/nuget` `1.2.0` packages):**
-  - Client mods compile against **`LocalExile.Client.Sdk`** (`1.2.0`) **only** — never reference `LocalExile.Client.Host`.
-  - Server mods reference **`LocalExile.Client.ServerBridge`** (`1.2.0`).
+- **Library references (project reference or `dist/nuget` `1.6.0` packages):**
+  - Client mods compile against **`LocalExile.Client.Sdk`** (`1.6.0`) **only** — never reference `LocalExile.Client.Host`.
+  - Server mods reference **`LocalExile.Client.ServerBridge`** (`1.6.0`) — or embed zero-dependency **`ServerBridgeLite.cs`** (`content/lite/ServerBridgeLite.cs`) for single-file Roslyn mods.
   - Content/asset generators & `.datpatch.json` mergers use **`LocalExile.Client.AssetPipeline`**.
-  - Packaging, `.ui` linting, `.datpatch.json` validation, and `.merged-cache/` building use **`LocalExile.Client.Waypoint`**.
+  - Packaging, `.ui` linting, `.datpatch.json` / `spritePatches` / `textPatches` validation, and `.merged-cache/` building use **`LocalExile.Client.Waypoint`**.
 - **Solution build & test gate:**
   ```bash
   dotnet build NativeMods.slnx -c Release
@@ -93,7 +93,7 @@ flowchart TD
 
 ---
 
-## Reference Showcases in This Repository (`1.2.0`)
+## Reference Showcases in This Repository (`1.6.0`)
 
 Study these verified, tested examples before writing a new mod from scratch:
 

@@ -39,13 +39,19 @@ context.TrackDisposable(files.RegisterVirtualFile("Audio/Mods/MyMod/theme.ogg", 
 // 4. Register a packed NMB1 stored-block bundle ([u32 chunkLen][0xCC 0x06][payload])
 context.TrackDisposable(files.RegisterBundle(bundlePath, manifestPath, priority: -10));
 
-// 5. Inspect, read un-overlaid stock bytes, and hot-invalidate parsed cache (0x1010560)
+// 5. Inspect (zero-read Exists in 1.6.0), enumerate, read un-overlaid stock bytes, and hot-invalidate parsed cache (0x1010560)
 if (files.Exists("Metadata/UI/Mods/MyMod/Panel.ui"))
 {
     string? uiSource = files.ReadAllText("Metadata/UI/Mods/MyMod/Panel.ui");
     byte[]? stockBytes = files.ReadStockGameFile("Metadata/Items/Item.it");
     files.InvalidateCachedAsset("Art/Textures/Mods/MyMod/icon.dds");
 }
+
+// 6. Composable 1.6.0 overlay helpers: virtual prefix listing, auto-merged art/uiimages1.txt sprites, and composable text patches!
+IReadOnlyList<string> modFiles = files.EnumerateFiles("Metadata/UI/Mods/MyMod/");
+context.TrackDisposable(files.RegisterSprite("MyMod/CustomBadge", "Art/Textures/Mods/MyMod/badge.dds", width: 64, height: 64));
+context.TrackDisposable(files.RegisterTextPatch("Metadata/UI/InGameState/CharacterPanel.ui",
+    text => text.Replace("// anchor", "// injected by my-mod", StringComparison.Ordinal), priority: 10));
 ```
 
 ---
@@ -166,7 +172,7 @@ VfxValidationResult vfxCheck = VfxAssetParser.ValidateFile("Metadata/Effects/Mod
 
 ### Looping & 3D World-Positioned Custom `.ogg` Audio + FMOD 2.03 Events (`IAudioService`)
 
-`IAudioService` dynamically loads PoE's `fmod.dll` **2.03** (automatically falling back to `FMOD_OUTPUTTYPE_NOSOUND` on headless machines; active channel limit `0x200` = `512`). As of **`1.2.0`**, it supports both 2D audio and **3D world-positioned audio** (`PlaySoundAtPosition` / `SetChannelPosition`) with live per-frame camera-distance attenuation and automatic cleanup on mod unload:
+`IAudioService` dynamically loads PoE's `fmod.dll` **2.03** (automatically falling back to `FMOD_OUTPUTTYPE_NOSOUND` on headless machines; active channel limit `0x200` = `512`). As of **`1.2.0`** (upgraded to true FMOD 2.03 3D spatial attributes + Gram-Schmidt orthogonalized camera listener axes with clean single-rolloff attenuation fallback in **`1.6.0`**), it supports both 2D audio and **3D spatialized world-positioned audio** (`PlaySoundAtPosition` / `SetChannelPosition`) with automatic cleanup on mod unload:
 
 ```csharp
 IAudioService audio = context.Game.Audio;

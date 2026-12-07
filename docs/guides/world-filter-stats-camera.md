@@ -38,11 +38,30 @@ uint markerId = context.Game.World.SpawnClientObject(
 // 1.2.0 extended spawn with explicit rotation (radians) and uniform scale:
 uint scaledMarkerId = context.Game.World.SpawnClientObject(
     "Metadata/MiscellaneousObjects/Mods/MyMod/Altar.ot", 140f, 240f, 0f, rotationRadians: 1.57f, scale: 1.25f);
-// 1.2.0 live native entity VFX playback:
-context.Game.World.PlayEffect(markerId, "Metadata/Effects/Mods/MyMod/Pulse");
+// 1.2.0 live native entity VFX playback (1.6.0 also supports .ao/.epk via world.effect_task_vtable; SpawnClientObject remains .ot-only):
+context.Game.World.PlayEffect(markerId, "Metadata/Effects/Mods/MyMod/Pulse.ot");
 context.Game.World.RemoveClientObject(markerId);
 context.Game.World.RemoveClientObject(scaledMarkerId);
 ```
+
+### 1.2 Enriched Entities, World Labels, Monster Mods, Ground Effects & Lifecycle (`1.6.0`)
+
+LECE `1.6.0` (C ABI `0.9.0`) enriches `WorldEntitySnapshot` (`HasTransitionable`, `TransitionableState`, `TeamFlags`, `Rotation`, `DisplayName`, `BoundsX/Y/Z`, `IsStrongbox`, `IsLocked`, `IsDestroyed`, `IsHovered`, `TileHash`) and adds live entity lifecycle events and focused readers on `IWorldService`:
+
+```csharp
+// Enriched metadata, world-label hover/highlight state, hovered entity, monster mods & ground effects:
+WorldEntityExtraInfo? extra = context.Game.World.GetEntityExtra(entityId);
+WorldLabelStateInfo labels = context.Game.World.GetWorldLabelState();
+WorldEntitySnapshot? hoveredEnt = context.Game.World.GetHoveredWorldEntity();
+IReadOnlyList<ItemModInfo> monsterMods = context.Game.World.GetMonsterMods(bossEntityId);
+GroundEffectInfo? groundFx = context.Game.World.GetGroundEffect(effectEntityId);
+
+// Live entity spawn/despawn callbacks (EntityManager insert/remove hooks):
+context.Game.World.EntitySpawned += ev => context.Logger.Debug($"Spawned {ev.EntityId} ({ev.MetadataPath})");
+context.Game.World.EntityRemoved += ev => context.Logger.Debug($"Removed {ev.EntityId}");
+```
+
+> **More `1.6.0` Game-State Services:** See [**Platform DX & Deep Game-State**](platform-dx-and-gamestate.md) for `IInventoryService` (inventories, stash tabs, deep item mods/sockets/defences), `IBuffsService`, `IPlayerService` (identity, death/respawn/level-up, actor skills/cooldowns/Vaal souls), `ITerrainService` (walkability layers `0..1`, elevation, minimap icons), `IPassiveTreeService` (character & Atlas trees + search), and `IPacketObserverService`.
 
 ### 1.1 Ground Loot Allocation, Life/Mana/ES Pools & Player Quest Flags (`1.3.0`)
 
@@ -109,6 +128,13 @@ if (visibleLoot.Count > 0)
 
 // Trigger game-thread reload (Options::Tick -> SelectApply -> NotifyLoaded):
 context.Game.ItemFilter.Reload();
+
+// 1.6.0: Enumerate installed filters, switch active filter (persists INI via ConfigStore::SetString),
+// evaluate custom filter text on demand, and query custom drop sounds:
+IReadOnlyList<ItemFilterEntry> installed = context.Game.ItemFilter.ListInstalledFilters();
+context.Game.ItemFilter.SelectFilter("MyStrictFilter.filter");
+ItemFilterResult customStyle = context.Game.ItemFilter.ParseAndEvaluate(filterText, lootId, out string? customSound);
+string? worldSound = context.Game.ItemFilter.GetWorldItemCustomSound(lootId);
 ```
 
 ---
@@ -132,6 +158,11 @@ if (context.Game.Stats.TryReadStat(entityId: 0u, statId: 0x10001, out int custom
 
 // Display-only local stat write (invisible to server, overwritten on next server sync):
 context.Game.Stats.SetLocalStat(entityId: 0u, statId: 0x10001, value: 42);
+
+// 1.6.0: Subscribe to live native stat changes (stats.notify_listeners hook):
+context.TrackDisposable(context.Game.Stats.OnStatChanged(entityId: 0u, statId: 1, newVal =>
+    context.Logger.Debug($"Max Life changed -> {newVal}")));
+context.TrackDisposable(context.Game.Stats.OnAnyStatChanged((entId, statId, newVal) => { /* ... */ }));
 ```
 
 ---
@@ -181,6 +212,18 @@ if (player is not null && context.Game.Camera.TryWorldToUiPosition(player.Positi
 // Per-mod owner-scoped zoom override stack:
 // Automatically restored to stock zoom (-1.0f) on SetZoomOverride(null) OR collectible ALC unload!
 context.Game.Camera.SetZoomOverride(1.35f);
+
+// 1.6.0: Extended camera state (separate view/proj/unshaken matrices, near/far planes, rotation, offset),
+// stacked per-mod camera overrides, screen->world raycast (standard Z + infinite reversed-Z), and UI coord helpers:
+CameraStateEx camEx = context.Game.Camera.GetStateEx();
+context.Game.Camera.SetOverrides(new CameraOverrides(ZRotationRadians: 0.25f, DisableShake: true));
+if (context.Game.Camera.TryScreenToWorld(mouseX, mouseY, out WorldPosition3D hit, out int gx, out int gy))
+{
+    context.Logger.Debug($"Ray hit ({hit.X:0.0}, {hit.Y:0.0}) cell ({gx},{gy})");
+}
+context.Game.Camera.TryClientPixelsToVirtualUi(mouseX, mouseY, out float uiX2, out float uiY2);
+context.Game.Camera.TryVirtualUiToClientPixels(uiX2, uiY2, out float px, out float py);
+context.Game.Camera.TryClientPixelsToSwapchain(mouseX, mouseY, out float swapX, out float swapY);
 ```
 
 ---
