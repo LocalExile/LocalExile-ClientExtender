@@ -41,6 +41,18 @@ private:
     alignas(std::atomic_ref<void*>::required_alignment) mutable void* raw_ = nullptr;
 };
 
+// Test-only fault injection and counters for the prologue rewrite (HookEngine::patch_prologue, Windows).
+// Production never sets the fail_* counters; each positive value makes that many next operations fail.
+namespace hook_test {
+inline std::atomic<int>      fail_protect{0};        // VirtualProtect(RWX) on the target
+inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
+inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
+inline std::atomic<uint32_t> hidden_tid{0};          // the thread walk skips this thread, as if created after it
+inline std::atomic<uint64_t> threads_relocated{0};   // threads moved out of / back into the rewritten bytes
+inline std::atomic<uint64_t> last_freeze_ns{0};      // duration other threads were suspended, last rewrite
+inline std::atomic<uint32_t> last_frozen_threads{0}; // threads suspended, last rewrite
+} // namespace hook_test
+
 // Byte-verified inline x64 detour, vtable slot hook, and multi-mod pre/post chain manager.
 class HookEngine {
 public:
@@ -53,6 +65,9 @@ public:
     // *out_trampoline is release-stored before the detour goes live, and only on success: a game thread can enter the
     // detour the moment the jump is linked, so pass the storage the detour reads (e.g. a HookOriginal slot).
     // None of the install/remove functions throw; allocation failures return NM_ERR_ALLOC_FAILED with nothing live.
+    // The first inline hook on a target rewrites its prologue with the other threads frozen (see patch_prologue).
+    // NM_ERR_INVALID_ARG when the prologue cannot be relocated;
+    // NM_ERR_ALLOC_FAILED when the rewrite fails (out of memory, VirtualProtect, a thread that cannot be frozen).
     nm_status_t install_inline(
         uint64_t          target_address,
         const char*       expected_bytes_hex,
@@ -207,8 +222,15 @@ private:
     static uint64_t make_chain_key(nm_hook_kind_t kind, uint64_t target_address);
     static bool     write_protected_memory(void* dst, const void* src, size_t len);
     // Rewrites the inline target's prologue with every other thread suspended, moving threads out of the rewritten
-    // bytes (into the trampoline when installing, back to the original when restoring).
-    static bool     patch_prologue(const TargetChain* chain, const uint8_t* bytes, bool installing);
+    // bytes (into the trampoline when installing, back to the original when restoring). Returns false, with no thread
+    // moved and the bytes unchanged, if any step fails: VirtualProtect, allocation, a thread that cannot be opened
+    // (access denied), suspended (unless it is terminating) or inspected; the reason is logged. A thread created while
+    // the others are being frozen is frozen too. Only instruction pointers are relocated, never return addresses: a thread
+    // that is inside a call made from the overwritten bytes (a call in the first 14 bytes of the target) at the
+    // moment of the rewrite returns into the new jump (install) or into the retired trampoline, which is freed after
+    // its grace period (removal). Pre-existing limit, shared with MinHook. It also cannot rule out a deadlock with
+    // another in-process hooking library (e.g. MinHook in an overlay) freezing threads at the same moment.
+    static bool     patch_prologue(const TargetChain* chain, const uint8_t* bytes, bool installing) noexcept;
     static void*    build_dispatcher_stub(TargetChain* chain, size_t& out_size);
     static void     dispatch_chain_body(TargetChain* chain, nm_hook_context_t* ctx);
     static void     dispatch_pre(TargetChain* chain, nm_hook_context_t* ctx);

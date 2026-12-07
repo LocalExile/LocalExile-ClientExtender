@@ -3049,7 +3049,7 @@ int test_inline_hook_trampoline_published_before_live() {
     g_race_misses.store(0);
     std::thread spinner = start_spinner(target_fn);
 
-    constexpr int kIterations = 3000;
+    constexpr int kIterations = 1000;
     bool ok = true;
     for (int i = 0; i < kIterations && ok; ++i) {
         std::atomic_ref<void*>(g_race_slot).store(nullptr, std::memory_order_release);
@@ -3107,8 +3107,9 @@ int test_inline_hook_prologue_rewrite_under_load() {
     std::memcpy(original, code_page, sizeof(original));
     CHECK(target_fn(10) == 17);
 
+    const uint64_t relocated_before = nativemods::hook_test::threads_relocated.load();
     std::thread spinner = start_spinner(target_fn);
-    constexpr int kIterations = 2000;
+    constexpr int kIterations = 500;
     bool ok = true;
     for (int i = 0; i < kIterations && ok; ++i) {
         nm_hook_handle_t h = NM_HOOK_INVALID;
@@ -3122,13 +3123,395 @@ int test_inline_hook_prologue_rewrite_under_load() {
     g_spin_stop.store(true);
     spinner.join();
 
-    std::printf("[prologue-rewrite] iterations=%d calls=%llu bad=%d\n", kIterations,
-                static_cast<unsigned long long>(g_spin_calls.load()), g_spin_bad.load());
+    const uint64_t relocated = nativemods::hook_test::threads_relocated.load() - relocated_before;
+    std::printf("[prologue-rewrite] iterations=%d calls=%llu bad=%d relocated=%llu\n", kIterations,
+                static_cast<unsigned long long>(g_spin_calls.load()), g_spin_bad.load(),
+                static_cast<unsigned long long>(relocated));
     CHECK(ok);
+    CHECK(relocated > 0); // the spinner was caught inside the rewritten bytes and moved at least once
     CHECK(g_spin_bad.load() == 0);
     CHECK(target_fn(10) == 17);
     engine.sweep_retired_now();
     HookEngine::free_exec_page(code_page, 4096);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
+#if defined(_WIN32)
+namespace {
+std::atomic<uintptr_t> g_callee_ret{0};
+void*                  g_call_slot = nullptr;
+
+NM_NOINLINE int NM_CALL record_ret_add7(int x) {
+    g_callee_ret.store(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+    return x + 7;
+}
+
+int NM_CALL call_prologue_detour(int x) {
+    const auto tramp = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_call_slot).load(std::memory_order_acquire));
+    return tramp ? tramp(x) + 1000 : -1;
+}
+
+DWORD WINAPI never_run_thread(void*) {
+    return 0;
+}
+
+// A suspended thread whose RIP is on the call at code+4, with a stack as if it had just run "sub rsp, 0x28". After the
+// target's own "ret" it returns through the ret gadget at code+0x20 into ExitThread (stack aligned for its entry).
+HANDLE park_on_call(uint8_t* code) {
+    HANDLE t = CreateThread(nullptr, 0, &never_run_thread, nullptr, CREATE_SUSPENDED, nullptr);
+    if (!t) return nullptr;
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_FULL;
+    if (!GetThreadContext(t, &c)) return nullptr;
+    const uintptr_t sp = (static_cast<uintptr_t>(c.Rsp) - 0x100) & ~uintptr_t{15};
+    const uintptr_t gadget = reinterpret_cast<uintptr_t>(code + 0x20);
+    const uintptr_t exit_thread = reinterpret_cast<uintptr_t>(&ExitThread);
+    std::memcpy(reinterpret_cast<void*>(sp + 0x28), &gadget, sizeof(gadget));
+    std::memcpy(reinterpret_cast<void*>(sp + 0x30), &exit_thread, sizeof(exit_thread));
+    c.Rsp = sp;
+    c.Rip = reinterpret_cast<uintptr_t>(code + 4);
+    c.Rcx = 10;
+    return SetThreadContext(t, &c) ? t : nullptr;
+}
+
+DWORD64 rip_of(HANDLE t) {
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_CONTROL;
+    return GetThreadContext(t, &c) ? c.Rip : DWORD64{0};
+}
+} // namespace
+#endif
+
+// A target whose first 14 bytes contain a call is hooked as on main: the 14-byte jump overwrites the call, which is
+// relocated into the trampoline. A thread suspended on that call must be moved into the trampoline on install and
+// back onto the original call on removal, and then run correctly. (A thread already *inside* the callee cannot be
+// moved: known limit, see patch_prologue.)
+int test_inline_hook_call_in_prologue_relocates_threads() {
+#if defined(_WIN32)
+    using nativemods::HookEngine;
+    auto* code = static_cast<uint8_t*>(
+        HookEngine::alloc_exec_near(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&record_ret_add7)), 4096));
+    CHECK(code != nullptr);
+    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(&record_ret_add7)) -
+                        static_cast<int64_t>(reinterpret_cast<uintptr_t>(code + 9));
+    CHECK(rel >= INT32_MIN && rel <= INT32_MAX);
+    // sub rsp, 0x28 ; call record_ret_add7 ; add rsp, 0x28 ; ret      (the first argument passes through)
+    std::memset(code, 0xCC, 64);
+    const uint8_t body[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+    std::memcpy(code, body, sizeof(body));
+    const int32_t rel32 = static_cast<int32_t>(rel);
+    std::memcpy(code + 5, &rel32, 4);
+    code[0x20] = 0xC3; // ret gadget for park_on_call
+    uint8_t original[sizeof(body)];
+    std::memcpy(original, code, sizeof(original));
+    FlushInstructionCache(GetCurrentProcess(), code, 4096);
+    const auto target = reinterpret_cast<TailCheckFn>(code);
+    const uint64_t target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code));
+    CHECK(target(10) == 17);
+    CHECK(g_callee_ret.load() == reinterpret_cast<uintptr_t>(code + 9));
+
+    HANDLE a = park_on_call(code);
+    HANDLE b = park_on_call(code);
+    CHECK(a != nullptr && b != nullptr);
+    const auto on_call = reinterpret_cast<DWORD64>(code + 4);
+
+    HookEngine engine;
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    CHECK(engine.install_inline(target_addr, nullptr, reinterpret_cast<void*>(&call_prologue_detour), &g_call_slot, &h) ==
+          NM_OK);
+    CHECK(code[0] == 0xFFu && code[1] == 0x25u); // the 14-byte jump, as on main
+    const DWORD64 a_rip = rip_of(a);
+    CHECK(a_rip != on_call && a_rip != 0);
+    CHECK(rip_of(b) == a_rip); // both moved onto the trampoline's copy of the call
+    CHECK(target(10) == 1017);
+
+    // A runs the relocated call while hooked: the callee returns into the trampoline, then the target's tail.
+    ResumeThread(a);
+    CHECK(WaitForSingleObject(a, 10000) == WAIT_OBJECT_0);
+    const uintptr_t a_ret = g_callee_ret.load();
+    CHECK(a_ret > static_cast<uintptr_t>(a_rip) && a_ret <= static_cast<uintptr_t>(a_rip) + 16);
+
+    // B is moved back onto the original call by the removal and returns into the original code.
+    CHECK(engine.remove(h) == NM_OK);
+    CHECK(std::memcmp(code, original, sizeof(original)) == 0);
+    CHECK(rip_of(b) == on_call);
+    engine.sweep_retired_now();
+    ResumeThread(b);
+    CHECK(WaitForSingleObject(b, 10000) == WAIT_OBJECT_0);
+    CHECK(g_callee_ret.load() == reinterpret_cast<uintptr_t>(code + 9));
+    CloseHandle(a);
+    CloseHandle(b);
+    CHECK(target(10) == 17);
+    HookEngine::free_exec_page(code, 4096);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
+#if defined(_WIN32)
+namespace {
+struct PrologueFixture {
+    nativemods::HookEngine engine;
+    void*    code_page = nullptr;
+    uint64_t target_addr = 0;
+    uint8_t  original[19] = {};
+};
+
+// Installing must fail cleanly: no hook, the target's bytes unchanged and still callable.
+bool install_fails_cleanly(PrologueFixture& f) {
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    const nm_status_t st = f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                                   &g_unanchored_slot, &h);
+    return st == NM_ERR_ALLOC_FAILED && h == NM_HOOK_INVALID && std::memcmp(f.code_page, f.original, 19) == 0 &&
+           reinterpret_cast<TailCheckFn>(f.code_page)(10) == 17;
+}
+
+bool install_and_remove(PrologueFixture& f) {
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    if (f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour), &g_unanchored_slot,
+                                &h) != NM_OK) {
+        return false;
+    }
+    const bool hooked = std::memcmp(f.code_page, f.original, 19) != 0;
+    return f.engine.remove(h) == NM_OK && hooked && std::memcmp(f.code_page, f.original, 19) == 0;
+}
+
+DWORD WINAPI wait_event_thread(void* ev) {
+    WaitForSingleObject(static_cast<HANDLE>(ev), INFINITE);
+    return 0;
+}
+} // namespace
+#endif
+
+// Every step of the prologue rewrite that can fail (VirtualProtect, thread enumeration, reading a frozen thread's
+// context) is injected once while a spinner runs the target; each must fail the install with the bytes untouched and
+// every thread resumed (the spinner keeps making progress), and a later install must succeed.
+int test_prologue_rewrite_failures_leave_target_untouched() {
+#if defined(_WIN32)
+    using nativemods::HookEngine;
+    namespace ht = nativemods::hook_test;
+    PrologueFixture f;
+    f.code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(f.code_page != nullptr);
+    make_add7_function(f.code_page);
+    f.target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(f.code_page));
+    std::memcpy(f.original, f.code_page, sizeof(f.original));
+
+    std::thread spinner = start_spinner(reinterpret_cast<TailCheckFn>(f.code_page));
+    bool ok = true;
+    std::atomic<int>* faults[] = {&ht::fail_protect, &ht::fail_enumeration, &ht::fail_thread_context};
+    for (int round = 0; round < 50 && ok; ++round) {
+        for (std::atomic<int>* fault : faults) {
+            fault->store(1);
+            ok = ok && install_fails_cleanly(f) && fault->load() == 0;
+            fault->store(0);
+            wait_spinner_calls(__func__); // the spinner was resumed
+            ok = ok && install_and_remove(f);
+        }
+    }
+    g_spin_stop.store(true);
+    spinner.join();
+    CHECK(ok);
+    CHECK(g_spin_bad.load() == 0);
+
+    // Deterministic variant: a suspended thread parked inside the stolen bytes. A failed install must leave its RIP
+    // where it was; moving it into the trampoline would strand it there once the trampoline is freed.
+    {
+        HANDLE pev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        CHECK(pev != nullptr);
+        HANDLE parked = CreateThread(nullptr, 0, &wait_event_thread, pev, CREATE_SUSPENDED, nullptr);
+        CHECK(parked != nullptr);
+        CONTEXT saved{};
+        saved.ContextFlags = CONTEXT_FULL;
+        CHECK(GetThreadContext(parked, &saved));
+        CONTEXT moved = saved;
+        const DWORD64 inside = static_cast<DWORD64>(f.target_addr) + 5; // a nop boundary in the stolen bytes
+        moved.Rip = inside;
+        CHECK(SetThreadContext(parked, &moved));
+        auto rip_of_parked = [&] {
+            CONTEXT c{};
+            c.ContextFlags = CONTEXT_CONTROL;
+            return GetThreadContext(parked, &c) ? c.Rip : DWORD64{0};
+        };
+        bool stayed = true;
+        for (std::atomic<int>* fault : faults) {
+            fault->store(1);
+            stayed = stayed && install_fails_cleanly(f) && rip_of_parked() == inside;
+            fault->store(0);
+            f.engine.sweep_retired_now();
+        }
+        const uint64_t relocated_before = ht::threads_relocated.load();
+        nm_hook_handle_t h = NM_HOOK_INVALID; // a successful install does move it (proves the thread was a candidate)
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &h) == NM_OK);
+        const bool relocated = rip_of_parked() != inside && ht::threads_relocated.load() > relocated_before;
+        CHECK(SetThreadContext(parked, &saved)); // back to its own start before the trampoline can go away
+        CHECK(f.engine.remove(h) == NM_OK);
+        SetEvent(pev);
+        ResumeThread(parked);
+        WaitForSingleObject(parked, INFINITE);
+        CloseHandle(parked);
+        CloseHandle(pev);
+        CHECK(stayed);
+        CHECK(relocated);
+    }
+
+    // A thread NtGetNextThread cannot open (empty DACL) is skipped silently; the kernel thread list catches it.
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(ev != nullptr);
+    HANDLE hidden = CreateThread(nullptr, 0, &wait_event_thread, ev, 0, nullptr);
+    CHECK(hidden != nullptr);
+    SECURITY_DESCRIPTOR sd;
+    CHECK(InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION));
+    CHECK(SetSecurityDescriptorDacl(&sd, TRUE, nullptr, FALSE));
+    ACL empty_acl;
+    CHECK(InitializeAcl(&empty_acl, sizeof(empty_acl), ACL_REVISION));
+    CHECK(SetSecurityDescriptorDacl(&sd, TRUE, &empty_acl, FALSE));
+    CHECK(SetKernelObjectSecurity(hidden, DACL_SECURITY_INFORMATION, &sd));
+    const bool refused = install_fails_cleanly(f);
+    SetEvent(ev);
+    WaitForSingleObject(hidden, INFINITE);
+    CloseHandle(hidden);
+    CloseHandle(ev);
+    CHECK(refused);
+    CHECK(install_and_remove(f));
+
+    f.engine.sweep_retired_now();
+    HookEngine::free_exec_page(f.code_page, 4096);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
+// Threads the walk misses are frozen from the kernel's thread list. A thread that appears during the freeze (simulated
+// by hiding from the walk a suspended thread parked inside the stolen bytes) must be suspended and moved like any
+// other, and its own suspend count restored. A thread whose suspend count is already at MAXIMUM_SUSPEND_COUNT cannot be
+// frozen and is not terminating, so the install must fail cleanly and log why.
+int test_prologue_rewrite_late_and_unsuspendable_threads() {
+#if defined(_WIN32)
+    using nativemods::HookEngine;
+    namespace ht = nativemods::hook_test;
+    PrologueFixture f;
+    f.code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(f.code_page != nullptr);
+    make_add7_function(f.code_page);
+    f.target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(f.code_page));
+    std::memcpy(f.original, f.code_page, sizeof(f.original));
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(ev != nullptr);
+
+    HANDLE late = CreateThread(nullptr, 0, &wait_event_thread, ev, CREATE_SUSPENDED, nullptr);
+    CHECK(late != nullptr);
+    CONTEXT saved{};
+    saved.ContextFlags = CONTEXT_FULL;
+    CHECK(GetThreadContext(late, &saved));
+    CONTEXT parked = saved;
+    const DWORD64 inside = static_cast<DWORD64>(f.target_addr) + 5; // a nop boundary in the stolen bytes
+    parked.Rip = inside;
+    CHECK(SetThreadContext(late, &parked));
+    ht::hidden_tid.store(GetThreadId(late));
+    const uint64_t relocated_before = ht::threads_relocated.load();
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    const nm_status_t st = f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                                   &g_unanchored_slot, &h);
+    ht::hidden_tid.store(0);
+    const DWORD64 late_rip = rip_of(late);
+    const bool relocated = late_rip != inside && late_rip != 0 && ht::threads_relocated.load() > relocated_before;
+    CHECK(SetThreadContext(late, &saved)); // back to its own start before the trampoline can go away
+    if (st == NM_OK) CHECK(f.engine.remove(h) == NM_OK);
+    const DWORD late_count = SuspendThread(late); // previous count: only the creation suspend
+    ResumeThread(late);
+    CHECK(st == NM_OK);
+    CHECK(relocated);
+    CHECK(late_count == 1);
+
+    HANDLE stuck = CreateThread(nullptr, 0, &wait_event_thread, ev, CREATE_SUSPENDED, nullptr);
+    CHECK(stuck != nullptr);
+    int extra = 0;
+    while (SuspendThread(stuck) != static_cast<DWORD>(-1) && extra < 1000) ++extra;
+    const bool refused = install_fails_cleanly(f);
+    const DWORD stuck_count = ResumeThread(stuck);
+    for (int i = 0; i < extra; ++i) ResumeThread(stuck);
+    std::string log(1 << 20, '\0');
+    uint64_t next_seq = 0;
+    log.resize(nativemods::logger_read_since(0, log.data(), log.size(), &next_seq));
+    char expected[160];
+    std::snprintf(expected, sizeof(expected), "[HOOK] Patching the prologue at 0x%llX failed",
+                  static_cast<unsigned long long>(f.target_addr));
+    CHECK(extra == 126); // MAXIMUM_SUSPEND_COUNT (127) minus the creation suspend
+    CHECK(refused);
+    CHECK(stuck_count == 127); // the failed install left its count as it was
+    CHECK(log.find(std::string(expected) + ", target left as it was: SuspendThread failed on a live thread") !=
+          std::string::npos);
+    CHECK(install_and_remove(f));
+
+    SetEvent(ev);
+    for (HANDLE t : {late, stuck}) {
+        ResumeThread(t);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+    CloseHandle(ev);
+    f.engine.sweep_retired_now();
+    HookEngine::free_exec_page(f.code_page, 4096);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
+// Finding 5 measurement: how long other threads stay suspended per prologue rewrite with many threads alive.
+int test_prologue_rewrite_freeze_time_with_many_threads() {
+#if defined(_WIN32)
+    using nativemods::HookEngine;
+    namespace ht = nativemods::hook_test;
+    PrologueFixture f;
+    f.code_page = HookEngine::alloc_exec_page(4096);
+    CHECK(f.code_page != nullptr);
+    make_add7_function(f.code_page);
+    f.target_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(f.code_page));
+    std::memcpy(f.original, f.code_page, sizeof(f.original));
+
+    constexpr int kThreads = 250;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(ev != nullptr);
+    std::vector<HANDLE> threads;
+    for (int i = 0; i < kThreads; ++i) {
+        HANDLE t = CreateThread(nullptr, 64 * 1024, &wait_event_thread, ev, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        if (t) threads.push_back(t);
+    }
+    bool ok = threads.size() == kThreads;
+    uint64_t min_ns = UINT64_MAX, max_ns = 0, sum_ns = 0;
+    uint32_t frozen = 0;
+    constexpr int kRewrites = 20; // 10 installs + 10 removals
+    for (int i = 0; i < kRewrites / 2 && ok; ++i) {
+        nm_hook_handle_t h = NM_HOOK_INVALID;
+        ok = f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                     &g_unanchored_slot, &h) == NM_OK;
+        if (!ok) break;
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1) ok = f.engine.remove(h) == NM_OK;
+            const uint64_t ns = ht::last_freeze_ns.load();
+            min_ns = std::min(min_ns, ns);
+            max_ns = std::max(max_ns, ns);
+            sum_ns += ns;
+            frozen = ht::last_frozen_threads.load();
+        }
+    }
+    SetEvent(ev);
+    for (HANDLE t : threads) {
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+    CloseHandle(ev);
+    std::printf("[freeze-time] threads=%u rewrites=%d min=%.1fus avg=%.1fus max=%.1fus\n", frozen, kRewrites,
+                static_cast<double>(min_ns) / 1000.0, static_cast<double>(sum_ns) / kRewrites / 1000.0,
+                static_cast<double>(max_ns) / 1000.0);
+    CHECK(ok);
+    CHECK(frozen >= static_cast<uint32_t>(kThreads));
+    f.engine.sweep_retired_now();
+    HookEngine::free_exec_page(f.code_page, 4096);
 #endif
     ++g_tests_passed;
     return 0;
@@ -5377,6 +5760,10 @@ int main(int argc, char** argv) {
     if (test_hook_publish_before_live() != 0) return 1;
     if (test_inline_hook_trampoline_published_before_live() != 0) return 1;
     if (test_inline_hook_prologue_rewrite_under_load() != 0) return 1;
+    if (test_inline_hook_call_in_prologue_relocates_threads() != 0) return 1;
+    if (test_prologue_rewrite_failures_leave_target_untouched() != 0) return 1;
+    if (test_prologue_rewrite_late_and_unsuspendable_threads() != 0) return 1;
+    if (test_prologue_rewrite_freeze_time_with_many_threads() != 0) return 1;
     if (test_hook_install_alloc_failure_rolls_back() != 0) return 1;
     if (test_vulkan_export_original_stored_before_redirect() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;

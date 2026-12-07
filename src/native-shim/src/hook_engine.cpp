@@ -2,8 +2,10 @@
 
 #include "address_table.hpp"
 #include "exception_wall.hpp"
+#include "shim_logger.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -1077,18 +1079,72 @@ bool HookEngine::write_protected_memory(void* dst, const void* src, size_t len) 
 #if defined(_WIN32)
 namespace {
 using NtGetNextThreadFn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+using NtQuerySystemInformationFn = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
+using NtQueryInformationThreadFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
 
 constexpr ACCESS_MASK kFreezeAccess =
     THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION;
+constexpr LONG kStatusNoMoreEntries = static_cast<LONG>(0x8000001AL);
+constexpr LONG kStatusAccessDenied = static_cast<LONG>(0xC0000022L);
+constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
+constexpr ULONG kSystemProcessInformation = 5;
+// x64 layouts of SYSTEM_PROCESS_INFORMATION and the SYSTEM_THREAD_INFORMATION array that follows it.
+constexpr size_t kSpiNextEntryOffset = 0x00;
+constexpr size_t kSpiNumberOfThreads = 0x04;
+constexpr size_t kSpiUniqueProcessId = 0x50;
+constexpr size_t kSpiSize = 0x100;
+constexpr size_t kStiUniqueThread = 0x30;
+constexpr size_t kStiThreadState = 0x44;
+constexpr size_t kStiSize = 0x50;
+constexpr ULONG  kThreadStateTerminated = 4;
+constexpr ULONG  kThreadIsTerminated = 20; // THREADINFOCLASS
+constexpr int    kMaxMissedThreadRounds = 8;
 
-NtGetNextThreadFn nt_get_next_thread() {
-    static const NtGetNextThreadFn fn = [] {
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        return ntdll ? reinterpret_cast<NtGetNextThreadFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtGetNextThread")))
-                     : nullptr;
+struct NtApi {
+    NtGetNextThreadFn          next_thread = nullptr;
+    NtQuerySystemInformationFn query_system = nullptr;
+    NtQueryInformationThreadFn query_thread = nullptr;
+};
+
+const NtApi& nt_api() {
+    static const NtApi api = [] {
+        NtApi a;
+        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+            a.next_thread = reinterpret_cast<NtGetNextThreadFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtGetNextThread")));
+            a.query_system = reinterpret_cast<NtQuerySystemInformationFn>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
+            a.query_thread = reinterpret_cast<NtQueryInformationThreadFn>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationThread")));
+        }
+        return a;
     }();
-    return fn;
+    return api;
 }
+
+bool take_injected_failure(std::atomic<int>& counter) noexcept {
+    int n = counter.load(std::memory_order_relaxed);
+    while (n > 0) {
+        if (counter.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
+
+struct FrozenThread {
+    HANDLE    handle = nullptr;
+    DWORD     tid = 0;
+    bool      suspended = false; // false: the thread is terminating (SuspendThread failed, see freeze_one)
+    uintptr_t old_rip = 0;
+    uintptr_t new_rip = 0;       // 0: not moved
+};
+
+// Why the last freeze failed, for the log line patch_prologue writes after the threads are resumed (nothing may be
+// logged while they are suspended). Written under g_freeze_mutex.
+struct FreezeFailure {
+    const char* what = nullptr;
+    DWORD       tid = 0;
+    DWORD       code = 0; // Win32 error or NTSTATUS, per `what`
+};
+FreezeFailure g_freeze_failure;
 
 size_t count_other_threads(NtGetNextThreadFn next_thread) {
     size_t n = 0;
@@ -1103,113 +1159,318 @@ size_t count_other_threads(NtGetNextThreadFn next_thread) {
     return n;
 }
 
-// Suspends every other thread of the process into frozen[0..count). Returns false if the buffer was too small
-// (everything is resumed again). Makes no heap allocation and no logging: a suspended thread may hold the heap lock.
-bool freeze_other_threads(NtGetNextThreadFn next_thread, HANDLE* frozen, size_t capacity, size_t& count) {
+bool is_known(const FrozenThread* threads, size_t count, DWORD tid) noexcept {
+    for (size_t i = 0; i < count; ++i) {
+        if (threads[i].tid == tid) return true;
+    }
+    return false;
+}
+
+void thaw_threads(FrozenThread* threads, size_t count) noexcept {
+    for (size_t i = 0; i < count; ++i) {
+        if (threads[i].suspended) ResumeThread(threads[i].handle);
+        CloseHandle(threads[i].handle);
+    }
+}
+
+enum class FreezeResult { Ok, ThreadsTooSmall, InfoTooSmall, Failed };
+
+FreezeResult freeze_failed(const char* what, DWORD tid, DWORD code) noexcept {
+    g_freeze_failure = FreezeFailure{what, tid, code};
+    return FreezeResult::Failed;
+}
+
+// Suspends `h` into threads[count] (the caller checked capacity); on success the entry owns the handle. A failed
+// SuspendThread is accepted only for a thread that is terminating: it never runs user code again, so it is kept (to be
+// accounted for) but not inspected. Any other failure, such as a suspend count already at MAXIMUM_SUSPEND_COUNT, means
+// the thread may run on, so the freeze fails.
+FreezeResult freeze_one(const NtApi& nt, FrozenThread* threads, size_t& count, HANDLE h, DWORD tid) {
+    const bool suspended = SuspendThread(h) != static_cast<DWORD>(-1);
+    if (!suspended) {
+        const DWORD err = GetLastError();
+        ULONG terminating = 0;
+        if (!nt.query_thread || nt.query_thread(h, kThreadIsTerminated, &terminating, sizeof(terminating), nullptr) != 0 ||
+            terminating == 0) {
+            return freeze_failed("SuspendThread failed on a live thread", tid, err);
+        }
+    }
+    threads[count] = FrozenThread{h, tid, suspended, 0, 0};
+    ++count;
+    return FreezeResult::Ok;
+}
+
+// Freezes every thread of this process in the kernel's list (which ignores thread DACLs) that is not yet frozen: one
+// NtGetNextThread silently skipped because it could not open it with kFreezeAccess, or one created after the walk
+// passed it (CreateRemoteThread, a thread-pool worker). It is opened by id; only a thread that cannot be opened fails
+// the freeze. Sets `added` when it froze any (they may have created threads of their own before being suspended).
+FreezeResult freeze_missed_threads(const NtApi& nt, FrozenThread* threads, size_t capacity, size_t& count, uint8_t* info,
+                                   size_t info_size, bool& added) {
+    added = false;
+    ULONG needed = 0;
+    const LONG st = nt.query_system(kSystemProcessInformation, info, static_cast<ULONG>(info_size), &needed);
+    if (st == kStatusInfoLengthMismatch) return FreezeResult::InfoTooSmall;
+    if (st != 0) return freeze_failed("NtQuerySystemInformation failed", 0, static_cast<DWORD>(st));
+    const DWORD pid = GetCurrentProcessId();
+    const DWORD self = GetCurrentThreadId();
+    for (size_t off = 0;;) {
+        if (off + kSpiSize > info_size) return freeze_failed("malformed process list", 0, 0);
+        const uint8_t* p = info + off;
+        uintptr_t entry_pid = 0;
+        std::memcpy(&entry_pid, p + kSpiUniqueProcessId, sizeof(entry_pid));
+        if (entry_pid == pid) {
+            ULONG n = 0;
+            std::memcpy(&n, p + kSpiNumberOfThreads, sizeof(n));
+            if (off + kSpiSize + static_cast<size_t>(n) * kStiSize > info_size) {
+                return freeze_failed("malformed process list", 0, 0);
+            }
+            for (ULONG i = 0; i < n; ++i) {
+                const uint8_t* t = p + kSpiSize + static_cast<size_t>(i) * kStiSize;
+                uintptr_t tid64 = 0;
+                ULONG state = 0;
+                std::memcpy(&tid64, t + kStiUniqueThread, sizeof(tid64));
+                std::memcpy(&state, t + kStiThreadState, sizeof(state));
+                const auto tid = static_cast<DWORD>(tid64);
+                if (tid == self || state == kThreadStateTerminated || is_known(threads, count, tid)) continue;
+                HANDLE h = OpenThread(kFreezeAccess, FALSE, tid);
+                if (!h) {
+                    const DWORD err = GetLastError();
+                    if (err == ERROR_INVALID_PARAMETER) continue; // exited since the snapshot
+                    return freeze_failed("a thread cannot be opened for suspension", tid, err);
+                }
+                if (GetProcessIdOfThread(h) != pid) { // exited and its id was reused elsewhere
+                    CloseHandle(h);
+                    continue;
+                }
+                if (count == capacity) {
+                    CloseHandle(h);
+                    return FreezeResult::ThreadsTooSmall;
+                }
+                const FreezeResult r = freeze_one(nt, threads, count, h, tid);
+                if (r != FreezeResult::Ok) {
+                    CloseHandle(h);
+                    return r;
+                }
+                added = true;
+            }
+            return FreezeResult::Ok;
+        }
+        ULONG next = 0;
+        std::memcpy(&next, p + kSpiNextEntryOffset, sizeof(next));
+        if (next == 0) return freeze_failed("this process is missing from the process list", 0, 0);
+        off += next;
+    }
+}
+
+// Suspends every other thread of the process into threads[0..count). Anything but Ok leaves nothing suspended.
+// Makes no heap allocation and no logging: a suspended thread may hold the heap or logger lock.
+FreezeResult freeze_other_threads(const NtApi& nt, FrozenThread* threads, size_t capacity, size_t& count, uint8_t* info,
+                                  size_t info_size) {
     const DWORD self = GetCurrentThreadId();
     count = 0;
+    auto fail = [&](FreezeResult r) {
+        thaw_threads(threads, count);
+        count = 0;
+        return r;
+    };
     // Threads that were running during a pass may have created new ones: repeat until a pass finds none.
     for (bool found_new = true; found_new;) {
         found_new = false;
         HANDLE cur = nullptr;
         bool cur_kept = false;
         HANDLE next = nullptr;
-        while (next_thread(GetCurrentProcess(), cur, kFreezeAccess, 0, 0, &next) == 0) {
+        LONG st = 0;
+        while ((st = nt.next_thread(GetCurrentProcess(), cur, kFreezeAccess, 0, 0, &next)) == 0) {
             if (cur && !cur_kept) CloseHandle(cur);
             cur = next;
             cur_kept = false;
             const DWORD tid = GetThreadId(next);
-            if (tid == self || tid == 0) continue;
-            bool known = false;
-            for (size_t i = 0; i < count && !known; ++i) known = (GetThreadId(frozen[i]) == tid);
-            if (known) continue;
+            if (tid == self || (tid != 0 && tid == hook_test::hidden_tid.load(std::memory_order_relaxed))) continue;
+            if (tid == 0) {
+                const FreezeResult r = freeze_failed("GetThreadId failed", 0, GetLastError());
+                CloseHandle(cur);
+                return fail(r);
+            }
+            if (is_known(threads, count, tid)) continue;
             if (count == capacity) {
                 CloseHandle(cur);
-                for (size_t i = 0; i < count; ++i) {
-                    ResumeThread(frozen[i]);
-                    CloseHandle(frozen[i]);
-                }
-                count = 0;
-                return false;
+                return fail(FreezeResult::ThreadsTooSmall);
             }
-            if (SuspendThread(next) == static_cast<DWORD>(-1)) continue; // exiting thread
-            frozen[count++] = next;
+            const FreezeResult r = freeze_one(nt, threads, count, next, tid);
+            if (r != FreezeResult::Ok) {
+                CloseHandle(cur);
+                return fail(r);
+            }
             cur_kept = true;
             found_new = true;
         }
         if (cur && !cur_kept) CloseHandle(cur);
+        if (take_injected_failure(hook_test::fail_enumeration)) st = kStatusAccessDenied;
+        if (st != kStatusNoMoreEntries) return fail(freeze_failed("NtGetNextThread failed", 0, static_cast<DWORD>(st)));
     }
-    return true;
+    // The walk can miss threads (see freeze_missed_threads). Each round freezes the ones it finds; a round that finds
+    // none proves every thread is frozen. Only threads started from outside the frozen set can keep appearing.
+    for (int round = 0;; ++round) {
+        bool added = false;
+        const FreezeResult r = freeze_missed_threads(nt, threads, capacity, count, info, info_size, added);
+        if (r != FreezeResult::Ok) return fail(r);
+        if (!added) return FreezeResult::Ok;
+        if (round + 1 == kMaxMissedThreadRounds) return fail(freeze_failed("new threads kept appearing", 0, 0));
+    }
 }
 
-void thaw_threads(HANDLE* frozen, size_t count) {
-    for (size_t i = 0; i < count; ++i) {
-        ResumeThread(frozen[i]);
-        CloseHandle(frozen[i]);
-    }
-}
+// Serialises freezes across HookEngine instances (two threads suspending each other would both stay suspended),
+// and guards the reusable buffers below.
+std::mutex                g_freeze_mutex;
+std::vector<FrozenThread> g_freeze_threads;
+std::vector<uint64_t>     g_freeze_info; // SYSTEM_PROCESS_INFORMATION buffer, 8-byte aligned
 
-// Serialises freezes across HookEngine instances: two threads suspending each other would both stay suspended.
-std::mutex g_freeze_mutex;
+// Called with no thread suspended (the logger takes a lock and allocates).
+bool log_rewrite_failure(const void* target, bool installing, const FreezeFailure& f) noexcept {
+    try {
+        logger_logf("ERROR", "[HOOK] %s the prologue at 0x%llX failed, target left as it was: %s (thread %lu, code 0x%lX)",
+                    installing ? "Patching" : "Restoring",
+                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target)),
+                    f.what ? f.what : "unknown", static_cast<unsigned long>(f.tid), static_cast<unsigned long>(f.code));
+    } catch (...) {
+    }
+    return false;
+}
 } // namespace
 #endif
 
-bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, bool installing) {
+bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, bool installing) noexcept {
     auto* target = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(chain->target_address));
     const size_t len = chain->original_bytes.size();
 #if defined(_WIN32)
-    NtGetNextThreadFn next_thread = nt_get_next_thread();
-    if (!next_thread) {
+    const NtApi& nt = nt_api();
+    if (!nt.next_thread || !nt.query_system) {
         return write_protected_memory(target, bytes, len); // pre-Vista ntdll only
     }
-    std::lock_guard<std::mutex> freeze_lock(g_freeze_mutex);
+    try {
+        std::lock_guard<std::mutex> freeze_lock(g_freeze_mutex);
+        g_freeze_failure = FreezeFailure{};
+        auto failed = [&](const char* what, DWORD tid, DWORD code) {
+            return log_rewrite_failure(target, installing, FreezeFailure{what, tid, code});
+        };
 
-    // A thread executing the bytes being rewritten would run a torn mix of old and new instructions, so every other
-    // thread is suspended and any thread inside the rewritten range is moved to the matching instruction in the
-    // trampoline (install) or back in the target (remove). All allocation happens before the freeze.
-    std::vector<HANDLE> frozen;
-    size_t count = 0;
-    for (size_t capacity = count_other_threads(next_thread) * 2 + 64;; capacity *= 2) {
-        try {
-            frozen.resize(capacity);
-        } catch (...) {
-            return false;
+        // A thread executing the bytes being rewritten would run a torn mix of old and new instructions, so every
+        // other thread is suspended and any thread inside the rewritten range is moved to the matching instruction in
+        // the trampoline (install) or back in the target (remove). Everything that can fail (allocation,
+        // VirtualProtect) happens before the first thread is moved, so a failure never leaves a thread relocated.
+        const size_t want = count_other_threads(nt.next_thread) * 2 + 64;
+        if (g_freeze_threads.size() < want) g_freeze_threads.resize(want);
+        if (g_freeze_info.empty()) g_freeze_info.resize(64 * 1024); // 512 KiB, grows on demand
+
+        DWORD old_protect = 0;
+        if (take_injected_failure(hook_test::fail_protect) ||
+            !VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old_protect)) {
+            return failed("VirtualProtect failed", 0, GetLastError());
         }
-        if (freeze_other_threads(next_thread, frozen.data(), frozen.size(), count)) break;
-    }
+        struct RestoreProtection {
+            void* at;
+            size_t len;
+            DWORD protect;
+            ~RestoreProtection() {
+                DWORD ignored = 0;
+                VirtualProtect(at, len, protect, &ignored);
+            }
+        } restore_protection{target, len, old_protect};
 
-    const auto target_addr = reinterpret_cast<uintptr_t>(target);
-    const auto tramp_addr = reinterpret_cast<uintptr_t>(chain->trampoline_page);
-    for (size_t i = 0; i < count; ++i) {
+        size_t count = 0;
+        for (;;) {
+            const FreezeResult r = freeze_other_threads(nt, g_freeze_threads.data(), g_freeze_threads.size(), count,
+                                                        reinterpret_cast<uint8_t*>(g_freeze_info.data()),
+                                                        g_freeze_info.size() * sizeof(uint64_t));
+            if (r == FreezeResult::Ok) break;
+            if (r == FreezeResult::Failed) return log_rewrite_failure(target, installing, g_freeze_failure);
+            if (r == FreezeResult::ThreadsTooSmall) g_freeze_threads.resize(g_freeze_threads.size() * 2);
+            if (r == FreezeResult::InfoTooSmall) g_freeze_info.resize(g_freeze_info.size() * 2);
+        }
+        // Other threads are suspended from here to thaw_threads: no allocation, no logging, no throwing call.
+        const auto frozen_at = std::chrono::steady_clock::now();
+        FrozenThread* threads = g_freeze_threads.data();
+        auto finish = [&](bool ok) {
+            thaw_threads(threads, count);
+            hook_test::last_freeze_ns.store(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - frozen_at).count()),
+                                            std::memory_order_relaxed);
+            hook_test::last_frozen_threads.store(static_cast<uint32_t>(count), std::memory_order_relaxed);
+            return ok;
+        };
+
+        // Pass 1: read every frozen thread's RIP and decide where it goes. Nothing is changed yet, so a thread whose
+        // context cannot be read fails the rewrite cleanly.
+        const auto target_addr = reinterpret_cast<uintptr_t>(target);
+        const auto tramp_addr = reinterpret_cast<uintptr_t>(chain->trampoline_page);
         alignas(16) CONTEXT ctx;
-        std::memset(&ctx, 0, sizeof(ctx));
-        ctx.ContextFlags = CONTEXT_CONTROL;
-        if (!GetThreadContext(frozen[i], &ctx)) continue;
-        const uintptr_t rip = static_cast<uintptr_t>(ctx.Rip);
-        uintptr_t moved = 0;
-        if (installing) {
-            // RIP == target is fine: the thread will execute the new jump.
-            if (rip > target_addr && rip < target_addr + len) {
+        for (size_t i = 0; i < count; ++i) {
+            FrozenThread& t = threads[i];
+            t.new_rip = 0;
+            if (!t.suspended) continue;
+            std::memset(&ctx, 0, sizeof(ctx));
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            if (take_injected_failure(hook_test::fail_thread_context) || !GetThreadContext(t.handle, &ctx)) {
+                const DWORD err = GetLastError();
+                finish(false);
+                return failed("GetThreadContext failed on a frozen thread", t.tid, err);
+            }
+            const uintptr_t rip = static_cast<uintptr_t>(ctx.Rip);
+            t.old_rip = rip;
+            if (installing) {
+                // RIP == target is fine: the thread will execute the new jump.
+                if (rip > target_addr && rip < target_addr + len) {
+                    for (const auto& m : chain->insn_map) {
+                        if (target_addr + m.first == rip) t.new_rip = tramp_addr + m.second;
+                    }
+                }
+            } else if (rip >= tramp_addr && rip < tramp_addr + chain->relocated_size) {
+                // shortcut: a RIP inside a multi-instruction expansion of a relocated branch has no 1:1 original
+                // instruction and is left in the (retired, still mapped) trampoline, which finishes it and jumps back.
                 for (const auto& m : chain->insn_map) {
-                    if (target_addr + m.first == rip) moved = tramp_addr + m.second;
+                    if (tramp_addr + m.second == rip) t.new_rip = target_addr + m.first;
                 }
             }
-        } else if (rip >= tramp_addr && rip < tramp_addr + chain->relocated_size) {
-            // shortcut: a RIP inside a multi-instruction expansion of a relocated branch has no 1:1 original
-            // instruction and is left in the (retired, still mapped) trampoline, which finishes it and jumps back.
-            for (const auto& m : chain->insn_map) {
-                if (tramp_addr + m.second == rip) moved = target_addr + m.first;
-            }
         }
-        if (moved != 0) {
-            ctx.Rip = static_cast<DWORD64>(moved);
-            SetThreadContext(frozen[i], &ctx);
-        }
-    }
 
-    const bool ok = write_protected_memory(target, bytes, len);
-    thaw_threads(frozen.data(), count);
-    return ok;
+        // Pass 2: move the threads. If one cannot be moved, the ones already moved are put back.
+        uint64_t moved = 0;
+        for (size_t i = 0; i < count; ++i) {
+            FrozenThread& t = threads[i];
+            if (t.new_rip == 0) continue;
+            std::memset(&ctx, 0, sizeof(ctx));
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            bool ok = GetThreadContext(t.handle, &ctx) != FALSE;
+            if (ok) {
+                ctx.Rip = static_cast<DWORD64>(t.new_rip);
+                ok = SetThreadContext(t.handle, &ctx) != FALSE;
+            }
+            if (!ok) {
+                const DWORD err = GetLastError();
+                for (size_t j = 0; j < i; ++j) {
+                    if (threads[j].new_rip == 0) continue;
+                    std::memset(&ctx, 0, sizeof(ctx));
+                    ctx.ContextFlags = CONTEXT_CONTROL;
+                    if (GetThreadContext(threads[j].handle, &ctx)) {
+                        ctx.Rip = static_cast<DWORD64>(threads[j].old_rip);
+                        SetThreadContext(threads[j].handle, &ctx);
+                    }
+                }
+                finish(false);
+                return failed("moving a frozen thread failed", t.tid, err);
+            }
+            ++moved;
+        }
+
+        // Nothing below can fail: the page is already writable.
+        std::memcpy(target, bytes, len);
+        FlushInstructionCache(GetCurrentProcess(), target, len);
+        finish(true);
+        hook_test::threads_relocated.fetch_add(moved, std::memory_order_relaxed);
+        return true;
+    } catch (...) {
+        // The lock or a buffer allocation failed; nothing was suspended or changed.
+        return log_rewrite_failure(target, installing, FreezeFailure{"lock or allocation failed", 0, 0});
+    }
 #else
     (void)installing;
     // shortcut: no thread freeze off Windows (tests only; the shim ships on Windows).
@@ -1411,7 +1672,7 @@ void* HookEngine::build_dispatcher_stub(TargetChain* chain, size_t& out_size) {
     emit_mov_rax_u64(chain->target_address);
     push_bytes({0x48, 0x89, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00});
 
-    // dispatch_chain_body(rcx=chain, rdx=&ctx) — ActiveCallGuard decrements active_calls on return or unwind
+    // dispatch_chain_body(rcx=chain, rdx=&ctx) 窶・ActiveCallGuard decrements active_calls on return or unwind
     push_bytes({0x48, 0x89, 0xD9});             // mov rcx, rbx
     push_bytes({0x48, 0x8D, 0x54, 0x24, 0x20}); // lea rdx, [rsp+0x20]
     emit_mov_rax_u64(body_addr);
@@ -1493,7 +1754,7 @@ void* HookEngine::build_dispatcher_stub(TargetChain* chain, size_t& out_size) {
     emit_mov_rax_u64(chain->target_address);
     push_bytes({0x48, 0x89, 0x44, 0x24, 0x70});
 
-    // dispatch_chain_body(rdi=chain, rsi=&ctx) — ActiveCallGuard decrements active_calls on return or unwind
+    // dispatch_chain_body(rdi=chain, rsi=&ctx) 窶・ActiveCallGuard decrements active_calls on return or unwind
     push_bytes({0x48, 0x89, 0xDF}); // mov rdi, rbx
     push_bytes({0x48, 0x89, 0xE6}); // mov rsi, rsp
     emit_mov_rax_u64(body_addr);
@@ -1766,7 +2027,9 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
     // Patch target: 14-byte abs jump to head_stub + NOP padding. head_stub leads to the trampoline, so the
     // target behaves as before until a hook is linked.
     uint8_t patch[64];
-    static_assert(sizeof(patch) >= 64, "compute_stolen_length scans at most 64 bytes");
+    if (stolen_len > sizeof(patch)) {
+        return fail(); // unreachable: compute_stolen_length returns at most 64
+    }
     std::memset(patch, 0x90, sizeof(patch));
     emit_abs_jmp_x64(patch, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
     if (!patch_prologue(chain, patch, true)) {
