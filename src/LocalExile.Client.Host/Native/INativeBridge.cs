@@ -110,10 +110,13 @@ public interface INativeBridge : IDisposable
 
     /// <summary>
     /// Decompresses one Oodle block with the game's own decoder into exactly <paramref name="output"/>.Length bytes.
-    /// Arguments are validated by the caller (non-empty, at most <see cref="NativeShimConstants.OodleMaxDecompressedBytes"/>).
+    /// Implementations are the trust boundary: they must reject empty buffers and buffers larger than
+    /// <see cref="NativeShimConstants.OodleMaxDecompressedBytes"/> with <see cref="ArgumentOutOfRangeException"/>.
     /// </summary>
-    /// <exception cref="NotSupportedException">The bridge has no game decoder.</exception>
-    /// <exception cref="InvalidDataException">The data did not decode to exactly the requested size, or the decoder faulted.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A buffer is empty or over the limit.</exception>
+    /// <exception cref="NotSupportedException">The bridge has no game decoder (or it was disabled after a fault).</exception>
+    /// <exception cref="InvalidDataException">The data did not decode to exactly the requested size.</exception>
+    /// <exception cref="InvalidOperationException">The decoder faulted; decompression is disabled from then on.</exception>
     void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output) =>
         throw new NotSupportedException("Oodle decompression requires the live native shim.");
 
@@ -1507,7 +1510,10 @@ public sealed unsafe class NativeShimBridge : INativeBridge
 
     /// <inheritdoc/>
     public bool SupportsOodleDecompress =>
-        _table->FilesOodleDecompress is not null && NativeBuildId is not (NmBuildId.Unknown or NmBuildId.Synthetic);
+        !_oodleFaulted && _table->FilesOodleDecompress is not null && NativeBuildId is not (NmBuildId.Unknown or NmBuildId.Synthetic);
+
+    // Set once the game's decoder faulted (the native side disables it too).
+    private volatile bool _oodleFaulted;
 
     /// <inheritdoc/>
     public void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)
@@ -1541,7 +1547,8 @@ public sealed unsafe class NativeShimBridge : INativeBridge
             case NmStatus.ErrInvalidData:
                 throw new InvalidDataException($"Oodle data did not decompress to exactly {output.Length} bytes.");
             case NmStatus.ErrGameException:
-                throw new InvalidDataException("The game's Oodle decoder faulted on this data (exception caught by the native wall).");
+                _oodleFaulted = true;
+                throw new InvalidOperationException("The game's Oodle decoder faulted (caught by the native wall); Oodle decompression is now disabled for this session.");
             case NmStatus.ErrNotSupportedOnPlatform or NmStatus.ErrSymbolNotFound or NmStatus.ErrByteMismatch or NmStatus.ErrNotInitialized:
                 throw new NotSupportedException($"The game's Oodle decoder is unavailable on this client ({status}).");
             default:

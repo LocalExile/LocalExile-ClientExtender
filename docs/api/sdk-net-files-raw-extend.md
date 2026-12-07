@@ -140,7 +140,7 @@ public interface IGameDataDecompressor
 
 | Method | Summary |
 |---|---|
-| `void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block into exactly `output`.Length bytes. Safe to call from any thread. |
+| `void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block into exactly `output`.Length bytes. Safe to call from any thread. The game's decoder does not check CRCs: success means the stream was well formed and had the expected size, not that the content is intact; check hashes when that matters. |
 
 ---
 
@@ -165,7 +165,7 @@ public static class FileOverlayServiceExtensions
 | Method | Summary |
 |---|---|
 | `public static bool CanDecompressOodle(this IFileOverlayService files)` | Whether `files` can decompress Oodle game data with the running client's decoder. |
-| `public static void DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block (for example a bundle chunk) with the running client's own decoder. |
+| `public static void DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, Span<byte> output)` | Decompresses one Oodle block (for example a bundle chunk) with the running client's own decoder. Success does not prove the content is intact (no CRC check); check hashes when that matters. |
 | `public static byte[] DecompressOodle(this IFileOverlayService files, ReadOnlySpan<byte> compressed, int decompressedSize)` | Decompresses one Oodle block into a new array of exactly `decompressedSize` bytes. Returns: The decompressed bytes. |
 | `public static byte[]? ReadStockGameFile(this IFileOverlayService files, string virtualPath)` | Reads a stock game file directly from the underlying 3.29 client archive via `IStockFileProvider`. Returns: The stock file bytes, or `null` if absent or unsupported. |
 | `public static void InvalidateCachedAsset(this IFileOverlayService files, string virtualPath)` | Invalidates any cached engine representation of `virtualPath` (for hot-reloading assets). |

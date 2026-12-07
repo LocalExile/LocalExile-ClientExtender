@@ -1973,9 +1973,11 @@ NM_API nm_status_t NM_CALL nm_overlay_send_input(
 
 /* ABI 0.9.0: decompresses one Oodle block with the game's own decoder (files.oodle_decompress),
  * under the exception wall. raw_len is the exact decompressed size (1..NM_OODLE_MAX_DECOMPRESSED_BYTES);
- * compressed_len is 1..NM_OODLE_MAX_DECOMPRESSED_BYTES. NM_ERR_INVALID_DATA when the decoder does not
- * produce exactly raw_len bytes; NM_ERR_GAME_EXCEPTION when it faults. out_raw contents are unspecified
- * on failure. Callable from any thread once initialized. */
+ * compressed_len is 1..NM_OODLE_MAX_DECOMPRESSED_BYTES. The decoder writes into a padded internal buffer;
+ * only raw_len bytes are copied to out_raw, on success. NM_ERR_INVALID_DATA when the stream is structurally
+ * invalid or does not produce exactly raw_len bytes (no CRC check: success does not prove the content is
+ * intact). NM_ERR_GAME_EXCEPTION when the decoder faults; later calls then return
+ * NM_ERR_NOT_SUPPORTED_ON_PLATFORM. Callable from any thread once initialized. */
 NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
     const uint8_t* compressed,
     size_t         compressed_len,

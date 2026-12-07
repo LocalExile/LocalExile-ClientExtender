@@ -267,7 +267,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     /// <inheritdoc/>
     public void DecompressOodle(ReadOnlySpan<byte> compressed, Span<byte> output)
     {
-        // The bridge validates sizes (the trust boundary for mods calling this interface directly).
+        // INativeBridge.DecompressOodle validates sizes by contract (mods can call this interface directly).
         if (!_bridge.SupportsOodleDecompress)
         {
             throw new NotSupportedException("Oodle decompression is not available on this client.");

@@ -111,7 +111,7 @@ public sealed unsafe class OodleDecompressTests
 
     [Theory]
     [InlineData(NmStatus.ErrInvalidData, typeof(InvalidDataException))]
-    [InlineData(NmStatus.ErrGameException, typeof(InvalidDataException))]
+    [InlineData(NmStatus.ErrGameException, typeof(InvalidOperationException))]
     [InlineData(NmStatus.ErrSymbolNotFound, typeof(NotSupportedException))]
     [InlineData(NmStatus.ErrByteMismatch, typeof(NotSupportedException))]
     [InlineData(NmStatus.ErrNotSupportedOnPlatform, typeof(NotSupportedException))]
@@ -126,6 +126,22 @@ public sealed unsafe class OodleDecompressTests
 
         Exception ex = Assert.ThrowsAny<Exception>(() => files.DecompressOodle([1, 2, 3], 64));
         Assert.IsType(expected, ex);
+        Assert.Equal(1, s_calls);
+        Assert.Equal(status != NmStatus.ErrGameException, files.CanDecompressOodle());
+    }
+
+    [Fact]
+    public void Decompress_AfterDecoderFault_IsDisabledWithoutNativeCall()
+    {
+        NmAbiTable table = MakeTable(NmBuildId.Build3293d328228, withDecompress: true);
+        using var bridge = new NativeShimBridge((nint)(&table));
+        var files = new FileOverlayService(bridge);
+        s_status = NmStatus.ErrGameException;
+        Assert.Throws<InvalidOperationException>(() => files.DecompressOodle([1, 2, 3], 64));
+
+        s_status = NmStatus.Ok;
+        Assert.False(bridge.SupportsOodleDecompress);
+        Assert.Throws<NotSupportedException>(() => files.DecompressOodle([1, 2, 3], 64));
         Assert.Equal(1, s_calls);
     }
 

@@ -1648,8 +1648,13 @@ nm_status_t LiveEngineHooks::files_read_stock(
 namespace {
 
 constexpr size_t kOodleScratchBytes = 4u * 1024u * 1024u;
+constexpr size_t kOodleMaxIdleScratch = 4;
+// Kraken-family decoders may write up to 64 bytes past rawLen; the decoder writes into a
+// padded native buffer and only raw_len bytes reach the caller.
+constexpr size_t kOodleOutputSlack = 64;
 std::mutex                              g_oodle_scratch_mutex;
-std::vector<std::unique_ptr<uint8_t[]>> g_oodle_scratch_pool; // idle buffers; at most one per concurrent caller
+std::vector<std::unique_ptr<uint8_t[]>> g_oodle_scratch_pool; // idle buffers, at most kOodleMaxIdleScratch
+std::atomic<bool>                       g_oodle_faulted{false}; // a decoder fault disables the API for the process
 
 class OodleScratchLease {
 public:
@@ -1665,8 +1670,12 @@ public:
     }
     ~OodleScratchLease() {
         if (!buf_) return;
-        std::lock_guard<std::mutex> lock(g_oodle_scratch_mutex);
-        g_oodle_scratch_pool.push_back(std::move(buf_));
+        try {
+            std::lock_guard<std::mutex> lock(g_oodle_scratch_mutex);
+            if (g_oodle_scratch_pool.size() < kOodleMaxIdleScratch) g_oodle_scratch_pool.push_back(std::move(buf_));
+        } catch (...) {
+            // Never terminate the client over a pool; buf_ is freed instead.
+        }
     }
     OodleScratchLease(const OodleScratchLease&) = delete;
     OodleScratchLease& operator=(const OodleScratchLease&) = delete;
@@ -1704,6 +1713,8 @@ nm_status_t oodle_decompress_guarded(
     // does not grow with raw_len). Borrowed from a pool so concurrent callers never share one.
     OodleScratchLease scratch;
     if (!scratch.get()) return NM_ERR_ALLOC_FAILED;
+    std::unique_ptr<uint8_t[]> padded(new (std::nothrow) uint8_t[raw_len + kOodleOutputSlack]);
+    if (!padded) return NM_ERR_ALLOC_FAILED;
 
     struct OodleCtx {
         uint64_t       fn_addr;
@@ -1713,7 +1724,7 @@ nm_status_t oodle_decompress_guarded(
         int64_t        dst_len;
         uint8_t*       mem;
         int64_t        mem_len;
-    } ctx{decoder_address, compressed, static_cast<int64_t>(compressed_len), out_raw,
+    } ctx{decoder_address, compressed, static_cast<int64_t>(compressed_len), padded.get(),
           static_cast<int64_t>(raw_len), scratch.get(), static_cast<int64_t>(kOodleScratchBytes)};
 
     auto fn = [](void* raw) -> int64_t {
@@ -1736,7 +1747,9 @@ nm_status_t oodle_decompress_guarded(
                     ex.exception_code, static_cast<unsigned long long>(ex.exception_address), ex.message);
         return st;
     }
-    return written == static_cast<int64_t>(raw_len) ? NM_OK : NM_ERR_INVALID_DATA;
+    if (written != static_cast<int64_t>(raw_len)) return NM_ERR_INVALID_DATA;
+    std::memcpy(out_raw, padded.get(), raw_len);
+    return NM_OK;
 }
 
 nm_status_t LiveEngineHooks::files_oodle_decompress(
@@ -1754,7 +1767,11 @@ nm_status_t LiveEngineHooks::files_oodle_decompress(
     if (sym->expected_bytes_hex && verify_memory_bytes(addr, sym->expected_bytes_hex) != NM_OK) {
         return NM_ERR_BYTE_MISMATCH;
     }
-    return oodle_decompress_guarded(addr, compressed, compressed_len, out_raw, raw_len);
+    // The decoder runs fuzz-safe, so a fault means it is not what we verified: stop using it.
+    if (g_oodle_faulted.load(std::memory_order_acquire)) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const nm_status_t st = oodle_decompress_guarded(addr, compressed, compressed_len, out_raw, raw_len);
+    if (st == NM_ERR_GAME_EXCEPTION) g_oodle_faulted.store(true, std::memory_order_release);
+    return st;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif

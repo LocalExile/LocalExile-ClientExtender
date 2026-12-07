@@ -4872,6 +4872,7 @@ int64_t NM_CALL fake_oodle_decompress(
     const uint8_t mode = comp_len > 1 ? c[1] : 0;
     if (mode == 2) throw std::runtime_error("fake oodle corrupt stream");
     for (int64_t i = 0; i < raw_len; ++i) r[i] = static_cast<uint8_t>(c[0] ^ static_cast<uint8_t>(i));
+    if (mode == 4) std::memset(r + raw_len, 0xCC, 64); // Kraken-style tail overrun
     if (mode == 1) return raw_len - 1; // short output
     if (mode == 3) return -1;          // OODLELZ_FAILED
     return raw_len;
@@ -4916,6 +4917,13 @@ int test_files_oodle_decompress() {
     std::vector<uint8_t> max_out(NM_OODLE_MAX_DECOMPRESSED_BYTES);
     CHECK(oodle_decompress_guarded(fake, comp, 4, max_out.data(), max_out.size()) == NM_OK);
     CHECK(max_out.back() == static_cast<uint8_t>(0x5A ^ (max_out.size() - 1)));
+    // A decoder writing past rawLen never reaches the caller's memory beyond raw_len
+    comp[1] = 4;
+    std::vector<uint8_t> tail(64 + 64, 0xEE);
+    CHECK(oodle_decompress_guarded(fake, comp, 4, tail.data(), 64) == NM_OK);
+    CHECK(tail[63] == static_cast<uint8_t>(0x5A ^ 63));
+    for (size_t i = 64; i < tail.size(); ++i) CHECK(tail[i] == 0xEE);
+    comp[1] = 0;
 
     // 5. Failures become statuses, never crashes
     comp[1] = 1;
