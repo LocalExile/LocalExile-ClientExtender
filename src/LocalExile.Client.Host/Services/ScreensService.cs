@@ -1074,6 +1074,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             return;
         }
 
+        bool sizeChanged;
         lock (_gate)
         {
             if (!_slotAttachments.Contains(managed))
@@ -1081,10 +1082,15 @@ public sealed class ScreensService : IScreensService, IDisposable
                 return;
             }
 
-            managed.Options = managed.Options with { Width = width, Height = height };
+            sizeChanged = MathF.Abs(managed.Options.Width - width) > 0.5f
+                || MathF.Abs(managed.Options.Height - height) > 0.5f;
+            if (sizeChanged)
+            {
+                managed.Options = managed.Options with { Width = width, Height = height };
+            }
         }
 
-        SyncSlotAttachments(managed.Slot, forceRelayout: true);
+        SyncSlotAttachments(managed.Slot, forceRelayout: sizeChanged);
     }
 
     private void DetachSlot(ScreenSlot slot)

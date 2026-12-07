@@ -1458,19 +1458,46 @@ public sealed class Phase6PlatformAndDx160Tests
         Assert.Equal(toastHandle2, host.Toasts.OverlayControl!.NativeHandle);
         Assert.Equal(2, bridge.GetNativeUiChildren(hud2.Handle).Count);
 
-        // 6. Logout tears down InGameUI (handle -> 0) and fires Disconnect BEFORE Tick().
-        //    Toast teardown must NOT call native destroy on already-freed hud2 control.
+        // 6. Same-height pre-Tick() zone transition (hud2 -> hud3) while ActiveToasts is already capped at MaxVisibleToasts:
+        //    Toasts.Show() queues a new toast without changing desiredHeight; EnsureOverlayMounted must still sync InGameUI
+        //    so SyncOverlayVisuals() writes to fresh hud3 controls instead of stale hud2 pointers.
+        host.Toasts.MaxVisibleToasts = host.Toasts.ActiveToasts.Count;
+        var hud3 = bridge.RegisterSimulatedStockControl("InGameUI_3");
+        bridge.SimulatedInGameUiHandle = hud3.Handle;
+        bridge.SetSimulatedPanelHandle(GamePanel.Hud, hud3.Handle);
+
+        host.Toasts.Show("Zone C", "Queued same-height toast", ToastSeverity.Info, TimeSpan.FromSeconds(30));
+
+        Assert.True(hudBtn.IsAttached);
+        Assert.Equal(3, btnMounted);
+        Assert.Equal(2, btnUnmounted);
+        nint btnHandle3 = hudBtn.Control!.NativeHandle;
+        nint toastHandle3 = host.Toasts.OverlayControl!.NativeHandle;
+        Assert.NotEqual(btnHandle2, btnHandle3);
+        Assert.NotEqual(toastHandle2, toastHandle3);
+        Assert.DoesNotContain(btnHandle2, bridge.DestroyedNativeUiHandles);
+        Assert.DoesNotContain(toastHandle2, bridge.DestroyedNativeUiHandles);
+        Assert.Equal(2, bridge.GetNativeUiChildren(hud3.Handle).Count);
+
+        host.TickFrame();
+        Assert.Equal(3, btnMounted);
+        Assert.Equal(2, btnUnmounted);
+        Assert.Equal(btnHandle3, hudBtn.Control!.NativeHandle);
+        Assert.Equal(toastHandle3, host.Toasts.OverlayControl!.NativeHandle);
+
+        // 7. Logout tears down InGameUI (handle -> 0) and fires Disconnect BEFORE Tick().
+        //    Toast teardown must NOT call native destroy on already-freed hud3 control.
         bridge.SimulatedPreGameScreen = PreGameScreen.Login;
         bridge.SimulatedInGameUiHandle = nint.Zero;
         bridge.SetSimulatedPanelHandle(GamePanel.Hud, nint.Zero);
 
         host.NotifyDisconnected("logout");
         Assert.Null(host.Toasts.OverlayControl);
-        Assert.DoesNotContain(toastHandle2, bridge.DestroyedNativeUiHandles);
+        Assert.DoesNotContain(toastHandle3, bridge.DestroyedNativeUiHandles);
 
         host.TickFrame();
         Assert.False(hudBtn.IsAttached);
-        Assert.Equal(2, btnUnmounted);
-        Assert.DoesNotContain(btnHandle2, bridge.DestroyedNativeUiHandles);
+        Assert.Equal(3, btnUnmounted);
+        Assert.DoesNotContain(btnHandle3, bridge.DestroyedNativeUiHandles);
     }
 }

@@ -316,7 +316,7 @@ public sealed class ToastService : IToastService, IDisposable
                 new SlotAttachmentOptions(Order: -100, Width: 360f, Height: desiredHeight, Spacing: 8f));
             _mountedSlotHeight = desiredHeight;
         }
-        else if (MathF.Abs(_mountedSlotHeight - desiredHeight) > 0.5f)
+        else
         {
             _mountedSlotHeight = desiredHeight;
             _screens.UpdateSlotSize(_slotAttachment, 360f, desiredHeight);
