@@ -2246,7 +2246,7 @@ public static class MessageCodec
 
 Stable native storage for a raw hook's original-function pointer (inline trampoline or previous vtable entry).
 
-> Pass it to `IRawMemory.InstallHook(string, nint, HookOriginal, HookType)` or `IRawMemory.InstallVtableHook(nint, uint, nint, HookOriginal)`. The shim writes the original into this slot before the detour goes live, so a game thread that enters the detour while the install call is still running already reads a valid pointer from `Value`. The `out nint` overloads only give that guarantee when the `out` argument is the very field the detour reads; copying it afterwards (`out var t; s_orig = t;`) leaves a window in which the detour calls a null or stale original. Create it before installing (typically a `static readonly` field) and use one instance per live hook. Hooks installed through a mod's `IRawMemory` free the slot when the mod unloads, after its hooks are removed. Disposing it while its hook is still installed is safe: the slot is freed once that hook is removed.
+> Pass it to `IRawMemory.InstallHook(string, nint, HookOriginal, HookType)` or `IRawMemory.InstallVtableHook(nint, uint, nint, HookOriginal)`. The shim writes the original into this slot before the detour goes live, so a game thread that enters the detour while the install call is still running already reads a valid pointer from `Value`. The `out nint` overloads only give that guarantee when the `out` argument is the very field the detour reads; copying it afterwards (`out var t; s_orig = t;`) leaves a window in which the detour calls a null or stale original. Create it once before installing (typically a `static readonly` field) and use one instance per live hook. Reuse an instance only to hook the same target again: a detour of the old hook that runs late would otherwise read the new target's original. The native slot itself is never freed or cleared, so reading `Value` is always safe: after removal or `Dispose` it keeps returning the last original. Each instance therefore costs one pointer-sized native allocation for the life of the process; do not create them per call. The pointer it holds is the shim's per-hook stub, which stays callable while the hook is installed and for at least the shim's retire grace period (50 ms) after the hook is removed; after that the shim may free it. A detour entered just before the removal must therefore call the original within that period: do not block or wait in a detour before calling the original. (A thread preempted for longer than the grace period at that exact moment is not covered; the same retire policy applies to every hook the shim removes.)
 
 ```csharp
 public sealed unsafe class HookOriginal: IDisposable
@@ -2262,15 +2262,15 @@ public sealed unsafe class HookOriginal: IDisposable
 
 | Property | Summary |
 |---|---|
-| `public nint Value { get; }` | The original-function pointer (acquire read), or `0` before a successful install or once the slot is freed. Read it on every detour call rather than caching it. |
-| `public nint SlotAddress { get; }` | Native address of the slot (a `void**`), for detours that read it through an unmanaged pointer. Valid until the slot is freed; `0` afterwards. |
-| `public bool IsDisposed { get; }` | Whether the native slot has been freed. A `Dispose` while a hook is installed only takes effect once that hook is removed, so this stays `false` until then. |
+| `public nint Value { get; }` | The original-function pointer (acquire read), or `0` before the first successful install. It is never reset: after the hook is removed or the slot disposed it still returns the last original. Read it on every detour call rather than caching it. |
+| `public nint SlotAddress { get; }` | Native address of the slot (a `void**`), for detours that read it through an unmanaged pointer. Valid for the life of the process. |
+| `public bool IsDisposed { get; }` | Whether `Dispose` was called. A disposed slot accepts no new installs. |
 
 **Methods:**
 
 | Method | Summary |
 |---|---|
-| `public void Dispose()` | Frees the native slot. If a hook installed with this slot is still live, the free is deferred until that hook is removed, so its detour never reads freed memory. Repeated calls do nothing. |
+| `public void Dispose()` | Retires the slot: no further installs are accepted. The native memory is not freed and `Value` keeps its last original, so a detour still running reads a valid slot (see the remarks for how long the original it points to stays callable after removal). It does not remove a hook installed with this slot. Repeated calls do nothing. |
 
 ---
 
