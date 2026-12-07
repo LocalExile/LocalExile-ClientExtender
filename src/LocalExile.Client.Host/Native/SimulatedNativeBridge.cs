@@ -762,33 +762,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private unsafe bool TryMatchAllocatedBytesLocked(nint address, string cleanedHex, int byteCount, out bool matched)
     {
         matched = false;
-        ulong target = unchecked((ulong)address);
-
-        bool inBounds = false;
-        foreach ((nint basePtr, int size) in _allocatedBufferRanges)
-        {
-            ulong start = unchecked((ulong)basePtr);
-            if (target >= start && target - start + (ulong)byteCount <= (ulong)size)
-            {
-                inBounds = true;
-                break;
-            }
-        }
-
-        if (!inBounds)
-        {
-            foreach ((nint basePtr, (nuint Size, nuint Alignment, ushort Tag) info) in _simGameAllocs)
-            {
-                ulong start = unchecked((ulong)basePtr);
-                if (target >= start && target - start + (ulong)byteCount <= info.Size)
-                {
-                    inBounds = true;
-                    break;
-                }
-            }
-        }
-
-        if (!inBounds)
+        if (!IsAllocatedRangeLocked(address, byteCount))
         {
             return false;
         }
@@ -818,6 +792,31 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
 
         matched = true;
         return true;
+    }
+
+    // Whether address..+byteCount lies inside one buffer from AllocateSimulatedMemory or one simulated game allocation.
+    private bool IsAllocatedRangeLocked(nint address, int byteCount)
+    {
+        ulong target = unchecked((ulong)address);
+        foreach ((nint basePtr, int size) in _allocatedBufferRanges)
+        {
+            ulong start = unchecked((ulong)basePtr);
+            if (target >= start && target - start + (ulong)byteCount <= (ulong)size)
+            {
+                return true;
+            }
+        }
+
+        foreach ((nint basePtr, (nuint Size, nuint Alignment, ushort Tag) info) in _simGameAllocs)
+        {
+            ulong start = unchecked((ulong)basePtr);
+            if (target >= start && target - start + (ulong)byteCount <= info.Size)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryParseHexNibble(char c, out int value)
@@ -1014,6 +1013,24 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
 
         new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
+    }
+
+    /// <summary>
+    /// Reads only when the whole range lies inside one buffer from <see cref="AllocateSimulatedMemory"/> or a simulated
+    /// game allocation; any other address counts as unmapped.
+    /// </summary>
+    public unsafe bool TryReadMemory(nint address, Span<byte> destination)
+    {
+        lock (_gate)
+        {
+            if (address == nint.Zero || !IsAllocatedRangeLocked(address, destination.Length))
+            {
+                return false;
+            }
+
+            new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
+            return true;
+        }
     }
 
     /// <inheritdoc/>

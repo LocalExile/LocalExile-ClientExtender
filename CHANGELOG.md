@@ -4,6 +4,14 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Typed game struct reads by field name:**
+  - `GameStruct` (`LocalExile.Client.Sdk.Raw`): `At` / `Global` views over game objects, `TryRead<T>(fieldName, out T)` and pointer `Follow(fieldName, out GameStruct, structName?)`, resolved from the Address Library's struct offsets with field-type size checks. Unknown or ambiguous names, size mismatches and fields not verified on the running build throw; unreadable memory and null pointers return `false`.
+  - `IAddressLibrary.TryGetOffsetEntry(name, out StructOffsetEntry?)` exposes each offset's struct, type and status; `StructOffsetEntry` (with `IsVerified`) moves from the host to the SDK (default member; additive).
+  - `IRawMemory.TryRead<T>(address, out T)`: fault-safe read that returns `false` when any page of the range is uncommitted, `PAGE_NOACCESS`, `PAGE_GUARD`, or unreadable (`VirtualQuery` over every spanned region).
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

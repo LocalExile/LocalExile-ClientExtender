@@ -136,6 +136,20 @@ public interface IRawMemory
     /// <summary>Reads an unmanaged value of type <typeparamref name="T"/> from <paramref name="address"/>.</summary>
     T Read<T>(nint address) where T : unmanaged;
 
+    /// <summary>
+    /// Reads an unmanaged value of type <typeparamref name="T"/> from <paramref name="address"/> only if the whole range is
+    /// committed, readable memory; returns <c>false</c> instead of faulting on a null, stale or unmapped pointer.
+    /// </summary>
+    /// <remarks>The check and the copy are not atomic: memory freed by another thread in between can still fault. The default implementation returns <c>false</c>.</remarks>
+    /// <param name="address">The address to read from.</param>
+    /// <param name="value">The value read, or <c>default</c> on failure.</param>
+    /// <returns><c>true</c> if the value was read; otherwise <c>false</c>.</returns>
+    bool TryRead<T>(nint address, out T value) where T : unmanaged
+    {
+        value = default;
+        return false;
+    }
+
     /// <summary>Writes an unmanaged value of type <typeparamref name="T"/> to <paramref name="address"/>.</summary>
     void Write<T>(nint address, T value) where T : unmanaged;
 

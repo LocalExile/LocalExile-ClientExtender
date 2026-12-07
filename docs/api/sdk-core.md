@@ -3,7 +3,7 @@
 
 # Client SDK — Core & Address Library
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `11`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `12`
 >
 > Core mod entry contracts (`IClientMod`, `IClientContext`, `IGameServices`, `SdkVersion`, `ClientModManifest`) and build-matched Address Library types (`IAddressLibrary`, `AddressEntry`, `ClientBuildId`).
 
@@ -23,6 +23,7 @@
 | [`RawAccessDeniedException`](#rawaccessdeniedexception) | `class` | `LocalExile.Client.Sdk` | Exception thrown when a client mod attempts to access `IRawMemory` without declaring `rawAccess: true` in its manifest. |
 | [`ClientBuildId`](#clientbuildid) | `enum` | `LocalExile.Client.Sdk.Addresses` | Identifies a supported Path of Exile 3.29 client executable build. |
 | [`AddressEntry`](#addressentry) | `record` | `LocalExile.Client.Sdk.Addresses` | Describes a single named symbol entry in the 3.29 Address Library. Because the client image has `DYNAMIC_BASE` (ASLR), addresses are stored as RVAs relative to the loaded image base. |
+| [`StructOffsetEntry`](#structoffsetentry) | `record` | `LocalExile.Client.Sdk.Addresses` | Struct field offset entry parsed from `data/addresses/*.json`. |
 | [`IAddressLibrary`](#iaddresslibrary) | `interface` | `LocalExile.Client.Sdk.Addresses` | Resolves named reverse-engineered engine symbols to verified RVAs and runtime pointers for the active 3.29 build. |
 
 ## Namespace `LocalExile.Client.Sdk`
@@ -357,6 +358,36 @@ public sealed record AddressEntry(string Name, ulong? Rva, string Category, stri
 
 ---
 
+### `StructOffsetEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Addresses` · **Source:** `LocalExile.Client.Sdk/Addresses/AddressLibraryTypes.cs`
+
+Struct field offset entry parsed from `data/addresses/*.json`.
+
+```csharp
+public sealed record StructOffsetEntry(string Name, string StructName, ulong Offset, string TypeName, string Status, string? Notes = null, string? Source = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | Canonical field name (for example `components.life.cur_hp`). |
+| `string StructName` | Native struct the field belongs to (for example `Life`). |
+| `ulong Offset` | Byte offset of the field from the start of the struct. |
+| `string TypeName` | Declared native type (for example `int32_t`, `float[3]`, `ClientWorld*`). |
+| `string Status` | Verification status string, with the same values as `Status`. |
+| `string? Notes = null` | Optional notes from the database. |
+| `string? Source = null` | Optional reference to the verification document. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsVerified { get; }` | Gets whether this field is marked verified (or code-shared) for the active build, with the same statuses as `IsVerified`. |
+
+---
+
 ### `IAddressLibrary`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Addresses` · **Source:** `LocalExile.Client.Sdk/Addresses/AddressLibraryTypes.cs`
@@ -388,6 +419,7 @@ public interface IAddressLibrary
 | `bool TryResolveAddress(string symbolName, out nint address)` | Attempts to resolve a verified runtime pointer (`ImageBase` + RVA) for a named symbol. Returns: `true` if resolved; otherwise `false`. |
 | `nint ResolveAddress(string symbolName)` | Resolves a verified runtime pointer for a named symbol, throwing if missing or unverified. Returns: The runtime address (`ImageBase` + RVA). |
 | `bool TryGetOffset(string offsetName, out uint offset)` | Attempts to look up a named struct field byte offset (SDK 1.6.0+). Returns: `true` if the offset exists; otherwise `false`. |
+| `bool TryGetOffsetEntry(string offsetName, out StructOffsetEntry? entry)` | Attempts to look up a named struct field with its struct, declared type and verification status. Returns: `true` if the library has an entry for `offsetName`; the default implementation returns `false`. |
 | `bool TryGetIntConstant(string constantName, out long value)` | Attempts to look up an integer constant (supports decimal and `0x` hex strings) (SDK 1.6.0+). |
 | `bool TryGetStringConstant(string constantName, out string value)` | Attempts to look up a string constant by name (SDK 1.6.0+). |
 | `bool VerifyExpectedBytes(string symbolName)` | Verifies that live process memory at `symbolName` matches the symbol's pinned `ExpectedBytes` hex pattern (SDK 1.6.0+). |

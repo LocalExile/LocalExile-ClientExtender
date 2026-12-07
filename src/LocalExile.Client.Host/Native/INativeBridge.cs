@@ -74,6 +74,12 @@ public interface INativeBridge : IDisposable
     /// </summary>
     void ReadOriginalCode(nint address, Span<byte> destination) => ReadMemory(address, destination);
 
+    /// <summary>
+    /// Reads raw bytes only if the whole range is committed, readable memory; returns <c>false</c> instead of faulting.
+    /// Bridges that cannot check readability return <c>false</c>.
+    /// </summary>
+    bool TryReadMemory(nint address, Span<byte> destination) => false;
+
     /// <summary>Writes raw bytes to process (or simulated) memory.</summary>
     void WriteMemory(nint address, ReadOnlySpan<byte> data);
 
@@ -1419,6 +1425,18 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             NmStatus status = s_readOriginalCode(unchecked((ulong)address), pDest, (nuint)destination.Length);
             if (status != NmStatus.Ok) EnsureOk(status, $"ReadOriginalCode(0x{(ulong)address:X})");
         }
+    }
+
+    /// <inheritdoc/>
+    public bool TryReadMemory(nint address, Span<byte> destination)
+    {
+        if (!MemoryProbe.IsReadable(address, destination.Length))
+        {
+            return false;
+        }
+
+        new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
+        return true;
     }
 
     /// <inheritdoc/>

@@ -6,18 +6,6 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Addresses;
 
 /// <summary>
-/// Struct field offset entry parsed from <c>data/addresses/*.json</c>.
-/// </summary>
-public sealed record StructOffsetEntry(
-    string Name,
-    string StructName,
-    ulong Offset,
-    string TypeName,
-    string Status,
-    string? Notes = null,
-    string? Source = null);
-
-/// <summary>
 /// Recognized client executable build metadata from <c>data/addresses/*.json</c>.
 /// </summary>
 public sealed record KnownBuildRecord(
@@ -332,6 +320,13 @@ public sealed class JsonAddressLibrary : IAddressLibrary
     /// <summary>Attempts to retrieve a struct field offset entry by canonical name.</summary>
     public bool TryGetOffset(string offsetName, out StructOffsetEntry? offset) =>
         _offsets.TryGetValue(offsetName, out offset);
+
+    /// <inheritdoc/>
+    public bool TryGetOffsetEntry(string offsetName, out StructOffsetEntry? entry)
+    {
+        entry = null;
+        return !string.IsNullOrWhiteSpace(offsetName) && _offsets.TryGetValue(offsetName, out entry);
+    }
 
     /// <inheritdoc/>
     public bool TryGetOffset(string offsetName, out uint offset)
