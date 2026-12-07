@@ -643,6 +643,40 @@ nm_status_t LiveAudioManager::set_channel_3d_attributes(
     return NM_OK;
 }
 
+void LiveAudioManager::orthogonalize_listener_axes(
+    float& fwd_x, float& fwd_y, float& fwd_z,
+    float& up_x,  float& up_y,  float& up_z) noexcept {
+    auto normalize3 = [](float& vx, float& vy, float& vz, float dx, float dy, float dz) -> bool {
+        const float len = std::sqrt(vx * vx + vy * vy + vz * vz);
+        if (std::isfinite(len) && len > 1e-6f) {
+            vx /= len; vy /= len; vz /= len;
+            return true;
+        }
+        vx = dx; vy = dy; vz = dz;
+        return false;
+    };
+    (void)normalize3(fwd_x, fwd_y, fwd_z, 0.0f, 1.0f, 0.0f);
+    // Gram-Schmidt orthogonalization: remove any component of `up` parallel to `fwd`
+    // (FMOD_System_Set3DListenerAttributes rejects non-perpendicular vectors with FMOD_ERR_INVALID_PARAM).
+    const float dot = up_x * fwd_x + up_y * fwd_y + up_z * fwd_z;
+    up_x -= dot * fwd_x;
+    up_y -= dot * fwd_y;
+    up_z -= dot * fwd_z;
+    if (!normalize3(up_x, up_y, up_z, 0.0f, 0.0f, 1.0f)) {
+        // Input `up` was zero or collinear with `fwd` — pick a guaranteed perpendicular fallback axis.
+        if (std::fabs(fwd_z) < 0.9f) {
+            up_x = 0.0f; up_y = 0.0f; up_z = 1.0f;
+        } else {
+            up_x = 1.0f; up_y = 0.0f; up_z = 0.0f;
+        }
+        const float d2 = up_x * fwd_x + up_y * fwd_y + up_z * fwd_z;
+        up_x -= d2 * fwd_x;
+        up_y -= d2 * fwd_y;
+        up_z -= d2 * fwd_z;
+        (void)normalize3(up_x, up_y, up_z, 0.0f, 0.0f, 1.0f);
+    }
+}
+
 nm_status_t LiveAudioManager::set_listener_3d_attributes(
     float pos_x, float pos_y, float pos_z,
     float fwd_x, float fwd_y, float fwd_z,
@@ -652,17 +686,7 @@ nm_status_t LiveAudioManager::set_listener_3d_attributes(
         !std::isfinite(up_x)  || !std::isfinite(up_y)  || !std::isfinite(up_z)) {
         return NM_ERR_INVALID_ARG;
     }
-    // Normalize orientation vectors safely (FMOD requires orthogonal unit forward & up vectors).
-    auto normalize3 = [](float& vx, float& vy, float& vz, float dx, float dy, float dz) {
-        const float len = std::sqrt(vx * vx + vy * vy + vz * vz);
-        if (len > 1e-6f) {
-            vx /= len; vy /= len; vz /= len;
-        } else {
-            vx = dx; vy = dy; vz = dz;
-        }
-    };
-    normalize3(fwd_x, fwd_y, fwd_z, 0.0f, 1.0f, 0.0f);
-    normalize3(up_x, up_y, up_z, 0.0f, 0.0f, 1.0f);
+    orthogonalize_listener_axes(fwd_x, fwd_y, fwd_z, up_x, up_y, up_z);
 
     std::lock_guard<std::mutex> lock(mutex_);
     listener_pos_[0] = pos_x; listener_pos_[1] = pos_y; listener_pos_[2] = pos_z;

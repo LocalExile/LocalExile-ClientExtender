@@ -217,6 +217,31 @@ EXPORTS
     nm_lookup_constant
     nm_dispatch_entity_lifecycle
     nm_dispatch_stat_changed
+    nm_item_get_details
+    nm_item_list_mods
+    nm_item_get_sockets
+    nm_world_list_entity_buffs
+    nm_world_set_buff_callback
+    nm_world_get_player_identity
+    nm_world_set_player_lifecycle_callback
+    nm_world_get_actor_state
+    nm_world_list_actor_skills
+    nm_world_list_deployed_objects
+    nm_world_get_terrain_info
+    nm_world_read_terrain_walkability
+    nm_world_get_terrain_height
+    nm_world_list_minimap_icons
+    nm_passive_get_tree_state
+    nm_passive_list_allocated
+    nm_passive_set_search_text
+    nm_world_list_monster_mods
+    nm_world_get_ground_effect
+    nm_screens_get_p2_panels
+    nm_net_register_packet_observer
+    nm_net_unregister_packet_observer
+    nm_dispatch_buff_event
+    nm_dispatch_player_lifecycle
+    nm_dispatch_packet_observed
     nm_bootstrap_managed_host
     nm_initialize_for_build
     nm_shutdown

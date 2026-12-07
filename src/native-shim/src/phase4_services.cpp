@@ -3195,23 +3195,18 @@ nm_status_t Phase4Services::geal_invoke_function(
             static_cast<uint8_t*>(ent) + 0x08u);
         if (!obj_type) return -3;
 
-        // Build SSO MSVC std::string("Functions")
-        alignas(16) MsvcStdString comp_key{};
-        std::memset(&comp_key, 0, sizeof(comp_key));
-        std::memcpy(comp_key.buf, "Functions", 9u);
-        comp_key.size = 9u;
-        comp_key.cap = 15u;
-
+        // Lookup "Functions" via ComponentMap::Lookup(obj_type + 0x28, &it_node, &name_ptr)
+        const char* comp_name_ptr = "Functions";
         void* it_node = nullptr;
-        using MapLookupFn = void*(NM_CALL*)(void*, void**, const void*);
+        using MapLookupFn = void**(NM_CALL*)(void*, void**, const void*);
         reinterpret_cast<MapLookupFn>(static_cast<uintptr_t>(c->map_lk_addr))(
-            static_cast<uint8_t*>(obj_type) + 0x28u, &it_node, &comp_key);
-        void* map_head = nullptr;
-        if (!it_node || !read_mem_p4(static_cast<uint8_t*>(obj_type) + 0x28u, 0, map_head) || it_node == map_head) {
+            static_cast<uint8_t*>(obj_type) + 0x28u, &it_node, &comp_name_ptr);
+        void* map_end = nullptr;
+        if (!it_node || !read_mem_p4(obj_type, 0x30u, map_end) || it_node == map_end) {
             return -4;
         }
         int32_t comp_idx = -1;
-        if (!read_mem_p4(it_node, 0x40u, comp_idx) || comp_idx < 0) return -4;
+        if (!read_mem_p4(it_node, 0x08u, comp_idx) || comp_idx < 0) return -4;
 
         void** comp_arr = nullptr;
         if (!read_mem_p4(ent, 0x10u, comp_arr) || !comp_arr ||

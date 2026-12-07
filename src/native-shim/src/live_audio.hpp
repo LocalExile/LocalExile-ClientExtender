@@ -69,13 +69,16 @@ public:
     nm_status_t set_volume(int32_t channel_handle, float volume);
     nm_status_t is_playing(int32_t channel_handle, int32_t* out_playing);
 
-    // Pure deterministic 3D attenuation helper (used by fallback mode & unit tests).
+    // Pure deterministic 3D helpers (used by fallback mode, FMOD listener setup & unit tests).
     static float compute_3d_attenuation(
         float base_volume,
         float src_x, float src_y, float src_z,
         float listener_x, float listener_y, float listener_z,
         float min_distance,
         float max_distance) noexcept;
+    static void orthogonalize_listener_axes(
+        float& fwd_x, float& fwd_y, float& fwd_z,
+        float& up_x,  float& up_y,  float& up_z) noexcept;
 
     nm_status_t get_effective_volume(int32_t channel_handle, float* out_volume);
 

@@ -125,9 +125,95 @@ public:
         size_t*     out_len,
         int32_t*    out_is_string) const;
 
+    // --- Stage 2 Batch 1: Deep Item Inspection ---
+    nm_status_t item_get_details(void* item_entity, nm_item_details_t* out_details) const;
+    nm_status_t item_list_mods(
+        void*          item_entity,
+        uint32_t       mod_kind_mask,
+        nm_item_mod_t* out_buf,
+        uint32_t       capacity,
+        uint32_t*      out_count,
+        uint32_t*      out_total) const;
+    nm_status_t item_get_sockets(void* item_entity, nm_item_sockets_t* out_sockets) const;
+
+    // --- Stage 2 Batch 2: Active Buffs / Debuffs / Flasks ---
+    nm_status_t world_list_entity_buffs(
+        uint32_t        entity_id,
+        nm_buff_info_t* out_buf,
+        uint32_t        capacity,
+        uint32_t*       out_count,
+        uint32_t*       out_total) const;
+    nm_status_t world_set_buff_callback(nm_buff_event_callback_t cb, void* user_data);
+
+    // --- Stage 2 Batch 3: Player Identity, Lifecycle & Actor/Skills ---
+    nm_status_t world_get_player_identity(uint32_t entity_id, nm_player_identity_t* out_identity) const;
+    nm_status_t world_set_player_lifecycle_callback(nm_player_lifecycle_callback_t cb, void* user_data);
+    nm_status_t world_get_actor_state(uint32_t entity_id, nm_actor_state_t* out_state) const;
+    nm_status_t world_list_actor_skills(
+        uint32_t          entity_id,
+        nm_actor_skill_t* out_buf,
+        uint32_t          capacity,
+        uint32_t*         out_count,
+        uint32_t*         out_total) const;
+    nm_status_t world_list_deployed_objects(
+        uint32_t              entity_id,
+        nm_deployed_object_t* out_buf,
+        uint32_t              capacity,
+        uint32_t*             out_count,
+        uint32_t*             out_total) const;
+
+    // --- Stage 2 Batch 4: Terrain/Minimap, Passive/Atlas Tree, Monster Mods & GroundEffect ---
+    nm_status_t world_get_terrain_info(nm_terrain_info_t* out_info) const;
+    nm_status_t world_read_terrain_walkability(uint32_t layer, uint8_t* out_buf, uint32_t capacity, uint32_t* out_len) const;
+    nm_status_t world_get_terrain_height(float coord_x, float coord_y, int32_t is_grid_coords, float* out_height) const;
+    nm_status_t world_list_minimap_icons(
+        nm_minimap_icon_t* out_buf,
+        uint32_t           capacity,
+        uint32_t*          out_count,
+        uint32_t*          out_total) const;
+    nm_status_t passive_get_tree_state(int32_t is_atlas, nm_passive_tree_state_t* out_state) const;
+    nm_status_t passive_list_allocated(
+        int32_t   is_atlas,
+        int32_t   include_clusters,
+        uint16_t* out_node_ids,
+        uint32_t  capacity,
+        uint32_t* out_count,
+        uint32_t* out_total) const;
+    nm_status_t passive_set_search_text(int32_t is_atlas, const char* query_utf8) const;
+    nm_status_t world_list_monster_mods(
+        uint32_t       entity_id,
+        uint32_t       mod_kind_mask,
+        nm_item_mod_t* out_buf,
+        uint32_t       capacity,
+        uint32_t*      out_count,
+        uint32_t*      out_total) const;
+    nm_status_t world_get_ground_effect(uint32_t entity_id, nm_ground_effect_t* out_effect) const;
+
+    // --- Stage 2 Batch 5: Missing InGameUI P2 Panels & Read-Only Stock Packet Observer ---
+    nm_status_t screens_get_p2_panels(nm_screens_panels_p2_t* out_panels) const;
+    nm_status_t net_register_packet_observer(
+        uint32_t                      flags_mask,
+        nm_packet_observer_callback_t cb,
+        void*                         user_data,
+        uint64_t*                     out_token);
+    nm_status_t net_unregister_packet_observer(uint64_t token);
+
     // --- Deterministic dispatch helpers (live hooks & unit tests) ---
     void dispatch_entity_lifecycle(int32_t event_kind, uint32_t entity_id, const nm_world_entity_snapshot_t* snapshot);
     void dispatch_stat_changed(uint32_t entity_id, int32_t stat_id, int32_t new_value);
+    void dispatch_buff_event(int32_t event_kind, uint32_t entity_id, uint16_t instance_id, const nm_buff_info_t* buff_or_null);
+    void dispatch_player_lifecycle(int32_t event_kind, uint32_t entity_id, uint32_t param0, uint32_t param1);
+    void dispatch_packet_observed(int32_t direction, uint16_t opcode, uint32_t ruleset_id, const uint8_t* payload, uint32_t payload_len);
+
+    // --- Live engine hook forwarding bridge (called by live_engine_hooks.cpp outside locks) ---
+    static bool has_packet_observers(uint32_t flag_bit) noexcept;
+    static void notify_s2c_ruleset_observed(uint32_t ruleset_id, const uint8_t* payload, uint32_t len) noexcept;
+    static void notify_s2c_raw_ring_observed(
+        const uint8_t* ring_begin,
+        size_t         ring_cap,
+        size_t         start_off,
+        size_t         wire_len,
+        uint16_t       hint_opcode) noexcept;
 
     // --- Pure deterministic cross-platform helpers for unit tests ---
     static nm_ui_control_kind_t classify_vtable_rva(nm_build_id_t build_id, uint64_t vtable_rva) noexcept;
@@ -152,6 +238,47 @@ public:
         const void*               tree_head,
         uint64_t                  declared_size,
         std::vector<std::string>& out_names);
+    static nm_status_t          parse_magic_properties_mods(
+        const void*    magic_props,
+        uint32_t       mod_kind_mask,
+        uint8_t        fractured_count,
+        nm_item_mod_t* out_buf,
+        uint32_t       capacity,
+        uint32_t*      out_count,
+        uint32_t*      out_total) noexcept;
+    static nm_status_t          parse_sockets_component(
+        const void*        sockets_comp,
+        nm_item_sockets_t* out_sockets) noexcept;
+    static bool                 parse_buff_record(
+        const void*     buff_ptr,
+        float           remaining_override,
+        int32_t         charges_override,
+        nm_buff_info_t* out_buff) noexcept;
+    static void                 decode_player_class_byte(
+        uint8_t  class_byte,
+        uint8_t& out_class_id,
+        uint8_t& out_ascendancy_id) noexcept;
+    static nm_status_t          parse_deployed_objects_buffer(
+        const uint8_t*        vec_begin,
+        const uint8_t*        vec_end,
+        nm_deployed_object_t* out_buf,
+        uint32_t              capacity,
+        uint32_t*             out_count,
+        uint32_t*             out_total) noexcept;
+    static uint8_t              unpack_terrain_walkability_nibble(
+        const uint8_t* data,
+        size_t         data_len,
+        int32_t        row_stride_bytes,
+        int32_t        cell_x,
+        int32_t        cell_y) noexcept;
+    static bool                 extract_ring_buffer_packet(
+        const uint8_t*        ring_begin,
+        size_t                ring_cap,
+        size_t                start_off,
+        size_t                wire_len,
+        uint16_t              hint_opcode,
+        uint16_t*             out_opcode,
+        std::vector<uint8_t>& out_payload);
 
 private:
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;

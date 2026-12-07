@@ -54,7 +54,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1616u);
+    CHECK(sizeof(nm_abi_table_t) == 1792u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_input_event_t) == 40u);
     CHECK(sizeof(nm_item_snapshot_t) == 448u);
@@ -232,6 +232,28 @@ int test_abi_table_and_build_recognition() {
     CHECK(table->geal_get_stock_builtin_at == &nm_geal_get_stock_builtin_at);
     CHECK(table->lookup_offset == &nm_lookup_offset);
     CHECK(table->lookup_constant == &nm_lookup_constant);
+    CHECK(table->item_get_details == &nm_item_get_details);
+    CHECK(table->item_list_mods == &nm_item_list_mods);
+    CHECK(table->item_get_sockets == &nm_item_get_sockets);
+    CHECK(table->world_list_entity_buffs == &nm_world_list_entity_buffs);
+    CHECK(table->world_set_buff_callback == &nm_world_set_buff_callback);
+    CHECK(table->world_get_player_identity == &nm_world_get_player_identity);
+    CHECK(table->world_set_player_lifecycle_callback == &nm_world_set_player_lifecycle_callback);
+    CHECK(table->world_get_actor_state == &nm_world_get_actor_state);
+    CHECK(table->world_list_actor_skills == &nm_world_list_actor_skills);
+    CHECK(table->world_list_deployed_objects == &nm_world_list_deployed_objects);
+    CHECK(table->world_get_terrain_info == &nm_world_get_terrain_info);
+    CHECK(table->world_read_terrain_walkability == &nm_world_read_terrain_walkability);
+    CHECK(table->world_get_terrain_height == &nm_world_get_terrain_height);
+    CHECK(table->world_list_minimap_icons == &nm_world_list_minimap_icons);
+    CHECK(table->passive_get_tree_state == &nm_passive_get_tree_state);
+    CHECK(table->passive_list_allocated == &nm_passive_list_allocated);
+    CHECK(table->passive_set_search_text == &nm_passive_set_search_text);
+    CHECK(table->world_list_monster_mods == &nm_world_list_monster_mods);
+    CHECK(table->world_get_ground_effect == &nm_world_get_ground_effect);
+    CHECK(table->screens_get_p2_panels == &nm_screens_get_p2_panels);
+    CHECK(table->net_register_packet_observer == &nm_net_register_packet_observer);
+    CHECK(table->net_unregister_packet_observer == &nm_net_unregister_packet_observer);
 
     // SHA-256 build recognition matches LocalExile ClientBuilds.cs verbatim
     CHECK(nativemods::identify_build_by_sha256("e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d")
@@ -297,7 +319,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 496u);
+    CHECK(host.symbol_count == 528u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -466,7 +488,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 496u);
+    CHECK(host.symbol_count == 528u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -517,7 +539,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 496u);
+    CHECK(host.symbol_count == 528u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -526,7 +548,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 496u);
+        CHECK(tbl != nullptr && cnt == 528u);
         for (uint32_t i = 0; i < cnt; ++i) {
             if (tbl[i].kind == NM_SYM_CODE) {
                 CHECK(tbl[i].status != NM_SYM_STATUS_UNVERIFIED && tbl[i].rva != 0ull);
@@ -3686,12 +3708,12 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 496u);
+    CHECK(host.symbol_count == 528u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 443u);
+    CHECK(off_count == 540u);
 
     // Verify all 16 new Phase 5 offsets resolve to exact verified values.
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.stack.size")->offset == 0x18u);
@@ -3786,7 +3808,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 496u);
+    CHECK(host.symbol_count == 528u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -4299,8 +4321,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
     {
         uint32_t off_count_3d = 0u, off_count_3c = 0u;
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 443u);
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 443u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 540u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 540u);
         struct ExpectedOff {
             const char* name;
             size_t      offset;
@@ -4904,7 +4926,7 @@ int test_abi_090_stage1_services() {
 
     // 1. Exact ABI 0.9.0 Stage 1 struct sizes, flag bits, and tail slot offsets (slots 162..200)
     CHECK(NM_ABI_VERSION == 0x00000900u);
-    CHECK(sizeof(nm_abi_table_t) == 1616u);
+    CHECK(sizeof(nm_abi_table_t) == 1792u);
     CHECK(NM_PANEL_ESCAPE_MENU == (1u << 17));
     CHECK(sizeof(nm_inventory_info_t) == 24u);
     CHECK(sizeof(nm_item_extra_t) == 32u);
@@ -4964,6 +4986,26 @@ int test_abi_090_stage1_services() {
         CHECK(std::fabs(LiveAudioManager::compute_3d_attenuation(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 100.0f, 500.0f) - 1.0f) < 1e-4f);
         CHECK(std::fabs(LiveAudioManager::compute_3d_attenuation(0.8f, 300.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 100.0f, 500.0f) - 0.4f) < 1e-4f);
         CHECK(std::fabs(LiveAudioManager::compute_3d_attenuation(0.8f, 600.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 100.0f, 500.0f) - 0.0f) < 1e-4f);
+
+        // Gram-Schmidt orthogonalization for pitched camera forward + world-up (#41 review item #6)
+        {
+            float fx = 0.0f, fy = 0.70710678f, fz = -0.70710678f;
+            float ux = 0.0f, uy = 0.0f,        uz = 1.0f;
+            LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
+            const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+            const float ulen = std::sqrt(ux * ux + uy * uy + uz * uz);
+            const float dot  = fx * ux + fy * uy + fz * uz;
+            CHECK(std::fabs(flen - 1.0f) < 1e-5f);
+            CHECK(std::fabs(ulen - 1.0f) < 1e-5f);
+            CHECK(std::fabs(dot) < 1e-5f);
+
+            // Collinear fwd & up fallback produces valid unit orthogonal basis
+            fx = 0.0f; fy = 0.0f; fz = 1.0f;
+            ux = 0.0f; uy = 0.0f; uz = 1.0f;
+            LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
+            CHECK(std::fabs(fx * ux + fy * uy + fz * uz) < 1e-5f);
+            CHECK(std::fabs(std::sqrt(ux * ux + uy * uy + uz * uz) - 1.0f) < 1e-5f);
+        }
 
         CHECK(nm_initialize_for_build(NM_BUILD_3_29_3D_328228, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_OK);
 
@@ -5317,6 +5359,362 @@ int test_abi_090_stage1_services() {
     return 0;
 }
 
+int test_abi_090_stage2_gamestate() {
+    using nativemods::HookEngine;
+    using nativemods::Phase6Services;
+
+    // 1. Exact ABI 0.9.0 Stage 2 struct layouts & appended slot offsets (slots 201..222, 1792 bytes)
+    CHECK(NM_ABI_VERSION == 0x00000900u);
+    CHECK(sizeof(nm_abi_table_t) == 1792u);
+    CHECK(sizeof(nm_item_details_t) == 320u);
+    CHECK(sizeof(nm_item_mod_t) == 192u);
+    CHECK(sizeof(nm_item_sockets_t) == 80u);
+    CHECK(sizeof(nm_buff_info_t) == 240u);
+    CHECK(sizeof(nm_player_identity_t) == 104u);
+    CHECK(sizeof(nm_actor_state_t) == 64u);
+    CHECK(sizeof(nm_actor_skill_t) == 112u);
+    CHECK(sizeof(nm_deployed_object_t) == 16u);
+    CHECK(sizeof(nm_terrain_info_t) == 40u);
+    CHECK(sizeof(nm_minimap_icon_t) == 112u);
+    CHECK(sizeof(nm_passive_tree_state_t) == 48u);
+    CHECK(sizeof(nm_ground_effect_t) == 40u);
+    CHECK(sizeof(nm_screens_panels_p2_t) == 88u);
+    CHECK(offsetof(nm_abi_table_t, item_get_details) == 8u + 201u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_list_entity_buffs) == 8u + 204u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_get_player_identity) == 8u + 206u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_get_terrain_info) == 8u + 211u * 8u);
+    CHECK(offsetof(nm_abi_table_t, screens_get_p2_panels) == 8u + 220u * 8u);
+    CHECK(offsetof(nm_abi_table_t, net_unregister_packet_observer) == 8u + 222u * 8u);
+
+    CHECK(nm_initialize_for_build(NM_BUILD_3_29_3D_328228, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_OK);
+
+    // 2. Batch 1: MagicProperties ModRecord parser (implicit + fractured explicit + crafted explicit) & SocketsComponent parser
+    {
+        struct alignas(8) FakeModsRow {
+            uint8_t bytes[0x270];
+        };
+        struct alignas(8) FakeModRecord {
+            uint8_t bytes[0x38];
+        };
+        const uint16_t id_imp[]  = {'E','x','a','r','c','h','M','o','d',0};
+        const uint16_t nm_imp[]  = {'S','e','a','r','i','n','g',0};
+        const uint16_t id_frac[] = {'L','i','f','e','M','o','d',0};
+        const uint16_t nm_frac[] = {'O','f',' ','H','e','a','r','t',0};
+        const uint16_t id_cft[]  = {'B','e','n','c','h','R','e','s',0};
+        const uint16_t nm_cft[]  = {'C','r','a','f','t','e','d',0};
+
+        FakeModsRow r_imp{}, r_frac{}, r_cft{};
+        auto init_row = [](FakeModsRow& r, const uint16_t* id, const uint16_t* nm, uint16_t h16, int32_t dom, int32_t gen, uint32_t h32) {
+            std::memset(&r, 0, sizeof(r));
+            std::memcpy(r.bytes + 0x00u, &id, sizeof(id));
+            std::memcpy(r.bytes + 0x08u, &h16, sizeof(h16));
+            std::memcpy(r.bytes + 0x5Eu, &dom, sizeof(dom));
+            std::memcpy(r.bytes + 0x62u, &nm, sizeof(nm));
+            std::memcpy(r.bytes + 0x6Au, &gen, sizeof(gen));
+            std::memcpy(r.bytes + 0x265u, &h32, sizeof(h32));
+        };
+        init_row(r_imp,  id_imp,  nm_imp,  0x1111u, 1, 0x1C, 0xAAAA0001u);
+        init_row(r_frac, id_frac, nm_frac, 0x2222u, 1, 1,    0xBBBB0002u);
+        init_row(r_cft,  id_cft,  nm_cft,  0x3333u, 9, 2,    0xCCCC0003u);
+
+        int32_t v_imp[1] = {15};
+        int32_t v_frac[2] = {95, 100};
+        int32_t v_cft[1] = {30};
+        FakeModRecord imp_recs[1] = {};
+        FakeModRecord exp_recs[2] = {};
+        auto init_rec = [](FakeModRecord& mr, int32_t* vb, size_t vn, void* row) {
+            std::memset(&mr, 0, sizeof(mr));
+            int32_t* ve = vb + vn;
+            std::memcpy(mr.bytes + 0x00u, &vb, sizeof(vb));
+            std::memcpy(mr.bytes + 0x08u, &ve, sizeof(ve));
+            std::memcpy(mr.bytes + 0x28u, &row, sizeof(row));
+        };
+        init_rec(imp_recs[0], v_imp, 1u, &r_imp);
+        init_rec(exp_recs[0], v_frac, 2u, &r_frac);
+        init_rec(exp_recs[1], v_cft, 1u, &r_cft);
+
+        alignas(8) uint8_t fake_mp[0x100] = {};
+        const uint8_t* ib = reinterpret_cast<const uint8_t*>(imp_recs);
+        const uint8_t* ie = reinterpret_cast<const uint8_t*>(imp_recs + 1);
+        const uint8_t* eb = reinterpret_cast<const uint8_t*>(exp_recs);
+        const uint8_t* ee = reinterpret_cast<const uint8_t*>(exp_recs + 2);
+        std::memcpy(fake_mp + 0x88u, &ib, sizeof(ib));
+        std::memcpy(fake_mp + 0x90u, &ie, sizeof(ie));
+        std::memcpy(fake_mp + 0xA0u, &eb, sizeof(eb));
+        std::memcpy(fake_mp + 0xA8u, &ee, sizeof(ee));
+
+        nm_item_mod_t mods[4] = {};
+        uint32_t cnt = 0, total = 0;
+        CHECK(Phase6Services::parse_magic_properties_mods(fake_mp, NM_ITEM_MOD_MASK_ALL, 1u /* fractured_count */, mods, 4u, &cnt, &total) == NM_OK);
+        CHECK(cnt == 3u && total == 3u);
+        CHECK(mods[0].mod_kind == NM_ITEM_MOD_IMPLICIT && mods[0].generation_type == 0x1C && std::strcmp(mods[0].id, "ExarchMod") == 0);
+        CHECK(mods[0].value_count == 1u && mods[0].values[0] == 15);
+        CHECK(mods[1].mod_kind == NM_ITEM_MOD_EXPLICIT && mods[1].is_fractured == 1u && mods[1].is_crafted == 0u && mods[1].value_count == 2u && mods[1].values[1] == 100);
+        CHECK(mods[2].mod_kind == NM_ITEM_MOD_EXPLICIT && mods[2].is_fractured == 0u && mods[2].is_crafted == 1u && mods[2].domain == 9 && std::strcmp(mods[2].name, "Crafted") == 0);
+
+        // Filtered mask (Explicit only)
+        CHECK(Phase6Services::parse_magic_properties_mods(fake_mp, NM_ITEM_MOD_MASK_EXPLICIT, 1u, mods, 4u, &cnt, &total) == NM_OK);
+        CHECK(cnt == 2u && total == 2u && mods[0].is_fractured == 1u);
+
+        // SocketsComponent parser
+        alignas(8) uint8_t fake_sock[0x88] = {};
+        int32_t colors[6] = {1, 2, 3, 4, 1, 2};
+        uint8_t links[2] = {4u, 2u};
+        const uint8_t* lb = links;
+        const uint8_t* le = links + 2;
+        void* gems[6] = {reinterpret_cast<void*>(0x1110), nullptr, reinterpret_cast<void*>(0x2220), nullptr, nullptr, nullptr};
+        std::memcpy(fake_sock + 0x10u, colors, sizeof(colors));
+        std::memcpy(fake_sock + 0x28u, &lb, sizeof(lb));
+        std::memcpy(fake_sock + 0x30u, &le, sizeof(le));
+        std::memcpy(fake_sock + 0x48u, gems, sizeof(gems));
+        fake_sock[0x78u] = 0u;
+        nm_item_sockets_t sock_out{};
+        CHECK(Phase6Services::parse_sockets_component(fake_sock, &sock_out) == NM_OK);
+        CHECK(sock_out.socket_count == 6u && sock_out.link_group_count == 2u);
+        CHECK(sock_out.link_groups[0] == 4u && sock_out.link_groups[1] == 2u);
+        CHECK(sock_out.colors[0] == 1u && sock_out.colors[3] == 4u);
+        CHECK(sock_out.socketed_gems[0] == gems[0] && sock_out.socketed_gems[2] == gems[2]);
+    }
+
+    // 3. Batch 2: Buff parser (active flask + debuff + flags & 0x10 removed skip) & callback dispatcher
+    {
+        alignas(8) uint8_t fake_def[0x80] = {};
+        const uint16_t bid_s[] = {'f','l','a','s','k','_','u','t','i','l',0};
+        const uint16_t bnm_s[] = {'Q','u','i','c','k','s','i','l','v','e','r',0};
+        const uint16_t* idp = bid_s;
+        const uint16_t* nmp = bnm_s;
+        int32_t cat = 4; // Flask
+        std::memcpy(fake_def + 0x00u, &idp, sizeof(idp));
+        fake_def[0x10u] = 0u;
+        fake_def[0x11u] = 1u;
+        std::memcpy(fake_def + 0x12u, &nmp, sizeof(nmp));
+        std::memcpy(fake_def + 0x67u, &cat, sizeof(cat));
+
+        alignas(8) uint8_t fake_buff[0x1A8] = {};
+        void* defp = fake_def;
+        float dur = 5.0f, rem = 2.5f, rate = 1.0f;
+        uint32_t src_eid = 42u;
+        int16_t chg = 3;
+        uint16_t fslot = 2u, inst = 77u;
+        std::memcpy(fake_buff + 0x08u, &defp, sizeof(defp));
+        std::memcpy(fake_buff + 0x18u, &dur, sizeof(dur));
+        std::memcpy(fake_buff + 0x1Cu, &rem, sizeof(rem));
+        std::memcpy(fake_buff + 0x20u, &rate, sizeof(rate));
+        std::memcpy(fake_buff + 0x28u, &src_eid, sizeof(src_eid));
+        std::memcpy(fake_buff + 0x40u, &chg, sizeof(chg));
+        std::memcpy(fake_buff + 0x42u, &fslot, sizeof(fslot));
+        std::memcpy(fake_buff + 0x9Cu, &inst, sizeof(inst));
+        fake_buff[0xD0u] = 0x01u;
+        fake_buff[0x118u] = 2u;
+
+        nm_buff_info_t binfo{};
+        CHECK(Phase6Services::parse_buff_record(fake_buff, 3.25f, -1, &binfo));
+        CHECK(binfo.is_flask == 1u && binfo.is_debuff == 0u && binfo.flask_slot == 2u && binfo.charges == 3);
+        CHECK(std::fabs(binfo.time_left - 3.25f) < 1e-5f && binfo.instance_id == 77u);
+        CHECK(std::strcmp(binfo.id, "flask_util") == 0 && std::strcmp(binfo.name, "Quicksilver") == 0);
+
+        // Removed flag (0x10) must be skipped
+        fake_buff[0xD0u] = 0x10u;
+        CHECK(!Phase6Services::parse_buff_record(fake_buff, -1.0f, -1, &binfo));
+
+        // Callback & dispatcher
+        struct BuffLog { int added = 0; int removed = 0; uint16_t last_inst = 0; } bl{};
+        CHECK(nm_world_set_buff_callback([](int32_t kind, uint32_t, uint16_t inst_id, const nm_buff_info_t*, void* ud) {
+            auto* l = static_cast<BuffLog*>(ud);
+            l->last_inst = inst_id;
+            if (kind == NM_BUFF_EVT_ADDED) ++l->added;
+            if (kind == NM_BUFF_EVT_REMOVED) ++l->removed;
+        }, &bl) == NM_OK);
+        nm_dispatch_buff_event(NM_BUFF_EVT_ADDED, 1u, 77u, &binfo);
+        nm_dispatch_buff_event(NM_BUFF_EVT_REMOVED, 1u, 77u, nullptr);
+        CHECK(bl.added == 1 && bl.removed == 1 && bl.last_inst == 77u);
+        CHECK(nm_world_set_buff_callback(nullptr, nullptr) == NM_OK);
+    }
+
+    // 4. Batch 3: Player class byte decoding, DeployedObjects parser & Player lifecycle callback
+    {
+        uint8_t cls = 0, asc = 0;
+        // base class 3 (Witch), ascendancy 2 -> bits 6..7 = 2 (0x80)
+        Phase6Services::decode_player_class_byte(static_cast<uint8_t>(3u | (2u << 6)), cls, asc);
+        CHECK(cls == 3u && asc == 2u);
+        // base class 6 (Shadow), ascendancy 5 -> low2=1 (0x40), bit2=1 (0x20)
+        Phase6Services::decode_player_class_byte(static_cast<uint8_t>(6u | 0x40u | 0x20u), cls, asc);
+        CHECK(cls == 6u && asc == 5u);
+
+        struct RawDeployed { uint32_t eid; uint16_t ot; uint16_t pad; uint32_t sid; };
+        RawDeployed deps[2] = {{1001u, 7u, 0u, 501u}, {1002u, 9u, 0u, 502u}};
+        nm_deployed_object_t out_dep[2] = {};
+        uint32_t cnt = 0, total = 0;
+        CHECK(Phase6Services::parse_deployed_objects_buffer(
+                  reinterpret_cast<const uint8_t*>(deps),
+                  reinterpret_cast<const uint8_t*>(deps + 2),
+                  out_dep, 2u, &cnt, &total) == NM_OK);
+        CHECK(cnt == 2u && total == 2u && out_dep[0].entity_id == 1001u && out_dep[0].object_type_id == 7u && out_dep[1].skill_id == 502u);
+
+        struct PlLog { int died = 0; int resp = 0; int lvl = 0; uint32_t last_p0 = 0; } pl{};
+        CHECK(nm_world_set_player_lifecycle_callback([](int32_t kind, uint32_t, uint32_t p0, uint32_t, void* ud) {
+            auto* l = static_cast<PlLog*>(ud);
+            l->last_p0 = p0;
+            if (kind == NM_PLAYER_EVT_DIED) ++l->died;
+            if (kind == NM_PLAYER_EVT_RESPAWNED) ++l->resp;
+            if (kind == NM_PLAYER_EVT_LEVEL_UP) ++l->lvl;
+        }, &pl) == NM_OK);
+        nm_dispatch_player_lifecycle(NM_PLAYER_EVT_DIED, 1u, 999u, 0u);
+        nm_dispatch_player_lifecycle(NM_PLAYER_EVT_RESPAWNED, 1u, 0u, 0u);
+        nm_dispatch_player_lifecycle(NM_PLAYER_EVT_LEVEL_UP, 1u, 92u, 0u);
+        CHECK(pl.died == 1 && pl.resp == 1 && pl.lvl == 1 && pl.last_p0 == 92u);
+        CHECK(nm_world_set_player_lifecycle_callback(nullptr, nullptr) == NM_OK);
+    }
+
+    // 5. Batch 4: Terrain nibble unpacker & Batch 3/4/5 offset lookups
+    {
+        const uint8_t grid_bytes[4] = {0x51u, 0x30u, 0x24u, 0x00u}; // stride 2: row0=[1,5,0,3], row1=[4,2,0,0]
+        CHECK(Phase6Services::unpack_terrain_walkability_nibble(grid_bytes, 4u, 2, 0, 0) == 1u);
+        CHECK(Phase6Services::unpack_terrain_walkability_nibble(grid_bytes, 4u, 2, 1, 0) == 5u);
+        CHECK(Phase6Services::unpack_terrain_walkability_nibble(grid_bytes, 4u, 2, 3, 0) == 3u);
+        CHECK(Phase6Services::unpack_terrain_walkability_nibble(grid_bytes, 4u, 2, 0, 1) == 4u);
+        CHECK(Phase6Services::unpack_terrain_walkability_nibble(grid_bytes, 4u, 2, 1, 1) == 2u);
+        CHECK(Phase6Services::unpack_terrain_walkability_nibble(grid_bytes, 4u, 2, -1, 0) == 0u);
+        CHECK(Phase6Services::unpack_terrain_walkability_nibble(grid_bytes, 4u, 2, 99, 0) == 0u);
+
+        uint32_t off = 0;
+        CHECK(nm_lookup_offset("world.client_world.terrain_grid", &off) == NM_OK && off == 0xBF0u);
+        CHECK(nm_lookup_offset("ui.ingame_ui.death_screen", &off) == NM_OK && off == 0xB78u);
+        CHECK(nm_lookup_offset("components.magic_props.embedded", &off) == NM_OK && off == 0xC8u);
+        CHECK(nm_lookup_offset("world.instance_client.char_passive_state", &off) == NM_OK && off == 0xC2E0u);
+        CHECK(nm_lookup_offset("network.socket_stream.rx_ring_begin", &off) == NM_OK && off == 0x298u);
+    }
+
+    // 6. Batch 5: Circular ring-buffer packet extractor & read-only packet observer registry
+    {
+        const uint8_t ring[8] = {0xBBu, 0xCCu, 0x00u, 0x00u, 0x00u, 0x02u, 0xC9u, 0xAAu};
+        uint16_t op = 0;
+        std::vector<uint8_t> payload;
+        // Start at index 5, wire_len 5 -> wraps around: [0x02, 0xC9, 0xAA, 0xBB, 0xCC]
+        CHECK(Phase6Services::extract_ring_buffer_packet(ring, sizeof(ring), 5u, 5u, 0x02C9u, &op, payload));
+        CHECK(op == 0x02C9u && payload.size() == 3u && payload[0] == 0xAAu && payload[1] == 0xBBu && payload[2] == 0xCCu);
+
+        struct ObsLog { int s2c = 0; int c2s = 0; int rs = 0; uint16_t last_op = 0; } ol{};
+        uint64_t tok1 = 0, tok2 = 0;
+        CHECK(nm_net_register_packet_observer(0u, [](int32_t, uint16_t, uint32_t, const uint8_t*, uint32_t, void*) {}, nullptr, &tok1) == NM_ERR_INVALID_ARG);
+        CHECK(nm_net_register_packet_observer(NM_PKT_OBS_S2C_RAW | NM_PKT_OBS_RULESET_S2C,
+            [](int32_t dir, uint16_t opcode, uint32_t rs_id, const uint8_t*, uint32_t, void* ud) {
+                auto* l = static_cast<ObsLog*>(ud);
+                l->last_op = opcode;
+                if (dir == NM_PKT_DIR_S2C && rs_id != 0u) ++l->rs;
+                else if (dir == NM_PKT_DIR_S2C) ++l->s2c;
+            }, &ol, &tok1) == NM_OK && tok1 > 0u);
+        CHECK(nm_net_register_packet_observer(NM_PKT_OBS_C2S_RAW,
+            [](int32_t dir, uint16_t opcode, uint32_t, const uint8_t*, uint32_t, void* ud) {
+                auto* l = static_cast<ObsLog*>(ud);
+                l->last_op = opcode;
+                if (dir == NM_PKT_DIR_C2S) ++l->c2s;
+            }, &ol, &tok2) == NM_OK && tok2 != tok1);
+
+        const uint8_t pbytes[2] = {0x11u, 0x22u};
+        nm_dispatch_packet_observed(NM_PKT_DIR_S2C, 0x0017u, 0u, pbytes, 2u);
+        nm_dispatch_packet_observed(NM_PKT_DIR_S2C, 0x02C9u, 0xA0u, pbytes, 2u);
+        nm_dispatch_packet_observed(NM_PKT_DIR_C2S, 0x0015u, 0u, pbytes, 2u);
+        CHECK(ol.s2c == 1 && ol.rs == 1 && ol.c2s == 1);
+
+        CHECK(nm_net_unregister_packet_observer(tok1) == NM_OK);
+        CHECK(nm_net_unregister_packet_observer(tok1) == NM_ERR_NOT_FOUND);
+        CHECK(nm_net_unregister_packet_observer(0u) == NM_ERR_INVALID_ARG);
+        nm_dispatch_packet_observed(NM_PKT_DIR_S2C, 0x0017u, 0u, pbytes, 2u);
+        CHECK(ol.s2c == 1);
+        CHECK(nm_net_unregister_packet_observer(tok2) == NM_OK);
+    }
+
+    // 7. Verify all Stage 2 hooked prologues decode cleanly >= 14B via HookEngine::compute_stolen_length
+    {
+        auto hex_to_bytes = [](const char* hex) -> std::vector<uint8_t> {
+            std::vector<uint8_t> out;
+            const size_t n = std::strlen(hex) / 2u;
+            out.reserve(n);
+            for (size_t i = 0; i < n; ++i) {
+                auto nib = [](char c) -> uint8_t {
+                    if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+                    if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+                    return static_cast<uint8_t>(c - 'A' + 10);
+                };
+                out.push_back(static_cast<uint8_t>((nib(hex[i * 2]) << 4) | nib(hex[i * 2 + 1])));
+            }
+            return out;
+        };
+        const char* p6_s2_hooks[] = {
+            "components.buffs_add_buff",
+            "components.buffs_remove_buff",
+            "components.life_die",
+            "components.life_revive",
+            "components.player_on_level_up",
+        };
+        for (const char* name : p6_s2_hooks) {
+            nm_symbol_info_t sym{};
+            CHECK(nm_lookup_symbol(name, &sym) == NM_OK);
+            CHECK(sym.kind == NM_SYM_CODE && sym.expected_bytes_hex != nullptr);
+            std::vector<uint8_t> bytes = hex_to_bytes(sym.expected_bytes_hex);
+            bytes.resize(32u, 0x90u);
+            CHECK(HookEngine::compute_stolen_length(bytes.data(), HookEngine::kAbsJumpSize) >= HookEngine::kAbsJumpSize);
+        }
+    }
+
+    // 8. Null/invalid-arg & platform-guard checks across all Stage 2 ABI slots (201..222)
+    {
+        uint8_t dummy[16] = {};
+        uint32_t cnt = 0, total = 0, len = 0;
+        float h = 0.0f;
+        nm_item_details_t det{};
+        nm_item_sockets_t sock{};
+        nm_player_identity_t pid{};
+        nm_actor_state_t act{};
+        nm_terrain_info_t terr{};
+        nm_passive_tree_state_t ptree{};
+        nm_ground_effect_t geff{};
+        nm_screens_panels_p2_t p2p{};
+
+        CHECK(nm_item_get_details(nullptr, &det) == NM_ERR_INVALID_ARG);
+        CHECK(nm_item_get_details(dummy, &det) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_item_list_mods(nullptr, 0u, nullptr, 0u, &cnt, &total) == NM_ERR_INVALID_ARG);
+        CHECK(nm_item_list_mods(dummy, 0u, nullptr, 0u, &cnt, &total) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_item_get_sockets(nullptr, &sock) == NM_ERR_INVALID_ARG);
+        CHECK(nm_item_get_sockets(dummy, &sock) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_list_entity_buffs(0u, nullptr, 0u, nullptr, &total) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_list_entity_buffs(0u, nullptr, 0u, &cnt, &total) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_get_player_identity(0u, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_get_player_identity(0u, &pid) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_get_actor_state(0u, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_get_actor_state(0u, &act) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_list_actor_skills(0u, nullptr, 0u, nullptr, &total) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_list_actor_skills(0u, nullptr, 0u, &cnt, &total) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_list_deployed_objects(0u, nullptr, 0u, nullptr, &total) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_list_deployed_objects(0u, nullptr, 0u, &cnt, &total) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_get_terrain_info(nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_get_terrain_info(&terr) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_read_terrain_walkability(2u, dummy, sizeof(dummy), &len) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_read_terrain_walkability(0u, dummy, sizeof(dummy), &len) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_get_terrain_height(std::nanf(""), 0.0f, 0, &h) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_get_terrain_height(10.0f, 20.0f, 0, &h) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_list_minimap_icons(nullptr, 0u, nullptr, &total) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_list_minimap_icons(nullptr, 0u, &cnt, &total) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_passive_get_tree_state(0, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_passive_get_tree_state(0, &ptree) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_passive_list_allocated(0, 1, nullptr, 0u, nullptr, &total) == NM_ERR_INVALID_ARG);
+        CHECK(nm_passive_list_allocated(0, 1, nullptr, 0u, &cnt, &total) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_passive_set_search_text(0, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_passive_set_search_text(0, "life") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_list_monster_mods(1u, 0u, nullptr, 0u, nullptr, &total) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_list_monster_mods(1u, 0u, nullptr, 0u, &cnt, &total) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_world_get_ground_effect(1u, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_world_get_ground_effect(1u, &geff) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nm_screens_get_p2_panels(nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_screens_get_p2_panels(&p2p) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    }
+
+    CHECK(nm_shutdown() == NM_OK);
+    ++g_tests_passed;
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -5370,6 +5768,7 @@ int main(int argc, char** argv) {
     if (test_abi_070_area_transition_alloc_life_and_quest_flags() != 0) return 1;
     if (test_abi_080_overlay_runtime() != 0) return 1;
     if (test_abi_090_stage1_services() != 0) return 1;
+    if (test_abi_090_stage2_gamestate() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;
