@@ -1217,8 +1217,25 @@ public sealed class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public nint GetNativeUiRoot() => !EnableSimulatedNativeUi ? nint.Zero : SimulatedActiveUiRoot != nint.Zero ? SimulatedActiveUiRoot : _simulatedUiRootHandle;
 
-    /// <summary>Overrides the root <see cref="GetNativeUiRoot"/> reports, to simulate a screen change; zero keeps the default.</summary>
-    public nint SimulatedActiveUiRoot { get; set; }
+    /// <summary>
+    /// Overrides the root <see cref="GetNativeUiRoot"/> reports, to simulate a screen change; zero keeps the default.
+    /// A new value is registered as a native root control.
+    /// </summary>
+    public nint SimulatedActiveUiRoot
+    {
+        get;
+        set
+        {
+            field = value;
+            lock (_gate)
+            {
+                if (value != nint.Zero && !_nativeUiControls.ContainsKey(value))
+                {
+                    _nativeUiControls[value] = new SimulatedNativeUiControl { Handle = value, ParentHandle = nint.Zero, Key = "__root__", Visible = true };
+                }
+            }
+        }
+    }
 
     /// <inheritdoc/>
     public nint CreateNativeUiWindow(string virtualPath)

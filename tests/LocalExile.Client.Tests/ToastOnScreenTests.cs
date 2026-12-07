@@ -165,28 +165,72 @@ public sealed class ToastOnScreenTests
     }
 
     [Fact]
-    public void Leaving_the_game_never_touches_the_slot_controls_freed_with_the_old_InGameUI()
+    public void Leaving_the_game_with_a_toast_shown_never_touches_the_slot_controls_freed_with_the_old_InGameUI() =>
+        AssertLeavingTheGameNeverTouchesTheOldSlot((bridge, host) =>
+        {
+            // Mods toast on the screen change and the host tears the overlay down on disconnect, both before the
+            // next ScreensService poll would notice the InGameUI is gone.
+            host.Screens.PreGameScreenChanged += _ => host.Toasts.Show("Screen", "changed");
+            LeaveTheGame(bridge);
+            host.Toasts.Show("Leaving", "area");
+            host.NotifyDisconnected("left");
+            host.TickFrame();
+        });
+
+    [Fact]
+    public void A_disconnect_after_leaving_the_game_never_touches_the_slot_controls_freed_with_the_old_InGameUI() =>
+        AssertLeavingTheGameNeverTouchesTheOldSlot((bridge, host) =>
+        {
+            LeaveTheGame(bridge);
+            host.NotifyDisconnected("left");
+            host.TickFrame();
+        });
+
+    [Fact]
+    public void A_pending_remount_after_leaving_the_game_never_touches_the_slot_controls_freed_with_the_old_InGameUI() =>
+        AssertLeavingTheGameNeverTouchesTheOldSlot(
+            (bridge, host) =>
+            {
+                LeaveTheGame(bridge);
+                host.TickFrame();
+            },
+            inGame: host => host.Toasts.MaxVisibleToasts = 5);
+
+    [Fact]
+    public void Slots_are_detached_before_PreGameScreenChanged_handlers_run_after_leaving_the_game()
+    {
+        IUiControl? controlSeenByHandler = null;
+        bool handlerRan = false;
+        AssertLeavingTheGameNeverTouchesTheOldSlot((bridge, host) =>
+        {
+            host.Screens.PreGameScreenChanged += _ =>
+            {
+                handlerRan = true;
+                controlSeenByHandler = Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight)).Control;
+            };
+            LeaveTheGame(bridge);
+            host.TickFrame();
+        });
+
+        Assert.True(handlerRan);
+        Assert.Null(controlSeenByHandler);
+    }
+
+    private static void AssertLeavingTheGameNeverTouchesTheOldSlot(Action<SimulatedNativeBridge, ClientHostRuntime> leave, Action<ClientHostRuntime>? inGame = null)
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
         using var host = new ClientHostRuntime(bridge);
         EnterInGame(bridge, host);
         host.Toasts.Show("In game", "body");
         host.TickFrame();
+        inGame?.Invoke(host);
         IUiControl oldOverlay = host.Toasts.OverlayControl!;
         Assert.Same(Assert.Single(host.Screens.GetSlotAttachments(ScreenSlot.HudTopRight)).Control, oldOverlay);
         var oldControls = NativeControls((UiControlNode)oldOverlay).Select(h => bridge.GetSimulatedNativeUiControlByHandle(h)!).ToArray();
         Assert.NotEmpty(oldControls);
         var before = oldControls.Select(Fingerprint).ToArray();
 
-        // Mods toast on the screen change and the host tears the overlay down on disconnect, both before the next
-        // ScreensService poll would notice the InGameUI is gone.
-        host.Screens.PreGameScreenChanged += _ => host.Toasts.Show("Screen", "changed");
-        bridge.SimulatedInGameUiHandle = nint.Zero;
-        bridge.SimulatedPreGameScreen = PreGameScreen.SelectCharacter;
-        bridge.SimulatedActivePanels = GamePanel.None;
-        host.Toasts.Show("Leaving", "area");
-        host.NotifyDisconnected("left");
-        host.TickFrame();
+        leave(bridge, host);
 
         Assert.Equal(before, oldControls.Select(Fingerprint).ToArray());
         Assert.False(((IUiWindow)oldOverlay).IsOpen);
@@ -194,6 +238,50 @@ public sealed class ToastOnScreenTests
 
         static (int, int, int, bool) Fingerprint(SimulatedNativeBridge.SimulatedNativeUiControl c) =>
             (c.SetVisibleCallCount, c.SetTextCallCount, c.LayoutUpdateCount, c.Destroyed);
+    }
+
+    private static void LeaveTheGame(SimulatedNativeBridge bridge)
+    {
+        bridge.SimulatedInGameUiHandle = nint.Zero;
+        bridge.SimulatedPreGameScreen = PreGameScreen.SelectCharacter;
+        bridge.SimulatedActivePanels = GamePanel.None;
+    }
+
+    [Fact]
+    public void The_fallback_overlay_is_loaded_into_the_active_ui_root()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        bridge.SimulatedActiveUiRoot = 0x7E00; // differs from the root a plain Load picks
+
+        host.Toasts.Show("Login", "body");
+
+        var overlay = (UiControlNode)host.Toasts.OverlayControl!;
+        Assert.NotEqual(nint.Zero, overlay.NativeControlHandle);
+        Assert.Equal((nint)0x7E00, bridge.GetNativeUiParent(overlay.NativeControlHandle));
+    }
+
+    [Fact]
+    public void A_fallback_overlay_freed_under_an_unchanged_root_pointer_is_dropped_without_touching_it()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        host.Toasts.Show("Login", "body");
+        var oldOverlay = (UiControlNode)host.Toasts.OverlayControl!;
+        var oldControls = NativeControls(oldOverlay).Select(h => bridge.GetSimulatedNativeUiControlByHandle(h)!).ToArray();
+        var before = oldControls.Select(c => (c.SetVisibleCallCount, c.SetTextCallCount)).ToArray();
+
+        // A new screen root allocated at the old root's address: the pointer matches but our window is gone.
+        foreach (var control in oldControls)
+        {
+            control.Destroyed = true;
+        }
+
+        host.Toasts.Clear();
+
+        Assert.Equal(before, oldControls.Select(c => (c.SetVisibleCallCount, c.SetTextCallCount)).ToArray());
+        Assert.False(((IUiWindow)oldOverlay).IsOpen);
+        Assert.Null(host.Toasts.OverlayControl);
     }
 
     [Fact]
@@ -215,12 +303,12 @@ public sealed class ToastOnScreenTests
         Assert.False(((IUiWindow)oldOverlay).IsOpen);
         Assert.Null(host.Toasts.OverlayControl);
 
-        // (The simulated bridge hands the same native window back by path; the shim loads a new one into the new root.)
         host.Toasts.Show("Character select", "body");
-        Assert.NotSame(oldOverlay, host.Toasts.OverlayControl);
-        Assert.True(((IUiWindow)host.Toasts.OverlayControl!).IsOpen);
+        var newOverlay = (UiControlNode)host.Toasts.OverlayControl!;
+        Assert.NotSame(oldOverlay, newOverlay);
+        Assert.True(((IUiWindow)newOverlay).IsOpen);
+        Assert.Equal((nint)0x7F00, bridge.GetNativeUiParent(newOverlay.NativeControlHandle));
     }
-
     private static IEnumerable<nint> NativeControls(UiControlNode node)
     {
         if (node.NativeControlHandle != nint.Zero)

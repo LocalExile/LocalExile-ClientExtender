@@ -356,9 +356,15 @@ public sealed class ToastService : IToastService, IDisposable
 
             if (_slotAttachment.Control is null && (_fallbackWindow is null || !_fallbackWindow.IsOpen))
             {
-                _fallbackRoot = _screens.ActiveUiRoot;
-                _fallbackWindow = _ui.Load(OverlayVirtualPath, "nativemods_toasts_overlay");
-                _fallbackWindow.SetSize(360f, OverlayHeight(_mountedCards));
+                // Into the active root by handle, not Load (which uses the shim's last captured root), so
+                // ForgetStaleOverlay checks the parent the window really has.
+                nint uiRoot = _screens.ActiveUiRoot;
+                if (_ui.WrapControl(uiRoot) is { } rootControl)
+                {
+                    _fallbackRoot = uiRoot;
+                    _fallbackWindow = _ui.CreateWindowInto(rootControl, OverlayVirtualPath, "nativemods_toasts_overlay");
+                    _fallbackWindow.SetSize(360f, OverlayHeight(_mountedCards));
+                }
             }
             else if (_slotAttachment.Control is not null && _fallbackWindow is { IsOpen: true })
             {
@@ -443,16 +449,17 @@ public sealed class ToastService : IToastService, IDisposable
 
     /// <summary>
     /// Drops overlay handles whose native parent the game has torn down, without touching them: the slot when the
-    /// InGameUI was rebuilt (leaving the game for character select), the fallback when the active UI root changed.
-    /// Events such as disconnect or a screen change can show or clear a toast before ScreensService.Tick notices.
+    /// InGameUI was rebuilt (leaving the game for character select), the fallback when it is no longer a child of the
+    /// active UI root. Events such as disconnect or a screen change can show or clear a toast before
+    /// ScreensService.Tick notices.
     /// </summary>
     private void ForgetStaleOverlay()
     {
         _screens.RevalidateInGameUi();
-        if (_fallbackWindow is UiWindowNode fallback && _screens.ActiveUiRoot != _fallbackRoot)
+        if (_fallbackWindow is UiWindowNode fallback && !_screens.IsChildOfActiveUiRoot(_fallbackRoot, fallback))
         {
-            // shortcut: a fallback loaded onto an old root that is still alive stays there hidden or showing its last
-            // toasts; the game destroys pre-game roots on a screen change, so it isn't drawn again.
+            // shortcut: a fallback whose old root is still alive stays there hidden or showing its last toasts; the
+            // game destroys pre-game roots on a screen change, so it isn't drawn again.
             ScreensService.ForgetNativeWindow(fallback);
             _fallbackWindow = null;
         }
@@ -478,9 +485,9 @@ public sealed class ToastService : IToastService, IDisposable
         sb.AppendLine("<DEFINITIONS>");
         sb.AppendLine();
         sb.AppendLine("begin Frame");
-        // No id on the root: the overlay is loaded more than once into the same parent (slot and fallback, remounts)
-        // and closed copies stay there hidden. A second root id there fails the load ("already exists"), and on a
-        // failed load the game destroys every child of the parent, which crashes the client later.
+        // No id on the root: the overlay can be loaded again into a parent that still holds an earlier, closed copy
+        // (closing only hides it): remounts and fallback re-loads. A second root id there fails the load ("already
+        // exists"), and on a failed load the game destroys every child of the parent, which crashes the client later.
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  size = 360, {OverlayHeight(DefaultMaxVisibleToasts)};"));
         sb.AppendLine("  visible = false;");
         for (int i = 0; i < MaxSupportedSlots; i++)

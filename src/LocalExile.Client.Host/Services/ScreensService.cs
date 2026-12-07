@@ -715,6 +715,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             PreGameScreen prev = _currentPreGameScreen;
             _currentPreGameScreen = PreGameScreen.LeagueOverlay;
+            RevalidateInGameUi();
             PreGameScreenChanged?.Invoke(new PreGameScreenChangedEventArgs(prev, PreGameScreen.LeagueOverlay));
         }
 
@@ -1043,17 +1044,32 @@ public sealed class ScreensService : IScreensService, IDisposable
     internal nint ActiveUiRoot => _bridge.GetNativeUiRoot();
 
     /// <summary>
+    /// True when <paramref name="root"/> is still the active UI root and <paramref name="control"/> is one of its
+    /// children. Only the live root is queried, so a control freed with an old root is never dereferenced.
+    /// </summary>
+    internal bool IsChildOfActiveUiRoot(nint root, UiControlNode control) =>
+        root != nint.Zero
+        && root == ActiveUiRoot
+        && (control.NativeControlHandle == nint.Zero || _bridge.GetNativeUiChildren(root).Contains(control.NativeControlHandle));
+
+    /// <summary>
     /// Detaches the in-game slot attachments now if the InGameUI pointer changed (rebuilt or gone), so callers between
     /// two ticks don't reach controls freed with the old one.
     /// </summary>
     internal void RevalidateInGameUi()
     {
         nint inGameUi = _bridge.GetInGameUiHandle();
-        if (inGameUi != _lastInGameUiHandle)
+        lock (_gate)
         {
+            if (inGameUi == _lastInGameUiHandle)
+            {
+                return;
+            }
+
             _lastInGameUiHandle = inGameUi;
-            InvalidateInGameAttachments();
         }
+
+        InvalidateInGameAttachments();
     }
 
     private static void ClearNativeHandlesRecursive(UiControlNode node)
