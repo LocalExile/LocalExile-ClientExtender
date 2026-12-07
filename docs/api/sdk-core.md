@@ -419,7 +419,7 @@ public interface IAddressLibrary
 | `bool TryResolveAddress(string symbolName, out nint address)` | Attempts to resolve a verified runtime pointer (`ImageBase` + RVA) for a named symbol. Returns: `true` if resolved; otherwise `false`. |
 | `nint ResolveAddress(string symbolName)` | Resolves a verified runtime pointer for a named symbol, throwing if missing or unverified. Returns: The runtime address (`ImageBase` + RVA). |
 | `bool TryGetOffset(string offsetName, out uint offset)` | Attempts to look up a named struct field byte offset (SDK 1.6.0+). Returns: `true` if the offset exists; otherwise `false`. |
-| `bool TryGetOffsetEntry(string offsetName, out StructOffsetEntry? entry)` | Attempts to look up a named struct field with its struct, declared type and verification status. Returns: `true` if the library has an entry for `offsetName`; the default implementation returns `false`. |
+| `bool TryGetOffsetEntry(string offsetName, [NotNullWhen(true)] out StructOffsetEntry? entry)` | Attempts to look up a named struct field with its struct, declared type and verification status. Returns: `true` if the library has an entry for `offsetName`; the default implementation returns `false`. |
 | `bool TryGetIntConstant(string constantName, out long value)` | Attempts to look up an integer constant (supports decimal and `0x` hex strings) (SDK 1.6.0+). |
 | `bool TryGetStringConstant(string constantName, out string value)` | Attempts to look up a string constant by name (SDK 1.6.0+). |
 | `bool VerifyExpectedBytes(string symbolName)` | Verifies that live process memory at `symbolName` matches the symbol's pinned `ExpectedBytes` hex pattern (SDK 1.6.0+). |

@@ -56,7 +56,7 @@ public sealed class GameStructTests : IDisposable
         Assert.Equal(SyntheticOffsets.Length, sdk.Offsets.Count);
         Assert.True(sdk.TryGetOffsetEntry("COMPONENTS.LIFE.CUR_HP", out StructOffsetEntry? entry));
         Assert.Equal(new StructOffsetEntry("components.life.cur_hp", "Life", 0x8, "int32_t", "live_verified"), entry);
-        Assert.True(entry!.IsVerified);
+        Assert.True(entry.IsVerified);
         Assert.False(sdk.TryGetOffsetEntry("components.life.nope", out entry));
         Assert.Null(entry);
         Assert.False(sdk.TryGetOffsetEntry(" ", out _));
@@ -275,35 +275,6 @@ public sealed class GameStructTests : IDisposable
         Assert.False(raw.TryRead(alloc + 0xc, out long _));
     }
 
-    // Keeps every IAddressLibrary default, like a third-party library without struct metadata.
-    private sealed class OffsetsOnlyLibrary : IAddressLibrary
-    {
-        public ClientBuildId Build => ClientBuildId.Unknown;
-        public string BuildVersion => "test";
-        public string? ExecutableSha256 => null;
-        public nint ImageBase => 0;
-        public IReadOnlyCollection<AddressEntry> Entries => [];
-        public IReadOnlyDictionary<string, uint> Offsets { get; } = new Dictionary<string, uint> { ["components.life.cur_hp"] = 8 };
-        public bool TryGetEntry(string symbolName, out AddressEntry? entry)
-        {
-            entry = null;
-            return false;
-        }
-
-        public bool TryResolveRva(string symbolName, out ulong rva)
-        {
-            rva = 0;
-            return false;
-        }
-
-        public bool TryResolveAddress(string symbolName, out nint address)
-        {
-            address = 0;
-            return false;
-        }
-        public nint ResolveAddress(string symbolName) => throw new KeyNotFoundException(symbolName);
-    }
-
     [Fact]
     public void Global_NullPointerGivesNullViewWhoseReadsFail()
     {
@@ -420,7 +391,7 @@ public sealed class GameStructTests : IDisposable
         {
             string name = o.GetProperty("name").GetString()!;
             Assert.True(sdk.TryGetOffsetEntry(name, out StructOffsetEntry? field), name);
-            Assert.Equal(o.GetProperty("struct").GetString(), field!.StructName);
+            Assert.Equal(o.GetProperty("struct").GetString(), field.StructName);
             Assert.Equal(o.GetProperty("type").GetString(), field.TypeName);
             Assert.Equal(o.GetProperty("status").GetString(), field.Status);
             Assert.Equal(Convert.ToUInt64(o.GetProperty("offset").GetString(), 16), field.Offset);
@@ -509,4 +480,35 @@ public sealed class GameStructTests : IDisposable
 
     [DllImport("kernel32", SetLastError = true)]
     private static extern bool VirtualFree(nint address, nuint size, uint freeType);
+
+    // Keeps every IAddressLibrary default, like a third-party library without struct metadata.
+    private sealed class OffsetsOnlyLibrary : IAddressLibrary
+    {
+        public ClientBuildId Build => ClientBuildId.Unknown;
+        public string BuildVersion => "test";
+        public string? ExecutableSha256 => null;
+        public nint ImageBase => 0;
+        public IReadOnlyCollection<AddressEntry> Entries => [];
+        public IReadOnlyDictionary<string, uint> Offsets { get; } = new Dictionary<string, uint> { ["components.life.cur_hp"] = 8 };
+
+        public bool TryGetEntry(string symbolName, out AddressEntry? entry)
+        {
+            entry = null;
+            return false;
+        }
+
+        public bool TryResolveRva(string symbolName, out ulong rva)
+        {
+            rva = 0;
+            return false;
+        }
+
+        public bool TryResolveAddress(string symbolName, out nint address)
+        {
+            address = 0;
+            return false;
+        }
+
+        public nint ResolveAddress(string symbolName) => throw new KeyNotFoundException(symbolName);
+    }
 }

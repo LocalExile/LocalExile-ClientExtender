@@ -471,7 +471,7 @@ if (app.Follow("instance_client", out var ic)
 }
 ```
 
-`Follow` only accepts pointer-typed fields (`X*`) and targets struct `X` unless you pass `structName`. For an embedded struct field (for example `world.client_world.entity_manager`), use `GameStruct.At(raw, addresses, "EntityManager", world.Address + (nint)offset)` with the offset from `addresses.TryGetOffset`. The protection check and the copy are not atomic, so memory freed by the game between them can still fault; read on the game thread (e.g. a frame tick).
+`Follow` only accepts pointer-typed fields (`X*`) and targets struct `X` unless you pass `structName`. For an embedded struct field (for example `world.client_world.entity_manager`), use `GameStruct.At(raw, addresses, "EntityManager", world.Address + (nint)offset)` with the offset from `addresses.TryGetOffset`. Each struct only lists its own fields, so base-class fields are read through a view of the base struct at the same address (`GameStruct.At(raw, addresses, "UI::Control", textBox.Address)` for a `UI::Controls::TextBox`). The protection check and the copy are not atomic, so memory freed by the game between them can still fault; read on the game thread (e.g. a frame tick).
 
 ---
 

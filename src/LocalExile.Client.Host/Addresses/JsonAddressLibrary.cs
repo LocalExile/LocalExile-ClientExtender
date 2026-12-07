@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using LocalExile.Client.Host.Native;
@@ -322,7 +323,7 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         TryGetOffsetEntry(offsetName, out offset);
 
     /// <inheritdoc/>
-    public bool TryGetOffsetEntry(string offsetName, out StructOffsetEntry? entry)
+    public bool TryGetOffsetEntry(string offsetName, [NotNullWhen(true)] out StructOffsetEntry? entry)
     {
         entry = null;
         return !string.IsNullOrWhiteSpace(offsetName) && _offsets.TryGetValue(offsetName, out entry);

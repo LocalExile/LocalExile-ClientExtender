@@ -18,7 +18,8 @@ namespace LocalExile.Client.Sdk.Raw;
 /// <see cref="IAddressLibrary.ResolveAddress(string)"/> does for symbols. Reads need an <see cref="IRawMemory"/> that
 /// implements <see cref="IRawMemory.TryRead{T}(nint, out T)"/>; with the interface default every read returns <c>false</c>.
 /// Embedded struct fields (not pointers) are reached with <see cref="IAddressLibrary.TryGetOffset(string, out uint)"/>
-/// and <see cref="At"/>.
+/// and <see cref="At"/>. Each struct only has its own fields; read base-class fields through a view of the base struct
+/// at the same address (for example <c>At(raw, addresses, "UI::Control", textBox.Address)</c>).
 /// </remarks>
 public readonly struct GameStruct
 {

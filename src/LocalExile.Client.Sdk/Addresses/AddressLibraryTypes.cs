@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace LocalExile.Client.Sdk.Addresses;
 
 /// <summary>
@@ -152,7 +154,7 @@ public interface IAddressLibrary
     /// <param name="offsetName">Canonical offset key, one of the <see cref="Offsets"/> keys (for example <c>components.life.cur_hp</c>).</param>
     /// <param name="entry">The matching entry if found.</param>
     /// <returns><c>true</c> if the library has an entry for <paramref name="offsetName"/>; the default implementation returns <c>false</c>.</returns>
-    bool TryGetOffsetEntry(string offsetName, out StructOffsetEntry? entry)
+    bool TryGetOffsetEntry(string offsetName, [NotNullWhen(true)] out StructOffsetEntry? entry)
     {
         entry = null;
         return false;
