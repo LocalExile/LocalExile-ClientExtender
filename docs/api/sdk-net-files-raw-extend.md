@@ -4643,11 +4643,28 @@ public sealed record RpcResponseEnvelope(string CorrelationId, bool Succeeded, s
 
 A typed view of a native client struct at an address. Fields are looked up by name in the active build's address database (`Offsets` and `TryGetOffsetEntry`), so mods never hard-code build-specific offsets. All reads go through `IRawMemory.TryRead<T>(nint, out T)` and fail with `false` instead of crashing.
 
-> A field name is matched by its full canonical name (`components.life.cur_hp`) or by its last segment (`cur_hp`) among the fields of `StructName`; struct and field names are case-insensitive. Unknown structs and unknown or ambiguous field names throw `KeyNotFoundException` (listing the struct's fields), and a field that is not verified on the active build throws `InvalidOperationException`, like `IAddressLibrary.ResolveAddress(string)` does for symbols.
+> A field name is matched by its full canonical name (`components.life.cur_hp`) or by its last segment (`cur_hp`) among the fields of `StructName`; struct and field names are case-insensitive. Unknown structs and unknown or ambiguous field names throw `KeyNotFoundException` (listing the struct's fields), and a field that is not verified on the active build throws `InvalidOperationException`, like `IAddressLibrary.ResolveAddress(string)` does for symbols. Reads need an `IRawMemory` that implements `IRawMemory.TryRead<T>(nint, out T)`; with the interface default every read returns `false`. Embedded struct fields (not pointers) are reached with `IAddressLibrary.TryGetOffset(string, out uint)` and `At`.
 
 ```csharp
 public readonly struct GameStruct
 ```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string StructName { get; }` | The native struct name this view reads fields of (for example `Life`). |
+| `public nint Address { get; }` | The address of the struct in process memory (`0` for a null view). |
+| `public bool IsNull { get; }` | Gets whether `Address` is null; every read on a null view returns `false`. A `default` (uninitialized) `GameStruct` is also null, but its reads throw `InvalidOperationException`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static GameStruct At(IRawMemory raw, IAddressLibrary addresses, string structName, nint address)` | Creates a view of struct `structName` at `address`. |
+| `public static GameStruct Global(IRawMemory raw, IAddressLibrary addresses, string symbolName, string structName)` | Dereferences the pointer stored at data symbol `symbolName` and returns a view of struct `structName` at the pointed-to address. Returns a null view (`IsNull`) when the global is null or unreadable. |
+| `public bool TryRead<T>(string fieldName, out T value) where T: unmanaged` | Reads field `fieldName` as `T` without faulting. Returns: `true` if the value was read; `false` on a null view or unreadable memory. |
+| `public bool Follow(string fieldName, out GameStruct target, string? structName = null)` | Reads pointer field `fieldName` and returns a view of the pointed-to struct, typed from the field's declared type (`ClientWorld*` becomes `ClientWorld`) unless `structName` overrides it. Returns: `true` if a non-null pointer was read; `false` on a null view, unreadable memory or a null pointer. |
 
 ---
 

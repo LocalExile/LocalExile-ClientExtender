@@ -15,11 +15,14 @@ namespace LocalExile.Client.Sdk.Raw;
 /// (<c>cur_hp</c>) among the fields of <see cref="StructName"/>; struct and field names are case-insensitive. Unknown
 /// structs and unknown or ambiguous field names throw <see cref="KeyNotFoundException"/> (listing the struct's fields),
 /// and a field that is not verified on the active build throws <see cref="InvalidOperationException"/>, like
-/// <see cref="IAddressLibrary.ResolveAddress(string)"/> does for symbols.
+/// <see cref="IAddressLibrary.ResolveAddress(string)"/> does for symbols. Reads need an <see cref="IRawMemory"/> that
+/// implements <see cref="IRawMemory.TryRead{T}(nint, out T)"/>; with the interface default every read returns <c>false</c>.
+/// Embedded struct fields (not pointers) are reached with <see cref="IAddressLibrary.TryGetOffset(string, out uint)"/>
+/// and <see cref="At"/>.
 /// </remarks>
 public readonly struct GameStruct
 {
-    private static readonly ConditionalWeakTable<IAddressLibrary, Dictionary<string, StructIndex>> s_fieldsByStruct = new();
+    private static readonly ConditionalWeakTable<IAddressLibrary, StructTable> s_fieldsByStruct = new();
 
     private readonly IRawMemory? _raw;
     private readonly IAddressLibrary? _addresses;
@@ -81,7 +84,7 @@ public readonly struct GameStruct
     /// <returns><c>true</c> if the value was read; <c>false</c> on a null view or unreadable memory.</returns>
     /// <exception cref="KeyNotFoundException">Thrown when the field is unknown or ambiguous in <see cref="StructName"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when the size of <typeparamref name="T"/> does not match the field's declared type.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when the field is not verified on the active build.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the field is not verified on the active build, the library exposes no struct offsets, or the view is <c>default</c>.</exception>
     public bool TryRead<T>(string fieldName, out T value) where T : unmanaged
     {
         StructOffsetEntry field = GetField(fieldName);
@@ -105,10 +108,9 @@ public readonly struct GameStruct
     /// <param name="target">The pointed-to view, or a null view (<see cref="IsNull"/>) of the target struct on failure.</param>
     /// <param name="structName">Optional struct name for the target, for alias types (for example <c>ClientEntity</c> for an <c>Entity*</c> field).</param>
     /// <returns><c>true</c> if a non-null pointer was read; <c>false</c> on a null view, unreadable memory or a null pointer.</returns>
-    /// <exception cref="KeyNotFoundException">Thrown when the field is unknown or ambiguous in <see cref="StructName"/>.</exception>
+    /// <exception cref="KeyNotFoundException">Thrown when the field is unknown or ambiguous in <see cref="StructName"/>, or <paramref name="structName"/> is not a struct in the address library.</exception>
     /// <exception cref="ArgumentException">Thrown when the field is not a pointer to a struct in the address library (for example <c>void*</c> or a pointer to a pointer; read those with <see cref="TryRead{T}(string, out T)"/> as <see cref="nint"/>).</exception>
-    /// <exception cref="KeyNotFoundException">Thrown when <paramref name="structName"/> is not a struct in the address library.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when the field is not verified on the active build.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the field is not verified on the active build, the library exposes no struct offsets, or the view is <c>default</c>.</exception>
     public bool Follow(string fieldName, out GameStruct target, string? structName = null)
     {
         StructOffsetEntry field = GetField(fieldName);
@@ -148,19 +150,26 @@ public readonly struct GameStruct
         return true;
     }
 
-    private Dictionary<string, StructIndex> GetIndex()
+    private StructTable GetIndex()
     {
         if (_addresses is null)
         {
             throw new InvalidOperationException("This GameStruct is uninitialized; create it with GameStruct.At or GameStruct.Global.");
         }
 
-        Dictionary<string, StructIndex> index = s_fieldsByStruct.GetValue(_addresses, static lib =>
-            lib.Offsets.Keys
+        StructTable index = s_fieldsByStruct.GetValue(_addresses, static lib =>
+        {
+            var table = new StructTable();
+            foreach (IGrouping<string, StructOffsetEntry> fields in lib.Offsets.Keys
                 .Select(name => lib.TryGetOffsetEntry(name, out StructOffsetEntry? entry) ? entry : null)
                 .OfType<StructOffsetEntry>()
-                .GroupBy(f => f.StructName, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => new StructIndex([.. g]), StringComparer.OrdinalIgnoreCase));
+                .GroupBy(f => f.StructName, StringComparer.OrdinalIgnoreCase))
+            {
+                table[fields.Key] = new StructIndex([.. fields]);
+            }
+
+            return table;
+        });
         if (index.Count == 0)
         {
             throw new InvalidOperationException(
@@ -172,7 +181,7 @@ public readonly struct GameStruct
 
     private StructOffsetEntry GetField(string fieldName)
     {
-        Dictionary<string, StructIndex> index = GetIndex();
+        StructTable index = GetIndex();
         ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
         if (!index.TryGetValue(StructName, out StructIndex? fields))
         {
@@ -205,6 +214,10 @@ public readonly struct GameStruct
     }
 
     private static string LastSegment(string name) => name[(name.LastIndexOf('.') + 1)..];
+
+    // A named type rather than Dictionary<string, StructIndex> in the field declaration: scripts/generate-api-docs.py
+    // reads ">>" as one token and would drop every member of this type from the API reference.
+    private sealed class StructTable() : Dictionary<string, StructIndex>(StringComparer.OrdinalIgnoreCase);
 
     private sealed class StructIndex(StructOffsetEntry[] all)
     {

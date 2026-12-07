@@ -1025,7 +1025,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         {
             bool inImage = SimulatedImageSize > 0 &&
                 (ulong)address >= (ulong)ImageBase &&
-                (ulong)address + (ulong)destination.Length <= (ulong)ImageBase + (ulong)SimulatedImageSize;
+                (ulong)address - (ulong)ImageBase + (ulong)destination.Length <= (ulong)SimulatedImageSize;
             if (address == nint.Zero || (!inImage && !IsAllocatedRangeLocked(address, destination.Length)))
             {
                 return false;

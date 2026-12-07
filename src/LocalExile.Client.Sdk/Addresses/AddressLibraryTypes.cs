@@ -58,7 +58,7 @@ public sealed record AddressEntry(
 /// <param name="StructName">Native struct the field belongs to (for example <c>Life</c>).</param>
 /// <param name="Offset">Byte offset of the field from the start of the struct.</param>
 /// <param name="TypeName">Declared native type (for example <c>int32_t</c>, <c>float[3]</c>, <c>ClientWorld*</c>).</param>
-/// <param name="Status">Verification status string, with the same values as <see cref="AddressEntry.Status"/>.</param>
+/// <param name="Status">Verification status string, with the same values as <see cref="AddressEntry.Status">AddressEntry.Status</see>.</param>
 /// <param name="Notes">Optional notes from the database.</param>
 /// <param name="Source">Optional reference to the verification document.</param>
 public sealed record StructOffsetEntry(
@@ -72,7 +72,7 @@ public sealed record StructOffsetEntry(
 {
     /// <summary>
     /// Gets whether this field is marked verified (or code-shared) for the active build, with the same statuses as
-    /// <see cref="AddressEntry.IsVerified"/>.
+    /// <see cref="AddressEntry.IsVerified">AddressEntry.IsVerified</see>.
     /// </summary>
     public bool IsVerified =>
         string.Equals(Status, "verified", StringComparison.OrdinalIgnoreCase)

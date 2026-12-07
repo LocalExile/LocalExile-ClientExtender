@@ -376,7 +376,7 @@ public sealed record StructOffsetEntry(string Name, string StructName, ulong Off
 | `string StructName` | Native struct the field belongs to (for example `Life`). |
 | `ulong Offset` | Byte offset of the field from the start of the struct. |
 | `string TypeName` | Declared native type (for example `int32_t`, `float[3]`, `ClientWorld*`). |
-| `string Status` | Verification status string, with the same values as `Status`. |
+| `string Status` | Verification status string, with the same values as `AddressEntry.Status`. |
 | `string? Notes = null` | Optional notes from the database. |
 | `string? Source = null` | Optional reference to the verification document. |
 
@@ -384,7 +384,7 @@ public sealed record StructOffsetEntry(string Name, string StructName, ulong Off
 
 | Property | Summary |
 |---|---|
-| `public bool IsVerified { get; }` | Gets whether this field is marked verified (or code-shared) for the active build, with the same statuses as `IsVerified`. |
+| `public bool IsVerified { get; }` | Gets whether this field is marked verified (or code-shared) for the active build, with the same statuses as `AddressEntry.IsVerified`. |
 
 ---
 
