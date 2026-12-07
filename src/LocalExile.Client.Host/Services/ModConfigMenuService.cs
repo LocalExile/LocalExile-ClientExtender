@@ -1188,6 +1188,23 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
         _loader.ModLoaded += OnLoaderModChanged;
         _loader.ModUnloaded += OnLoaderModUnloaded;
         _loader.ModFaulted += OnLoaderModFaulted;
+
+        // Hydrate persisted host settings (such as startupChatBannerEnabled) across restarts
+        // unless the caller or LECE_STARTUP_CHAT_BANNER explicitly overrode startup enablement.
+        if (_startupBanner is not null && _modsRootDirectory is not null && !_startupBanner.HasExplicitEnableOverride)
+        {
+            string hostSettingsPath = ResolveUserSettingsPath(HostModId, _modsRootDirectory);
+            if (File.Exists(hostSettingsPath) && BuildHostSchema() is { } hostSchema)
+            {
+                Dictionary<string, JsonNode?> loaded = McmSettingsSchemaParser.LoadCommittedValues(hostSchema, hostSettingsPath);
+                if (loaded.TryGetValue(StartupBannerSettingKey, out JsonNode? node) &&
+                    node is JsonValue jv &&
+                    jv.GetValueKind() is JsonValueKind.True or JsonValueKind.False)
+                {
+                    _startupBanner.Enabled = jv.GetValue<bool>();
+                }
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -1778,6 +1795,7 @@ public sealed class ModConfigMenuService : IDisposable
             }
 
             _files.Invalidate(EscapeMenuPatcher.EscapeMenuVirtualPath);
+            _files.Invalidate(EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath);
             _log?.Invoke("INFO", "mcm", "Registered composable EscapeMenu.ui 'Mods' button text patch.");
             return true;
         }
@@ -1822,6 +1840,11 @@ public sealed class ModConfigMenuService : IDisposable
         }
 
         _files.Invalidate(EscapeMenuPatcher.EscapeMenuVirtualPath);
+        if (hotCoolOverlay is not null)
+        {
+            _files.Invalidate(EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath);
+        }
+
         _log?.Invoke("INFO", "mcm", "Patched EscapeMenu.ui with native 'Mods' button.");
         return true;
     }
@@ -2369,18 +2392,51 @@ public sealed class ModConfigMenuService : IDisposable
             return false;
         }
 
+        string trimmedId = keybindId.Trim();
         CancelKeybindCapture();
+
+        bool needNativeKeySub;
         lock (_gate)
         {
-            _capturingKeybindId = keybindId.Trim();
+            if (_disposed)
+            {
+                return false;
+            }
+
+            _capturingKeybindId = trimmedId;
             _statusBannerText = "Press any key (with optional Ctrl/Shift/Alt), or Escape to cancel...";
             _statusBannerIsError = false;
+            needNativeKeySub = _activeRenderMode == McmRenderMode.NativeUiFallback;
         }
 
         // In native fallback mode, also listen directly to InputService.OnKey so rebinding works without ImGui!
-        if (_activeRenderMode == McmRenderMode.NativeUiFallback)
+        // Subscribe outside _gate to avoid lock-order inversion, then re-verify state under _gate to prevent leaks on concurrent Cancel/Dispose.
+        if (needNativeKeySub)
         {
-            _nativeKeyCaptureSub = _input.OnKey(HandleNativeKeybindCaptureKey, priority: -1000, allowWhenTextInputFocused: true);
+            IDisposable sub = _input.OnKey(HandleNativeKeybindCaptureKey, priority: -1000, allowWhenTextInputFocused: true);
+            IDisposable? displaced = null;
+            bool aborted = false;
+            lock (_gate)
+            {
+                if (_disposed ||
+                    _activeRenderMode != McmRenderMode.NativeUiFallback ||
+                    !string.Equals(_capturingKeybindId, trimmedId, StringComparison.OrdinalIgnoreCase))
+                {
+                    aborted = true;
+                }
+                else
+                {
+                    displaced = _nativeKeyCaptureSub;
+                    _nativeKeyCaptureSub = sub;
+                }
+            }
+
+            displaced?.Dispose();
+            if (aborted)
+            {
+                sub.Dispose();
+                return false;
+            }
         }
 
         return true;
@@ -3203,8 +3259,7 @@ public sealed class ModConfigMenuService : IDisposable
                 {
                     float lo = (float)low;
                     float hi = (float)high;
-                    float rMin = (float)(field.Min ?? 0.0);
-                    float rMax = (float)(field.Max ?? Math.Max(100.0, high));
+                    (float rMin, float rMax) = ComputeFloatRangeSliderBounds(field, low, high);
                     ui.SetNextItemWidth(130f);
                     bool changedLo = ui.SliderFloat("Min##lo", ref lo, rMin, rMax, "%.2f");
                     ui.SameLine();
@@ -3737,10 +3792,7 @@ public sealed class ModConfigMenuService : IDisposable
 
             case McmSettingKind.Range:
             {
-                string[] parts = text.Split([',', '-'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                if (parts.Length == 2 &&
-                    double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double lo) &&
-                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double hi))
+                if (TryParseRangeText(text, out double lo, out double hi))
                 {
                     JsonNode pair = field.IsIntegerRange
                         ? new JsonArray(JsonValue.Create((long)Math.Round(lo)), JsonValue.Create((long)Math.Round(hi)))
@@ -3987,6 +4039,55 @@ public sealed class ModConfigMenuService : IDisposable
                 statusLabel.Text = "Ready";
             }
         }
+    }
+
+    internal static (float Min, float Max) ComputeFloatRangeSliderBounds(McmSettingField field, double low, double high)
+    {
+        double lo = Math.Min(low, high);
+        double hi = Math.Max(low, high);
+        double minBound = field.Min ?? Math.Min(0.0, lo);
+        double maxBound = field.Max ?? Math.Max(minBound + 100.0, Math.Max(100.0, hi));
+        if (maxBound <= minBound)
+        {
+            maxBound = minBound + 1.0;
+        }
+
+        return ((float)minBound, (float)maxBound);
+    }
+
+    internal static bool TryParseRangeText(string? text, out double low, out double high)
+    {
+        low = 0.0;
+        high = 0.0;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        string trimmed = text.Trim();
+        string[] parts;
+        if (trimmed.Contains(',', StringComparison.Ordinal))
+        {
+            parts = trimmed.Split(',', StringSplitOptions.TrimEntries);
+        }
+        else if (trimmed.Contains("..", StringComparison.Ordinal))
+        {
+            parts = trimmed.Split("..", StringSplitOptions.TrimEntries);
+        }
+        else if (trimmed.Contains(" - ", StringComparison.Ordinal))
+        {
+            parts = trimmed.Split(" - ", StringSplitOptions.TrimEntries);
+        }
+        else
+        {
+            return false;
+        }
+
+        return parts.Length == 2
+            && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out low)
+            && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out high)
+            && double.IsFinite(low)
+            && double.IsFinite(high);
     }
 
     private static string FormatNodeForNativeTextBox(McmSettingField field, JsonNode? node)

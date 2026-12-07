@@ -58,6 +58,7 @@ public sealed class StartupChatBannerService : IDisposable
     private readonly Action<string, string, string>? _log;
     private readonly string? _versionOverride;
     private readonly int _maxRetryFrames;
+    private readonly bool _hasExplicitEnableOverride;
     private readonly Lock _gate = new();
     private readonly Queue<StartupChatBannerRecord> _history = new(MaxHistoryEntries);
 
@@ -102,6 +103,7 @@ public sealed class StartupChatBannerService : IDisposable
         _activeModCountProvider = activeModCountProvider ?? throw new ArgumentNullException(nameof(activeModCountProvider));
         _localChatEmitter = localChatEmitter ?? throw new ArgumentNullException(nameof(localChatEmitter));
         _log = log;
+        _hasExplicitEnableOverride = enabled.HasValue || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(EnvVarName));
         _enabled = enabled ?? IsEnabledByEnvironment();
         _versionOverride = string.IsNullOrWhiteSpace(versionOverride) ? null : versionOverride.Trim();
         _colorArgb = colorArgb;
@@ -147,6 +149,9 @@ public sealed class StartupChatBannerService : IDisposable
             sender)
     {
     }
+
+    /// <summary>Gets whether startup enablement was explicitly overridden by constructor option or <see cref="EnvVarName"/>.</summary>
+    public bool HasExplicitEnableOverride => _hasExplicitEnableOverride;
 
     /// <summary>Gets or sets whether the world-entry startup chat banner is enabled.</summary>
     public bool Enabled

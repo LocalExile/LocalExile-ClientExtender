@@ -976,6 +976,166 @@ public sealed class ModConfigMenuAndBannerTests
         Assert.Equal(50L, adapter.Values["threshold"]!.GetValue<long>());
     }
 
+    [Fact]
+    public void Mcm_HostStartupBannerSetting_PersistsAcrossRestart_WhileExplicitOverrideWins()
+    {
+        string tempRoot = CreateTempDirectory();
+        try
+        {
+            var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { ModsRootDirectory = tempRoot });
+            runtime.Start();
+
+            // Session 1: disable startup banner via MCM "LECE Host" settings and save.
+            var emitted1 = new List<string>();
+            using (var banner1 = new StartupChatBannerService(runtime, (text, _, _) => { emitted1.Add(text); return true; }, enabled: null))
+            using (var mcm1 = new ModConfigMenuService(runtime, new McmServiceOptions
+            {
+                ModsRootDirectory = tempRoot,
+                StartupBanner = banner1,
+                InjectEscapeMenuButton = false,
+            }))
+            {
+                Assert.True(banner1.Enabled);
+                Assert.True(mcm1.SetDraftValue(LoaderMcmHostAdapter.HostModId, LoaderMcmHostAdapter.StartupBannerSettingKey, JsonValue.Create(false)));
+                Assert.True(mcm1.ApplyAndSave(LoaderMcmHostAdapter.HostModId));
+                Assert.False(banner1.Enabled);
+            }
+
+            // Session 2 (restart): persisted user-settings.json hydrates banner2.Enabled = false automatically!
+            var emitted2 = new List<string>();
+            using (var banner2 = new StartupChatBannerService(runtime, (text, _, _) => { emitted2.Add(text); return true; }, enabled: null))
+            using (var mcm2 = new ModConfigMenuService(runtime, new McmServiceOptions
+            {
+                ModsRootDirectory = tempRoot,
+                StartupBanner = banner2,
+                InjectEscapeMenuButton = false,
+            }))
+            {
+                Assert.False(banner2.Enabled);
+                runtime.NotifyAreaEntered("1_1_town");
+                Assert.Empty(emitted2);
+                Assert.False(mcm2.GetCommittedValues(LoaderMcmHostAdapter.HostModId)[LoaderMcmHostAdapter.StartupBannerSettingKey]!.GetValue<bool>());
+            }
+
+            // Session 3: explicit constructor override (enabled: true) wins over persisted false!
+            using (var banner3 = new StartupChatBannerService(runtime, (_, _, _) => true, enabled: true))
+            using (var mcm3 = new ModConfigMenuService(runtime, new McmServiceOptions
+            {
+                ModsRootDirectory = tempRoot,
+                StartupBanner = banner3,
+                InjectEscapeMenuButton = false,
+            }))
+            {
+                Assert.True(banner3.HasExplicitEnableOverride);
+                Assert.True(banner3.Enabled);
+                Assert.True(mcm3.GetCommittedValues(LoaderMcmHostAdapter.HostModId)[LoaderMcmHostAdapter.StartupBannerSettingKey]!.GetValue<bool>());
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void Mcm_NegativeRangeParsing_FloatBounds_DisposeCaptureGuard_AndHotCoolInvalidation()
+    {
+        // 1. Negative range parsing preserves minus signs across all supported delimiters.
+        Assert.True(ModConfigMenuService.TryParseRangeText("-50, 50", out double lo1, out double hi1));
+        Assert.Equal(-50.0, lo1);
+        Assert.Equal(50.0, hi1);
+
+        Assert.True(ModConfigMenuService.TryParseRangeText("-50, -10", out double lo2, out double hi2));
+        Assert.Equal(-50.0, lo2);
+        Assert.Equal(-10.0, hi2);
+
+        Assert.True(ModConfigMenuService.TryParseRangeText("-12.5 .. -2.5", out double lo3, out double hi3));
+        Assert.Equal(-12.5, lo3);
+        Assert.Equal(-2.5, hi3);
+
+        Assert.True(ModConfigMenuService.TryParseRangeText("-20 - 15", out double lo4, out double hi4));
+        Assert.Equal(-20.0, lo4);
+        Assert.Equal(15.0, hi4);
+
+        Assert.False(ModConfigMenuService.TryParseRangeText("-50", out _, out _));
+
+        // 2. Float range slider bounds never clamp negative values or invert when Min > 100 and Max == null.
+        var negField = new McmSettingField("negRange", "Neg Range", McmSettingKind.Range, Min: null, Max: null);
+        (float negMin, float negMax) = ModConfigMenuService.ComputeFloatRangeSliderBounds(negField, -25.5, 10.5);
+        Assert.True(negMin <= -25.5f && negMax >= 10.5f && negMin < negMax);
+
+        var highMinField = new McmSettingField("highRange", "High Range", McmSettingKind.Range, Min: 500.0, Max: null);
+        (float highMin, float highMax) = ModConfigMenuService.ComputeFloatRangeSliderBounds(highMinField, 550.0, 650.0);
+        Assert.Equal(500.0f, highMin);
+        Assert.True(highMax >= 650.0f && highMin < highMax);
+
+        // 3. End-to-end negative range edit through native .ui fallback TextBox + HotCool invalidation + Dispose capture guard.
+        string tempRoot = CreateTempDirectory();
+        try
+        {
+            var sim = new SimulatedNativeBridge();
+            sim.AddStockFile(
+                EscapeMenuPatcher.EscapeMenuVirtualPath,
+                ClientTextEncoding.EncodeTextForPath(EscapeMenuPatcher.EscapeMenuVirtualPath, StockPoe329EscapeMenuUi));
+            sim.AddStockFile(
+                EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath,
+                ClientTextEncoding.EncodeTextForPath(EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath, StockPoe329EscapeMenuUi));
+
+            var dx11Bridge = new OverlayUnavailableBridge(sim);
+            using var runtime = new ClientHostRuntime(dx11Bridge, new ClientHostOptions { ModsRootDirectory = tempRoot });
+            runtime.Start();
+
+            const string negRangeSettings = """
+                {
+                  "version": 1,
+                  "settings": {
+                    "offsetRange": {
+                      "type": "range",
+                      "of": "integer",
+                      "default": [-10, 10],
+                      "min": -100,
+                      "max": 100,
+                      "label": "Offset Range"
+                    }
+                  }
+                }
+                """;
+            CreateDataModFolder(tempRoot, "range-mod", "Range Mod", "1.0.0", "Dev", "Negative range test", settingsJson: negRangeSettings);
+            runtime.Loader.LoadModsFromDirectory(tempRoot);
+            using IDisposable kb = runtime.Keybinds.RegisterForMod("range-mod", "range.test", "Range Key", KeyChord.FromKey(0x74), static () => { });
+
+            var mcm = new ModConfigMenuService(runtime, new McmServiceOptions { ModsRootDirectory = tempRoot });
+
+            // Verify both EscapeMenu.ui and HotCoolEscapeMenu.ui were invalidated on patch!
+            Assert.Contains(
+                sim.InvalidatedPaths,
+                p => string.Equals(p, ClientTextEncoding.NormalizeVirtualPath(EscapeMenuPatcher.EscapeMenuVirtualPath), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(
+                sim.InvalidatedPaths,
+                p => string.Equals(p, ClientTextEncoding.NormalizeVirtualPath(EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath), StringComparison.OrdinalIgnoreCase));
+
+            mcm.Open("range-mod");
+            IUiWindow fallback = Assert.IsAssignableFrom<IUiWindow>(mcm.NativeFallbackWindow);
+            ITextBox rangeTxt = Assert.IsAssignableFrom<ITextBox>(fallback.Find("mcm_set_txt_0"));
+            rangeTxt.Text = "-50, 50";
+            Assert.IsAssignableFrom<IButton>(fallback.Find("mcm_apply_btn")).Click();
+
+            JsonArray savedRange = Assert.IsType<JsonArray>(mcm.GetCommittedValues("range-mod")["offsetRange"]);
+            Assert.Equal(-50L, savedRange[0]!.GetValue<long>());
+            Assert.Equal(50L, savedRange[1]!.GetValue<long>());
+
+            // Dispose prevents StartKeybindCapture from registering or leaking any OnKey handler.
+            mcm.Dispose();
+            Assert.False(mcm.StartKeybindCapture("range.test"));
+            Assert.False(sim.SimulateKeyEvent(0x78, KeyModifiers.None, isDown: true));
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
     private sealed class StubMcmHostAdapter : IMcmHostAdapter
     {
         private readonly McmSettingsSchema _schema = new(
