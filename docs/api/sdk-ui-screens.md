@@ -3,7 +3,7 @@
 
 # Client SDK — UI, Stock Screens & Toasts
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `33`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `34`
 >
 > Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`).
 
@@ -34,6 +34,7 @@
 | [`LeagueModeCheckboxOptions`](#leaguemodecheckboxoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for registering a mod mode checkbox inside `LeagueCardModes`. |
 | [`ILeagueModeRegistration`](#ileaguemoderegistration) | `interface` | `LocalExile.Client.Sdk.Engine` | Handle for a mod mode checkbox registered into `LeagueCardModes`. Persists per-league checked state across `LeagueOverlay::Fill` card rebuilds. |
 | [`IScreensService`](#iscreensservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Tracks in-game and pre-game screens, active stash tabs, and conflict-free managed auto-flow toolbar slots with automatic re-attachment across area transitions and `LeagueOverlay::Fill` rebuilds. |
+| [`IHudMenuEntry`](#ihudmenuentry) | `interface` | `LocalExile.Client.Sdk.Engine` | Handle for a row added to the in-game HUD menu with `RegisterHudMenuEntry`. Disposing removes the row. |
 | [`ToastSeverity`](#toastseverity) | `enum` | `LocalExile.Client.Sdk.Engine` | Visual severity level for HUD toast notifications displayed by `IToastService`. |
 | [`ToastMessage`](#toastmessage) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an active or queued HUD toast notification. |
 | [`IToastService`](#itoastservice) | `interface` | `LocalExile.Client.Sdk.Engine` | NativeMods-owned HUD toast notification overlay anchored to `HudTopRight`. Supports queued stacking toasts, severity styling, frame-tick auto-dismissal, and clean teardown on unload/disconnect. |
@@ -655,6 +656,26 @@ public interface IScreensService
 | `bool CloseAllPanels()` | Closes all currently open in-game panels (`InGameUI::CloseAllPanels`) (SDK 1.6.0+). |
 | `bool OpenSplitStackDialog(uint inventoryId, uint itemId, uint maxStack, ushort flags = 0, ushort extra = 0)` | Opens Path of Exile's native stack-split dialog for the specified item (SDK 1.6.0+). |
 | `bool SetInventoryCosmeticsTab(bool showCosmetics)` | Switches the inventory panel between main inventory (`false`) and cosmetics (`true`) (SDK 1.6.0+). |
+| `IHudMenuEntry RegisterHudMenuEntry(string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null)` | Adds a row to the in-game HUD menu (the popup holding Options, Social, ...). The host writes every registered row into the menu's `.ui` markup, so the menu grows to fit them and each row has its own icon (declared in mod.json `nativeClient.spritePatches`; a sprite that exists only through `RegisterSprite` shows as the stock Options icon). Rows appear the next time the HUD is built (entering the game from character select); a row registered while in game shows after the next character-select round trip. Clicking a row closes the menu, then calls `onClick` on the game thread. Disposing the handle removes the row. |
+
+---
+
+### `IHudMenuEntry`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ScreenTypes.cs`
+
+Handle for a row added to the in-game HUD menu with `RegisterHudMenuEntry`. Disposing removes the row.
+
+```csharp
+public interface IHudMenuEntry: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `string Id { get; }` | Entry identifier passed at registration. |
+| `string Label { get; set; }` | Gets or sets the row caption. A change shows on the next frame if the row is in the current menu, otherwise with the next HUD build. |
 
 ---
 

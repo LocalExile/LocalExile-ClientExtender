@@ -419,6 +419,7 @@ public sealed class ScreensService : IScreensService, IDisposable
     private readonly List<ManagedSlotAttachment> _slotAttachments = [];
     private readonly List<ManagedLeagueModeRegistration> _leagueModes = [];
     private readonly IDisposable _leagueFillSub;
+    private readonly HudMenuEntryRegistry _hudMenu;
     private long _nextSequence;
     private PreGameScreen _currentPreGameScreen = PreGameScreen.Unknown;
     private GamePanel _activePanels = GamePanel.None;
@@ -439,9 +440,23 @@ public sealed class ScreensService : IScreensService, IDisposable
         _files = files ?? throw new ArgumentNullException(nameof(files));
         _log = log;
         _leagueFillSub = _bridge.RegisterLeagueOverlayFilledCallback(HandleLeagueOverlayFilled);
+        _hudMenu = new HudMenuEntryRegistry(bridge, files, log);
     }
 
     internal void AttachTooltipService(TooltipService? tooltips) => _tooltips = tooltips;
+
+    /// <summary>Lets HUD menu rows receive clicks. Called once the input service exists.</summary>
+    internal void AttachInput(InputService input) => _hudMenu.AttachInput(input);
+
+    /// <inheritdoc/>
+    public IHudMenuEntry RegisterHudMenuEntry(string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null) =>
+        RegisterHudMenuEntryForMod("host", id, label, sprite, onClick, hoverSprite, pressedSprite);
+
+    internal IHudMenuEntry RegisterHudMenuEntryForMod(string ownerModId, string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null) =>
+        _hudMenu.Register(ownerModId, id, label, sprite, onClick, hoverSprite, pressedSprite);
+
+    /// <summary>Rows currently written into the HUD menu, in order (diagnostics/tests).</summary>
+    internal IReadOnlyList<HudMenuRow> HudMenuRows => _hudMenu.SnapshotRows();
 
     /// <inheritdoc/>
     public PreGameScreen CurrentPreGameScreen => _currentPreGameScreen;
@@ -735,6 +750,8 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             SyncSlotAttachments(ScreenSlot.CreateCharacterBar);
         }
+
+        _hudMenu.Tick();
     }
 
     private void HandleLeagueOverlayFilled(nint overlayHandle, IReadOnlyList<LeagueCardInfo> cards)
@@ -1352,6 +1369,7 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         _disposed = true;
         _leagueFillSub.Dispose();
+        _hudMenu.Dispose();
 
         ManagedSlotAttachment[] attachments;
         ManagedLeagueModeRegistration[] modes;

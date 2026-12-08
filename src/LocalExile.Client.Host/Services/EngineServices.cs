@@ -64,6 +64,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     private Dictionary<string, Func<byte[]?>> _resolvedIndex = new(StringComparer.Ordinal);
     private Dictionary<string, Func<bool>> _existsIndex = new(StringComparer.Ordinal);
     private long _nextLayerId = 1;
+    private Func<byte[]?>? _uiImagesBaseReader;
 
     /// <summary>Optional hook notified whenever a virtual asset path is invalidated (used by <see cref="DatTableService"/>).</summary>
     internal event Action<string>? AssetInvalidated;
@@ -546,6 +547,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             Consider(vf.NormalizedPath, vf.Priority, 3, vf.Id, () => (byte[])captured.Clone(), static () => true);
         }
 
+        _uiImagesBaseReader = winners.TryGetValue(UiImagesVirtualPath, out var uiImagesBase) ? uiImagesBase.Reader : null;
+
         // Compose dynamically registered UI sprites into virtual art/uiimages1.txt (UTF-16LE No-BOM CRLF).
         if (_sprites.Count > 0)
         {
@@ -636,6 +639,60 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
         string mergedText = string.Join("\r\n", lines) + "\r\n";
         return ClientTextEncoding.EncodeUtf16LeNoBomCrlf(mergedText);
+    }
+
+    /// <summary>
+    /// The names among <paramref name="spriteNames"/> that exist only through <see cref="RegisterSprite"/>: not in
+    /// <c>art/uiimages1.txt</c> below that layer (stock, overlays, <c>.merged-cache</c>). The game reads the list once
+    /// at startup, before mods load, so these names never resolve in game UI. Other names are trusted (the shim also
+    /// serves native-only startup overlays the managed index does not see).
+    /// </summary>
+    internal HashSet<string> LateRegisteredSprites(IEnumerable<string> spriteNames)
+    {
+        var late = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Func<byte[]?>? baseReader;
+        lock (_gate)
+        {
+            foreach (string name in spriteNames)
+            {
+                if (_sprites.Any(s => string.Equals(s.SpriteName, name.Trim(), StringComparison.OrdinalIgnoreCase)))
+                {
+                    late.Add(name.Trim());
+                }
+            }
+
+            baseReader = _uiImagesBaseReader;
+        }
+
+        if (late.Count == 0)
+        {
+            return late;
+        }
+
+        byte[]? bytes;
+        try
+        {
+            bytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(UiImagesVirtualPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+
+        if (bytes is null)
+        {
+            return [];
+        }
+
+        foreach (string line in ClientTextEncoding.DecodeText(bytes).Split('\n'))
+        {
+            if (ExtractLeadingQuotedToken(line) is { } name)
+            {
+                late.Remove(name);
+            }
+        }
+
+        return late;
     }
 
     private static string? ExtractLeadingQuotedToken(string line)

@@ -349,6 +349,40 @@ context.Game.Screens.ActiveStashTabChanged += ev =>
 
 > **Lifecycle Safety:** `ScreensService.SyncInGameUiHandle()` runs ahead of `PreGameScreenChanged`, `SyncSlotAttachments`, `AttachToControl`, and `Tick()` so pre-`Tick()` callbacks (e.g., `ItemFilterLoaded`) never double-mount onto a live `InGameUI` or double-free stale controls across zone transitions (`InGameState::Leave` / `CreateCharacterState::Leave`, `destroyNative: false`), while same-zone panel closes or parent switches destroy old native controls cleanly (`destroyNative: true`). For raw custom parenting outside the 9 slots, `AttachToControl` provides a managed escape hatch.
 
+### Adding a Row to the HUD Menu (`RegisterHudMenuEntry`)
+
+The HUD menu is the popup that holds Options, Social and the other stock rows. A mod that opens its own main window can add a row there instead of loading its own `.ui` into the menu:
+
+```csharp
+// The icon is a sprite declared in mod.json (see below); hover/pressed sprites are optional.
+IHudMenuEntry entry = context.Game.Screens.RegisterHudMenuEntry(
+    id: "main",
+    label: "My Mod (Alt+M)",
+    sprite: "Art/2DArt/UIImages/InGame/MyModMenuNormal",
+    onClick: () => myWindow.Visible = !myWindow.Visible);
+context.TrackDisposable(entry);
+
+entry.Label = "My Mod (Alt+N)"; // e.g. after the keybind changes; updates the live menu
+```
+
+The game reads its sprite list (`art/uiimages1.txt`) once at startup, before mods load, so a sprite added with `Files.RegisterSprite` in `OnLoad` never resolves in the menu. Declare the icon in `mod.json` instead and ship the `.dds` at the `texture` path inside your mod's payload folder (for example `client/Art/Textures/...`). When the mod is installed with Waypoint, Waypoint merges the declaration into `.merged-cache`, which the game reads at startup. A mod copied into `Mods/` by hand is not merged until Waypoint rebuilds the cache.
+
+```json
+"nativeClient": {
+  "spritePatches": [
+    { "name": "Art/2DArt/UIImages/InGame/MyModMenuNormal",
+      "texture": "Art/Textures/Interface/2D/2DArt/UIImages/Mods/MyMod/MenuEntry.dds",
+      "x1": 0, "y1": 0, "x2": 46, "y2": 44 }
+  ]
+}
+```
+
+- The host writes every registered row into the stock `hud.ui` (as a text patch at the end of the `menu` `StackLayout`), so the menu grows to fit, each row has its own icon, and the rows come back with the HUD after area changes.
+- Rows show the next time the HUD is built. Register in `OnLoad` and they are there when you enter the game; a row registered while in game shows after the next character-select round trip.
+- If `sprite` exists only through `Files.RegisterSprite` (not in the list the game read at startup), the row uses the stock Options icon and the host logs a warning: a row without a known picture would collapse and the rows below it would overlap. A `hoverSprite` or `pressedSprite` in the same situation falls back to `sprite`. Other names are passed through as given.
+- A click closes the menu, then runs `onClick` on the game thread. An exception in `onClick` is fault-isolated to your mod like any other callback.
+- Each row's control id is an encoded form of your mod id and `id` (starting with `lece_menu_`), so rows from different mods never clash; don't depend on its exact shape. `id` is case-sensitive, trimmed and at most 64 characters (a longer one throws `ArgumentOutOfRangeException`). Registering the same `id` twice in one mod throws `InvalidOperationException`. Unloading the mod removes its rows.
+
 ---
 
 ## 5. Queued HUD Toasts (`IToastService`)

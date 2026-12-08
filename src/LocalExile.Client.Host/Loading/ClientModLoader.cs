@@ -3408,6 +3408,14 @@ internal sealed class ScopedGameServices : IGameServices
             return attachment;
         }
 
+        public IHudMenuEntry RegisterHudMenuEntry(string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null)
+        {
+            ArgumentNullException.ThrowIfNull(onClick);
+            IHudMenuEntry entry = inner.RegisterHudMenuEntryForMod(modId, id, label, sprite, () => loader.ExecuteFaultIsolated(modId, onClick), hoverSprite, pressedSprite);
+            track(entry);
+            return entry;
+        }
+
         public ILeagueModeRegistration RegisterLeagueCardMode(LeagueModeCheckboxOptions options, Action<string, bool>? onChanged = null)
         {
             Action<string, bool>? wrapped = onChanged is null
