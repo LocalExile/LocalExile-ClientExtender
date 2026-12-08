@@ -144,6 +144,7 @@ EXPORTS
     nm_ui_listbox_subscribe_changed
     nm_tooltip_set_item_augment_callback
     nm_tooltip_add_item_section
+    nm_tooltip_invalidate_hovered
     nm_affinity_set_router_callback
     nm_geal_register_builtin
     nm_geal_unregister_builtin

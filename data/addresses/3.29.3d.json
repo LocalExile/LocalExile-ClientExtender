@@ -11741,6 +11741,123 @@
       "status": "static_verified",
       "notes": "WeaponStatic* (+0x18 weapon range)",
       "source": "LECE 1.6.0 RE Batch 1 (3.29.3d Game.exe static verification)"
+    },
+    {
+      "name": "ui.manager.active_tooltip_owner",
+      "struct": "UIManager",
+      "offset": "0x270",
+      "type": "UI::Control*",
+      "status": "static_verified",
+      "notes": "Control currently owning the visible tooltip popup (updated by Control::ShowTooltip 0x1418b2280).",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.control.tooltips_begin",
+      "struct": "Control",
+      "offset": "0x1f8",
+      "type": "TooltipEntry*",
+      "status": "static_verified",
+      "notes": "Begin pointer of std::vector<TooltipEntry> (24-byte entries, [entry+0x00] = Control* tooltip).",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.control.tooltips_end",
+      "struct": "Control",
+      "offset": "0x200",
+      "type": "TooltipEntry*",
+      "status": "static_verified",
+      "notes": "End pointer of std::vector<TooltipEntry> attached to Control.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "items.item_view.hover_container",
+      "struct": "InventoryItemView",
+      "offset": "0x4f8",
+      "type": "ItemHoverContainer*",
+      "status": "static_verified",
+      "notes": "ItemHoverContainer* (tag 0x44DF) attached to InventoryItemView holding primary and comparison ItemPopups.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "items.inv_mgr.entries_begin",
+      "struct": "InventoryManager",
+      "offset": "0x168",
+      "type": "InventoryEntry*",
+      "status": "static_verified",
+      "notes": "Begin pointer of sorted std::vector<InventoryEntry> (24B: +0x00 uint32_t inv_id, +0x08 Inventory*, +0x10 ctrl).",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "items.inv_mgr.entries_end",
+      "struct": "InventoryManager",
+      "offset": "0x170",
+      "type": "InventoryEntry*",
+      "status": "static_verified",
+      "notes": "End pointer of sorted std::vector<InventoryEntry> on InventoryManager.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.item_hover.inventory",
+      "struct": "BaseItemHover",
+      "offset": "0x2e0",
+      "type": "Inventory*",
+      "status": "static_verified",
+      "notes": "HoverOptions+0x18 Inventory* copied from InventoryItemView+0x670 (0x141707102); nullptr for ground/chat items.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.item_hover.is_dirty",
+      "struct": "BaseItemHover",
+      "offset": "0x384",
+      "type": "uint8_t",
+      "status": "static_verified",
+      "notes": "Dirty flag checked by BaseItemHover::vtable[32] (0x1416b91b0); setting to 1 triggers RebuildTooltip + ItemPopup::Rebuild next tick.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.item_hover.copy_text",
+      "struct": "BaseItemHover",
+      "offset": "0x398",
+      "type": "std::wstring",
+      "status": "static_verified",
+      "notes": "Cached Ctrl+C clipboard text destroyed by BaseItemHover::Invalidate (0x1416b9160) when copy_text_valid != 0.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.item_hover.copy_text_valid",
+      "struct": "BaseItemHover",
+      "offset": "0x3c0",
+      "type": "uint8_t",
+      "status": "static_verified",
+      "notes": "Non-zero when copy_text (+0x398) holds an initialized cached clipboard string.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.item_hover_container.primary_popup",
+      "struct": "ItemHoverContainer",
+      "offset": "0x2b8",
+      "type": "BaseItemHover*",
+      "status": "static_verified",
+      "notes": "Primary ItemPopup* / DivinationCardPopup* owned by ItemHoverContainer.",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.item_desc.frame_style",
+      "struct": "ItemDescription",
+      "offset": "0x90",
+      "type": "uint32_t",
+      "status": "static_verified",
+      "notes": "Frame/rarity style index passed as arg0 to ui.item_popup_create_separator (0x1416cb850, Data/ItemFrameType.dat).",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
+    },
+    {
+      "name": "ui.item_desc.is_compact",
+      "struct": "ItemDescription",
+      "offset": "0xf14",
+      "type": "uint8_t",
+      "status": "static_verified",
+      "notes": "Compact/mini popup flag passed as arg1 to ui.item_popup_create_separator (0x1416cb850).",
+      "source": "LECE 1.6.1 Tooltip RE (3.29.3d PathOfExileSteam.exe static verification)"
     }
   ],
   "constants": {

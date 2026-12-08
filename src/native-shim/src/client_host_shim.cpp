@@ -1613,6 +1613,12 @@ NM_API nm_status_t NM_CALL nm_tooltip_add_item_section(
     return state().phase4.tooltip_add_item_section(popup_control, text_utf8, rgba, add_separator);
 }
 
+NM_API nm_status_t NM_CALL nm_tooltip_invalidate_hovered(uint32_t* out_invalidated_count) {
+    if (out_invalidated_count) *out_invalidated_count = 0u;
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.tooltip_invalidate_hovered(out_invalidated_count);
+}
+
 NM_API nm_status_t NM_CALL nm_affinity_set_router_callback(
     nm_affinity_route_callback_t cb,
     void*                        user_data) {

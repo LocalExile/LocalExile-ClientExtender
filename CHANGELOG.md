@@ -4,6 +4,24 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-08
+
+### Added
+- **Forced Hovered Tooltip Rebuild (`ITooltipService.InvalidateHoveredItemTooltip()`):**
+  - Added binary-compatible default interface method `bool ITooltipService.InvalidateHoveredItemTooltip()` (plus `INativeBridge`, `TooltipService`, `TrackedTooltipService`, `NativeShimBridge`, and `SimulatedNativeBridge`) backed by plain `.def` export `nm_tooltip_invalidate_hovered(uint32_t* out_invalidated_count)` (preserving C ABI `0.9.0` `1800 B` / `224` slots; `248` exports).
+  - Walks `UIManager+0x270` (`active_tooltip_owner`) and `UIManager+0x230` (`hovered` ancestor chain's `InventoryItemView+0x4f8` `ItemHoverContainer`) to mark all active primary and comparison `ItemPopup`s dirty (`+0x384 = 1`) and clear cached `copy_text` (`+0x398/+0x3c0`) so PoE rebuilds them on the next UI tick when async server data arrives. Safe from any thread (marshals to the game thread when called off-thread).
+- **Address Library (`528` symbols / `553` offsets / `18` constants):**
+  - Added 13 verified tooltip, `UIManager`, `Control`, `InventoryManager`, `ItemHoverContainer`, and `ItemDescription` struct offsets across `3.29.3d.json`, `3.29.3c.json`, and `3.29.3c-328126.json`.
+
+### Fixed
+- **Normal (white) maps & mod-less items never triggering `ITooltipService.RegisterItemTooltipAugmenter`:**
+  - Switched Phase 4's stock tooltip hook from `ui.item_popup_build_sections` (`0x16c5740`, which PoE skips whenever `ItemDescription+0x118` has no displayed mod sections) to **`ui.item_popup_rebuild`** (`0x16bda90`, `NM_HOOK_PHASE_POST`), firing reliably across all item rarities (Normal, Magic, Rare, Unique) on initial hover and on rebuilds.
+  - Updated `tooltip_add_item_section` to pass the active item's `(frame_style, is_compact)` (`ItemDescription +0x90/+0xf14`) to `ui.item_popup_create_separator`, avoid orphan top or consecutive `0x3621` separators, restore stock `{10, 10, 10, 10}` body padding via `Layout::SetPadding` when appending to an empty `body_container`, and invoke `ui.layout_update` on both `body` and `popup`.
+- **`ItemTooltipContext.Item` always reporting `InventoryId = 0`, `ItemId = 0`, and `GridX = 0, GridY = 0`:**
+  - Implemented 3-pass inventory identity resolution in `Phase4Services::resolve_item_inventory_identity_raw`: (1) fast path via `ItemPopup+0x2e0` (`Inventory*`) + `InstanceClient` `InventoryManager` vector lookup; (2) full personal/guild/trade `InventoryManager` scan fallback; (3) `UIManager` `active_tooltip_owner`/`hovered` `InventoryItemView` enrichment (`ControlHandle`) & fallback. Works even immediately after currency application while the cursor still holds currency; ground/chat items cleanly report `InventoryId = 0, ItemId = 0, GridX = -1, GridY = -1`.
+- **`TooltipLine.Color` ignored on stock item tooltips when `RgbaColor == 0`:**
+  - `NativeShimBridge.OnNativeTooltipAugment` now parses `rgb(...)`, `rgba(...)`, `argb(...)`, `#RRGGBB`, `#RRGGBBAA`, and common `Colours.*` expressions into packed `0xRRGGBBAA` when `RgbaColor == 0`.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

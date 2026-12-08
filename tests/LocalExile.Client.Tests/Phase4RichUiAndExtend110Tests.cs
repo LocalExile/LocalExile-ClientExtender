@@ -44,8 +44,8 @@ public sealed class Phase4RichUiAndExtend110Tests
     [Fact]
     public void Sdk110Versioning_PreservesProtocol1AndBackwardCompatibility()
     {
-        Assert.Equal("1.6.0", SdkVersion.Current);
-        Assert.Equal(new Version(1, 6, 0), SdkVersion.Parsed);
+        Assert.Equal("1.6.1", SdkVersion.Current);
+        Assert.Equal(new Version(1, 6, 1), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
         Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal(0xA0, IRulesetRegistry.DefaultHostChannelRulesetId);
@@ -1338,5 +1338,212 @@ public sealed class Phase4RichUiAndExtend110Tests
                     return new StashAffinityRoute(33);
                 });
         }
+    }
+
+    private sealed class InvalidateCapturingMod : IClientMod
+    {
+        public ITooltipService? Tooltips { get; private set; }
+        public void Load(IClientContext context) => Tooltips = context.Game.Tooltips;
+    }
+
+    private static int s_mockInvalidateCalls;
+    private static uint s_mockInvalidateReturnCount;
+    private static NmStatus s_mockInvalidateStatus;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockTooltipInvalidateHovered(uint* outCount)
+    {
+        s_mockInvalidateCalls++;
+        if (outCount is not null)
+        {
+            *outCount = s_mockInvalidateReturnCount;
+        }
+
+        return s_mockInvalidateStatus;
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_TooltipAugment_PreservesInventoryIdentityForNormalMap_AndParsesLineColors()
+    {
+        s_p4TooltipCb = null;
+        s_p4TooltipUd = null;
+        s_p4InjectedTooltipSections.Clear();
+
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+        table.GetHostInfo = &Mock050GetHostInfo;
+        table.TooltipSetItemAugmentCallback = &Mock050TooltipSetCallback;
+        table.TooltipAddItemSection = &Mock050TooltipAddSection;
+
+        using var bridge = new NativeShimBridge((nint)(&table));
+        ItemTooltipContext? captured = null;
+
+        using IDisposable sub = bridge.RegisterItemTooltipBuildCallback(ctx =>
+        {
+            captured = ctx;
+            return
+            [
+                new TooltipSection(
+                [
+                    new TooltipLine("Scarab: Area contains an additional Breach", Color: "rgb(136, 136, 255)"),
+                    new TooltipLine("Hex color", Color: "#FF9933"),
+                    new TooltipLine("Named color", Color: "Colours.Unique"),
+                    new TooltipLine("Argb color", Color: "argb(200, 10, 20, 30)"),
+                    new TooltipLine("Explicit RGBA wins", Color: "rgb(1, 2, 3)", RgbaColor: 0x11223344u),
+                ], PrependSeparator: true),
+            ];
+        });
+
+        NmItemSnapshot snap = CreateNativeItemSnapshot("Metadata/Items/Maps/MapKeyTier16", "Dunes Map");
+        snap.InventoryId = 1u;
+        snap.ItemId = 77u;
+        snap.GridX = 4;
+        snap.GridY = 1;
+        snap.ItemView = (void*)0x5555;
+        snap.ItemClassId = 98u;
+        snap.Rarity = (uint)ItemRarity.Normal;
+
+        s_p4TooltipCb((void*)0xBEEF, &snap, 0, s_p4TooltipUd);
+
+        Assert.NotNull(captured);
+        Assert.Equal((nint)0xBEEF, captured!.PopupHandle);
+        Assert.False(captured.IsAltHeld);
+        Assert.Equal(1u, captured.Item.InventoryId);
+        Assert.Equal(77u, captured.Item.ItemId);
+        Assert.Equal(4, captured.Item.GridX);
+        Assert.Equal(1, captured.Item.GridY);
+        Assert.Equal((nint)0x5555, captured.Item.ControlHandle);
+        Assert.Equal(98u, captured.Item.ItemClassId);
+        Assert.Equal(ItemRarity.Normal, captured.Item.Rarity);
+        Assert.Equal("Metadata/Items/Maps/MapKeyTier16", captured.Item.MetadataPath);
+
+        Assert.Equal(5, s_p4InjectedTooltipSections.Count);
+        Assert.Equal(("Scarab: Area contains an additional Breach", 0x8888FFFFu, 1), s_p4InjectedTooltipSections[0]);
+        Assert.Equal(("Hex color", 0xFF9933FFu, 0), s_p4InjectedTooltipSections[1]);
+        Assert.Equal(("Named color", 0xAF6025FFu, 0), s_p4InjectedTooltipSections[2]);
+        Assert.Equal(("Argb color", 0x0A141EC8u, 0), s_p4InjectedTooltipSections[3]);
+        Assert.Equal(("Explicit RGBA wins", 0x11223344u, 0), s_p4InjectedTooltipSections[4]);
+    }
+
+    [Fact]
+    public async Task TooltipService_InvalidateHoveredItemTooltip_RebuildsSimulatedNormalMap_AndRespectsModUnload()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        var scarabMods = new Dictionary<(uint InvId, uint ItemId), string>();
+        using IDisposable aug = host.Tooltips.RegisterItemTooltipAugmenter(ctx =>
+        {
+            if (ctx.Item.ItemClassId == 98u &&
+                scarabMods.TryGetValue((ctx.Item.InventoryId, ctx.Item.ItemId), out string? text))
+            {
+                return [TooltipSection.SingleLine(text, color: "rgb(136, 136, 255)")];
+            }
+
+            return [];
+        });
+
+        // Nothing hovered -> returns false and does not rebuild.
+        Assert.False(host.Tooltips.InvalidateHoveredItemTooltip());
+        Assert.Equal(0, bridge.HoveredTooltipInvalidationCount);
+
+        // Hover a Normal (white) T16 map with populated inventory identity.
+        bridge.SimulatedHoveredItem = new HoveredItemInfo(
+            EntityHandle: (nint)0x5000,
+            ControlHandle: (nint)0x4000,
+            ItemId: 42u,
+            InventoryId: 1u,
+            GridX: 3,
+            GridY: 2,
+            Width: 1,
+            Height: 1,
+            MetadataPath: "Metadata/Items/Maps/MapKeyTier16",
+            BaseName: "Dunes Map",
+            StackSize: 1u,
+            MaxStackSize: 1u,
+            Rarity: ItemRarity.Normal,
+            IsIdentified: true,
+            IsCorrupted: false,
+            ItemLevel: 83,
+            ItemClassId: 98u);
+
+        // Before server data arrives: invalidation rebuilds cleanly with no scarab lines yet.
+        Assert.True(host.Tooltips.InvalidateHoveredItemTooltip());
+        Assert.Equal(1, bridge.HoveredTooltipInvalidationCount);
+        Assert.NotNull(bridge.LastInvalidatedTooltipSections);
+        Assert.Empty(bridge.LastInvalidatedTooltipSections!);
+
+        // Server packet arrives with scarab effect -> invalidate triggers immediate rebuild with the new line.
+        scarabMods[(1u, 42u)] = "Area contains an additional Breach";
+        Assert.True(host.Tooltips.InvalidateHoveredItemTooltip());
+        Assert.Equal(2, bridge.HoveredTooltipInvalidationCount);
+        TooltipSection rebuilt = Assert.Single(bridge.LastInvalidatedTooltipSections!);
+        Assert.Equal("Area contains an additional Breach", Assert.Single(rebuilt.Lines).Text);
+
+        // Verify TrackedTooltipService forwards while loaded and returns false after mod unload.
+        var mod = new InvalidateCapturingMod();
+        host.Loader.LoadInProcessMod(new ClientModManifest("test.invalidate", "Invalidate Test", "1.6.0"), mod);
+        Assert.NotNull(mod.Tooltips);
+        Assert.True(mod.Tooltips!.InvalidateHoveredItemTooltip());
+        Assert.Equal(3, bridge.HoveredTooltipInvalidationCount);
+
+        ModUnloadResult unload = await host.Loader.UnloadModAsync("test.invalidate");
+        Assert.True(unload.WasLoaded);
+        Assert.False(mod.Tooltips.InvalidateHoveredItemTooltip());
+        Assert.Equal(3, bridge.HoveredTooltipInvalidationCount);
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_InvalidateHoveredItemTooltip_SyncOnGameThread_AndMarshalsOffThread()
+    {
+        s_p4TooltipCb = null;
+        s_p4TooltipUd = null;
+        s_p4InjectedTooltipSections.Clear();
+        s_mockInvalidateCalls = 0;
+        s_mockInvalidateReturnCount = 0;
+        s_mockInvalidateStatus = NmStatus.Ok;
+
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+        table.GetHostInfo = &Mock050GetHostInfo;
+        table.TooltipSetItemAugmentCallback = &Mock050TooltipSetCallback;
+        table.TooltipAddItemSection = &Mock050TooltipAddSection;
+
+        using var bridge = new NativeShimBridge((nint)(&table));
+
+        // 1. Without export (e.g. older 1.6.0 shim): returns false cleanly.
+        Assert.False(bridge.InvalidateHoveredItemTooltip());
+
+        bridge.TooltipInvalidateHoveredOverride = &MockTooltipInvalidateHovered;
+
+        // 2. Off game thread: does NOT call native export directly; queues to game-thread drain.
+        s_mockInvalidateReturnCount = 1u;
+        Assert.False(bridge.IsOnGameThread);
+        Assert.True(bridge.InvalidateHoveredItemTooltip());
+        Assert.Equal(0, s_mockInvalidateCalls);
+        Assert.Equal(1, bridge.DrainGameThreadQueue());
+        Assert.Equal(1, s_mockInvalidateCalls);
+
+        // 3. On game thread (captured inside native tooltip callback): runs synchronously & returns count > 0.
+        bool syncResultWhenActive = false;
+        bool syncResultWhenEmpty = true;
+        using (IDisposable sub = bridge.RegisterItemTooltipBuildCallback(_ =>
+        {
+            s_mockInvalidateReturnCount = 2u;
+            syncResultWhenActive = bridge.InvalidateHoveredItemTooltip();
+            s_mockInvalidateReturnCount = 0u;
+            syncResultWhenEmpty = bridge.InvalidateHoveredItemTooltip();
+            return [];
+        }))
+        {
+            NmItemSnapshot snap = CreateNativeItemSnapshot("Metadata/Items/Maps/MapKeyTier16", "Dunes Map");
+            s_p4TooltipCb((void*)0x1234, &snap, 0, s_p4TooltipUd);
+        }
+
+        Assert.True(syncResultWhenActive);
+        Assert.False(syncResultWhenEmpty);
+        Assert.Equal(3, s_mockInvalidateCalls);
     }
 }

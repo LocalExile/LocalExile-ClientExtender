@@ -1314,9 +1314,31 @@ void NM_CALL hook_listbox_set_selected_post(nm_hook_context_t* ctx, void* /*ud*/
     fire_ui_int_event_guarded(NM_UI_CTRL_LISTBOX, lb, sel);
 }
 
-void NM_CALL hook_item_popup_build_sections_post(nm_hook_context_t* ctx, void* /*ud*/) {
+struct ActiveTooltipRebuild {
+    void*    popup = nullptr;
+    uint32_t frame_style = 0u;
+    uint8_t  is_compact = 0u;
+};
+
+thread_local ActiveTooltipRebuild g_active_tooltip_rebuild{};
+
+struct ActiveTooltipRebuildScope {
+    ActiveTooltipRebuild prev;
+    ActiveTooltipRebuildScope(void* popup, uint32_t frame_style, uint8_t is_compact) noexcept
+        : prev(g_active_tooltip_rebuild) {
+        g_active_tooltip_rebuild = ActiveTooltipRebuild{popup, frame_style, is_compact};
+    }
+    ~ActiveTooltipRebuildScope() noexcept {
+        g_active_tooltip_rebuild = prev;
+    }
+    ActiveTooltipRebuildScope(const ActiveTooltipRebuildScope&) = delete;
+    ActiveTooltipRebuildScope& operator=(const ActiveTooltipRebuildScope&) = delete;
+};
+
+void NM_CALL hook_item_popup_rebuild_post(nm_hook_context_t* ctx, void* /*ud*/) {
     if (!ctx || !g_has_tooltip_cb.load(std::memory_order_acquire)) return;
     void* popup = reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->args[0]));
+    void* desc  = reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->args[1]));
     if (!popup) return;
 
     const nm_build_id_t bid = g_p4_build_id.load(std::memory_order_acquire);
@@ -1326,14 +1348,52 @@ void NM_CALL hook_item_popup_build_sections_post(nm_hook_context_t* ctx, void* /
         nm_build_id_t      bid;
         uint64_t           base;
         void*              popup;
+        void*              desc;
+        uint32_t           frame_style;
+        uint8_t            is_compact;
         nm_item_snapshot_t snap{};
-    } rctx{bid, base, popup, {}};
+    } rctx{bid, base, popup, desc, 0u, 0u, {}};
+    rctx.snap.grid_x = -1;
+    rctx.snap.grid_y = -1;
 
     auto rfn = [](void* raw) -> int64_t {
         auto* c = static_cast<ReadSnapCtx*>(raw);
+        if (c->desc) {
+            (void)read_mem_p4(c->desc, off_or_p4(c->bid, "ui.item_desc.frame_style", 0x90u), c->frame_style);
+            (void)read_mem_p4(c->desc, off_or_p4(c->bid, "ui.item_desc.is_compact", 0xF14u), c->is_compact);
+        }
         void* item_entity = nullptr;
         if (read_mem_p4(c->popup, off_or_p4(c->bid, "ui.item_hover.entity", 0x370u), item_entity) && item_entity) {
             Phase1Services::populate_item_snapshot_unguarded(c->bid, c->base, item_entity, c->snap);
+
+            void* hint_inv = nullptr;
+            void* ic = nullptr;
+            void* ui_mgr = nullptr;
+            (void)read_mem_p4(c->popup, off_or_p4(c->bid, "ui.item_hover.inventory", 0x2E0u), hint_inv);
+            (void)read_mem_p4(c->popup, off_or_p4(c->bid, "ui.item_hover.instance_client", 0x2B8u), ic);
+            (void)read_mem_p4(c->popup, off_or_p4(c->bid, "ui.control.ui_manager", 0x148u), ui_mgr);
+            if (!ui_mgr) {
+                ui_mgr = Phase1Services::get_active_ui_manager_unguarded(c->bid, c->base);
+            }
+
+            const Phase4Services::TooltipInventoryLayout lay{
+                off_or_p4(c->bid, "items.instance_client.inv_mgr_personal", 0xC890u),
+                off_or_p4(c->bid, "items.instance_client.inv_mgr_guild",    0xCA10u),
+                off_or_p4(c->bid, "items.instance_client.inv_mgr_trade",    0xCB90u),
+                off_or_p4(c->bid, "items.inv_mgr.entries_begin",            0x168u),
+                off_or_p4(c->bid, "items.inv_mgr.entries_end",              0x170u),
+                off_or_p4(c->bid, "items.inventory.slot_map",               0x188u),
+                off_or_p4(c->bid, "ui.manager.hovered",                     0x230u),
+                off_or_p4(c->bid, "ui.manager.active_tooltip_owner",        0x270u),
+                off_or_p4(c->bid, "ui.control.parent",                      0x1E0u),
+                off_or_p4(c->bid, "ui.control.tag",                         0x1D8u),
+                off_or_p4(c->bid, "items.item_view.entity",                 0x420u),
+                off_or_p4(c->bid, "items.item_view.inventory",              0x670u),
+                off_or_p4(c->bid, "items.item_view.item_id",                0x678u),
+                off_or_p4(c->bid, "items.inv_grid.inventory_id",            0x5C0u),
+                sym_addr_p4(c->bid, c->base, "items.vtable_inv_item_view"),
+            };
+            Phase4Services::resolve_item_inventory_identity_raw(item_entity, hint_inv, ic, ui_mgr, lay, c->snap);
         }
         return 0;
     };
@@ -1341,6 +1401,7 @@ void NM_CALL hook_item_popup_build_sections_post(nm_hook_context_t* ctx, void* /
     (void)invoke_guarded(rfn, &rctx, nullptr, &ex);
 
     const int32_t alt_held = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) ? 1 : 0;
+    ActiveTooltipRebuildScope scope(popup, rctx.frame_style, rctx.is_compact);
     fire_tooltip_augment_guarded(popup, &rctx.snap, alt_held);
 }
 
@@ -1836,7 +1897,7 @@ void Phase4Services::install_live_hooks(
     const bool ok_tab    = arm_chain("ui.tab_container_select",             NM_HOOK_PHASE_POST, &hook_tab_container_select_post);
     const bool ok_combo  = arm_chain("ui.combobox_on_selection_changed",    NM_HOOK_PHASE_POST, &hook_combobox_selection_changed_post);
     const bool ok_lb     = arm_chain("ui.control_listbox_set_selected_index", NM_HOOK_PHASE_POST, &hook_listbox_set_selected_post);
-    const bool ok_tip    = arm_chain("ui.item_popup_build_sections",        NM_HOOK_PHASE_POST, &hook_item_popup_build_sections_post);
+    const bool ok_tip    = arm_chain("ui.item_popup_rebuild",               NM_HOOK_PHASE_POST, &hook_item_popup_rebuild_post);
     const bool ok_affbit = arm_chain("items.compute_affinity_bitset",       NM_HOOK_PHASE_POST, &hook_compute_affinity_bitset_post);
     const bool ok_afftgt = arm_chain("ui.stash_get_affinity_targets",       NM_HOOK_PHASE_POST, &hook_stash_get_affinity_targets_post);
     const bool ok_prop   = arm_chain("ui.parser_parse_property",            NM_HOOK_PHASE_PRE,  &hook_parser_parse_property_pre);
@@ -2855,6 +2916,12 @@ nm_status_t Phase4Services::tooltip_add_item_section(
     if (lbl_fac == 0) return NM_ERR_SYMBOL_NOT_FOUND;
 
     const std::string colored_utf8 = format_label_rich_text_color(text_utf8, rgba);
+    uint32_t frame_style = 0u;
+    uint8_t is_compact = 0u;
+    if (g_active_tooltip_rebuild.popup == popup_control) {
+        frame_style = g_active_tooltip_rebuild.frame_style;
+        is_compact = g_active_tooltip_rebuild.is_compact;
+    }
 
     struct Ctx {
         nm_build_id_t bid;
@@ -2865,6 +2932,8 @@ nm_status_t Phase4Services::tooltip_add_item_section(
         uint64_t      layout_fn;
         std::wstring  text_w;
         int32_t       add_sep;
+        uint32_t      frame_style;
+        uint8_t       is_compact;
     } ctx{
         build_id_,
         image_base_,
@@ -2874,17 +2943,53 @@ nm_status_t Phase4Services::tooltip_add_item_section(
         layout_fn,
         utf8_to_wide_p4(colored_utf8.c_str()),
         add_separator,
+        frame_style,
+        is_compact,
     };
 
     auto fn = [](void* raw) -> int64_t {
+        constexpr uint16_t kTagItemPopupSeparator = 0x3621u;
         auto* c = static_cast<Ctx*>(raw);
         void* body = nullptr;
         if (!read_mem_p4(c->popup, off_or_p4(c->bid, "ui.item_popup.body_container", 0x3E8u), body) || !body) {
             body = c->popup;
         }
-        if (c->add_sep != 0 && c->sep_fn != 0) {
+
+        // Inspect existing visible children in body_container so we:
+        //   1. Never emit an orphan top separator on an empty-body Normal item tooltip, nor consecutive separators.
+        //   2. Restore standard 10px body padding when appending the first visible child to an empty body_container
+        //      (ItemPopup::Rebuild sets padding to {0,0,0,0} when body_container has 0 visible children).
+        const size_t begin_off = off_or_p4(c->bid, "ui.control.children_begin", 0xC0u);
+        const size_t end_off   = off_or_p4(c->bid, "ui.control.children_end", 0xC8u);
+        const size_t flags_off = off_or_p4(c->bid, "ui.control.flags", 0x1E8u);
+        const size_t tag_off   = off_or_p4(c->bid, "ui.control.tag", 0x1D8u);
+
+        size_t visible_child_count = 0;
+        bool has_visible_non_sep = false;
+        bool last_visible_is_sep = false;
+        uint8_t* ch_begin = nullptr;
+        uint8_t* ch_end = nullptr;
+        if (read_mem_p4(body, begin_off, ch_begin) && read_mem_p4(body, end_off, ch_end) &&
+            ch_begin && ch_end && ch_end >= ch_begin) {
+            const size_t count = std::min<size_t>(static_cast<size_t>(ch_end - ch_begin) / sizeof(void*), 512u);
+            for (size_t i = 0; i < count; ++i) {
+                void* ch = nullptr;
+                if (!read_mem_p4(ch_begin, i * sizeof(void*), ch) || !ch) continue;
+                uint32_t flags = 0;
+                if (!read_mem_p4(ch, flags_off, flags)) continue;
+                if (((flags >> 11u) & 1u) == 0u) continue;
+                ++visible_child_count;
+                uint16_t tag = 0;
+                (void)read_mem_p4(ch, tag_off, tag);
+                const bool is_sep = (tag == kTagItemPopupSeparator);
+                if (!is_sep) has_visible_non_sep = true;
+                last_visible_is_sep = is_sep;
+            }
+        }
+
+        if (c->add_sep != 0 && c->sep_fn != 0 && has_visible_non_sep && !last_visible_is_sep) {
             using CreateSepFn = void*(NM_CALL*)(uint32_t, uint8_t);
-            void* sep = reinterpret_cast<CreateSepFn>(static_cast<uintptr_t>(c->sep_fn))(0u, 0u);
+            void* sep = reinterpret_cast<CreateSepFn>(static_cast<uintptr_t>(c->sep_fn))(c->frame_style, c->is_compact);
             if (sep) attach_child_unguarded(c->bid, c->base, body, sep);
         }
         using Factory0Fn = void*(NM_CALL*)(void*);
@@ -2904,11 +3009,24 @@ nm_status_t Phase4Services::tooltip_add_item_section(
         }
         attach_child_unguarded(c->bid, c->base, body, lbl);
 
+        const size_t layout_off = off_or_p4(c->bid, "ui.control.layout", 0x220u);
+        if (visible_child_count == 0 && body != c->popup) {
+            void* body_layout = static_cast<uint8_t*>(body) + layout_off;
+            void** lvt = nullptr;
+            if (read_mem_p4(body_layout, 0, lvt) && lvt && ptr_readable_p4(lvt, 12 * sizeof(void*)) && lvt[11]) {
+                alignas(16) const float pad10[4] = {10.0f, 10.0f, 10.0f, 10.0f};
+                using SetPaddingFn = void(NM_CALL*)(void*, const float*);
+                reinterpret_cast<SetPaddingFn>(lvt[11])(body_layout, pad10);
+            }
+        }
+
         if (c->layout_fn != 0) {
-            const size_t layout_off = off_or_p4(c->bid, "ui.control.layout", 0x220u);
             using LayoutUpdFn = void(NM_CALL*)(void*);
-            reinterpret_cast<LayoutUpdFn>(static_cast<uintptr_t>(c->layout_fn))(
-                static_cast<uint8_t*>(body) + layout_off);
+            auto layout_upd = reinterpret_cast<LayoutUpdFn>(static_cast<uintptr_t>(c->layout_fn));
+            layout_upd(static_cast<uint8_t*>(body) + layout_off);
+            if (body != c->popup) {
+                layout_upd(static_cast<uint8_t*>(c->popup) + layout_off);
+            }
         }
         return 0;
     };
@@ -2920,6 +3038,68 @@ nm_status_t Phase4Services::tooltip_add_item_section(
 #else
     (void)rgba;
     (void)add_separator;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::tooltip_invalidate_hovered(uint32_t* out_invalidated_count) const {
+    if (out_invalidated_count) *out_invalidated_count = 0u;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const uint64_t vt_item_popup = sym_addr_p4(build_id_, image_base_, "ui.vtable_item_popup");
+    if (vt_item_popup == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint64_t      vt_item_popup;
+        uint32_t      invalidated;
+    } ctx{build_id_, image_base_, vt_item_popup, 0u};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        void* ui_mgr = Phase1Services::get_active_ui_manager_unguarded(c->bid, c->base);
+        if (!ui_mgr) return 0;
+
+        const TooltipInvalidateLayout lay{
+            off_or_p4(c->bid, "ui.manager.hovered",                     0x230u),
+            off_or_p4(c->bid, "ui.manager.active_tooltip_owner",        0x270u),
+            off_or_p4(c->bid, "ui.control.children_begin",              0xC0u),
+            off_or_p4(c->bid, "ui.control.children_end",                0xC8u),
+            off_or_p4(c->bid, "ui.control.tag",                         0x1D8u),
+            off_or_p4(c->bid, "ui.control.parent",                      0x1E0u),
+            off_or_p4(c->bid, "ui.control.tooltips_begin",              0x1F8u),
+            off_or_p4(c->bid, "ui.control.tooltips_end",                0x200u),
+            off_or_p4(c->bid, "items.item_view.hover_container",        0x4F8u),
+            off_or_p4(c->bid, "ui.item_hover_container.primary_popup",  0x2B8u),
+            off_or_p4(c->bid, "ui.item_hover.is_dirty",                 0x384u),
+            off_or_p4(c->bid, "ui.item_hover.copy_text",                0x398u),
+            off_or_p4(c->bid, "ui.item_hover.copy_text_valid",          0x3C0u),
+            c->vt_item_popup,
+            sym_addr_p4(c->bid, c->base, "items.vtable_inv_item_view"),
+        };
+
+        uint64_t ws_dtor = sym_addr_p4(c->bid, c->base, "runtime.wstring_destroy");
+        auto destroy_cb = [](void* ws_ptr, void* ud) {
+            const uint64_t dtor = *static_cast<const uint64_t*>(ud);
+            if (dtor != 0 && ws_ptr != nullptr) {
+                using DtorFn = void(NM_CALL*)(void*);
+                reinterpret_cast<DtorFn>(static_cast<uintptr_t>(dtor))(ws_ptr);
+            }
+        };
+
+        c->invalidated = Phase4Services::collect_and_invalidate_item_popups_raw(
+            ui_mgr, lay, (ws_dtor != 0) ? destroy_cb : nullptr, &ws_dtor);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (out_invalidated_count) *out_invalidated_count = ctx.invalidated;
+    return NM_OK;
+#else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }
@@ -3825,6 +4005,386 @@ void Phase4Services::split_json_array_elements(const char* args_json_utf8, std::
     while (ea < eb && std::isspace(static_cast<unsigned char>(s[ea]))) ++ea;
     while (eb > ea && std::isspace(static_cast<unsigned char>(s[eb - 1]))) --eb;
     if (ea < eb) out_elements.push_back(s.substr(ea, eb - ea));
+}
+
+void Phase4Services::resolve_item_inventory_identity_raw(
+    void*                         item_entity,
+    void*                         hint_inventory,
+    void*                         instance_client,
+    void*                         ui_manager,
+    const TooltipInventoryLayout& layout,
+    nm_item_snapshot_t&           out) noexcept {
+    out.grid_x = -1;
+    out.grid_y = -1;
+    if (!item_entity) return;
+
+    constexpr size_t kInvMgrEntryStride = 24u; // { uint32_t inv_id (+0x00), uint32_t pad (+0x04), Inventory* (+0x08), void* ctrl (+0x10) }
+    constexpr size_t kMaxInvMgrEntries  = 256u;
+    constexpr size_t kMaxSlotMapNodes   = 4096u;
+
+    auto find_entity_in_inventory = [&](const void* inv, uint32_t& out_item_id, int32_t& out_gx, int32_t& out_gy) -> bool {
+        if (!inv) return false;
+        void* head = nullptr;
+        uint64_t map_size = 0;
+        if (!read_mem_p4(inv, layout.inv_slot_map_off, head) ||
+            !read_mem_p4(inv, layout.inv_slot_map_off + 0x08u, map_size) ||
+            !head || map_size == 0 || map_size > kMaxSlotMapNodes) {
+            return false;
+        }
+        void* root = nullptr;
+        if (!read_mem_p4(head, 0x08u, root) || !root || root == head) return false;
+
+        void* stack[64];
+        size_t top = 0;
+        void* cur = root;
+        size_t visited = 0;
+        while ((cur != nullptr && cur != head) || top > 0) {
+            while (cur != nullptr && cur != head && top < 64u) {
+                uint8_t is_nil = 1;
+                if (!read_mem_p4(cur, 0x19u, is_nil) || is_nil != 0) break;
+                stack[top++] = cur;
+                void* left = nullptr;
+                if (!read_mem_p4(cur, 0x00u, left)) break;
+                cur = left;
+            }
+            if (top == 0 || ++visited > kMaxSlotMapNodes) break;
+            void* node = stack[--top];
+            uint32_t key_item_id = 0;
+            void* slot = nullptr;
+            if (read_mem_p4(node, 0x20u, key_item_id) && read_mem_p4(node, 0x28u, slot) && slot) {
+                void* slot_ent = nullptr;
+                if (read_mem_p4(slot, 0x00u, slot_ent) && slot_ent == item_entity) {
+                    int32_t gx = -1;
+                    int32_t gy = -1;
+                    (void)read_mem_p4(slot, 0x08u, gx);
+                    (void)read_mem_p4(slot, 0x0Cu, gy);
+                    out_item_id = key_item_id;
+                    out_gx = gx;
+                    out_gy = gy;
+                    return true;
+                }
+            }
+            void* right = nullptr;
+            cur = read_mem_p4(node, 0x10u, right) ? right : nullptr;
+        }
+        return false;
+    };
+
+    const size_t mgr_offsets[3] = {
+        layout.inv_mgr_personal_off,
+        layout.inv_mgr_guild_off,
+        layout.inv_mgr_trade_off,
+    };
+
+    auto find_inv_id_for_ptr = [&](const void* target_inv, uint32_t& out_inv_id) -> bool {
+        if (!instance_client || !target_inv) return false;
+        for (size_t m = 0; m < 3u; ++m) {
+            const auto* mgr = static_cast<const uint8_t*>(instance_client) + mgr_offsets[m];
+            uint8_t* begin = nullptr;
+            uint8_t* end = nullptr;
+            if (!read_mem_p4(mgr, layout.inv_mgr_entries_begin, begin) ||
+                !read_mem_p4(mgr, layout.inv_mgr_entries_end, end) ||
+                !begin || !end || end < begin) {
+                continue;
+            }
+            const size_t count = std::min<size_t>(
+                static_cast<size_t>(end - begin) / kInvMgrEntryStride, kMaxInvMgrEntries);
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t* entry = begin + i * kInvMgrEntryStride;
+                void* inv_ptr = nullptr;
+                if (read_mem_p4(entry, 0x08u, inv_ptr) && inv_ptr == target_inv) {
+                    uint32_t inv_id = 0;
+                    if (read_mem_p4(entry, 0x00u, inv_id) && inv_id != 0) {
+                        out_inv_id = inv_id;
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
+    // Pass 1 (Fast path): ItemPopup's HoverOptions+0x18 Inventory* directly + InventoryManager reverse lookup.
+    if (hint_inventory) {
+        uint32_t item_id = 0;
+        int32_t gx = -1;
+        int32_t gy = -1;
+        if (find_entity_in_inventory(hint_inventory, item_id, gx, gy)) {
+            out.item_id = item_id;
+            out.grid_x = gx;
+            out.grid_y = gy;
+        }
+        uint32_t inv_id = 0;
+        if (find_inv_id_for_ptr(hint_inventory, inv_id)) {
+            out.inventory_id = inv_id;
+        }
+    }
+
+    // Pass 2 (Full InventoryManager scan fallback across personal, guild, and trade inventories).
+    if ((out.item_id == 0 || out.inventory_id == 0) && instance_client) {
+        bool resolved = false;
+        for (size_t m = 0; m < 3u && !resolved; ++m) {
+            const auto* mgr = static_cast<const uint8_t*>(instance_client) + mgr_offsets[m];
+            uint8_t* begin = nullptr;
+            uint8_t* end = nullptr;
+            if (!read_mem_p4(mgr, layout.inv_mgr_entries_begin, begin) ||
+                !read_mem_p4(mgr, layout.inv_mgr_entries_end, end) ||
+                !begin || !end || end < begin) {
+                continue;
+            }
+            const size_t count = std::min<size_t>(
+                static_cast<size_t>(end - begin) / kInvMgrEntryStride, kMaxInvMgrEntries);
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t* entry = begin + i * kInvMgrEntryStride;
+                void* inv_ptr = nullptr;
+                uint32_t inv_id = 0;
+                if (!read_mem_p4(entry, 0x08u, inv_ptr) || !inv_ptr) continue;
+                if (!read_mem_p4(entry, 0x00u, inv_id)) continue;
+                if (inv_ptr == hint_inventory && out.item_id != 0) {
+                    if (out.inventory_id == 0 && inv_id != 0) out.inventory_id = inv_id;
+                    continue;
+                }
+                uint32_t found_item_id = 0;
+                int32_t gx = -1;
+                int32_t gy = -1;
+                if (find_entity_in_inventory(inv_ptr, found_item_id, gx, gy)) {
+                    if (inv_id != 0) out.inventory_id = inv_id;
+                    out.item_id = found_item_id;
+                    out.grid_x = gx;
+                    out.grid_y = gy;
+                    resolved = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Pass 3 (InventoryItemView enrichment & final fallback via UIManager active_tooltip_owner / hovered).
+    if (ui_manager) {
+        void* starts[2] = {nullptr, nullptr};
+        (void)read_mem_p4(ui_manager, layout.uimgr_tooltip_owner_off, starts[0]);
+        (void)read_mem_p4(ui_manager, layout.uimgr_hovered_off, starts[1]);
+
+        for (size_t s = 0; s < 2u; ++s) {
+            void* cur = starts[s];
+            if (!cur || (s == 1u && cur == starts[0])) continue;
+            for (int hop = 0; hop < 16 && cur != nullptr; ++hop) {
+                uint16_t tag = 0;
+                uint64_t vt = 0;
+                const bool is_view =
+                    (read_mem_p4(cur, layout.ctrl_tag_off, tag) && tag == NM_TAG_INV_ITEM_VIEW) ||
+                    (layout.vt_inv_item_view != 0 && read_mem_p4(cur, 0, vt) && vt == layout.vt_inv_item_view);
+                if (is_view) {
+                    void* view_ent = nullptr;
+                    if (read_mem_p4(cur, layout.item_view_entity_off, view_ent) && view_ent == item_entity) {
+                        out.item_view = cur;
+                        if (out.item_id == 0) {
+                            uint32_t vid = 0;
+                            if (read_mem_p4(cur, layout.item_view_item_id_off, vid) && vid != 0) {
+                                out.item_id = vid;
+                            }
+                        }
+                        if (out.inventory_id == 0) {
+                            void* grid = nullptr;
+                            uint32_t gid = 0;
+                            if (read_mem_p4(cur, layout.ctrl_parent_off, grid) && grid &&
+                                read_mem_p4(grid, layout.inv_grid_inv_id_off, gid) && gid != 0) {
+                                out.inventory_id = gid;
+                            }
+                        }
+                        if (out.grid_x < 0 && out.grid_y < 0 && layout.item_view_inventory_off != 0) {
+                            void* view_inv = nullptr;
+                            if (read_mem_p4(cur, layout.item_view_inventory_off, view_inv) &&
+                                view_inv && view_inv != hint_inventory) {
+                                uint32_t found_id = 0;
+                                int32_t gx = -1;
+                                int32_t gy = -1;
+                                if (find_entity_in_inventory(view_inv, found_id, gx, gy)) {
+                                    if (out.item_id == 0) out.item_id = found_id;
+                                    out.grid_x = gx;
+                                    out.grid_y = gy;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
+                void* next = nullptr;
+                if (!read_mem_p4(cur, layout.ctrl_parent_off, next)) break;
+                cur = next;
+            }
+        }
+    }
+}
+
+uint32_t Phase4Services::collect_and_invalidate_item_popups_raw(
+    void*                          ui_manager,
+    const TooltipInvalidateLayout& layout,
+    WStringDestroyCallback         destroy_ws_cb,
+    void*                          destroy_ws_ud) noexcept {
+    if (!ui_manager || layout.vt_item_popup == 0) return 0u;
+
+    constexpr size_t   kMaxPopups             = 16u;
+    constexpr size_t   kMaxVisited            = 64u;
+    constexpr uint8_t  kMaxSubtreeDepth       = 6u;
+    constexpr size_t   kTooltipEntryStride    = 24u;
+    constexpr uint16_t kTagItemHoverContainer = 0x44DFu;
+
+    void* popups[kMaxPopups] = {};
+    size_t popup_count = 0;
+
+    void* visited[kMaxVisited] = {};
+    size_t visited_count = 0;
+
+    auto was_visited = [&](void* p) -> bool {
+        for (size_t i = 0; i < visited_count; ++i) {
+            if (visited[i] == p) return true;
+        }
+        return false;
+    };
+
+    auto add_popup_if_match = [&](void* ctrl) {
+        if (!ctrl || popup_count >= kMaxPopups) return;
+        uint64_t vt = 0;
+        if (!read_mem_p4(ctrl, 0, vt) || vt != layout.vt_item_popup) return;
+        for (size_t i = 0; i < popup_count; ++i) {
+            if (popups[i] == ctrl) return;
+        }
+        popups[popup_count++] = ctrl;
+    };
+
+    auto scan_subtree = [&](void* root) {
+        if (!root) return;
+        struct Frame {
+            void*   node;
+            uint8_t depth;
+        };
+        Frame stk[kMaxVisited];
+        size_t sp = 0;
+        stk[sp++] = Frame{root, 0u};
+
+        while (sp > 0) {
+            const Frame f = stk[--sp];
+            void* node = f.node;
+            if (!node || was_visited(node)) continue;
+            if (visited_count >= kMaxVisited) break;
+            visited[visited_count++] = node;
+
+            add_popup_if_match(node);
+
+            uint16_t tag = 0;
+            if (read_mem_p4(node, layout.ctrl_tag_off, tag) && tag == kTagItemHoverContainer) {
+                void* primary = nullptr;
+                if (read_mem_p4(node, layout.hover_cont_primary_off, primary) && primary && sp < kMaxVisited) {
+                    stk[sp++] = Frame{primary, static_cast<uint8_t>(f.depth + 1u)};
+                }
+            }
+
+            if (f.depth >= kMaxSubtreeDepth) continue;
+            uint8_t* ch_begin = nullptr;
+            uint8_t* ch_end = nullptr;
+            if (read_mem_p4(node, layout.ctrl_children_begin_off, ch_begin) &&
+                read_mem_p4(node, layout.ctrl_children_end_off, ch_end) &&
+                ch_begin && ch_end && ch_end >= ch_begin) {
+                const size_t count = std::min<size_t>(
+                    static_cast<size_t>(ch_end - ch_begin) / sizeof(void*), 32u);
+                for (size_t i = 0; i < count && sp < kMaxVisited; ++i) {
+                    void* child = nullptr;
+                    if (read_mem_p4(ch_begin, i * sizeof(void*), child) && child) {
+                        stk[sp++] = Frame{child, static_cast<uint8_t>(f.depth + 1u)};
+                    }
+                }
+            }
+        }
+    };
+
+    auto scan_hover_container = [&](void* hc) {
+        if (!hc) return;
+        void* primary = nullptr;
+        if (read_mem_p4(hc, layout.hover_cont_primary_off, primary) && primary) {
+            scan_subtree(primary);
+        }
+        scan_subtree(hc);
+    };
+
+    auto scan_control_tooltips = [&](void* owner) {
+        if (!owner) return;
+        uint8_t* begin = nullptr;
+        uint8_t* end = nullptr;
+        if (!read_mem_p4(owner, layout.ctrl_tooltips_begin_off, begin) ||
+            !read_mem_p4(owner, layout.ctrl_tooltips_end_off, end) ||
+            !begin || !end || end < begin) {
+            return;
+        }
+        const size_t count = std::min<size_t>(
+            static_cast<size_t>(end - begin) / kTooltipEntryStride, 16u);
+        for (size_t i = 0; i < count; ++i) {
+            void* tip = nullptr;
+            if (read_mem_p4(begin, i * kTooltipEntryStride, tip) && tip) {
+                scan_subtree(tip);
+            }
+        }
+    };
+
+    auto is_inv_item_view = [&](void* ctrl) -> bool {
+        if (!ctrl) return false;
+        uint16_t tag = 0;
+        if (read_mem_p4(ctrl, layout.ctrl_tag_off, tag) && tag == NM_TAG_INV_ITEM_VIEW) return true;
+        if (layout.vt_inv_item_view != 0) {
+            uint64_t vt = 0;
+            if (read_mem_p4(ctrl, 0, vt) && vt == layout.vt_inv_item_view) return true;
+        }
+        return false;
+    };
+
+    // Source 1: UIManager+0x270 active_tooltip_owner (covers inventory, map device, ground, chat, trade, comparison).
+    void* active_owner = nullptr;
+    if (read_mem_p4(ui_manager, layout.uimgr_tooltip_owner_off, active_owner) && active_owner) {
+        scan_control_tooltips(active_owner);
+        scan_subtree(active_owner);
+        if (is_inv_item_view(active_owner)) {
+            void* hc = nullptr;
+            if (read_mem_p4(active_owner, layout.item_view_hover_cont_off, hc) && hc) {
+                scan_hover_container(hc);
+            }
+        }
+    }
+
+    // Source 2: UIManager+0x230 hovered ancestor chain (covers InventoryItemView+0x4f8 hover_container & attached tooltips).
+    void* cur = nullptr;
+    if (read_mem_p4(ui_manager, layout.uimgr_hovered_off, cur) && cur) {
+        for (int hop = 0; hop < 16 && cur != nullptr; ++hop) {
+            scan_control_tooltips(cur);
+            if (is_inv_item_view(cur)) {
+                void* hc = nullptr;
+                if (read_mem_p4(cur, layout.item_view_hover_cont_off, hc) && hc) {
+                    scan_hover_container(hc);
+                }
+            }
+            void* next = nullptr;
+            if (!read_mem_p4(cur, layout.ctrl_parent_off, next)) break;
+            cur = next;
+        }
+    }
+
+    uint32_t invalidated = 0u;
+    for (size_t i = 0; i < popup_count; ++i) {
+        auto* popup_bytes = static_cast<uint8_t*>(popups[i]);
+        if (!ptr_readable_p4(popup_bytes + layout.hover_is_dirty_off, 1u)) continue;
+        popup_bytes[layout.hover_is_dirty_off] = 1u;
+
+        uint8_t copy_valid = 0u;
+        if (read_mem_p4(popup_bytes, layout.hover_copy_valid_off, copy_valid) && copy_valid != 0u) {
+            if (destroy_ws_cb != nullptr) {
+                destroy_ws_cb(popup_bytes + layout.hover_copy_text_off, destroy_ws_ud);
+            }
+            if (ptr_readable_p4(popup_bytes + layout.hover_copy_valid_off, 1u)) {
+                popup_bytes[layout.hover_copy_valid_off] = 0u;
+            }
+        }
+        ++invalidated;
+    }
+    return invalidated;
 }
 
 } // namespace nativemods

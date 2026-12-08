@@ -2606,6 +2606,10 @@ NM_API nm_status_t NM_CALL nm_tooltip_add_item_section(
     const char* text_utf8,
     uint32_t    rgba,
     int32_t     add_separator);
+/* Marks any currently displayed hovered item tooltip(s) (primary & comparison) dirty so PoE rebuilds
+ * them on the next UI tick via BaseItemHover::vtable[32] -> ItemPopup::Rebuild. Export only (not an
+ * ABI table slot so ABI 0.9.0 layout stays unchanged): hosts resolve by name and fall back to false. */
+NM_API nm_status_t NM_CALL nm_tooltip_invalidate_hovered(uint32_t* out_invalidated_count);
 
 NM_API nm_status_t NM_CALL nm_affinity_set_router_callback(
     nm_affinity_route_callback_t cb,

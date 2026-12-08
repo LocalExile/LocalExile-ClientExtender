@@ -165,8 +165,8 @@ public sealed class Phase5AndLeagueGaps120Tests
     [Fact]
     public unsafe void Abi060_StructSizeOffsetsAndAll6Phase5SlotsRoundTripThroughNativeShimBridge()
     {
-        Assert.Equal("1.6.0", SdkVersion.Current);
-        Assert.Equal(new Version(1, 6, 0), SdkVersion.Parsed);
+        Assert.Equal("1.6.1", SdkVersion.Current);
+        Assert.Equal(new Version(1, 6, 1), SdkVersion.Parsed);
         Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal(1800, sizeof(NmAbiTable));
 

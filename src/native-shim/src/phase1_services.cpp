@@ -2244,4 +2244,16 @@ void Phase1Services::populate_item_snapshot_unguarded(
 #endif
 }
 
+void* Phase1Services::get_active_ui_manager_unguarded(
+    nm_build_id_t build_id,
+    uint64_t      image_base) {
+#if defined(_WIN32)
+    return query_active_state_unguarded(build_id, image_base).ui_manager;
+#else
+    (void)build_id;
+    (void)image_base;
+    return nullptr;
+#endif
+}
+
 } // namespace nativemods

@@ -136,8 +136,8 @@
 | [`TooltipLine`](#tooltipline) | `record` | `LocalExile.Client.Sdk.Engine` | Single styled line inside a stock item tooltip augmentation or custom mod tooltip. |
 | [`TooltipSection`](#tooltipsection) | `record` | `LocalExile.Client.Sdk.Engine` | Logical section of lines appended to a stock item tooltip or displayed inside a custom tooltip. |
 | [`TooltipContent`](#tooltipcontent) | `record` | `LocalExile.Client.Sdk.Engine` | Complete custom tooltip payload displayed by `ShowTooltip` or `AttachTooltip`. |
-| [`ItemTooltipContext`](#itemtooltipcontext) | `record` | `LocalExile.Client.Sdk.Engine` | Context passed to registered stock item tooltip augmenters when the client builds an `ItemPopup` (`ui.item_popup_build_sections`), including when the player toggles Alt for Advanced Mod Descriptions. |
-| [`ITooltipService`](#itooltipservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Stock item tooltip augmentation (`ui.item_popup_build_sections`) and NativeMods-owned custom anchored tooltip overlay service (`game.Tooltips`). |
+| [`ItemTooltipContext`](#itemtooltipcontext) | `record` | `LocalExile.Client.Sdk.Engine` | Context passed to registered stock item tooltip augmenters when the client builds or rebuilds an `ItemPopup` (`ui.item_popup_rebuild`), across all item rarities (including Normal items with no mod sections) and whenever the player toggles Alt for Advanced Mod Descriptions or applies currency. |
+| [`ITooltipService`](#itooltipservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Stock item tooltip augmentation (`ui.item_popup_rebuild`) and NativeMods-owned custom anchored tooltip overlay service (`game.Tooltips`). |
 | [`IGealBuiltinRegistry`](#igealbuiltinregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Registers custom GEAL built-in functions callable from `.ot` client scripts. |
 | [`ICustomUiControl`](#icustomuicontrol) | `interface` | `LocalExile.Client.Sdk.Extend` | Contract implemented by custom UI controls registered via `IUiControlRegistry` and instantiated from `.ui` files. |
 | [`IUiControlRegistry`](#iuicontrolregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Registers custom UI control factories usable from `.ui` layouts alongside the client's 47 stock controls. |
@@ -3805,7 +3805,7 @@ public sealed record TooltipContent(string Title, IReadOnlyList<TooltipSection> 
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/TooltipTypes.cs`
 
-Context passed to registered stock item tooltip augmenters when the client builds an `ItemPopup` (`ui.item_popup_build_sections`), including when the player toggles Alt for Advanced Mod Descriptions.
+Context passed to registered stock item tooltip augmenters when the client builds or rebuilds an `ItemPopup` (`ui.item_popup_rebuild`), across all item rarities (including Normal items with no mod sections) and whenever the player toggles Alt for Advanced Mod Descriptions or applies currency.
 
 ```csharp
 public sealed record ItemTooltipContext(HoveredItemInfo Item, bool IsAltHeld, nint PopupHandle = 0, uint FrameStyle = 0, bool IsCompact = false)
@@ -3815,11 +3815,11 @@ public sealed record ItemTooltipContext(HoveredItemInfo Item, bool IsAltHeld, ni
 
 | Parameter | Description |
 |---|---|
-| `HoveredItemInfo Item` | Snapshot of the hovered item whose tooltip is being built. |
+| `HoveredItemInfo Item` | Snapshot of the hovered item whose tooltip is being built (including `InventoryId`, `ItemId`, and grid coordinates for inventory/stash items). |
 | `bool IsAltHeld` | `true` when Alt (Advanced Mod Descriptions) is currently held. |
 | `nint PopupHandle = 0` | Native `ItemPopup*` pointer, or `Zero` when simulated. |
-| `uint FrameStyle = 0` | Native item-popup frame style parameter passed to `BuildSections`. |
-| `bool IsCompact = false` | Whether the popup is building in compact mode. |
+| `uint FrameStyle = 0` | Native item-popup frame style index (`ItemDescription+0x90`). |
+| `bool IsCompact = false` | Whether the popup is building in compact mode (`ItemDescription+0xf14`). |
 
 ---
 
@@ -3827,7 +3827,7 @@ public sealed record ItemTooltipContext(HoveredItemInfo Item, bool IsAltHeld, ni
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/TooltipTypes.cs`
 
-Stock item tooltip augmentation (`ui.item_popup_build_sections`) and NativeMods-owned custom anchored tooltip overlay service (`game.Tooltips`).
+Stock item tooltip augmentation (`ui.item_popup_rebuild`) and NativeMods-owned custom anchored tooltip overlay service (`game.Tooltips`).
 
 ```csharp
 public interface ITooltipService
@@ -3845,11 +3845,12 @@ public interface ITooltipService
 | Method | Summary |
 |---|---|
 | `(float X, float Y) CustomTooltipPosition` | Current screen anchor coordinates of the custom tooltip overlay. |
-| `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, int priority = 0)` | Registers a stock item tooltip augmenter invoked on the game thread whenever `ItemPopup::BuildSections` builds or rebuilds a hovered item tooltip (including Alt-held Advanced Mod Descriptions rebuilds). Returns: Disposable handle that unregisters the augmenter. |
+| `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, int priority = 0)` | Registers a stock item tooltip augmenter invoked on the game thread whenever `ItemPopup::Rebuild` builds or rebuilds a hovered item tooltip (for all item rarities, including Normal items with no mod sections, currency-use updates, and Alt-held Advanced Mod Descriptions rebuilds). Returns: Disposable handle that unregisters the augmenter. |
 | `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, TooltipAugmentMode mode, int priority = 0)` | Registers a stock item tooltip augmenter with an explicit default `TooltipAugmentMode` (`Append`, `Prepend`, or `Replace`) (SDK 1.6.0+). |
 | `void ShowTooltip(TooltipContent content, float screenX, float screenY)` | Displays a custom anchored tooltip at screen coordinates `(screenX, screenY)`. |
 | `void HideTooltip()` | Hides the currently visible custom anchored tooltip overlay. |
 | `IDisposable AttachTooltip(IUiControl control, Func<TooltipContent?> contentProvider)` | Binds a dynamic tooltip provider to `control` so hovering it automatically shows the returned `TooltipContent` and leaving hides it. Returns: Disposable handle that detaches the tooltip binding. |
+| `bool InvalidateHoveredItemTooltip()` | Marks any currently displayed stock item tooltip(s) (primary and comparison) dirty so the client rebuilds them on the next UI tick and re-runs all registered item tooltip augmenters. Safe to call from any thread (marshals to the game thread when called off-thread). Returns: `true` if at least one hovered item tooltip was invalidated (on the game thread) or an invalidation was queued for the next game-thread drain (when called off-thread); otherwise `false`. |
 
 ---
 

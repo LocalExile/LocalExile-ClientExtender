@@ -550,8 +550,14 @@ public interface INativeBridge : IDisposable
 
     // ── Phase 4 (ABI 0.5.0): Stock item tooltip augmentation ───────────────────────────────────
 
-    /// <summary>Registers the host callback invoked on <c>ui.item_popup_build_sections</c> to augment stock item tooltips.</summary>
+    /// <summary>Registers the host callback invoked on <c>ui.item_popup_rebuild</c> to augment stock item tooltips.</summary>
     IDisposable RegisterItemTooltipBuildCallback(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> callback) => NoopDisposable.Instance;
+
+    /// <summary>
+    /// Marks any currently displayed hovered stock item tooltip(s) dirty so PoE rebuilds them on the next tick.
+    /// Safe to call from any thread.
+    /// </summary>
+    bool InvalidateHoveredItemTooltip() => false;
 
     // ── Phase 4 (ABI 0.5.0): Custom stash affinity routing & bitset hooks ──────────────────────
 
@@ -4509,6 +4515,18 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     // ── Phase 4 (ABI 0.5.0): Stock Item Tooltip Augmentation ───────────────────────────────────
 
+    // nm_tooltip_invalidate_hovered is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<uint*, NmStatus> s_tooltipInvalidateHovered = ResolveTooltipInvalidateHovered();
+
+    // Internal test seam allowing unit tests to exercise NativeShimBridge.InvalidateHoveredItemTooltip() deterministically.
+    internal delegate* unmanaged[Cdecl]<uint*, NmStatus> TooltipInvalidateHoveredOverride { get; set; }
+
+    private static delegate* unmanaged[Cdecl]<uint*, NmStatus> ResolveTooltipInvalidateHovered() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_tooltip_invalidate_hovered", out nint export)
+            ? (delegate* unmanaged[Cdecl]<uint*, NmStatus>)export
+            : null;
+
     /// <inheritdoc/>
     public IDisposable RegisterItemTooltipBuildCallback(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> callback)
     {
@@ -4536,6 +4554,46 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                     _table->TooltipSetItemAugmentCallback(null, null);
                     _tooltipNativeHooked = false;
                 }
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public bool InvalidateHoveredItemTooltip()
+    {
+        if (Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<uint*, NmStatus> fn = TooltipInvalidateHoveredOverride is not null
+            ? TooltipInvalidateHoveredOverride
+            : s_tooltipInvalidateHovered;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        if (IsOnGameThread)
+        {
+            uint invalidated = 0;
+            return fn(&invalidated) == NmStatus.Ok && invalidated > 0;
+        }
+
+        return EnqueueGameThread(() =>
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            delegate* unmanaged[Cdecl]<uint*, NmStatus> deferredFn = TooltipInvalidateHoveredOverride is not null
+                ? TooltipInvalidateHoveredOverride
+                : s_tooltipInvalidateHovered;
+            if (deferredFn is not null)
+            {
+                uint invalidated = 0;
+                _ = deferredFn(&invalidated);
             }
         });
     }
@@ -5967,9 +6025,10 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
                         byte[] lineUtf8 = ToNullTerminatedUtf8(line.Text);
                         int addSep = (i == 0 && section.PrependSeparator) ? 1 : 0;
+                        uint rgba = line.RgbaColor != 0 ? line.RgbaColor : TryParseTooltipColorToRgba(line.Color);
                         fixed (byte* pLine = lineUtf8)
                         {
-                            bridge._table->TooltipAddItemSection(popupControl, pLine, line.RgbaColor, addSep);
+                            bridge._table->TooltipAddItemSection(popupControl, pLine, rgba, addSep);
                         }
                     }
                 }
@@ -5977,8 +6036,110 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
         catch
         {
-            // Never let managed exceptions unwind across ItemPopup::BuildSections.
+            // Never let managed exceptions unwind across ItemPopup::Rebuild.
         }
+    }
+
+    internal static uint TryParseTooltipColorToRgba(string? color)
+    {
+        if (string.IsNullOrWhiteSpace(color))
+        {
+            return 0;
+        }
+
+        ReadOnlySpan<char> s = color.AsSpan().Trim();
+        if (s.StartsWith('#'))
+        {
+            ReadOnlySpan<char> hex = s[1..];
+            if (hex.Length == 6 && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb24))
+            {
+                return (rgb24 << 8) | 0xFFu;
+            }
+
+            if (hex.Length == 8 && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgba32))
+            {
+                return rgba32;
+            }
+
+            return 0;
+        }
+
+        if (s.StartsWith("rgb(", StringComparison.OrdinalIgnoreCase) && s.EndsWith(')'))
+        {
+            string[] parts = s[4..^1].ToString().Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length == 3 &&
+                byte.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte r) &&
+                byte.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte g) &&
+                byte.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte b))
+            {
+                return ((uint)r << 24) | ((uint)g << 16) | ((uint)b << 8) | 0xFFu;
+            }
+
+            return 0;
+        }
+
+        if (s.StartsWith("rgba(", StringComparison.OrdinalIgnoreCase) && s.EndsWith(')'))
+        {
+            string[] parts = s[5..^1].ToString().Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length == 4 &&
+                byte.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte r) &&
+                byte.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte g) &&
+                byte.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte b) &&
+                byte.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte a))
+            {
+                return ((uint)r << 24) | ((uint)g << 16) | ((uint)b << 8) | a;
+            }
+
+            return 0;
+        }
+
+        if (s.StartsWith("argb(", StringComparison.OrdinalIgnoreCase) && s.EndsWith(')'))
+        {
+            string[] parts = s[5..^1].ToString().Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length == 4 &&
+                byte.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte a) &&
+                byte.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte r) &&
+                byte.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte g) &&
+                byte.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte b))
+            {
+                return ((uint)r << 24) | ((uint)g << 16) | ((uint)b << 8) | a;
+            }
+
+            return 0;
+        }
+
+        ReadOnlySpan<char> named = s;
+        if (named.StartsWith("Colours.", StringComparison.OrdinalIgnoreCase))
+        {
+            named = named["Colours.".Length..];
+        }
+        else if (named.StartsWith("Colors.", StringComparison.OrdinalIgnoreCase))
+        {
+            named = named["Colors.".Length..];
+        }
+
+        return named.ToString().ToLowerInvariant() switch
+        {
+            "white" => 0xFFFFFFFFu,
+            "normal" => 0xC8C8C8FFu,
+            "magic" => 0x8888FFFFu,
+            "rare" => 0xFFFF77FFu,
+            "unique" => 0xAF6025FFu,
+            "currency" => 0xAA9E82FFu,
+            "gem" => 0x1BA29BFFu,
+            "divination" => 0x0EBCEFFFu,
+            "crafted" => 0xB4B4FFFFu,
+            "enchanted" or "enchant" => 0xB8DAF2FFu,
+            "corrupted" or "red" => 0xD20000FFu,
+            "green" => 0x27C446FFu,
+            "blue" => 0x8888FFFFu,
+            "cyan" => 0x00E5FFFFu,
+            "yellow" => 0xFFFF77FFu,
+            "orange" => 0xFF9933FFu,
+            "gold" => 0xDFCF99FFu,
+            "grey" or "gray" => 0x7F7F7FFFu,
+            _ => 0u,
+        };
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

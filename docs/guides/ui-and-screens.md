@@ -250,16 +250,24 @@ grid.ItemDropped += e => context.Logger.Debug($"Dropped onto ({e.TargetCol},{e.T
 
 ### Stock Item Tooltip Augmentation & Anchored Tooltips (`ITooltipService`)
 
-`context.Game.Tooltips` hooks `ui.item_popup_build_sections` (`0x16c5740`) to append, prepend, or replace (`TooltipAugmentMode.Append | Prepend | Replace` in `1.6.0`) styled lines/separators on stock hovered item tooltips (emitting native `<rgb(r, g, b)>{text}` color markup in `1.6.0`, including Alt-held Advanced Mod Descriptions) and renders NativeMods-owned custom anchored tooltips (`ShowTooltip` / `HideTooltip` / `AttachTooltip` with text wrapping, screen-edge clamping, and background/border/line colors):
+`context.Game.Tooltips` hooks `ui.item_popup_rebuild` (`0x16bda90`, POST) to append, prepend, or replace (`TooltipAugmentMode.Append | Prepend | Replace`) styled lines and rarity-matched separators on stock hovered item tooltips for **all item rarities** — including Normal (white) maps and items whose tooltip body has no stock mod sections, as well as currency-use rebuilds and Alt-held Advanced Mod Descriptions. `ItemTooltipContext.Item` carries the resolved `InventoryId`, `ItemId`, `GridX`, `GridY`, and `ControlHandle` (resolved via `ItemPopup`'s `Inventory*` / `InstanceClient` `InventoryManager`s + `UIManager` fallback, even while the cursor holds currency), and `TooltipLine.Color` expressions (`rgb(...)`, `argb(...)`, `#RRGGBB`, `Colours.*`) automatically fall back to packed RGBA when `RgbaColor == 0`.
+
+When asynchronous mod/server data arrives while a tooltip is already visible, call `context.Game.Tooltips.InvalidateHoveredItemTooltip()` (thread-safe; marshals to the game thread when called off-thread) to mark the active primary/comparison `ItemPopup`(s) dirty so PoE rebuilds them on the next frame. `ITooltipService` also renders NativeMods-owned custom anchored tooltips (`ShowTooltip` / `HideTooltip` / `AttachTooltip` with text wrapping, screen-edge clamping, and background/border/line colors):
 
 ```csharp
 context.TrackDisposable(context.Game.Tooltips.RegisterItemTooltipAugmenter(ctx =>
 {
+    if (ctx.Item.ItemClassId == 98 && _scarabs.TryGetValue((ctx.Item.InventoryId, ctx.Item.ItemId), out string? text))
+        return [TooltipSection.SingleLine(text, color: "rgb(136, 136, 255)")];
+
     if (!ctx.IsAltHeld)
         return [];
 
     return [TooltipSection.SingleLine("[Affix Tags: Life, Resistance] · Tier Summary", rgbaColor: 0x88CCFFFFu)];
 }));
+
+// Force a rebuild after server data updates for a currently hovered item:
+context.Game.Tooltips.InvalidateHoveredItemTooltip();
 
 context.TrackDisposable(context.Game.Tooltips.AttachTooltip(row, () =>
     TooltipContent.FromLines("Gear Vault Route", [new TooltipLine("Ctrl+Click routes Helmets to Tab 12")])));

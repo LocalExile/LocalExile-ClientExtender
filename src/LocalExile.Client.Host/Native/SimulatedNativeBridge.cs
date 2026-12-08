@@ -154,6 +154,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private bool _simulatedTextInputFocused;
     private nint _simulatedHoveredControlHandle;
     private HoveredItemInfo? _simulatedHoveredItem;
+    private int _hoveredTooltipInvalidationCount;
+    private IReadOnlyList<TooltipSection>? _lastInvalidatedTooltipSections;
     private CursorItemInfo? _simulatedCursorItem;
     private uint _simulatedLocalPlayerId;
     private AreaInfo? _simulatedArea;
@@ -3974,7 +3976,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         });
     }
 
-    /// <summary>Simulates native <c>ui.item_popup_build_sections</c> firing on the game thread and returns all augmented sections.</summary>
+    /// <summary>Simulates native <c>ui.item_popup_rebuild</c> firing on the game thread and returns all augmented sections.</summary>
     public IReadOnlyList<TooltipSection> SimulateItemTooltipBuild(HoveredItemInfo item, bool isAltHeld = false, nint popupHandle = 0)
     {
         ArgumentNullException.ThrowIfNull(item);
@@ -3997,6 +3999,42 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
 
         return sections;
+    }
+
+    /// <summary>Number of times <see cref="InvalidateHoveredItemTooltip"/> triggered a simulated rebuild.</summary>
+    public int HoveredTooltipInvalidationCount
+    {
+        get { lock (_gate) { return _hoveredTooltipInvalidationCount; } }
+    }
+
+    /// <summary>Most recent sections produced when <see cref="InvalidateHoveredItemTooltip"/> rebuilt the simulated hovered item.</summary>
+    public IReadOnlyList<TooltipSection>? LastInvalidatedTooltipSections
+    {
+        get { lock (_gate) { return _lastInvalidatedTooltipSections; } }
+    }
+
+    /// <inheritdoc/>
+    public bool InvalidateHoveredItemTooltip()
+    {
+        HoveredItemInfo? hovered;
+        lock (_gate)
+        {
+            hovered = _simulatedHoveredItem;
+            if (hovered is null)
+            {
+                return false;
+            }
+
+            _hoveredTooltipInvalidationCount++;
+        }
+
+        IReadOnlyList<TooltipSection> rebuilt = SimulateItemTooltipBuild(hovered);
+        lock (_gate)
+        {
+            _lastInvalidatedTooltipSections = rebuilt;
+        }
+
+        return true;
     }
 
     /// <inheritdoc/>

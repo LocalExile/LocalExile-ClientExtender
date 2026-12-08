@@ -14,7 +14,7 @@ class HookEngine;
 
 // Phase 4 (ABI 0.5.0) native services:
 //   - Programmatic & Rich UI Controls (Frame/Label/Button/TextBox/CheckBox/Picture/StackLayout/ScrollableFrame/TabContainer/ComboBox/ListBox)
-//   - Stock Item Tooltip Augmentation (ui.item_popup_build_sections post-hook + tooltip_add_item_section)
+//   - Stock Item Tooltip Augmentation (ui.item_popup_rebuild post-hook + tooltip_add_item_section + tooltip_invalidate_hovered)
 //   - Custom Stash Affinity Router (ui.stash_get_affinity_targets & items.compute_affinity_bitset post-hooks)
 //   - Native Extend Registries:
 //       * IGealBuiltinRegistry (hook-free geal.builtin_register_entry + DLL-owned indirection _Func_impl for unload safety)
@@ -59,9 +59,10 @@ public:
     nm_status_t ui_listbox_subscribe_changed(void* ctrl, nm_ui_int_event_callback_t cb, void* user_data, uint64_t* out_sub);
     bool        try_ui_unsubscribe(uint64_t token);
 
-    // Stock Item Tooltip Augmentation (0.5.0)
+    // Stock Item Tooltip Augmentation (0.5.0 + 1.6.1 invalidation)
     nm_status_t tooltip_set_item_augment_callback(nm_tooltip_augment_callback_t cb, void* user_data);
     nm_status_t tooltip_add_item_section(void* popup_control, const char* text_utf8, uint32_t rgba, int32_t add_separator) const;
+    nm_status_t tooltip_invalidate_hovered(uint32_t* out_invalidated_count) const;
 
     // Custom Stash Affinity Router (0.5.0)
     nm_status_t affinity_set_router_callback(nm_affinity_route_callback_t cb, void* user_data);
@@ -145,6 +146,59 @@ public:
         uint64_t          size;
     };
     static bool rb_tree_unlink_node(MsvcRbTreeHeader* tree, MsvcRbNodeHeader* z) noexcept;
+
+    // Cross-platform tooltip inventory identity & hover-popup invalidation helpers (shared by live Win32 hooks & unit tests).
+    struct TooltipInventoryLayout {
+        size_t   inv_mgr_personal_off;
+        size_t   inv_mgr_guild_off;
+        size_t   inv_mgr_trade_off;
+        size_t   inv_mgr_entries_begin;
+        size_t   inv_mgr_entries_end;
+        size_t   inv_slot_map_off;
+        size_t   uimgr_hovered_off;
+        size_t   uimgr_tooltip_owner_off;
+        size_t   ctrl_parent_off;
+        size_t   ctrl_tag_off;
+        size_t   item_view_entity_off;
+        size_t   item_view_inventory_off;
+        size_t   item_view_item_id_off;
+        size_t   inv_grid_inv_id_off;
+        uint64_t vt_inv_item_view;
+    };
+
+    struct TooltipInvalidateLayout {
+        size_t   uimgr_hovered_off;
+        size_t   uimgr_tooltip_owner_off;
+        size_t   ctrl_children_begin_off;
+        size_t   ctrl_children_end_off;
+        size_t   ctrl_tag_off;
+        size_t   ctrl_parent_off;
+        size_t   ctrl_tooltips_begin_off;
+        size_t   ctrl_tooltips_end_off;
+        size_t   item_view_hover_cont_off;
+        size_t   hover_cont_primary_off;
+        size_t   hover_is_dirty_off;
+        size_t   hover_copy_text_off;
+        size_t   hover_copy_valid_off;
+        uint64_t vt_item_popup;
+        uint64_t vt_inv_item_view;
+    };
+
+    using WStringDestroyCallback = void(*)(void* wstring_ptr, void* user_data);
+
+    static void resolve_item_inventory_identity_raw(
+        void*                         item_entity,
+        void*                         hint_inventory,
+        void*                         instance_client,
+        void*                         ui_manager,
+        const TooltipInventoryLayout& layout,
+        nm_item_snapshot_t&           out) noexcept;
+
+    static uint32_t collect_and_invalidate_item_popups_raw(
+        void*                          ui_manager,
+        const TooltipInvalidateLayout& layout,
+        WStringDestroyCallback         destroy_ws_cb,
+        void*                          destroy_ws_ud) noexcept;
 
 private:
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;

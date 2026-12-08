@@ -1423,7 +1423,7 @@ public sealed class ModConfigMenuAndBannerTests
             runtime.TickFrame();
             Assert.Empty(bridge.SentChatLines);
             var greeting = Assert.Single(bridge.LocalChatMessages);
-            Assert.Contains("LECE v1.6.0 Initialized. 2 mod(s) loaded.", greeting.Text, StringComparison.Ordinal);
+            Assert.Contains($"LECE v{SdkVersion.Current} Initialized. 2 mod(s) loaded.", greeting.Text, StringComparison.Ordinal);
 
             runtime.NotifyAreaEntered("1_1_1");
             runtime.TickFrame();

@@ -75,14 +75,15 @@ public sealed record TooltipContent(
 }
 
 /// <summary>
-/// Context passed to registered stock item tooltip augmenters when the client builds an <c>ItemPopup</c>
-/// (<c>ui.item_popup_build_sections</c>), including when the player toggles Alt for Advanced Mod Descriptions.
+/// Context passed to registered stock item tooltip augmenters when the client builds or rebuilds an <c>ItemPopup</c>
+/// (<c>ui.item_popup_rebuild</c>), across all item rarities (including Normal items with no mod sections)
+/// and whenever the player toggles Alt for Advanced Mod Descriptions or applies currency.
 /// </summary>
-/// <param name="Item">Snapshot of the hovered item whose tooltip is being built.</param>
+/// <param name="Item">Snapshot of the hovered item whose tooltip is being built (including <see cref="HoveredItemInfo.InventoryId"/>, <see cref="HoveredItemInfo.ItemId"/>, and grid coordinates for inventory/stash items).</param>
 /// <param name="IsAltHeld"><c>true</c> when Alt (Advanced Mod Descriptions) is currently held.</param>
 /// <param name="PopupHandle">Native <c>ItemPopup*</c> pointer, or <see cref="nint.Zero"/> when simulated.</param>
-/// <param name="FrameStyle">Native item-popup frame style parameter passed to <c>BuildSections</c>.</param>
-/// <param name="IsCompact">Whether the popup is building in compact mode.</param>
+/// <param name="FrameStyle">Native item-popup frame style index (<c>ItemDescription+0x90</c>).</param>
+/// <param name="IsCompact">Whether the popup is building in compact mode (<c>ItemDescription+0xf14</c>).</param>
 public sealed record ItemTooltipContext(
     HoveredItemInfo Item,
     bool IsAltHeld,
@@ -91,7 +92,7 @@ public sealed record ItemTooltipContext(
     bool IsCompact = false);
 
 /// <summary>
-/// Stock item tooltip augmentation (<c>ui.item_popup_build_sections</c>) and NativeMods-owned
+/// Stock item tooltip augmentation (<c>ui.item_popup_rebuild</c>) and NativeMods-owned
 /// custom anchored tooltip overlay service (<c>game.Tooltips</c>).
 /// </summary>
 public interface ITooltipService
@@ -106,8 +107,9 @@ public interface ITooltipService
     (float X, float Y) CustomTooltipPosition { get; }
 
     /// <summary>
-    /// Registers a stock item tooltip augmenter invoked on the game thread whenever <c>ItemPopup::BuildSections</c>
-    /// builds or rebuilds a hovered item tooltip (including Alt-held Advanced Mod Descriptions rebuilds).
+    /// Registers a stock item tooltip augmenter invoked on the game thread whenever <c>ItemPopup::Rebuild</c>
+    /// builds or rebuilds a hovered item tooltip (for all item rarities, including Normal items with no mod
+    /// sections, currency-use updates, and Alt-held Advanced Mod Descriptions rebuilds).
     /// </summary>
     /// <param name="augmenter">Callback returning additional sections to append (or empty/null for no changes).</param>
     /// <param name="priority">Execution priority (lower values run first).</param>
@@ -155,4 +157,15 @@ public interface ITooltipService
     /// <param name="contentProvider">Callback invoked on hover; returning <c>null</c> keeps the tooltip hidden.</param>
     /// <returns>Disposable handle that detaches the tooltip binding.</returns>
     IDisposable AttachTooltip(IUiControl control, Func<TooltipContent?> contentProvider);
+
+    /// <summary>
+    /// Marks any currently displayed stock item tooltip(s) (primary and comparison) dirty so the client
+    /// rebuilds them on the next UI tick and re-runs all registered item tooltip augmenters.
+    /// Safe to call from any thread (marshals to the game thread when called off-thread).
+    /// </summary>
+    /// <returns>
+    /// <c>true</c> if at least one hovered item tooltip was invalidated (on the game thread) or an invalidation
+    /// was queued for the next game-thread drain (when called off-thread); otherwise <c>false</c>.
+    /// </returns>
+    bool InvalidateHoveredItemTooltip() => false;
 }

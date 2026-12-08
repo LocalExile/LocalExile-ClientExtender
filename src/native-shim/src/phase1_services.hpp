@@ -92,6 +92,11 @@ public:
         void*               item_entity,
         nm_item_snapshot_t& out);
 
+    // Shared helper reused by Phase 4 tooltip identity & invalidation (caller must run inside invoke_guarded on Win32).
+    static void* get_active_ui_manager_unguarded(
+        nm_build_id_t build_id,
+        uint64_t      image_base);
+
 private:
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;
     uint64_t                      image_base_ = 0;

@@ -4383,6 +4383,7 @@ int test_phase4_prologues_hookengine_safety() {
         "ui.tab_container_select",
         "ui.combobox_on_selection_changed",
         "ui.control_listbox_set_selected_index",
+        "ui.item_popup_rebuild",
         "ui.item_popup_build_sections",
         "items.compute_affinity_bitset",
         "ui.stash_get_affinity_targets",
@@ -4917,7 +4918,7 @@ int test_phase5_prologues_and_address_table() {
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 540u);
+    CHECK(off_count == 553u);
 
     // Verify all 16 new Phase 5 offsets resolve to exact verified values.
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.stack.size")->offset == 0x18u);
@@ -5525,8 +5526,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
     {
         uint32_t off_count_3d = 0u, off_count_3c = 0u;
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 540u);
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 540u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 553u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 553u);
         struct ExpectedOff {
             const char* name;
             size_t      offset;
@@ -7218,6 +7219,329 @@ int test_read_original_code_under_hooks() {
     return 0;
 }
 
+int test_tooltip_rebuild_identity_and_invalidation() {
+    using nativemods::Phase4Services;
+
+    // 1. Verify ui.item_popup_rebuild & all 13 new tooltip/inventory offsets in 3.29.3d and 3.29.3c.
+    for (nm_build_id_t bid : {NM_BUILD_3_29_3D_328228, NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
+        const auto* rebuild_sym = nativemods::find_symbol(bid, "ui.item_popup_rebuild");
+        CHECK(rebuild_sym != nullptr && rebuild_sym->rva == 0x16bda90ull);
+        CHECK(rebuild_sym->expected_bytes_hex != nullptr && std::strlen(rebuild_sym->expected_bytes_hex) == 32u);
+
+        struct OffExpect {
+            const char* name;
+            size_t      offset;
+        };
+        const OffExpect expected[] = {
+            {"ui.manager.active_tooltip_owner",       0x270u},
+            {"ui.control.tooltips_begin",             0x1F8u},
+            {"ui.control.tooltips_end",               0x200u},
+            {"items.item_view.hover_container",       0x4F8u},
+            {"items.inv_mgr.entries_begin",           0x168u},
+            {"items.inv_mgr.entries_end",             0x170u},
+            {"ui.item_hover.inventory",               0x2E0u},
+            {"ui.item_hover.is_dirty",                0x384u},
+            {"ui.item_hover.copy_text",               0x398u},
+            {"ui.item_hover.copy_text_valid",         0x3C0u},
+            {"ui.item_hover_container.primary_popup", 0x2B8u},
+            {"ui.item_desc.frame_style",              0x090u},
+            {"ui.item_desc.is_compact",               0xF14u},
+        };
+        for (const auto& e : expected) {
+            const auto* o = nativemods::find_offset(bid, e.name);
+            CHECK(o != nullptr && o->offset == e.offset);
+        }
+    }
+
+    // 2. Test resolve_item_inventory_identity_raw across all 3 passes + ground-item case.
+    struct FakeSlot {
+        void*   entity;
+        int32_t grid_x;
+        int32_t grid_y;
+    };
+    struct FakeRbNode {
+        FakeRbNode* left;
+        FakeRbNode* parent;
+        FakeRbNode* right;
+        uint8_t     color;
+        uint8_t     isnil;
+        uint8_t     pad0[6];
+        uint32_t    item_id;
+        uint32_t    pad1;
+        FakeSlot*   slot;
+    };
+    static_assert(offsetof(FakeRbNode, isnil) == 0x19u);
+    static_assert(offsetof(FakeRbNode, item_id) == 0x20u);
+    static_assert(offsetof(FakeRbNode, slot) == 0x28u);
+
+    struct FakeInvEntry {
+        uint32_t inv_id;
+        uint32_t pad;
+        void*    inv_ptr;
+        void*    ctrl;
+    };
+    static_assert(sizeof(FakeInvEntry) == 24u);
+
+    // Build synthetic inventories (personal inv 1, guild inv 70, trade inv 91) with RB-tree slot_map at +0x188.
+    uint8_t map_entity_1[16] = {};
+    uint8_t map_entity_guild[16] = {};
+    uint8_t map_entity_ground[16] = {};
+    uint8_t other_entity[16] = {};
+
+    FakeSlot slot_other{other_entity, 0, 0};
+    FakeSlot slot_map1{map_entity_1, 3, 2};
+    FakeRbNode head_p{nullptr, nullptr, nullptr, 1, 1, {}, 0, 0, nullptr};
+    FakeRbNode node_other{&head_p, nullptr, &head_p, 1, 0, {}, 10u, 0, &slot_other};
+    FakeRbNode node_map1{&node_other, &head_p, &head_p, 1, 0, {}, 42u, 0, &slot_map1};
+    node_other.parent = &node_map1;
+    head_p.parent = &node_map1;
+
+    std::vector<uint8_t> inv_personal(0x200u, 0u);
+    {
+        void* h = &head_p;
+        uint64_t sz = 2u;
+        std::memcpy(inv_personal.data() + 0x188u, &h, sizeof(h));
+        std::memcpy(inv_personal.data() + 0x190u, &sz, sizeof(sz));
+    }
+
+    FakeSlot slot_guild{map_entity_guild, 5, 4};
+    FakeRbNode head_g{nullptr, nullptr, nullptr, 1, 1, {}, 0, 0, nullptr};
+    FakeRbNode node_guild{&head_g, &head_g, &head_g, 1, 0, {}, 99u, 0, &slot_guild};
+    head_g.parent = &node_guild;
+
+    std::vector<uint8_t> inv_guild(0x200u, 0u);
+    {
+        void* h = &head_g;
+        uint64_t sz = 1u;
+        std::memcpy(inv_guild.data() + 0x188u, &h, sizeof(h));
+        std::memcpy(inv_guild.data() + 0x190u, &sz, sizeof(sz));
+    }
+
+    // Synthetic InstanceClient with personal (+0x100), guild (+0x300), trade (+0x500) InventoryManagers.
+    std::vector<uint8_t> fake_ic(0x800u, 0u);
+    FakeInvEntry personal_entries[1] = {{1u, 0u, inv_personal.data(), nullptr}};
+    FakeInvEntry guild_entries[1]    = {{70u, 0u, inv_guild.data(), nullptr}};
+    {
+        uint8_t* pb = reinterpret_cast<uint8_t*>(personal_entries);
+        uint8_t* pe = pb + sizeof(personal_entries);
+        std::memcpy(fake_ic.data() + 0x100u + 0x168u, &pb, sizeof(pb));
+        std::memcpy(fake_ic.data() + 0x100u + 0x170u, &pe, sizeof(pe));
+
+        uint8_t* gb = reinterpret_cast<uint8_t*>(guild_entries);
+        uint8_t* ge = gb + sizeof(guild_entries);
+        std::memcpy(fake_ic.data() + 0x300u + 0x168u, &gb, sizeof(gb));
+        std::memcpy(fake_ic.data() + 0x300u + 0x170u, &ge, sizeof(ge));
+    }
+
+    // Synthetic InventoryGrid + InventoryItemView + child control + UIManager.
+    constexpr uint64_t kFakeVtItemView = 0x143487270ull;
+    std::vector<uint8_t> fake_grid(0x600u, 0u);
+    {
+        uint32_t gid = 1u;
+        std::memcpy(fake_grid.data() + 0x5C0u, &gid, sizeof(gid));
+    }
+    std::vector<uint8_t> fake_view(0x6A0u, 0u);
+    {
+        uint64_t vt = kFakeVtItemView;
+        uint16_t tag = NM_TAG_INV_ITEM_VIEW;
+        void* parent = fake_grid.data();
+        void* ent = map_entity_1;
+        void* inv = inv_personal.data();
+        uint32_t iid = 42u;
+        std::memcpy(fake_view.data() + 0x000u, &vt, sizeof(vt));
+        std::memcpy(fake_view.data() + 0x1D8u, &tag, sizeof(tag));
+        std::memcpy(fake_view.data() + 0x1E0u, &parent, sizeof(parent));
+        std::memcpy(fake_view.data() + 0x420u, &ent, sizeof(ent));
+        std::memcpy(fake_view.data() + 0x670u, &inv, sizeof(inv));
+        std::memcpy(fake_view.data() + 0x678u, &iid, sizeof(iid));
+    }
+    std::vector<uint8_t> fake_child(0x220u, 0u);
+    {
+        void* parent = fake_view.data();
+        std::memcpy(fake_child.data() + 0x1E0u, &parent, sizeof(parent));
+    }
+    std::vector<uint8_t> fake_uimgr(0x300u, 0u);
+    {
+        void* owner = fake_view.data();
+        void* hov = fake_child.data();
+        std::memcpy(fake_uimgr.data() + 0x270u, &owner, sizeof(owner));
+        std::memcpy(fake_uimgr.data() + 0x230u, &hov, sizeof(hov));
+    }
+
+    const Phase4Services::TooltipInventoryLayout inv_lay{
+        0x100u, 0x300u, 0x500u,
+        0x168u, 0x170u,
+        0x188u,
+        0x230u, 0x270u,
+        0x1E0u, 0x1D8u,
+        0x420u, 0x670u, 0x678u,
+        0x5C0u,
+        kFakeVtItemView,
+    };
+
+    // Case A: Pass 1 fast path + UIManager active_tooltip_owner enrichment.
+    {
+        nm_item_snapshot_t snap{};
+        Phase4Services::resolve_item_inventory_identity_raw(
+            map_entity_1, inv_personal.data(), fake_ic.data(), fake_uimgr.data(), inv_lay, snap);
+        CHECK(snap.inventory_id == 1u);
+        CHECK(snap.item_id == 42u);
+        CHECK(snap.grid_x == 3);
+        CHECK(snap.grid_y == 2);
+        CHECK(snap.item_view == fake_view.data());
+    }
+
+    // Case B: Currency use-mode (no UIManager hovered match), Pass 1 still resolves from hint_inventory + InstanceClient!
+    {
+        nm_item_snapshot_t snap{};
+        Phase4Services::resolve_item_inventory_identity_raw(
+            map_entity_1, inv_personal.data(), fake_ic.data(), nullptr, inv_lay, snap);
+        CHECK(snap.inventory_id == 1u);
+        CHECK(snap.item_id == 42u);
+        CHECK(snap.grid_x == 3);
+        CHECK(snap.grid_y == 2);
+        CHECK(snap.item_view == nullptr);
+    }
+
+    // Case C: Pass 2 fallback (hint_inventory == nullptr, item is in guild stash InventoryManager).
+    {
+        nm_item_snapshot_t snap{};
+        Phase4Services::resolve_item_inventory_identity_raw(
+            map_entity_guild, nullptr, fake_ic.data(), nullptr, inv_lay, snap);
+        CHECK(snap.inventory_id == 70u);
+        CHECK(snap.item_id == 99u);
+        CHECK(snap.grid_x == 5);
+        CHECK(snap.grid_y == 4);
+    }
+
+    // Case D: Pass 3 fallback (no InstanceClient, no hint_inventory — resolves from hovered child's InventoryItemView).
+    {
+        nm_item_snapshot_t snap{};
+        Phase4Services::resolve_item_inventory_identity_raw(
+            map_entity_1, nullptr, nullptr, fake_uimgr.data(), inv_lay, snap);
+        CHECK(snap.inventory_id == 1u);
+        CHECK(snap.item_id == 42u);
+        CHECK(snap.grid_x == 3);
+        CHECK(snap.grid_y == 2);
+        CHECK(snap.item_view == fake_view.data());
+    }
+
+    // Case E: Ground / chat-linked item (not in any inventory) preserves inv=0, item=0, grid=-1/-1.
+    {
+        nm_item_snapshot_t snap{};
+        Phase4Services::resolve_item_inventory_identity_raw(
+            map_entity_ground, nullptr, fake_ic.data(), fake_uimgr.data(), inv_lay, snap);
+        CHECK(snap.inventory_id == 0u);
+        CHECK(snap.item_id == 0u);
+        CHECK(snap.grid_x == -1);
+        CHECK(snap.grid_y == -1);
+        CHECK(snap.item_view == nullptr);
+    }
+
+    // 3. Test collect_and_invalidate_item_popups_raw (primary + comparison + deduplication + non-popup ignored).
+    constexpr uint64_t kFakeVtItemPopup = 0x143482700ull;
+    constexpr uint64_t kFakeVtOtherCtrl = 0x143033598ull;
+
+    std::vector<uint8_t> popup_primary(0x400u, 0u);
+    std::vector<uint8_t> popup_compare(0x400u, 0u);
+    std::vector<uint8_t> other_ctrl(0x400u, 0u);
+    {
+        uint64_t vt = kFakeVtItemPopup;
+        std::memcpy(popup_primary.data(), &vt, sizeof(vt));
+        popup_primary[0x384u] = 0u;
+        popup_primary[0x3C0u] = 1u; // has cached copy_text
+
+        std::memcpy(popup_compare.data(), &vt, sizeof(vt));
+        popup_compare[0x384u] = 0u;
+        popup_compare[0x3C0u] = 0u; // no cached copy_text
+
+        uint64_t vto = kFakeVtOtherCtrl;
+        std::memcpy(other_ctrl.data(), &vto, sizeof(vto));
+        other_ctrl[0x384u] = 0u;
+    }
+
+    void* hc_children[3] = {popup_primary.data(), popup_compare.data(), other_ctrl.data()};
+    std::vector<uint8_t> hover_container(0x300u, 0u);
+    {
+        uint16_t tag = 0x44DFu;
+        void* primary = popup_primary.data();
+        uint8_t* cb = reinterpret_cast<uint8_t*>(hc_children);
+        uint8_t* ce = cb + sizeof(hc_children);
+        std::memcpy(hover_container.data() + 0x1D8u, &tag, sizeof(tag));
+        std::memcpy(hover_container.data() + 0x2B8u, &primary, sizeof(primary));
+        std::memcpy(hover_container.data() + 0x0C0u, &cb, sizeof(cb));
+        std::memcpy(hover_container.data() + 0x0C8u, &ce, sizeof(ce));
+    }
+
+    // Attach hover_container BOTH as tooltip entry on fake_view (+0x1F8..+0x200) AND at fake_view+0x4F8 to test dedup!
+    struct FakeTooltipEntry {
+        void*   tooltip;
+        uint64_t pad0;
+        uint64_t pad1;
+    };
+    static_assert(sizeof(FakeTooltipEntry) == 24u);
+    FakeTooltipEntry tip_entries[1] = {{hover_container.data(), 0u, 0u}};
+    {
+        uint8_t* tb = reinterpret_cast<uint8_t*>(tip_entries);
+        uint8_t* te = tb + sizeof(tip_entries);
+        void* hc = hover_container.data();
+        std::memcpy(fake_view.data() + 0x1F8u, &tb, sizeof(tb));
+        std::memcpy(fake_view.data() + 0x200u, &te, sizeof(te));
+        std::memcpy(fake_view.data() + 0x4F8u, &hc, sizeof(hc));
+    }
+
+    const Phase4Services::TooltipInvalidateLayout inv_tip_lay{
+        0x230u, 0x270u,
+        0x0C0u, 0x0C8u,
+        0x1D8u, 0x1E0u,
+        0x1F8u, 0x200u,
+        0x4F8u, 0x2B8u,
+        0x384u, 0x398u, 0x3C0u,
+        kFakeVtItemPopup,
+        kFakeVtItemView,
+    };
+
+    struct DestroyTracker {
+        int   calls = 0;
+        void* last_ws = nullptr;
+    } tracker{};
+    auto destroy_ws_cb = [](void* ws, void* ud) {
+        auto* t = static_cast<DestroyTracker*>(ud);
+        ++t->calls;
+        t->last_ws = ws;
+    };
+
+    const uint32_t invalidated = Phase4Services::collect_and_invalidate_item_popups_raw(
+        fake_uimgr.data(), inv_tip_lay, destroy_ws_cb, &tracker);
+    CHECK(invalidated == 2u);
+    CHECK(popup_primary[0x384u] == 1u);
+    CHECK(popup_primary[0x3C0u] == 0u);
+    CHECK(popup_compare[0x384u] == 1u);
+    CHECK(other_ctrl[0x384u] == 0u);
+    CHECK(tracker.calls == 1);
+    CHECK(tracker.last_ws == popup_primary.data() + 0x398u);
+
+    // Empty UIManager (nothing hovered / no active tooltip owner) invalidates 0 popups.
+    std::vector<uint8_t> empty_uimgr(0x300u, 0u);
+    CHECK(Phase4Services::collect_and_invalidate_item_popups_raw(
+              empty_uimgr.data(), inv_tip_lay, destroy_ws_cb, &tracker) == 0u);
+
+    // 4. Verify nm_tooltip_invalidate_hovered exported API contract.
+    uint32_t out_cnt = 99u;
+    CHECK(nm_tooltip_invalidate_hovered(&out_cnt) == NM_ERR_NOT_INITIALIZED);
+    CHECK(out_cnt == 0u);
+    CHECK(nm_tooltip_invalidate_hovered(nullptr) == NM_ERR_NOT_INITIALIZED);
+
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+    out_cnt = 99u;
+    CHECK(nm_tooltip_invalidate_hovered(&out_cnt) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(out_cnt == 0u);
+    CHECK(nm_shutdown() == NM_OK);
+
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
@@ -7292,6 +7616,7 @@ int main(int argc, char** argv) {
     if (test_abi_090_stage2_gamestate() != 0) return 1;
     if (test_read_original_code_under_hooks() != 0) return 1;
     if (test_files_oodle_decompress() != 0) return 1;
+    if (test_tooltip_rebuild_identity_and_invalidation() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

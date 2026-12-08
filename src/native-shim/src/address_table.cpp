@@ -1617,7 +1617,7 @@ constexpr std::array<EmbeddedSymbol, 528> kSymbols3293c328126 = {{
     {"items.config_store_set_string",      "items",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x192a340ull,  "488bc448895808488968104889701848"},
 }};
 
-constexpr std::array<EmbeddedOffset, 540> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 553> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2158,9 +2158,22 @@ constexpr std::array<EmbeddedOffset, 540> kOffsets3293d = {{
     {"items.map_comp.has_tier_override",   0x19u},
     {"items.map_key_comp.static_data",     0x10u},
     {"items.weapon_comp.static_data",      0x20u},
+    {"ui.manager.active_tooltip_owner",    0x270u},
+    {"ui.control.tooltips_begin",          0x1f8u},
+    {"ui.control.tooltips_end",            0x200u},
+    {"items.item_view.hover_container",    0x4f8u},
+    {"items.inv_mgr.entries_begin",        0x168u},
+    {"items.inv_mgr.entries_end",          0x170u},
+    {"ui.item_hover.inventory",            0x2e0u},
+    {"ui.item_hover.is_dirty",             0x384u},
+    {"ui.item_hover.copy_text",            0x398u},
+    {"ui.item_hover.copy_text_valid",      0x3c0u},
+    {"ui.item_hover_container.primary_popup", 0x2b8u},
+    {"ui.item_desc.frame_style",           0x90u},
+    {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 540> kOffsets3293c327984 = {{
+constexpr std::array<EmbeddedOffset, 553> kOffsets3293c327984 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2701,9 +2714,22 @@ constexpr std::array<EmbeddedOffset, 540> kOffsets3293c327984 = {{
     {"items.map_comp.has_tier_override",   0x19u},
     {"items.map_key_comp.static_data",     0x10u},
     {"items.weapon_comp.static_data",      0x20u},
+    {"ui.manager.active_tooltip_owner",    0x270u},
+    {"ui.control.tooltips_begin",          0x1f8u},
+    {"ui.control.tooltips_end",            0x200u},
+    {"items.item_view.hover_container",    0x4f8u},
+    {"items.inv_mgr.entries_begin",        0x168u},
+    {"items.inv_mgr.entries_end",          0x170u},
+    {"ui.item_hover.inventory",            0x2e0u},
+    {"ui.item_hover.is_dirty",             0x384u},
+    {"ui.item_hover.copy_text",            0x398u},
+    {"ui.item_hover.copy_text_valid",      0x3c0u},
+    {"ui.item_hover_container.primary_popup", 0x2b8u},
+    {"ui.item_desc.frame_style",           0x90u},
+    {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 540> kOffsets3293c328126 = {{
+constexpr std::array<EmbeddedOffset, 553> kOffsets3293c328126 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -3244,6 +3270,19 @@ constexpr std::array<EmbeddedOffset, 540> kOffsets3293c328126 = {{
     {"items.map_comp.has_tier_override",   0x19u},
     {"items.map_key_comp.static_data",     0x10u},
     {"items.weapon_comp.static_data",      0x20u},
+    {"ui.manager.active_tooltip_owner",    0x270u},
+    {"ui.control.tooltips_begin",          0x1f8u},
+    {"ui.control.tooltips_end",            0x200u},
+    {"items.item_view.hover_container",    0x4f8u},
+    {"items.inv_mgr.entries_begin",        0x168u},
+    {"items.inv_mgr.entries_end",          0x170u},
+    {"ui.item_hover.inventory",            0x2e0u},
+    {"ui.item_hover.is_dirty",             0x384u},
+    {"ui.item_hover.copy_text",            0x398u},
+    {"ui.item_hover.copy_text_valid",      0x3c0u},
+    {"ui.item_hover_container.primary_popup", 0x2b8u},
+    {"ui.item_desc.frame_style",           0x90u},
+    {"ui.item_desc.is_compact",            0xf14u},
 }};
 
 constexpr std::array<EmbeddedConstant, 18> kConstants3293d = {{

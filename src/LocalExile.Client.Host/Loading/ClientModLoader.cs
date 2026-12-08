@@ -4152,6 +4152,9 @@ internal sealed class ScopedGameServices : IGameServices
             return sub;
         }
 
+        public bool InvalidateHoveredItemTooltip() =>
+            !Volatile.Read(ref _disposed) && inner.InvalidateHoveredItemTooltip();
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, true))

@@ -6,7 +6,7 @@ using LocalExile.Client.Sdk.Engine;
 namespace LocalExile.Client.Host.Services;
 
 /// <summary>
-/// Manages stock item tooltip augmentation (<c>ui.item_popup_build_sections</c>) and a NativeMods-owned
+/// Manages stock item tooltip augmentation (<c>ui.item_popup_rebuild</c>) and a NativeMods-owned
 /// custom anchored tooltip overlay for mod controls and <see cref="IUiItemGrid"/>.
 /// </summary>
 public sealed class TooltipService : ITooltipService, IDisposable
@@ -257,6 +257,9 @@ public sealed class TooltipService : ITooltipService, IDisposable
     /// <inheritdoc/>
     public IDisposable AttachTooltip(IUiControl control, Func<TooltipContent?> contentProvider) =>
         AttachTooltipForMod("host", control, contentProvider);
+
+    /// <inheritdoc/>
+    public bool InvalidateHoveredItemTooltip() => !_disposed && _bridge.InvalidateHoveredItemTooltip();
 
     internal IDisposable AttachTooltipForMod(string ownerModId, IUiControl control, Func<TooltipContent?> contentProvider)
     {
