@@ -458,6 +458,7 @@ public sealed class GameStructTests : IDisposable
         Assert.Equal(value, BitConverter.ToInt64(dest));
         Assert.Equal(1, s_guardedCalls); // the guarded call was tried, then the plain copy filled dest
         Assert.False(bridge.TryReadMemory(0x1000, dest));
+        Assert.Equal(1, s_guardedCalls); // refused by the region check before any native call
         s_guardedStatus = NmStatus.Ok;
 
         // Unreadable addresses never reach the native copy.
