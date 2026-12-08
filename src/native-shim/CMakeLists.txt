@@ -92,6 +92,7 @@ set(SHIM_SOURCES
     src/overlay_runtime.cpp
     src/overlay_dx12.cpp
     src/overlay_vulkan.cpp
+    src/virtual_focus.cpp
     src/live_audio.cpp
     src/live_engine_hooks.cpp
     src/phase1_services.cpp
@@ -169,6 +170,7 @@ if(BUILD_TESTING)
             src/overlay_runtime.cpp
             src/overlay_dx12.cpp
             src/overlay_vulkan.cpp
+            src/virtual_focus.cpp
             src/live_audio.cpp
             src/live_engine_hooks.cpp
             src/phase1_services.cpp

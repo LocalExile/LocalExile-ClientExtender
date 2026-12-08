@@ -14,6 +14,7 @@
 #include "phase5_services.hpp"
 #include "phase6_services.hpp"
 #include "shim_logger.hpp"
+#include "virtual_focus.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -4201,6 +4202,290 @@ int test_vulkan_export_original_stored_before_redirect() {
     return 0;
 }
 
+// Virtual focus redirects only the given module's USER32 imports. This test exe imports all four, so calls made
+// from here must see the fake window while it is on, and the real answers again once it is off.
+#if defined(_WIN32)
+// Separate non-inlined callers so each call reloads the import slot instead of reusing an earlier load.
+#if defined(_MSC_VER)
+#define VF_NOIPA __declspec(noinline)
+#else
+#define VF_NOIPA __attribute__((noipa))
+#endif
+VF_NOIPA HWND vf_call_foreground() { return GetForegroundWindow(); }
+VF_NOIPA HWND vf_call_active() { return GetActiveWindow(); }
+VF_NOIPA HWND vf_call_focus() { return GetFocus(); }
+VF_NOIPA BOOL vf_call_set_foreground_null() { return SetForegroundWindow(nullptr); }
+#if !defined(_MSC_VER)
+// The test exe's own import slot for GetFocus (named __imp_<function> by MinGW; not checked with MSVC).
+extern "C" void* __imp_GetFocus;
+HWND WINAPI vf_foreign_get_focus() { return reinterpret_cast<HWND>(static_cast<uintptr_t>(0x7E7E0u)); }
+bool vf_store_import(void** slot, void* value) {
+    DWORD old_prot = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_prot)) return false;
+    *slot = value;
+    VirtualProtect(slot, sizeof(void*), old_prot, &old_prot);
+    return true;
+}
+#endif
+
+// Records what reaches the game's own window procedure behind the overlay subclass.
+std::vector<std::pair<UINT, WPARAM>> g_vf_seen;
+LRESULT CALLBACK vf_record_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    if (msg == WM_ACTIVATE || msg == WM_ACTIVATEAPP || msg == WM_KILLFOCUS) {
+        g_vf_seen.emplace_back(msg, wparam);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+WNDPROC g_vf_next = nullptr;
+LRESULT CALLBACK vf_third_party_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    return CallWindowProcW(g_vf_next, hwnd, msg, wparam, lparam);
+}
+// A subclass that answers LECE's virtual-focus message itself instead of passing it on.
+LRESULT CALLBACK vf_swallow_ctl_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    if (msg == WM_APP + 0x44u) return 0;
+    return CallWindowProcW(g_vf_next, hwnd, msg, wparam, lparam);
+}
+#endif
+
+int test_virtual_focus_redirects_and_restores_module_imports() {
+#if defined(_WIN32)
+    using namespace nativemods::overlay;
+    struct Off { ~Off() { virtual_focus_disable(); } } off; // a failed CHECK must not leave the imports patched
+    HMODULE self = GetModuleHandleW(nullptr);
+    auto* fake = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x5A5A0u));
+    CHECK(vf_call_foreground() != fake);
+    CHECK(!virtual_focus_active());
+
+    CHECK(virtual_focus_enable(self, fake) == 4u);
+    CHECK(virtual_focus_enable(self, fake) == 4u); // second call patches nothing twice
+    CHECK(virtual_focus_active());
+    CHECK(vf_call_foreground() == fake);
+    CHECK(vf_call_active() == fake);
+    CHECK(vf_call_focus() == fake);
+    CHECK(vf_call_set_foreground_null() == TRUE); // real call fails for a null window
+
+    CHECK(virtual_focus_disable() == 4u);
+    CHECK(!virtual_focus_active());
+    CHECK(vf_call_foreground() != fake);
+    CHECK(vf_call_active() != fake);
+    CHECK(vf_call_focus() != fake);
+    CHECK(vf_call_set_foreground_null() == FALSE);
+    CHECK(virtual_focus_disable() == 0u);
+    CHECK(virtual_focus_enable(nullptr, fake) == 0u);
+    CHECK(!virtual_focus_active());
+
+    // Enabling again for another window answers with the new one.
+    auto* other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x6B6B0u));
+    CHECK(virtual_focus_enable(self, fake) == 4u);
+    CHECK(virtual_focus_enable(self, other) == 4u);
+    CHECK(vf_call_focus() == other);
+
+    // Deactivation messages for the game window are rewritten or swallowed; other windows are left alone.
+    std::uintptr_t wp = FALSE;
+    CHECK(!virtual_focus_filter_message(other, WM_ACTIVATEAPP, &wp) && wp == TRUE);
+    wp = 0x00010000u | WA_INACTIVE;
+    CHECK(virtual_focus_filter_message(other, WM_ACTIVATE, &wp));
+    wp = WA_ACTIVE;
+    CHECK(!virtual_focus_filter_message(other, WM_ACTIVATE, &wp) && wp == WA_ACTIVE);
+    wp = 0;
+    CHECK(virtual_focus_filter_message(other, WM_KILLFOCUS, &wp));
+    CHECK(!virtual_focus_filter_message(fake, WM_KILLFOCUS, &wp));
+    wp = FALSE;
+    CHECK(!virtual_focus_filter_message(fake, WM_ACTIVATEAPP, &wp) && wp == FALSE);
+
+#if !defined(_MSC_VER)
+    // A slot someone re-hooked after us is kept on disable; our wrapper behind it forwards once off.
+    void* const ours = __imp_GetFocus;
+    void* const theirs = reinterpret_cast<void*>(&vf_foreign_get_focus);
+    CHECK(vf_store_import(&__imp_GetFocus, theirs));
+    CHECK(virtual_focus_disable() == 3u);
+    CHECK(__imp_GetFocus == theirs);
+    CHECK(reinterpret_cast<HWND(WINAPI*)()>(ours)() != other); // forwards to the real GetFocus
+    CHECK(vf_store_import(&__imp_GetFocus, ours));
+    // Our wrapper is back in the slot: a later enable reuses it and disable restores it.
+    CHECK(virtual_focus_enable(self, fake) == 4u);
+    CHECK(vf_call_focus() == fake);
+#endif
+    virtual_focus_disable();
+    CHECK(vf_call_focus() != fake);
+
+    // Destroying the window turns virtual focus off; a module without the imports leaves it off.
+    CHECK(virtual_focus_enable(self, fake) == 4u);
+    virtual_focus_window_destroyed(other);
+    CHECK(virtual_focus_active());
+    virtual_focus_window_destroyed(fake);
+    CHECK(!virtual_focus_active());
+    CHECK(vf_call_foreground() != fake);
+    CHECK(virtual_focus_enable(GetModuleHandleW(L"kernel32.dll"), fake) == 0u);
+    CHECK(!virtual_focus_active());
+
+    // Through the overlay's window subclass on a real (hidden) window of this thread.
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = vf_record_proc;
+    wc.hInstance = self;
+    wc.lpszClassName = L"LeceVirtualFocusTest";
+    CHECK(RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+    HWND win = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 64, 64, nullptr, nullptr, self, nullptr);
+    CHECK(win != nullptr);
+    HWND win2 = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 64, 64, nullptr, nullptr, self, nullptr);
+    CHECK(win2 != nullptr);
+    struct Win {
+        HWND h, h2;
+        ~Win() {
+            OverlayRuntime::instance().detach_window();
+            OverlayRuntime::instance().reset_for_tests();
+            DestroyWindow(h);
+            DestroyWindow(h2);
+        }
+    } win_guard{win, win2};
+    auto& rt = OverlayRuntime::instance();
+    rt.attach_window(win);
+    g_vf_seen.clear();
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK);
+    CHECK(virtual_focus_active());
+    CHECK(vf_call_foreground() == win);
+    // Turning it on tells the game at once that it is the active app.
+    CHECK(g_vf_seen.size() == 1u && g_vf_seen[0].first == static_cast<UINT>(WM_ACTIVATEAPP) && g_vf_seen[0].second == TRUE);
+    g_vf_seen.clear();
+    SendMessageW(win, WM_ACTIVATE, WA_INACTIVE, 0);
+    SendMessageW(win, WM_KILLFOCUS, 0, 0);
+    SendMessageW(win, WM_ACTIVATEAPP, FALSE, 0);
+    CHECK(g_vf_seen.size() == 1u && g_vf_seen[0].first == static_cast<UINT>(WM_ACTIVATEAPP) && g_vf_seen[0].second == TRUE);
+    CHECK(rt.set_window_mode(6, 0, 0) == NM_ERR_INVALID_ARG);
+    g_vf_seen.clear();
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, 0, 0) == NM_OK);
+    CHECK(!virtual_focus_active());
+    // The hidden test window is never the real foreground: off delivers the deactivation it missed, synchronously.
+    // WM_ACTIVATEAPP(FALSE) only when another process has the foreground (a console owned by this exe counts as ours).
+    {
+        DWORD fg_pid = 0;
+        HWND fg = GetForegroundWindow();
+        if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+        const bool other_app = !fg || fg_pid != GetCurrentProcessId();
+        CHECK(g_vf_seen.size() == (other_app ? 2u : 1u));
+        CHECK(g_vf_seen[0].first == static_cast<UINT>(WM_ACTIVATE) && LOWORD(g_vf_seen[0].second) == WA_INACTIVE);
+        if (other_app) CHECK(g_vf_seen[1].first == static_cast<UINT>(WM_ACTIVATEAPP) && g_vf_seen[1].second == FALSE);
+    }
+    // From another thread the request is sent to the window thread and waited for. `before_pump` runs on this
+    // (window) thread once the other thread is blocked in its send.
+    auto from_other_thread = [&](int32_t mode, auto before_pump) {
+        {
+            // A thread that hasn't read its queue for a while looks hung to SMTO_ABORTIFHUNG (slow, loaded runs).
+            MSG pm;
+            while (PeekMessageW(&pm, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&pm);
+        }
+        std::atomic<int> result{-1000};
+        std::thread caller([&] { result = rt.set_window_mode(mode, 0, 0); });
+        for (int i = 0; i < 5000 && HIWORD(GetQueueStatus(QS_SENDMESSAGE)) == 0 && result.load() == -1000; ++i) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 1, QS_SENDMESSAGE);
+        }
+        before_pump();
+        MSG m;
+        while (result.load() == -1000) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        }
+        caller.join();
+        return result.load();
+    };
+    CHECK(from_other_thread(NM_OVERLAY_WIN_VIRTUAL_FOCUS, [] {}) == NM_OK);
+    CHECK(vf_call_foreground() == win);
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, 0, 0) == NM_OK);
+    CHECK(!virtual_focus_active());
+    // A request overtaken by a newer one (here: off on the window thread) reports a failure; the newer one wins.
+    nm_status_t newer = NM_ERR_INVALID_ARG;
+    CHECK(from_other_thread(NM_OVERLAY_WIN_VIRTUAL_FOCUS, [&] {
+              newer = rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, 0, 0);
+          }) == NM_ERR_NOT_INITIALIZED);
+    CHECK(newer == NM_OK);
+    CHECK(!virtual_focus_active());
+    // An off whose send times out (window thread busy past 2 s) fails, but is still applied once the thread pumps.
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK);
+    CHECK(virtual_focus_active());
+    CHECK(from_other_thread(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, [] { Sleep(2300); }) == NM_ERR_NOT_INITIALIZED);
+    CHECK(virtual_focus_active());
+    {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    }
+    CHECK(!virtual_focus_active());
+    // A subclass above ours that doesn't pass our message on: off from another thread still ends virtual focus.
+    g_vf_next = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(vf_swallow_ctl_proc)));
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK); // window thread: applied directly
+    CHECK(virtual_focus_active());
+    // An on that overtakes the unanswered off wins: the off reports a failure and leaves it on.
+    nm_status_t newer_on = NM_ERR_INVALID_ARG;
+    CHECK(from_other_thread(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, [&] {
+              newer_on = rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0);
+          }) == NM_ERR_NOT_INITIALIZED);
+    CHECK(newer_on == NM_OK);
+    CHECK(virtual_focus_active());
+    g_vf_seen.clear();
+    CHECK(from_other_thread(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, [] {}) == NM_OK);
+    CHECK(!virtual_focus_active());
+    {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    }
+    // The game window is told it lost the activation (posted from the caller's thread), and that the app did when
+    // another process has the foreground.
+    {
+        DWORD fg_pid = 0;
+        HWND fg = GetForegroundWindow();
+        if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+        const bool other_app = !fg || fg_pid != GetCurrentProcessId();
+        CHECK(g_vf_seen.size() == (other_app ? 2u : 1u));
+        CHECK(g_vf_seen[0].first == static_cast<UINT>(WM_ACTIVATE) && LOWORD(g_vf_seen[0].second) == WA_INACTIVE);
+        if (other_app) CHECK(g_vf_seen[1].first == static_cast<UINT>(WM_ACTIVATEAPP) && g_vf_seen[1].second == FALSE);
+    }
+    // Unanswered on fails; virtual_focus_wanted_ stays true afterwards (every later step stores its own request first).
+    CHECK(from_other_thread(NM_OVERLAY_WIN_VIRTUAL_FOCUS, [] {}) == NM_ERR_NOT_INITIALIZED);
+    CHECK(!virtual_focus_active());
+    SetWindowLongPtrW(win, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_vf_next));
+    g_vf_seen.clear();
+    SendMessageW(win, WM_KILLFOCUS, 0, 0);
+    CHECK(g_vf_seen.size() == 1u); // off: the game sees real focus changes again
+    // Subclassing another window ends virtual focus: it would keep answering with the old one.
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK);
+    rt.attach_window(win2);
+    CHECK(!virtual_focus_active());
+    CHECK(vf_call_foreground() != win);
+    rt.attach_window(win);
+    // Detaching the subclass ends virtual focus too: nothing could turn it off afterwards.
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK);
+    rt.detach_window();
+    CHECK(!virtual_focus_active());
+    CHECK(vf_call_foreground() != win);
+    // A request still queued for a window we no longer subclass changes nothing, even while one is wanted.
+    CHECK(rt.handle_virtual_focus_message(win) == 0u);
+    CHECK(!virtual_focus_active());
+    rt.attach_window(win2);
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK);
+    CHECK(rt.handle_virtual_focus_message(win) == 0u);
+    CHECK(vf_call_foreground() == win2);
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, 0, 0) == NM_OK);
+    CHECK(!virtual_focus_active());
+    // A third-party subclass above ours keeps our entry (and overlay_wndproc) in the chain after detach; a request
+    // after that (e.g. after shutdown) must still not turn it on.
+    rt.attach_window(win);
+    g_vf_next = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(vf_third_party_proc)));
+    rt.detach_window();
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_ERR_NOT_INITIALIZED);
+    CHECK(!virtual_focus_active());
+    CHECK(vf_call_foreground() != win);
+    SetWindowLongPtrW(win, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_vf_next)); // our proc on top again
+    // Attaching again to that window (its entry was kept) makes it ours again.
+    rt.attach_window(win);
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK);
+    CHECK(vf_call_foreground() == win);
+    CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, 0, 0) == NM_OK);
+    CHECK(!virtual_focus_active());
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
 int test_multichain_expected_bytes_longer_than_stolen() {
     using nativemods::HookEngine;
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
@@ -7601,6 +7886,7 @@ int main(int argc, char** argv) {
 #endif
     if (test_hook_install_alloc_failure_rolls_back() != 0) return 1;
     if (test_vulkan_export_original_stored_before_redirect() != 0) return 1;
+    if (test_virtual_focus_redirects_and_restores_module_imports() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
     if (test_phase4_rich_ui_tooltips_and_stash_affinity() != 0) return 1;

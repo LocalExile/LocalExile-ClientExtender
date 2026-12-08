@@ -802,7 +802,10 @@ typedef enum nm_overlay_window_mode_t {
     NM_OVERLAY_WIN_RESTORE    = 0,
     NM_OVERLAY_WIN_WINDOWED   = 1,
     NM_OVERLAY_WIN_FULLSCREEN = 2,
-    NM_OVERLAY_WIN_FOCUS      = 3
+    NM_OVERLAY_WIN_FOCUS      = 3,
+    /* The game exe sees its window as foreground/active/focused; the real foreground window is untouched. */
+    NM_OVERLAY_WIN_VIRTUAL_FOCUS     = 4,
+    NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF = 5
 } nm_overlay_window_mode_t;
 
 /* Overlay runtime snapshot (64 bytes, zero hidden padding). */

@@ -202,6 +202,19 @@ public sealed class OverlayAndControlPlane150Tests
             Assert.Equal(HttpStatusCode.OK, winResp.StatusCode);
             Assert.Equal((OverlayWindowMode.Windowed, 1600, 900), bridge.LastSimulatedWindowMode);
 
+            using HttpResponseMessage vfOn = await http.PostAsync("/window", new StringContent("""{"mode":"virtual_focus"}""", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.OK, vfOn.StatusCode);
+            Assert.Equal((OverlayWindowMode.VirtualFocus, 0, 0), bridge.LastSimulatedWindowMode);
+            using HttpResponseMessage vfOff = await http.PostAsync("/window", new StringContent("""{"mode":"virtual_focus_off"}""", Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.OK, vfOff.StatusCode);
+            Assert.Equal((OverlayWindowMode.VirtualFocusOff, 0, 0), bridge.LastSimulatedWindowMode);
+            bridge.SimulatedWindowModeResult = false;
+            using HttpResponseMessage vfFail = await http.PostAsync("/window", new StringContent("""{"mode":"virtual_focus"}""", Encoding.UTF8, "application/json"));
+            Assert.Contains("virtual_focus_unavailable", await vfFail.Content.ReadAsStringAsync());
+            using HttpResponseMessage focusFail = await http.PostAsync("/window", new StringContent("""{"mode":"focus"}""", Encoding.UTF8, "application/json"));
+            Assert.Contains("window_unavailable", await focusFail.Content.ReadAsStringAsync());
+            bridge.SimulatedWindowModeResult = true;
+
             using HttpResponseMessage inResp = await http.PostAsync("/input", new StringContent("""{"kind":"key","code":45}""", Encoding.UTF8, "application/json"));
             Assert.Equal(HttpStatusCode.OK, inResp.StatusCode);
             Assert.Equal(OverlaySyntheticInputKind.KeyPress, bridge.LastSimulatedOverlayInput?.Kind);

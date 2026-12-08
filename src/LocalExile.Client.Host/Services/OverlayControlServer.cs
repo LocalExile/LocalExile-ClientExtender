@@ -767,6 +767,8 @@ public sealed class OverlayControlServer : IDisposable
             "windowed" => OverlayWindowMode.Windowed,
             "fullscreen" => OverlayWindowMode.Fullscreen,
             "focus" => OverlayWindowMode.Focus,
+            "virtual_focus" => OverlayWindowMode.VirtualFocus,
+            "virtual_focus_off" => OverlayWindowMode.VirtualFocusOff,
             _ => null,
         };
         if (mode is null)
@@ -777,6 +779,10 @@ public sealed class OverlayControlServer : IDisposable
         int w = r.TryGetProperty("width", out JsonElement we) && we.TryGetInt32(out int wv) ? wv : 0;
         int h = r.TryGetProperty("height", out JsonElement he) && he.TryGetInt32(out int hv) ? hv : 0;
         bool ok = _runtime.Overlay.SetWindowMode(mode.Value, w, h);
+        if (!ok && mode.Value is OverlayWindowMode.VirtualFocus or OverlayWindowMode.VirtualFocusOff)
+        {
+            return (200, "OK", """{"ok":false,"error":"virtual_focus_unavailable"}""");
+        }
         return (200, "OK", ok ? """{"ok":true}""" : """{"ok":false,"error":"window_unavailable"}""");
     }
 

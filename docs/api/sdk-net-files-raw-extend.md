@@ -1914,7 +1914,9 @@ public enum OverlayWindowMode
 | `Restore = 0` | Restores the window style and rectangle saved before the last change. |
 | `Windowed = 1` | Switches to a normal resizable overlapped window of the requested client size. |
 | `Fullscreen = 2` | Switches to borderless fullscreen covering the nearest monitor. |
-| `Focus = 3` | Restores from minimized state and brings the client window to the foreground. |
+| `Focus = 3` | Restores from minimized state and brings the client window to the foreground (takes the real focus). |
+| `VirtualFocus = 4` | Makes the game believe its window is foreground and focused so synthetic input is accepted while another window has the real focus. Off by default; the real foreground window never changes. Only the game executable's static USER32 imports (GetForegroundWindow, GetActiveWindow, GetFocus, SetForegroundWindow) are redirected: other modules, GetProcAddress lookups, GetKeyState and raw input still see the real state. Needs a native shim from the release after 1.6.11: older shims (1.6.11 and earlier) accept the mode and do nothing. Waits for the game's window thread (up to 2 s). Returns false when the game window isn't ready yet, nothing could be redirected, the window thread did not answer in time (a busy thread still applies the last request later), or a later request overtook this one. |
+| `VirtualFocusOff = 5` | Ends `VirtualFocus`; the game sees the real foreground window again. Returns false when the game window isn't ready yet, the window thread did not answer within 2 s (a busy thread still applies the last request later) or a later request overtook this one. |
 
 ---
 

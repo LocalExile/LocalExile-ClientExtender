@@ -3,6 +3,7 @@
 #include "overlay_dx12.hpp"
 #include "overlay_vulkan.hpp"
 #include "shim_logger.hpp"
+#include "virtual_focus.hpp"
 
 #include "imgui.h"
 #include "implot.h"
@@ -176,6 +177,14 @@ ImVec4 abgr_to_vec4(uint32_t abgr) noexcept {
 #if defined(_WIN32)
 
 constexpr UINT kWmLeceWindowCtl = WM_APP + 0x43u;
+// Sent (not posted) by set_window_mode for the virtual focus modes; wParam/lParam unused (the handler applies
+// virtual_focus_wanted_). Result: kVfHandled | [kVfAppliedOn | import slots redirected].
+constexpr UINT kWmLeceVirtualFocus = WM_APP + 0x44u;
+// Set in handle_virtual_focus_message's result when it turned virtual focus on (low bits: import slots patched).
+constexpr std::size_t kVfAppliedOn = std::size_t{1} << (sizeof(std::size_t) * 8 - 1);
+// Set in every result of handle_virtual_focus_message for the attached window: 0 means no one of ours answered.
+constexpr std::size_t kVfHandled = kVfAppliedOn >> 1;
+void end_virtual_focus(HWND hwnd, const char* why);
 
 enum class KeyRoute : uint8_t {
     None = 0,
@@ -199,6 +208,7 @@ struct KeyPressState {
 
 std::mutex                         g_wndproc_mutex;
 std::unordered_map<HWND, WNDPROC>  g_subclassed_wndprocs;
+HWND                               g_vf_window = nullptr; // window virtual focus may be turned on for; g_wndproc_mutex
 
 thread_local std::array<KeyPressState, 256> g_presses{};
 thread_local std::array<KeyRoute, 512>      g_char_routes{};
@@ -310,6 +320,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if (msg == WM_NCDESTROY) {
         g_captured_buttons = 0;
         g_surrogate_decoder.reset();
+        virtual_focus_window_destroyed(hwnd);
         return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
     }
 
@@ -317,10 +328,19 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         rt.handle_window_ctl_message(hwnd);
         return 0;
     }
+    if (msg == kWmLeceVirtualFocus) {
+        return static_cast<LRESULT>(rt.handle_virtual_focus_message(hwnd));
+    }
+
+    // Virtual focus on: the game must not learn about a real deactivation (WM_KILLFOCUS is kept from it).
+    std::uintptr_t vf_wparam = wparam;
+    const bool vf_swallow = virtual_focus_filter_message(hwnd, msg, &vf_wparam);
+    wparam = static_cast<WPARAM>(vf_wparam);
 
     if (!rt.is_enabled()) {
-        return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+        return vf_swallow ? 0 : CallWindowProcW(orig, hwnd, msg, wparam, lparam);
     }
+    if (vf_swallow && msg != WM_KILLFOCUS) return 0; // WM_KILLFOCUS still resets the overlay's input state below
 
     const bool active = rt.is_input_active();
     if (!active && g_tracking_raw) {
@@ -339,7 +359,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         InputEvent ev{};
         ev.kind = InputEvent::Kind::FocusLost;
         rt.push_input_event(ev);
-        return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+        return vf_swallow ? 0 : CallWindowProcW(orig, hwnd, msg, wparam, lparam);
     }
     if (msg == WM_SETFOCUS) {
         InputEvent ev{};
@@ -921,7 +941,46 @@ nm_status_t OverlayRuntime::read_screenshot(
 nm_status_t OverlayRuntime::set_window_mode(int32_t mode, int32_t width, int32_t height) {
 #if defined(_WIN32)
     auto* hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_.load(std::memory_order_acquire)));
+    if (mode < NM_OVERLAY_WIN_RESTORE || mode > NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF) return NM_ERR_INVALID_ARG;
     if (!hwnd || !IsWindow(hwnd)) return NM_ERR_NOT_INITIALIZED;
+    if (mode == NM_OVERLAY_WIN_VIRTUAL_FOCUS || mode == NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF) {
+        // Applied on the window thread and waited for, so the caller learns whether anything could be redirected.
+        // The handler applies the last request, not the message's; a request that timed out is posted again, so it
+        // still ends in the state asked for last once the thread pumps. It may overtake a posted kWmLeceWindowCtl (focus/restore).
+        const bool on = mode == NM_OVERLAY_WIN_VIRTUAL_FOCUS;
+        DWORD_PTR result = 0;
+        static std::mutex vf_request_mutex;
+        std::unique_lock<std::mutex> request_lock(vf_request_mutex, std::defer_lock); // held through the result
+        if (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+            // On the window thread: apply directly. Waiting for another caller's send here would stall the pump.
+            virtual_focus_wanted_.store(on, std::memory_order_release);
+            result = handle_virtual_focus_message(hwnd);
+        } else {
+            // One request at a time from other threads, so concurrent on/off callers get the answer for their own
+            // request; the applied-on bit still catches a window-thread request that overtook this one.
+            request_lock.lock();
+            virtual_focus_wanted_.store(on, std::memory_order_release);
+            if (!SendMessageTimeoutW(hwnd, kWmLeceVirtualFocus, 0, 0, SMTO_ABORTIFHUNG, 2000, &result)) {
+                // Window thread busy or hung. A timed-out send is dropped, so post it: the handler applies the last
+                // request (virtual_focus_wanted_) once the thread pumps again.
+                PostMessageW(hwnd, kWmLeceVirtualFocus, 0, 0);
+                return NM_ERR_NOT_INITIALIZED;
+            }
+        }
+        if ((result & kVfHandled) == 0) {
+            // Our subclass did not answer (window no longer ours, or a broken subclass chain above us). Off must
+            // still end it: nothing else would.
+            if (on) return NM_ERR_NOT_INITIALIZED;
+            std::lock_guard<std::mutex> lock(g_wndproc_mutex);
+            if (virtual_focus_wanted_.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED; // overtaken by on
+            // Tell the window it was really on for, not the one this call started with.
+            end_virtual_focus(static_cast<HWND>(virtual_focus_window()), "off (no subclass answered)");
+            return NM_OK;
+        }
+        const bool applied_on = (result & kVfAppliedOn) != 0;
+        if (applied_on != on) return NM_ERR_NOT_INITIALIZED; // overtaken by another request
+        return (on && (result & ~(kVfAppliedOn | kVfHandled)) == 0) ? NM_ERR_SYMBOL_NOT_FOUND : NM_OK;
+    }
     {
         std::lock_guard<std::mutex> lock(win_ctl_mutex_);
         pending_win_mode_ = mode;
@@ -1066,6 +1125,7 @@ void OverlayRuntime::reset_for_tests() {
     want_keyboard_.store(false, std::memory_order_release);
     want_text_input_.store(false, std::memory_order_release);
     capturing_hotkey_.store(false, std::memory_order_release);
+    virtual_focus_wanted_.store(false, std::memory_order_release);
     toggle_vk_.store(0x2Du, std::memory_order_release);
     snapshot_vk_.store(0x24u, std::memory_order_release);
     scale_override_.store(0.0f, std::memory_order_release);
@@ -3816,14 +3876,60 @@ done:
 
 #if defined(_WIN32)
 
+namespace {
+// Turns virtual focus off. Returns the restored slot count; *was_active tells whether it was on.
+std::size_t stop_virtual_focus(const char* why, bool* was_active) {
+    *was_active = virtual_focus_active();
+    const std::size_t restored = virtual_focus_disable();
+    if (*was_active) logger_logf("INFO", "[OVERLAY] virtual focus %s (import slots restored=%zu)", why, restored);
+    return restored;
+}
+
+// Tells the game window about the deactivation it did not see while virtual focus was on, only for what is really
+// the case now. WM_KILLFOCUS is not made up: it carries real focus state. `sync` (window thread only, no lock held)
+// delivers at once so a later real activation can't be overtaken by a stale posted deactivation.
+void tell_deactivated(HWND hwnd, bool sync) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    HWND fg = GetForegroundWindow();
+    if (fg == hwnd) return;
+    DWORD fg_pid = 0;
+    const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, &fg_pid) : 0;
+    const bool same_app = fg && fg_pid == GetCurrentProcessId();
+    auto deliver = [&](UINT msg, WPARAM wp, LPARAM lp) {
+        if (sync) SendMessageW(hwnd, msg, wp, lp); else PostMessageW(hwnd, msg, wp, lp);
+    };
+    deliver(WM_ACTIVATE, WA_INACTIVE, reinterpret_cast<LPARAM>(fg)); // also when fg is one of the game's own popups
+    if (!same_app) deliver(WM_ACTIVATEAPP, FALSE, static_cast<LPARAM>(fg_tid));
+}
+
+// Off the window thread (attach/detach): the messages are posted.
+void end_virtual_focus(HWND hwnd, const char* why) {
+    bool was_active = false;
+    stop_virtual_focus(why, &was_active);
+    if (was_active) tell_deactivated(hwnd, false);
+}
+} // namespace
+
 void OverlayRuntime::attach_window(void* hwnd_ptr) {
     auto* hwnd = static_cast<HWND>(hwnd_ptr);
     if (!hwnd || !IsWindow(hwnd)) return;
     std::lock_guard<std::mutex> lock(g_wndproc_mutex);
     if (g_subclassed_wndprocs.find(hwnd) != g_subclassed_wndprocs.end()) {
+        if (g_vf_window != hwnd) {
+            // Kept in the chain after a detach (third-party subclass above ours) and attached again.
+            virtual_focus_wanted_.store(false, std::memory_order_release);
+            end_virtual_focus(g_vf_window, "off (window replaced)");
+            g_vf_window = hwnd;
+        }
         hwnd_.store(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)), std::memory_order_release);
         return;
     }
+    // Virtual focus answers with the old window: end it rather than tell the game its new window is never foreground.
+    // Clearing the request first keeps a late queued request from turning it on again.
+    virtual_focus_wanted_.store(false, std::memory_order_release);
+    g_vf_window = nullptr;
+    end_virtual_focus(reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_.load(std::memory_order_acquire))),
+                      "off (window replaced)");
     // Unhook any older window only if our WndProc is still at the top of its chain.
     for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
         if (!IsWindow(it->first)) {
@@ -3839,6 +3945,7 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(overlay_wndproc)));
     if (prev && prev != overlay_wndproc) {
         g_subclassed_wndprocs.emplace(hwnd, prev);
+        g_vf_window = hwnd;
         hwnd_.store(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)), std::memory_order_release);
         logger_logf("INFO", "[OVERLAY] Subclassed game window HWND=0x%llX",
                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hwnd)));
@@ -3847,6 +3954,11 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
 
 void OverlayRuntime::detach_window() {
     std::lock_guard<std::mutex> lock(g_wndproc_mutex);
+    // Without our subclass nothing could turn it off again or keep real deactivations from the game.
+    virtual_focus_wanted_.store(false, std::memory_order_release);
+    g_vf_window = nullptr; // also after shutdown, when a third-party subclass keeps our entry in the chain
+    end_virtual_focus(reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_.load(std::memory_order_acquire))),
+                      "off (window detached)");
     for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
         if (!IsWindow(it->first)) {
             it = g_subclassed_wndprocs.erase(it);
@@ -3860,6 +3972,31 @@ void OverlayRuntime::detach_window() {
     }
 }
 
+std::size_t OverlayRuntime::handle_virtual_focus_message(void* hwnd_ptr) {
+    HWND hwnd = static_cast<HWND>(hwnd_ptr);
+    bool on = false;
+    bool was_active = false;
+    std::size_t slots = 0;
+    {
+        // Same lock as attach/detach (then g_vf_mutex inside), so a late request can't turn it on for a window
+        // that is no longer ours. Released before delivering messages: they re-enter overlay_wndproc.
+        std::lock_guard<std::mutex> lock(g_wndproc_mutex);
+        const bool current = hwnd == g_vf_window &&
+                             reinterpret_cast<uintptr_t>(hwnd) == hwnd_.load(std::memory_order_acquire);
+        if (!current) return 0; // a late message for a window we no longer subclass: attach/detach ended it already
+        on = virtual_focus_wanted_.load(std::memory_order_acquire);
+        if (on) {
+            // Only the game's own imports: the rest of the process and the user's real foreground stay untouched.
+            slots = virtual_focus_enable(GetModuleHandleW(nullptr), hwnd);
+            logger_logf("INFO", "[OVERLAY] virtual focus on (import slots=%zu)", slots);
+        } else {
+            slots = stop_virtual_focus("off", &was_active);
+        }
+    }
+    if (on && slots > 0) SendMessageW(hwnd, WM_ACTIVATEAPP, TRUE, 0);
+    if (was_active) tell_deactivated(hwnd, true);
+    return kVfHandled | (on ? (slots | kVfAppliedOn) : 0);
+}
 void OverlayRuntime::handle_window_ctl_message(void* hwnd_ptr) {
     auto* hwnd = static_cast<HWND>(hwnd_ptr);
     if (!hwnd || !IsWindow(hwnd)) return;
@@ -3919,6 +4056,8 @@ void OverlayRuntime::handle_window_ctl_message(void* hwnd_ptr) {
             }
             break;
         }
+        default: // the virtual focus modes go through kWmLeceVirtualFocus
+            break;
         case NM_OVERLAY_WIN_RESTORE:
             if (has_saved_win_rect_) {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(saved_win_style_));

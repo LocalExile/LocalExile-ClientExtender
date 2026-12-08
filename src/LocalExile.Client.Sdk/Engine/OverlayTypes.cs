@@ -25,8 +25,26 @@ public enum OverlayWindowMode
     /// <summary>Switches to borderless fullscreen covering the nearest monitor.</summary>
     Fullscreen = 2,
 
-    /// <summary>Restores from minimized state and brings the client window to the foreground.</summary>
+    /// <summary>Restores from minimized state and brings the client window to the foreground (takes the real focus).</summary>
     Focus = 3,
+
+    /// <summary>
+    /// Makes the game believe its window is foreground and focused so synthetic input is accepted while another
+    /// window has the real focus. Off by default; the real foreground window never changes. Only the game
+    /// executable's static USER32 imports (GetForegroundWindow, GetActiveWindow, GetFocus, SetForegroundWindow)
+    /// are redirected: other modules, GetProcAddress lookups, GetKeyState and raw input still see the real state.
+    /// Needs a native shim from the release after 1.6.11: older shims (1.6.11 and earlier) accept the mode and do nothing.
+    /// Waits for the game's window thread (up to 2 s). Returns false when the game window isn't ready yet, nothing could be redirected, the window
+    /// thread did not answer in time (a busy thread still applies the last request later), or a later request
+    /// overtook this one.
+    /// </summary>
+    VirtualFocus = 4,
+
+    /// <summary>
+    /// Ends <see cref="VirtualFocus"/>; the game sees the real foreground window again. Returns false when the
+    /// game window isn't ready yet, the window thread did not answer within 2 s (a busy thread still applies the last request later) or a later request overtook this one.
+    /// </summary>
+    VirtualFocusOff = 5,
 }
 
 /// <summary>Built-in keyboard shortcuts emitted while the overlay is open.</summary>
