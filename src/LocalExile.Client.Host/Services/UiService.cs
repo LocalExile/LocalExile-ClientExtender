@@ -1579,7 +1579,7 @@ public sealed class UiService : IUiService
         string source = _files.ReadAllText(virtualPath)
             ?? throw new FileNotFoundException($"UI layout '{virtualPath}' was not found in any overlay or stock archive.", virtualPath);
 
-        UiControlNode parsedRoot = ParseUiDocument(source, virtualPath);
+        UiControlNode parsedRoot = ParseUiDocument(source, virtualPath, out string? rootIds);
         string resolvedId = !string.IsNullOrWhiteSpace(windowId)
             ? windowId.Trim()
             : !string.IsNullOrEmpty(parsedRoot.Id)
@@ -1605,7 +1605,7 @@ public sealed class UiService : IUiService
                 existing.DestroyCustomRecursive();
             }
 
-            BindNativeControlsIfLive(window, virtualPath);
+            BindNativeControlsIfLive(window, virtualPath, rootIds);
             _windows[resolvedId] = window;
         }
 
@@ -1633,7 +1633,7 @@ public sealed class UiService : IUiService
         string source = _files.ReadAllText(virtualPath)
             ?? throw new FileNotFoundException($"UI layout '{virtualPath}' was not found in any overlay or stock archive.", virtualPath);
 
-        UiControlNode parsedRoot = ParseUiDocument(source, virtualPath);
+        UiControlNode parsedRoot = ParseUiDocument(source, virtualPath, out string? rootIds);
         string resolvedId = !string.IsNullOrWhiteSpace(windowId)
             ? windowId.Trim()
             : !string.IsNullOrEmpty(parsedRoot.Id)
@@ -1662,7 +1662,7 @@ public sealed class UiService : IUiService
 
             if (_bridge is not null && parentNode.NativeControlHandle != nint.Zero)
             {
-                nint nativeChildWindow = _bridge.CreateNativeUiWindowInto(parentNode.NativeControlHandle, virtualPath);
+                nint nativeChildWindow = _bridge.CreateNativeUiWindowInto(parentNode.NativeControlHandle, virtualPath, rootIds);
                 if (nativeChildWindow != nint.Zero)
                 {
                     window.NativeBridge = _bridge;
@@ -2056,7 +2056,7 @@ public sealed class UiService : IUiService
         }
 
         window.MutableChildren.Clear();
-        UiControlNode parsedRoot = ParseUiDocument(source, window.SourcePath);
+        UiControlNode parsedRoot = ParseUiDocument(source, window.SourcePath, out _);
         AttachParsedTree(window, parsedRoot);
         if (window.NativeControlHandle != nint.Zero && _bridge is not null)
         {
@@ -2153,14 +2153,14 @@ public sealed class UiService : IUiService
         }
     }
 
-    private void BindNativeControlsIfLive(UiWindowNode window, string virtualPath)
+    private void BindNativeControlsIfLive(UiWindowNode window, string virtualPath, string? rootIds)
     {
         if (_bridge is null)
         {
             return;
         }
 
-        nint nativeRoot = _bridge.CreateNativeUiWindow(virtualPath);
+        nint nativeRoot = _bridge.CreateNativeUiWindow(virtualPath, rootIds);
         if (nativeRoot == nint.Zero)
         {
             return;
@@ -2271,11 +2271,14 @@ public sealed class UiService : IUiService
         }
     }
 
-    private UiControlNode ParseUiDocument(string source, string virtualPath)
+    /// <param name="rootIds">The top-level control ids, '\n'-separated, for the native duplicate-id check before
+    /// Control::Load; null when a top-level block has no id.</param>
+    private UiControlNode ParseUiDocument(string source, string virtualPath, out string? rootIds)
     {
         var constants = new Dictionary<string, string>(StringComparer.Ordinal);
         var templates = new Dictionary<string, UiControlNode>(StringComparer.OrdinalIgnoreCase);
         var stack = new Stack<UiControlNode>();
+        var topLevel = new List<UiControlNode>();
         UiControlNode? root = null;
 
         string[] lines = source.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
@@ -2322,6 +2325,7 @@ public sealed class UiService : IUiService
                 else
                 {
                     root ??= node;
+                    topLevel.Add(node);
                 }
 
                 stack.Push(node);
@@ -2338,14 +2342,13 @@ public sealed class UiService : IUiService
                 UiControlNode completed = stack.Pop();
                 if (!string.IsNullOrEmpty(completed.Id))
                 {
-                    // Guard against duplicate sibling IDs (verified fatal in 07-spike-results.md!).
-                    if (completed.Parent is not null)
+                    // Guard against duplicate sibling IDs (verified fatal in 07-spike-results.md!). Top-level blocks are
+                    // siblings too: the game loads them all into the same parent.
+                    IEnumerable<UiControlNode> siblings = completed.Parent is not null ? completed.Parent.MutableChildren : topLevel;
+                    int dupCount = siblings.Count(c => string.Equals(c.Id, completed.Id, StringComparison.OrdinalIgnoreCase));
+                    if (dupCount > 1)
                     {
-                        int dupCount = completed.Parent.MutableChildren.Count(c => string.Equals(c.Id, completed.Id, StringComparison.OrdinalIgnoreCase));
-                        if (dupCount > 1)
-                        {
-                            throw new FormatException($"{virtualPath}({lineIdx + 1}): duplicate sibling control id '{completed.Id}'.");
-                        }
+                        throw new FormatException($"{virtualPath}({lineIdx + 1}): duplicate sibling control id '{completed.Id}'.");
                     }
 
                     templates[completed.Id] = completed;
@@ -2379,6 +2382,7 @@ public sealed class UiService : IUiService
             throw new FormatException($"{virtualPath}: unclosed 'begin {stack.Peek().ControlType}' block.");
         }
 
+        rootIds = topLevel.All(n => !string.IsNullOrEmpty(n.Id)) ? string.Join('\n', topLevel.Select(n => n.Id)) : null;
         return root ?? throw new FormatException($"{virtualPath}: no root control definition found.");
     }
 

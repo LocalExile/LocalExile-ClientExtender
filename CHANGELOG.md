@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Fixed mod windows wiping the whole HUD: `Control::Load` deletes every child of the parent when the layout has a top-level id the parent already has. New plain `.def` export `nm_ui_create_window_with_ids` (C ABI `0.9.0` unchanged: `1800 B` / `224` slots; `249` exports) gets the layout's top-level ids from `UiService` and, before `Control::Load`, refuses the mount (`NM_ERR_ALREADY_EXISTS`) when the parent already has one of them. With an older shim that lacks the export, mounts go through the old slots, unchecked. `IUiService.Load`/`CreateWindowInto` now throw `FormatException` for a layout with two top-level blocks of the same id. Root changes keep the still-attached cached windows of every parent, cache hits check the window's id, and slot button roots are `slot_<id>_<seq>`.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

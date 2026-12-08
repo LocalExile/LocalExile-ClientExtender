@@ -178,6 +178,72 @@ public sealed class Phase1SdkAndHost030Tests
     }
 
     [Fact]
+    public void UiService_HandsTopLevelIdsToTheNativeMount_AndRefusesDuplicateTopLevelIds()
+    {
+        // The native side checks these ids against the parent's children before Control::Load: a duplicate makes Load
+        // delete every child of the parent.
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+
+        using IDisposable two = host.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Two.ui",
+            "begin Frame\n  id = first;\nend\nbegin Frame\n  id = second;\nend\n");
+        host.Ui.Load("Metadata/UI/Mods/Test/Two.ui", "two");
+        Assert.Equal("first\nsecond", bridge.LastNativeUiRootIds);
+
+        using IDisposable three = host.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Three.ui",
+            "begin Frame\n  id = third;\nend\n");
+        var stash = bridge.RegisterSimulatedStockControl("stash_panel", vtableAddress: 0x143033598ul, rect: new UiRect(0, 0, 600, 600));
+        host.Ui.CreateWindowInto(host.Ui.WrapControl(stash.Handle)!, "Metadata/UI/Mods/Test/Three.ui", "three_into");
+        Assert.Equal("third", bridge.LastNativeUiRootIds);
+
+        using IDisposable unnamed = host.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Unnamed.ui",
+            "begin Frame\n  id = named;\nend\nbegin Frame\n  size = 10, 10;\nend\n");
+        host.Ui.Load("Metadata/UI/Mods/Test/Unnamed.ui", "unnamed");
+        Assert.Null(bridge.LastNativeUiRootIds);
+
+        using IDisposable dup = host.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Dup.ui",
+            "begin Frame\n  id = same;\nend\nbegin Frame\n  id = same;\nend\n");
+        FormatException ex = Assert.Throws<FormatException>(() => host.Ui.Load("Metadata/UI/Mods/Test/Dup.ui", "dup"));
+        Assert.Contains("duplicate sibling control id 'same'", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ScreensService_SlotButtonsWithTheSameIdGetDistinctRootIds()
+    {
+        // StashHeader and StashFooter both load into the stash panel; two root controls with one id under one parent make
+        // the game's Control::Load fail and delete every child of that parent.
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+
+        using ISlotAttachment a = host.Screens.RegisterSlotButton(ScreenSlot.StashHeader, "settings", "A", () => { });
+        using ISlotAttachment b = host.Screens.RegisterSlotButton(ScreenSlot.StashFooter, "settings", "B", () => { });
+
+        // The attachment type is private, so find the generated .ui files by probing their sequence numbers.
+        var rootIds = new List<string>();
+        for (int seq = 1; seq <= 64; seq++)
+        {
+            byte[]? bytes = bridge.ResolveFileThroughOverlays($"Metadata/UI/Mods/NativeMods/Slots/StashHeader_settings_{seq}.ui")
+                ?? bridge.ResolveFileThroughOverlays($"Metadata/UI/Mods/NativeMods/Slots/StashFooter_settings_{seq}.ui");
+            if (bytes is null)
+            {
+                continue;
+            }
+
+            string text = Encoding.Unicode.GetString(bytes).TrimStart('\uFEFF');
+            if (!text.Contains("begin Frame", StringComparison.Ordinal))
+            {
+                text = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+            }
+
+            string idLine = text.Split('\n').First(l => l.TrimStart().StartsWith("id = slot_", StringComparison.Ordinal));
+            rootIds.Add(idLine.Trim());
+        }
+
+        Assert.Equal(2, rootIds.Count);
+        Assert.NotEqual(rootIds[0], rootIds[1]);
+    }
+
+    [Fact]
     public void ScreensService_SameZonePanelToggleAndParentSwitchDestroysNativeControl_ZoneChangeDoesNotDoubleFree()
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };

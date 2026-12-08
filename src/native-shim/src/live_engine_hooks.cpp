@@ -7,6 +7,7 @@
 #include "overlay_and_channels.hpp"
 #include "phase6_services.hpp"
 #include "shim_logger.hpp"
+#include "ui_mount_guard.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -753,7 +754,11 @@ nm_hook_handle_t                                                g_tb_changed_vt_
 nm_hook_handle_t                                                g_tb_submitted_vt_hook = NM_HOOK_INVALID;
 std::mutex                                                      g_ui_windows_mutex;
 void*                                                           g_ui_windows_root = nullptr;
-std::unordered_map<UiWindowCacheKey, void*, UiWindowCacheKeyHash> g_ui_loaded_windows;
+struct UiLoadedWindow {
+    void*        control = nullptr;
+    std::wstring id;  // the control's id right after LECE loaded it; empty if it could not be read
+};
+std::unordered_map<UiWindowCacheKey, UiLoadedWindow, UiWindowCacheKeyHash> g_ui_loaded_windows;
 
 void NM_CALL detour_tb_text_changed(void* textbox) {
     auto orig = g_orig_tb_text_changed.load();
@@ -824,7 +829,7 @@ void invalidate_control_cache_and_handlers(void* control) {
     {
         std::lock_guard<std::mutex> lock(g_ui_windows_mutex);
         for (auto it = g_ui_loaded_windows.begin(); it != g_ui_loaded_windows.end();) {
-            if (it->second == control || it->first.parent == control) {
+            if (it->second.control == control || it->first.parent == control) {
                 it = g_ui_loaded_windows.erase(it);
             } else {
                 ++it;
@@ -961,7 +966,8 @@ bool is_control_in_parent_children(nm_build_id_t build_id, void* parent, void* t
     return false;
 }
 
-bool control_id_equals(nm_build_id_t build_id, const void* control, const wchar_t* target, size_t target_len) {
+bool control_id_equals(nm_build_id_t build_id, const void* control, const wchar_t* target, size_t target_len,
+                       bool ignore_ascii_case = false) {
     if (!control || !target || target_len == 0) return false;
     const size_t id_off = resolve_offset_or(build_id, "ui.control.id", 0x1B8u);
     const auto* ws_addr = static_cast<const uint8_t*>(control) + id_off;
@@ -970,7 +976,49 @@ bool control_id_equals(nm_build_id_t build_id, const void* control, const wchar_
     if (ws->size != target_len || ws->size > 4096) return false;
     const wchar_t* chars = (ws->cap >= 8) ? ws->ptr : ws->buf;
     if (!chars || !ptr_readable_cached(chars, target_len * sizeof(wchar_t))) return false;
-    return std::wmemcmp(chars, target, target_len) == 0;
+    if (!ignore_ascii_case) return std::wmemcmp(chars, target, target_len) == 0;
+    auto lower = [](wchar_t c) { return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c; };
+    for (size_t i = 0; i < target_len; ++i) {
+        if (lower(chars[i]) != lower(target[i])) return false;
+    }
+    return true;
+}
+
+// The control's id, or empty when it cannot be read. Unguarded memory reads: call inside invoke_guarded.
+// A fault during the copy (after the readability checks) only leaks the half-built string.
+std::wstring read_control_id(nm_build_id_t build_id, const void* control) {
+    if (!control) return {};
+    const size_t id_off = resolve_offset_or(build_id, "ui.control.id", 0x1B8u);
+    const auto* ws_addr = static_cast<const uint8_t*>(control) + id_off;
+    if (!ptr_readable_cached(ws_addr, sizeof(MsvcWString))) return {};
+    const auto* ws = reinterpret_cast<const MsvcWString*>(ws_addr);
+    if (ws->size == 0 || ws->size > 4096) return {};
+    const wchar_t* chars = (ws->cap >= 8) ? ws->ptr : ws->buf;
+    if (!chars || !ptr_readable_cached(chars, ws->size * sizeof(wchar_t))) return {};
+    return std::wstring(chars, ws->size);
+}
+
+// Direct child of `parent` whose id is `id`, the same scope the game's Control::Load checks for duplicates. Ignores
+// ASCII case so a clash the game might see is never missed (a false hit only refuses a mount).
+// Unguarded memory reads: call inside invoke_guarded.
+void* find_direct_child_by_id(nm_build_id_t build_id, void* parent, const std::wstring& id) {
+    if (!parent || id.empty()) return nullptr;
+    const size_t begin_off = resolve_offset_or(build_id, "ui.control.children_begin", 0xC0u);
+    const size_t end_off = resolve_offset_or(build_id, "ui.control.children_end", 0xC8u);
+    auto* parent_bytes = static_cast<const uint8_t*>(parent);
+    if (!ptr_readable_cached(parent_bytes + begin_off, sizeof(void*)) ||
+        !ptr_readable_cached(parent_bytes + end_off, sizeof(void*))) {
+        return nullptr;
+    }
+    auto* begin = *reinterpret_cast<void* const* const*>(parent_bytes + begin_off);
+    auto* end   = *reinterpret_cast<void* const* const*>(parent_bytes + end_off);
+    if (!begin || !end || end <= begin) return nullptr;
+    const size_t count = static_cast<size_t>(end - begin);
+    if (count > 2048 || !ptr_readable_cached(begin, count * sizeof(void*))) return nullptr;  // same cap as is_control_in_parent_children
+    for (size_t i = 0; i < count; ++i) {
+        if (begin[i] && control_id_equals(build_id, begin[i], id.c_str(), id.size(), true)) return begin[i];
+    }
+    return nullptr;
 }
 
 void* find_child_recursive_by_segment(nm_build_id_t build_id, void* parent, const wchar_t* seg, size_t seg_len, int depth) {
@@ -1939,7 +1987,8 @@ nm_status_t LiveEngineHooks::ui_get_root(void** out_root) {
 #endif
 }
 
-nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, void** out_control) {
+nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
+                                                        void** out_control) {
     if (!parent_control || !virtual_path_utf8 || virtual_path_utf8[0] == '\0' || !out_control) return NM_ERR_INVALID_ARG;
     *out_control = nullptr;
 #if defined(_WIN32)
@@ -1950,29 +1999,46 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
     void* root = g_captured_ui_root.load(std::memory_order_acquire);
     const std::string normalized_key = OverlayAndChannels::normalize_virtual_path(virtual_path_utf8);
     const UiWindowCacheKey cache_key{parent_control, normalized_key};
+
+    // Top-level ids of the .ui as the host read them; unknown (null, or an empty id) mounts unchecked, as before.
+    std::vector<std::wstring> root_ids;
+    const bool ids_known = root_ids_utf8 != nullptr && ui_split_root_ids(utf8_to_wide_hooks(root_ids_utf8), root_ids);
+
     {
         std::lock_guard<std::mutex> lock(g_ui_windows_mutex);
         if (root != nullptr && g_ui_windows_root != root) {
-            // A new UI root (an area change, or a transient unparented Control::Load during area load):
-            // prune dead/other-parent entries, but KEEP entries that are still live children of `parent_control`
-            // so a transient `g_captured_ui_root` flicker never causes the same `.ui` file to be double-loaded
-            // onto the same live parent. Button and checkbox handlers stay (subscribing checks whether a kept
-            // one is still in its control's event list). Text box handlers are keyed by address alone, so clear
-            // them only when no cached windows remain live on `parent_control`.
+            // A new UI root (an area change, or a transient unparented Control::Load during area load): prune entries
+            // that are no longer attached, but KEEP every entry still attached to its parent, whichever parent that is.
+            // Dropping a live entry lets the next mount load an already mounted .ui into the same parent again
+            // (duplicate id -> the game deletes all of the parent's children). Button and checkbox handlers stay
+            // (subscribing checks whether a kept one is still in its control's event list). Text box handlers are
+            // keyed by address alone, so, as before, clear them unless a cached window under `parent_control` is still live.
             g_ui_windows_root = root;
-            bool kept_parent_entry = false;
-            for (auto it = g_ui_loaded_windows.begin(); it != g_ui_loaded_windows.end();) {
-                if (it->first.parent == parent_control &&
-                    it->second != nullptr &&
-                    is_control_in_parent_children(build_id_, parent_control, it->second) &&
-                    is_ptr_readable(it->second, 0x200)) {
-                    kept_parent_entry = true;
-                    ++it;
-                } else {
-                    it = g_ui_loaded_windows.erase(it);
+            struct PruneCtx { nm_build_id_t build_id; void* parent; bool kept; } prune{build_id_, parent_control, false};
+            auto prune_fn = [](void* raw) -> int64_t {
+                auto* c = static_cast<PruneCtx*>(raw);
+                for (auto it = g_ui_loaded_windows.begin(); it != g_ui_loaded_windows.end();) {
+                    void* control = it->second.control;
+                    if (control && is_control_in_parent_children(c->build_id, it->first.parent, control) &&
+                        is_ptr_readable(control, 0x200)) {
+                        if (it->first.parent == c->parent) c->kept = true;
+                        ++it;
+                    } else {
+                        it = g_ui_loaded_windows.erase(it);
+                    }
                 }
+                return 0;
+            };
+            int64_t prune_rc = 0;
+            nm_exception_info_t prune_ex{};
+            if (invoke_guarded(prune_fn, &prune, &prune_rc, &prune_ex) != NM_OK) {
+                // Other parents may be freed HUDs; a fault reading one drops the cache as before 1.6.0.
+                logger_logf("WARN", "[UI] Could not check cached windows on UI root change (ex=0x%08X); dropping the cache",
+                            prune_ex.exception_code);
+                g_ui_loaded_windows.clear();
+                prune.kept = false;
             }
-            if (!kept_parent_entry) {
+            if (!prune.kept) {
                 std::lock_guard<std::mutex> hlock(g_ui_handlers_mutex);
                 for (auto* slots : {&g_ui_tb_changed_slots, &g_ui_tb_submitted_slots}) {
                     for (auto& [control, rec] : *slots) {
@@ -1987,17 +2053,93 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
             }
         }
         auto it = g_ui_loaded_windows.find(cache_key);
-        if (it != g_ui_loaded_windows.end() && it->second != nullptr) {
-            if (is_control_in_parent_children(build_id_, parent_control, it->second) && is_ptr_readable(it->second, 0x200)) {
-                *out_control = it->second;
-                (void)ui_set_visible(it->second, 1);
+        if (it != g_ui_loaded_windows.end() && it->second.control != nullptr) {
+            // A cached control still attached to this parent is the window LECE loaded here only if it still has the id
+            // it had right after that load: the parent and the control may both be new objects at freed addresses (an
+            // area change). Same id -> reuse it. Another id -> the address was reused: drop the entry and let the
+            // duplicate-id check below decide.
+            void* control = it->second.control;
+            struct AttachedCtx { nm_build_id_t build_id; void* parent; void* control; const std::wstring* id; bool attached; bool id_ok; } att{
+                build_id_, parent_control, control, &it->second.id, false, false};
+            auto attached_fn = [](void* raw) -> int64_t {
+                auto* c = static_cast<AttachedCtx*>(raw);
+                c->attached = is_control_in_parent_children(c->build_id, c->parent, c->control) && is_ptr_readable(c->control, 0x200);
+                c->id_ok = c->id->empty() || (c->attached && control_id_equals(c->build_id, c->control, c->id->c_str(), c->id->size()));
+                return 0;
+            };
+            int64_t att_rc = 0;
+            nm_exception_info_t att_ex{};
+            const bool att_read = invoke_guarded(attached_fn, &att, &att_rc, &att_ex) == NM_OK;
+            if (att_read && att.attached && att.id_ok) {
+                *out_control = control;
+                (void)ui_set_visible(control, 1);
                 logger_logf("INFO", "[UI] Reused existing native window '%s' (parent=%p, control=%p)",
-                            virtual_path_utf8, parent_control, it->second);
+                            virtual_path_utf8, parent_control, control);
                 return NM_OK;
             }
-            logger_logf("INFO", "[UI] Cached native window '%s' (%p) no longer attached to parent %p; reloading fresh",
-                        virtual_path_utf8, it->second, parent_control);
+            if (att_read && att.attached) {
+                logger_logf("INFO", "[UI] Cached native window '%s' (%p) under parent %p is now another control (its id changed); "
+                                    "checking the parent's children before loading",
+                            virtual_path_utf8, control, parent_control);
+            } else if (att_read) {
+                logger_logf("INFO", "[UI] Cached native window '%s' (%p) no longer attached to parent %p; reloading fresh",
+                            virtual_path_utf8, control, parent_control);
+            } else {
+                logger_logf("WARN", "[UI] Could not check cached native window '%s' (%p) under parent %p (ex=0x%08X); "
+                                    "checking the parent's children",
+                            virtual_path_utf8, control, parent_control, static_cast<unsigned>(att_ex.exception_code));
+            }
             g_ui_loaded_windows.erase(it);
+        }
+    }
+
+    // Control::Load over an id the parent already has makes the game delete *every* child of the parent and throw
+    // (with InGameUI as the parent that is the whole HUD, and the game then crashes on its cached HUD pointers).
+    if (ids_known) {
+        // Log each refusal once per (UI root, parent, path): a caller retrying every tick must not flood the log, and a
+        // HUD reallocated at the same address after an area change still gets its line.
+        // shortcut: the set only grows (one entry per refused root, parent and path), fine at refusal rates.
+        auto first_refusal = [&](char reason) {
+            static std::mutex refused_mutex;
+            static std::unordered_set<std::string> refused;
+            std::lock_guard<std::mutex> rlock(refused_mutex);
+            return refused.insert(reason + std::to_string(reinterpret_cast<uintptr_t>(root)) + '|' +
+                                  std::to_string(reinterpret_cast<uintptr_t>(parent_control)) + '|' + normalized_key).second;
+        };
+        struct DupCtx {
+            nm_build_id_t                    build_id;
+            void*                            parent;
+            const std::vector<std::wstring>* ids;
+            size_t                           found_index;
+            void*                            found;
+        } dup{build_id_, parent_control, &root_ids, 0, nullptr};
+        auto dup_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<DupCtx*>(raw);
+            for (size_t i = 0; i < c->ids->size() && !c->found; ++i) {
+                c->found = find_direct_child_by_id(c->build_id, c->parent, (*c->ids)[i]);
+                c->found_index = i;
+            }
+            return 0;
+        };
+        int64_t dup_rc = 0;
+        nm_exception_info_t dup_ex{};
+        if (invoke_guarded(dup_fn, &dup, &dup_rc, &dup_ex) != NM_OK) {
+            if (first_refusal('x')) {
+                logger_logf("ERROR", "[UI] Not loading '%s' into %p: could not read the parent's children (ex=0x%08X)",
+                            virtual_path_utf8, parent_control, dup_ex.exception_code);
+            }
+            return NM_ERR_GAME_EXCEPTION;
+        }
+        // Any control there with one of the ids is refused: LECE's own windows for this parent were handled by the
+        // cache above, so it is a stock control, another window's control, or a window LECE lost track of.
+        if (dup.found) {
+            if (first_refusal('r')) {
+                const std::wstring& id = root_ids[dup.found_index];
+                logger_logf("ERROR", "[UI] Not loading '%s' into %p: a control with id '%s' already exists there, and loading over it "
+                            "would make the game delete every child of %p",
+                            virtual_path_utf8, parent_control, wview_to_utf8(id.c_str(), id.size()).c_str(), parent_control);
+            }
+            return NM_ERR_ALREADY_EXISTS;
         }
     }
 
@@ -2078,10 +2220,21 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
         return (st != NM_OK) ? st : NM_ERR_GAME_EXCEPTION;
     }
 
+    // The window's id as loaded, for the address-reuse check on later mounts. A fault here leaves it empty (no check).
+    struct IdCtx { nm_build_id_t build_id; void* control; std::wstring id; } id_ctx{build_id_, ctx.created, {}};
+    auto id_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<IdCtx*>(raw);
+        c->id = read_control_id(c->build_id, c->control);
+        return 0;
+    };
+    int64_t id_rc = 0;
+    nm_exception_info_t id_ex{};
+    if (invoke_guarded(id_fn, &id_ctx, &id_rc, &id_ex) != NM_OK) id_ctx.id.clear();
+
     {
         std::lock_guard<std::mutex> lock(g_ui_windows_mutex);
         if (root != nullptr) g_ui_windows_root = root;
-        g_ui_loaded_windows[cache_key] = ctx.created;
+        g_ui_loaded_windows[cache_key] = UiLoadedWindow{ctx.created, std::move(id_ctx.id)};
     }
 
     *out_control = ctx.created;
@@ -2093,6 +2246,16 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
 }
 
 nm_status_t LiveEngineHooks::ui_create_window(const char* virtual_path_utf8, void** out_control) {
+    return ui_create_window_with_ids(nullptr, virtual_path_utf8, nullptr, out_control);
+}
+
+nm_status_t LiveEngineHooks::ui_create_window_into(void* parent_control, const char* virtual_path_utf8, void** out_control) {
+    return ui_create_window_in_parent(parent_control, virtual_path_utf8, nullptr, out_control);
+}
+
+nm_status_t LiveEngineHooks::ui_create_window_with_ids(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
+                                                       void** out_control) {
+    if (parent_control) return ui_create_window_in_parent(parent_control, virtual_path_utf8, root_ids_utf8, out_control);
     if (!virtual_path_utf8 || virtual_path_utf8[0] == '\0' || !out_control) return NM_ERR_INVALID_ARG;
     *out_control = nullptr;
 #if defined(_WIN32)
@@ -2100,14 +2263,10 @@ nm_status_t LiveEngineHooks::ui_create_window(const char* virtual_path_utf8, voi
     if (!root || build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
-    return ui_create_window_in_parent(root, virtual_path_utf8, out_control);
+    return ui_create_window_in_parent(root, virtual_path_utf8, root_ids_utf8, out_control);
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
-}
-
-nm_status_t LiveEngineHooks::ui_create_window_into(void* parent_control, const char* virtual_path_utf8, void** out_control) {
-    return ui_create_window_in_parent(parent_control, virtual_path_utf8, out_control);
 }
 
 nm_status_t LiveEngineHooks::ui_find_child(void* parent_control, const char* dot_path_utf8, void** out_child) {

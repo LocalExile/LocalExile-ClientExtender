@@ -207,8 +207,16 @@ public interface INativeBridge : IDisposable
     /// <summary>Creates and loads a live native 3.29 <c>Frame</c> window from a <c>.ui</c> virtual path (returns 0 when simulated or root not yet captured).</summary>
     nint CreateNativeUiWindow(string virtualPath) => nint.Zero;
 
+    /// <summary>Like <see cref="CreateNativeUiWindow(string)"/>, with the .ui's top-level ids checked first.</summary>
+    /// <param name="rootIds">The .ui's top-level control ids, '\n'-separated, or null if unknown. When given, the native side refuses
+    /// to load over an id the parent already has (the game would delete every child of the parent).</param>
+    nint CreateNativeUiWindow(string virtualPath, string? rootIds) => CreateNativeUiWindow(virtualPath);
+
     /// <summary>Creates and loads a live native 3.29 <c>Frame</c> window directly under <paramref name="parentControl"/>.</summary>
     nint CreateNativeUiWindowInto(nint parentControl, string virtualPath) => nint.Zero;
+
+    /// <summary>Like <see cref="CreateNativeUiWindowInto(nint, string)"/>, with the .ui's top-level ids checked first.</summary>
+    nint CreateNativeUiWindowInto(nint parentControl, string virtualPath, string? rootIds) => CreateNativeUiWindowInto(parentControl, virtualPath);
 
     /// <summary>Finds a child control by dot-separated id path inside a live native 3.29 UI control.</summary>
     nint FindNativeUiChild(nint parentControl, string dotPath) => nint.Zero;
@@ -2225,8 +2233,16 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public nint CreateNativeUiWindow(string virtualPath)
+    public nint CreateNativeUiWindow(string virtualPath) => CreateNativeUiWindow(virtualPath, null);
+
+    /// <inheritdoc/>
+    public nint CreateNativeUiWindow(string virtualPath, string? rootIds)
     {
+        if (rootIds is not null && UiCreateWindowWithIdsExport is not null)
+        {
+            return CreateNativeUiWindowWithIds(nint.Zero, virtualPath, rootIds);
+        }
+
         if (_table->UiCreateWindow is null || string.IsNullOrWhiteSpace(virtualPath))
         {
             return nint.Zero;
@@ -2241,8 +2257,16 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public nint CreateNativeUiWindowInto(nint parentControl, string virtualPath)
+    public nint CreateNativeUiWindowInto(nint parentControl, string virtualPath) => CreateNativeUiWindowInto(parentControl, virtualPath, null);
+
+    /// <inheritdoc/>
+    public nint CreateNativeUiWindowInto(nint parentControl, string virtualPath, string? rootIds)
     {
+        if (rootIds is not null && UiCreateWindowWithIdsExport is not null && parentControl != nint.Zero)
+        {
+            return CreateNativeUiWindowWithIds(parentControl, virtualPath, rootIds);
+        }
+
         if (_table->UiCreateWindowInto is null || parentControl == nint.Zero || string.IsNullOrWhiteSpace(virtualPath))
         {
             return nint.Zero;
@@ -2253,6 +2277,36 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         {
             void* ctrl = null;
             return _table->UiCreateWindowInto((void*)parentControl, pPath, &ctrl) == NmStatus.Ok ? (nint)ctrl : nint.Zero;
+        }
+    }
+
+    // nm_ui_create_window_with_ids is a plain export (no ABI table slot), so an older shim simply lacks it and the
+    // mount goes through the old slots, unchecked.
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus> s_uiCreateWindowWithIds = ResolveUiCreateWindowWithIds();
+
+    // Internal test seam: the resolved export, or a mock, or null for a shim without it.
+    internal delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus> UiCreateWindowWithIdsExport { get; set; } = s_uiCreateWindowWithIds;
+
+    private static delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus> ResolveUiCreateWindowWithIds() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_create_window_with_ids", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus>)export
+            : null;
+
+    private nint CreateNativeUiWindowWithIds(nint parentControl, string virtualPath, string rootIds)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            return nint.Zero;
+        }
+
+        byte[] pathUtf8 = ToNullTerminatedUtf8(virtualPath);
+        byte[] idsUtf8 = ToNullTerminatedUtf8(rootIds);
+        fixed (byte* pPath = pathUtf8)
+        fixed (byte* pIds = idsUtf8)
+        {
+            void* ctrl = null;
+            return UiCreateWindowWithIdsExport((void*)parentControl, pPath, pIds, &ctrl) == NmStatus.Ok ? (nint)ctrl : nint.Zero;
         }
     }
 

@@ -2303,6 +2303,18 @@ NM_API nm_status_t NM_CALL nm_ui_create_window_into(
     void*       parent_control,
     const char* virtual_path_utf8,
     void**      out_control);
+/* Mounts a .ui window with its top-level ids checked first. Export only (not an ABI table slot, so the ABI 0.9.0
+ * layout stays unchanged): hosts resolve it by name and fall back to ui_create_window[_into], unchecked.
+ * parent_control NULL = the captured UI root. root_ids_utf8 = the .ui's top-level control ids, '\n'-separated,
+ * or NULL if unknown (then it mounts unchecked). If the parent already has one of those ids as a direct child,
+ * Control::Load would delete every child of the parent, so nothing is loaded and NM_ERR_ALREADY_EXISTS is
+ * returned (LECE's own window cached for this parent and path is returned as before). A fault while checking
+ * gives NM_ERR_GAME_EXCEPTION (nothing loaded). */
+NM_API nm_status_t NM_CALL nm_ui_create_window_with_ids(
+    void*       parent_control,
+    const char* virtual_path_utf8,
+    const char* root_ids_utf8,
+    void**      out_control);
 NM_API nm_status_t NM_CALL nm_ui_get_rect(
     void*  control,
     float* out_x,
