@@ -1431,36 +1431,44 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     public bool TryReadMemory(nint address, Span<byte> destination)
     {
         nint memmove = s_memmove.Value;
-        if (_table->CallNativeGuarded is null || memmove == nint.Zero || destination.IsEmpty)
+        if (_table->CallNativeGuarded is not null && memmove != nint.Zero && !destination.IsEmpty)
         {
-            if (!MemoryProbe.IsReadable(address, destination.Length))
+            // VirtualQuery costs 0.3-0.6 ms in the game, so the check is answered from recently seen regions (as the native
+            // services do) and the copy runs behind the exception wall: a region freed since it was cached fails the read
+            // instead of crashing the game.
+            if (!MemoryProbe.IsReadableCached(address, destination.Length))
             {
                 return false;
             }
 
-            new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
-            return true;
+            NmStatus status;
+            fixed (byte* pDest = destination)
+            {
+                NmNativeCallDesc desc = default;
+                desc.TargetAddress = unchecked((ulong)memmove);
+                desc.ArgCount = 3;
+                desc.Args[0] = (ulong)pDest;
+                desc.Args[1] = unchecked((ulong)address);
+                desc.Args[2] = (ulong)destination.Length;
+                NmExceptionInfo exInfo = default;
+                status = _table->CallNativeGuarded(&desc, &exInfo);
+            }
+
+            if (status is NmStatus.Ok or NmStatus.ErrGameException)
+            {
+                return status == NmStatus.Ok;
+            }
+
+            // Any other status means the shim refused the call itself (nothing ran): check uncached and copy below.
         }
 
-        // VirtualQuery costs 0.3-0.6 ms in the game, so the check is answered from recently seen regions (as the native
-        // services do) and the copy runs behind the exception wall: a region freed since it was cached fails the read
-        // instead of crashing the game.
-        if (!MemoryProbe.IsReadableCached(address, destination.Length))
+        if (!MemoryProbe.IsReadable(address, destination.Length))
         {
             return false;
         }
 
-        fixed (byte* pDest = destination)
-        {
-            NmNativeCallDesc desc = default;
-            desc.TargetAddress = unchecked((ulong)memmove);
-            desc.ArgCount = 3;
-            desc.Args[0] = (ulong)pDest;
-            desc.Args[1] = unchecked((ulong)address);
-            desc.Args[2] = (ulong)destination.Length;
-            NmExceptionInfo exInfo = default;
-            return _table->CallNativeGuarded(&desc, &exInfo) == NmStatus.Ok;
-        }
+        new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
+        return true;
     }
 
     private static readonly Lazy<nint> s_memmove = new(() =>

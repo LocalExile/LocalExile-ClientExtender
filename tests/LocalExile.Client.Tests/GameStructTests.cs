@@ -367,17 +367,21 @@ public sealed class GameStructTests : IDisposable
             Assert.False(MemoryProbe.IsReadable(pages, -1));
             Assert.False(MemoryProbe.IsReadable(unchecked((nint)ulong.MaxValue - 3), 8)); // range wraps past the end
 
-            // The cached probe gives the same answers, spanning regions included.
-            Assert.True(MemoryProbe.IsReadableCached(pages, 8));
-            Assert.True(MemoryProbe.IsReadableCached(pages + Page - 4, 8));
-            Assert.False(MemoryProbe.IsReadableCached(pages + 2 * Page - 4, 8));
-            Assert.False(MemoryProbe.IsReadableCached(pages + 2 * Page, 4));
-            Assert.False(MemoryProbe.IsReadableCached(pages + 3 * Page, 4));
-            Assert.False(MemoryProbe.IsReadableCached(pages + 4 * Page, 4));
-            Assert.False(MemoryProbe.IsReadableCached(reserved, 4));
-            Assert.False(MemoryProbe.IsReadableCached(nint.Zero, 4));
-            Assert.False(MemoryProbe.IsReadableCached(pages, 0));
-            Assert.False(MemoryProbe.IsReadableCached(unchecked((nint)ulong.MaxValue - 3), 8));
+            // The cached probe gives the same answers, spanning regions included. On its own thread, so the entries it
+            // learns for these pages (released below) never answer for another test that gets the same addresses.
+            RunOnOwnThread(() =>
+            {
+                Assert.True(MemoryProbe.IsReadableCached(pages, 8));
+                Assert.True(MemoryProbe.IsReadableCached(pages + Page - 4, 8));
+                Assert.False(MemoryProbe.IsReadableCached(pages + 2 * Page - 4, 8));
+                Assert.False(MemoryProbe.IsReadableCached(pages + 2 * Page, 4));
+                Assert.False(MemoryProbe.IsReadableCached(pages + 3 * Page, 4));
+                Assert.False(MemoryProbe.IsReadableCached(pages + 4 * Page, 4));
+                Assert.False(MemoryProbe.IsReadableCached(reserved, 4));
+                Assert.False(MemoryProbe.IsReadableCached(nint.Zero, 4));
+                Assert.False(MemoryProbe.IsReadableCached(pages, 0));
+                Assert.False(MemoryProbe.IsReadableCached(unchecked((nint)ulong.MaxValue - 3), 8));
+            });
         }
         finally
         {
@@ -390,21 +394,29 @@ public sealed class GameStructTests : IDisposable
     public void MemoryProbe_Cached_AnswersFromTheRegionUntilItExpires()
     {
         // On its own thread: the stale entry this leaves must not answer for other tests that reuse the address.
+        RunOnOwnThread(() =>
+        {
+            const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, ReadWrite = 0x04;
+            nint page = VirtualAlloc(0, 0x1000, MemCommit | MemReserve, ReadWrite);
+            Assert.NotEqual(nint.Zero, page);
+            Assert.True(MemoryProbe.IsReadableCached(page + 16, 8));
+            Assert.True(VirtualFree(page, 0, MemRelease));
+
+            // Released since it was cached: the cache still says readable, which is why the copy runs behind the
+            // exception wall.
+            Assert.True(MemoryProbe.IsReadableCached(page, 8));
+            Assert.False(MemoryProbe.IsReadable(page, 8));
+        });
+    }
+
+    private static void RunOnOwnThread(Action body)
+    {
         Exception? failure = null;
         var thread = new Thread(() =>
         {
             try
             {
-                const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, ReadWrite = 0x04;
-                nint page = VirtualAlloc(0, 0x1000, MemCommit | MemReserve, ReadWrite);
-                Assert.NotEqual(nint.Zero, page);
-                Assert.True(MemoryProbe.IsReadableCached(page + 16, 8));
-                Assert.True(VirtualFree(page, 0, MemRelease));
-
-                // Released since it was cached: the cache still says readable, which is why the copy runs behind the
-                // exception wall.
-                Assert.True(MemoryProbe.IsReadableCached(page, 8));
-                Assert.False(MemoryProbe.IsReadable(page, 8));
+                body();
             }
             catch (Exception ex)
             {
@@ -428,15 +440,23 @@ public sealed class GameStructTests : IDisposable
         long value = 0x1122334455667788;
         Span<byte> dest = stackalloc byte[8];
         s_guardedCalls = 0;
-        s_guardedFaults = false;
+        s_guardedStatus = NmStatus.Ok;
         Assert.True(bridge.TryReadMemory((nint)(&value), dest));
         Assert.Equal(value, BitConverter.ToInt64(dest));
         Assert.Equal(1, s_guardedCalls);
         Assert.Equal(NativeLibrary.GetExport(NativeLibrary.Load("ntdll.dll"), "memmove"), s_guardedTarget);
 
         // A fault caught by the wall is a failed read, not a crash.
-        s_guardedFaults = true;
+        s_guardedStatus = NmStatus.ErrGameException;
         Assert.False(bridge.TryReadMemory((nint)(&value), dest));
+
+        // A call the shim refuses (nothing ran) falls back to the checked plain copy instead of failing every read.
+        s_guardedStatus = NmStatus.ErrNotSupportedOnPlatform;
+        dest.Clear();
+        Assert.True(bridge.TryReadMemory((nint)(&value), dest));
+        Assert.Equal(value, BitConverter.ToInt64(dest));
+        Assert.False(bridge.TryReadMemory(0x1000, dest));
+        s_guardedStatus = NmStatus.Ok;
 
         // Unreadable addresses never reach the native copy.
         s_guardedCalls = 0;
@@ -461,7 +481,7 @@ public sealed class GameStructTests : IDisposable
     }
 
     private static int s_guardedCalls;
-    private static bool s_guardedFaults;
+    private static NmStatus s_guardedStatus;
     private static nint s_guardedTarget;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
@@ -469,9 +489,9 @@ public sealed class GameStructTests : IDisposable
     {
         s_guardedCalls++;
         s_guardedTarget = unchecked((nint)desc->TargetAddress);
-        if (s_guardedFaults)
+        if (s_guardedStatus != NmStatus.Ok)
         {
-            return NmStatus.ErrGameException;
+            return s_guardedStatus;
         }
 
         Assert.Equal(3u, desc->ArgCount);
