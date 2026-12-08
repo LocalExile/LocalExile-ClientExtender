@@ -453,8 +453,10 @@ public sealed class GameStructTests : IDisposable
         // A call the shim refuses (nothing ran) falls back to the checked plain copy instead of failing every read.
         s_guardedStatus = NmStatus.ErrNotSupportedOnPlatform;
         dest.Clear();
+        s_guardedCalls = 0;
         Assert.True(bridge.TryReadMemory((nint)(&value), dest));
         Assert.Equal(value, BitConverter.ToInt64(dest));
+        Assert.Equal(1, s_guardedCalls); // the guarded call was tried, then the plain copy filled dest
         Assert.False(bridge.TryReadMemory(0x1000, dest));
         s_guardedStatus = NmStatus.Ok;
 

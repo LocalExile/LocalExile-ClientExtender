@@ -142,8 +142,8 @@ public interface IRawMemory
     /// </summary>
     /// <remarks>The client host answers the check from regions it saw readable in the last 5-8 seconds, like the native
     /// services, and copies inside the shim's exception wall (<c>call_native_guarded</c>), so memory released in that window
-    /// fails the read instead of crashing the game; the wall logs each caught fault. A page turned into a guard page within
-    /// the window is not caught. Without the guarded call, the host checks every read with <c>VirtualQuery</c> and copies
+    /// fails the read instead of crashing the game; the shim may log a <c>[GUARD]</c> warning for it. A page turned into a guard
+    /// page within the window is not detected: the read can crash the game or consume the guard. Without the guarded call, the host checks every read with <c>VirtualQuery</c> and copies
     /// directly, so memory freed between the check and the copy can still fault. The default implementation returns
     /// <c>false</c>.</remarks>
     /// <param name="address">The address to read from.</param>
