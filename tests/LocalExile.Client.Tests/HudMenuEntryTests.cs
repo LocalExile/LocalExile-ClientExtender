@@ -151,6 +151,22 @@ public sealed class HudMenuEntryTests
         HudMenuRow b = host.Screens.HudMenuRows[1];
         Assert.Equal(("Art/2DArt/UIImages/InGame/HUDOptionsPanelNormal", "Art/2DArt/UIImages/InGame/HUDOptionsPanelHover", "Art/2DArt/UIImages/InGame/HUDOptionsPanelDown"), (b.Sprite, b.HoverSprite, b.PressedSprite));
         Assert.Contains(log, m => m.Contains("'Mod/Late'", StringComparison.Ordinal) && m.Contains("spritePatches", StringComparison.Ordinal));
+
+        // An overlay list (as .merged-cache mounts it) is the base: a name declared there is kept even when a mod also
+        // registers it, while a RegisterSprite-only name on top still falls back.
+        using IDisposable overlay = host.FileOverlayService.RegisterVirtualTextFile("Art/UIImages1.txt", "\"Mod/Declared\" \"Art/c.dds\" 0 0 46 44\r\n");
+        using IDisposable again = host.FileOverlayService.RegisterSprite("Mod/Declared", "Art/c.dds", 0, 0, 46, 44);
+        using IHudMenuEntry declared = host.Screens.RegisterHudMenuEntryForMod("modc", "open", "C", "Mod/Declared", () => { }, "Mod/Late");
+        // A name the host never saw (e.g. from a native-only startup overlay such as Mods/<id>/client) is trusted.
+        using IHudMenuEntry nativeOnly = host.Screens.RegisterHudMenuEntryForMod("modd", "open", "D", "Native/Only", () => { });
+        HudMenuRow c = host.Screens.HudMenuRows[2];
+        Assert.Equal(("Mod/Declared", "Mod/Declared", "Mod/Declared"), (c.Sprite, c.HoverSprite, c.PressedSprite));
+        Assert.Equal("Native/Only", host.Screens.HudMenuRows[3].Sprite);
+
+        // A refused duplicate does not log a fallback warning.
+        int warnings = log.Count;
+        Assert.Throws<InvalidOperationException>(() => host.Screens.RegisterHudMenuEntryForMod("modb", "open", "B", "Mod/Late", () => { }));
+        Assert.Equal(warnings, log.Count);
     }
 
     [Fact]

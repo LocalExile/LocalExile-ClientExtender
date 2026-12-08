@@ -257,21 +257,21 @@ internal sealed class HudMenuEntryRegistry : IDisposable
         ArgumentNullException.ThrowIfNull(onClick);
 
         // A row whose picture the game does not know collapses and the rows below it overlap.
-        string hover, pressed;
-        if (_files.IsStartupUiSprite(sprite))
+        string hover = string.IsNullOrWhiteSpace(hoverSprite) ? sprite : hoverSprite;
+        string pressed = string.IsNullOrWhiteSpace(pressedSprite) ? sprite : pressedSprite;
+        HashSet<string> late = _files.LateRegisteredSprites([sprite, hover, pressed]);
+        string? fallbackWarning = null;
+        if (late.Contains(sprite.Trim()))
         {
-            hover = string.IsNullOrWhiteSpace(hoverSprite) || !_files.IsStartupUiSprite(hoverSprite) ? sprite : hoverSprite;
-            pressed = string.IsNullOrWhiteSpace(pressedSprite) || !_files.IsStartupUiSprite(pressedSprite) ? sprite : pressedSprite;
-        }
-        else
-        {
-            _log?.Invoke(
-                "warn",
-                "screens",
-                $"HUD menu entry '{id.Trim()}' of '{ownerId}': sprite '{sprite}' was not in the UI sprite list the game read at startup; using the Options icon. Declare the sprite in mod.json nativeClient.spritePatches.");
+            fallbackWarning = $"HUD menu entry '{id.Trim()}' of '{ownerId}': sprite '{sprite}' was added with RegisterSprite after the game read its sprite list at startup, so the game cannot show it; using the Options icon. Declare the sprite in mod.json nativeClient.spritePatches and install the mod with Waypoint.";
             sprite = FallbackSprite + "Normal";
             hover = FallbackSprite + "Hover";
             pressed = FallbackSprite + "Down";
+        }
+        else
+        {
+            hover = late.Contains(hover.Trim()) ? sprite : hover;
+            pressed = late.Contains(pressed.Trim()) ? sprite : pressed;
         }
 
         var entry = new Entry(
@@ -299,6 +299,11 @@ internal sealed class HudMenuEntryRegistry : IDisposable
             _entries.Add(entry);
             _liveDirty = true;
             registerPatch = _patch is null;
+        }
+
+        if (fallbackWarning is not null)
+        {
+            _log?.Invoke("warn", "screens", fallbackWarning);
         }
 
         if (registerPatch)

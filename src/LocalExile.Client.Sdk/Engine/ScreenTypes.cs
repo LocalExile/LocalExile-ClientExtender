@@ -476,7 +476,9 @@ public interface IScreensService
 
     /// <summary>
     /// Adds a row to the in-game HUD menu (the popup holding Options, Social, ...). The host writes every registered
-    /// row into the menu's <c>.ui</c> markup, so the menu grows to fit them and each row keeps its own icon.
+    /// row into the menu's <c>.ui</c> markup, so the menu grows to fit them and each row has its own icon (declared in
+    /// mod.json <c>nativeClient.spritePatches</c>; a sprite that exists only through <c>RegisterSprite</c> shows as the
+    /// stock Options icon).
     /// Rows appear the next time the HUD is built (entering the game from character select); a row registered while
     /// in game shows after the next character-select round trip. Clicking a row closes the menu, then calls
     /// <paramref name="onClick"/> on the game thread. Disposing the handle removes the row.
@@ -485,11 +487,11 @@ public interface IScreensService
     /// <param name="label">Row caption.</param>
     /// <param name="sprite">Icon sprite name: a stock sprite or one in the sprite list the game reads at startup (for
     /// example a mod.json <c>nativeClient.spritePatches</c> entry). A sprite added with
-    /// <see cref="IFileOverlayService.RegisterSprite"/> after startup is not seen by the game; the row then uses the stock
-    /// Options icon.</param>
+    /// <see cref="IFileOverlayService.RegisterSprite"/> after startup is not seen by the game; if the name exists only that
+    /// way, the row uses the stock Options icon.</param>
     /// <param name="onClick">Game-thread callback invoked when the row is clicked.</param>
-    /// <param name="hoverSprite">Icon sprite while hovered (defaults to <paramref name="sprite"/>, also when unknown to the game).</param>
-    /// <param name="pressedSprite">Icon sprite while pressed (defaults to <paramref name="sprite"/>, also when unknown to the game).</param>
+    /// <param name="hoverSprite">Icon sprite while hovered (defaults to <paramref name="sprite"/>, also when it exists only through RegisterSprite).</param>
+    /// <param name="pressedSprite">Icon sprite while pressed (defaults to <paramref name="sprite"/>, also when it exists only through RegisterSprite).</param>
     IHudMenuEntry RegisterHudMenuEntry(string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null) =>
         throw new NotSupportedException("HUD menu entries are not supported by this host.");
 }

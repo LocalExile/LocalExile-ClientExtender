@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **HUD menu entries:** `IScreensService.RegisterHudMenuEntry(id, label, sprite, onClick, hoverSprite, pressedSprite)` adds a row to the in-game HUD menu (Options, Social, ...). The host writes all rows into the stock `HUD.ui` as one text patch, so the menu grows, every row keeps its own icon (`RegisterSprite`), rows from different mods never share an id, and clicks are routed to the right callback (fault-isolated per mod). `IHudMenuEntry.Label` updates the caption; disposing or unloading the mod removes the row.
+- **HUD menu entries:** `IScreensService.RegisterHudMenuEntry(id, label, sprite, onClick, hoverSprite, pressedSprite)` adds a row to the in-game HUD menu (Options, Social, ...). The host writes all rows into the stock `HUD.ui` as one text patch, so the menu grows, every row has its own icon (declare it in `mod.json` `nativeClient.spritePatches`; a sprite that exists only through `RegisterSprite` is replaced by the stock Options icon with a warning, since the game reads its sprite list before mods load), rows from different mods never share an id, and clicks are routed to the right callback (fault-isolated per mod). `IHudMenuEntry.Label` updates the caption; disposing or unloading the mod removes the row.
 
 ## [1.6.0] - 2026-12-07
 

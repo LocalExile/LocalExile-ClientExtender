@@ -642,34 +642,57 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     }
 
     /// <summary>
-    /// Whether <paramref name="spriteName"/> is in <c>art/uiimages1.txt</c> without the <see cref="RegisterSprite"/>
-    /// entries (stock, overlays, <c>.merged-cache</c>). The game reads that list once at startup, before mods load,
-    /// so only these names resolve in game UI. <c>true</c> when there is no list to check against.
+    /// The names among <paramref name="spriteNames"/> that exist only through <see cref="RegisterSprite"/>: not in
+    /// <c>art/uiimages1.txt</c> below that layer (stock, overlays, <c>.merged-cache</c>). The game reads the list once
+    /// at startup, before mods load, so these names never resolve in game UI. Other names are trusted (the shim also
+    /// serves native-only startup overlays the managed index does not see).
     /// </summary>
-    internal bool IsStartupUiSprite(string spriteName)
+    internal HashSet<string> LateRegisteredSprites(IEnumerable<string> spriteNames)
     {
+        var late = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Func<byte[]?>? baseReader;
         lock (_gate)
         {
+            foreach (string name in spriteNames)
+            {
+                if (_sprites.Any(s => string.Equals(s.SpriteName, name.Trim(), StringComparison.OrdinalIgnoreCase)))
+                {
+                    late.Add(name.Trim());
+                }
+            }
+
             baseReader = _uiImagesBaseReader;
         }
 
-        byte[]? bytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(UiImagesVirtualPath);
-        if (bytes is null)
+        if (late.Count == 0)
         {
-            return true;
+            return late;
         }
 
-        string name = spriteName.Trim();
+        byte[]? bytes;
+        try
+        {
+            bytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(UiImagesVirtualPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+
+        if (bytes is null)
+        {
+            return [];
+        }
+
         foreach (string line in ClientTextEncoding.DecodeText(bytes).Split('\n'))
         {
-            if (string.Equals(ExtractLeadingQuotedToken(line), name, StringComparison.OrdinalIgnoreCase))
+            if (ExtractLeadingQuotedToken(line) is { } name)
             {
-                return true;
+                late.Remove(name);
             }
         }
 
-        return false;
+        return late;
     }
 
     private static string? ExtractLeadingQuotedToken(string line)
