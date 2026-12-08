@@ -140,7 +140,9 @@ public interface IRawMemory
     /// Reads an unmanaged value of type <typeparamref name="T"/> from <paramref name="address"/> only if the whole range is
     /// committed, readable memory; returns <c>false</c> instead of faulting on a null, stale or unmapped pointer.
     /// </summary>
-    /// <remarks>The check and the copy are not atomic: memory freed by another thread in between can still fault. The default implementation returns <c>false</c>.</remarks>
+    /// <remarks>The client host answers the check from regions it saw readable in the last few seconds and copies inside the
+    /// shim's exception wall, so memory freed in between fails the read instead of faulting. The default implementation
+    /// returns <c>false</c>.</remarks>
     /// <param name="address">The address to read from.</param>
     /// <param name="value">The value read, or <c>default</c> on failure.</param>
     /// <returns><c>true</c> if the value was read; otherwise <c>false</c>.</returns>

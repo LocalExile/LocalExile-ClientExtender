@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Typed game struct reads by field name:**
   - `GameStruct` (`LocalExile.Client.Sdk.Raw`): `At` / `Global` views over game objects, `TryRead<T>(fieldName, out T)` and pointer `Follow(fieldName, out GameStruct, structName?)`, resolved from the Address Library's struct offsets with field-type size checks. Unknown or ambiguous names, size mismatches and fields not verified on the running build throw, as does `Follow` on a field that is not a pointer to a known struct; unreadable memory and null pointers return `false`.
   - `IAddressLibrary.TryGetOffsetEntry(name, out StructOffsetEntry?)` (default member returning `false`) exposes each offset's struct, type and status; `StructOffsetEntry` (with `IsVerified`) moves from `LocalExile.Client.Host.Addresses` to `LocalExile.Client.Sdk.Addresses`.
-  - `IRawMemory.TryRead<T>(address, out T)` (default member returning `false`): fault-safe read that returns `false` when any page of the range is uncommitted, `PAGE_NOACCESS`, `PAGE_GUARD`, or unreadable (`VirtualQuery` over every spanned region).
+  - `IRawMemory.TryRead<T>(address, out T)` (default member returning `false`): fault-safe read that returns `false` when any page of the range is uncommitted, `PAGE_NOACCESS`, `PAGE_GUARD`, or unreadable. The host caches readable regions per thread for a few seconds like the native services (`readable_cache.hpp`) and copies through `call_native_guarded`, so memory freed since the check fails the read instead of faulting.
 
 ## [1.6.11] - 2026-12-08
 

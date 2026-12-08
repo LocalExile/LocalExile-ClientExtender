@@ -50,6 +50,76 @@ internal static unsafe class MemoryProbe
         return true;
     }
 
+    private const int CachedRegions = 128;
+    private const long ValidMs = 5000;
+    private const ulong SpreadMs = 3000;
+
+    [ThreadStatic] private static (ulong Lo, ulong Hi, long Expires)[]? t_regions;
+    [ThreadStatic] private static int t_next;
+
+    /// <summary>
+    /// <see cref="IsReadable"/> answered from the regions this thread saw readable in the last few seconds, like the native
+    /// shim's <c>ptr_readable_cached</c> (<c>src/native-shim/src/readable_cache.hpp</c>). A region released since it was
+    /// cached still passes, so the caller must copy behind the exception wall.
+    /// </summary>
+    public static bool IsReadableCached(nint address, int length)
+    {
+        if (address == nint.Zero || length <= 0)
+        {
+            return false;
+        }
+
+        ulong start = unchecked((ulong)address);
+        ulong end = start + (ulong)length;
+        if (end < start)
+        {
+            return false;
+        }
+
+        var regions = t_regions ??= new (ulong, ulong, long)[CachedRegions];
+        long now = Environment.TickCount64;
+        int slot = -1;
+        for (int i = 0; i < regions.Length; i++)
+        {
+            var r = regions[i];
+            if (r.Expires == 0 || start < r.Lo || end > r.Hi)
+            {
+                continue;
+            }
+
+            if (now < r.Expires)
+            {
+                return true;
+            }
+
+            slot = i; // stale: re-query and refresh this entry in place
+        }
+
+        if (VirtualQuery(address, out MemoryBasicInformation info, (nuint)sizeof(MemoryBasicInformation)) == 0
+            || info.State != MemCommit || (info.Protect & (PageNoAccess | PageGuard)) != 0 || (info.Protect & PageReadable) == 0)
+        {
+            return false;
+        }
+
+        ulong lo = unchecked((ulong)info.BaseAddress);
+        ulong hi = lo + info.RegionSize;
+        if (end > hi)
+        {
+            return IsReadable(address, length); // spans regions: rare, check them all uncached
+        }
+
+        // Each entry expires at its own time, so regions learnt in one frame are not all re-queried in one later frame.
+        long spread = (long)((unchecked((lo >> 16) * 0x9E3779B97F4A7C15ul) >> 32) % SpreadMs);
+        if (slot < 0)
+        {
+            slot = t_next;
+            t_next = (t_next + 1) % CachedRegions;
+        }
+
+        regions[slot] = (lo, hi, now + ValidMs + spread);
+        return true;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryBasicInformation
     {

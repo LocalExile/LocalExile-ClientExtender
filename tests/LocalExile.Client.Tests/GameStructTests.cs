@@ -366,12 +366,117 @@ public sealed class GameStructTests : IDisposable
             Assert.False(MemoryProbe.IsReadable(nint.Zero, 4));
             Assert.False(MemoryProbe.IsReadable(pages, -1));
             Assert.False(MemoryProbe.IsReadable(unchecked((nint)ulong.MaxValue - 3), 8)); // range wraps past the end
+
+            // The cached probe gives the same answers, spanning regions included.
+            Assert.True(MemoryProbe.IsReadableCached(pages, 8));
+            Assert.True(MemoryProbe.IsReadableCached(pages + Page - 4, 8));
+            Assert.False(MemoryProbe.IsReadableCached(pages + 2 * Page - 4, 8));
+            Assert.False(MemoryProbe.IsReadableCached(pages + 2 * Page, 4));
+            Assert.False(MemoryProbe.IsReadableCached(pages + 3 * Page, 4));
+            Assert.False(MemoryProbe.IsReadableCached(pages + 4 * Page, 4));
+            Assert.False(MemoryProbe.IsReadableCached(reserved, 4));
+            Assert.False(MemoryProbe.IsReadableCached(nint.Zero, 4));
+            Assert.False(MemoryProbe.IsReadableCached(pages, 0));
+            Assert.False(MemoryProbe.IsReadableCached(unchecked((nint)ulong.MaxValue - 3), 8));
         }
         finally
         {
             VirtualFree(pages, 0, MemRelease);
             VirtualFree(reserved, 0, MemRelease);
         }
+    }
+
+    [Fact]
+    public void MemoryProbe_Cached_AnswersFromTheRegionUntilItExpires()
+    {
+        // On its own thread: the stale entry this leaves must not answer for other tests that reuse the address.
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, ReadWrite = 0x04;
+                nint page = VirtualAlloc(0, 0x1000, MemCommit | MemReserve, ReadWrite);
+                Assert.NotEqual(nint.Zero, page);
+                Assert.True(MemoryProbe.IsReadableCached(page + 16, 8));
+                Assert.True(VirtualFree(page, 0, MemRelease));
+
+                // Released since it was cached: the cache still says readable, which is why the copy runs behind the
+                // exception wall.
+                Assert.True(MemoryProbe.IsReadableCached(page, 8));
+                Assert.False(MemoryProbe.IsReadable(page, 8));
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_TryReadMemory_CopiesBehindTheExceptionWall()
+    {
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+        table.CallNativeGuarded = &MockCallNativeGuarded;
+        var bridge = new NativeShimBridge((nint)(&table));
+
+        long value = 0x1122334455667788;
+        Span<byte> dest = stackalloc byte[8];
+        s_guardedCalls = 0;
+        s_guardedFaults = false;
+        Assert.True(bridge.TryReadMemory((nint)(&value), dest));
+        Assert.Equal(value, BitConverter.ToInt64(dest));
+        Assert.Equal(1, s_guardedCalls);
+        Assert.Equal(NativeLibrary.GetExport(NativeLibrary.Load("ntdll.dll"), "memmove"), s_guardedTarget);
+
+        // A fault caught by the wall is a failed read, not a crash.
+        s_guardedFaults = true;
+        Assert.False(bridge.TryReadMemory((nint)(&value), dest));
+
+        // Unreadable addresses never reach the native copy.
+        s_guardedCalls = 0;
+        Assert.False(bridge.TryReadMemory(0x1000, dest));
+        Assert.False(bridge.TryReadMemory(nint.Zero, dest));
+        Assert.Equal(0, s_guardedCalls);
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_TryReadMemory_WithoutTheGuardedCall_ChecksEveryRead()
+    {
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+        var bridge = new NativeShimBridge((nint)(&table));
+
+        int value = 42;
+        Span<byte> dest = stackalloc byte[4];
+        Assert.True(bridge.TryReadMemory((nint)(&value), dest));
+        Assert.Equal(42, BitConverter.ToInt32(dest));
+        Assert.False(bridge.TryReadMemory(0x1000, dest));
+    }
+
+    private static int s_guardedCalls;
+    private static bool s_guardedFaults;
+    private static nint s_guardedTarget;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static unsafe NmStatus MockCallNativeGuarded(NmNativeCallDesc* desc, NmExceptionInfo* exception)
+    {
+        s_guardedCalls++;
+        s_guardedTarget = unchecked((nint)desc->TargetAddress);
+        if (s_guardedFaults)
+        {
+            return NmStatus.ErrGameException;
+        }
+
+        Assert.Equal(3u, desc->ArgCount);
+        Buffer.MemoryCopy((void*)desc->Args[1], (void*)desc->Args[0], (long)desc->Args[2], (long)desc->Args[2]);
+        return NmStatus.Ok;
     }
 
     [Theory]
@@ -450,6 +555,32 @@ public sealed class GameStructTests : IDisposable
 
         Assert.True(read);
         Assert.Equal(4321, hp);
+    }
+
+    [Fact]
+    public void Real3293dJson_ControlPointersTargetTheTooltipOnlyControlStruct()
+    {
+        // The tables list ui.control.tooltips_* under "Control" and the other control fields under "UI::Control".
+        JsonAddressLibrary real = JsonAddressLibrary.LoadFromFile(Path.Combine(FindAddressesDirectory(), "3.29.3d.json"));
+        var lib = new JsonAddressLibrary(ClientBuildId.Build3293d, "3.29.3d", 0, [], offsets: real.Offsets);
+        var raw = new RawMemoryService(lib, _bridge);
+        Assert.True(lib.TryGetOffset("ui.world_label_mgr.hovered_label", out uint hoveredOffset));
+        Assert.True(lib.TryGetOffset("ui.control.parent", out uint parentOffset));
+
+        nint manager = _bridge.AllocateSimulatedMemory(0x800);
+        nint control = _bridge.AllocateSimulatedMemory(0x400);
+        raw.Write(manager + (nint)hoveredOffset, control);
+        raw.Write(control + (nint)parentOffset, (nint)0x1234);
+        var labels = GameStruct.At(raw, lib, "WorldLabelManager", manager);
+
+        Assert.True(labels.Follow("hovered_label", out GameStruct tooltipView));
+        Assert.Equal("Control", tooltipView.StructName);
+        Assert.True(tooltipView.TryRead<nint>("tooltips_begin", out _));
+        Assert.Throws<KeyNotFoundException>(() => tooltipView.TryRead<nint>("parent", out _));
+
+        Assert.True(labels.Follow("hovered_label", out GameStruct control2, "UI::Control"));
+        Assert.True(control2.TryRead<nint>("parent", out nint parent));
+        Assert.Equal((nint)0x1234, parent);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1859", Justification = "Must dispatch through IRawMemory so a missing override falls back to the interface default.")]

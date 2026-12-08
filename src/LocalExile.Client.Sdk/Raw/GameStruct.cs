@@ -19,7 +19,9 @@ namespace LocalExile.Client.Sdk.Raw;
 /// implements <see cref="IRawMemory.TryRead{T}(nint, out T)"/>; with the interface default every read returns <c>false</c>.
 /// Embedded struct fields (not pointers) are reached with <see cref="IAddressLibrary.TryGetOffset(string, out uint)"/>
 /// and <see cref="At"/>. Each struct only has its own fields; read base-class fields through a view of the base struct
-/// at the same address (for example <c>At(raw, addresses, "UI::Control", textBox.Address)</c>).
+/// at the same address (for example <c>At(raw, addresses, "UI::Control", textBox.Address)</c>). The same applies when the
+/// tables split one class across two struct names: <c>Control*</c> fields target <c>Control</c>, which only lists
+/// <c>ui.control.tooltips_*</c>; pass <c>"UI::Control"</c> to <see cref="Follow"/> for the other control fields.
 /// </remarks>
 public readonly struct GameStruct
 {
