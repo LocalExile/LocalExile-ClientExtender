@@ -475,7 +475,7 @@ public interface IScreensService
     bool SetInventoryCosmeticsTab(bool showCosmetics) => false;
 
     /// <summary>
-    /// Adds a row to the in-game HUD menu (the popup holding Options, Social, ...). The host writes every registered
+    /// Adds a row to the in-game HUD menu (the popup holding Options, Social, ...) (SDK 1.6.11+). The host writes every registered
     /// row into the menu's <c>.ui</c> markup, so the menu grows to fit them and each row has its own icon (declared in
     /// mod.json <c>nativeClient.spritePatches</c>; a sprite that exists only through <c>RegisterSprite</c> shows as the
     /// stock Options icon).
@@ -496,7 +496,7 @@ public interface IScreensService
         throw new NotSupportedException("HUD menu entries are not supported by this host.");
 }
 
-/// <summary>Handle for a row added to the in-game HUD menu with <see cref="IScreensService.RegisterHudMenuEntry"/>. Disposing removes the row.</summary>
+/// <summary>Handle for a row added to the in-game HUD menu with <see cref="IScreensService.RegisterHudMenuEntry"/> (SDK 1.6.11+). Disposing removes the row.</summary>
 public interface IHudMenuEntry : IDisposable
 {
     /// <summary>Entry identifier passed at registration.</summary>

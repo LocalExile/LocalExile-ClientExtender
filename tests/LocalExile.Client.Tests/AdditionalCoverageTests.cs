@@ -12,7 +12,7 @@ public sealed class AdditionalCoverageTests
 {
     [Theory]
     [InlineData("*", true)]
-    [InlineData("1.6.1", true)]
+    [InlineData("1.6.11", true)]
     [InlineData(">=1.6.0 <2.0.0", true)]
     [InlineData(">=1.0.0 <2.0.0", true)]
     [InlineData(">=1.1.0 <2.0.0", true)]
@@ -138,20 +138,35 @@ public sealed class AdditionalCoverageTests
 
         int executedThreadId = -1;
         bool wasOnGameThread = false;
-        Task<int> workTask = Task.Run(() => host.Scheduler.RunOnGameThreadAsync(() =>
+        using var started = new ManualResetEventSlim();
+        Task<int> workTask = Task.Run(() =>
         {
-            executedThreadId = Environment.CurrentManagedThreadId;
-            wasOnGameThread = host.Scheduler.IsOnGameThread;
-            return 42;
-        }));
+            started.Set();
+            return host.Scheduler.RunOnGameThreadAsync(() =>
+            {
+                executedThreadId = Environment.CurrentManagedThreadId;
+                wasOnGameThread = host.Scheduler.IsOnGameThread;
+                return 42;
+            });
+        });
 
-        // Give the background task a moment to enqueue onto the main-thread queue.
+        // Wait until the background task is running and has enqueued onto the main-thread queue.
+        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
         await Task.Delay(25);
         Assert.False(workTask.IsCompleted);
 
-        int tickThreadId = Environment.CurrentManagedThreadId;
-        host.TickFrame(0.016f);
-        int result = await workTask;
+        int tickThreadId = -1;
+        for (int i = 0; i < 100 && !workTask.IsCompleted; i++)
+        {
+            tickThreadId = Environment.CurrentManagedThreadId;
+            host.TickFrame(0.016f);
+            if (!workTask.IsCompleted)
+            {
+                await Task.Delay(10);
+            }
+        }
+
+        int result = await workTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(42, result);
         Assert.Equal(tickThreadId, executedThreadId);
         Assert.True(wasOnGameThread);

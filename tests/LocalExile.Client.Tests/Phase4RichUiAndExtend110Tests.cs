@@ -44,8 +44,8 @@ public sealed class Phase4RichUiAndExtend110Tests
     [Fact]
     public void Sdk110Versioning_PreservesProtocol1AndBackwardCompatibility()
     {
-        Assert.Equal("1.6.1", SdkVersion.Current);
-        Assert.Equal(new Version(1, 6, 1), SdkVersion.Parsed);
+        Assert.Equal("1.6.11", SdkVersion.Current);
+        Assert.Equal(new Version(1, 6, 11), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
         Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
         Assert.Equal(0xA0, IRulesetRegistry.DefaultHostChannelRulesetId);

@@ -229,6 +229,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
     private IDisposable? _patch;
     private IDisposable? _mouseSub;
     private bool _liveDirty;
+    private int _entryCount;
     private long _nextSequence;
     private bool _disposed;
 
@@ -297,6 +298,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
             }
 
             _entries.Add(entry);
+            Volatile.Write(ref _entryCount, _entries.Count);
             _liveDirty = true;
             registerPatch = _patch is null;
         }
@@ -355,6 +357,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
                 return;
             }
 
+            Volatile.Write(ref _entryCount, _entries.Count);
             _liveDirty = true;
         }
 
@@ -363,7 +366,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
 
     private void HandleMouse(MouseEventArgs args)
     {
-        if (args.Kind != InputEventKind.Down || args.Button != MouseButton.Left)
+        if (args.Kind != InputEventKind.Down || args.Button != MouseButton.Left || Volatile.Read(ref _entryCount) == 0)
         {
             return;
         }
@@ -535,6 +538,7 @@ internal sealed class HudMenuEntryRegistry : IDisposable
 
             _disposed = true;
             _entries.Clear();
+            Volatile.Write(ref _entryCount, 0);
             _pendingClicks.Clear();
             patch = _patch;
             mouse = _mouseSub;

@@ -95,7 +95,7 @@ public sealed record LiteBridgeOptions
     public string ServerVersion { get; init; } = "LocalExile-3.29.3d";
 
     /// <summary>Bridge version advertised in <c>ServerHandshake</c>.</summary>
-    public string BridgeVersion { get; init; } = "1.6.1";
+    public string BridgeVersion { get; init; } = "1.6.11";
 
     /// <summary>Optional client mod IDs advertised in <c>ServerHandshake.requiredMods</c>.</summary>
     public IReadOnlyList<string> RequiredMods { get; init; } = [];
