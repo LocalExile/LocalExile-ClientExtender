@@ -134,6 +134,26 @@ public sealed class HudMenuEntryTests
     }
 
     [Fact]
+    public void Registry_UsesOptionsIconForSpritesTheGameDidNotLoadAtStartup()
+    {
+        var log = new List<string>();
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge, new ClientHostOptions { AutoMountMergedCache = false, LogSink = (_, _, m) => log.Add(m) });
+        bridge.AddStockTextFile("Art/UIImages1.txt", "\"Art/2DArt/UIImages/InGame/HUDWorldPanelNormal\" \"Art/a.dds\" 0 0 46 44\r\n\"Art/2DArt/UIImages/InGame/HUDWorldPanelHover\" \"Art/a.dds\" 0 0 46 44\r\n");
+        // Registered at mod load: the game has already read the list, so this name never resolves in game UI.
+        using IDisposable late = host.FileOverlayService.RegisterSprite("Mod/Late", "Art/b.dds", 0, 0, 46, 44);
+
+        using IHudMenuEntry known = host.Screens.RegisterHudMenuEntryForMod("moda", "open", "A", "Art/2DArt/UIImages/InGame/HUDWorldPanelNormal", () => { }, "Art/2DArt/UIImages/InGame/HUDWorldPanelHover", "Mod/Late");
+        using IHudMenuEntry unknown = host.Screens.RegisterHudMenuEntryForMod("modb", "open", "B", "Mod/Late", () => { }, "Art/2DArt/UIImages/InGame/HUDWorldPanelHover");
+
+        HudMenuRow a = host.Screens.HudMenuRows[0];
+        Assert.Equal(("Art/2DArt/UIImages/InGame/HUDWorldPanelNormal", "Art/2DArt/UIImages/InGame/HUDWorldPanelHover", "Art/2DArt/UIImages/InGame/HUDWorldPanelNormal"), (a.Sprite, a.HoverSprite, a.PressedSprite));
+        HudMenuRow b = host.Screens.HudMenuRows[1];
+        Assert.Equal(("Art/2DArt/UIImages/InGame/HUDOptionsPanelNormal", "Art/2DArt/UIImages/InGame/HUDOptionsPanelHover", "Art/2DArt/UIImages/InGame/HUDOptionsPanelDown"), (b.Sprite, b.HoverSprite, b.PressedSprite));
+        Assert.Contains(log, m => m.Contains("'Mod/Late'", StringComparison.Ordinal) && m.Contains("spritePatches", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Registry_PatchesHudUi_RoutesClicks_UpdatesCaptions_AndRemovesRows()
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };

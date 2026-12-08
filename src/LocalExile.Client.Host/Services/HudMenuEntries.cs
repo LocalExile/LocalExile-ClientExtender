@@ -242,6 +242,9 @@ internal sealed class HudMenuEntryRegistry : IDisposable
     /// <summary>Longest entry id; escaping can make the control id several times longer.</summary>
     public const int MaxEntryIdLength = 64;
 
+    /// <summary>Stock icon (plus Normal/Hover/Down) used when an entry's sprite is not one the game loaded.</summary>
+    public const string FallbackSprite = "Art/2DArt/UIImages/InGame/HUDOptionsPanel";
+
     /// <summary>Subscribes the row click handler. Runs ahead of mod mouse handlers so a row click never reaches the game.</summary>
     public void AttachInput(InputService input) =>
         _mouseSub ??= input.OnMouse(HandleMouse, priority: int.MinValue, allowWhenTextInputFocused: true);
@@ -253,14 +256,32 @@ internal sealed class HudMenuEntryRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sprite);
         ArgumentNullException.ThrowIfNull(onClick);
 
+        // A row whose picture the game does not know collapses and the rows below it overlap.
+        string hover, pressed;
+        if (_files.IsStartupUiSprite(sprite))
+        {
+            hover = string.IsNullOrWhiteSpace(hoverSprite) || !_files.IsStartupUiSprite(hoverSprite) ? sprite : hoverSprite;
+            pressed = string.IsNullOrWhiteSpace(pressedSprite) || !_files.IsStartupUiSprite(pressedSprite) ? sprite : pressedSprite;
+        }
+        else
+        {
+            _log?.Invoke(
+                "warn",
+                "screens",
+                $"HUD menu entry '{id.Trim()}' of '{ownerId}': sprite '{sprite}' was not in the UI sprite list the game read at startup; using the Options icon. Declare the sprite in mod.json nativeClient.spritePatches.");
+            sprite = FallbackSprite + "Normal";
+            hover = FallbackSprite + "Hover";
+            pressed = FallbackSprite + "Down";
+        }
+
         var entry = new Entry(
             this,
             id.Trim(),
             HudMenuPatcher.BuildRowId(ownerId, id),
             label ?? string.Empty,
             sprite,
-            string.IsNullOrWhiteSpace(hoverSprite) ? sprite : hoverSprite,
-            string.IsNullOrWhiteSpace(pressedSprite) ? sprite : pressedSprite,
+            hover,
+            pressed,
             onClick,
             Interlocked.Increment(ref _nextSequence));
 

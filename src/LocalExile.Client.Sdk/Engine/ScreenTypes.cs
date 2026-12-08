@@ -483,10 +483,13 @@ public interface IScreensService
     /// </summary>
     /// <param name="id">Entry identifier, unique within the mod (case-sensitive, trimmed, at most 64 characters).</param>
     /// <param name="label">Row caption.</param>
-    /// <param name="sprite">Icon sprite name, either a stock sprite or one registered with <see cref="IFileOverlayService.RegisterSprite"/>.</param>
+    /// <param name="sprite">Icon sprite name: a stock sprite or one in the sprite list the game reads at startup (for
+    /// example a mod.json <c>nativeClient.spritePatches</c> entry). A sprite added with
+    /// <see cref="IFileOverlayService.RegisterSprite"/> after startup is not seen by the game; the row then uses the stock
+    /// Options icon.</param>
     /// <param name="onClick">Game-thread callback invoked when the row is clicked.</param>
-    /// <param name="hoverSprite">Icon sprite while hovered (defaults to <paramref name="sprite"/>).</param>
-    /// <param name="pressedSprite">Icon sprite while pressed (defaults to <paramref name="sprite"/>).</param>
+    /// <param name="hoverSprite">Icon sprite while hovered (defaults to <paramref name="sprite"/>, also when unknown to the game).</param>
+    /// <param name="pressedSprite">Icon sprite while pressed (defaults to <paramref name="sprite"/>, also when unknown to the game).</param>
     IHudMenuEntry RegisterHudMenuEntry(string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null) =>
         throw new NotSupportedException("HUD menu entries are not supported by this host.");
 }

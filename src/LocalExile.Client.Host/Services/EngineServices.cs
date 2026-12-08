@@ -64,6 +64,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     private Dictionary<string, Func<byte[]?>> _resolvedIndex = new(StringComparer.Ordinal);
     private Dictionary<string, Func<bool>> _existsIndex = new(StringComparer.Ordinal);
     private long _nextLayerId = 1;
+    private Func<byte[]?>? _uiImagesBaseReader;
 
     /// <summary>Optional hook notified whenever a virtual asset path is invalidated (used by <see cref="DatTableService"/>).</summary>
     internal event Action<string>? AssetInvalidated;
@@ -546,6 +547,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             Consider(vf.NormalizedPath, vf.Priority, 3, vf.Id, () => (byte[])captured.Clone(), static () => true);
         }
 
+        _uiImagesBaseReader = winners.TryGetValue(UiImagesVirtualPath, out var uiImagesBase) ? uiImagesBase.Reader : null;
+
         // Compose dynamically registered UI sprites into virtual art/uiimages1.txt (UTF-16LE No-BOM CRLF).
         if (_sprites.Count > 0)
         {
@@ -636,6 +639,37 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
         string mergedText = string.Join("\r\n", lines) + "\r\n";
         return ClientTextEncoding.EncodeUtf16LeNoBomCrlf(mergedText);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="spriteName"/> is in <c>art/uiimages1.txt</c> without the <see cref="RegisterSprite"/>
+    /// entries (stock, overlays, <c>.merged-cache</c>). The game reads that list once at startup, before mods load,
+    /// so only these names resolve in game UI. <c>true</c> when there is no list to check against.
+    /// </summary>
+    internal bool IsStartupUiSprite(string spriteName)
+    {
+        Func<byte[]?>? baseReader;
+        lock (_gate)
+        {
+            baseReader = _uiImagesBaseReader;
+        }
+
+        byte[]? bytes = baseReader?.Invoke() ?? _bridge.ReadStockGameFile(UiImagesVirtualPath);
+        if (bytes is null)
+        {
+            return true;
+        }
+
+        string name = spriteName.Trim();
+        foreach (string line in ClientTextEncoding.DecodeText(bytes).Split('\n'))
+        {
+            if (string.Equals(ExtractLeadingQuotedToken(line), name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string? ExtractLeadingQuotedToken(string line)
