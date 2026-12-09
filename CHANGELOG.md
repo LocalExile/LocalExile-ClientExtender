@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Synthetic input modifiers:** `SendSyntheticInput` and the control server's `POST /input` now keep Shift, Ctrl and Alt held between a `KeyDown` and its `KeyUp`. The native shim updates the game thread's key state in order with the posted messages (`GetKeyState` sees the modifier) and adds `MK_SHIFT`/`MK_CONTROL` to synthetic mouse messages, so a scripted Ctrl+click (for example moving an item into the open stash) works; before, the game saw a plain click. Input without a modifier is unchanged.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

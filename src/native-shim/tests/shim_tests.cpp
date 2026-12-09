@@ -7542,12 +7542,200 @@ int test_tooltip_rebuild_identity_and_invalidation() {
     return 0;
 }
 
+#if defined(_WIN32)
+namespace {
+struct SeenMsg { HWND h; UINT msg; WPARAM w; SHORT ctrl; SHORT shift; SHORT alt; };
+std::vector<SeenMsg> g_mod_seen;
+LRESULT CALLBACK mod_record_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_KEYDOWN || m == WM_KEYUP || (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST)) {
+        g_mod_seen.push_back({h, m, w, GetKeyState(VK_CONTROL), GetKeyState(VK_SHIFT), GetKeyState(VK_MENU)});
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+void mod_pump(HWND h) {
+    MSG msg;
+    while (PeekMessageW(&msg, h, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+}
+} // namespace
+#endif
+
+int test_ctl_input_modifiers() {
+    using namespace nativemods::overlay;
+    // Pure helpers: sided/generic VKs, MK bits, key-state update that leaves other keys alone.
+    CHECK(synthetic_modifier_bit(0x11u) == synthetic_modifier_bit(0xA2u) && synthetic_modifier_bit(0x11u) != 0u);
+    CHECK(synthetic_modifier_bit(0xA3u) != synthetic_modifier_bit(0xA2u));
+    CHECK(synthetic_modifier_bit(0x41u) == 0u);
+    CHECK(synthetic_modifier_mk(0u) == 0u);
+    CHECK(synthetic_modifier_mk(synthetic_modifier_bit(0x11u)) == 0x0008u);
+    CHECK(synthetic_modifier_mk(synthetic_modifier_bit(0xA1u)) == 0x0004u);
+    CHECK(synthetic_modifier_mk(synthetic_modifier_bit(0x12u)) == 0u);
+    uint8_t ks[256] = {};
+    ks[0x10] = 0x80u; ks[0xA0] = 0x80u;  // a real Shift held
+    ks[0x11] = 0x01u;                    // toggle bit kept
+    const uint32_t lc = synthetic_modifier_bit(0xA2u), rc = synthetic_modifier_bit(0xA3u);
+    apply_synthetic_modifiers(ks, lc, lc);
+    CHECK(ks[0xA2] == 0x80u && ks[0x11] == 0x81u && ks[0x10] == 0x80u && ks[0xA0] == 0x80u);
+    apply_synthetic_modifiers(ks, rc, lc | rc);
+    apply_synthetic_modifiers(ks, lc, rc);
+    CHECK(ks[0xA2] == 0u && ks[0xA3] == 0x80u && ks[0x11] == 0x81u);  // right still down
+    apply_synthetic_modifiers(ks, rc, 0u);
+    CHECK(ks[0xA3] == 0u && ks[0x11] == 0x01u && ks[0x10] == 0x80u);
+
+#if defined(_WIN32)
+    // Through send_input and the overlay's subclass on a real (hidden) window of this thread.
+    HINSTANCE self = GetModuleHandleW(nullptr);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = mod_record_proc;
+    wc.hInstance = self;
+    wc.lpszClassName = L"LeceCtlModifierTest";
+    CHECK(RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+    HWND win = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 64, 64, nullptr, nullptr, self, nullptr);
+    CHECK(win != nullptr);
+    struct Win {
+        HWND h;
+        ~Win() {
+            OverlayRuntime::instance().detach_window();
+            OverlayRuntime::instance().reset_for_tests();
+            DestroyWindow(h);
+            // A failed CHECK between a KeyDown and its KeyUp must not leave this thread with modifiers down.
+            BYTE keys[256];
+            if (GetKeyboardState(keys)) {
+                for (int vk : {0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}) keys[vk] &= 0x7Fu;
+                SetKeyboardState(keys);
+            }
+        }
+    } win_guard{win};
+    auto& rt = OverlayRuntime::instance();
+    rt.reset_for_tests();
+    rt.attach_window(win);
+    auto send = [&](InputSendKind k, uint32_t code, int32_t x = 0, int32_t y = 0, int32_t d = 0) {
+        return rt.send_input(static_cast<uint32_t>(k), code, x, y, d);
+    };
+    mod_pump(win);
+    g_mod_seen.clear();
+
+    // Without a modifier nothing changes: plain click, no MK_CONTROL, Ctrl not down.
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 3u);
+    for (const auto& s : g_mod_seen) CHECK((s.w & MK_CONTROL) == 0u && s.ctrl >= 0);
+    g_mod_seen.clear();
+
+    // Ctrl down, click, Ctrl up: the game thread sees Ctrl held at the click (GetKeyState) and MK_CONTROL.
+    CHECK(send(InputSendKind::KeyDown, VK_CONTROL) == NM_OK);
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    CHECK(send(InputSendKind::KeyUp, VK_CONTROL) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 5u);
+    CHECK(g_mod_seen[0].msg == WM_KEYDOWN && g_mod_seen[0].ctrl < 0);
+    CHECK(g_mod_seen[2].msg == WM_LBUTTONDOWN && g_mod_seen[2].w == (MK_LBUTTON | MK_CONTROL) && g_mod_seen[2].ctrl < 0);
+    CHECK(g_mod_seen[3].msg == WM_LBUTTONUP && g_mod_seen[3].w == MK_CONTROL && g_mod_seen[3].ctrl < 0);
+    CHECK(g_mod_seen[4].msg == WM_KEYUP && g_mod_seen[4].ctrl >= 0);
+    CHECK(GetKeyState(VK_CONTROL) >= 0);
+    g_mod_seen.clear();
+
+    // Shift with the right-hand VK: MK_SHIFT, generic Shift down; released by KeyUp of the same VK.
+    CHECK(send(InputSendKind::KeyDown, VK_RSHIFT) == NM_OK);
+    CHECK(send(InputSendKind::MouseDown, 2u, 5, 5) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 3u && g_mod_seen[2].msg == WM_RBUTTONDOWN);
+    CHECK(g_mod_seen[2].w == (MK_RBUTTON | MK_SHIFT) && g_mod_seen[2].shift < 0 && g_mod_seen[2].ctrl >= 0);
+    CHECK(send(InputSendKind::KeyUp, VK_RSHIFT) == NM_OK);
+    CHECK(send(InputSendKind::MouseUp, 2u, 5, 5) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.back().msg == WM_RBUTTONUP && g_mod_seen.back().w == 0u && g_mod_seen.back().shift >= 0);
+    CHECK(GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_RSHIFT) >= 0);
+    g_mod_seen.clear();
+
+    // KeyPress of a modifier leaves it released.
+    CHECK(send(InputSendKind::KeyPress, VK_CONTROL) == NM_OK);
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 5u && g_mod_seen[0].ctrl < 0 && g_mod_seen[1].ctrl >= 0);
+    CHECK(g_mod_seen[3].msg == WM_LBUTTONDOWN && g_mod_seen[3].w == MK_LBUTTON);
+    g_mod_seen.clear();
+
+    // Alt: GetKeyState reports it; mouse messages have no Alt flag. Wheel with Ctrl: MK_CONTROL in the low word.
+    CHECK(send(InputSendKind::KeyDown, VK_MENU) == NM_OK);
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    CHECK(send(InputSendKind::KeyUp, VK_MENU) == NM_OK);
+    CHECK(send(InputSendKind::KeyDown, VK_CONTROL) == NM_OK);
+    CHECK(send(InputSendKind::MouseWheel, 0u, 10, 10, 120) == NM_OK);
+    CHECK(send(InputSendKind::KeyUp, VK_CONTROL) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 8u);
+    CHECK(g_mod_seen[2].msg == WM_LBUTTONDOWN && g_mod_seen[2].alt < 0 && g_mod_seen[2].w == MK_LBUTTON);
+    CHECK(g_mod_seen[4].msg == WM_KEYUP && g_mod_seen[4].alt >= 0);
+    CHECK(g_mod_seen[6].msg == WM_MOUSEWHEEL && GET_KEYSTATE_WPARAM(g_mod_seen[6].w) == MK_CONTROL);
+    CHECK(GET_WHEEL_DELTA_WPARAM(g_mod_seen[6].w) == 120 && g_mod_seen[6].ctrl < 0);
+    g_mod_seen.clear();
+
+    // A held modifier is re-applied before each mouse message, so a key-state resync in between (real Ctrl
+    // released, focus change) does not turn the scripted Ctrl+click into a plain click.
+    CHECK(send(InputSendKind::KeyDown, VK_CONTROL) == NM_OK);
+    mod_pump(win);
+    {
+        BYTE keys[256];
+        CHECK(GetKeyboardState(keys) != 0);
+        keys[VK_CONTROL] &= 0x7Fu; keys[VK_LCONTROL] &= 0x7Fu;
+        CHECK(SetKeyboardState(keys) != 0);
+        CHECK(GetKeyState(VK_CONTROL) >= 0);
+    }
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 4u && g_mod_seen[2].msg == WM_LBUTTONDOWN && g_mod_seen[2].ctrl < 0);
+    g_mod_seen.clear();
+
+    // Held modifiers end with the window: detach releases them in the thread's key state (Ctrl is still held
+    // here), and input going to a replacement window starts clean.
+    rt.detach_window();
+    CHECK(GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_LCONTROL) >= 0);
+    // Not our subclass (detached, hwnd_ still set): modifiers are not tracked, input is as before.
+    CHECK(send(InputSendKind::KeyDown, VK_CONTROL) == NM_OK);
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    CHECK(send(InputSendKind::KeyUp, VK_CONTROL) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 5u && g_mod_seen[2].msg == WM_LBUTTONDOWN && g_mod_seen[2].w == MK_LBUTTON);
+    CHECK(g_mod_seen[2].ctrl >= 0);
+    g_mod_seen.clear();
+    rt.attach_window(win);
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    mod_pump(win);
+    CHECK(g_mod_seen.size() == 3u && g_mod_seen[1].w == MK_LBUTTON);
+    g_mod_seen.clear();
+    CHECK(send(InputSendKind::KeyDown, VK_SHIFT) == NM_OK);
+    mod_pump(win);
+    HWND win2 = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 64, 64, nullptr, nullptr, self, nullptr);
+    CHECK(win2 != nullptr);
+    struct Win2 { HWND h; ~Win2() { DestroyWindow(h); } } win2_guard{win2};
+    CHECK(GetKeyState(VK_SHIFT) < 0);
+    rt.attach_window(win2);
+    CHECK(GetKeyState(VK_SHIFT) >= 0);  // released at the switch, before any new input
+    g_mod_seen.clear();
+    CHECK(send(InputSendKind::MouseClick, 1u, 10, 10) == NM_OK);
+    mod_pump(win2);
+    CHECK(g_mod_seen.size() == 3u && g_mod_seen[1].h == win2 && g_mod_seen[1].w == MK_LBUTTON);
+    CHECK(g_mod_seen[1].shift >= 0);  // the old window's Shift was released before the new input
+
+    // The window is destroyed with a modifier held: WM_NCDESTROY releases it in the thread's key state.
+    CHECK(send(InputSendKind::KeyDown, VK_SHIFT) == NM_OK);
+    mod_pump(win2);
+    CHECK(GetKeyState(VK_SHIFT) < 0);
+    DestroyWindow(win2);
+    CHECK(GetKeyState(VK_SHIFT) >= 0);
+#endif
+
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
 #endif
     if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {
         if (test_abi_080_overlay_runtime() != 0) return 1;
+        if (test_ctl_input_modifiers() != 0) return 1;
         std::printf("OVERLAY C++20 SHIM TEST PASSED!\n");
         return 0;
     }
@@ -7612,6 +7800,7 @@ int main(int argc, char** argv) {
     if (test_object_type_path_and_slot_guards() != 0) return 1;
     if (test_abi_070_area_transition_alloc_life_and_quest_flags() != 0) return 1;
     if (test_abi_080_overlay_runtime() != 0) return 1;
+    if (test_ctl_input_modifiers() != 0) return 1;
     if (test_abi_090_stage1_services() != 0) return 1;
     if (test_abi_090_stage2_gamestate() != 0) return 1;
     if (test_read_original_code_under_hooks() != 0) return 1;
