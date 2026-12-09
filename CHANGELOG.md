@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Warning for sprite patches the game never got:** when a mod loads, the host checks the names in its `mod.json` `nativeClient.spritePatches` against every copy of `art/uiimages1.txt` the game can read at startup (stock, `files/` and `client/` of each `Mods/<dir>`, `.merged-cache`, `LECE_MERGED_CACHE_DIR`, `LECE_OVERLAY_DIR`). Only Waypoint merges `spritePatches` (into `.merged-cache` when it installs a mod), so a mod copied into `Mods/` by hand, or one the cache was built without, used to get blank pictures with no message. The host now logs a `WARN` naming up to five of the sprites none of those lists has and saying to install or re-install the mod with Waypoint, then restart the game. No warning when the stock list cannot be read; a check that fails is logged at `DEBUG` and never stops the mod from loading.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added
