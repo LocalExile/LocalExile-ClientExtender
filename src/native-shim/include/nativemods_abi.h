@@ -2764,6 +2764,10 @@ NM_API nm_status_t NM_CALL nm_ui_combobox_get_selected_text(
     char*   out_utf8,
     size_t  capacity,
     size_t* out_len);
+/* Writes 1 to *out_open while the ComboBox's dropdown list is open, else 0 (field ui.combobox.is_open). ctrl must be a
+ * live native ComboBox control. Export only, not an ABI table slot: hosts resolve it by name and treat a missing export
+ * as "unknown". */
+NM_API nm_status_t NM_CALL nm_ui_combobox_is_open(void* ctrl, int32_t* out_open);
 NM_API nm_status_t NM_CALL nm_ui_set_auto_width(void* ctrl, int32_t enabled);
 NM_API nm_status_t NM_CALL nm_ui_label_set_color(void* label_ctrl, uint32_t rgba);
 NM_API nm_status_t NM_CALL nm_ui_get_text(

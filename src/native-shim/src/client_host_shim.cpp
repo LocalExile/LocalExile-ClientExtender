@@ -1530,6 +1530,11 @@ NM_API nm_status_t NM_CALL nm_ui_combobox_get_selected(void* ctrl, int32_t* out_
     return state().phase4.ui_combobox_get_selected(ctrl, out_index);
 }
 
+NM_API nm_status_t NM_CALL nm_ui_combobox_is_open(void* ctrl, int32_t* out_open) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_combobox_is_open(ctrl, out_open);
+}
+
 NM_API nm_status_t NM_CALL nm_ui_combobox_set_selected(void* ctrl, int32_t index) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_combobox_set_selected(ctrl, index);

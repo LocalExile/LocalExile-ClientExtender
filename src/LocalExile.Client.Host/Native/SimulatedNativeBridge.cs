@@ -209,6 +209,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public List<(string Text, bool Enabled, uint Tag)> ComboItems { get; } = [];
         public int SelectedIndex { get; set; } = -1;
         public Action<int>? ActiveComboSelectionChangedHandler { get; set; }
+        public bool ComboDropDownOpen { get; set; }
         public List<(nint ChildHandle, ulong UserData)> ListBoxItems { get; } = [];
         public Action<int>? ActiveListBoxSelectionChangedHandler { get; set; }
         public uint? LabelColorRgba { get; set; }
@@ -3813,6 +3814,22 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         count = 0;
         selectedIndex = -1;
         selectedText = null;
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetNativeUiComboBoxOpen(nint comboBoxControl, out bool open)
+    {
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(comboBoxControl, out SimulatedNativeUiControl? ctrl))
+            {
+                open = ctrl.ComboDropDownOpen;
+                return true;
+            }
+        }
+
+        open = false;
         return false;
     }
 

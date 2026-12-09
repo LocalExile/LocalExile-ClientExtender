@@ -47,6 +47,7 @@ public:
     nm_status_t ui_tab_container_subscribe_changed(void* ctrl, nm_ui_int_event_callback_t cb, void* user_data, uint64_t* out_sub);
     nm_status_t ui_combobox_get_count(void* ctrl, uint32_t* out_count) const;
     nm_status_t ui_combobox_get_selected(void* ctrl, int32_t* out_index) const;
+    nm_status_t ui_combobox_is_open(void* ctrl, int32_t* out_open) const;
     nm_status_t ui_combobox_set_selected(void* ctrl, int32_t index) const;
     nm_status_t ui_combobox_add_item(void* ctrl, const char* text_utf8, int32_t enabled, uint32_t tag, uint32_t* out_index) const;
     nm_status_t ui_combobox_clear(void* ctrl) const;

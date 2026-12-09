@@ -220,6 +220,8 @@ ILabel row = context.Game.Ui.CreateLabel(list, "Helmets -> Stash Tab 12", "rule_
 list.AddItem(row, userData: 12);
 ```
 
+`IComboBox.IsDropDownOpen` tells whether the combo box's list is open right now, so a mod no longer has to guess it from clicks. The game closes the list when an item is picked, when the combo box is clicked again, and on a click elsewhere. It reads `false` for a combo box without a native control, on hosts older than the property, and when the native shim is older than the host.
+
 ### Composite Item Grids (`IUiItemGrid`) — Wishlist #13
 
 `IUiItemGrid` composes native `Frame`/`Picture`/`Label`/`Button` controls with zero server `InventorySet` coupling, multi-cell `(Width, Height)` footprints (`1×1`, `1×2`, `2×1`, `2×2`, `1×3`, `3×1`), occupancy validation, click/right-click/Ctrl+click/hover events, and automatic hover tooltips:

@@ -2557,6 +2557,32 @@ nm_status_t Phase4Services::ui_combobox_get_selected(void* ctrl, int32_t* out_in
 #endif
 }
 
+nm_status_t Phase4Services::ui_combobox_is_open(void* ctrl, int32_t* out_open) const {
+    if (!ctrl || !out_open) return NM_ERR_INVALID_ARG;
+    *out_open = 0;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    struct Ctx {
+        nm_build_id_t bid;
+        void*         ctrl;
+        uint8_t       open = 0;
+    } ctx{build_id_, ctrl, 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        // 1 while the dropdown list is shown; the game clears it on a pick, a second click or a click elsewhere.
+        return read_mem_p4(c->ctrl, off_or_p4(c->bid, "ui.combobox.is_open", 0x508u), c->open) ? 0 : -1;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK || rc != 0) return (st != NM_OK) ? st : NM_ERR_GAME_EXCEPTION;
+    *out_open = ctx.open != 0 ? 1 : 0;
+    return NM_OK;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
 nm_status_t Phase4Services::ui_combobox_set_selected(void* ctrl, int32_t index) const {
     if (!ctrl || index < 0) return NM_ERR_INVALID_ARG;
 #if defined(_WIN32)

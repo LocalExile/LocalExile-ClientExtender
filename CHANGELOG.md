@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`IComboBox.IsDropDownOpen`** (binary-compatible default interface method, `false` on older hosts)**:** whether the combo box's dropdown list is open right now. The host reads the game's ComboBox open flag (`ui.combobox.is_open`, `+0x508` on 3.29.3d, checked live: it is set when the list opens and cleared when an item is picked, when the combo box is clicked again, and on a click elsewhere) through a new export-only shim function `nm_ui_combobox_is_open` (no ABI table slot: C ABI `0.9.0` `1800 B` / `224` slots unchanged; `249` exports), so an older shim reads as `false`.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added
