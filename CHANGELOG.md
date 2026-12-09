@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **ctl `POST /wait` on panels and screens:** new conditions `panel_open` and `panel_closed` (value: a `GamePanel` name such as `Inventory` or `EscapeMenu`, or several joined by commas) and `screen` (value: a `PreGameScreen` name such as `SelectCharacter` or `InGame`). `panel_open` matches when all listed panels are open, `panel_closed` when none of them is (also when not in game). An unknown or numeric value is rejected at once with `400` (`invalid_panel` / `invalid_screen`) instead of waiting for the timeout.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

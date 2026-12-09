@@ -870,8 +870,22 @@ public sealed class OverlayControlServer : IDisposable
             ? Math.Clamp(tv, 50, 60_000)
             : 10_000;
 
-        long deadline = Environment.TickCount64 + timeoutMs;
         string wantLower = want.ToLowerInvariant();
+        GamePanel panel = GamePanel.None;
+        PreGameScreen screen = PreGameScreen.Unknown;
+        if (wantLower is "panel_open" or "panel_closed")
+        {
+            if (!TryParseEnumName(arg, out panel) || panel == GamePanel.None)
+            {
+                return (400, "Bad Request", """{"error":"invalid_panel"}""");
+            }
+        }
+        else if (wantLower == "screen" && !TryParseEnumName(arg, out screen))
+        {
+            return (400, "Bad Request", """{"error":"invalid_screen"}""");
+        }
+
+        long deadline = Environment.TickCount64 + timeoutMs;
         while (true)
         {
             long remaining = deadline - Environment.TickCount64;
@@ -879,7 +893,7 @@ public sealed class OverlayControlServer : IDisposable
             ct.ThrowIfCancellationRequested();
 
             bool matched;
-            if (wantLower is "in_game" or "area" or "mod_loaded")
+            if (wantLower is "in_game" or "area" or "mod_loaded" or "panel_open" or "panel_closed" or "screen")
             {
                 using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 stepCts.CancelAfter((int)Math.Clamp(remaining, 1, IoTimeoutMs));
@@ -890,6 +904,9 @@ public sealed class OverlayControlServer : IDisposable
                         "in_game" => _runtime.Screens.CurrentPreGameScreen == PreGameScreen.InGame,
                         "area" => !string.IsNullOrEmpty(arg) && string.Equals(_runtime.Bridge.GetAreaInfo()?.AreaId, arg, StringComparison.OrdinalIgnoreCase),
                         "mod_loaded" => !string.IsNullOrEmpty(arg) && _runtime.Loader.LoadedMods.Any(m => string.Equals(m.Manifest.Id, arg, StringComparison.OrdinalIgnoreCase)),
+                        "panel_open" => _runtime.Screens.IsPanelOpen(panel),
+                        "panel_closed" => (_runtime.Screens.ActivePanels & panel) == GamePanel.None,
+                        "screen" => _runtime.Screens.CurrentPreGameScreen == screen,
                         _ => false,
                     }, stepCts.Token).ConfigureAwait(false);
                 }
@@ -925,6 +942,21 @@ public sealed class OverlayControlServer : IDisposable
         }
 
         return (200, "OK", """{"ok":false,"matched":false,"error":"timeout"}""");
+    }
+
+    // Names only ("Inventory", "Inventory,Stash"): Enum.TryParse also takes numbers, which would hide typos as a timeout.
+    private static bool TryParseEnumName<T>(string? value, out T result)
+        where T : struct, Enum
+    {
+        result = default;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (value.Contains(',') && !typeof(T).IsDefined(typeof(FlagsAttribute), false)) return false;
+        foreach (string part in value.Split(','))
+        {
+            if (!Enum.GetNames<T>().Any(n => string.Equals(n, part.Trim(), StringComparison.OrdinalIgnoreCase))) return false;
+        }
+
+        return Enum.TryParse(value, ignoreCase: true, out result);
     }
 
     private static bool IsJsonContentType(string contentType)
