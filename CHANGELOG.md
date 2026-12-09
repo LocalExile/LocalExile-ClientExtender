@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **ctl `GET /item?inventory=<id>&id=<itemId>`:** reads one item's details on the game thread (rarity, item level, quality, corrupted/mirrored/fractured flags, influences, sockets with link groups, and every mod with its id, affix name, prefix/suffix type and rolled values), so scripts can check an item without reading its tooltip from the screen (the item id comes from `IInventoryService.GetInventoryItems` or the server; no ctl route lists inventory items yet). `400` for a missing, non-numeric or zero id, `404` `item_not_found` when the item is not in that inventory.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added
