@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`IUiControl.MoveTo(x, y)`** (binary-compatible default interface method)**:** puts a control's top-left corner at a `Rect` position. `SetPosition` is relative to where the parent's layout puts the control (a window loaded at the root is centred by the game), so mods measured and corrected positions themselves to place or centre a window. `MoveTo` measures the offset with `SetPosition(0, 0)`, a layout pass and a `Rect` read, and returns `false` when the control did not land there (on 3.29.3d a `StackLayout` child does land and stays). The `SetPosition` docs now say what it is relative to.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added
