@@ -3375,7 +3375,7 @@ internal sealed class ScopedGameServices : IGameServices
 
     private sealed class TrackedScreensService(ScreensService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IScreensService, IDisposable
     {
-        private enum ScreenEventKind : byte { ScreenChanged, PreGameScreenChanged, ActiveStashTabChanged, LeagueOverlayFilled }
+        private enum ScreenEventKind : byte { ScreenChanged, PreGameScreenChanged, ActiveStashTabChanged, LeagueOverlayFilled, HudChanged }
 
         private readonly List<(ScreenEventKind Kind, Delegate Original, Delegate Wrapped)> _subscriptions = [];
         private readonly Lock _gate = new();
@@ -3529,6 +3529,30 @@ internal sealed class ScopedGameServices : IGameServices
             }
         }
 
+        public event Action<HudChangedEventArgs>? HudChanged
+        {
+            add
+            {
+                if (value is null) return;
+                Action<HudChangedEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _subscriptions.Add((ScreenEventKind.HudChanged, value, wrapped));
+                }
+
+                inner.HudChanged += wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSubscription(ScreenEventKind.HudChanged, value) is Action<HudChangedEventArgs> wrapped)
+                {
+                    inner.HudChanged -= wrapped;
+                }
+            }
+        }
+
         private Delegate? RemoveSubscription(ScreenEventKind kind, Delegate original)
         {
             lock (_gate)
@@ -3573,6 +3597,9 @@ internal sealed class ScopedGameServices : IGameServices
                         break;
                     case ScreenEventKind.LeagueOverlayFilled:
                         inner.LeagueOverlayFilled -= (Action<LeagueOverlayFilledEventArgs>)entry.Wrapped;
+                        break;
+                    case ScreenEventKind.HudChanged:
+                        inner.HudChanged -= (Action<HudChangedEventArgs>)entry.Wrapped;
                         break;
                 }
             }

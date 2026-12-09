@@ -3245,6 +3245,13 @@ public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
     private readonly Lock _timerGate = new();
     private long _nextTimerId;
 
+    /// <summary>
+    /// Runs on the game thread before each item queued by <see cref="RunOnGameThread"/> or
+    /// <see cref="RunOnGameThreadAsync(Action, CancellationToken)"/> from another thread. Queued items run before the
+    /// frame callbacks, so the host uses this to notice a freed HUD before a mod's queued work touches its windows.
+    /// </summary>
+    internal Action? BeforeQueuedWork { get; set; }
+
     /// <inheritdoc/>
     public bool IsOnGameThread => bridge.IsOnGameThread;
 
@@ -3258,7 +3265,11 @@ public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
             return;
         }
 
-        if (!bridge.EnqueueGameThread(action))
+        if (!bridge.EnqueueGameThread(() =>
+            {
+                BeforeQueuedWork?.Invoke();
+                action();
+            }))
         {
             throw new InvalidOperationException("Failed to enqueue callback onto the game thread because the queue is full or disposed.");
         }
@@ -3284,6 +3295,7 @@ public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
 
             try
             {
+                BeforeQueuedWork?.Invoke();
                 action();
                 tcs.TrySetResult();
             }
@@ -3321,6 +3333,7 @@ public sealed class GameThreadScheduler(INativeBridge bridge) : IModScheduler
 
             try
             {
+                BeforeQueuedWork?.Invoke();
                 tcs.TrySetResult(func());
             }
             catch (Exception ex)

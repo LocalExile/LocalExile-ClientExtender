@@ -3,7 +3,7 @@
 
 # Client SDK — UI, Stock Screens & Toasts
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `34`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `35`
 >
 > Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`).
 
@@ -29,6 +29,7 @@
 | [`ActiveStashTabChangedEventArgs`](#activestashtabchangedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when the active stash tab or map sub-tab tier changes. |
 | [`LeagueCardInfo`](#leaguecardinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot describing a single main `0xdc35` `LeagueCard` built during `LeagueOverlay::Fill`. |
 | [`LeagueOverlayFilledEventArgs`](#leagueoverlayfilledeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised after `LeagueOverlay::Fill` rebuilds league cards and managed `LeagueCardModes` checkboxes have been re-injected. |
+| [`HudChangedEventArgs`](#hudchangedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload of `HudChanged`. |
 | [`SlotAttachmentOptions`](#slotattachmentoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Layout options controlling ordering, sizing, and spacing of an attachment inside a managed `ScreenSlot`. |
 | [`ISlotAttachment`](#islotattachment) | `interface` | `LocalExile.Client.Sdk.Engine` | Handle representing a mod control attached to a managed `ScreenSlot` or raw native control. Disposing detaches and destroys the attachment and reflows remaining siblings. |
 | [`LeagueModeCheckboxOptions`](#leaguemodecheckboxoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for registering a mod mode checkbox inside `LeagueCardModes`. |
@@ -504,6 +505,25 @@ public sealed record LeagueOverlayFilledEventArgs(nint OverlayHandle, IReadOnlyL
 
 ---
 
+### `HudChangedEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ScreenTypes.cs`
+
+Event payload of `HudChanged`.
+
+```csharp
+public sealed record HudChangedEventArgs(nint OldHud, nint NewHud)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `nint OldHud` | The previous in-game UI root (`InGameUI*`), or zero. The game has freed it: compare it, never pass it to a native call. |
+| `nint NewHud` | The current in-game UI root, or zero while there is none (login, character select). |
+
+---
+
 ### `SlotAttachmentOptions`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ScreenTypes.cs`
@@ -641,6 +661,7 @@ public interface IScreensService
 | `event Action<PreGameScreenChangedEventArgs>? PreGameScreenChanged` | Raised on the game thread when the client transitions between pre-game and in-game screens. |
 | `event Action<ActiveStashTabChangedEventArgs>? ActiveStashTabChanged` | Raised on the game thread when the active stash tab or map sub-tab changes. |
 | `event Action<LeagueOverlayFilledEventArgs>? LeagueOverlayFilled` | Raised on the game thread after `LeagueOverlay::Fill` rebuilds cards and re-injects mod mode checkboxes. |
+| `event Action<HudChangedEventArgs>? HudChanged` | Raised on the game thread whenever the game's in-game UI root (`InGameUI`: the HUD and every in-game panel) changes: when it appears (entering the game, `OldHud` zero), when it is freed (leaving to login or character select, `NewHud` zero), or when it is replaced. Windows created with `CreateWindowInto` under the old root were closed just before (without native calls; their `Closed` was raised). To keep a HUD window, create it again under the new HUD when `NewHud` is not zero. |
 
 **Methods:**
 

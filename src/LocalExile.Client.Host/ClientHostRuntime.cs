@@ -325,6 +325,7 @@ public sealed class ClientHostRuntime : IDisposable
         Stats = new StatsService(_bridge);
         Lifecycle = new GameLifecycle(_bridge);
         Screens = new ScreensService(_bridge, Ui, FileOverlayService, Log);
+        _gameThreadScheduler.BeforeQueuedWork = Screens.SyncInGameUiHandle;
         string? resolvedKeybindsPath = !string.IsNullOrWhiteSpace(_options.KeybindsPath)
             ? _options.KeybindsPath
             : !string.IsNullOrWhiteSpace(_options.ModsRootDirectory)
@@ -754,6 +755,7 @@ public sealed class ClientHostRuntime : IDisposable
         IReadOnlyList<byte>? activeRulesets = null,
         AreaTransitionType? transitionType = null)
     {
+        Screens.SyncInGameUiHandle();
         AreaInfo? liveArea = _bridge.GetAreaInfo();
         AreaTransitionType effectiveTransition = transitionType ?? liveArea?.TransitionType ?? AreaTransitionType.Exit;
         var args = new AreaEventArgs(areaId, seed, activeRulesets ?? [], effectiveTransition)
@@ -771,6 +773,7 @@ public sealed class ClientHostRuntime : IDisposable
             return;
         }
 
+        Screens.SyncInGameUiHandle();
         byte[] byteRulesets = [.. area.ActiveRulesetIds.Where(id => id <= byte.MaxValue).Select(id => (byte)id)];
         uint seed = area.AreaSeed != 0 ? area.AreaSeed : area.Hash16;
         var args = new AreaEventArgs(area.AreaId, seed, byteRulesets, area.TransitionType) { Area = area };
@@ -842,6 +845,9 @@ public sealed class ClientHostRuntime : IDisposable
         {
             Log("INFO", "host", $"Managed frame tick #{frame} (dt={deltaSeconds:F4}s, loadedMods={Loader.LoadedMods.Count}).");
         }
+
+        // Lifecycle, timer and key handlers run before Screens.Tick: drop handles into a freed HUD first (closes stay queued).
+        Screens.SyncInGameUiHandle();
 
         // Track live InstanceClient socket changes across area transitions (e.g. Lioneye's Watch -> The Coast)
         // and reconnects so every new Gateway TCP session immediately receives a fresh ClientHandshake.

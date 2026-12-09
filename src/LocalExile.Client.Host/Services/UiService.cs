@@ -1380,6 +1380,15 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
 
     internal bool IsEmbeddedChildWindow { get; }
 
+    /// <summary>
+    /// Runs before <see cref="UiControlNode.Destroy"/> touches native controls, which is also how Close and a
+    /// replace by id end for windows under the HUD (set for those, so a freed InGameUI is noticed before its controls are used).
+    /// </summary>
+    internal Action? BeforeTeardown { get; set; }
+
+    /// <inheritdoc/>
+    protected override void OnBeforeDestroy() => BeforeTeardown?.Invoke();
+
     internal void TrackNativeSubscription(IDisposable subscription)
     {
         _nativeSubscriptions.Add(subscription);
@@ -1474,6 +1483,8 @@ public sealed class UiService : IUiService
     private readonly UiControlRegistry _controlRegistry;
     private readonly Native.INativeBridge? _bridge;
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
+    // Windows created with CreateWindowInto under the InGameUI, with that InGameUI: the game frees them with it.
+    private readonly Dictionary<UiWindowNode, nint> _inGameUiWindows = [];
     private readonly HashSet<string> _compactSocketsOwners = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private TooltipService? _tooltips;
@@ -1576,6 +1587,7 @@ public sealed class UiService : IUiService
     public IUiWindow Load(string virtualPath, string? windowId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
+        SyncInGameUi?.Invoke();
         string source = _files.ReadAllText(virtualPath)
             ?? throw new FileNotFoundException($"UI layout '{virtualPath}' was not found in any overlay or stock archive.", virtualPath);
 
@@ -1629,6 +1641,7 @@ public sealed class UiService : IUiService
         }
 
         ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
+        SyncInGameUi?.Invoke();
 
         string source = _files.ReadAllText(virtualPath)
             ?? throw new FileNotFoundException($"UI layout '{virtualPath}' was not found in any overlay or stock archive.", virtualPath);
@@ -1675,6 +1688,12 @@ public sealed class UiService : IUiService
             if (!string.IsNullOrWhiteSpace(windowId))
             {
                 _windows[resolvedId] = window;
+            }
+
+            if (window.NativeControlHandle != nint.Zero && InGameUiAncestor(parentNode.NativeControlHandle) is var inGameUi && inGameUi != nint.Zero)
+            {
+                _inGameUiWindows[window] = inGameUi;
+                window.BeforeTeardown = () => SyncInGameUi?.Invoke();
             }
         }
 
@@ -2037,6 +2056,7 @@ public sealed class UiService : IUiService
 
     private void ReloadInternal(UiWindowNode window)
     {
+        SyncInGameUi?.Invoke();
         string source = _files.ReadAllText(window.SourcePath)
             ?? throw new FileNotFoundException($"UI layout '{window.SourcePath}' could not be reloaded.", window.SourcePath);
 
@@ -2084,13 +2104,69 @@ public sealed class UiService : IUiService
             {
                 _windows.Remove(window.Id);
             }
+
+            _inGameUiWindows.Remove(window);
         }
 
         WindowTreeInvalidated?.Invoke(window.Id);
     }
 
+    /// <summary>
+    /// Set by <see cref="ScreensService"/>: notices an InGameUI change before a window call can reach the freed one
+    /// (callbacks such as AreaEntered run before the frame's Tick).
+    /// </summary>
+    internal Action? SyncInGameUi { get; set; }
+
+    /// <summary>The InGameUI when <paramref name="control"/> is it or one of its descendants, otherwise zero.</summary>
+    private nint InGameUiAncestor(nint control)
+    {
+        nint inGameUi = _bridge?.GetInGameUiHandle() ?? nint.Zero;
+        for (int depth = 0; inGameUi != nint.Zero && control != nint.Zero && depth < 64; depth++)
+        {
+            if (control == inGameUi)
+            {
+                return inGameUi;
+            }
+
+            control = _bridge!.GetNativeUiParent(control);
+        }
+
+        return nint.Zero;
+    }
+
+    /// <summary>
+    /// Removes and returns the windows created with <see cref="CreateWindowInto"/> under an InGameUI other than
+    /// <paramref name="currentInGameUi"/> (zero: all of them). The game freed that InGameUI with every control in it.
+    /// </summary>
+    internal List<UiWindowNode> TakeWindowsOfFreedInGameUi(nint currentInGameUi)
+    {
+        List<UiWindowNode> freed = [];
+        lock (_gate)
+        {
+            foreach ((UiWindowNode window, nint inGameUi) in _inGameUiWindows)
+            {
+                if (inGameUi != currentInGameUi)
+                {
+                    freed.Add(window);
+                }
+            }
+
+            foreach (UiWindowNode window in freed)
+            {
+                _inGameUiWindows.Remove(window);
+            }
+        }
+
+        return freed;
+    }
+
     private void FinalizeReplacedWindow(UiWindowNode replaced, string resolvedId)
     {
+        lock (_gate)
+        {
+            _inGameUiWindows.Remove(replaced);
+        }
+
         DestroyNestedChildWindows(replaced);
         DetachFromParentIfAttached(replaced);
         WindowTreeInvalidated?.Invoke(resolvedId);

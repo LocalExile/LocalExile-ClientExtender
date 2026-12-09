@@ -4,6 +4,14 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`IScreensService.HudChanged` (`HudChangedEventArgs(OldHud, NewHud)`):** raised when the game's `InGameUI` changes (leaving the game, or a new one after character select -> play), after the host has closed the windows that lived in the old one. Default interface event, so existing `IScreensService` implementations keep compiling; fault-isolated per mod and removed on unload.
+
+### Fixed
+- **Windows created with `IUiService.CreateWindowInto` under the HUD kept handles into the freed `InGameUI` (`#29`):** the game frees the whole `InGameUI` on character select -> play. The host now closes every window it created under it (any depth, with or without an id) without touching the freed controls: the handles are dropped as soon as the host sees the change (at the start of each frame before timers and key handlers run, before work queued with `RunOnGameThread` from another thread, before `AreaEntered` handlers, and before any `IUiService` window call), then on the next frame `IsOpen` turns false, `Closed` fires, the id is free again. Before, the window still claimed to be open and re-creating it with the same id destroyed the old one through freed memory (access violations).
+
 ## [1.6.11] - 2026-12-08
 
 ### Added
