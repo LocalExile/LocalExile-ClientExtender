@@ -33,6 +33,7 @@
   - [Address Library](architecture/address-library.md)
   - [Patcher & Native Shim](architecture/patcher-and-shim.md)
   - [Waypoint Integration](architecture/waypoint-integration.md)
+  - [PassiveGraphAPI (draft RFC)](architecture/passive-graph-api-rfc.md)
 
 - **Verification Reports**
   - [Spike R1 Proton Results](reports/r1-proton-results.md)
