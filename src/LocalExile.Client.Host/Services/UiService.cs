@@ -1474,6 +1474,9 @@ public sealed class UiService : IUiService
     private readonly UiControlRegistry _controlRegistry;
     private readonly Native.INativeBridge? _bridge;
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
+    // Windows mounted with CreateWindowInto and no id: not in _windows, tracked only so the ctl /ui route can reach them.
+    // Strong on purpose: often nothing else roots a mounted panel (wrappers are not cached). Freed on Close/Destroy/unload.
+    private readonly List<UiWindowNode> _unnamedEmbeddedWindows = [];
     private readonly HashSet<string> _compactSocketsOwners = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private TooltipService? _tooltips;
@@ -1503,6 +1506,39 @@ public sealed class UiService : IUiService
     public IReadOnlyCollection<IUiWindow> OpenWindows
     {
         get { lock (_gate) { return [.. _windows.Values]; } }
+    }
+
+    /// <summary>
+    /// Open windows mounted with <see cref="CreateWindowInto"/> without a window id whose parent chain reaches a game
+    /// (stock) control without passing another window: nested ones show up in their outer window's tree, and detached
+    /// ones are not on screen (they stay tracked in case they are attached again). Not part of
+    /// <see cref="OpenWindows"/>; host diagnostics only. Game thread only: parent links and open state change outside
+    /// <c>_gate</c>. Drops closed and destroyed windows from the tracked list. Only the managed chain is checked: a stock
+    /// control the game unlinks from its tree without destroying it still counts as attached.
+    /// </summary>
+    internal IReadOnlyList<IUiWindow> GetUnnamedEmbeddedRootWindows()
+    {
+        lock (_gate)
+        {
+            _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
+            return [.. _unnamedEmbeddedWindows.Where(static w => IsAttachedRoot(w))];
+        }
+    }
+
+    private static bool IsAttachedRoot(UiWindowNode window)
+    {
+        UiControlNode top = window;
+        for (UiControlNode? cur = window.Parent; cur is not null; cur = cur.Parent)
+        {
+            if (cur is UiWindowNode)
+            {
+                return false;
+            }
+
+            top = cur;
+        }
+
+        return top.IsNativeStockControl;
     }
 
     /// <inheritdoc/>
@@ -1675,6 +1711,11 @@ public sealed class UiService : IUiService
             if (!string.IsNullOrWhiteSpace(windowId))
             {
                 _windows[resolvedId] = window;
+            }
+            else
+            {
+                _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
+                _unnamedEmbeddedWindows.Add(window);
             }
         }
 
@@ -2084,6 +2125,8 @@ public sealed class UiService : IUiService
             {
                 _windows.Remove(window.Id);
             }
+
+            _unnamedEmbeddedWindows.Remove(window);
         }
 
         WindowTreeInvalidated?.Invoke(window.Id);
