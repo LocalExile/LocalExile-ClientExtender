@@ -2583,6 +2583,163 @@ nm_status_t Phase4Services::ui_combobox_is_open(void* ctrl, int32_t* out_open) c
 #endif
 }
 
+namespace {
+// True when ctrl is a ComboBox: its items interface (ctrl + iface_off) carries the ComboBox items vtable.
+bool is_combobox_p4(void* ctrl, size_t iface_off, uint64_t iface_vtable) {
+    void* vtable = nullptr;
+    return read_mem_p4(static_cast<uint8_t*>(ctrl) + iface_off, 0, vtable) &&
+           reinterpret_cast<uint64_t>(vtable) == iface_vtable;
+}
+}  // namespace
+
+nm_status_t Phase4Services::ui_combobox_close_dropdown(void* ctrl, int32_t* out_closed) const {
+    if (!ctrl || !out_closed) return NM_ERR_INVALID_ARG;
+    *out_closed = 0;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const uint64_t set_focus = sym_addr_p4(build_id_, image_base_, "ui.mgr_set_focus");
+    const uint64_t iface_vtable = sym_addr_p4(build_id_, image_base_, "ui.vtable_combobox_items_iface");
+    if (set_focus == 0 || iface_vtable == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx {
+        void*    ctrl;
+        uint64_t set_focus;
+        uint64_t iface_vtable;
+        size_t   iface_off;
+        size_t   open_off;
+        size_t   mgr_off;
+        size_t   focused_off;
+        size_t   parent_off;
+        uint8_t  closed = 0;
+    } ctx{
+        ctrl,
+        set_focus,
+        iface_vtable,
+        off_or_p4(build_id_, "ui.combobox.items_iface", 0x418u),
+        off_or_p4(build_id_, "ui.combobox.is_open", 0x508u),
+        off_or_p4(build_id_, "ui.control.ui_manager", 0x148u),
+        off_or_p4(build_id_, "ui.manager.focused", 0x208u),
+        off_or_p4(build_id_, "ui.control.parent", 0x1e0u),
+    };
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!is_combobox_p4(c->ctrl, c->iface_off, c->iface_vtable)) return -2;
+        uint8_t open = 0;
+        if (!read_mem_p4(c->ctrl, c->open_off, open)) return -1;
+        if (open == 0) return 0;
+        void* mgr = nullptr;
+        void* focused = nullptr;
+        if (!read_mem_p4(c->ctrl, c->mgr_off, mgr) || !mgr || !read_mem_p4(mgr, c->focused_off, focused)) return -1;
+        // The game closes the list when the combo box loses focus (a click elsewhere), so do the same: clear the
+        // focus if it is on the combo box or inside it. Calling the bare close routine leaves the focus there and
+        // the game reopens the list. The game's focus-lost handler uses the same parent-chain test to keep the list
+        // open while the focus is inside the combo box, so an open list always has the focus in this chain.
+        bool inside = false;
+        for (int depth = 0; focused && depth < 64; ++depth) {
+            if (focused == c->ctrl) {
+                inside = true;
+                break;
+            }
+            if (!read_mem_p4(focused, c->parent_off, focused)) return -1;
+        }
+        if (!inside) return 0;
+        using SetFocusFn = uint8_t(NM_CALL*)(void*, void*, uint8_t);
+        reinterpret_cast<SetFocusFn>(static_cast<uintptr_t>(c->set_focus))(mgr, nullptr, 0);
+        if (!read_mem_p4(c->ctrl, c->open_off, open)) return -1;
+        c->closed = open == 0 ? 1 : 0;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0) return rc == -2 ? NM_ERR_INVALID_ARG : NM_ERR_GAME_EXCEPTION;
+    *out_closed = ctx.closed;
+    return NM_OK;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_combobox_get_drop_height(void* ctrl, int32_t* out_height) const {
+    if (!ctrl || !out_height) return NM_ERR_INVALID_ARG;
+    *out_height = 0;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const uint64_t iface_vtable = sym_addr_p4(build_id_, image_base_, "ui.vtable_combobox_items_iface");
+    if (iface_vtable == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx {
+        void*    ctrl;
+        uint64_t iface_vtable;
+        size_t   iface_off;
+        size_t   off;
+        int32_t  height = 0;
+    } ctx{ctrl, iface_vtable, off_or_p4(build_id_, "ui.combobox.items_iface", 0x418u),
+          off_or_p4(build_id_, "ui.combobox.drop_height", 0x50cu), 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!is_combobox_p4(c->ctrl, c->iface_off, c->iface_vtable)) return -2;
+        return read_mem_p4(c->ctrl, c->off, c->height) ? 0 : -1;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0) return rc == -2 ? NM_ERR_INVALID_ARG : NM_ERR_GAME_EXCEPTION;
+    *out_height = ctx.height;
+    return NM_OK;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_combobox_set_drop_height(void* ctrl, int32_t height) const {
+    if (!ctrl || height <= 0) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    // Only call through the items interface when it really is a ComboBox's (checked against the vtable address).
+    const uint64_t iface_vtable = sym_addr_p4(build_id_, image_base_, "ui.vtable_combobox_items_iface");
+    if (iface_vtable == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    const size_t iface_off = off_or_p4(build_id_, "ui.combobox.items_iface", 0x418u);
+    const size_t height_off = off_or_p4(build_id_, "ui.combobox.drop_height", 0x50cu);
+    if (height_off <= iface_off) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx {
+        void*    ctrl;
+        size_t   iface_off;
+        uint32_t store_disp;
+        uint64_t iface_vtable;
+        int32_t  height;
+    } ctx{ctrl, iface_off, static_cast<uint32_t>(height_off - iface_off), iface_vtable, height};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        // The .ui parser sets `drop_height` through slot 1 of the items interface (cb + 0x418): it stores the
+        // height and re-lays the combo box out.
+        if (!is_combobox_p4(c->ctrl, c->iface_off, c->iface_vtable)) return -2;
+        uint8_t* iface = static_cast<uint8_t*>(c->ctrl) + c->iface_off;
+        void** vtable = nullptr;
+        void* setter = nullptr;
+        if (!read_mem_p4(iface, 0, vtable) || !read_mem_p4(vtable, sizeof(void*), setter) || !setter) return -1;
+        // Slot 1 has no Address Library entry, so check its first instruction before calling it on any build:
+        // `mov [rcx+disp32], edx` storing at the drop height (disp = drop_height - items_iface, 0xF4 on 3.29.3d).
+        uint16_t opcode = 0;
+        uint32_t disp = 0;
+        if (!read_mem_p4(setter, 0, opcode) || !read_mem_p4(setter, 2, disp)) return -1;
+        if (opcode != 0x9189u || disp != c->store_disp) return -3;
+        using SetDropHeightFn = void(NM_CALL*)(void*, int32_t);
+        reinterpret_cast<SetDropHeightFn>(setter)(iface, c->height);
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc == 0) return NM_OK;
+    if (rc == -2) return NM_ERR_INVALID_ARG;
+    return rc == -3 ? NM_ERR_SYMBOL_UNVERIFIED : NM_ERR_GAME_EXCEPTION;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
 nm_status_t Phase4Services::ui_combobox_set_selected(void* ctrl, int32_t index) const {
     if (!ctrl || index < 0) return NM_ERR_INVALID_ARG;
 #if defined(_WIN32)

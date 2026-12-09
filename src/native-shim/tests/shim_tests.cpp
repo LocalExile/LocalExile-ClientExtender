@@ -4918,7 +4918,7 @@ int test_phase5_prologues_and_address_table() {
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 553u);
+    CHECK(off_count == 554u);
 
     // Verify all 16 new Phase 5 offsets resolve to exact verified values.
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.stack.size")->offset == 0x18u);
@@ -5526,8 +5526,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
     {
         uint32_t off_count_3d = 0u, off_count_3c = 0u;
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 553u);
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 553u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 554u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 554u);
         struct ExpectedOff {
             const char* name;
             size_t      offset;
@@ -6518,6 +6518,22 @@ int test_abi_090_stage1_services() {
         CHECK(combo_open == 0);
         CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.combobox.is_open") != nullptr);
         CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.combobox.is_open")->offset == 0x508u);
+        int32_t combo_closed = 7;
+        CHECK(nm_ui_combobox_close_dropdown(nullptr, &combo_closed) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_close_dropdown(dummy, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_close_dropdown(dummy, &combo_closed) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(combo_closed == 0);
+        int32_t drop_height = 7;
+        CHECK(nm_ui_combobox_get_drop_height(nullptr, &drop_height) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_get_drop_height(dummy, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_get_drop_height(dummy, &drop_height) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(drop_height == 0);
+        CHECK(nm_ui_combobox_set_drop_height(nullptr, 100) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_set_drop_height(dummy, 0) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_set_drop_height(dummy, -5) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_set_drop_height(dummy, 100) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.combobox.drop_height") != nullptr);
+        CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.combobox.drop_height")->offset == 0x50Cu);
         CHECK(nm_ui_set_auto_width(nullptr, 1) == NM_ERR_INVALID_ARG);
         CHECK(nm_ui_set_auto_width(dummy, 1) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
         CHECK(nm_ui_label_set_color(nullptr, 0xFFFFFFFFu) == NM_ERR_INVALID_ARG);

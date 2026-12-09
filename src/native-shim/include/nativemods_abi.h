@@ -2768,6 +2768,20 @@ NM_API nm_status_t NM_CALL nm_ui_combobox_get_selected_text(
  * live native ComboBox control. Export only, not an ABI table slot: hosts resolve it by name and treat a missing export
  * as "unknown". */
 NM_API nm_status_t NM_CALL nm_ui_combobox_is_open(void* ctrl, int32_t* out_open);
+/* Closes the ComboBox's open dropdown list the way a click elsewhere does: clears the UI focus when it is on the combo
+ * box or inside it (the game then commits the highlighted item and closes, so selection events can fire before this
+ * returns). Afterwards no control has the UI focus. Writes 1 to *out_closed when the list was open and is now closed,
+ * else 0 (not open, or the focus is elsewhere). NM_ERR_INVALID_ARG when ctrl is not a ComboBox. Export only, not an ABI
+ * table slot. */
+NM_API nm_status_t NM_CALL nm_ui_combobox_close_dropdown(void* ctrl, int32_t* out_closed);
+/* Reads the dropdown list height (field ui.combobox.drop_height, the .ui drop_height property; 1600-high virtual UI
+ * units, game default 100). NM_ERR_INVALID_ARG when ctrl is not a ComboBox. Export only, not an ABI table slot. */
+NM_API nm_status_t NM_CALL nm_ui_combobox_get_drop_height(void* ctrl, int32_t* out_height);
+/* Sets the dropdown list height (height > 0) through the same setter the .ui parser uses for drop_height, which also
+ * re-lays the combo box out. NM_ERR_INVALID_ARG when ctrl is not a ComboBox; NM_ERR_SYMBOL_UNVERIFIED when that setter
+ * (items interface slot 1, no Address Library entry) does not start with the expected store. Export only, not an ABI
+ * table slot. */
+NM_API nm_status_t NM_CALL nm_ui_combobox_set_drop_height(void* ctrl, int32_t height);
 NM_API nm_status_t NM_CALL nm_ui_set_auto_width(void* ctrl, int32_t enabled);
 NM_API nm_status_t NM_CALL nm_ui_label_set_color(void* label_ctrl, uint32_t rgba);
 NM_API nm_status_t NM_CALL nm_ui_get_text(
