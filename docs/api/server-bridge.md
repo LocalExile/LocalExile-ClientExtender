@@ -3043,7 +3043,7 @@ public interface IClientPhase4Session
 
 | Method | Summary |
 |---|---|
-| `Task ShowTooltipAsync(TooltipContent content, float screenX, float screenY, CancellationToken cancellationToken = default)` | Displays a custom anchored tooltip overlay at `(screenX, screenY)` on the client. |
+| `Task ShowTooltipAsync(TooltipContent content, float screenX, float screenY, CancellationToken cancellationToken = default)` | Displays the custom tooltip overlay on the client with its top-left corner at `(screenX, screenY)`, in UI units (the units of `IUiControl.Rect`), moved inside the screen if it would not fit. |
 | `Task HideTooltipAsync(CancellationToken cancellationToken = default)` | Hides the server-owned custom anchored tooltip overlay on the client. |
 | `Task<ServerItemTooltipRuleHandle> RegisterItemTooltipRuleAsync(ServerItemTooltipRule rule, CancellationToken cancellationToken = default)` | Registers (or replaces) a declarative stock item tooltip augmentation rule on the client. |
 | `Task RemoveItemTooltipRuleAsync(string ruleId, CancellationToken cancellationToken = default)` | Removes a previously registered declarative item tooltip rule from the client. |
@@ -3415,7 +3415,7 @@ public static class Tier1MessageTypes
 | `public const string QueryCameraState = "Tier1QueryCameraState"` | S→C request querying the active in-game `CameraState`. |
 | `public const string CameraStateResponse = "Tier1CameraStateResponse"` | C→S response carrying the live `CameraState`. |
 | `public const string SetCameraZoomOverride = "Tier1SetCameraZoomOverride"` | S→C command setting or clearing the server-owned camera zoom override (auto-restored on disconnect/dispose). |
-| `public const string ShowTooltip = "Tier1ShowTooltip"` | S→C command displaying a custom anchored tooltip at screen coordinates. |
+| `public const string ShowTooltip = "Tier1ShowTooltip"` | S→C command displaying the custom tooltip overlay with its top-left corner at a position in UI units. |
 | `public const string HideTooltip = "Tier1HideTooltip"` | S→C command hiding the server-owned custom anchored tooltip. |
 | `public const string RegisterItemTooltipRule = "Tier1RegisterItemTooltipRule"` | S→C command registering or replacing a declarative item tooltip augmentation rule. |
 | `public const string RemoveItemTooltipRule = "Tier1RemoveItemTooltipRule"` | S→C command removing a previously registered item tooltip augmentation rule. |

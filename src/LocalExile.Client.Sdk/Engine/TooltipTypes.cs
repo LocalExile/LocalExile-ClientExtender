@@ -103,7 +103,7 @@ public interface ITooltipService
     /// <summary>Currently displayed custom tooltip payload, or <c>null</c> when hidden.</summary>
     TooltipContent? ActiveCustomTooltip { get; }
 
-    /// <summary>Current screen anchor coordinates of the custom tooltip overlay.</summary>
+    /// <summary>Top-left corner of the custom tooltip overlay in UI units, after it was moved inside the screen.</summary>
     (float X, float Y) CustomTooltipPosition { get; }
 
     /// <summary>
@@ -139,11 +139,13 @@ public interface ITooltipService
         }, priority);
 
     /// <summary>
-    /// Displays a custom anchored tooltip at screen coordinates <c>(screenX, screenY)</c>.
+    /// Displays a custom anchored tooltip with its top-left corner at <c>(screenX, screenY)</c>, moved inside the
+    /// screen if it would not fit there.
     /// </summary>
-    /// <param name="content">Tooltip title and sections to render.</param>
-    /// <param name="screenX">Screen X pixel coordinate.</param>
-    /// <param name="screenY">Screen Y pixel coordinate.</param>
+    /// <param name="content">Tooltip title and sections to render. Lines too wide for the tooltip wrap at words; a
+    /// title too wide is shortened with "...".</param>
+    /// <param name="screenX">X in UI units, the same units as <see cref="IUiControl.Rect"/>.</param>
+    /// <param name="screenY">Y in UI units, the same units as <see cref="IUiControl.Rect"/>.</param>
     void ShowTooltip(TooltipContent content, float screenX, float screenY);
 
     /// <summary>Hides the currently visible custom anchored tooltip overlay.</summary>

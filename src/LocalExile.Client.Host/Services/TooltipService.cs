@@ -15,8 +15,10 @@ public sealed class TooltipService : ITooltipService, IDisposable
     public const string OverlayVirtualPath = "Metadata/UI/Mods/NativeMods/CustomTooltipOverlay.ui";
 
     private const int MaxOverlayLines = 24;
-    private const int MaxCharsPerLine = 46;
-    private const float OverlayWidth = 340f;
+    private const float OverlayWidth = 580f;
+    private const float LabelWidth = OverlayWidth - 20f;
+    private const float LineTop = 40f;
+    private const float LineHeight = 26f;
 
     private sealed record AugmenterEntry(
         long Id,
@@ -30,6 +32,8 @@ public sealed class TooltipService : ITooltipService, IDisposable
     private readonly FileOverlayService _files;
     private readonly HoverService _hover;
     private CameraService? _camera;
+    private Action<string, string, string>? _log;
+    private bool _placementMeasureFailed;
     private readonly Lock _gate = new();
     private readonly List<AugmenterEntry> _augmenters = [];
     private readonly List<AttachedTooltipEntry> _attachedTooltips = [];
@@ -57,6 +61,8 @@ public sealed class TooltipService : ITooltipService, IDisposable
     }
 
     internal void AttachCameraService(CameraService camera) => _camera = camera;
+
+    internal void AttachLog(Action<string, string, string> log) => _log = log;
 
     /// <inheritdoc/>
     public bool IsCustomTooltipVisible
@@ -377,8 +383,15 @@ public sealed class TooltipService : ITooltipService, IDisposable
             return;
         }
 
-        float x = anchorX ?? (matched.Control.Rect.X + matched.Control.Rect.Width + 8f);
-        float y = anchorY ?? matched.Control.Rect.Y;
+        UiRect target = matched.Control.Rect;
+        float x = anchorX ?? (target.X + target.Width + 8f);
+        if (anchorX is null && x + OverlayWidth > VirtualUiWidth())
+        {
+            // No room on the right: put it left of the control rather than over it.
+            x = target.X - 8f - OverlayWidth;
+        }
+
+        float y = anchorY ?? target.Y;
         ShowTooltipForMod(matched.OwnerModId, content, x, y, matched.Id);
     }
 
@@ -428,7 +441,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
 
         if (_overlayWindow.Find<ILabel>("tooltip_title") is { } titleLabel)
         {
-            titleLabel.Text = content.Title;
+            titleLabel.Text = FitTooltipTitle(content.Title, LabelWidth);
             titleLabel.ForegroundColor = content.TitleColor ?? GetRarityColor(content.Rarity);
         }
 
@@ -448,7 +461,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
                 }
 
                 string resolvedColor = ResolveLineColor(line);
-                foreach (string wrapped in WrapTooltipLine(line.Text, MaxCharsPerLine))
+                foreach (string wrapped in WrapTooltipLine(line.Text, LabelWidth))
                 {
                     if (flattened.Count >= MaxOverlayLines)
                     {
@@ -478,7 +491,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
             }
         }
 
-        float height = Math.Max(48f, 40f + (flattened.Count * 20f));
+        float height = Math.Max(48f, LineTop + 4f + (flattened.Count * LineHeight));
         (float clampedX, float clampedY) = ClampToVirtualViewport(screenX, screenY, OverlayWidth, height);
         lock (_gate)
         {
@@ -486,19 +499,46 @@ public sealed class TooltipService : ITooltipService, IDisposable
         }
 
         _overlayWindow.SetSize(OverlayWidth, height);
-        _overlayWindow.SetPosition(clampedX, clampedY);
+        PlaceOverlay(_overlayWindow, clampedX, clampedY);
         _overlayWindow.Visible = true;
+    }
+
+    // Puts the overlay's top-left corner at (x, y), in the units of IUiControl.Rect. The game takes a root window's
+    // SetPosition as an offset from where it centres the window, and that depends on the window's size, so the centred
+    // position is measured on every move, the way ScreensService measures HUD attachments.
+    private void PlaceOverlay(IUiWindow overlay, float x, float y)
+    {
+        overlay.SetPosition(0f, 0f);
+        overlay.UpdateLayout();
+        UiRect centred = overlay.Rect;
+        if (centred.Width <= 0f)
+        {
+            if (!_placementMeasureFailed)
+            {
+                _placementMeasureFailed = true;
+                _log?.Invoke("WARN", "tooltips", $"Could not measure the tooltip overlay; placing it at ({x}, {y}), which may be off-screen.");
+            }
+
+            overlay.SetPosition(x, y);
+            return;
+        }
+
+        _placementMeasureFailed = false;
+        overlay.SetPosition(x - centred.X, y - centred.Y);
+    }
+
+    private float VirtualUiWidth()
+    {
+        CameraState? cam = _camera?.GetState();
+        return cam is { IsValid: true, ViewportWidth: > 0, ViewportHeight: > 0 }
+            ? CameraState.VirtualUiHeight * ((float)cam.ViewportWidth / cam.ViewportHeight)
+            : CameraState.VirtualUiHeight * (16f / 9f);
     }
 
     private (float X, float Y) ClampToVirtualViewport(float x, float y, float width, float height)
     {
         const float virtualHeight = CameraState.VirtualUiHeight;
-        float virtualWidth = virtualHeight * (16f / 9f);
-        CameraState? cam = _camera?.GetState();
-        if (cam is { IsValid: true, ViewportWidth: > 0, ViewportHeight: > 0 })
-        {
-            virtualWidth = virtualHeight * ((float)cam.ViewportWidth / cam.ViewportHeight);
-        }
+        float virtualWidth = VirtualUiWidth();
 
         float maxX = Math.Max(0f, virtualWidth - width);
         float maxY = Math.Max(0f, virtualHeight - height);
@@ -540,7 +580,67 @@ public sealed class TooltipService : ITooltipService, IDisposable
         return "Colours.White";
     }
 
-    internal static IEnumerable<string> WrapTooltipLine(string? text, int maxChars)
+    // Fonts.Normal advance widths in UI units, a little on the wide side of what the English 3.29.3d client draws (a
+    // 45-character sentence measured 526 units, so about 11.7 a character; 24 W's did not fit in 560). Characters
+    // outside ASCII were not measured and count as the widest one. A Label wraps text that is too wide by itself and
+    // the extra rows then cover the next line, so erring wide is the safe side.
+    // shortcut: a table, not the game's font metrics; upgrade if the shim ever exposes text measuring.
+    private static float CharWidth(char c) => c switch
+    {
+        'W' or 'M' or '@' or '%' => 26f,
+        'm' or 'w' => 22f,
+        >= 'A' and <= 'Z' => 16f,
+        'i' or 'l' or 'j' or 'I' or '.' or ',' or ';' or ':' or '\'' or '!' or '|' => 7f,
+        ' ' or 't' or 'f' or 'r' or '(' or ')' or '[' or ']' => 11f,
+        > '\u007F' => 26f,
+        _ => 15f,
+    };
+
+    internal static float EstimateTextWidth(string text)
+    {
+        float width = 0f;
+        foreach (char c in text)
+        {
+            width += CharWidth(c);
+        }
+
+        return width;
+    }
+
+    // The length of the longest prefix of text whose estimated width is at most maxWidth, never ending between the
+    // two halves of a surrogate pair.
+    private static int FittingLength(ReadOnlySpan<char> text, float maxWidth)
+    {
+        int length = 0;
+        float width = 0f;
+        while (length < text.Length && width + CharWidth(text[length]) <= maxWidth)
+        {
+            width += CharWidth(text[length]);
+            length++;
+        }
+
+        if (length > 0 && length < text.Length && char.IsHighSurrogate(text[length - 1]))
+        {
+            length--;
+        }
+
+        return length;
+    }
+
+    internal static string FitTooltipTitle(string? title, float maxWidth)
+    {
+        // Fonts.NormalSC renders lower case as wider small capitals.
+        const float smallCapsScale = 1.25f;
+        if (string.IsNullOrEmpty(title) || EstimateTextWidth(title) * smallCapsScale <= maxWidth)
+        {
+            return title ?? string.Empty;
+        }
+
+        int length = FittingLength(title, (maxWidth / smallCapsScale) - EstimateTextWidth("..."));
+        return title[..length].TrimEnd() + "...";
+    }
+
+    internal static IEnumerable<string> WrapTooltipLine(string? text, float maxWidth)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -551,36 +651,46 @@ public sealed class TooltipService : ITooltipService, IDisposable
         string[] explicitLines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         foreach (string rawLine in explicitLines)
         {
-            if (rawLine.Length <= maxChars)
-            {
-                yield return rawLine;
-                continue;
-            }
-
+            // Trailing whitespace draws nothing; kept, it could wrap into a blank row.
+            string line = rawLine.TrimEnd();
             int pos = 0;
-            while (pos < rawLine.Length)
+            while (true)
             {
-                int remaining = rawLine.Length - pos;
-                if (remaining <= maxChars)
+                // Each row only measures what it takes, so a very long line costs its rows, not rows x its length.
+                ReadOnlySpan<char> rest = line.AsSpan(pos);
+                int fit = FittingLength(rest, maxWidth);
+                if (fit == rest.Length)
                 {
-                    yield return rawLine[pos..].TrimEnd();
+                    yield return line[pos..];
                     break;
                 }
 
-                int breakAt = rawLine.LastIndexOf(' ', pos + maxChars, maxChars);
-                if (breakAt <= pos)
+                // At least one character (or surrogate pair) so the loop always advances.
+                if (fit == 0)
                 {
-                    yield return rawLine.Substring(pos, maxChars);
-                    pos += maxChars;
+                    fit = char.IsHighSurrogate(rest[0]) && rest.Length > 1 ? 2 : 1;
                 }
-                else
+
+                // Break at the last space that fits, unless only whitespace comes before it (indentation).
+                int breakAt = rest[..Math.Min(fit + 1, rest.Length)].LastIndexOf(' ');
+                int take = breakAt > 0 && !rest[..breakAt].IsWhiteSpace() ? breakAt : fit;
+                if (!rest[..take].IsWhiteSpace())
                 {
-                    yield return rawLine.Substring(pos, breakAt - pos).TrimEnd();
-                    pos = breakAt + 1;
-                    while (pos < rawLine.Length && rawLine[pos] == ' ')
-                    {
-                        pos++;
-                    }
+                    yield return rest[..take].TrimEnd().ToString();
+                }
+
+                // Indentation wider than the label is dropped rather than drawn as a blank row; take is at least
+                // one, so this always moves on, whatever kind of whitespace it is.
+                pos += take;
+                while (pos < line.Length && char.IsWhiteSpace(line[pos]))
+                {
+                    pos++;
+                }
+
+                if (pos == line.Length)
+                {
+                    // The last row was a single over-wide character; the line ends with it (it never ends in spaces).
+                    break;
                 }
             }
         }
@@ -614,14 +724,14 @@ public sealed class TooltipService : ITooltipService, IDisposable
         sb.AppendLine();
         sb.AppendLine("begin Frame");
         sb.AppendLine("  id = nativemods_custom_tooltip;");
-        sb.AppendLine("  size = 340, 120;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"  size = {OverlayWidth}, 120;");
         sb.AppendLine("  background_colour = argb( 242, 14, 14, 18 );");
         sb.AppendLine("  pixel_border_colour = argb( 230, 155, 130, 88 );");
         sb.AppendLine("  visible = false;");
         sb.AppendLine("  begin Label");
         sb.AppendLine("    id = tooltip_title;");
         sb.AppendLine("    location = 10, 8;");
-        sb.AppendLine("    size = 320, 24;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    size = {LabelWidth}, 26;");
         sb.AppendLine("    auto_size = false;");
         sb.AppendLine("    text_align = MiddleLeft;");
         sb.AppendLine("    font = Fonts.NormalSC;");
@@ -630,11 +740,11 @@ public sealed class TooltipService : ITooltipService, IDisposable
         sb.AppendLine("  end");
         for (int i = 0; i < MaxOverlayLines; i++)
         {
-            int y = 36 + (i * 20);
+            float y = LineTop + (i * LineHeight);
             sb.AppendLine("  begin Label");
             sb.AppendLine(CultureInfo.InvariantCulture, $"    id = line_{i};");
             sb.AppendLine(CultureInfo.InvariantCulture, $"    location = 10, {y};");
-            sb.AppendLine("    size = 320, 18;");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    size = {LabelWidth}, {LineHeight};");
             sb.AppendLine("    auto_size = false;");
             sb.AppendLine("    text_align = MiddleLeft;");
             sb.AppendLine("    font = Fonts.Normal;");

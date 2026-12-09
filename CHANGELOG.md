@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Custom tooltips (`ShowTooltip` / `AttachTooltip`, and the server bridge's `ShowTooltipAsync`) are drawn where they belong and readable:** the overlay now lands with its top-left corner at the asked position (next to the hovered control for `AttachTooltip`, or left of it when there is no room on the right). Before, the game took the position as an offset from the screen centre, so the tooltip showed far down and to the right. Lines now wrap by estimated text width into rows tall enough for the font, and the overlay is wider (580 units). Before, lines were cut at 46 characters, about twice what fitted, so the game wrapped them again itself and the extra rows covered the next lines. A title too wide for the tooltip is shortened with "...".
+
 ## [1.6.11] - 2026-12-08
 
 ### Added
