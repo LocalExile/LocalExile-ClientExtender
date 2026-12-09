@@ -319,6 +319,8 @@ public sealed class OverlayControlServer : IDisposable
                 "/stats" => (200, "OK", await OnGameThreadAsync(BuildStatsJson, ct).ConfigureAwait(false)),
                 "/entities" => (200, "OK", await OnGameThreadAsync(BuildEntitiesJson, ct).ConfigureAwait(false)),
                 "/panels" => (200, "OK", await OnGameThreadAsync(BuildPanelsJson, ct).ConfigureAwait(false)),
+                "/hover" => (200, "OK", await OnGameThreadAsync(BuildHoverJson, ct).ConfigureAwait(false)),
+                "/inventory" => await HandleInventoryGetAsync(query, ct).ConfigureAwait(false),
                 "/tabs" => (200, "OK", BuildTabsJson()),
                 "/actions" => (200, "OK", BuildActionsJson()),
                 "/logs" => (200, "OK", BuildLogsJson(ParseIntQuery(query, "limit", 200))),
@@ -552,6 +554,139 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteBoolean("overlayVisible", _runtime.Overlay.IsVisible);
             w.WriteEndObject();
         });
+    }
+
+    private string BuildHoverJson()
+    {
+        HoveredItemInfo? item = _runtime.Hover.HoveredItem;
+        CursorItemInfo? cursor = _runtime.Hover.CursorItem;
+        IUiControl? control = _runtime.Hover.HoveredControl;
+        CameraState camera = _runtime.Bridge.GetCameraState();
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WritePropertyName("control");
+            if (control is null)
+            {
+                w.WriteNullValue();
+            }
+            else
+            {
+                UiRect rc = control.Rect;
+                w.WriteStartObject();
+                w.WriteString("id", control.Id);
+                w.WriteString("type", control.ControlType);
+                w.WriteString("path", control.Path);
+                w.WriteNumber("x", rc.X);
+                w.WriteNumber("y", rc.Y);
+                w.WriteNumber("width", rc.Width);
+                w.WriteNumber("height", rc.Height);
+                // Rect is in the 1600-high virtual UI space; scripts click in client pixels. An empty rect means it could not be read.
+                w.WritePropertyName("screen");
+                if (rc.Width > 0f && rc.Height > 0f
+                    && camera.TryVirtualUiToClientPixels(rc.X, rc.Y, out float sx, out float sy)
+                    && camera.TryVirtualUiToClientPixels(rc.X + rc.Width, rc.Y + rc.Height, out float ex, out float ey))
+                {
+                    w.WriteStartObject();
+                    w.WriteNumber("x", sx);
+                    w.WriteNumber("y", sy);
+                    w.WriteNumber("width", ex - sx);
+                    w.WriteNumber("height", ey - sy);
+                    w.WriteEndObject();
+                }
+                else
+                {
+                    w.WriteNullValue();
+                }
+
+                w.WriteEndObject();
+            }
+
+            w.WritePropertyName("item");
+            if (item is null) w.WriteNullValue(); else WriteItem(w, item);
+            w.WritePropertyName("cursorItem");
+            if (cursor is null)
+            {
+                w.WriteNullValue();
+            }
+            else
+            {
+                w.WriteStartObject();
+                w.WriteString("mode", cursor.Mode.ToString());
+                w.WriteNumber("itemId", cursor.ItemId);
+                w.WriteNumber("sourceInventoryId", cursor.SourceInventoryId);
+                w.WriteNumber("sourceX", cursor.SourceGridX);
+                w.WriteNumber("sourceY", cursor.SourceGridY);
+                w.WriteNumber("width", cursor.Width);
+                w.WriteNumber("height", cursor.Height);
+                w.WriteString("path", cursor.MetadataPath);
+                w.WriteString("baseName", cursor.BaseName);
+                w.WriteNumber("stackSize", cursor.StackSize);
+                w.WriteNumber("maxStackSize", cursor.MaxStackSize);
+                w.WriteString("rarity", cursor.Rarity.ToString());
+                w.WriteBoolean("identified", cursor.IsIdentified);
+                w.WriteBoolean("corrupted", cursor.IsCorrupted);
+                w.WriteBoolean("shiftKeep", cursor.ShiftKeep);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndObject();
+        });
+    }
+
+    private async Task<(int, string, string)> HandleInventoryGetAsync(string query, CancellationToken ct)
+    {
+        int id = ParseIntQuery(query, "id", 0);
+        if (id <= 0)
+        {
+            return (400, "Bad Request", """{"error":"invalid_inventory_id"}""");
+        }
+
+        InventorySnapshot? inv = await OnGameThreadAsync(() => _runtime.Inventory.GetInventory((uint)id), ct).ConfigureAwait(false);
+        if (inv is null)
+        {
+            return (404, "Not Found", """{"error":"inventory_not_found"}""");
+        }
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("id", inv.InventoryId);
+            w.WriteNumber("type", inv.InventoryType);
+            w.WriteNumber("width", inv.Width);
+            w.WriteNumber("height", inv.Height);
+            w.WriteNumber("count", inv.Items.Count);
+            w.WritePropertyName("items");
+            w.WriteStartArray();
+            foreach (HoveredItemInfo item in inv.Items.OrderBy(static i => i.GridY).ThenBy(static i => i.GridX))
+            {
+                WriteItem(w, item);
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }));
+    }
+
+    private static void WriteItem(Utf8JsonWriter w, HoveredItemInfo item)
+    {
+        w.WriteStartObject();
+        w.WriteNumber("itemId", item.ItemId);
+        w.WriteNumber("inventoryId", item.InventoryId);
+        w.WriteNumber("x", item.GridX);
+        w.WriteNumber("y", item.GridY);
+        w.WriteNumber("width", item.Width);
+        w.WriteNumber("height", item.Height);
+        w.WriteString("path", item.MetadataPath);
+        w.WriteString("baseName", item.BaseName);
+        w.WriteNumber("stackSize", item.StackSize);
+        w.WriteNumber("maxStackSize", item.MaxStackSize);
+        w.WriteString("rarity", item.Rarity.ToString());
+        w.WriteBoolean("identified", item.IsIdentified);
+        w.WriteBoolean("corrupted", item.IsCorrupted);
+        w.WriteNumber("itemLevel", item.ItemLevel);
+        w.WriteNumber("itemClassId", item.ItemClassId);
+        w.WriteEndObject();
     }
 
     private string BuildTabsJson()

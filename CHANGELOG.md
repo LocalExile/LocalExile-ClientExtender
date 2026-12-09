@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **ctl `GET /hover` and `GET /inventory?id=N`:** `/hover` returns the hovered UI control (`id`, `type`, `path`, `Rect` in virtual UI units plus `screen` in client pixels), the hovered inventory/stash item and the item on the cursor (each `null` when there is none), as `IHoverService` sees them. `/inventory?id=N` returns an inventory's size and its items (`itemId`, grid `x`/`y`/`width`/`height`, `path`, `baseName`, stack, rarity, ...) in grid order, from `IInventoryService.GetInventory` (`1` = main inventory). A missing or non-positive id returns `400 invalid_inventory_id`, an inventory the client doesn't have returns `404 inventory_not_found`. Test scripts can check the cursor and find items without reading the screen.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added
