@@ -1,6 +1,6 @@
 # RFC: PassiveGraphAPI — composable Atlas and passive trees
 
-**Status:** Draft for discussion. No runtime support or public API is shipped by this RFC.
+**Status:** Draft for discussion. `PassiveGraphAPI` is the proposed name of a ClientExtender update and its built-in API, not a separately installed mod. No runtime support or public API is shipped by this RFC.
 
 **First target:** LocalExile with the LECE-supported PoE `3.29.3d` client. Mirage mechanics inspired by 3.28 and Atlas content inspired by 3.30 are consumers, not a promise of cross-build binary compatibility.
 
@@ -12,11 +12,13 @@ The same platform should let a mod attach new server-side gameplay to a node: an
 
 ## Where this fits
 
-Start as an opt-in `PassiveGraphAPI` dependency and compiler, with a shared graph model and separate `Atlas` and `Character` adapters. Ascendancy is a character subtree scope with additional validation for class, entry points, and its own point rules; its points are not interchangeable with ordinary passive or Atlas points. Registering a new selectable Ascendancy also requires agreement between the class catalog, native selection UI, protocol, and saved class/family identity. Move only the required integration points into LECE or LocalExile once the prototype identifies them.
+Ship the graph SDK, compiler, and client artifact integration as part of LECE, with a shared graph model and separate `Atlas` and `Character` adapters. Mods use the built-in API and declare a compatible LECE SDK version; users install no additional dependency mod. Deployments without passive graph packs keep stock behavior. LocalExile/Gateway remains authoritative for allocations, saved-state migrations, and gameplay effects.
+
+Ascendancy is a character subtree scope with additional validation for class, entry points, and its own point rules; its points are not interchangeable with ordinary passive or Atlas points. Registering a new selectable Ascendancy also requires agreement between the class catalog, native selection UI, protocol, and saved class/family identity.
 
 | Existing LECE surface | Proposed use or gap |
 | --- | --- |
-| [Mod dependencies and service registry](../guides/platform-dx-and-gamestate.md) | Express dependency on PassiveGraphAPI and expose read-only key lookup after graph activation. The runtime client load order must not be the graph merge policy. |
+| [LECE mod manifest and SDK](../api/sdk-core.md) | Express the required feature release through `nativeClient.sdkVersionRange` in a dual-side mod manifest and expose read-only key lookup through the built-in SDK after activation. Use mod dependencies only for actual cross-pack references. The runtime client load order must not be the graph merge policy. |
 | [`.datpatch.json`, `DatPatchMerger`, `.merged-cache`, and row-map handshake](../guides/content-and-assets.md) | Reuse compatible table and mounting machinery, not its identity allocator or deployment semantics. `PassiveSkills` is not on the verified append list; `Stats` is closed. Start with existing supported stats. The current row-map check reports mismatches but does not reject admission or verify the bytes of a `.psg`. |
 | [`IPassiveTreeService`](../api/sdk-world-filter-stats-camera.md#ipassivetreeservice) | Inspect allocated IDs and search the client tree for verification and tooling. It is not a graph writer or a trusted source for server allocations. |
 
@@ -37,7 +39,7 @@ Every custom item has a mod-owned key such as `mirage:sigil_ruzhan`, resolved wi
 
 Normalize keys and operations; validate dependency cycles, ownership, and preconditions; then resolve claims as a set. Do not use folder enumeration, registration time, or priority alone to resolve conflicting edits. For the same normalized inputs, base artifact, and prior ledger, output and diagnostics must be reproducible. Diagnostics name the tree, key, field or relation, involved mods, and the missing decision. Validate final references, stock invariants, branch entry points, and reachability; fail the candidate as a unit rather than silently dropping patches.
 
-Illustrative input for two independently installed packs (shown together; syntax is not final):
+Illustrative graph input for two independently installed packs (shown together; syntax is not final). Each pack declares the compatible LECE SDK range in its own `mod.json`; that version gate is separate from the graph document's `schemaVersion`.
 
 ```json
 {
@@ -45,7 +47,6 @@ Illustrative input for two independently installed packs (shown together; syntax
   "packs": [
     {
       "mod": "mirage",
-      "depends": ["passive-graph-api"],
       "patches": [
         {
           "tree": "Atlas",
@@ -65,7 +66,6 @@ Illustrative input for two independently installed packs (shown together; syntax
     },
     {
       "mod": "cartography",
-      "depends": ["passive-graph-api"],
       "patches": [
         {
           "tree": "Atlas",
@@ -117,7 +117,7 @@ Define stacking, precedence, and event timing per extension point. An unsupporte
 | **2. Atlas vertical slice** | On a disposable LocalExile deployment, install two independent packs targeting the same sector, allocate nodes, reconnect, and observe a Mirage-style server-side map effect. Demonstrate non-conflicting edits composing, conflicts rejecting without changing the live generation, early mounting, and rejection of missing, mismatched, tampered, or shadowed artifacts before gameplay. No production saves in this phase. |
 | **3. Deployment and migration** | Exercise install, update, removal and reinstall with persisted allocations. Verify surviving IDs/positions, effect removal, correct refund or transfer exactly once across crash/retry, offline saves and all presets, point-pool conservation, dependent removals, and recovery of the previous generation. Gate stock-node removal behind proven migration. |
 | **4. Character and Ascendancy** | Add validated character and existing-Ascendancy edits with a stat effect; prove class eligibility, separate point pools, connectivity, persistence/respec, and a shared table merge with Atlas. Qualify a whole custom Ascendancy separately: native selection, saved family/class identity, progression awards, reconnect, and removal or explicit conversion. Reject unsupported variants rather than encoding them as stock classes. Expand to additional gameplay hooks and builds only after qualifying each one. |
-| **5. Mod-author release** | Document manifests, compatibility patches, reviewable merge diagnostics and deployment procedure; publish sample packs and the C# builder. Verify baseline behavior for installations not opting in. |
+| **5. Mod-author release** | Ship the built-in API and tooling with ClientExtender. Document the minimum SDK range, manifests, compatibility patches, merge diagnostics and deployment procedure; publish sample packs and the C# builder. Verify that compatible packs need no extra dependency mod, unsupported SDK versions are rejected, and deployments without graph packs behave as before. |
 
 ## Questions for maintainers
 
