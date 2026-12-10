@@ -404,6 +404,36 @@ public sealed class UiComboBoxNode(string id, UiControlNode? parent) : UiControl
     }
 
     /// <inheritdoc/>
+    public bool CloseDropDown()
+    {
+        ThrowIfDestroyed();
+        return NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            NativeBridge.TryCloseNativeUiComboBoxDropDown(NativeControlHandle);
+    }
+
+    /// <inheritdoc/>
+    public int DropDownHeight
+    {
+        get
+        {
+            ThrowIfDestroyed();
+            return NativeControlHandle != nint.Zero && NativeBridge is not null &&
+                NativeBridge.TryGetNativeUiComboBoxDropHeight(NativeControlHandle, out int height)
+                    ? height
+                    : 0;
+        }
+        set
+        {
+            ThrowIfDestroyed();
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            if (NativeControlHandle != nint.Zero && NativeBridge is not null)
+            {
+                _ = NativeBridge.TrySetNativeUiComboBoxDropHeight(NativeControlHandle, value);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Items
     {
         get

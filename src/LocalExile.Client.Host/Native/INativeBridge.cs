@@ -529,6 +529,19 @@ public interface INativeBridge : IDisposable
         return false;
     }
 
+    /// <summary>Closes a native <c>ComboBox</c>'s open dropdown list; <c>false</c> when it was not open or could not be closed.</summary>
+    bool TryCloseNativeUiComboBoxDropDown(nint comboBoxControl) => false;
+
+    /// <summary>Reads a native <c>ComboBox</c>'s dropdown list height (virtual UI units); <c>false</c> when it cannot be read.</summary>
+    bool TryGetNativeUiComboBoxDropHeight(nint comboBoxControl, out int height)
+    {
+        height = 0;
+        return false;
+    }
+
+    /// <summary>Sets a native <c>ComboBox</c>'s dropdown list height (virtual UI units, &gt; 0); <c>false</c> when it cannot be set.</summary>
+    bool TrySetNativeUiComboBoxDropHeight(nint comboBoxControl, int height) => false;
+
     /// <summary>Subscribes to selection changes on a native <c>ComboBox</c>.</summary>
     IDisposable SubscribeNativeUiComboBoxSelectionChanged(nint comboBoxControl, Action<int> onChanged) => NoopDisposable.Instance;
 
@@ -4418,16 +4431,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     // nm_ui_combobox_is_open is a plain export (no ABI table slot), so an older shim simply lacks it.
-    private static readonly delegate* unmanaged[Cdecl]<void*, int*, NmStatus> s_comboBoxIsOpen = ResolveComboBoxIsOpen();
+    private static readonly delegate* unmanaged[Cdecl]<void*, int*, NmStatus> s_comboBoxIsOpen =
+        (delegate* unmanaged[Cdecl]<void*, int*, NmStatus>)ResolveClientHostExport("nm_ui_combobox_is_open");
 
     // Internal test seam so unit tests can drive TryGetNativeUiComboBoxOpen without the native shim.
     internal delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ComboBoxIsOpenOverride { get; set; }
-
-    private static delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ResolveComboBoxIsOpen() =>
-        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
-        NativeLibrary.TryGetExport(module, "nm_ui_combobox_is_open", out nint export)
-            ? (delegate* unmanaged[Cdecl]<void*, int*, NmStatus>)export
-            : null;
 
     /// <inheritdoc/>
     public bool TryGetNativeUiComboBoxOpen(nint comboBoxControl, out bool open)
@@ -4449,6 +4457,72 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
         open = value != 0;
         return true;
+    }
+
+    // nm_ui_combobox_close_dropdown / get_drop_height / set_drop_height are plain exports (no ABI table slot) too.
+    private static readonly delegate* unmanaged[Cdecl]<void*, int*, NmStatus> s_comboBoxCloseDropDown =
+        (delegate* unmanaged[Cdecl]<void*, int*, NmStatus>)ResolveClientHostExport("nm_ui_combobox_close_dropdown");
+    private static readonly delegate* unmanaged[Cdecl]<void*, int*, NmStatus> s_comboBoxGetDropHeight =
+        (delegate* unmanaged[Cdecl]<void*, int*, NmStatus>)ResolveClientHostExport("nm_ui_combobox_get_drop_height");
+    private static readonly delegate* unmanaged[Cdecl]<void*, int, NmStatus> s_comboBoxSetDropHeight =
+        (delegate* unmanaged[Cdecl]<void*, int, NmStatus>)ResolveClientHostExport("nm_ui_combobox_set_drop_height");
+
+    // Internal test seams so unit tests can drive the dropdown close / height calls without the native shim.
+    internal delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ComboBoxCloseDropDownOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ComboBoxGetDropHeightOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<void*, int, NmStatus> ComboBoxSetDropHeightOverride { get; set; }
+
+    private static nint ResolveClientHostExport(string name) =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, name, out nint export)
+            ? export
+            : nint.Zero;
+
+    /// <inheritdoc/>
+    public bool TryCloseNativeUiComboBoxDropDown(nint comboBoxControl)
+    {
+        delegate* unmanaged[Cdecl]<void*, int*, NmStatus> fn = ComboBoxCloseDropDownOverride is not null
+            ? ComboBoxCloseDropDownOverride
+            : s_comboBoxCloseDropDown;
+        if (comboBoxControl == nint.Zero || fn is null)
+        {
+            return false;
+        }
+
+        int closed = 0;
+        return fn((void*)comboBoxControl, &closed) == NmStatus.Ok && closed != 0;
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetNativeUiComboBoxDropHeight(nint comboBoxControl, out int height)
+    {
+        height = 0;
+        delegate* unmanaged[Cdecl]<void*, int*, NmStatus> fn = ComboBoxGetDropHeightOverride is not null
+            ? ComboBoxGetDropHeightOverride
+            : s_comboBoxGetDropHeight;
+        if (comboBoxControl == nint.Zero || fn is null)
+        {
+            return false;
+        }
+
+        int value = 0;
+        if (fn((void*)comboBoxControl, &value) != NmStatus.Ok)
+        {
+            return false;
+        }
+
+        height = value;
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool TrySetNativeUiComboBoxDropHeight(nint comboBoxControl, int height)
+    {
+        delegate* unmanaged[Cdecl]<void*, int, NmStatus> fn = ComboBoxSetDropHeightOverride is not null
+            ? ComboBoxSetDropHeightOverride
+            : s_comboBoxSetDropHeight;
+        return comboBoxControl != nint.Zero && height > 0 && fn is not null &&
+            fn((void*)comboBoxControl, height) == NmStatus.Ok;
     }
 
     /// <inheritdoc/>

@@ -9817,6 +9817,15 @@
       "source": "Phase 4 RE #129/#132"
     },
     {
+      "name": "ui.combobox.drop_height",
+      "struct": "ComboBox",
+      "offset": "0x50C",
+      "type": "int32_t",
+      "status": "unverified_3_29_3c",
+      "notes": "Dropdown list height (.ui drop_height, 1600-high virtual UI units); ctor default 100. (Unverified on 3.29.3c; verified on 3.29.3d.)",
+      "source": "LECE survey T5 (IDA 3.29.3d + live probe)"
+    },
+    {
       "name": "ui.combobox.items_begin",
       "struct": "ComboBox",
       "offset": "0x658",

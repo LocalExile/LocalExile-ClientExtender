@@ -185,6 +185,9 @@ EXPORTS
     nm_ui_tab_container_clear_tabs
     nm_ui_combobox_get_selected_text
     nm_ui_combobox_is_open
+    nm_ui_combobox_close_dropdown
+    nm_ui_combobox_get_drop_height
+    nm_ui_combobox_set_drop_height
     nm_ui_set_auto_width
     nm_ui_label_set_color
     nm_ui_get_text

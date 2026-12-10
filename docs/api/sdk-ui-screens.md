@@ -188,6 +188,7 @@ public interface IComboBox: IUiControl
 | `string? SelectedText { get; }` | Gets the text of the currently selected item, or `null` if none is selected. |
 | `IReadOnlyList<string> Items { get; }` | Ordered item display strings currently populated in the combo box. |
 | `bool IsDropDownOpen { get; }` | Whether the combo box's dropdown list is open right now. The game closes it when an item is picked, when the combo box is clicked again, and on a click elsewhere. `false` when it cannot be read: the combo box has no native control, the host is older than this property, or the native shim is older than the host. |
+| `int DropDownHeight { get; set; }` | Height of the dropdown list, in the same 1600-high virtual UI units as the `drop_height` property of a `.ui` file (the game's default is 100). Set it while the list is closed; it applies when the list opens. Reads as `0` and ignores sets when it cannot be accessed: the combo box has no native control, or the host or native shim is older than this property. |
 
 **Events:**
 
@@ -199,6 +200,7 @@ public interface IComboBox: IUiControl
 
 | Method | Summary |
 |---|---|
+| `bool CloseDropDown()` | Closes the dropdown list if it is open, the way a click elsewhere does: the combo box loses the UI focus and the game closes the list as it does on that click. Returns `true` when the list was open and is now closed; `false` when it was not open or could not be closed (no native control, or a host or native shim older than this method). |
 | `int AddItem(string text, bool enabled = true, uint tag = 0)` | Appends a selectable item to the dropdown and returns its zero-based index. Returns: Zero-based index of the added item. |
 | `void ClearItems()` | Removes all items and resets `SelectedIndex` to `-1`. |
 

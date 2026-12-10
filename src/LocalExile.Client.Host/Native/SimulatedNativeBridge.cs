@@ -210,6 +210,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public int SelectedIndex { get; set; } = -1;
         public Action<int>? ActiveComboSelectionChangedHandler { get; set; }
         public bool ComboDropDownOpen { get; set; }
+        public int ComboDropHeight { get; set; } = 100;
         public List<(nint ChildHandle, ulong UserData)> ListBoxItems { get; } = [];
         public Action<int>? ActiveListBoxSelectionChangedHandler { get; set; }
         public uint? LabelColorRgba { get; set; }
@@ -3856,6 +3857,52 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
 
         open = false;
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool TryCloseNativeUiComboBoxDropDown(nint comboBoxControl)
+    {
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(comboBoxControl, out SimulatedNativeUiControl? ctrl) && ctrl.ComboDropDownOpen)
+            {
+                ctrl.ComboDropDownOpen = false;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetNativeUiComboBoxDropHeight(nint comboBoxControl, out int height)
+    {
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(comboBoxControl, out SimulatedNativeUiControl? ctrl))
+            {
+                height = ctrl.ComboDropHeight;
+                return true;
+            }
+        }
+
+        height = 0;
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool TrySetNativeUiComboBoxDropHeight(nint comboBoxControl, int height)
+    {
+        lock (_gate)
+        {
+            if (height > 0 && _nativeUiControls.TryGetValue(comboBoxControl, out SimulatedNativeUiControl? ctrl))
+            {
+                ctrl.ComboDropHeight = height;
+                return true;
+            }
+        }
+
         return false;
     }
 

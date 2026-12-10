@@ -159,6 +159,33 @@ public interface IComboBox : IUiControl
     bool IsDropDownOpen => false;
 
     /// <summary>
+    /// Closes the dropdown list if it is open, the way a click elsewhere does: the combo box loses the UI focus and the
+    /// game closes the list as it does on that click. Returns <c>true</c> when the list was open and is
+    /// now closed; <c>false</c> when it was not open or could not be closed (no native control, or a host or native
+    /// shim older than this method).
+    /// </summary>
+    /// <remarks>
+    /// Call on the game thread (from a UI event, key handler or frame callback). The game commits the item highlighted
+    /// in the list as it closes, so <see cref="SelectionChanged"/> can be raised before this returns. Afterwards no
+    /// control has the UI focus (a real click elsewhere gives it to the clicked control).
+    /// </remarks>
+    bool CloseDropDown() => false;
+
+    /// <summary>
+    /// Height of the dropdown list, in the same 1600-high virtual UI units as the <c>drop_height</c> property of a
+    /// <c>.ui</c> file (the game's default is 100). Set it while the list is closed; it applies when the list opens. Reads as
+    /// <c>0</c> and ignores sets when it cannot be accessed: the combo box has no native control, or the host or
+    /// native shim is older than this property.
+    /// </summary>
+    /// <remarks>Use on the game thread (from a UI event, key handler or frame callback).</remarks>
+    /// <exception cref="System.ArgumentOutOfRangeException">The value set is zero or negative.</exception>
+    int DropDownHeight
+    {
+        get => 0;
+        set => System.ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+    }
+
+    /// <summary>
     /// Appends a selectable item to the dropdown and returns its zero-based index.
     /// </summary>
     /// <param name="text">Item display text.</param>
