@@ -6511,6 +6511,13 @@ int test_abi_090_stage1_services() {
         CHECK(nm_ui_tab_container_clear_tabs(dummy) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
         CHECK(nm_ui_combobox_get_selected_text(nullptr, buf, sizeof(buf), &len) == NM_ERR_INVALID_ARG);
         CHECK(nm_ui_combobox_get_selected_text(dummy, buf, sizeof(buf), &len) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        int32_t combo_open = 7;
+        CHECK(nm_ui_combobox_is_open(nullptr, &combo_open) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_is_open(dummy, nullptr) == NM_ERR_INVALID_ARG);
+        CHECK(nm_ui_combobox_is_open(dummy, &combo_open) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+        CHECK(combo_open == 0);
+        CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.combobox.is_open") != nullptr);
+        CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.combobox.is_open")->offset == 0x508u);
         CHECK(nm_ui_set_auto_width(nullptr, 1) == NM_ERR_INVALID_ARG);
         CHECK(nm_ui_set_auto_width(dummy, 1) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
         CHECK(nm_ui_label_set_color(nullptr, 0xFFFFFFFFu) == NM_ERR_INVALID_ARG);

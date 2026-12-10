@@ -393,6 +393,17 @@ public sealed class UiComboBoxNode(string id, UiControlNode? parent) : UiControl
     }
 
     /// <inheritdoc/>
+    public bool IsDropDownOpen
+    {
+        get
+        {
+            ThrowIfDestroyed();
+            return NativeControlHandle != nint.Zero && NativeBridge is not null &&
+                NativeBridge.TryGetNativeUiComboBoxOpen(NativeControlHandle, out bool open) && open;
+        }
+    }
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Items
     {
         get

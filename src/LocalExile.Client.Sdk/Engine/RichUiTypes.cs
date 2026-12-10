@@ -151,6 +151,14 @@ public interface IComboBox : IUiControl
     IReadOnlyList<string> Items { get; }
 
     /// <summary>
+    /// Whether the combo box's dropdown list is open right now. The game closes it when an item is picked, when the
+    /// combo box is clicked again, and on a click elsewhere. <c>false</c> when it cannot be read: the combo box has no
+    /// native control, the host is older than this property, or the native shim is older than the host.
+    /// </summary>
+    /// <remarks>Read on the game thread (from a UI event, key handler or frame callback).</remarks>
+    bool IsDropDownOpen => false;
+
+    /// <summary>
     /// Appends a selectable item to the dropdown and returns its zero-based index.
     /// </summary>
     /// <param name="text">Item display text.</param>

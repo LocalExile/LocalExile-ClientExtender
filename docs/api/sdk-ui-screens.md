@@ -187,6 +187,7 @@ public interface IComboBox: IUiControl
 | `int SelectedIndex { get; set; }` | Gets or sets the zero-based selected item index, or `-1` when nothing is selected. |
 | `string? SelectedText { get; }` | Gets the text of the currently selected item, or `null` if none is selected. |
 | `IReadOnlyList<string> Items { get; }` | Ordered item display strings currently populated in the combo box. |
+| `bool IsDropDownOpen { get; }` | Whether the combo box's dropdown list is open right now. The game closes it when an item is picked, when the combo box is clicked again, and on a click elsewhere. `false` when it cannot be read: the combo box has no native control, the host is older than this property, or the native shim is older than the host. |
 
 **Events:**
 

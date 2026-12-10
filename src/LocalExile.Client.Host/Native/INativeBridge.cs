@@ -522,6 +522,13 @@ public interface INativeBridge : IDisposable
         return false;
     }
 
+    /// <summary>Reads whether a native <c>ComboBox</c>'s dropdown list is open; <c>false</c> when it cannot be read.</summary>
+    bool TryGetNativeUiComboBoxOpen(nint comboBoxControl, out bool open)
+    {
+        open = false;
+        return false;
+    }
+
     /// <summary>Subscribes to selection changes on a native <c>ComboBox</c>.</summary>
     IDisposable SubscribeNativeUiComboBoxSelectionChanged(nint comboBoxControl, Action<int> onChanged) => NoopDisposable.Instance;
 
@@ -4407,6 +4414,40 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             selectedText = ReadNativeControlUtf8String(comboBoxControl, _table->UiComboBoxGetSelectedText);
         }
 
+        return true;
+    }
+
+    // nm_ui_combobox_is_open is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<void*, int*, NmStatus> s_comboBoxIsOpen = ResolveComboBoxIsOpen();
+
+    // Internal test seam so unit tests can drive TryGetNativeUiComboBoxOpen without the native shim.
+    internal delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ComboBoxIsOpenOverride { get; set; }
+
+    private static delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ResolveComboBoxIsOpen() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_combobox_is_open", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, int*, NmStatus>)export
+            : null;
+
+    /// <inheritdoc/>
+    public bool TryGetNativeUiComboBoxOpen(nint comboBoxControl, out bool open)
+    {
+        open = false;
+        delegate* unmanaged[Cdecl]<void*, int*, NmStatus> fn = ComboBoxIsOpenOverride is not null
+            ? ComboBoxIsOpenOverride
+            : s_comboBoxIsOpen;
+        if (comboBoxControl == nint.Zero || fn is null)
+        {
+            return false;
+        }
+
+        int value = 0;
+        if (fn((void*)comboBoxControl, &value) != NmStatus.Ok)
+        {
+            return false;
+        }
+
+        open = value != 0;
         return true;
     }
 
