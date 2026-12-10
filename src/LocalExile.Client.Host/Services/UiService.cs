@@ -284,7 +284,8 @@ public class UiControlNode : IUiControl
         {
             var segments = new Stack<string>();
             UiControlNode? cur = this;
-            while (cur is not null && cur.Parent is not null && cur is not UiWindowNode)
+            int steps = 0;
+            while (cur is not null && cur.Parent is not null && cur is not UiWindowNode && steps++ < 256)
             {
                 if (!string.IsNullOrEmpty(cur.Id))
                 {
@@ -1538,6 +1539,7 @@ public sealed class UiService : IUiService
     /// </summary>
     internal IReadOnlyList<IUiWindow> GetUnnamedEmbeddedRootWindows()
     {
+        SyncInGameUi?.Invoke();
         lock (_gate)
         {
             _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
@@ -1548,7 +1550,8 @@ public sealed class UiService : IUiService
     private static bool IsAttachedRoot(UiWindowNode window)
     {
         UiControlNode top = window;
-        for (UiControlNode? cur = window.Parent; cur is not null; cur = cur.Parent)
+        int steps = 0;
+        for (UiControlNode? cur = window.Parent; cur is not null && steps < 256; cur = cur.Parent, steps++)
         {
             if (cur is UiWindowNode)
             {

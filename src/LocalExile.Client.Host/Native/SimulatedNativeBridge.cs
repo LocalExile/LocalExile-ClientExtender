@@ -2124,7 +2124,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             }
 
             nint cur = control;
-            while (cur != nint.Zero && _nativeUiControls.TryGetValue(cur, out SimulatedNativeUiControl? node))
+            int steps = 0;
+            while (cur != nint.Zero && steps++ < 256 && _nativeUiControls.TryGetValue(cur, out SimulatedNativeUiControl? node))
             {
                 if (node.Destroyed || !node.Visible)
                 {

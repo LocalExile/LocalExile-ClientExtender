@@ -722,10 +722,10 @@ public sealed class OverlayControlServer : IDisposable
                 w.WriteString("id", control.Id);
                 w.WriteString("type", control.ControlType);
                 w.WriteString("path", control.Path);
-                w.WriteNumber("x", rc.X);
-                w.WriteNumber("y", rc.Y);
-                w.WriteNumber("width", rc.Width);
-                w.WriteNumber("height", rc.Height);
+                w.WriteNumber("x", SafeFinite(rc.X));
+                w.WriteNumber("y", SafeFinite(rc.Y));
+                w.WriteNumber("width", SafeFinite(rc.Width));
+                w.WriteNumber("height", SafeFinite(rc.Height));
                 WriteScreenRect(w, rc, camera);
                 w.WriteEndObject();
             }
@@ -764,13 +764,13 @@ public sealed class OverlayControlServer : IDisposable
 
     private async Task<(int, string, string)> HandleInventoryGetAsync(string query, CancellationToken ct)
     {
-        int id = ParseIntQuery(query, "id", 0);
-        if (id <= 0)
+        uint id = ParseUIntQuery(query, "id");
+        if (id == 0)
         {
             return (400, "Bad Request", """{"error":"invalid_inventory_id"}""");
         }
 
-        InventorySnapshot? inv = await OnGameThreadAsync(() => _runtime.Inventory.GetInventory((uint)id), ct).ConfigureAwait(false);
+        InventorySnapshot? inv = await OnGameThreadAsync(() => _runtime.Inventory.GetInventory(id), ct).ConfigureAwait(false);
         if (inv is null)
         {
             return (404, "Not Found", """{"error":"inventory_not_found"}""");
@@ -803,6 +803,7 @@ public sealed class OverlayControlServer : IDisposable
         {
             return OnGameThreadAsync(() =>
             {
+                _runtime.Screens.SyncInGameUiHandle();
                 (IUiWindow Window, bool Unnamed)[] windows =
                 [
                     .. _runtime.Ui.OpenWindows.Select(static x => (x, false))
@@ -839,6 +840,7 @@ public sealed class OverlayControlServer : IDisposable
 
         return OnGameThreadAsync(() =>
         {
+            _runtime.Screens.SyncInGameUiHandle();
             // Named windows win; an unnamed embedded window answers to its .ui root id (first match if several share it).
             IUiWindow? win = _runtime.Ui.GetWindow(windowId)
                 ?? _runtime.Ui.GetUnnamedEmbeddedRootWindows().FirstOrDefault(x => string.Equals(x.Id, windowId, StringComparison.OrdinalIgnoreCase));
@@ -848,7 +850,16 @@ public sealed class OverlayControlServer : IDisposable
             }
 
             CameraState camera = _runtime.Bridge.GetCameraState();
-            bool parentShown = win.Parent is not { } parent || IsShown(parent);
+            bool parentShown;
+            try
+            {
+                parentShown = win.Parent is not { } parent || IsShown(parent);
+            }
+            catch
+            {
+                parentShown = false;
+            }
+
             int budget = MaxUiTreeNodes;
             bool truncated = false;
             return (200, "OK", WriteJson(w =>
@@ -872,18 +883,36 @@ public sealed class OverlayControlServer : IDisposable
     private const int MaxUiTreeDepth = 200;
 
     // The window and every control above it are visible (a control's own Visible ignores hidden ancestors).
+    // Bounded and exception-guarded so a native parent cycle or disposed ancestor never hangs the game thread or drops HTTP.
     private static bool IsShown(IUiControl c)
     {
-        for (IUiControl? cur = c; cur is not null; cur = cur.Parent)
+        try
         {
-            if (!cur.Visible)
+            IUiControl? cur = c;
+            for (int steps = 0; cur is not null; steps++)
             {
-                return false;
-            }
-        }
+                if (steps >= MaxUiTreeDepth)
+                {
+                    return false;
+                }
 
-        return true;
+                if (!cur.Visible)
+                {
+                    return false;
+                }
+
+                cur = cur.Parent;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
+
+    private static float SafeFinite(float value) => float.IsFinite(value) ? value : 0f;
 
     private static void WriteUiNode(Utf8JsonWriter w, IUiControl c, bool parentShown, int depth, CameraState camera, ref int budget, ref bool truncated)
     {
@@ -931,10 +960,10 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteBoolean("checked", on);
         }
 
-        w.WriteNumber("x", rc.X);
-        w.WriteNumber("y", rc.Y);
-        w.WriteNumber("width", rc.Width);
-        w.WriteNumber("height", rc.Height);
+        w.WriteNumber("x", SafeFinite(rc.X));
+        w.WriteNumber("y", SafeFinite(rc.Y));
+        w.WriteNumber("width", SafeFinite(rc.Width));
+        w.WriteNumber("height", SafeFinite(rc.Height));
         WriteScreenRect(w, rc, camera);
         w.WritePropertyName("children");
         w.WriteStartArray();
@@ -960,13 +989,16 @@ public sealed class OverlayControlServer : IDisposable
         w.WriteEndObject();
     }
 
-    // Rect is in the 1600-high virtual UI space; scripts click in client pixels. An empty rect means it could not be read.
+    // Rect is in the 1600-high virtual UI space; scripts click in client pixels. An empty or non-finite rect means it could not be read.
     private static void WriteScreenRect(Utf8JsonWriter w, UiRect rc, CameraState camera)
     {
         w.WritePropertyName("screen");
-        if (rc.Width > 0f && rc.Height > 0f
+        if (float.IsFinite(rc.X) && float.IsFinite(rc.Y) && float.IsFinite(rc.Width) && float.IsFinite(rc.Height)
+            && rc.Width > 0f && rc.Height > 0f
             && camera.TryVirtualUiToClientPixels(rc.X, rc.Y, out float sx, out float sy)
-            && camera.TryVirtualUiToClientPixels(rc.X + rc.Width, rc.Y + rc.Height, out float ex, out float ey))
+            && camera.TryVirtualUiToClientPixels(rc.X + rc.Width, rc.Y + rc.Height, out float ex, out float ey)
+            && float.IsFinite(sx) && float.IsFinite(sy) && float.IsFinite(ex) && float.IsFinite(ey)
+            && float.IsFinite(ex - sx) && float.IsFinite(ey - sy))
         {
             w.WriteStartObject();
             w.WriteNumber("x", sx);

@@ -243,11 +243,34 @@ public sealed class ControlHoverInventoryTests
         Assert.Equal(0, json.GetProperty("items").GetArrayLength());
     });
 
+    [Fact]
+    public Task HoverControlWithNonFiniteRectProducesValidJson() => WithServerAsync(async (bridge, http) =>
+    {
+        bridge.EnableSimulatedNativeUi = true;
+        var cell = bridge.RegisterSimulatedStockControl("cell_nan");
+        cell.Rect = new UiRect(float.NaN, float.PositiveInfinity, float.NegativeInfinity, float.NaN);
+        bridge.SimulatedHoveredControlHandle = cell.Handle;
+        bridge.SimulatedCameraState = CameraState.Invalid with { ViewportWidth = 1600f, ViewportHeight = 900f };
+        await Task.Delay(50);
+
+        (HttpStatusCode status, JsonElement json) = await GetAsync(http, "/hover");
+        Assert.Equal(HttpStatusCode.OK, status);
+        JsonElement control = json.GetProperty("control");
+        Assert.Equal("cell_nan", control.GetProperty("id").GetString());
+        Assert.Equal(0f, control.GetProperty("x").GetSingle());
+        Assert.Equal(0f, control.GetProperty("y").GetSingle());
+        Assert.Equal(0f, control.GetProperty("width").GetSingle());
+        Assert.Equal(0f, control.GetProperty("height").GetSingle());
+        Assert.Equal(JsonValueKind.Null, control.GetProperty("screen").ValueKind);
+    });
+
     [Theory]
     [InlineData("/inventory", HttpStatusCode.BadRequest, "invalid_inventory_id")]
     [InlineData("/inventory?id=0", HttpStatusCode.BadRequest, "invalid_inventory_id")]
     [InlineData("/inventory?id=-3", HttpStatusCode.BadRequest, "invalid_inventory_id")]
     [InlineData("/inventory?id=main", HttpStatusCode.BadRequest, "invalid_inventory_id")]
+    [InlineData("/inventory?id=abc&id=1", HttpStatusCode.BadRequest, "invalid_inventory_id")]
+    [InlineData("/inventory?id=4294967296", HttpStatusCode.BadRequest, "invalid_inventory_id")]
     [InlineData("/inventory?id=77", HttpStatusCode.NotFound, "inventory_not_found")]
     public Task InventoryRejectsBadOrUnknownIds(string path, HttpStatusCode want, string error) => WithServerAsync(async (_, http) =>
     {

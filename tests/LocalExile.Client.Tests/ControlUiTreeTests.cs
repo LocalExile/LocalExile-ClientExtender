@@ -502,6 +502,79 @@ public sealed class ControlUiTreeTests
     });
 
     [Fact]
+    public Task UiHandlesNativeParentCycleWithoutHanging() => WithServerAsync(async (runtime, bridge, http) =>
+    {
+        bridge.EnableSimulatedNativeUi = true;
+        _ = runtime.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Panel.ui", PanelUi);
+        var cyclicStock = bridge.RegisterSimulatedStockControl("cyclic_parent");
+        IUiControl host = runtime.Ui.WrapControl(cyclicStock.Handle)!;
+        _ = runtime.Ui.CreateWindowInto(host, "Metadata/UI/Mods/Test/Panel.ui", "cyclic_win");
+        // Corrupt native parent link forming a self-loop: IsShown must terminate and return false instead of hanging.
+        cyclicStock.ParentHandle = cyclicStock.Handle;
+
+        (HttpStatusCode listStatus, JsonElement listJson) = await GetAsync(runtime, http, "/ui");
+        Assert.Equal(HttpStatusCode.OK, listStatus);
+        Assert.Equal(1, listJson.GetProperty("count").GetInt32());
+        Assert.False(listJson.GetProperty("windows")[0].GetProperty("visible").GetBoolean());
+
+        (HttpStatusCode treeStatus, JsonElement treeJson) = await GetAsync(runtime, http, "/ui?window=cyclic_win");
+        Assert.Equal(HttpStatusCode.OK, treeStatus);
+        Assert.False(treeJson.GetProperty("root").GetProperty("visible").GetBoolean());
+    });
+
+    [Fact]
+    public Task UiHandlesDisposedWindowOrAncestorWithoutDroppingResponse() => WithServerAsync(async (runtime, bridge, http) =>
+    {
+        bridge.EnableSimulatedNativeUi = true;
+        _ = runtime.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Panel.ui", PanelUi);
+        IUiWindow live = LoadPanel(runtime, "live_win");
+        IUiWindow destroyed = LoadPanel(runtime, "dead_win");
+        // Simulate a destroyed window node still present in OpenWindows (e.g., broken/freed ancestor or mid-teardown):
+        // Destroy() on a non-embedded window leaves it in _windows if _closeAction was bypassed, or mark via ancestor.
+        IUiControl host = runtime.Ui.CreateFrame(runtime.Ui.GetRootControl()!, "disposed_host");
+        IUiWindow embedded = runtime.Ui.CreateWindowInto(host, "Metadata/UI/Mods/Test/Panel.ui", "embedded_dead_parent");
+        ((UiControlNode)host).Destroy(); // destroys host and embedded, leaving host disposed
+        Assert.True(live.IsOpen);
+        Assert.False(embedded.IsOpen);
+
+        // Also test a throwing/disposed ancestor on a still-open window directly.
+        var host2 = (UiControlNode)runtime.Ui.CreateFrame(runtime.Ui.GetRootControl()!, "host2");
+        var childWin = (UiWindowNode)runtime.Ui.CreateWindowInto(host2, "Metadata/UI/Mods/Test/Panel.ui", "open_with_dead_parent");
+        host2.MutableChildren.Clear(); // unlink so destroying host2 does not destroy childWin
+        host2.Destroy(); // now childWin.Parent is disposed, so parent.Visible throws ObjectDisposedException
+
+        (HttpStatusCode listStatus, JsonElement listJson) = await GetAsync(runtime, http, "/ui");
+        Assert.Equal(HttpStatusCode.OK, listStatus);
+        JsonElement listed = listJson.GetProperty("windows").EnumerateArray().Single(w => w.GetProperty("id").GetString() == "open_with_dead_parent");
+        Assert.False(listed.GetProperty("visible").GetBoolean());
+
+        (HttpStatusCode treeStatus, JsonElement treeJson) = await GetAsync(runtime, http, "/ui?window=open_with_dead_parent");
+        Assert.Equal(HttpStatusCode.OK, treeStatus);
+        Assert.False(treeJson.GetProperty("root").GetProperty("visible").GetBoolean());
+        destroyed.Close();
+        childWin.Close();
+    });
+
+    [Fact]
+    public Task UiTreeSanitizesNonFiniteRectFloats() => WithServerAsync(async (runtime, bridge, http) =>
+    {
+        bridge.SimulatedCameraState = CameraState.Invalid with { ViewportWidth = 1600f, ViewportHeight = 900f };
+        IUiWindow win = LoadPanel(runtime, "nan_rects");
+        IUiControl caption = win.Find("toolbar.caption")!;
+        caption.SetPosition(float.NaN, float.PositiveInfinity);
+        caption.SetSize(float.NegativeInfinity, float.NaN);
+
+        (HttpStatusCode status, JsonElement json) = await GetAsync(runtime, http, "/ui?window=nan_rects");
+        Assert.Equal(HttpStatusCode.OK, status);
+        JsonElement node = Child(Child(json.GetProperty("root"), "toolbar"), "caption");
+        Assert.Equal(0f, node.GetProperty("x").GetSingle());
+        Assert.Equal(0f, node.GetProperty("y").GetSingle());
+        Assert.Equal(0f, node.GetProperty("width").GetSingle());
+        Assert.Equal(0f, node.GetProperty("height").GetSingle());
+        Assert.Equal(JsonValueKind.Null, node.GetProperty("screen").ValueKind);
+    });
+
+    [Fact]
     public Task UiNeedsTheToken() => WithServerAsync(async (_, _, http) =>
     {
         http.DefaultRequestHeaders.Authorization = null;
