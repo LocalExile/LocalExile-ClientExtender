@@ -114,8 +114,11 @@ autoCheck.CheckedChanged += isChecked => statusLabel.SetProperty("auto_enabled",
 
 // Geometry, enable state (Control::SetEnabled bit 13 0x2000), foreground color (1.6.0), indexed child reparenting, and Win32 CF_UNICODETEXT clipboard:
 UiRect rect = applyButton.Rect;
-applyButton.SetPosition(rect.X, rect.Y + 4f);
 applyButton.SetSize(220f, 44f);
+if (!applyButton.MoveTo(rect.X, rect.Y + 4f)) // Rect units; SetPosition is relative to where the layout puts the control
+{
+    // The control did not land where asked (e.g. a layout overwrote its position).
+}
 applyButton.IsEnabled = true;
 statusLabel.SetForegroundColorRgba(0x88CCFFFFu); // 1.6.0 native ILabel foreground color setter
 // 1.6.0: WrapControl vtable dispatch (UiControlKind incl. ScrollBar/FlowLayout/ItemPopup/TooltipBubble/WorldItemLabel),
@@ -138,6 +141,7 @@ string? pasted = clipboard.GetText();
 - **Mixed-case vs. SmallCaps (`Button.Text` vs. `Label.Text`):** `Button::SetText` (`+0x3f8` slot 2) updates the button's internal child `Label` (`+0x408`) and lowercases ASCII for PoE's centered SmallCaps button font. For mixed-case, left-aligned dynamic rows (such as Recombinator-style affix pickers in `DualMod.SiphonOrb`), pair a `Button` (`Select` / `Selected`) with an explicit child `Label` (`Fonts.Normal`, `text_align = MiddleLeft`) inside a named row `Frame`.
 - **Dynamic Row Visibility:** Setting `rowFrame.Visible = false` invokes `Control::SetVisible` (`0x1418b0a30`), hiding the row, clearing hover/focus/capture on descendants, collapsing the row inside `StackLayout`, and blocking clicks on hidden child buttons.
 - **Window Lifecycle & Clean Reopen:** Guard window access with `_window is { IsOpen: true }` and clear stale references in `_window.Closed`. Closing and reopening a `.ui` window reuses the native handle cleanly (resyncing initial visibility/text and replacing per-button click slots with zero duplicate-ID crashes and zero leaked handlers).
+- **Positions (`SetPosition` vs. `MoveTo`):** `Rect` is the control's top-left corner on screen in UI units (1600 high). `SetPosition` is taken relative to where the parent's layout puts the control, and a window loaded at the root is centred by the game, so `SetPosition(0, 0)` leaves it in the middle of the screen. `MoveTo(x, y)` puts the `Rect` corner at `(x, y)` whatever `SetPosition` is relative to (it measures the offset with `SetPosition(0, 0)`, `UpdateLayout()` and a `Rect` read) and returns `false` when the control did not land there right after the move (on 3.29.3d a `StackLayout` child does land and stays). Call it after `SetSize`, since a root window's offset depends on its size.
 - **Slab-Pool Safety:** Native child destruction uses `Control::ReleaseOrDestroy` (`0x18b6810`) for slab-pooled controls (`[control+0x08] != 0`) and validates `ui.vtable_textbox` / `ui.vtable_checkbox` before typed control calls.
 
 ---

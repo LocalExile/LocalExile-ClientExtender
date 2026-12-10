@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **`IUiControl.MoveTo(x, y)`** (binary-compatible default interface method)**:** puts a control's top-left corner at a `Rect` position. `SetPosition` is relative to where the parent's layout puts the control (a window loaded at the root is centred by the game), so mods measured and corrected positions themselves to place or centre a window. `MoveTo` measures the offset with `SetPosition(0, 0)`, a layout pass and a `Rect` read, and returns `false` when the control did not land there (on 3.29.3d a `StackLayout` child does land and stays). The `SetPosition` docs now say what it is relative to.
+
 ### Fixed
 - **Custom tooltips (`ShowTooltip` / `AttachTooltip`, and the server bridge's `ShowTooltipAsync`) are drawn where they belong and readable:** the overlay now lands with its top-left corner at the asked position (next to the hovered control for `AttachTooltip`, or left of it when there is no room on the right). Before, the game took the position as an offset from the screen centre, so the tooltip showed far down and to the right. Lines now wrap by estimated text width into rows tall enough for the font, and the overlay is wider (580 units). Before, lines were cut at 46 characters, about twice what fitted, so the game wrapped them again itself and the extra rows covered the next lines. A title too wide for the tooltip is shortened with "...".
 

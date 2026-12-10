@@ -203,10 +203,10 @@ if (player is not null && context.Game.Camera.TryWorldToScreen(player.Position, 
     context.Logger.Debug($"Player screen pos: ({sx:0.0}, {sy:0.0}), zoom={cam.Zoom:0.00}");
 }
 
-// 1.2.0: project directly into PoE's 1600-high virtual UI coordinate space (for IUiControl.SetPosition):
+// 1.2.0: project directly into PoE's 1600-high virtual UI coordinate space (the units of IUiControl.Rect):
 if (player is not null && context.Game.Camera.TryWorldToUiPosition(player.Position, out float uiX, out float uiY))
 {
-    markerLabel.SetPosition(uiX, uiY);
+    markerLabel.MoveTo(uiX, uiY); // SetPosition would be relative to the label's layout position
 }
 
 // Per-mod owner-scoped zoom override stack:

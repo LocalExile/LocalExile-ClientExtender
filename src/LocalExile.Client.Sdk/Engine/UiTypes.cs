@@ -53,7 +53,10 @@ public interface IUiControl
     /// <summary>Gets or sets the control's text or caption.</summary>
     string Text { get; set; }
 
-    /// <summary>Gets the control's current position and size.</summary>
+    /// <summary>
+    /// Gets the control's top-left corner on screen (native controls: <c>Control::GetAbsPos</c>) and its size, in UI
+    /// units (1600 high). All zeros when it cannot be read.
+    /// </summary>
     UiRect Rect { get; }
 
     /// <summary>Alias for <see cref="Rect"/>.</summary>
@@ -62,8 +65,49 @@ public interface IUiControl
     /// <summary>Gets or sets whether the control is enabled for interaction.</summary>
     bool IsEnabled { get; set; }
 
-    /// <summary>Updates the control's relative position.</summary>
+    /// <summary>
+    /// Updates the control's position as the game takes it: relative to where its parent's layout puts the control,
+    /// not its top-left corner on screen. For a window loaded at the root, (0, 0) is where the game centres it. Use
+    /// <see cref="MoveTo"/> to put the control's top-left corner at a <see cref="Rect"/> position.
+    /// </summary>
     void SetPosition(float x, float y);
+
+    /// <summary>
+    /// Moves the control so that its <see cref="Rect"/> top-left corner is at <c>(x, y)</c>, in the units of
+    /// <see cref="Rect"/>, whatever <see cref="SetPosition"/> is relative to. To centre a control on an area:
+    /// <c>control.MoveTo(area.X + ((area.Width - control.Rect.Width) / 2), area.Y + ((area.Height - control.Rect.Height) / 2))</c>.
+    /// </summary>
+    /// <remarks>
+    /// Measures the offset with <see cref="SetPosition"/>(0, 0), <see cref="UpdateLayout"/> and a read of
+    /// <see cref="Rect"/> (the game refreshes a control's rect in its layout pass), so call it after
+    /// <see cref="SetSize"/> (a root window's offset depends on its size) and again when the parent moves or resizes.
+    /// Call it on the game thread (from a UI event, key handler or frame callback); there nothing is drawn between its
+    /// steps, so the control does not flash at the measuring position. Checked live on visible controls; call it after
+    /// showing a control.
+    /// </remarks>
+    /// <returns><c>false</c> when the control did not land there right after the move (its position is then still set
+    /// to the computed offset). On 3.29.3d a <c>StackLayout</c> child lands and stays where it is moved. When the
+    /// rect reads as all zeros at (0, 0) (it cannot be read, or the control has no size yet), it falls back to
+    /// <c>SetPosition(x, y)</c> and reports whether the rect then reads as <c>(x, y)</c>; an unreadable rect gives
+    /// <c>false</c>.</returns>
+    bool MoveTo(float x, float y)
+    {
+        SetPosition(0f, 0f);
+        UpdateLayout();
+        UiRect origin = Rect;
+        if (origin == default)
+        {
+            SetPosition(x, y);
+            UpdateLayout();
+            UiRect fallback = Rect;
+            return fallback != default && Math.Abs(fallback.X - x) < 0.5f && Math.Abs(fallback.Y - y) < 0.5f;
+        }
+
+        SetPosition(x - origin.X, y - origin.Y);
+        UpdateLayout();
+        UiRect placed = Rect;
+        return Math.Abs(placed.X - x) < 0.5f && Math.Abs(placed.Y - y) < 0.5f;
+    }
 
     /// <summary>Updates the control's dimensions.</summary>
     void SetSize(float width, float height);

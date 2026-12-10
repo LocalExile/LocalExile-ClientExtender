@@ -815,7 +815,7 @@ public interface IUiControl
 | `string Path { get; }` | The dotted id path of this control relative to its owning window. |
 | `bool Visible { get; set; }` | Gets or sets whether the control is visible. |
 | `string Text { get; set; }` | Gets or sets the control's text or caption. |
-| `UiRect Rect { get; }` | Gets the control's current position and size. |
+| `UiRect Rect { get; }` | Gets the control's top-left corner on screen (native controls: `Control::GetAbsPos`) and its size, in UI units (1600 high). All zeros when it cannot be read. |
 | `UiRect Bounds { get; }` | Alias for `Rect`. |
 | `bool IsEnabled { get; set; }` | Gets or sets whether the control is enabled for interaction. |
 | `IUiControl? Parent { get; }` | The parent control, or `null` for a window root. |
@@ -826,7 +826,8 @@ public interface IUiControl
 
 | Method | Summary |
 |---|---|
-| `void SetPosition(float x, float y)` | Updates the control's relative position. |
+| `void SetPosition(float x, float y)` | Updates the control's position as the game takes it: relative to where its parent's layout puts the control, not its top-left corner on screen. For a window loaded at the root, (0, 0) is where the game centres it. Use `MoveTo` to put the control's top-left corner at a `Rect` position. |
+| `bool MoveTo(float x, float y)` | Moves the control so that its `Rect` top-left corner is at `(x, y)`, in the units of `Rect`, whatever `SetPosition` is relative to. To centre a control on an area: `control.MoveTo(area.X + ((area.Width - control.Rect.Width) / 2), area.Y + ((area.Height - control.Rect.Height) / 2))`. Returns: `false` when the control did not land there right after the move (its position is then still set to the computed offset). On 3.29.3d a `StackLayout` child lands and stays where it is moved. When the rect reads as all zeros at (0, 0) (it cannot be read, or the control has no size yet), it falls back to `SetPosition(x, y)` and reports whether the rect then reads as `(x, y)`; an unreadable rect gives `false`. |
 | `void SetSize(float width, float height)` | Updates the control's dimensions. |
 | `void SetWidth(float width)` | Updates the control's width (native `Control::SetWidth` vtable slot 17). |
 | `void SetHeight(float height)` | Updates the control's height (native `Control::SetHeight` vtable slot 18). |
