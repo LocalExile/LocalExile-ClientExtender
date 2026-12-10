@@ -927,7 +927,7 @@ public sealed class ClientModLoader : IDisposable
                 return;
             }
 
-            if (payloadDir is not null && ReadSpriteList(Path.Combine(payloadDir, "art", "uiimages1.txt")) is { } own)
+            if (payloadDir is not null && FindUiImagesList(payloadDir) is { } ownPath && ReadSpriteList(ownPath) is { } own)
             {
                 served = new HashSet<string>(served, StringComparer.OrdinalIgnoreCase);
                 served.UnionWith(own);
@@ -993,6 +993,11 @@ public sealed class ClientModLoader : IDisposable
                 dirs.AddRange([Path.Combine(dir, "files"), Path.Combine(dir, "client")]);
             }
 
+            if (_runtime.MergedCacheMount is { Mounted: true, MergedCacheDirectory: { Length: > 0 } mountedCacheDir })
+            {
+                dirs.Add(mountedCacheDir);
+            }
+
             foreach (string variable in (string[])["LECE_MERGED_CACHE_DIR", "NATIVEMODS_MERGED_CACHE_DIR", "LECE_OVERLAY_DIR", "NATIVEMODS_OVERLAY_DIR"])
             {
                 dirs.AddRange((Environment.GetEnvironmentVariable(variable) ?? string.Empty)
@@ -1001,7 +1006,7 @@ public sealed class ClientModLoader : IDisposable
 
             foreach (string dir in dirs)
             {
-                if (ReadSpriteList(Path.Combine(dir, "art", "uiimages1.txt")) is { } list)
+                if (FindUiImagesList(dir) is { } listPath && ReadSpriteList(listPath) is { } list)
                 {
                     names.UnionWith(list);
                 }
@@ -1018,6 +1023,43 @@ public sealed class ClientModLoader : IDisposable
         }
 
         return names;
+    }
+
+    private static string? FindUiImagesList(string baseDir)
+    {
+        if (string.IsNullOrWhiteSpace(baseDir))
+        {
+            return null;
+        }
+
+        string exact = Path.Combine(baseDir, "art", "uiimages1.txt");
+        if (File.Exists(exact))
+        {
+            return exact;
+        }
+
+        if (!Directory.Exists(baseDir))
+        {
+            return null;
+        }
+
+        foreach (string subDir in Directory.EnumerateDirectories(baseDir))
+        {
+            if (!string.Equals(Path.GetFileName(subDir), "art", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            foreach (string file in Directory.EnumerateFiles(subDir))
+            {
+                if (string.Equals(Path.GetFileName(file), "uiimages1.txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return file;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static HashSet<string>? ReadSpriteList(string path)
@@ -1051,6 +1093,11 @@ public sealed class ClientModLoader : IDisposable
     /// </summary>
     internal static List<string> ReadSpritePatchNames(string manifestPath)
     {
+        if (!File.Exists(manifestPath))
+        {
+            return [];
+        }
+
         using var doc = System.Text.Json.JsonDocument.Parse(
             File.ReadAllText(manifestPath),
             new System.Text.Json.JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });

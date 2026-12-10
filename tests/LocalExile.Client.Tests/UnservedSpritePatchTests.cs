@@ -6,6 +6,7 @@ using Xunit;
 namespace LocalExile.Client.Tests;
 
 /// <summary>A mod's nativeClient.spritePatches only reach the game through Waypoint's .merged-cache; the host says so.</summary>
+[Collection("NativeEntryPointSerial")]
 public sealed class UnservedSpritePatchTests
 {
     private const string StockList = "\"Art/Stock\" \"Art/a.dds\" 0 0 4 4\r\n";
@@ -163,10 +164,45 @@ public sealed class UnservedSpritePatchTests
 
             File.WriteAllText(path, """{ "id": "x", "spritePatches": [ { "name": "Root/Only" } ] }""");
             Assert.Empty(ClientModLoader.ReadSpritePatchNames(path));
+            Assert.Empty(ClientModLoader.ReadSpritePatchNames(path + ".missing"));
         }
         finally
         {
             File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void NoWarning_ForMixedCaseUiImagesListAndCustomMergedCacheDirectory()
+    {
+        string root = NewRoot();
+        string customCache = NewRoot();
+        try
+        {
+            // Canonical mixed-case Art/UIImages1.txt inside a custom MergedCacheDirectory and inside a mod's files/.
+            WriteList(customCache, StockList + Line("Mod/CacheMixed"), artDirName: "Art", fileName: "UIImages1.txt");
+            WriteMod(root, "mod_mixed", ["Mod/CacheMixed", "Mod/OwnMixed"]);
+            WriteList(Path.Combine(root, "mod_mixed", "files"), Line("Mod/OwnMixed"), artDirName: "Art", fileName: "UIImages1.txt");
+
+            var warnings = new List<string>();
+            using var bridge = new SimulatedNativeBridge();
+            bridge.AddStockTextFile("Art/UIImages1.txt", StockList);
+            using var host = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                ModsRootDirectory = root,
+                MergedCacheDirectory = customCache,
+                LogSink = (level, _, message) => { if (level == "WARN") warnings.Add(message); },
+            });
+
+            host.Loader.LoadModsFromDirectory(root);
+
+            Assert.DoesNotContain(warnings, m => m.Contains("spritePatches", StringComparison.Ordinal));
+            Assert.Single(host.Loader.LoadedMods);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(customCache, recursive: true);
         }
     }
 
@@ -182,11 +218,11 @@ public sealed class UnservedSpritePatchTests
 
     private static string Line(string name) => $"\"{name}\" \"Art/m.dds\" 0 0 4 4\r\n";
 
-    private static string WriteList(string dir, string list)
+    private static string WriteList(string dir, string list, string artDirName = "art", string fileName = "uiimages1.txt")
     {
-        string art = Path.Combine(dir, "art");
+        string art = Path.Combine(dir, artDirName);
         Directory.CreateDirectory(art);
-        string path = Path.Combine(art, "uiimages1.txt");
+        string path = Path.Combine(art, fileName);
         File.WriteAllBytes(path, LocalExile.Client.Sdk.Engine.ClientTextEncoding.EncodeUtf16LeNoBomCrlf(list));
         return path;
     }
