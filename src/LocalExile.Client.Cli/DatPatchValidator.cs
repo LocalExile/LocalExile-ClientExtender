@@ -325,6 +325,62 @@ public static class DatPatchValidator
                     }
                 }
             }
+
+            foreach (VoiceLineSpec? line in doc.VoiceLines)
+            {
+                if (line is null)
+                {
+                    if (isPrimary)
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT032",
+                            $"Voice line entry in mod '{doc.ModId}' must be an object with 'id', 'npc' and 'file'.",
+                            filePath));
+                    }
+
+                    continue;
+                }
+
+                if (isPrimary && VoiceLineExpander.ShapeProblem(line) is { } problem)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT032",
+                        $"Voice line '{line.Id}' in mod '{doc.ModId}' {problem}.",
+                        filePath));
+                }
+
+                if (string.IsNullOrWhiteSpace(line.Id))
+                {
+                    continue;
+                }
+
+                string trimmedId = line.Id.Trim();
+                var symKey = ("NPCTextAudio", trimmedId);
+                if (symbolOwners.TryGetValue(symKey, out var prior))
+                {
+                    if (string.Equals(prior.ModId, doc.ModId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (isPrimary)
+                        {
+                            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT032",
+                                $"Voice line '{trimmedId}' in mod '{doc.ModId}' reuses an id already used by another NPCTextAudio append or voice line in this mod.",
+                                filePath));
+                        }
+                    }
+                    else
+                    {
+                        conflicts.Add(new CrossModConflict(
+                            "DPF002",
+                            "DatPatchKey",
+                            $"NPCTextAudio:{trimmedId}",
+                            prior.ModId,
+                            doc.ModId,
+                            $"Duplicate voice line / NPCTextAudio key 'NPCTextAudio:{trimmedId}' declared by both '{prior.ModId}' and '{doc.ModId}'."));
+                    }
+                }
+                else
+                {
+                    symbolOwners[symKey] = (doc.ModId, filePath);
+                }
+            }
         }
 
         if (totalDeadStatCount > Dat64SchemaRegistry.DeadStatSlots.Count)
@@ -453,28 +509,6 @@ public static class DatPatchValidator
                         $"Unsafe statDescriptions outputPath '{multiSpec.OutputPath}' in mod '{doc.ModId}'.",
                         filePath));
                 }
-            }
-        }
-
-        // Stock-data checks (NPC exists, folder matches an existing FMOD event) and cross-mod id clashes run at merge time.
-        var voiceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (rawTableName, tablePatch) in doc.Tables)
-        {
-            if (string.Equals(rawTableName, "NPCTextAudio", StringComparison.OrdinalIgnoreCase) && tablePatch is not null)
-            {
-                voiceIds.UnionWith(tablePatch.Append.Select(a => a.Key).Where(k => !string.IsNullOrEmpty(k))!);
-            }
-        }
-
-        foreach (VoiceLineSpec line in doc.VoiceLines)
-        {
-            string? problem = VoiceLineExpander.ShapeProblem(line)
-                ?? (voiceIds.Add(line.Id) ? null : "reuses an id already used by another NPCTextAudio append or voice line in this patch");
-            if (problem is not null)
-            {
-                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT032",
-                    $"Voice line '{line.Id}' in mod '{doc.ModId}' {problem}.",
-                    filePath));
             }
         }
 

@@ -85,6 +85,86 @@ public sealed class Lece160CliTests
     }
 
     [Fact]
+    public void DatPatchValidator_RegistersVoiceLinesInPass1_EnablingRef_AgainstAndMultiPatchCollisions()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        string tempDir = CreateTempDir("dpv-voice-pass1");
+        try
+        {
+            // 1. $ref:NPCTextAudio:<VoiceLineId> resolves cleanly without DAT025.
+            string refPath = Path.Combine(tempDir, "ref.datpatch.json");
+            File.WriteAllText(refPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "voice-ref-mod",
+              "voiceLines": [
+                { "id": "My_Nessa_Line", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" }
+              ],
+              "tables": {
+                "NPCTalk": {
+                  "append": [
+                    {
+                      "key": "my_talk",
+                      "cloneFromRow": 0,
+                      "fields": { "NPCTextAudioKeys": [ "$ref:NPCTextAudio:My_Nessa_Line" ] }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+            DatPatchValidationResult refRes = DatPatchValidator.ValidateFiles([refPath], [], schema);
+            Assert.True(refRes.IsValid, string.Join("; ", refRes.Diagnostics.Select(d => $"{d.Code}:{d.Message}")));
+            Assert.DoesNotContain(refRes.Diagnostics, d => d.Code == "DAT025");
+
+            // 2. --against cross-mod voiceLines collision emits DPF002.
+            string otherModPath = Path.Combine(tempDir, "other.datpatch.json");
+            File.WriteAllText(otherModPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "other-voice-mod",
+              "voiceLines": [
+                { "id": "  My_Nessa_Line  ", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/o/Hi.ogg" }
+              ]
+            }
+            """);
+            DatPatchValidationResult againstRes = DatPatchValidator.ValidateFiles([refPath], [otherModPath], schema);
+            Assert.False(againstRes.IsValid);
+            Assert.Contains(againstRes.Conflicts, c => c.Code == "DPF002" && c.Resource.Contains("NPCTextAudio:My_Nessa_Line", StringComparison.OrdinalIgnoreCase));
+
+            // 3. Multi-patch intra-mod voiceLines duplicate & null element emit DAT032.
+            string multi1 = Path.Combine(tempDir, "multi1.datpatch.json");
+            string multi2 = Path.Combine(tempDir, "multi2.datpatch.json");
+            File.WriteAllText(multi1, """
+            {
+              "schemaVersion": 1,
+              "modId": "multi-voice",
+              "voiceLines": [
+                { "id": "DupAcrossFiles", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/a.ogg" }
+              ]
+            }
+            """);
+            File.WriteAllText(multi2, """
+            {
+              "schemaVersion": 1,
+              "modId": "multi-voice",
+              "voiceLines": [
+                null,
+                { "id": "DupAcrossFiles", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/b.ogg" }
+              ]
+            }
+            """);
+            DatPatchValidationResult multiRes = DatPatchValidator.ValidateFiles([multi1, multi2], [], schema);
+            Assert.False(multiRes.IsValid);
+            Assert.True(multiRes.Diagnostics.Count(d => d.Code == "DAT032") >= 2);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void DatPatchValidator_ValidatesFieldTypesRangesLookupsArrayOpsAndCrossModModifyConflicts()
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();

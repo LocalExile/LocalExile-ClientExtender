@@ -130,11 +130,46 @@ public sealed class VoiceLineTests
     [InlineData("Art/Nessa/hello.ogg", "Audio/Dialogue/")]
     [InlineData("Audio/Dialogue/NPC/Nessa/../Tarkleigh/hello.ogg", "plain relative path")]
     [InlineData("C:/Audio/Dialogue/NPC/Nessa/hello.ogg", "plain relative path")]
+    [InlineData("/Audio/Dialogue/NPC/Nessa/hello.ogg", "plain relative path")]
+    [InlineData("\\Audio\\Dialogue\\NPC\\Nessa\\hello.ogg", "plain relative path")]
     [InlineData("", "needs 'id', 'npc' and 'file'")]
     public void Expand_RejectsBadFilePaths(string file, string expected)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Expand(Line(file: file)));
         Assert.Contains(expected, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Expand_HandlesNullNpcTextAudioTablePatch_TrimsIdAndNpc_AndGuardsNullElement()
+    {
+        // "tables": { "NPCTextAudio": null } must not throw NullReferenceException.
+        DatPatchDocument docWithNullTable = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "voice-null-table",
+          "tables": { "NPCTextAudio": null },
+          "voiceLines": [
+            { "id": "  Trimmed_Line  ", "npc": "  Metadata/NPC/Act1/Nessa  ",
+              "text": "Hi", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Trim.ogg" }
+          ]
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(BuildStock(), [docWithNullTable], Schema);
+        Assert.True(result.RowMap.Tables["NPCTextAudio"].Entries.ContainsKey("Trimmed_Line"));
+        Dat64Table merged = Dat64Table.Parse(result.MergedTables["NPCTextAudio"]);
+        Assert.Equal("Trimmed_Line", merged.ReadString(4, 0));
+
+        // Null entry inside voiceLines array must be rejected cleanly, not crash with NRE.
+        Assert.NotNull(VoiceLineExpander.ShapeProblem(null));
+        DatPatchDocument docWithNullLine = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "voice-null-elem",
+          "voiceLines": [ null ]
+        }
+        """);
+        Assert.Throws<InvalidOperationException>(() => VoiceLineExpander.Expand(docWithNullLine, BuildStock(), Schema));
     }
 
     [Theory]

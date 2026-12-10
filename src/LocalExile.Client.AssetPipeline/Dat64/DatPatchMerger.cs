@@ -238,10 +238,10 @@ public static class DatPatchMerger
         ArgumentNullException.ThrowIfNull(patches);
 
         Dat64SchemaRegistry registry = schemaRegistry ?? Dat64SchemaRegistry.LoadDefault329();
-        patches = [.. patches.Select(p => VoiceLineExpander.Expand(p, source, registry))];
 
-        // 1. Deterministic topological sort by Declared Depends + OrdinalIgnoreCase ModId tie-breaker.
-        List<DatPatchDocument> orderedMods = SortModsDeterministically(patches);
+        // 1. Deterministic topological sort by Declared Depends + OrdinalIgnoreCase ModId tie-breaker,
+        //    then expand declarative voiceLines into NPCTextAudio appends.
+        List<DatPatchDocument> orderedMods = [.. SortModsDeterministically(patches).Select(p => VoiceLineExpander.Expand(p, source, registry))];
 
         // 2. Policy & schema pre-validation across all mods before touching any bytes.
         var touchedTableNames = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);

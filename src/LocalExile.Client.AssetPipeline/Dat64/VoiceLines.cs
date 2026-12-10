@@ -46,8 +46,8 @@ public static class VoiceLineExpander
 
         Dat64TableSchema ntaSchema = registry.GetRequiredTable(TableName);
         Dat64TableSchema npcSchema = registry.GetRequiredTable("NPCs");
-        Dat64Table nta = ReadStock(source, TableName, doc.ModId);
-        Dat64Table npcs = ReadStock(source, "NPCs", doc.ModId);
+        Dat64Table nta = ReadStock(source, ntaSchema, doc.ModId);
+        Dat64Table npcs = ReadStock(source, npcSchema, doc.ModId);
         int idOffset = Offset(ntaSchema, "Id");
         int monoOffset = Offset(ntaSchema, "Mono_AudioFile");
         int stereoOffset = Offset(ntaSchema, "Stereo_AudioFile");
@@ -55,27 +55,34 @@ public static class VoiceLineExpander
         int npcIdOffset = npcSchema.PrimaryIdColumn?.Offset ?? Offset(npcSchema, "Id");
 
         var appends = new List<DatAppendEntry>();
-        foreach (VoiceLineSpec line in doc.VoiceLines)
+        foreach (VoiceLineSpec? line in doc.VoiceLines)
         {
             string context = $"mod '{doc.ModId}'";
+            if (line is null)
+            {
+                throw new InvalidOperationException($"Voice line entry must be an object with 'id', 'npc' and 'file' ({context}).");
+            }
+
             if (ShapeProblem(line) is { } problem)
             {
                 throw new InvalidOperationException($"Voice line '{line.Id}' {problem} ({context}).");
             }
 
+            string id = line.Id.Trim();
+            string npc = line.Npc.Trim();
             string file = NormalizeFile(line.File);
             string eventKey = DialogueEventKey(file)!;
-            context = $"voice line '{line.Id}' in {context}";
+            context = $"voice line '{id}' in {context}";
 
-            if (nta.FindRowByString(idOffset, line.Id, StringComparison.OrdinalIgnoreCase) >= 0)
+            if (nta.FindRowByString(idOffset, id, StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                throw new InvalidOperationException($"NPCTextAudio already has a stock row with Id '{line.Id}' ({context}).");
+                throw new InvalidOperationException($"NPCTextAudio already has a stock row with Id '{id}' ({context}).");
             }
 
-            int npcRow = npcs.FindRowByString(npcIdOffset, line.Npc, StringComparison.OrdinalIgnoreCase);
+            int npcRow = npcs.FindRowByString(npcIdOffset, npc, StringComparison.OrdinalIgnoreCase);
             if (npcRow < 0)
             {
-                throw new InvalidOperationException($"Unknown NPC '{line.Npc}': no stock NPCs row has that Id ({context}).");
+                throw new InvalidOperationException($"Unknown NPC '{npc}': no stock NPCs row has that Id ({context}).");
             }
 
             int template = -1;
@@ -108,17 +115,17 @@ public static class VoiceLineExpander
             {
                 string known = npcFolders.Count == 0 ? "none" : string.Join(", ", npcFolders.Values);
                 throw new InvalidOperationException(
-                    $"Voice line file '{line.File}' would play through FMOD event 'event:/{eventKey}', which no stock line of '{line.Npc}' uses, " +
+                    $"Voice line file '{line.File}' would play through FMOD event 'event:/{eventKey}', which no stock line of '{npc}' uses, " +
                     $"so the client would not play it. Put the file in a folder the NPC already uses ({known}) ({context}).");
             }
 
             appends.Add(new DatAppendEntry
             {
-                Key = line.Id,
+                Key = id,
                 CloneFromRow = template,
                 Fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["Id"] = JsonSerializer.SerializeToElement(line.Id),
+                    ["Id"] = JsonSerializer.SerializeToElement(id),
                     ["Text"] = JsonSerializer.SerializeToElement(line.Text ?? ""),
                     ["Mono_AudioFile"] = JsonSerializer.SerializeToElement(file),
                     ["Stereo_AudioFile"] = JsonSerializer.SerializeToElement(""),
@@ -133,26 +140,36 @@ public static class VoiceLineExpander
         }
 
         var tables = new Dictionary<string, DatTablePatch>(doc.Tables, StringComparer.OrdinalIgnoreCase);
-        tables[TableName] = tables.TryGetValue(TableName, out DatTablePatch? existing)
+        tables[TableName] = tables.TryGetValue(TableName, out DatTablePatch? existing) && existing is not null
             ? existing with { Append = [.. existing.Append, .. appends] }
             : new DatTablePatch { Append = appends };
         return doc with { Tables = tables, VoiceLines = [] };
     }
 
     /// <summary>
-    /// What is wrong with a voice line without looking at stock data (missing <c>id</c>/<c>npc</c>/<c>file</c>, not an
+    /// What is wrong with a voice line without looking at stock data (null entry, missing <c>id</c>/<c>npc</c>/<c>file</c>, not an
     /// <c>.ogg</c>, not a plain relative path under <c>Audio/Dialogue/</c>), or <see langword="null"/>.
-    /// Used by the merge and by <c>nativemods validate</c> (<c>DAT032</c>).
+    /// Used by the merge, Waypoint package validation, and <c>nativemods validate</c> (<c>DAT032</c>).
     /// </summary>
-    public static string? ShapeProblem(VoiceLineSpec line)
+    public static string? ShapeProblem(VoiceLineSpec? line)
     {
-        ArgumentNullException.ThrowIfNull(line);
+        if (line is null)
+        {
+            return "must be an object with 'id', 'npc' and 'file'";
+        }
+
         if (string.IsNullOrWhiteSpace(line.Id) || string.IsNullOrWhiteSpace(line.Npc) || string.IsNullOrWhiteSpace(line.File))
         {
             return "needs 'id', 'npc' and 'file'";
         }
 
-        string file = NormalizeFile(line.File);
+        string rawFile = line.File.Trim();
+        if (rawFile.StartsWith('/') || rawFile.StartsWith('\\'))
+        {
+            return $"file '{line.File}' is not a plain relative path";
+        }
+
+        string file = NormalizeFile(rawFile);
         if (file.Contains(':', StringComparison.Ordinal) || file.Split('/').Any(s => s is "" or "." or ".."))
         {
             return $"file '{line.File}' is not a plain relative path";
@@ -193,15 +210,27 @@ public static class VoiceLineExpander
         return p["audio/".Length..p.LastIndexOf('/')];
     }
 
-    private static string NormalizeFile(string file) => file.Replace('\\', '/').TrimStart('/');
+    private static string NormalizeFile(string file) => file.Trim().Replace('\\', '/').TrimStart('/');
 
     private static int Offset(Dat64TableSchema schema, string column) =>
         schema.TryResolveColumn(column, out Dat64ColumnSchema? col) && col is not null
             ? col.Offset
             : throw new InvalidOperationException($"Schema for '{schema.Name}' has no column '{column}'.");
 
-    private static Dat64Table ReadStock(IDat64Source source, string table, string modId) =>
-        source.TryReadTable(table, out byte[] bytes)
-            ? Dat64Table.Parse(bytes)
-            : throw new FileNotFoundException($"Voice lines in mod '{modId}' need the stock table 'Data/{table}.datc64'.", $"Data/{table}.datc64");
+    private static Dat64Table ReadStock(IDat64Source source, Dat64TableSchema schema, string modId)
+    {
+        if (!source.TryReadTable(schema.Name, out byte[] bytes))
+        {
+            throw new FileNotFoundException($"Voice lines in mod '{modId}' need the stock table 'Data/{schema.Name}.datc64'.", $"Data/{schema.Name}.datc64");
+        }
+
+        Dat64Table table = Dat64Table.Parse(bytes);
+        if (table.RowStride != schema.RowStride)
+        {
+            throw new InvalidDataException(
+                $"Stock table 'Data/{schema.Name}.datc64' has row stride {table.RowStride}, expected {schema.RowStride} for mod '{modId}'.");
+        }
+
+        return table;
+    }
 }
