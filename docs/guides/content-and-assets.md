@@ -254,6 +254,16 @@ dotnet run --project src/LocalExile.Client.Cli -- merge \
 - **Server side (`LocalExile.Client.ServerBridge`):** Call `ServerContentRowMap.TryLoadAndBind(bridge, mergedCacheDir)` to resolve `(table, entryKey) -> { RowIndex, Hash32, Hash16, StockId }` and verify every client's `ClientHandshake.ContentRowMapDigest` automatically (emitting `ClientBridgeHost.ContentRowMapDigestMismatch` on drift).
 - **Waypoint installer (`LocalExile.Client.Waypoint`):** `WaypointModInstaller.Install` / `Uninstall` automatically builds, rebuilds, and cleans up `Client/Mods/.merged-cache/` whenever installed mods declare `nativeClient.datPatches`, recording `DeploymentLedger.MergedCacheDigest`.
 
+### Re-skinning a Monster: `examples/MonsterReskin.CheckerCorpse/`
+
+A new monster that keeps a stock monster's rig, mesh and animations but has its own texture is one appended `MonsterVarieties` row plus loose files:
+
+- The `.datpatch.json` appends a row with `cloneFromId` = the stock variety and a new `Id`, `Name` and `AOFiles` (a new `.ao` under the mod's `Mods/<id>/` folder).
+- The new `.ao` `extends` the stock `.ao`. Skins **add up** through `.ao` inheritance, so its `SkinMesh` first drops the stock skin with `remove_skin = "<stock .sm>"` and then adds its own with `skin = "<new .sm>"` (the game's own variants do the same). Only `skin` would draw both bodies. To change one shape's material and keep the rest, write `<ShapeName> = "<material>.mat:0"` inside `SkinMesh` instead.
+- The new `.sm` points at the stock `.smd` and a new `.mat`; the `.mat` names the new `.dds` (from `convert-dds`).
+
+The server must know the row too, since it sends a monster's row index and HASH16. The example's `server/checker-corpse/` script for a LocalExile server reads both from `content-row-map.json` and registers a copy of the stock variety, so `/spawn_mob CheckerCorpse` spawns it. See the example's README.
+
 ---
 
 ## 4. `.datc64` Hashing, Low-Level `Dat64TablePatcher` & `foreignrow[]` Deep-Copy Rule
