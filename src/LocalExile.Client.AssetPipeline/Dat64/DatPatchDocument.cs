@@ -51,6 +51,11 @@ public sealed record DatPatchDocument
     /// </summary>
     public IReadOnlyList<MultiStatDescriptionSpec> StatDescriptions { get; init; } = [];
 
+    /// <summary>
+    /// New NPC voice lines, expanded at merge time into <c>NPCTextAudio</c> append entries (see <see cref="VoiceLineSpec"/>).
+    /// </summary>
+    public IReadOnlyList<VoiceLineSpec> VoiceLines { get; init; } = [];
+
     public static DatPatchDocument Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);

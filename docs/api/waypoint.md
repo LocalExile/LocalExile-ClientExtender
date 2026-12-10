@@ -473,7 +473,7 @@ public static class DualModPackageValidator
 
 | Member | Summary |
 |---|---|
-| `public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables` | Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (31 tables as of LECE 1.6.0; mirrors `AppendableRegistryTables`). |
+| `public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables` | Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (35 tables: the 31 of LECE 1.6.0 plus `WorldAreas`, `Maps`, `AtlasNode`, and `NPCTextAudio`; mirrors `AppendableRegistryTables`). |
 
 **Properties:**
 
@@ -490,6 +490,7 @@ public static class DualModPackageValidator
 | `public static ValidationReport ValidatePackageDirectory(string packageDir, SemVer? currentSdkVersion, PackageValidationOptions? options)` | Validates a complete dual-side mod package directory on disk (manifest, payload namespace rules, declared replaces/overlays vs actual files, `.ui` linting, configurable file/size limits, and SHA-256 digests). |
 | `public static IReadOnlyList<CrossModConflict> DetectConflicts(IEnumerable<DualModManifest> manifests)` | Detects collisions across a set of dual-side mods (duplicate IDs, overlapping replaced/overlay paths, custom opcodes, GEAL built-ins, custom UI controls, and content registry entries). |
 | `public static ValidationReport ValidateDatPatchJson(string json, string? expectedModId = null, string? filePath = null)` | Validates a standalone `.datpatch.json` payload (JSON syntax, schema table membership, 22 verified `AppendableRegistryTables` for `append`, hard rejection of closed `Stats`/`ItemClasses` tables for `append`, and valid `allocateDeadStat` slots). |
+| `public static ValidationReport ValidateDatPatchJson(string json, string? expectedModId, string? filePath, Dat64SchemaRegistry? schemaRegistry)` | Validates a standalone `.datpatch.json` payload against an explicit `Dat64SchemaRegistry` (falling back to `LoadDefault329` when `schemaRegistry` is `null`). |
 | `public static IReadOnlyList<CrossModConflict> DetectDatPatchConflicts(IEnumerable<DatPatchDocument> patches)` | Detects cross-mod collisions across declarative `.datpatch.json` documents. Two mods appending distinct entry keys to the SAME `.datc64` table produce ZERO conflicts; conflicts are reported only for duplicate `(table, entryKey)` keys, colliding explicit `allocateDeadStat.preferredSlot` assignments, or exceeding the 30-slot dead-stat pool. |
 | `public static bool IsModNamespacedPath(string virtualPath, string modId)` | Returns true if a virtual path is properly namespaced under a `Mods/<segment>/` path matching the mod id (or its final hyphen-separated component, e.g. `harvest-garden` -> `Mods/Garden/` or `Mods/harvest-garden/`). |
 | `public static string NormalizeVirtualPath(string path)` | — |

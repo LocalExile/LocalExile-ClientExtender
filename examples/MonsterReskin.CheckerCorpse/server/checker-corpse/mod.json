@@ -1,0 +1,11 @@
+{
+  "id": "checker-corpse",
+  "name": "Checker Corpse (server half)",
+  "description": "Mirrors the MonsterVarieties row the checker-corpse client mod appends, so /spawn_mob CheckerCorpse spawns it.",
+  "version": "1.0.0",
+  "kind": "feature",
+  "depends": [
+    "Game"
+  ],
+  "enabled": true
+}

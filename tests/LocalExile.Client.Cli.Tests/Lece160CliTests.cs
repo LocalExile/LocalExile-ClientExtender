@@ -16,6 +16,154 @@ namespace LocalExile.Client.Cli.Tests;
 
 public sealed class Lece160CliTests
 {
+    [Theory]
+    [InlineData("Audio/Dialogue/NPC/Nessa/Mods/m/Hi.wav")]
+    [InlineData("Audio/Music/Mods/m/Hi.ogg")]
+    [InlineData("")]
+    public void DatPatchValidator_RejectsBadVoiceLines(string file)
+    {
+        string tempDir = CreateTempDir("dpv-voice");
+        try
+        {
+            string path = Path.Combine(tempDir, "voice.datpatch.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                modId = "m",
+                voiceLines = new[] { new { id = "M_Hi", npc = "Metadata/NPC/Act1/Nessa", file } },
+            }));
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            Assert.Contains(res.Diagnostics, d => d.Code == "DAT032");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("""[ { "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" } ]""")]
+    [InlineData("""[ { "id": "M_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/../Hi.ogg" } ]""")]
+    [InlineData("""[ { "id": "M_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" }, { "id": "m_hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi2.ogg" } ]""")]
+    public void DatPatchValidator_ReportsMissingIdUnsafePathAndDuplicateIdAsDat032(string voiceLines)
+    {
+        string tempDir = CreateTempDir("dpv-voice-shape");
+        try
+        {
+            string path = Path.Combine(tempDir, "voice.datpatch.json");
+            File.WriteAllText(path, $$"""{ "schemaVersion": 1, "modId": "m", "voiceLines": {{voiceLines}} }""");
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            Assert.Contains(res.Diagnostics, d => d.Code == "DAT032");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DatPatchValidator_AcceptsDialogueVoiceLine()
+    {
+        string tempDir = CreateTempDir("dpv-voice-ok");
+        try
+        {
+            string path = Path.Combine(tempDir, "voice.datpatch.json");
+            File.WriteAllText(path, """
+            { "schemaVersion": 1, "modId": "m",
+              "voiceLines": [ { "id": "M_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" } ] }
+            """);
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            Assert.DoesNotContain(res.Diagnostics, d => d.Code == "DAT032");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DatPatchValidator_RegistersVoiceLinesInPass1_EnablingRef_AgainstAndMultiPatchCollisions()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        string tempDir = CreateTempDir("dpv-voice-pass1");
+        try
+        {
+            // 1. $ref:NPCTextAudio:<VoiceLineId> resolves cleanly without DAT025.
+            string refPath = Path.Combine(tempDir, "ref.datpatch.json");
+            File.WriteAllText(refPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "voice-ref-mod",
+              "voiceLines": [
+                { "id": "My_Nessa_Line", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" }
+              ],
+              "tables": {
+                "NPCTalk": {
+                  "append": [
+                    {
+                      "key": "my_talk",
+                      "cloneFromRow": 0,
+                      "fields": { "NPCTextAudioKeys": [ "$ref:NPCTextAudio:My_Nessa_Line" ] }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+            DatPatchValidationResult refRes = DatPatchValidator.ValidateFiles([refPath], [], schema);
+            Assert.True(refRes.IsValid, string.Join("; ", refRes.Diagnostics.Select(d => $"{d.Code}:{d.Message}")));
+            Assert.DoesNotContain(refRes.Diagnostics, d => d.Code == "DAT025");
+
+            // 2. --against cross-mod voiceLines collision emits DPF002.
+            string otherModPath = Path.Combine(tempDir, "other.datpatch.json");
+            File.WriteAllText(otherModPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "other-voice-mod",
+              "voiceLines": [
+                { "id": "  My_Nessa_Line  ", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/o/Hi.ogg" }
+              ]
+            }
+            """);
+            DatPatchValidationResult againstRes = DatPatchValidator.ValidateFiles([refPath], [otherModPath], schema);
+            Assert.False(againstRes.IsValid);
+            Assert.Contains(againstRes.Conflicts, c => c.Code == "DPF002" && c.Resource.Contains("NPCTextAudio:My_Nessa_Line", StringComparison.OrdinalIgnoreCase));
+
+            // 3. Multi-patch intra-mod voiceLines duplicate & null element emit DAT032.
+            string multi1 = Path.Combine(tempDir, "multi1.datpatch.json");
+            string multi2 = Path.Combine(tempDir, "multi2.datpatch.json");
+            File.WriteAllText(multi1, """
+            {
+              "schemaVersion": 1,
+              "modId": "multi-voice",
+              "voiceLines": [
+                { "id": "DupAcrossFiles", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/a.ogg" }
+              ]
+            }
+            """);
+            File.WriteAllText(multi2, """
+            {
+              "schemaVersion": 1,
+              "modId": "multi-voice",
+              "voiceLines": [
+                null,
+                { "id": "DupAcrossFiles", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/b.ogg" }
+              ]
+            }
+            """);
+            DatPatchValidationResult multiRes = DatPatchValidator.ValidateFiles([multi1, multi2], [], schema);
+            Assert.False(multiRes.IsValid);
+            Assert.True(multiRes.Diagnostics.Count(d => d.Code == "DAT032") >= 2);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     [Fact]
     public void DatPatchValidator_ValidatesFieldTypesRangesLookupsArrayOpsAndCrossModModifyConflicts()
     {
@@ -345,6 +493,18 @@ public sealed class Lece160CliTests
                 Assert.True(pd.RootElement.GetProperty("isValid").GetBoolean());
                 Assert.Equal("pet", pd.RootElement.GetProperty("format").GetString());
             }
+
+            // 3b. inspect an .epk in text mode: referenced files and warnings (a pass with no material) are printed
+            string epkPath = Path.Combine(tempRoot, "buff.epk");
+            File.WriteAllBytes(epkPath, VfxAssetParser.WriteEpk(new EpkDocument("RenderPasses", [new EpkRenderPass(true, "Append", string.Empty)])
+            {
+                Statements = [new EpkStatement("ParticleEffect", "\"<root>\" \"Metadata/x/orb.pet\"")],
+            }));
+            var (eExit, eOut, eErr) = RunCli("inspect", "mesh", epkPath);
+            Assert.Equal(0, eExit);
+            Assert.Equal(string.Empty, eErr);
+            Assert.Contains("  File: Metadata/x/orb.pet", eOut);
+            Assert.Contains("  [WARN] .epk pass[0] has no 'filename' material.", eOut);
 
             string fmtPath = Path.Combine(tempRoot, "prop.fmt");
             var verts = new[]

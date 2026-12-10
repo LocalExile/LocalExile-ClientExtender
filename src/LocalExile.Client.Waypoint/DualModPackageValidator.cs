@@ -53,7 +53,7 @@ public static class DualModPackageValidator
         "3.29.3d", "3.29.3c"
     };
 
-    /// <summary>Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (31 tables as of LECE 1.6.0; mirrors <see cref="Dat64SchemaRegistry.AppendableRegistryTables"/>).</summary>
+    /// <summary>Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (35 tables: the 31 of LECE 1.6.0 plus <c>WorldAreas</c>, <c>Maps</c>, <c>AtlasNode</c>, and <c>NPCTextAudio</c>; mirrors <see cref="Dat64SchemaRegistry.AppendableRegistryTables"/>).</summary>
     public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables;
 
     /// <summary>
@@ -666,10 +666,21 @@ public static class DualModPackageValidator
     public static ValidationReport ValidateDatPatchJson(
         string json,
         string? expectedModId = null,
-        string? filePath = null)
+        string? filePath = null) =>
+        ValidateDatPatchJson(json, expectedModId, filePath, schemaRegistry: null);
+
+    /// <summary>
+    /// Validates a standalone <c>.datpatch.json</c> payload against an explicit <see cref="Dat64SchemaRegistry"/>
+    /// (falling back to <see cref="Dat64SchemaRegistry.LoadDefault329"/> when <paramref name="schemaRegistry"/> is <see langword="null"/>).
+    /// </summary>
+    public static ValidationReport ValidateDatPatchJson(
+        string json,
+        string? expectedModId,
+        string? filePath,
+        Dat64SchemaRegistry? schemaRegistry)
     {
         var diagnostics = new List<ValidationDiagnostic>();
-        ValidateDatPatchJsonCore(json, expectedModId, filePath, diagnostics);
+        ValidateDatPatchJsonCore(json, expectedModId, filePath, diagnostics, schemaRegistry);
         return new ValidationReport(diagnostics);
     }
 
@@ -823,6 +834,31 @@ public static class DualModPackageValidator
                 }
             }
 
+            foreach (VoiceLineSpec? line in patch.VoiceLines)
+            {
+                if (line is null || string.IsNullOrWhiteSpace(line.Id))
+                {
+                    continue;
+                }
+
+                string trimmedId = line.Id.Trim();
+                var tuple = ("NPCTextAudio", trimmedId);
+                if (entryOwners.TryGetValue(tuple, out string? existingMod))
+                {
+                    conflicts.Add(new CrossModConflict(
+                        "CNF007",
+                        "DatPatchEntry",
+                        $"NPCTextAudio:{trimmedId}",
+                        existingMod,
+                        patch.ModId,
+                        $"Duplicate .datpatch.json entry ('NPCTextAudio', '{trimmedId}') is declared by both '{existingMod}' and '{patch.ModId}'."));
+                }
+                else
+                {
+                    entryOwners[tuple] = patch.ModId;
+                }
+            }
+
             if (totalDeadStats > Dat64SchemaRegistry.DeadStatSlots.Count && firstDeadStatMod is not null)
             {
                 conflicts.Add(new CrossModConflict(
@@ -843,7 +879,8 @@ public static class DualModPackageValidator
         string json,
         string? expectedModId,
         string? filePath,
-        List<ValidationDiagnostic> diagnostics)
+        List<ValidationDiagnostic> diagnostics,
+        Dat64SchemaRegistry? schemaRegistryOverride = null)
     {
         DatPatchDocument doc;
         try
@@ -870,7 +907,7 @@ public static class DualModPackageValidator
                 filePath));
         }
 
-        Dat64SchemaRegistry schemaRegistry = Dat64SchemaRegistry.LoadDefault329();
+        Dat64SchemaRegistry schemaRegistry = schemaRegistryOverride ?? Dat64SchemaRegistry.LoadDefault329();
         var seenEntries = new HashSet<(string Table, string Key)>(TableKeyComparer.Instance);
         var usedPreferredSlots = new HashSet<int>();
 
@@ -1028,6 +1065,41 @@ public static class DualModPackageValidator
                         DiagnosticSeverity.Error,
                         "DAT008",
                         $"allocateDeadStat '{deadSpec.Key}' cannot override 'Stats.{colName}'; stock Stats.Id must remain intact.",
+                        filePath));
+                }
+            }
+        }
+
+        foreach (VoiceLineSpec? line in doc.VoiceLines)
+        {
+            if (line is null)
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "DAT032",
+                    $"Voice line entry in mod '{doc.ModId}' must be an object with 'id', 'npc' and 'file'.",
+                    filePath));
+                continue;
+            }
+
+            if (VoiceLineExpander.ShapeProblem(line) is { } problem)
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "DAT032",
+                    $"Voice line '{line.Id}' in mod '{doc.ModId}' {problem}.",
+                    filePath));
+            }
+
+            if (!string.IsNullOrWhiteSpace(line.Id))
+            {
+                string trimmedId = line.Id.Trim();
+                if (!seenEntries.Add(("NPCTextAudio", trimmedId)))
+                {
+                    diagnostics.Add(new(
+                        DiagnosticSeverity.Error,
+                        "DAT032",
+                        $"Voice line '{trimmedId}' in mod '{doc.ModId}' reuses an id already used by another NPCTextAudio append or voice line in this patch.",
                         filePath));
                 }
             }

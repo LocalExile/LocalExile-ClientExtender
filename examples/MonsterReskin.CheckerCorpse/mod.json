@@ -1,0 +1,33 @@
+{
+  "id": "checker-corpse",
+  "name": "Checker Corpse (monster re-skin example)",
+  "description": "Appends one MonsterVarieties row that re-uses a stock zombie's rig, mesh and animations under a new Id, with its own .ao, .sm, .mat and texture.",
+  "author": "LocalExile Community",
+  "version": "1.0.0",
+  "compatibleClientVersions": [
+    "0.5.2-beta"
+  ],
+  "kind": "feature",
+  "depends": [
+    "Game"
+  ],
+  "enabled": true,
+  "nativeClient": {
+    "required": true,
+    "sdkVersionRange": ">=0.4.0 <2.0.0",
+    "supportedBuilds": [
+      "3.29.3d"
+    ],
+    "payloadDir": "client",
+    "datPatches": [
+      "patches/checker-corpse.datpatch.json"
+    ],
+    "contentRegistries": [
+      {
+        "table": "MonsterVarieties",
+        "entryId": "Metadata/Monsters/Mods/checker-corpse/CheckerCorpse",
+        "mode": "append"
+      }
+    ]
+  }
+}

@@ -213,7 +213,7 @@ public sealed class Dat64SchemaRegistry
     private const string EmbeddedSchemaResourceName = "LocalExile.Client.AssetPipeline.Schemas.poe-3.29-dat-schema.json";
 
     /// <summary>
-    /// The 31 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d
+    /// The 35 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d
     /// (mirrors <c>DualModPackageValidator.AppendableRegistryTables</c>).
     /// Every entry has been verified against live 3.29.3d <c>.datc64</c> row strides with zero compiled enum caps.
     /// Closed tables (<c>Stats</c> fixed 23,362 rows, <c>ItemClasses</c> 103-entry enum) and PoE 2-only tables
@@ -253,6 +253,13 @@ public sealed class Dat64SchemaRegistry
         "HarvestCraftOptions",
         "UniqueStashTypes",
         "DropEffects",
+        // Live-verified 3.29.3d: a mod-appended WorldAreas row (cloned from a map area) is entered with /goto and generates
+        // the same layout as its template. Maps and AtlasNode rows point at areas by row index, so they append with it.
+        "WorldAreas",
+        "Maps",
+        "AtlasNode",
+        // Live-verified 3.29.3d: an appended row played through InstanceNpcs TextAudio (0x01c7) on an existing NPC's FMOD event.
+        "NPCTextAudio",
     };
 
     /// <summary>
@@ -509,7 +516,7 @@ public sealed class Dat64SchemaRegistry
     /// Builds exact 3.29.3d stride-verified schemas for supplementary appendable tables:
     /// <c>ItemVisualEffect</c> (131 B, 336 stock rows), <c>DivinationCardStashTabLayout</c> (18 B, 470 stock rows),
     /// <c>HarvestCraftOptions</c> (112 B, 74 stock rows), <c>UniqueStashTypes</c> (53 B, 23 stock rows),
-    /// and <c>DropEffects</c> (16 B, 11 stock rows).
+    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), and <c>NPCTextAudio</c> (127 B, 27,828 stock rows).
     /// </summary>
     private static IReadOnlyList<Dat64TableSchema> BuildSupplementaryVerified329Schemas()
     {
@@ -604,6 +611,80 @@ public sealed class Dat64SchemaRegistry
             Build("DropEffects", 3,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
                 ("AOFile", Dat64ColumnType.String, false, false, false, null)),
+
+            Build("Maps", 1,
+                ("BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),
+                ("Regular_WorldAreasKey", Dat64ColumnType.ForeignRow, false, false, false, "WorldAreas"),
+                ("Unique_WorldAreasKey", Dat64ColumnType.ForeignRow, false, false, false, "WorldAreas"),
+                ("MapUpgrade_BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
+                ("MonsterPacksKeys", Dat64ColumnType.ForeignRow, true, false, false, "MonsterPacks"),
+                ("AchievementItem", Dat64ColumnType.ForeignRow, false, false, false, "AchievementItems"),
+                ("Tier", Dat64ColumnType.I32, false, false, false, null),
+                ("Shaped_Base_MapsKey", Dat64ColumnType.Row, false, false, false, "Maps"),
+                ("Shaped_AreaLevel", Dat64ColumnType.I32, false, false, false, null),
+                ("UpgradedFrom_MapsKey", Dat64ColumnType.Row, false, false, false, "Maps"),
+                ("MapsKey2", Dat64ColumnType.Row, false, false, false, "Maps"),
+                ("MapsKey3", Dat64ColumnType.Row, false, false, false, "Maps"),
+                ("MapGeneration", Dat64ColumnType.EnumRow, false, false, false, "MapGenerations"),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null)),
+
+            Build("AtlasNode", 3,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("Area1", Dat64ColumnType.ForeignRow, false, false, false, "WorldAreas"),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                ("FlavourText", Dat64ColumnType.ForeignRow, false, false, false, "FlavourText"),
+                ("Connections", Dat64ColumnType.Row, true, false, false, "AtlasNode"),
+                (null, Dat64ColumnType.F32, false, false, false, null),
+                (null, Dat64ColumnType.F32, false, false, false, null),
+                (null, Dat64ColumnType.F32, false, false, false, null),
+                (null, Dat64ColumnType.F32, false, false, false, null),
+                (null, Dat64ColumnType.F32, false, false, false, null),
+                ("UniqueArt", Dat64ColumnType.String, false, false, false, null),
+                ("StartingNode", Dat64ColumnType.Bool, false, false, false, null),
+                ("NotOnAtlas", Dat64ColumnType.Bool, false, false, false, null),
+                ("DivCards", Dat64ColumnType.ForeignRow, true, false, false, "BaseItemTypes"),
+                ("DivCardsHardmode", Dat64ColumnType.ForeignRow, true, false, false, "BaseItemTypes"),
+                ("Tier", Dat64ColumnType.I32, false, false, false, null),
+                ("HASH16", Dat64ColumnType.U16, false, false, false, null),
+                ("IsUniqueMap", Dat64ColumnType.Bool, false, false, false, null),
+                ("Region", Dat64ColumnType.ForeignRow, false, false, false, "AtlasRegions"),
+                ("Node_DDSFile", Dat64ColumnType.String, false, false, false, null),
+                ("IsNormalMap", Dat64ColumnType.Bool, false, false, false, null),
+                ("RequiresSpecificItem", Dat64ColumnType.Bool, false, false, false, null),
+                ("VoidstoneSlot", Dat64ColumnType.ForeignRow, false, false, false, "AtlasVoidstoneSlots"),
+                ("MapDeviceLayout", Dat64ColumnType.ForeignRow, false, false, false, "MapDeviceLayouts"),
+                ("QuestStates", Dat64ColumnType.I32, true, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                ("NodeDisplayName", Dat64ColumnType.ForeignRow, false, false, false, "ClientStrings2"),
+                ("Area2", Dat64ColumnType.ForeignRow, false, false, false, "WorldAreas"),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.F32, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                ("MapNodeHeader", Dat64ColumnType.ForeignRow, false, false, false, "MapNodeHeader"),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null)),
+
+            Build("NPCTextAudio", 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("Characters", Dat64ColumnType.ForeignRow, true, false, false, "Characters"),
+                ("Text", Dat64ColumnType.String, false, false, true, null),
+                ("Mono_AudioFile", Dat64ColumnType.String, false, false, false, null),
+                ("Stereo_AudioFile", Dat64ColumnType.String, false, false, false, null),
+                ("HasStereo", Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                ("Video", Dat64ColumnType.String, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                ("NPCs", Dat64ColumnType.ForeignRow, true, false, false, "NPCs"),
+                ("NPCPortrait", Dat64ColumnType.ForeignRow, false, false, false, "NPCPortraits"),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.F32, false, false, false, null),
+                ("Cooldown", Dat64ColumnType.ForeignRow, true, false, false, "MiscCooldowns"),
+                (null, Dat64ColumnType.I32, false, false, false, null)),
         ];
     }
 }

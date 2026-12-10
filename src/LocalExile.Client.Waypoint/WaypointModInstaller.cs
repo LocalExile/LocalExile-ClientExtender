@@ -1394,6 +1394,7 @@ public sealed class WaypointModInstaller
         var mergedTables = new Dictionary<string, (List<DatAppendEntry> Appends, List<DatModifyEntry> Modifies)>(StringComparer.OrdinalIgnoreCase);
         var mergedDeadStats = new List<DeadStatAllocationSpec>();
         var mergedStatDescriptions = new List<MultiStatDescriptionSpec>();
+        var mergedVoiceLines = new List<VoiceLineSpec>();
 
         foreach (DatPatchDocument doc in docs)
         {
@@ -1421,6 +1422,7 @@ public sealed class WaypointModInstaller
 
             mergedDeadStats.AddRange(doc.AllocateDeadStat);
             mergedStatDescriptions.AddRange(doc.StatDescriptions);
+            mergedVoiceLines.AddRange(doc.VoiceLines);
         }
 
         var finalTables = new Dictionary<string, DatTablePatch>(StringComparer.OrdinalIgnoreCase);
@@ -1441,6 +1443,7 @@ public sealed class WaypointModInstaller
             Tables = finalTables,
             AllocateDeadStat = mergedDeadStats,
             StatDescriptions = mergedStatDescriptions,
+            VoiceLines = mergedVoiceLines,
         };
     }
 

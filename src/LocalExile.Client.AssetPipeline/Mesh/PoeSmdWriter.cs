@@ -71,7 +71,10 @@ public sealed record PoeSmdMesh(
     PoeBounds Bounds,
     IReadOnlyList<PoeVertex> Vertices,
     IReadOnlyList<uint> Indices,
-    IReadOnlyList<PoeShapeRange> Shapes);
+    IReadOnlyList<PoeShapeRange> Shapes)
+{
+    public int LodCount { get; init; } = 1;
+}
 
 /// <summary>
 /// Reads, writes, inspects, and round-trip verifies Path of Exile 3.29.3d <c>.smd</c>
@@ -173,8 +176,9 @@ public static class PoeSmdWriter
     /// <summary>
     /// Full binary reader for PoE 3.29.3d version 3 <c>DOLm</c> <c>.smd</c> skinned meshes
     /// (supports lver 2/3/4, multi-LOD, flags <c>0x3C</c>/<c>0x23C</c> and extended vertex attributes, and 4-bone weights).
+    /// Returns the geometry of level <paramref name="lod"/> (0 = full detail); <see cref="PoeSmdMesh.LodCount"/> reports how many levels the file has.
     /// </summary>
-    public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes)
+    public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes, int lod = 0)
     {
         if (smdBytes.Length < 45)
         {
@@ -221,10 +225,15 @@ public static class PoeSmdWriter
             pos += 8;
         }
 
+        if (lod < 0 || lod >= Math.Max(1, (int)levels))
+        {
+            throw new ArgumentOutOfRangeException(nameof(lod), lod, $"SMD has {levels} LOD level(s).");
+        }
+
         int stride = PoeFmtWriter.ComputeVertexStride(flags);
-        var lod0Ranges = new (uint First, uint Count)[shapeCount];
-        uint[] lod0Indices = [];
-        PoeVertex[] lod0Vertices = [];
+        var lodRanges = new (uint First, uint Count)[shapeCount];
+        uint[] lodIndices = [];
+        PoeVertex[] lodVertices = [];
 
         for (int lv = 0; lv < levels; lv++)
         {
@@ -235,9 +244,9 @@ public static class PoeSmdWriter
             {
                 uint fi = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(pos, 4));
                 uint ic = BinaryPrimitives.ReadUInt32LittleEndian(smdBytes.Slice(pos + 4, 4));
-                if (lv == 0)
+                if (lv == lod)
                 {
-                    lod0Ranges[i] = (fi, ic);
+                    lodRanges[i] = (fi, ic);
                 }
 
                 totalShapeIndices += ic;
@@ -254,10 +263,10 @@ public static class PoeSmdWriter
             int idxBytes = checked((int)(expectedIndices * (uint)idxWidth));
             EnsureAvailable(smdBytes, pos, idxBytes, $"SMD DOLm level {lv} indices");
 
-            if (lv == 0)
+            if (lv == lod)
             {
-                lod0Indices = new uint[expectedIndices];
-                for (int i = 0; i < lod0Indices.Length; i++)
+                lodIndices = new uint[expectedIndices];
+                for (int i = 0; i < lodIndices.Length; i++)
                 {
                     uint idx = idxWidth == 2
                         ? BinaryPrimitives.ReadUInt16LittleEndian(smdBytes.Slice(pos + (i * 2), 2))
@@ -267,7 +276,7 @@ public static class PoeSmdWriter
                         throw new InvalidDataException($"SMD index {idx} out of range for {vertCount} vertices.");
                     }
 
-                    lod0Indices[i] = idx;
+                    lodIndices[i] = idx;
                 }
             }
 
@@ -275,9 +284,9 @@ public static class PoeSmdWriter
 
             int vertBytes = checked(vertCount * stride);
             EnsureAvailable(smdBytes, pos, vertBytes, $"SMD DOLm level {lv} vertices");
-            if (lv == 0)
+            if (lv == lod)
             {
-                lod0Vertices = DecodeVertices(smdBytes.Slice(pos, vertBytes), vertCount, flags, stride);
+                lodVertices = DecodeVertices(smdBytes.Slice(pos, vertBytes), vertCount, flags, stride);
             }
 
             pos += vertBytes;
@@ -307,7 +316,7 @@ public static class PoeSmdWriter
             EnsureAvailable(smdBytes, pos, nameLens[i], $"SMD shape {i} name");
             string name = Encoding.Unicode.GetString(smdBytes.Slice(pos, nameLens[i]));
             pos += nameLens[i];
-            (uint fi, uint ic) = levels > 0 ? lod0Ranges[i] : (0u, 0u);
+            (uint fi, uint ic) = levels > 0 ? lodRanges[i] : (0u, 0u);
             shapes.Add(new PoeShapeRange(name, fi, ic));
         }
 
@@ -316,7 +325,7 @@ public static class PoeSmdWriter
             throw new InvalidDataException($"SMD missing 32-byte trailer (only {smdBytes.Length - pos} trailing bytes).");
         }
 
-        return new PoeSmdMesh(version, lodVer, flags, bounds, lod0Vertices, lod0Indices, shapes);
+        return new PoeSmdMesh(version, lodVer, flags, bounds, lodVertices, lodIndices, shapes) { LodCount = levels };
     }
 
     /// <summary>

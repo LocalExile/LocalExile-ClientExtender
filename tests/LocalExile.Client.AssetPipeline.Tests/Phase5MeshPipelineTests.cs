@@ -450,7 +450,7 @@ public sealed class Phase5MeshPipelineTests
         // 2. Real 3.29.3d .ast multi-bone skeletons (v8, v9 with lights, v11, v12)
         // First verify pure-managed parsing (bone hierarchy, bind matrices, light count, animation headers)
         byte[] chestAst = bundles.ReadFile("art/templarchest03tutorial.ast");
-        AstSkeleton chestMeta = PoeAstWriter.Read(chestAst);
+        AstSkeleton chestMeta = PoeAstWriter.Read(chestAst, skipTracks: true);
         Assert.Equal((byte)8, chestMeta.Version);
         Assert.Equal(3, chestMeta.Bones.Count);
         Assert.Equal(["root", "Lid", "Latch"], chestMeta.Bones.Select(b => b.Name).ToArray());
@@ -461,14 +461,14 @@ public sealed class Phase5MeshPipelineTests
         Assert.Equal((byte)24, chestMeta.Animations[0].Fps);
 
         byte[] attackAst = bundles.ReadFile("art/particles/monster_particles/league_hellscape/mob_pale_quasimodo/mbs/onacts/attack02.ast");
-        AstSkeleton attackMeta = PoeAstWriter.Read(attackAst);
+        AstSkeleton attackMeta = PoeAstWriter.Read(attackAst, skipTracks: true);
         Assert.Equal((byte)12, attackMeta.Version);
         Assert.Equal(26, attackMeta.Bones.Count);
         Assert.Single(attackMeta.Animations);
         Assert.Equal("animate", attackMeta.Animations[0].Name);
 
         byte[] catAst = bundles.ReadFile("art/models/pet/cat/rig.ast");
-        AstSkeleton catSkel = PoeAstWriter.Read(catAst);
+        AstSkeleton catSkel = PoeAstWriter.Read(catAst, skipTracks: true);
         Assert.Equal((byte)12, catSkel.Version);
         Assert.Equal(30, catSkel.Bones.Count);
         Assert.Equal(11, catSkel.Animations.Count);
@@ -476,7 +476,7 @@ public sealed class Phase5MeshPipelineTests
         Assert.Contains(catSkel.Animations, a => a.Name == "run");
 
         byte[] ritualAst = bundles.ReadFile("art/particles/monster_particles/league_ritual/ritual_rune/mb/ritual_iiq/rig.ast");
-        AstSkeleton ritualSkel = PoeAstWriter.Read(ritualAst);
+        AstSkeleton ritualSkel = PoeAstWriter.Read(ritualAst, skipTracks: true);
         Assert.Equal((byte)9, ritualSkel.Version);
         Assert.Equal(8, ritualSkel.Bones.Count);
         Assert.Equal(1, ritualSkel.LightCount);

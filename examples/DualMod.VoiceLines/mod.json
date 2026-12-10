@@ -1,0 +1,41 @@
+{
+  "id": "voice-lines-example",
+  "name": "Voice Lines Example",
+  "description": "Adds a new voice line for Nessa (an NPCTextAudio row plus an .ogg) that the server plays with the TextAudio packet.",
+  "author": "LocalExile Community",
+  "version": "1.0.0",
+  "compatibleClientVersions": [
+    "0.5.2-beta"
+  ],
+  "kind": "feature",
+  "depends": [
+    "Game"
+  ],
+  "enabled": true,
+  "nativeClient": {
+    "required": true,
+    "sdkVersionRange": ">=0.4.0 <2.0.0",
+    "supportedBuilds": [
+      "3.29.3d"
+    ],
+    "payloadDir": "client",
+    "overlays": [
+      "Audio/Dialogue/NPC/Nessa/Mods/voice-lines-example/Greeting.ogg"
+    ],
+    "datPatches": [
+      "patches/voice-lines.datpatch.json"
+    ],
+    "replaces": [],
+    "rawAccess": false,
+    "customOpcodes": [],
+    "gealBuiltins": [],
+    "customControls": [],
+    "contentRegistries": [
+      {
+        "table": "NPCTextAudio",
+        "entryId": "VoiceLinesExample_NessaGreeting",
+        "mode": "append"
+      }
+    ]
+  }
+}

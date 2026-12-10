@@ -434,10 +434,15 @@ public static class PoeAstWriter
     /// Full binary reader for PoE 3.29.3d <c>.ast</c> skeletons.
     /// Supports v7 (inline uncompressed tracks, exact round-trip) as well as stock v8..v12
     /// (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor).
+    /// When v8+ tracks exist but cannot be decoded (e.g. Leviathan chunks without <paramref name="oodleDecompressor"/>),
+    /// throws <see cref="InvalidDataException"/> instead of returning clips without tracks.
+    /// Pass <paramref name="skipTracks"/> to skip decompressing v8+ track bundles and read only bones and animation headers
+    /// (v7 tracks are inline and always read).
     /// </summary>
     public static AstSkeleton Read(
         ReadOnlySpan<byte> astBytes,
-        Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)
+        Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null,
+        bool skipTracks = false)
     {
         if (astBytes.Length < 8)
         {
@@ -509,7 +514,9 @@ public static class PoeAstWriter
             }
 
             byte nameLen = astBytes[pos];
-            pos += 0x38 + nameLen;
+            // Light record = name length byte + fixed data + name. Stock files: the name starts at +56 in v8 and at +60 in v9..v12
+            // (checked on ~140 stock .ast with lights).
+            pos += (version >= 9 ? 60 : 0x38) + nameLen;
             if (pos > astBytes.Length)
             {
                 throw new InvalidDataException($"AST truncated in light {l} payload.");
@@ -545,7 +552,7 @@ public static class PoeAstWriter
                 string name = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
                 pos += nameLen;
 
-                List<AstBoneTrack> tracks = ReadTracks(astBytes, ref pos, trackCount, boneCount, version, name);
+                List<AstBoneTrack> tracks = ReadTracks(astBytes, ref pos, trackCount, boneCount, lightCount, version, name);
                 animations.Add(new AstAnimationClip(name, fps, playback, tracks));
             }
 
@@ -564,6 +571,7 @@ public static class PoeAstWriter
                 byte fps;
                 byte playback;
                 int nameLen;
+                int secondNameLen = 0;
                 int blobOffset;
                 int blobSize;
 
@@ -592,40 +600,46 @@ public static class PoeAstWriter
                     trackCount = astBytes[pos];
                     fps = astBytes[pos + 2];
                     playback = astBytes[pos + 3];
-                    nameLen = BinaryPrimitives.ReadUInt16LittleEndian(astBytes.Slice(pos + 5, 2));
+                    nameLen = astBytes[pos + 5];
+                    // Byte 6 is the length of a second name that follows the clip name (the clip it is based on,
+                    // e.g. "hit_reaction_bwd_01" + "hit_reaction"). Byte 4 is not a reliable flag for it (stock files have 124 with no second name).
+                    secondNameLen = astBytes[pos + 6];
+
                     blobOffset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(astBytes.Slice(pos + 7, 4)));
                     blobSize = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(astBytes.Slice(pos + 11, 4)));
                     pos += 15;
                 }
 
-                if (pos + nameLen > astBytes.Length)
+                if (pos + nameLen + secondNameLen > astBytes.Length)
                 {
                     throw new InvalidDataException($"AST v{version} truncated in animation {a} name.");
                 }
 
                 string name = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
-                pos += nameLen;
+                pos += nameLen + secondNameLen;
                 animMetas.Add((name, trackCount, fps, playback, blobOffset, blobSize));
             }
 
-            byte[]? decompressedBlob = TryDecompressAstBundle(astBytes[pos..], oodleDecompressor);
+            bool decodeTracks = !skipTracks && animMetas.Exists(m => m.TrackCount > 0);
+            byte[]? decompressedBlob = decodeTracks ? DecompressAstBundle(astBytes[pos..], oodleDecompressor, version) : null;
             foreach (var meta in animMetas)
             {
                 List<AstBoneTrack> tracks = [];
-                if (decompressedBlob is not null &&
-                    meta.BlobOffset >= 0 &&
-                    meta.BlobSize >= 0 &&
-                    meta.BlobOffset + meta.BlobSize <= decompressedBlob.Length)
+                if (decompressedBlob is not null && meta.TrackCount > 0)
                 {
+                    if ((long)meta.BlobOffset + meta.BlobSize > decompressedBlob.Length)
+                    {
+                        throw new InvalidDataException(
+                            $"AST v{version} animation '{meta.Name}' track blob [{meta.BlobOffset}..+{meta.BlobSize}) is outside the decoded bundle ({decompressedBlob.Length} bytes).");
+                    }
+
                     int localPos = 0;
                     ReadOnlySpan<byte> slice = decompressedBlob.AsSpan(meta.BlobOffset, meta.BlobSize);
-                    try
+                    tracks = ReadTracks(slice, ref localPos, meta.TrackCount, boneCount, lightCount, version, meta.Name);
+                    if (localPos != meta.BlobSize)
                     {
-                        tracks = ReadTracks(slice, ref localPos, meta.TrackCount, boneCount, version, meta.Name);
-                    }
-                    catch (InvalidDataException)
-                    {
-                        tracks = [];
+                        throw new InvalidDataException(
+                            $"AST v{version} animation '{meta.Name}' consumed {localPos} of {meta.BlobSize} track blob bytes.");
                     }
                 }
 
@@ -641,7 +655,7 @@ public static class PoeAstWriter
     /// </summary>
     public static AstValidationInfo Inspect(ReadOnlySpan<byte> astBytes)
     {
-        AstSkeleton skeleton = Read(astBytes);
+        AstSkeleton skeleton = Read(astBytes, skipTracks: true);
         return new AstValidationInfo(
             skeleton.Version,
             skeleton.Bones.Count,
@@ -654,6 +668,7 @@ public static class PoeAstWriter
         ref int pos,
         int trackCount,
         int boneCount,
+        int lightCount,
         byte version,
         string animName)
     {
@@ -671,6 +686,13 @@ public static class PoeAstWriter
             uint boneIdx = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 1, 4));
             if (boneIdx >= (uint)boneCount)
             {
+                // Seen in stock files with lights (e.g. a light_attachment rig): indices past the bones animate lights.
+                if (boneIdx < (uint)(boneCount + lightCount))
+                {
+                    throw new NotSupportedException(
+                        $"AST animation '{animName}' animates light {boneIdx - boneCount} (track index {boneIdx}); light animation tracks are not supported.");
+                }
+
                 throw new InvalidDataException($"Track bone index {boneIdx} out of range (boneCount={boneCount}).");
             }
 
@@ -717,65 +739,118 @@ public static class PoeAstWriter
         return tracks;
     }
 
-    private static byte[]? TryDecompressAstBundle(
-        ReadOnlySpan<byte> bundle,
-        Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor)
+    private const string TracksNotDecodedKey = "LocalExile.AstTracksNotDecoded";
+
+    /// <summary>
+    /// True when <paramref name="ex"/> says the v8+ animation track bundle could not be decompressed;
+    /// <paramref name="decoderMissing"/> is true when only the built-in Kraken decoder was tried, so an Oodle
+    /// decompressor may succeed. (<see cref="InvalidDataException"/> is sealed, so the marker lives in Data.)
+    /// </summary>
+    public static bool IsTracksNotDecoded(Exception ex, out bool decoderMissing)
     {
+        ArgumentNullException.ThrowIfNull(ex);
+        if (ex is not InvalidDataException || !ex.Data.Contains(TracksNotDecodedKey))
+        {
+            decoderMissing = false;
+            return false;
+        }
+
+        decoderMissing = ex.Data[TracksNotDecodedKey] is true;
+        return true;
+    }
+
+    private static InvalidDataException TracksNotDecoded(bool decoderMissing, string message, Exception? inner = null)
+    {
+        var ex = new InvalidDataException(message, inner);
+        ex.Data[TracksNotDecodedKey] = decoderMissing;
+        return ex;
+    }
+
+    private static byte[] DecompressAstBundle(
+        ReadOnlySpan<byte> bundle,
+        Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor,
+        byte version)
+    {
+        string prefix = $"AST v{version} animation tracks could not be decoded";
         if (bundle.Length < 64)
         {
-            return null;
+            throw TracksNotDecoded(decoderMissing: false, $"{prefix}: track bundle is {bundle.Length} bytes (need at least 64).");
         }
 
-        try
+        int decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
+        int chunkCount = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(36, 4));
+        int granularity = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(40, 4));
+        if (decompressedSize <= 0 || chunkCount <= 0 || granularity <= 0 ||
+            60 + ((long)chunkCount * 4) > bundle.Length ||
+            (long)(chunkCount - 1) * granularity >= decompressedSize ||
+            (long)chunkCount * granularity < decompressedSize)
         {
-            int decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
-            int chunkCount = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(36, 4));
-            int granularity = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(40, 4));
-            if (decompressedSize <= 0 || chunkCount <= 0 || granularity <= 0 || 60 + (chunkCount * 4) > bundle.Length)
+            throw TracksNotDecoded(
+                decoderMissing: false,
+                $"{prefix}: bad bundle header (size={decompressedSize}, chunks={chunkCount}, granularity={granularity}).");
+        }
+
+        int chunkBegin = 60 + (chunkCount * 4);
+        long expectedChunkCursor = chunkBegin;
+        for (int idx = 0; idx < chunkCount; idx++)
+        {
+            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(60 + (idx * 4), 4));
+            if (chunkSize < 0 || expectedChunkCursor + chunkSize > bundle.Length)
             {
-                return null;
+                throw TracksNotDecoded(decoderMissing: false, $"{prefix}: chunk {idx} is out of range.");
             }
 
-            byte[] output = new byte[decompressedSize];
-            int chunkBegin = 60 + (chunkCount * 4);
-            int decompOffset = 0;
-            Kraken? kraken = oodleDecompressor is null ? new Kraken() : null;
+            expectedChunkCursor += chunkSize;
+        }
 
-            for (int idx = 0; idx < chunkCount; idx++)
+        byte[] output = new byte[decompressedSize];
+        int decompOffset = 0;
+        Kraken? kraken = oodleDecompressor is null ? new Kraken() : null;
+
+        for (int idx = 0; idx < chunkCount; idx++)
+        {
+            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(60 + (idx * 4), 4));
+            int decompChunkSize = idx == chunkCount - 1 ? decompressedSize - decompOffset : granularity;
+            if (chunkSize < 0 || (long)chunkBegin + chunkSize > bundle.Length || decompChunkSize < 0 || (long)decompOffset + decompChunkSize > output.Length)
             {
-                int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(60 + (idx * 4), 4));
-                int decompChunkSize = idx == chunkCount - 1 ? decompressedSize - decompOffset : granularity;
-                if (chunkSize < 0 || chunkBegin + chunkSize > bundle.Length || decompChunkSize < 0 || decompOffset + decompChunkSize > output.Length)
-                {
-                    return null;
-                }
-
-                ReadOnlySpan<byte> comp = bundle.Slice(chunkBegin, chunkSize);
-                if (chunkSize == decompChunkSize)
-                {
-                    comp.CopyTo(output.AsSpan(decompOffset, decompChunkSize));
-                }
-                else if (oodleDecompressor is not null)
-                {
-                    byte[] raw = oodleDecompressor(comp.ToArray(), decompChunkSize);
-                    raw.AsSpan(0, decompChunkSize).CopyTo(output.AsSpan(decompOffset, decompChunkSize));
-                }
-                else
-                {
-                    ReadOnlyMemory<byte> raw = kraken!.Decompress(comp, decompChunkSize);
-                    raw.Span[..decompChunkSize].CopyTo(output.AsSpan(decompOffset, decompChunkSize));
-                }
-
-                decompOffset += decompChunkSize;
-                chunkBegin += chunkSize;
+                throw TracksNotDecoded(decoderMissing: false, $"{prefix}: chunk {idx} is out of range.");
             }
 
-            return output;
+            ReadOnlySpan<byte> comp = bundle.Slice(chunkBegin, chunkSize);
+            if (chunkSize == decompChunkSize)
+            {
+                comp.CopyTo(output.AsSpan(decompOffset, decompChunkSize));
+            }
+            else
+            {
+                byte[] raw;
+                try
+                {
+                    raw = oodleDecompressor is not null
+                        ? oodleDecompressor(comp.ToArray(), decompChunkSize)
+                        : kraken!.Decompress(comp, decompChunkSize).ToArray();
+                }
+                catch (Exception ex) when (ex is DecoderException or ArgumentException or IndexOutOfRangeException or InvalidDataException or InvalidOperationException or IOException or NotImplementedException or NotSupportedException)
+                {
+                    string hint = oodleDecompressor is null
+                        ? " The built-in Kraken decoder cannot decode Selkie/Leviathan chunks; pass an Oodle decompressor (AssetPipeline CLI: --ooz <ooz_worker.mjs>)."
+                        : string.Empty;
+                    throw TracksNotDecoded(oodleDecompressor is null, $"{prefix}: chunk {idx}: {ex.Message.TrimEnd('.')}.{hint}", ex);
+                }
+
+                if (raw.Length < decompChunkSize)
+                {
+                    throw TracksNotDecoded(decoderMissing: false, $"{prefix}: chunk {idx} decoded to {raw.Length} bytes, expected {decompChunkSize}.");
+                }
+
+                raw.AsSpan(0, decompChunkSize).CopyTo(output.AsSpan(decompOffset, decompChunkSize));
+            }
+
+            decompOffset += decompChunkSize;
+            chunkBegin += chunkSize;
         }
-        catch (Exception ex) when (ex is DecoderException or ArgumentException or IndexOutOfRangeException or InvalidDataException or NotImplementedException or NotSupportedException)
-        {
-            return null;
-        }
+
+        return output;
     }
 
     private static (byte[] Siblings, byte[] Children) BuildLcrsPointers(IReadOnlyList<AstBone> bones)

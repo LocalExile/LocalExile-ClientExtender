@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `115`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `127`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -57,6 +57,8 @@
 | [`PatchedPetMtxResult`](#patchedpetmtxresult) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`MaxwellDatPatcher`](#maxwelldatpatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Appends a brand-new Pet MTX row cleanly across `MtxTypes.datc64`, `MtxTypeGameSpecific.datc64`, and `Pet.datc64` (verified column offsets against 3.29.3d `schema.min.json` and stock tables). Never modifies or replaces any stock pet row. |
 | [`PoeHashing`](#poehashing) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Path of Exile 3.29 hashing functions verified against `Game.exe` and stock `.datc64` / `Bundles2`. |
+| [`VoiceLineSpec`](#voicelinespec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A new voice line for an existing NPC, declared in a `.datpatch.json` `voiceLines` list. It becomes one `NPCTextAudio` row whose content-row-map key is `Id`; the server plays it with `InstanceNpcs.TextAudio` (0x01c7) using that row index. |
+| [`VoiceLineExpander`](#voicelineexpander) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Expands `VoiceLines` into `NPCTextAudio` appends cloned from a stock line of the same NPC. |
 | [`PoeDdsFormat`](#poeddsformat) | `enum` | `LocalExile.Client.AssetPipeline.Dds` | Supported DDS pixel formats for Path of Exile 3.29.3d textures (verified against stock `Bundles2` textures). |
 | [`DdsOutput`](#ddsoutput) | `record` | `LocalExile.Client.AssetPipeline.Dds` | — |
 | [`DdsValidationInfo`](#ddsvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Dds` | — |
@@ -104,12 +106,21 @@
 | [`PoeFmtMesh`](#poefmtmesh) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`FmtValidationInfo`](#fmtvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeFmtWriter`](#poefmtwriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads, writes, inspects, and round-trip validates Path of Exile 3.29.3d static mesh `.fmt` (version 9 `DOLm` lver=4, 24-byte vertices with flags `0x0238`) and matching `.fmt.header` files, verified byte-for-byte against stock 3.29.3d `.fmt` and `.fmt.header` assets. |
+| [`PoeGlbRoundTripReport`](#poeglbroundtripreport) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Result of one stock → glb → PoE round trip. `Status` is PASS, FAIL or SKIP. |
+| [`PoeGlbRoundTrip`](#poeglbroundtrip) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Checks that `PoeToGlbExporter` and the glb importers (`GlbToSmdConverter`, `GlbToFmtConverter`) are inverses on a real asset: the stock mesh is exported to glb and converted back, then compared corner by corner (positions, normals, UVs, skin weights by bone name), bone by bone (parent and local bind matrix) and key by key (time in seconds and value). A second export/import of the converted asset must then reproduce the same `.smd`/`.fmt`/`.ast` bytes. |
+| [`PoeGlbSource`](#poeglbsource) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`PoeGlbSourceLoader`](#poeglbsourceloader) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Loads a stock or LECE-built PoE mesh (`.fmt`, `.smd`, or the `.sm` that names an `.smd`), its optional `.ast` skeleton, and the colour texture of each material, for `PoeToGlbExporter`. Virtual paths (`Art/...`) are resolved against `root`, the folder that contains `Art`. |
+| [`PoeGlbSourceLoader.SmInfo`](#poeglbsourceloadersminfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeVertex`](#poevertex) | `record struct` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeShapeRange`](#poeshaperange) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeBounds`](#poebounds) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`SmdValidationInfo`](#smdvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeSmdMesh`](#poesmdmesh) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeSmdWriter`](#poesmdwriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads, writes, inspects, and round-trip verifies Path of Exile 3.29.3d `.smd` (version 3 `DOLm` lver=4, 32-byte 4-bone skinned vertices) and matching `.smd.header` files, verified byte-for-byte against stock 3.29.3d `.smd[.header]` assets. |
+| [`PoeGlbShape`](#poeglbshape) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | A shape (index range) of a PoE mesh with the material it is drawn with. |
+| [`PoeGlbMeshInput`](#poeglbmeshinput) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | A PoE mesh in PoE axes, ready for glTF export. `Bones`/`Weights` hold four PoE bone indices and byte weights per vertex (null for static meshes). |
+| [`PoeGlbExportResult`](#poeglbexportresult) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`PoeToGlbExporter`](#poetoglbexporter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Writes a PoE mesh (+ optional `.ast` skeleton and clips) as a glTF 2.0 binary. This is the inverse of `GlbToSmdConverter`/`GlbToFmtConverter`/`GlbToAstConverter`: positions use glTF = (poe.Y, -poe.Z, -poe.X), glTF node i is PoE bone i (so `JOINTS_0` equals the PoE bone index), and one primitive + material is emitted per shape, named after the shape without its `Shape` suffix so that re-importing reproduces the shape names. |
 | [`SpriteSheetEntry`](#spritesheetentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single sprite definition row in Path of Exile 3.29's `art/uiimages1.txt`: `"<Name>" "<TexturePath>" <X1> <Y1> <X2> <Y2>`. |
 | [`ModSpriteSheetPatch`](#modspritesheetpatch) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative sprite sheet additions contributed by a single mod. |
 | [`SpriteSheetConflict`](#spritesheetconflict) | `record` | `LocalExile.Client.AssetPipeline.Text` | A duplicate sprite name collision detected across mods or against stock `art/uiimages1.txt`. |
@@ -122,12 +133,13 @@
 | [`TextAssetPatcher`](#textassetpatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance. |
 | [`VfxValidationResult`](#vfxvalidationresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Validation report for a Path of Exile 3.29 VFX asset (`.pet`, `.epk`, or `.trl`). |
 | [`PetEmitterBlock`](#petemitterblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file. |
-| [`PetDocument`](#petdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.pet` particle system definition. |
+| [`PetDocument`](#petdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.pet` particle system definition: an optional `version N` line (`Version`, 0 when the file has none), the emitter count line, the emitter blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept in `GpuJson`. |
 | [`EpkRenderPass`](#epkrenderpass) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a single render pass inside a Path of Exile 3.29 `.epk` effect pack JSON payload. |
-| [`EpkDocument`](#epkdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.epk` effect pack definition. |
+| [`EpkStatement`](#epkstatement) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one statement line of a Path of Exile 3.29 `.epk` effect pack, such as `AttachedObject "<root>" "Metadata/.../x.ao"` or `ParticleEffect "grp_*" "Metadata/.../x.pet"`. `Arguments` is the rest of the line as written (quotes kept). A statement continued on following lines (lines that start with a quote) is read as one statement and written back on one line. |
+| [`EpkDocument`](#epkdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.epk` effect pack definition: statement lines and an optional `RenderPasses` JSON block. |
 | [`TrlTrailBlock`](#trltrailblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one trail block inside a Path of Exile 3.29 `.trl` ribbon/trail definition. |
-| [`TrlDocument`](#trldocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.trl` trail effect definition. |
-| [`VfxAssetParser`](#vfxassetparser) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect pack render passes), and `.trl` (ribbon trails). All three formats belong to PoE 3.29's strict UTF-16LE BOM (`FF FE`) + CRLF text family. |
+| [`TrlDocument`](#trldocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.trl` trail effect definition: the trail count line, an optional `version N` line (`Version`, 0 when the file has none), the trail blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept in `GpuJson`. |
+| [`VfxAssetParser`](#vfxassetparser) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect packs), and `.trl` (ribbon trails). The game's files are UTF-16LE with a BOM (`FF FE`). The writer uses CRLF; the reader also accepts bare LF, which the game's own files use in their JSON blocks and sometimes throughout. |
 
 ## Namespace `LocalExile.Client.AssetPipeline`
 
@@ -630,7 +642,7 @@ public sealed class Dat64SchemaRegistry
 
 | Property | Summary |
 |---|---|
-| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 31 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
+| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 35 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
 | `public static IReadOnlySet<string> ClosedRegistryTables { get; }` | Closed tables that MUST NEVER accept appended rows in 3.29.3d (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows). |
 | `public static IReadOnlyList<int> DeadStatSlots { get; }` | The 30 live-verified dead `Stats.datc64` stock rows (`old_do_not_use_*` / `currently_unused_*`) with zero references in `Mods.sql`, `LocalExile`, and `Game.exe`'s virtual stat graph. Row `464` (`dummy_stat_display_nothing`, 375 stock refs) is strictly excluded. |
 | `public static IReadOnlySet<int> DeadStatSlotSet { get; }` | — |
@@ -885,6 +897,7 @@ public sealed record DatPatchDocument
 | `public IReadOnlyDictionary<string, DatTablePatch> Tables { get; init; }` | Per-table patch operations keyed by `.datc64` table name (e.g. `BaseItemTypes`, `CurrencyItems`, `Mods`). |
 | `public IReadOnlyList<DeadStatAllocationSpec> AllocateDeadStat { get; init; }` | Custom tooltip stat allocations carved out of the 30 live-verified dead `Stats.datc64` stock rows (keeping stock `Stats[row].Id` intact for `LocalExile`'s `Stat.Checksum` and emitting Route A `Metadata/StatDescriptions/<mod>_custom_stats.txt` overlays). |
 | `public IReadOnlyList<MultiStatDescriptionSpec> StatDescriptions { get; init; }` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` blocks (e.g. `\t2 <stat1> <stat2>` min/max damage ranges) referencing allocated dead stats via `$ref:Stats:<key>` or stock `Stats.Id` names. |
+| `public IReadOnlyList<VoiceLineSpec> VoiceLines { get; init; }` | New NPC voice lines, expanded at merge time into `NPCTextAudio` append entries (see `VoiceLineSpec`). |
 
 **Methods:**
 
@@ -1276,7 +1289,7 @@ public static class DatPatchMerger
 | `public static DatPatchMergeResult Merge(IDat64Source source, IReadOnlyList<DatPatchDocument> patches, Dat64SchemaRegistry? schemaRegistry = null, string? outputDirectory = null)` | Merges an ordered/unordered set of `DatPatchDocument` patches against stock `.datc64` tables and optionally writes the `Client/Mods/.merged-cache/` output directory layout. |
 | `public static byte[] BuildStatDescriptionsOverlayBytes(IReadOnlyList<(string StockId, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes mapping single-stat display templates onto stock dead-slot `Stats[row].Id` identifiers. |
 | `public static byte[] BuildMultiStatDescriptionsOverlayBytes(IReadOnlyList<(IReadOnlyList<string> StatIds, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes supporting both single-stat (`\t1 <stat>`) and multi-stat (`\t2 <stat1> <stat2>`) min/max range templates. |
-| `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row shares a non-empty variable-section offset on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`). |
+| `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row shares a non-empty variable-section offset on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`), and that no appended row shares any other array (`string[]`, `i32[]`, ...) with another row (a shared `WorldAreas.LoadingScreens` crashes 3.29.3d on area entry). |
 
 ---
 
@@ -1510,6 +1523,49 @@ public static class PoeHashing
 | `public static uint MurmurHash2(ReadOnlySpan<byte> data, uint seed = 0)` | 32-bit MurmurHash2 over raw bytes. |
 | `public static ulong MurmurHash64A(ReadOnlySpan<byte> data, ulong seed = BundleIndexSeed)` | MurmurHash64A used by PoE 3.29 `Bundles2/_.index.bin` file path hashing (seed `0x1337b33f`). |
 | `public static ulong HashBundlePath(string virtualPath)` | Computes the `Bundles2/_.index.bin` path hash (lowercase forward-slash path, UTF-8). |
+
+---
+
+### `VoiceLineSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/VoiceLines.cs`
+
+A new voice line for an existing NPC, declared in a `.datpatch.json` `voiceLines` list. It becomes one `NPCTextAudio` row whose content-row-map key is `Id`; the server plays it with `InstanceNpcs.TextAudio` (0x01c7) using that row index.
+
+```csharp
+public sealed record VoiceLineSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Id { get; init; }` | New unique `NPCTextAudio.Id`; also the append entry key (`$ref:NPCTextAudio:<Id>`). |
+| `public string Npc { get; init; }` | Stock `NPCs.Id` of the speaker, e.g. `Metadata/NPC/Act1/Nessa`. |
+| `public string File { get; init; }` | Virtual path of the mod's `.ogg`, e.g. `Audio/Dialogue/NPC/Nessa/Mods/my-mod/Greeting.ogg`. |
+| `public string Text { get; init; }` | Chat text shown with the line (empty for none). |
+
+---
+
+### `VoiceLineExpander`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/VoiceLines.cs`
+
+Expands `VoiceLines` into `NPCTextAudio` appends cloned from a stock line of the same NPC.
+
+> The client plays dialogue files through the FMOD event chosen from the file's folder (game function at 0x1429C5A20 in 3.29.3d), and mods cannot add events. A file therefore only plays if the NPC already has a stock line whose file maps to the same event; that stock line is also the clone template (portrait, flags, timings). Only stock NPCs and stock lines are considered.
+
+```csharp
+public static class VoiceLineExpander
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static DatPatchDocument Expand(DatPatchDocument doc, IDat64Source source, Dat64SchemaRegistry registry)` | Returns `doc` with its voice lines turned into `NPCTextAudio` append entries. |
+| `public static string? ShapeProblem(VoiceLineSpec? line)` | What is wrong with a voice line without looking at stock data (null entry, missing `id`/`npc`/`file`, not an `.ogg`, not a plain relative path under `Audio/Dialogue/`), or `null`. Used by the merge, Waypoint package validation, and `nativemods validate` (`DAT032`). |
+| `public static string? DialogueEventKey(string? path)` | Folder key of the FMOD event the client uses for a dialogue file, or `null` outside `Audio/Dialogue/`. `Audio/Dialogue/NPC/<Name>/…` and `Audio/Dialogue/Character/<Name>/…` share one event per name; any other folder (including `NPC/BetrayalLeague`, which the client special-cases) is compared whole, which is stricter. |
 
 ---
 
@@ -2501,8 +2557,9 @@ public static class PoeAstWriter
 | `public static byte[] BuildAmd(IReadOnlyList<SpinFloatClipSpec>? clips = null)` | Builds a matching `.amd` version 5 animation metadata file (BOM-less UTF-16LE CRLF, matching stock `rig.amd`). |
 | `public static byte[] BuildAmd(IReadOnlyList<AstAnimationClip> clips)` | Builds a matching `.amd` version 5 animation metadata file (BOM-less UTF-16LE CRLF) from multi-bone `AstAnimationClip` definitions. |
 | `public static AstValidationInfo ValidateV7(ReadOnlySpan<byte> astBytes)` | Round-trip parses and validates a version 7 `.ast` file against `Game.exe`'s exact byte consumption rules. |
-| `public static AstSkeleton Read(ReadOnlySpan<byte> astBytes, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | Full binary reader for PoE 3.29.3d `.ast` skeletons. Supports v7 (inline uncompressed tracks, exact round-trip) as well as stock v8..v12 (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor). |
+| `public static AstSkeleton Read(ReadOnlySpan<byte> astBytes, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null, bool skipTracks = false)` | Full binary reader for PoE 3.29.3d `.ast` skeletons. Supports v7 (inline uncompressed tracks, exact round-trip) as well as stock v8..v12 (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor). When v8+ tracks exist but cannot be decoded (e.g. Leviathan chunks without `oodleDecompressor`), throws `InvalidDataException` instead of returning clips without tracks. Pass `skipTracks` to skip decompressing v8+ track bundles and read only bones and animation headers (v7 tracks are inline and always read). |
 | `public static AstValidationInfo Inspect(ReadOnlySpan<byte> astBytes)` | Inspects any PoE 3.29.3d `.ast` file (v7..v12) and returns summary metadata. |
+| `public static bool IsTracksNotDecoded(Exception ex, out bool decoderMissing)` | True when `ex` says the v8+ animation track bundle could not be decompressed; `decoderMissing` is true when only the built-in Kraken decoder was tried, so an Oodle decompressor may succeed. (`InvalidDataException` is sealed, so the marker lives in Data.) |
 
 ---
 
@@ -2584,6 +2641,12 @@ public sealed record PoeFmtMesh(byte Version, ushort LodVersion, uint Flags, Poe
 | `IReadOnlyList<PoeFmtShape> Shapes` | — |
 | `IReadOnlyList<PoeFmtAttachment> Attachments` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int LodCount { get; init; }` | — |
+
 ---
 
 ### `FmtValidationInfo`
@@ -2635,9 +2698,138 @@ public static class PoeFmtWriter
 |---|---|
 | `public static (byte[] FmtBytes, byte[] HeaderBytes) Write(IReadOnlyList<PoeFmtVertex> vertices, IReadOnlyList<uint> indices, IReadOnlyList<PoeFmtShape> shapes, PoeBounds? bounds = null, IReadOnlyList<PoeFmtAttachment>? attachments = null)` | — |
 | `public static PoeBounds ComputeBounds(ReadOnlySpan<PoeFmtVertex> vertices)` | — |
-| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes. Reads LOD 0 vertices/indices, shape/material submeshes, optional attachment entries, and bounding box. |
+| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes. Reads the vertices/indices of level `lod` (0 = full detail), shape/material submeshes, optional attachment entries, and bounding box; `LodCount` reports how many levels the file has. |
 | `public static FmtValidationInfo Inspect(ReadOnlySpan<byte> fmtBytes)` | Inspects any PoE 3.29.3d `.fmt` file (both v9 `DOLm` and legacy v6-v8 static meshes). |
 | `public static FmtValidationInfo Validate(ReadOnlySpan<byte> fmtBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and cross-checks a `.fmt` + `.fmt.header` pair against PoE 3.29.3d invariants. |
+
+---
+
+### `PoeGlbRoundTripReport`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbRoundTrip.cs`
+
+Result of one stock → glb → PoE round trip. `Status` is PASS, FAIL or SKIP.
+
+```csharp
+public sealed record PoeGlbRoundTripReport(string File, string Status, string Detail, int Vertices = 0, int Triangles = 0, int Bones = 0, int Clips = 0, float MaxPositionError = 0f, float MaxNormalAngleDegrees = 0f, float MaxWeightError = 0f, float MaxBindError = 0f, float MaxKeyError = 0f, bool Stable = false, float MaxUvError = 0f, float MaxKeyRotationDegrees = 0f, float MaxRestPoseError = 0f, string Warnings = "")
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string File` | — |
+| `string Status` | — |
+| `string Detail` | — |
+| `int Vertices = 0` | — |
+| `int Triangles = 0` | — |
+| `int Bones = 0` | — |
+| `int Clips = 0` | — |
+| `float MaxPositionError = 0f` | — |
+| `float MaxNormalAngleDegrees = 0f` | — |
+| `float MaxWeightError = 0f` | — |
+| `float MaxBindError = 0f` | — |
+| `float MaxKeyError = 0f` | — |
+| `bool Stable = false` | — |
+| `float MaxUvError = 0f` | — |
+| `float MaxKeyRotationDegrees = 0f` | — |
+| `float MaxRestPoseError = 0f` | — |
+| `string Warnings = ""` | — |
+
+---
+
+### `PoeGlbRoundTrip`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbRoundTrip.cs`
+
+Checks that `PoeToGlbExporter` and the glb importers (`GlbToSmdConverter`, `GlbToFmtConverter`) are inverses on a real asset: the stock mesh is exported to glb and converted back, then compared corner by corner (positions, normals, UVs, skin weights by bone name), bone by bone (parent and local bind matrix) and key by key (time in seconds and value). A second export/import of the converted asset must then reproduce the same `.smd`/`.fmt`/`.ast` bytes.
+
+```csharp
+public static class PoeGlbRoundTrip
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const float PositionTolerance = 1e - 5f` | — |
+| `public const float UvTolerance = 1e - 5f` | — |
+| `public const float NormalAngleToleranceDegrees = 2f` | — |
+| `public const float WeightTolerance = 2f / 255f` | — |
+| `public const float BindTolerance = 1e - 3f` | — |
+| `public const float KeyTolerance = 1e - 3f` | — |
+| `public const float KeyRotationToleranceDegrees = 0.05f` | — |
+| `public const float RestPoseTolerance = 1e - 3f` | — |
+| `public const float StableFloatTolerance = 1e - 4f` | — |
+| `public const string NeedsOozPrefix = "rig.ast tracks need an Oodle decoder (--ooz): "` | Detail prefix of SKIP reports whose rig.ast tracks could not be decoded (no Oodle decoder given). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyList<PoeGlbRoundTripReport> CheckCorpus(string corpusDirectory, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | Round-trips every `.smd` and `.fmt` under `corpusDirectory`. |
+| `public static PoeGlbRoundTripReport CheckFile(string file, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | Round-trips one `.smd` (with the sibling `rig.ast` when present) or `.fmt`. |
+| `public static float RotationAngleDegrees(Quaternion a, Quaternion b)` | Angle of the rotation taking `a` to `b` (q and -q are the same rotation). |
+| `public static float RestPoseError(GlbScene scene)` | The skin's rest pose as a viewer sees it: for each joint, the world matrix built from the node translation/rotation/scale chain times its inverse bind matrix must be the identity. |
+
+---
+
+### `PoeGlbSource`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbSourceLoader.cs`
+
+```csharp
+public sealed record PoeGlbSource(PoeGlbMeshInput Mesh, AstSkeleton? Skeleton, IReadOnlyDictionary<string, byte[]> BaseColorPngByMaterial, int LodCount, int Lod, IReadOnlyList<string> Notices, IReadOnlySet<string>? AlphaMaskMaterials = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `PoeGlbMeshInput Mesh` | — |
+| `AstSkeleton? Skeleton` | — |
+| `IReadOnlyDictionary<string, byte[]> BaseColorPngByMaterial` | — |
+| `int LodCount` | — |
+| `int Lod` | — |
+| `IReadOnlyList<string> Notices` | — |
+| `IReadOnlySet<string>? AlphaMaskMaterials = null` | — |
+
+---
+
+### `PoeGlbSourceLoader`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbSourceLoader.cs`
+
+Loads a stock or LECE-built PoE mesh (`.fmt`, `.smd`, or the `.sm` that names an `.smd`), its optional `.ast` skeleton, and the colour texture of each material, for `PoeToGlbExporter`. Virtual paths (`Art/...`) are resolved against `root`, the folder that contains `Art`.
+
+```csharp
+public static class PoeGlbSourceLoader
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static PoeGlbSource Load(string inputPath, string? astPath = null, string? smPath = null, string? root = null, int lod = 0, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | — |
+| `public static string GuessRoot(string path)` | The folder containing the `Art` folder of `path`, or its own folder. |
+| `public static SmInfo ReadSm(byte[] data)` | — |
+
+---
+
+### `PoeGlbSourceLoader.SmInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbSourceLoader.cs`
+
+```csharp
+public sealed record SmInfo(string? SmdPath, IReadOnlyList<(string Path, int ShapeCount)> Materials)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string? SmdPath` | — |
+| `IReadOnlyList<(string Path, int ShapeCount)> Materials` | — |
 
 ---
 
@@ -2754,6 +2946,12 @@ public sealed record PoeSmdMesh(byte Version, ushort LodVersion, uint Flags, Poe
 | `IReadOnlyList<uint> Indices` | — |
 | `IReadOnlyList<PoeShapeRange> Shapes` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int LodCount { get; init; }` | — |
+
 ---
 
 ### `PoeSmdWriter`
@@ -2772,9 +2970,100 @@ public static class PoeSmdWriter
 |---|---|
 | `public static (byte W0, byte W1, byte W2, byte W3) NormalizeWeights(float w0, float w1, float w2, float w3)` | Quantizes 4 floating-point bone weights to normalized `byte` weights summing to exactly 255 using largest-remainder rounding. Falls back to `(255, 0, 0, 0)` if all weights are zero or negative. |
 | `public static (byte[] SmdBytes, byte[] HeaderBytes) Write(IReadOnlyList<PoeVertex> vertices, IReadOnlyList<uint> indices, IReadOnlyList<PoeShapeRange> shapes, PoeBounds? bounds = null)` | — |
-| `public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes)` | Full binary reader for PoE 3.29.3d version 3 `DOLm` `.smd` skinned meshes (supports lver 2/3/4, multi-LOD, flags `0x3C`/`0x23C` and extended vertex attributes, and 4-bone weights). |
+| `public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 3 `DOLm` `.smd` skinned meshes (supports lver 2/3/4, multi-LOD, flags `0x3C`/`0x23C` and extended vertex attributes, and 4-bone weights). Returns the geometry of level `lod` (0 = full detail); `LodCount` reports how many levels the file has. |
 | `public static SmdValidationInfo Inspect(ReadOnlySpan<byte> smdBytes)` | Inspects any PoE 3.29.3d `.smd` file (v3 `DOLm` as well as legacy v1/v2 headers). |
 | `public static SmdValidationInfo Validate(ReadOnlySpan<byte> smdBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and verifies a `.smd` + `.smd.header` pair. |
+
+---
+
+### `PoeGlbShape`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+A shape (index range) of a PoE mesh with the material it is drawn with.
+
+```csharp
+public sealed record PoeGlbShape(string Name, string? MaterialPath, uint FirstIndex, uint IndexCount)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `string? MaterialPath` | — |
+| `uint FirstIndex` | — |
+| `uint IndexCount` | — |
+
+---
+
+### `PoeGlbMeshInput`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+A PoE mesh in PoE axes, ready for glTF export. `Bones`/`Weights` hold four PoE bone indices and byte weights per vertex (null for static meshes).
+
+```csharp
+public sealed record PoeGlbMeshInput(IReadOnlyList<Vector3> Positions, IReadOnlyList<Vector3> Normals, IReadOnlyList<Vector2> Uvs, IReadOnlyList<uint> Indices, IReadOnlyList<PoeGlbShape> Shapes, IReadOnlyList<(byte B0, byte B1, byte B2, byte B3)>? Bones = null, IReadOnlyList<(byte W0, byte W1, byte W2, byte W3)>? Weights = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<Vector3> Positions` | — |
+| `IReadOnlyList<Vector3> Normals` | — |
+| `IReadOnlyList<Vector2> Uvs` | — |
+| `IReadOnlyList<uint> Indices` | — |
+| `IReadOnlyList<PoeGlbShape> Shapes` | — |
+| `IReadOnlyList<(byte B0, byte B1, byte B2, byte B3)>? Bones = null` | — |
+| `IReadOnlyList<(byte W0, byte W1, byte W2, byte W3)>? Weights = null` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static PoeGlbMeshInput FromSmd(PoeSmdMesh smd, IReadOnlyList<string?> shapeMaterialPaths)` | — |
+| `public static PoeGlbMeshInput FromFmt(PoeFmtMesh fmt)` | — |
+
+---
+
+### `PoeGlbExportResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+```csharp
+public sealed record PoeGlbExportResult(byte[] Glb, IReadOnlyList<string> Notices)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte[] Glb` | — |
+| `IReadOnlyList<string> Notices` | — |
+
+---
+
+### `PoeToGlbExporter`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+Writes a PoE mesh (+ optional `.ast` skeleton and clips) as a glTF 2.0 binary. This is the inverse of `GlbToSmdConverter`/`GlbToFmtConverter`/`GlbToAstConverter`: positions use glTF = (poe.Y, -poe.Z, -poe.X), glTF node i is PoE bone i (so `JOINTS_0` equals the PoE bone index), and one primitive + material is emitted per shape, named after the shape without its `Shape` suffix so that re-importing reproduces the shape names.
+
+```csharp
+public static class PoeToGlbExporter
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static Vector3 PoeToGltfAxes(Vector3 p)` | — |
+| `public static Matrix4x4 ConvertMatrixPoeToGltf(Matrix4x4 poe)` | — |
+| `public static Quaternion ConvertQuaternionPoeToGltf(Quaternion q)` | — |
+| `public static Vector3 ConvertScalePoeToGltf(Vector3 s)` | — |
+| `public static PoeGlbExportResult Export(PoeGlbMeshInput mesh, AstSkeleton? skeleton = null, IReadOnlyDictionary<string, byte[]>? baseColorPngByMaterial = null, IReadOnlySet<string>? alphaMaskMaterials = null)` | — |
 
 ---
 
@@ -3042,6 +3331,12 @@ public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyL
 | `IReadOnlyList<string> Warnings` | — |
 | `IReadOnlyList<string> ReferencedMaterials` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<string> ReferencedFiles { get; init; }` | Quoted file paths referenced by `.epk` statements (`.ao`, `.pet`, `.trl`, ...); empty for `.pet` and `.trl`. |
+
 ---
 
 ### `PetEmitterBlock`
@@ -3068,7 +3363,7 @@ public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IR
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Represents a parsed Path of Exile 3.29 `.pet` particle system definition.
+Represents a parsed Path of Exile 3.29 `.pet` particle system definition: an optional `version N` line (`Version`, 0 when the file has none), the emitter count line, the emitter blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept in `GpuJson`.
 
 ```csharp
 public sealed record PetDocument(int Version, IReadOnlyList<PetEmitterBlock> Emitters)
@@ -3080,6 +3375,12 @@ public sealed record PetDocument(int Version, IReadOnlyList<PetEmitterBlock> Emi
 |---|---|
 | `int Version` | — |
 | `IReadOnlyList<PetEmitterBlock> Emitters` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? GpuJson { get; init; }` | The trailing JSON object (`{"gpu_emitters": [...]}`), or `null` when the file has none. The writer checks that it is a JSON object with at least one member. |
 
 ---
 
@@ -3104,11 +3405,30 @@ public sealed record EpkRenderPass(bool IsMain, string Type, string Filename, IR
 
 ---
 
+### `EpkStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents one statement line of a Path of Exile 3.29 `.epk` effect pack, such as `AttachedObject "<root>" "Metadata/.../x.ao"` or `ParticleEffect "grp_*" "Metadata/.../x.pet"`. `Arguments` is the rest of the line as written (quotes kept). A statement continued on following lines (lines that start with a quote) is read as one statement and written back on one line.
+
+```csharp
+public sealed record EpkStatement(string Keyword, string Arguments)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Keyword` | — |
+| `string Arguments` | — |
+
+---
+
 ### `EpkDocument`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Represents a parsed Path of Exile 3.29 `.epk` effect pack definition.
+Represents a parsed Path of Exile 3.29 `.epk` effect pack definition: statement lines and an optional `RenderPasses` JSON block.
 
 ```csharp
 public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPass> Passes)
@@ -3120,6 +3440,12 @@ public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPa
 |---|---|
 | `string HeaderKeyword` | — |
 | `IReadOnlyList<EpkRenderPass> Passes` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<EpkStatement> Statements { get; init; }` | The statement lines, in file order. `HeaderKeyword` is `RenderPasses` when the file has a render pass block and empty otherwise. |
 
 ---
 
@@ -3146,7 +3472,7 @@ public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePa
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Represents a parsed Path of Exile 3.29 `.trl` trail effect definition.
+Represents a parsed Path of Exile 3.29 `.trl` trail effect definition: the trail count line, an optional `version N` line (`Version`, 0 when the file has none), the trail blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept in `GpuJson`.
 
 ```csharp
 public sealed record TrlDocument(int Version, IReadOnlyList<TrlTrailBlock> Trails)
@@ -3159,13 +3485,19 @@ public sealed record TrlDocument(int Version, IReadOnlyList<TrlTrailBlock> Trail
 | `int Version` | — |
 | `IReadOnlyList<TrlTrailBlock> Trails` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? GpuJson { get; init; }` | The trailing JSON object, or `null` when the file has none. |
+
 ---
 
 ### `VfxAssetParser`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
 
-Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect pack render passes), and `.trl` (ribbon trails). All three formats belong to PoE 3.29's strict UTF-16LE BOM (`FF FE`) + CRLF text family.
+Pure-C# parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29.3d VFX assets: `.pet` (particle emitters), `.epk` (effect packs), and `.trl` (ribbon trails). The game's files are UTF-16LE with a BOM (`FF FE`). The writer uses CRLF; the reader also accepts bare LF, which the game's own files use in their JSON blocks and sometimes throughout.
 
 ```csharp
 public static class VfxAssetParser
@@ -3177,15 +3509,15 @@ public static class VfxAssetParser
 |---|---|
 | `public static PetDocument ParsePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.pet` particle system file from raw bytes. |
 | `public static PetDocument ParsePetText(string text)` | Parses a `.pet` particle system document from decoded text. |
-| `public static VfxValidationResult ValidatePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.pet` bytes (UTF-16LE BOM+CRLF, version, balanced blocks, emitters, material paths). |
+| `public static VfxValidationResult ValidatePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.pet` bytes (UTF-16LE BOM, version line, emitter count, blocks, emitter types, material paths). |
 | `public static byte[] WritePet(PetDocument doc)` | Serializes a `PetDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
 | `public static EpkDocument ParseEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.epk` effect pack file from raw bytes. |
-| `public static EpkDocument ParseEpkText(string text)` | Parses a `.epk` effect pack document from decoded text. |
-| `public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.epk` bytes (UTF-16LE BOM+CRLF, header keyword, JSON passes, material paths). |
-| `public static byte[] WriteEpk(EpkDocument doc)` | Serializes an `EpkDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
+| `public static EpkDocument ParseEpkText(string text)` | Parses a `.epk` effect pack document from decoded text: statement lines (keyword, then its arguments; a line starting with a quote continues the previous statement) and an optional `RenderPasses` line followed by a JSON object. |
+| `public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.epk` bytes (UTF-16LE BOM, statements, RenderPasses JSON, referenced paths). |
+| `public static byte[] WriteEpk(EpkDocument doc)` | Serializes an `EpkDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes: the `RenderPasses` block (when `HeaderKeyword` is set or there are passes; the game's files always have it first), then the statement lines. An empty document is written as an empty file. |
 | `public static TrlDocument ParseTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.trl` trail effect file from raw bytes. |
 | `public static TrlDocument ParseTrlText(string text)` | Parses a `.trl` trail effect document from decoded text. |
-| `public static VfxValidationResult ValidateTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.trl` bytes (UTF-16LE BOM+CRLF, count/version header, balanced blocks, material paths). |
+| `public static VfxValidationResult ValidateTrl(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.trl` bytes (UTF-16LE BOM, count/version header, blocks, material paths). |
 | `public static byte[] WriteTrl(TrlDocument doc)` | Serializes a `TrlDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
 | `public static VfxValidationResult ValidateFile(string path, bool requireStrictEncoding = true)` | Validates a `.pet`, `.epk`, or `.trl` file by extension. |
 

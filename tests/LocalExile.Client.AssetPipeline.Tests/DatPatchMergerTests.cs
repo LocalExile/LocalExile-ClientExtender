@@ -13,9 +13,9 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 31 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0)
-        // must be present in the bundled schema with zero compiled enum caps.
-        Assert.Equal(31, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        // All 35 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + WorldAreas, Maps, AtlasNode + NPCTextAudio) must be present in the bundled schema with zero compiled enum caps.
+        Assert.Equal(35, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
             Assert.True(schema.TryGetTable(tableName, out Dat64TableSchema? tbl), $"Missing schema for appendable table '{tableName}'.");
@@ -37,7 +37,6 @@ public sealed class DatPatchMergerTests
         // Closed/unsafe/PoE2-only tables MUST NEVER be appendable
         Assert.DoesNotContain("Stats", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("ItemClasses", Dat64SchemaRegistry.AppendableRegistryTables);
-        Assert.DoesNotContain("WorldAreas", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("CraftableModTypes", Dat64SchemaRegistry.AppendableRegistryTables);
 
         // Verified 3.29.3d exact strides
@@ -56,6 +55,8 @@ public sealed class DatPatchMergerTests
         Assert.Equal(105, schema.GetRequiredTable("Stats").RowStride);
         Assert.Equal(153, schema.GetRequiredTable("ItemClasses").RowStride);
         Assert.Equal(662, schema.GetRequiredTable("WorldAreas").RowStride);
+        Assert.Equal(143, schema.GetRequiredTable("Maps").RowStride);
+        Assert.Equal(261, schema.GetRequiredTable("AtlasNode").RowStride);
         Assert.Equal(64, schema.GetRequiredTable("Words").RowStride);
 
         // 30 dead stat slots, never containing row 464 (dummy_stat_display_nothing)

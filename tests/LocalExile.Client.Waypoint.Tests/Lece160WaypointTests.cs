@@ -563,6 +563,219 @@ public sealed class Lece160WaypointTests
     }
 
     [Fact]
+    public void WaypointModInstaller_ExpandsVoiceLinesFromTwoModsIntoMergedCache()
+    {
+        string tempRoot = CreateTempDir("voice-waypoint");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string stockDir = Path.Combine(localExileRoot, "Client", "Data");
+        try
+        {
+            Directory.CreateDirectory(stockDir);
+            Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+            File.WriteAllBytes(Path.Combine(stockDir, "NPCs.datc64"), BuildStringTable(schema.GetRequiredTable("NPCs"), "Metadata/NPC/Act1/Nessa"));
+            File.WriteAllBytes(Path.Combine(stockDir, "NPCTextAudio.datc64"), BuildNessaLine());
+
+            var installer = new WaypointModInstaller();
+            foreach (string id in new[] { "voice-a", "voice-b" })
+            {
+                string pkgDir = Path.Combine(tempRoot, id);
+                Directory.CreateDirectory(Path.Combine(pkgDir, "client", "patches"));
+                File.WriteAllText(Path.Combine(pkgDir, "mod.json"), $$"""
+                {
+                  "id": "{{id}}", "name": "{{id}}", "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"], "kind": "feature", "assembly": "{{id}}.dll",
+                  "nativeClient": { "required": true, "sdkVersionRange": ">=1.0.0 <2.0.0", "supportedBuilds": ["3.29.3d"],
+                    "payloadDir": "client", "datPatches": [ "patches/voice.datpatch.json" ] }
+                }
+                """);
+                File.WriteAllText(Path.Combine(pkgDir, "client", "patches", "voice.datpatch.json"), $$"""
+                { "schemaVersion": 1, "modId": "{{id}}",
+                  "voiceLines": [ { "id": "{{id}}_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/{{id}}/Hi.ogg" } ] }
+                """);
+
+                var res = installer.Install(pkgDir, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+                Assert.True(res.Succeeded, res.FailureReason);
+            }
+
+            string cache = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache");
+            Dat64Table merged = Dat64Table.Parse(File.ReadAllBytes(Path.Combine(cache, "Data", "NPCTextAudio.datc64")));
+            Assert.Equal(3, merged.RowCount);
+            Assert.Equal(
+                ["Audio/Dialogue/NPC/Nessa/Mods/voice-a/Hi.ogg", "Audio/Dialogue/NPC/Nessa/Mods/voice-b/Hi.ogg"],
+                new[] { merged.ReadString(1, 32), merged.ReadString(2, 32) }.Order(StringComparer.Ordinal));
+            string rowMap = File.ReadAllText(Path.Combine(cache, "content-row-map.json"));
+            Assert.Contains("voice-a_Hi", rowMap, StringComparison.Ordinal);
+            Assert.Contains("voice-b_Hi", rowMap, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WaypointValidatorAndInstaller_RejectInvalidVoiceLinesAndDetectCrossModAndMultiPatchCollisions()
+    {
+        // 1. Standalone JSON validation: bad shape, null item, and clash with tables.NPCTextAudio.append -> DAT032.
+        ValidationReport badReport = DualModPackageValidator.ValidateDatPatchJson("""
+        {
+          "schemaVersion": 1,
+          "modId": "bad-voice",
+          "tables": {
+            "NPCTextAudio": {
+              "append": [ { "key": "SharedId", "cloneFromRow": 0, "fields": { "Id": "SharedId" } } ]
+            }
+          },
+          "voiceLines": [
+            null,
+            { "id": "BadPath", "npc": "Metadata/NPC/Act1/Nessa", "file": "/Audio/Dialogue/NPC/Nessa/root.ogg" },
+            { "id": "  SharedId  ", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/ok.ogg" }
+          ]
+        }
+        """, expectedModId: "bad-voice");
+        Assert.False(badReport.IsValid);
+        Assert.True(badReport.Errors.Count(e => e.Code == "DAT032") >= 3);
+
+        // 2. AuditPackage & Install reject malformed voiceLines BEFORE deploying files, and catch CNF007 on colliding cross-mod voiceLines.
+        string tempRoot = CreateTempDir("voice-conflicts");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string stockDir = Path.Combine(localExileRoot, "Client", "Data");
+        try
+        {
+            Directory.CreateDirectory(stockDir);
+            Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+            File.WriteAllBytes(Path.Combine(stockDir, "NPCs.datc64"), BuildStringTable(schema.GetRequiredTable("NPCs"), "Metadata/NPC/Act1/Nessa"));
+            File.WriteAllBytes(Path.Combine(stockDir, "NPCTextAudio.datc64"), BuildNessaLine());
+
+            var installer = new WaypointModInstaller();
+
+            // Malformed voiceLines package fails AuditPackage and Install with zero deployed files.
+            string badPkg = Path.Combine(tempRoot, "bad-pkg");
+            Directory.CreateDirectory(Path.Combine(badPkg, "client", "patches"));
+            File.WriteAllText(Path.Combine(badPkg, "mod.json"), """
+            {
+              "id": "bad-pkg", "name": "Bad Pkg", "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"], "kind": "feature", "assembly": "bad-pkg.dll",
+              "nativeClient": { "required": true, "sdkVersionRange": ">=1.0.0 <2.0.0", "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "client", "datPatches": [ "patches/voice.datpatch.json" ] }
+            }
+            """);
+            File.WriteAllText(Path.Combine(badPkg, "client", "patches", "voice.datpatch.json"), """
+            { "schemaVersion": 1, "modId": "bad-pkg",
+              "voiceLines": [ { "id": "Bad_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Music/NotDialogue.wav" } ] }
+            """);
+
+            InstallAuditReport badAudit = installer.AuditPackage(badPkg, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+            Assert.False(badAudit.Succeeded);
+            Assert.Contains(badAudit.Validation.Errors, e => e.Code == "DAT032");
+            InstallAuditReport badInstall = installer.Install(badPkg, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+            Assert.False(badInstall.Succeeded);
+            Assert.False(Directory.Exists(Path.Combine(localExileRoot, "Client", "Mods", "bad-pkg")));
+
+            // Multi-patch intra-mod voiceLines collision -> DAT007.
+            string dupMultiPkg = Path.Combine(tempRoot, "dup-multi");
+            Directory.CreateDirectory(Path.Combine(dupMultiPkg, "client", "patches"));
+            File.WriteAllText(Path.Combine(dupMultiPkg, "mod.json"), """
+            {
+              "id": "dup-multi", "name": "Dup Multi", "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"], "kind": "feature", "assembly": "dup-multi.dll",
+              "nativeClient": { "required": true, "sdkVersionRange": ">=1.0.0 <2.0.0", "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "client", "datPatches": [ "patches/a.datpatch.json", "patches/b.datpatch.json" ] }
+            }
+            """);
+            File.WriteAllText(Path.Combine(dupMultiPkg, "client", "patches", "a.datpatch.json"), """
+            { "schemaVersion": 1, "modId": "dup-multi",
+              "voiceLines": [ { "id": "DupLine", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/dup-multi/a.ogg" } ] }
+            """);
+            File.WriteAllText(Path.Combine(dupMultiPkg, "client", "patches", "b.datpatch.json"), """
+            { "schemaVersion": 1, "modId": "dup-multi",
+              "voiceLines": [ { "id": "DupLine", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/dup-multi/b.ogg" } ] }
+            """);
+            ValidationReport multiReport = DualModPackageValidator.ValidatePackageDirectory(dupMultiPkg, new SemVer(1, 6, 0));
+            Assert.False(multiReport.IsValid);
+            Assert.Contains(multiReport.Errors, e => e.Code == "DAT007" && e.Message.Contains("NPCTextAudio", StringComparison.Ordinal));
+
+            // Cross-mod voiceLines collision: install mod-a, then audit mod-b sharing the same voiceLine id -> CNF007.
+            foreach ((string modId, bool expectOk) in new[] { ("voice-first", true), ("voice-second", false) })
+            {
+                string pkg = Path.Combine(tempRoot, modId);
+                Directory.CreateDirectory(Path.Combine(pkg, "client", "patches"));
+                File.WriteAllText(Path.Combine(pkg, "mod.json"), $$"""
+                {
+                  "id": "{{modId}}", "name": "{{modId}}", "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"], "kind": "feature", "assembly": "{{modId}}.dll",
+                  "nativeClient": { "required": true, "sdkVersionRange": ">=1.0.0 <2.0.0", "supportedBuilds": ["3.29.3d"],
+                    "payloadDir": "client", "datPatches": [ "patches/voice.datpatch.json" ] }
+                }
+                """);
+                File.WriteAllText(Path.Combine(pkg, "client", "patches", "voice.datpatch.json"), $$"""
+                { "schemaVersion": 1, "modId": "{{modId}}",
+                  "voiceLines": [ { "id": "Colliding_VoiceId", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/{{modId}}/Hi.ogg" } ] }
+                """);
+
+                if (expectOk)
+                {
+                    InstallAuditReport okRes = installer.Install(pkg, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+                    Assert.True(okRes.Succeeded, okRes.FailureReason);
+                }
+                else
+                {
+                    InstallAuditReport conflictAudit = installer.AuditPackage(pkg, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+                    Assert.False(conflictAudit.Succeeded);
+                    Assert.Contains(conflictAudit.Conflicts, c => c.Code == "CNF007" && c.Resource.Contains("NPCTextAudio:Colliding_VoiceId", StringComparison.OrdinalIgnoreCase));
+                    InstallAuditReport conflictInstall = installer.Install(pkg, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
+                    Assert.False(conflictInstall.Succeeded);
+                }
+            }
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    private static byte[] BuildStringTable(Dat64TableSchema schema, string id)
+    {
+        using var varMs = new MemoryStream();
+        byte[] sent = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(sent, Dat64Table.Sentinel);
+        varMs.Write(sent);
+        ulong emptyOff = (ulong)varMs.Length;
+        varMs.Write([0, 0, 0, 0]);
+        byte[] row = new byte[schema.RowStride];
+        foreach (Dat64ColumnSchema col in schema.Columns.Where(c => c.Type == Dat64ColumnType.String && !c.IsArray))
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(col.Offset, 8), emptyOff);
+        }
+
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(schema.PrimaryIdColumn!.Offset, 8), (ulong)varMs.Length);
+        varMs.Write(Encoding.Unicode.GetBytes(id));
+        varMs.Write([0, 0, 0, 0]);
+        return new Dat64Table(1, schema.RowStride, row, varMs.ToArray()).Serialize();
+    }
+
+    private static byte[] BuildNessaLine()
+    {
+        // One NPCTextAudio row (127 B): Id @0, Text @24, Mono @32, Stereo @40, Video @50, NPCs array @70 = [0].
+        using var varMs = new MemoryStream();
+        byte[] sent = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(sent, Dat64Table.Sentinel);
+        varMs.Write(sent);
+        byte[] row = new byte[127];
+        foreach ((int offset, string text) in new[] { (0, "NessaIntro1"), (24, "stock"), (32, "Audio/Dialogue/NPC/Nessa/ne01c.ogg"), (40, ""), (50, "") })
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(offset, 8), (ulong)varMs.Length);
+            varMs.Write(Encoding.Unicode.GetBytes(text));
+            varMs.Write([0, 0, 0, 0]);
+        }
+
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(70, 8), 1UL);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(78, 8), (ulong)varMs.Length);
+        varMs.Write(new byte[16]); // foreign row 0, key 0
+        return new Dat64Table(1, 127, row, varMs.ToArray()).Serialize();
+    }
+
+    [Fact]
     public void WaypointModInstaller_PreservesStandaloneMultiStatDescriptionsInMergedCache()
     {
         // Finding #3: ConsolidateModDatPatches must preserve doc.StatDescriptions when rebuilding .merged-cache/!
