@@ -2557,40 +2557,54 @@ nm_status_t Phase4Services::ui_combobox_get_selected(void* ctrl, int32_t* out_in
 #endif
 }
 
+#if defined(_WIN32)
+namespace {
+// True when ctrl is a ComboBox: its items interface (ctrl + iface_off) carries the ComboBox items vtable.
+bool is_combobox_p4(void* ctrl, size_t iface_off, uint64_t iface_vtable) {
+    void* vtable = nullptr;
+    return read_mem_p4(ctrl, iface_off, vtable) &&
+           reinterpret_cast<uint64_t>(vtable) == iface_vtable;
+}
+}  // namespace
+#endif
+
 nm_status_t Phase4Services::ui_combobox_is_open(void* ctrl, int32_t* out_open) const {
     if (!ctrl || !out_open) return NM_ERR_INVALID_ARG;
     *out_open = 0;
 #if defined(_WIN32)
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const uint64_t iface_vtable = sym_addr_p4(build_id_, image_base_, "ui.vtable_combobox_items_iface");
+    if (iface_vtable == 0) return NM_ERR_SYMBOL_NOT_FOUND;
     struct Ctx {
-        nm_build_id_t bid;
-        void*         ctrl;
-        uint8_t       open = 0;
-    } ctx{build_id_, ctrl, 0};
+        void*    ctrl;
+        uint64_t iface_vtable;
+        size_t   iface_off;
+        size_t   open_off;
+        uint8_t  open = 0;
+    } ctx{
+        ctrl,
+        iface_vtable,
+        off_or_p4(build_id_, "ui.combobox.items_iface", 0x418u),
+        off_or_p4(build_id_, "ui.combobox.is_open", 0x508u),
+        0,
+    };
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<Ctx*>(raw);
+        if (!is_combobox_p4(c->ctrl, c->iface_off, c->iface_vtable)) return -2;
         // 1 while the dropdown list is shown; the game clears it on a pick, a second click or a click elsewhere.
-        return read_mem_p4(c->ctrl, off_or_p4(c->bid, "ui.combobox.is_open", 0x508u), c->open) ? 0 : -1;
+        return read_mem_p4(c->ctrl, c->open_off, c->open) ? 0 : -1;
     };
     int64_t rc = 0;
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
-    if (st != NM_OK || rc != 0) return (st != NM_OK) ? st : NM_ERR_GAME_EXCEPTION;
+    if (st != NM_OK) return st;
+    if (rc != 0) return rc == -2 ? NM_ERR_INVALID_ARG : NM_ERR_GAME_EXCEPTION;
     *out_open = ctx.open != 0 ? 1 : 0;
     return NM_OK;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }
-
-namespace {
-// True when ctrl is a ComboBox: its items interface (ctrl + iface_off) carries the ComboBox items vtable.
-bool is_combobox_p4(void* ctrl, size_t iface_off, uint64_t iface_vtable) {
-    void* vtable = nullptr;
-    return read_mem_p4(static_cast<uint8_t*>(ctrl) + iface_off, 0, vtable) &&
-           reinterpret_cast<uint64_t>(vtable) == iface_vtable;
-}
-}  // namespace
 
 nm_status_t Phase4Services::ui_combobox_close_dropdown(void* ctrl, int32_t* out_closed) const {
     if (!ctrl || !out_closed) return NM_ERR_INVALID_ARG;
