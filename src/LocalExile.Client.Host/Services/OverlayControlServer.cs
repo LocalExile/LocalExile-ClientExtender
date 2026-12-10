@@ -5,8 +5,10 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Protocol;
 using Microsoft.Win32.SafeHandles;
 
 namespace LocalExile.Client.Host.Services;
@@ -24,6 +26,8 @@ public sealed class OverlayControlServer : IDisposable
     private const int MaxConcurrentConnections = 8;
     private const int IoTimeoutMs = 5000;
     private const int MinExplicitTokenLength = 32;
+    private const int ChatLogCapacity = 500;
+    private const int ChatLineMaxChars = 4096;
 
     private readonly ClientHostRuntime _runtime;
     private readonly Action<string, string, string> _log;
@@ -34,6 +38,9 @@ public sealed class OverlayControlServer : IDisposable
     private readonly byte[] _tokenUtf8;
     private readonly string? _tokenFilePath;
     private readonly string? _screenshotDir;
+    private readonly IDisposable _chatSubscription = NoopDisposable.Instance;
+    private readonly Queue<ChatLogEntry> _chatLog = new();
+    private long _chatSeq;
     private int _activeWorkers;
     private int _disposed;
 
@@ -102,6 +109,16 @@ public sealed class OverlayControlServer : IDisposable
         _runtime.Overlay.SetControlPort(Port);
         _log("INFO", "ctl", $"Opt-in loopback control plane listening on http://127.0.0.1:{Port}/ (tokenFile='{_tokenFilePath ?? "<memory>"}').");
         _acceptTask = Task.Run(AcceptLoopAsync);
+
+        // Last, so nothing after it can throw and strand the subscription; losing /chat must not stop the server.
+        try
+        {
+            _chatSubscription = _runtime.Bridge.RegisterChatInterceptor(OnIncomingChat);
+        }
+        catch (Exception ex)
+        {
+            _log("WARN", "ctl", $"Could not register the chat interceptor; GET /chat stays empty: {ex.Message}");
+        }
     }
 
     /// <summary>Starts the control server on <c>127.0.0.1:&lt;port&gt;</c> (use <c>port = 0</c> for ephemeral test ports).</summary>
@@ -322,6 +339,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/tabs" => (200, "OK", BuildTabsJson()),
                 "/actions" => (200, "OK", BuildActionsJson()),
                 "/logs" => (200, "OK", BuildLogsJson(ParseIntQuery(query, "limit", 200))),
+                "/chat" => (200, "OK", BuildChatJson(ParseLongQuery(query, "after", 0), ParseIntQuery(query, "limit", 100))),
                 "/results" => await InvokeDelegatedAsync("results", null, ct).ConfigureAwait(false),
                 "/packets" => await InvokeDelegatedAsync("packets", null, ct).ConfigureAwait(false),
                 "/drift" => await InvokeDelegatedAsync("drift", null, ct).ConfigureAwait(false),
@@ -646,6 +664,105 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteEndObject();
         });
     }
+
+    // Game thread. Logs received lines and never hides one, except ##NM protocol lines: the shim hides those only while
+    // no handler is registered, so returning true keeps ctl from revealing them (undecodable ones included).
+    private bool OnIncomingChat(string sender, string text)
+    {
+        string safeText = text ?? string.Empty;
+        string safeSender = sender ?? string.Empty;
+        if (safeText.StartsWith(MessageCodec.ServerChatPrefix, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        lock (_chatLog)
+        {
+            _chatLog.Enqueue(new ChatLogEntry(++_chatSeq, safeSender, CutLine(safeText)));
+            if (_chatLog.Count > ChatLogCapacity)
+            {
+                _chatLog.Dequeue();
+            }
+        }
+
+        return false;
+    }
+
+    private static string CutLine(string text)
+    {
+        if (text.Length <= ChatLineMaxChars)
+        {
+            return text;
+        }
+
+        // Never split a surrogate pair: a lone half breaks strict JSON readers.
+        int n = char.IsHighSurrogate(text[ChatLineMaxChars - 1]) ? ChatLineMaxChars - 1 : ChatLineMaxChars;
+        return text[..n];
+    }
+
+    private string BuildChatJson(long after, int limit)
+    {
+        limit = Math.Clamp(limit, 1, ChatLogCapacity);
+        List<ChatLogEntry> lines = new(limit);
+        long last;
+        bool missed;
+        lock (_chatLog)
+        {
+            last = _chatSeq;
+            // A cursor beyond the newest line can only come from an earlier client session: start again from the oldest line.
+            after = after < 0 || after > last ? 0 : after;
+            missed = _chatLog.Count > 0 && after + 1 < _chatLog.Peek().Seq;
+            foreach (ChatLogEntry e in _chatLog)
+            {
+                if (e.Seq > after)
+                {
+                    lines.Add(e);
+                    if (lines.Count == limit)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        return WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("next", lines.Count > 0 ? lines[^1].Seq : after);
+            w.WriteNumber("last", last);
+            w.WriteBoolean("missed", missed);
+            w.WritePropertyName("lines");
+            w.WriteStartArray();
+            foreach (ChatLogEntry e in lines)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("seq", e.Seq);
+                w.WriteString("sender", e.Sender);
+                w.WriteString("text", e.Text);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        });
+    }
+
+    private static long ParseLongQuery(string query, string key, long defaultValue)
+    {
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0 && string.Equals(part[..eq], key, StringComparison.OrdinalIgnoreCase) &&
+                long.TryParse(part[(eq + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return defaultValue;
+    }
+
+    private sealed record ChatLogEntry(long Seq, string Sender, string Text);
 
     private async Task<(int, string, string)> HandleOverlayPostAsync(string body, CancellationToken ct)
     {
@@ -1300,6 +1417,7 @@ public sealed class OverlayControlServer : IDisposable
         }
 
         _runtime.Overlay.SetControlPort(0);
+        try { _chatSubscription.Dispose(); } catch { }
         _cts.Cancel();
         try { _listener.Stop(); } catch { }
         try { _acceptTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
