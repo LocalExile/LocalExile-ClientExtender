@@ -795,6 +795,7 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Notifies lifecycle and rulesets that the client left an area.</summary>
     public void NotifyAreaLeft(string areaId)
     {
+        Screens.SyncInGameUiHandle();
         Rulesets.NotifyAreaLeft();
         Lifecycle.RaiseAreaLeft(areaId);
     }
@@ -805,6 +806,7 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Notifies lifecycle that the client disconnected from an instance server.</summary>
     public void NotifyDisconnected(string? reason = null)
     {
+        Screens.SyncInGameUiHandle();
         LastServerHandshake = null;
         Router.ResetHandshakeState();
         Tier1Handler.HandleDisconnected();

@@ -416,4 +416,139 @@ public sealed class FreedHudWindowTests
         AssertUntouched(bridge, hud1, handle);
         Assert.Equal(setVisibleCalls, bridge.GetSimulatedNativeUiControlByHandle(handle)!.SetVisibleCallCount);
     }
+
+    [Fact]
+    public async Task DynamicChildControlsUnderFreedHud_DestroyedOrModUnloadedBeforeTick_DoNotTouchFreedHud()
+    {
+        (SimulatedNativeBridge bridge, ClientHostRuntime host, nint hud1, IDisposable file) = Start();
+        using var _b = bridge;
+        using var _h = host;
+        using var _f = file;
+
+        // Case 1: direct dynamic child Destroy() after HUD freed but before TickFrame.
+        IUiWindow directWin = host.Ui.CreateWindowInto(host.Screens.GetPanelControl(GamePanel.Hud)!, WindowUi, "direct_win");
+        IButton directBtn = host.Ui.CreateButton(directWin, "Direct", "direct_dyn_btn");
+        nint directWinHandle = directWin.NativeHandle;
+        nint directBtnHandle = directBtn.NativeHandle;
+        Assert.NotEqual(nint.Zero, directBtnHandle);
+
+        // Case 2: mod tracks CreateWindowInto + CreateButton; LIFO unload disposes the child button BEFORE the window!
+        var mod = new HudChildMod();
+        host.Loader.LoadInProcessMod(new ClientModManifest("hud-child-mod", "Hud Child Mod", "1.0.0"), mod);
+        Assert.NotNull(mod.Window);
+        Assert.NotNull(mod.ChildButton);
+        nint modWinHandle = mod.Window!.NativeHandle;
+        nint modBtnHandle = mod.ChildButton!.NativeHandle;
+        Assert.NotEqual(nint.Zero, modBtnHandle);
+
+        LeaveGame(bridge);
+
+        // Destroy the direct child and unload the mod BEFORE TickFrame runs.
+        directBtn.Destroy();
+        ModUnloadResult unload = await host.Loader.UnloadModAsync("hud-child-mod");
+        Assert.True(unload.WasLoaded);
+
+        AssertUntouched(bridge, hud1, directWinHandle);
+        AssertUntouched(bridge, directWinHandle, directBtnHandle);
+        AssertUntouched(bridge, hud1, modWinHandle);
+        AssertUntouched(bridge, modWinHandle, modBtnHandle);
+    }
+
+    private sealed class HudChildMod : IClientMod
+    {
+        public IUiWindow? Window { get; private set; }
+        public IButton? ChildButton { get; private set; }
+
+        public void Load(IClientContext context)
+        {
+            IUiControl hud = context.Game.Screens.GetPanelControl(GamePanel.Hud)!;
+            Window = context.Game.Ui.CreateWindowInto(hud, WindowUi, "mod_hud_win");
+            ChildButton = context.Game.Ui.CreateButton(Window, "ModBtn", "mod_dyn_btn");
+        }
+    }
+
+    [Fact]
+    public void ThrowingClosedHandler_StillCompletesWindowAndChildTeardown()
+    {
+        (SimulatedNativeBridge bridge, ClientHostRuntime host, nint hud1, IDisposable file) = Start();
+        using var _b = bridge;
+        using var _h = host;
+        using var _f = file;
+
+        IUiWindow win = host.Ui.CreateWindowInto(host.Screens.GetPanelControl(GamePanel.Hud)!, WindowUi, "throwing_closed_win");
+        IButton dynBtn = host.Ui.CreateButton(win, "Dyn", "dyn_btn");
+        IComboBox dynCombo = host.Ui.CreateComboBox(win, "dyn_combo");
+        dynCombo.AddItem("a");
+        dynCombo.AddItem("b");
+        int comboFired = 0;
+        dynCombo.SelectionChanged += _ => comboFired++;
+        nint winHandle = win.NativeHandle;
+        nint btnHandle = dynBtn.NativeHandle;
+        nint comboHandle = dynCombo.NativeHandle;
+
+        win.Closed += () => throw new InvalidOperationException("boom in Closed");
+
+        LeaveGame(bridge);
+        host.TickFrame();
+
+        Assert.False(win.IsOpen);
+        Assert.True(((LocalExile.Client.Host.Services.UiControlNode)win).IsDestroyed);
+        Assert.True(((LocalExile.Client.Host.Services.UiControlNode)dynBtn).IsDestroyed);
+        Assert.True(((LocalExile.Client.Host.Services.UiControlNode)dynCombo).IsDestroyed);
+        Assert.Throws<ObjectDisposedException>(() => _ = win.Children);
+        Assert.Empty(((LocalExile.Client.Host.Services.UiControlNode)win).MutableChildren);
+        AssertUntouched(bridge, hud1, winHandle);
+        AssertUntouched(bridge, winHandle, btnHandle);
+        AssertUntouched(bridge, winHandle, comboHandle);
+
+        // Child rich control subscriptions were released despite Closed throwing.
+        bridge.SetNativeUiComboBoxSelectedIndex(comboHandle, 1);
+        Assert.Equal(0, comboFired);
+    }
+
+    [Theory]
+    [InlineData("disconnect")]
+    [InlineData("area_left")]
+    [InlineData("native_area_left")]
+    public void DisconnectAndAreaLeft_SyncInGameUiHandleBeforeTick(string trigger)
+    {
+        (SimulatedNativeBridge bridge, ClientHostRuntime host, nint hud1, IDisposable file) = Start();
+        using var _b = bridge;
+        using var _h = host;
+        using var _f = file;
+
+        IUiWindow window = host.Ui.CreateWindowInto(host.Screens.GetPanelControl(GamePanel.Hud)!, WindowUi, "lifecycle_win");
+        nint handle = window.NativeHandle;
+        int setVisibleCalls = bridge.GetSimulatedNativeUiControlByHandle(handle)!.SetVisibleCallCount;
+
+        LeaveGame(bridge);
+
+        bool handlerRan = false;
+        void TouchWindow()
+        {
+            handlerRan = true;
+            window.Visible = false;
+        }
+
+        if (trigger == "disconnect")
+        {
+            host.Lifecycle.Disconnected += _ => TouchWindow();
+            host.NotifyDisconnected("character_select");
+        }
+        else if (trigger == "area_left")
+        {
+            host.Lifecycle.AreaLeft += _ => TouchWindow();
+            host.NotifyAreaLeft("1_1_town");
+        }
+        else
+        {
+            host.Lifecycle.AreaLeft += _ => TouchWindow();
+            bridge.SimulateAreaLeft("1_1_town");
+        }
+
+        Assert.True(handlerRan);
+        Assert.Equal(nint.Zero, window.NativeHandle);
+        AssertUntouched(bridge, hud1, handle);
+        Assert.Equal(setVisibleCalls, bridge.GetSimulatedNativeUiControlByHandle(handle)!.SetVisibleCallCount);
+    }
 }

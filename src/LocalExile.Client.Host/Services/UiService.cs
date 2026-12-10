@@ -831,9 +831,10 @@ public class UiControlNode : IUiControl
             return;
         }
 
+        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
+        owner?.BeforeTeardown?.Invoke();
         OnBeforeDestroy();
         ReleaseNodeNativeSubscriptions();
-        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
         string? subtreePath = Parent is not null ? Path : null;
 
         if (Parent is not null)
@@ -848,30 +849,40 @@ public class UiControlNode : IUiControl
             }
         }
 
-        if (this is UiWindowNode win)
+        try
         {
-            win.MarkClosedOnDestroy();
+            if (this is UiWindowNode win)
+            {
+                win.MarkClosedOnDestroy();
+            }
         }
-
-        DestroyCustomRecursive();
-
-        foreach (UiControlNode child in _children.ToArray())
+        finally
         {
-            child.Destroy();
-        }
+            try
+            {
+                DestroyCustomRecursive();
+            }
+            finally
+            {
+                foreach (UiControlNode child in _children.ToArray())
+                {
+                    child.Destroy();
+                }
 
-        _children.Clear();
+                _children.Clear();
 
-        if (NativeControlHandle != nint.Zero && NativeBridge is not null)
-        {
-            NativeBridge.DestroyNativeUiControl(NativeControlHandle);
-            NativeControlHandle = nint.Zero;
-        }
+                if (NativeControlHandle != nint.Zero && NativeBridge is not null)
+                {
+                    NativeBridge.DestroyNativeUiControl(NativeControlHandle);
+                    NativeControlHandle = nint.Zero;
+                }
 
-        _destroyed = true;
-        if (owner is not null && !string.IsNullOrEmpty(subtreePath) && owner != this)
-        {
-            owner.NotifyControlSubtreeRemoved(subtreePath);
+                _destroyed = true;
+                if (owner is not null && !string.IsNullOrEmpty(subtreePath) && owner != this)
+                {
+                    owner.NotifyControlSubtreeRemoved(subtreePath);
+                }
+            }
         }
     }
 
@@ -1381,13 +1392,11 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
     internal bool IsEmbeddedChildWindow { get; }
 
     /// <summary>
-    /// Runs before <see cref="UiControlNode.Destroy"/> touches native controls, which is also how Close and a
-    /// replace by id end for windows under the HUD (set for those, so a freed InGameUI is noticed before its controls are used).
+    /// Runs before <see cref="UiControlNode.Destroy"/> touches native controls on this window or any of its children,
+    /// which is also how Close, dynamic child Destroy, LIFO mod unload, and a replace by id end for windows under the HUD
+    /// (set for those, so a freed InGameUI is noticed before its controls are used).
     /// </summary>
     internal Action? BeforeTeardown { get; set; }
-
-    /// <inheritdoc/>
-    protected override void OnBeforeDestroy() => BeforeTeardown?.Invoke();
 
     internal void TrackNativeSubscription(IDisposable subscription)
     {
