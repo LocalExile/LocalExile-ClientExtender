@@ -497,7 +497,7 @@ public static class PoeToGlbExporter
             joints.Add((JsonNode)i);
 
             Matrix4x4 world = ConvertMatrixPoeToGltf(worldPoe[i]);
-            if (!Matrix4x4.Invert(world, out Matrix4x4 ibm))
+            if (!IsFinite(world) || !Matrix4x4.Invert(world, out Matrix4x4 ibm) || !IsFinite(ibm))
             {
                 throw new InvalidDataException($"Bind matrix of bone '{skeleton.Bones[i].Name}' is not invertible.");
             }
@@ -770,27 +770,21 @@ public static class PoeToGlbExporter
     private static bool IsFinite(Quaternion q) =>
         float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W);
 
+    private static bool IsFinite(Matrix4x4 m) =>
+        float.IsFinite(m.M11) && float.IsFinite(m.M12) && float.IsFinite(m.M13) && float.IsFinite(m.M14) &&
+        float.IsFinite(m.M21) && float.IsFinite(m.M22) && float.IsFinite(m.M23) && float.IsFinite(m.M24) &&
+        float.IsFinite(m.M31) && float.IsFinite(m.M32) && float.IsFinite(m.M33) && float.IsFinite(m.M34) &&
+        float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43) && float.IsFinite(m.M44);
+
     private static bool TryDecomposeTrsExact(Matrix4x4 local, out Vector3 scale, out Quaternion rotation, out Vector3 translation)
     {
         scale = default;
         rotation = default;
         translation = default;
 
-        Span<float> orig = stackalloc float[16];
-        CopyMatrix(local, orig);
-        float maxMag = 1f;
-        for (int i = 0; i < 16; i++)
+        if (!IsFinite(local))
         {
-            if (!float.IsFinite(orig[i]))
-            {
-                return false;
-            }
-
-            float mag = MathF.Abs(orig[i]);
-            if (mag > maxMag)
-            {
-                maxMag = mag;
-            }
+            return false;
         }
 
         // glTF 2.0 §3.7.3.1 requires affine TRS matrices (last column [0, 0, 0, 1]).
@@ -814,13 +808,27 @@ public static class PoeToGlbExporter
 
         r = Quaternion.Normalize(r);
         Matrix4x4 rebuilt = Matrix4x4.CreateScale(s) * Matrix4x4.CreateFromQuaternion(r) * Matrix4x4.CreateTranslation(t);
+        Span<float> orig = stackalloc float[16];
         Span<float> check = stackalloc float[16];
-        CopyMatrix(rebuilt, check);
         CopyMatrix(affine, orig);
-        float tolerance = 1e-3f * maxMag;
+        CopyMatrix(rebuilt, check);
+
+        float maxLinear = 1f;
+        for (int i = 0; i < 12; i++)
+        {
+            if (i % 4 != 3)
+            {
+                maxLinear = MathF.Max(maxLinear, MathF.Abs(orig[i]));
+            }
+        }
+
+        float maxTrans = MathF.Max(1f, MathF.Max(MathF.Abs(orig[12]), MathF.Max(MathF.Abs(orig[13]), MathF.Abs(orig[14]))));
+        float linearTol = 1e-3f * maxLinear;
+        float transTol = 1e-3f * maxTrans;
         for (int i = 0; i < 16; i++)
         {
-            if (!float.IsFinite(check[i]) || MathF.Abs(check[i] - orig[i]) > tolerance)
+            float tol = i is 12 or 13 or 14 ? transTol : linearTol;
+            if (!float.IsFinite(check[i]) || MathF.Abs(check[i] - orig[i]) > tol)
             {
                 return false;
             }

@@ -151,7 +151,9 @@ public sealed class PoeToGlbExportTests(ITestOutputHelper output)
         {
             Matrix4x4.Identity with { M21 = 0.8f },
             Matrix4x4.Identity with { M21 = 0.1f },
+            Matrix4x4.Identity with { M21 = 0.1f, M41 = 200f },
             Matrix4x4.Identity with { M14 = 0.5f },
+            Matrix4x4.CreateScale(1e-14f, 1e-14f, 1e-14f), // near-singular scale where Matrix4x4.Invert overflows to Infinity
         })
         {
             var skel = new AstSkeleton(7, [new AstBone("root", -1, Matrix4x4.Identity), new AstBone("flat", 0, bad)], [], 0, 0);
