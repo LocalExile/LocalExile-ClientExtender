@@ -272,10 +272,13 @@ public sealed class DualModManifestAndSemVerTests
             "DivinationCardStashTabLayout",
             "HarvestCraftOptions",
             "UniqueStashTypes",
-            "DropEffects"
+            "DropEffects",
+            "WorldAreas",
+            "Maps",
+            "AtlasNode"
         ];
 
-        Assert.Equal(31, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(34, DualModPackageValidator.AppendableRegistryTables.Count);
         foreach (string table in expected)
         {
             Assert.Contains(table, DualModPackageValidator.AppendableRegistryTables, StringComparer.OrdinalIgnoreCase);

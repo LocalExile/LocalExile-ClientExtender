@@ -68,7 +68,7 @@ public sealed class DatPatchWaypointPipelineTests
             },
             "WorldAreas": {
               "append": [
-                { "key": "non_appendable_area", "fields": { "Id": "CustomArea" } }
+                { "key": "appendable_area", "fields": { "Id": "CustomArea" } }
               ]
             }
           },
@@ -83,7 +83,8 @@ public sealed class DatPatchWaypointPipelineTests
         Assert.False(report.IsValid);
         Assert.Contains(report.Errors, d => d.Code == "DAT004" && d.Message.Contains("Stats", StringComparison.Ordinal));
         Assert.Contains(report.Errors, d => d.Code == "DAT004" && d.Message.Contains("ItemClasses", StringComparison.Ordinal));
-        Assert.Contains(report.Errors, d => d.Code == "DAT005" && d.Message.Contains("WorldAreas", StringComparison.Ordinal));
+        // WorldAreas is appendable since mod areas (cloned map areas) were live-verified.
+        Assert.DoesNotContain(report.Errors, d => d.Message.Contains("WorldAreas", StringComparison.Ordinal));
         Assert.Contains(report.Errors, d => d.Code == "DAT009" && d.Message.Contains("464", StringComparison.Ordinal));
         Assert.Contains(report.Errors, d => d.Code == "DAT009" && d.Message.Contains("12", StringComparison.Ordinal));
     }
