@@ -2014,31 +2014,43 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
             // (subscribing checks whether a kept one is still in its control's event list). Text box handlers are
             // keyed by address alone, so, as before, clear them unless a cached window under `parent_control` is still live.
             g_ui_windows_root = root;
-            struct PruneCtx { nm_build_id_t build_id; void* parent; bool kept; } prune{build_id_, parent_control, false};
-            auto prune_fn = [](void* raw) -> int64_t {
-                auto* c = static_cast<PruneCtx*>(raw);
-                for (auto it = g_ui_loaded_windows.begin(); it != g_ui_loaded_windows.end();) {
-                    void* control = it->second.control;
-                    if (control && is_control_in_parent_children(c->build_id, it->first.parent, control) &&
-                        is_ptr_readable(control, 0x200)) {
-                        if (it->first.parent == c->parent) c->kept = true;
-                        ++it;
-                    } else {
-                        it = g_ui_loaded_windows.erase(it);
-                    }
-                }
+            bool kept = false;
+            struct PruneEntryCtx {
+                nm_build_id_t       build_id;
+                void*               entry_parent;
+                void*               control;
+                const std::wstring* id;
+                bool                alive;
+            };
+            auto prune_entry_fn = [](void* raw) -> int64_t {
+                auto* c = static_cast<PruneEntryCtx*>(raw);
+                const bool attached = c->control &&
+                                      is_control_in_parent_children(c->build_id, c->entry_parent, c->control) &&
+                                      is_ptr_readable(c->control, 0x200);
+                const bool id_ok = c->id->empty() ||
+                                   (attached && control_id_equals(c->build_id, c->control, c->id->c_str(), c->id->size()));
+                c->alive = attached && id_ok;
                 return 0;
             };
-            int64_t prune_rc = 0;
-            nm_exception_info_t prune_ex{};
-            if (invoke_guarded(prune_fn, &prune, &prune_rc, &prune_ex) != NM_OK) {
-                // Other parents may be freed HUDs; a fault reading one drops the cache as before 1.6.0.
-                logger_logf("WARN", "[UI] Could not check cached windows on UI root change (ex=0x%08X); dropping the cache",
-                            prune_ex.exception_code);
-                g_ui_loaded_windows.clear();
-                prune.kept = false;
+            for (auto it = g_ui_loaded_windows.begin(); it != g_ui_loaded_windows.end();) {
+                PruneEntryCtx entry_ctx{build_id_, it->first.parent, it->second.control, &it->second.id, false};
+                int64_t prune_rc = 0;
+                nm_exception_info_t prune_ex{};
+                const nm_status_t prune_st = invoke_guarded(prune_entry_fn, &entry_ctx, &prune_rc, &prune_ex);
+                if (prune_st == NM_OK && entry_ctx.alive) {
+                    if (it->first.parent == parent_control) kept = true;
+                    ++it;
+                } else {
+                    if (prune_st != NM_OK) {
+                        // Other parents may be freed HUDs; guard per-entry so one faulting dead parent only drops its
+                        // own stale entry and does not evict still-live windows on other parents.
+                        logger_logf("WARN", "[UI] Could not check cached window '%s' under parent %p on UI root change (ex=0x%08X); dropping entry",
+                                    it->first.path.c_str(), it->first.parent, static_cast<unsigned>(prune_ex.exception_code));
+                    }
+                    it = g_ui_loaded_windows.erase(it);
+                }
             }
-            if (!prune.kept) {
+            if (!kept) {
                 std::lock_guard<std::mutex> hlock(g_ui_handlers_mutex);
                 for (auto* slots : {&g_ui_tb_changed_slots, &g_ui_tb_submitted_slots}) {
                     for (auto& [control, rec] : *slots) {
@@ -2241,6 +2253,7 @@ nm_status_t LiveEngineHooks::ui_create_window_in_parent(void* parent_control, co
     logger_logf("INFO", "[UI] Loaded native window '%s' onto parent=%p (control=%p)", virtual_path_utf8, parent_control, ctx.created);
     return NM_OK;
 #else
+    (void)root_ids_utf8;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }

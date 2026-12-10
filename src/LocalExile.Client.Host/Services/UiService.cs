@@ -2382,7 +2382,8 @@ public sealed class UiService : IUiService
             throw new FormatException($"{virtualPath}: unclosed 'begin {stack.Peek().ControlType}' block.");
         }
 
-        rootIds = topLevel.All(n => !string.IsNullOrEmpty(n.Id)) ? string.Join('\n', topLevel.Select(n => n.Id)) : null;
+        string[] namedTopLevel = [.. topLevel.Where(n => !string.IsNullOrEmpty(n.Id)).Select(n => n.Id)];
+        rootIds = namedTopLevel.Length > 0 ? string.Join('\n', namedTopLevel) : null;
         return root ?? throw new FormatException($"{virtualPath}: no root control definition found.");
     }
 

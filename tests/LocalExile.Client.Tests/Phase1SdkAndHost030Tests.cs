@@ -199,6 +199,11 @@ public sealed class Phase1SdkAndHost030Tests
         using IDisposable unnamed = host.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Unnamed.ui",
             "begin Frame\n  id = named;\nend\nbegin Frame\n  size = 10, 10;\nend\n");
         host.Ui.Load("Metadata/UI/Mods/Test/Unnamed.ui", "unnamed");
+        Assert.Equal("named", bridge.LastNativeUiRootIds);
+
+        using IDisposable allUnnamed = host.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/AllUnnamed.ui",
+            "begin Frame\n  size = 10, 10;\nend\n");
+        host.Ui.Load("Metadata/UI/Mods/Test/AllUnnamed.ui", "all_unnamed");
         Assert.Null(bridge.LastNativeUiRootIds);
 
         using IDisposable dup = host.FileOverlayService.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Dup.ui",
