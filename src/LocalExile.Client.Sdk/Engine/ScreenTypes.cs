@@ -295,6 +295,13 @@ public sealed record LeagueCardInfo(
 public sealed record LeagueOverlayFilledEventArgs(nint OverlayHandle, IReadOnlyList<LeagueCardInfo> Cards);
 
 /// <summary>
+/// Event payload of <see cref="IScreensService.HudChanged"/>.
+/// </summary>
+/// <param name="OldHud">The previous in-game UI root (<c>InGameUI*</c>), or zero. The game has freed it: compare it, never pass it to a native call.</param>
+/// <param name="NewHud">The current in-game UI root, or zero while there is none (login, character select).</param>
+public sealed record HudChangedEventArgs(nint OldHud, nint NewHud);
+
+/// <summary>
 /// Layout options controlling ordering, sizing, and spacing of an attachment inside a managed <see cref="ScreenSlot"/>.
 /// </summary>
 /// <param name="Order">Sort priority (lower values appear earlier in flow order).</param>
@@ -464,6 +471,17 @@ public interface IScreensService
 
     /// <summary>Raised on the game thread after <c>LeagueOverlay::Fill</c> rebuilds cards and re-injects mod mode checkboxes.</summary>
     event Action<LeagueOverlayFilledEventArgs>? LeagueOverlayFilled;
+
+    /// <summary>
+    /// Raised on the game thread whenever the game's in-game UI root (<c>InGameUI</c>: the HUD and every in-game panel)
+    /// changes: when it appears (entering the game, <see cref="HudChangedEventArgs.OldHud"/> zero), when it is freed
+    /// (leaving to login or character select, <see cref="HudChangedEventArgs.NewHud"/> zero), or when it is replaced.
+    /// Windows created with
+    /// <see cref="IUiService.CreateWindowInto"/> under the old root were closed just before (without native calls; their
+    /// <see cref="IUiWindow.Closed"/> was raised). To keep a HUD window, create it again under the new HUD when
+    /// <see cref="HudChangedEventArgs.NewHud"/> is not zero.
+    /// </summary>
+    event Action<HudChangedEventArgs>? HudChanged { add { } remove { } }
 
     /// <summary>Closes all currently open in-game panels (<c>InGameUI::CloseAllPanels</c>) (SDK 1.6.0+).</summary>
     bool CloseAllPanels() => false;

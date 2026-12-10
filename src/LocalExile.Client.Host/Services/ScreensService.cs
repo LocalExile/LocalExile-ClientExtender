@@ -425,6 +425,10 @@ public sealed class ScreensService : IScreensService, IDisposable
     private GamePanel _activePanels = GamePanel.None;
     private StashTabInfo? _activeStashTab;
     private nint _lastInGameUiHandle;
+    // Windows of a freed InGameUI (handles already cleared) and HUD changes, closed and raised by the next Tick so no
+    // handler runs inside another service call or off the game thread.
+    private List<UiWindowNode> _pendingFreedWindows = [];
+    private List<HudChangedEventArgs> _pendingHudChanges = [];
     private nint _lastOverlayHandle;
     private bool _lastMinimapVisible;
     private bool _lastRightPanelOpen;
@@ -441,6 +445,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         _log = log;
         _leagueFillSub = _bridge.RegisterLeagueOverlayFilledCallback(HandleLeagueOverlayFilled);
         _hudMenu = new HudMenuEntryRegistry(bridge, files, log);
+        _ui.SyncInGameUi = SyncInGameUiHandle;
     }
 
     internal void AttachTooltipService(TooltipService? tooltips) => _tooltips = tooltips;
@@ -487,6 +492,9 @@ public sealed class ScreensService : IScreensService, IDisposable
 
     /// <inheritdoc/>
     public event Action<LeagueOverlayFilledEventArgs>? LeagueOverlayFilled;
+
+    /// <inheritdoc/>
+    public event Action<HudChangedEventArgs>? HudChanged;
 
     /// <inheritdoc/>
     public bool IsPanelOpen(GamePanel panel) => panel != GamePanel.None && (_activePanels & panel) == panel;
@@ -687,6 +695,7 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         // Before PreGameScreenChanged: its handlers must not reach slot controls the old InGameUI took down with it.
         SyncInGameUiHandle();
+        RaisePendingHudChanges();
 
         PreGameScreen nextScreen = _bridge.GetPreGameScreen();
         if (nextScreen != _currentPreGameScreen)
@@ -1163,6 +1172,7 @@ public sealed class ScreensService : IScreensService, IDisposable
     internal void SyncInGameUiHandle()
     {
         nint inGameUi = _bridge.GetInGameUiHandle();
+        nint previous;
         lock (_gate)
         {
             if (inGameUi == _lastInGameUiHandle)
@@ -1170,10 +1180,62 @@ public sealed class ScreensService : IScreensService, IDisposable
                 return;
             }
 
+            previous = _lastInGameUiHandle;
             _lastInGameUiHandle = inGameUi;
+            _pendingHudChanges.Add(new HudChangedEventArgs(previous, inGameUi));
+        }
+
+        // Clear every freed window's handles before any handler runs, so a Closed/Unmounted handler that touches a
+        // sibling window cannot reach the freed controls through it.
+        List<UiWindowNode> freed = _ui.TakeWindowsOfFreedInGameUi(inGameUi);
+        foreach (UiWindowNode win in freed)
+        {
+            ClearNativeHandlesRecursive(win);
+        }
+
+        lock (_gate)
+        {
+            _pendingFreedWindows.AddRange(freed);
         }
 
         InvalidateInGameAttachments(inGameUi);
+    }
+
+    /// <summary>Closes the windows of freed InGameUIs, then raises <see cref="HudChanged"/> for each change, in order.</summary>
+    private void RaisePendingHudChanges()
+    {
+        List<UiWindowNode> freed;
+        List<HudChangedEventArgs> changes;
+        lock (_gate)
+        {
+            if (_pendingFreedWindows.Count == 0 && _pendingHudChanges.Count == 0)
+            {
+                return;
+            }
+
+            (freed, _pendingFreedWindows) = (_pendingFreedWindows, []);
+            (changes, _pendingHudChanges) = (_pendingHudChanges, []);
+        }
+
+        foreach (UiWindowNode win in freed)
+        {
+            try
+            {
+                if (win.IsOpen && !win.IsDestroyed)
+                {
+                    win.Close();
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke("WARN", "screens", $"Closing window '{win.Id}' of the freed InGameUI threw: {ex.Message}");
+            }
+        }
+
+        foreach (HudChangedEventArgs change in changes)
+        {
+            HudChanged?.Invoke(change);
+        }
     }
 
     internal void UpdateSlotSize(ISlotAttachment attachment, float width, float height)
@@ -1370,6 +1432,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
 
         _disposed = true;
+        _ui.SyncInGameUi = null;
         _leagueFillSub.Dispose();
         _hudMenu.Dispose();
 
