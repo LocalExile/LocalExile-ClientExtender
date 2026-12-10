@@ -176,6 +176,7 @@ ImVec4 abgr_to_vec4(uint32_t abgr) noexcept {
 #if defined(_WIN32)
 
 constexpr UINT kWmLeceWindowCtl = WM_APP + 0x43u;
+constexpr UINT kWmLeceKeyState = WM_APP + 0x45u;
 
 enum class KeyRoute : uint8_t {
     None = 0,
@@ -308,6 +309,7 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if (!orig) return DefWindowProcW(hwnd, msg, wparam, lparam);
 
     if (msg == WM_NCDESTROY) {
+        rt.release_synthetic_mods_on_destroy(hwnd);
         g_captured_buttons = 0;
         g_surrogate_decoder.reset();
         return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
@@ -315,6 +317,16 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     if (msg == kWmLeceWindowCtl) {
         rt.handle_window_ctl_message(hwnd);
+        return 0;
+    }
+    if (msg == kWmLeceKeyState) {
+        // Posted ahead of a control-plane modifier key message so GetKeyState on this thread sees it (posted key
+        // messages do not update the thread's key state). wParam: changed bits, lParam: held bits.
+        BYTE keys[256];
+        if (GetKeyboardState(keys)) {
+            apply_synthetic_modifiers(keys, static_cast<uint32_t>(wparam), static_cast<uint32_t>(lparam));
+            SetKeyboardState(keys);
+        }
         return 0;
     }
 
@@ -657,6 +669,39 @@ DWORD WINAPI overlay_hook_discovery_thread(LPVOID param) {
 
 } // namespace
 
+uint32_t synthetic_modifier_bit(uint32_t vk) noexcept {
+    switch (vk) {
+        case 0x10u: case 0xA0u: return 1u << 0;  // VK_SHIFT, VK_LSHIFT
+        case 0xA1u:             return 1u << 1;  // VK_RSHIFT
+        case 0x11u: case 0xA2u: return 1u << 2;  // VK_CONTROL, VK_LCONTROL
+        case 0xA3u:             return 1u << 3;  // VK_RCONTROL
+        case 0x12u: case 0xA4u: return 1u << 4;  // VK_MENU, VK_LMENU
+        case 0xA5u:             return 1u << 5;  // VK_RMENU
+        default:                return 0u;
+    }
+}
+
+uint32_t synthetic_modifier_mk(uint32_t held) noexcept {
+    return ((held & 0x3u) ? 0x0004u : 0u)    // MK_SHIFT
+         | ((held & 0xCu) ? 0x0008u : 0u);   // MK_CONTROL
+}
+
+void apply_synthetic_modifiers(uint8_t* key_state, uint32_t changed, uint32_t held) noexcept {
+    static constexpr uint8_t kSided[6] = {0xA0u, 0xA1u, 0xA2u, 0xA3u, 0xA4u, 0xA5u};
+    static constexpr uint8_t kGeneric[3] = {0x10u, 0x11u, 0x12u};
+    for (uint32_t i = 0; i < 6u; ++i) {
+        if (!(changed & (1u << i))) continue;
+        uint8_t& k = key_state[kSided[i]];
+        k = static_cast<uint8_t>((held & (1u << i)) ? (k | 0x80u) : (k & ~0x80u));
+    }
+    for (uint32_t g = 0; g < 3u; ++g) {
+        if (!(changed & (3u << (2u * g)))) continue;
+        uint8_t& k = key_state[kGeneric[g]];
+        const bool down = ((key_state[kSided[2u * g]] | key_state[kSided[2u * g + 1u]]) & 0x80u) != 0;
+        k = static_cast<uint8_t>(down ? (k | 0x80u) : (k & ~0x80u));
+    }
+}
+
 int32_t map_win32_vk_to_imgui_key(uint32_t vk, bool is_extended) noexcept {
     switch (vk) {
         case 0x09u: return ImGuiKey_Tab;
@@ -945,15 +990,50 @@ nm_status_t OverlayRuntime::send_input(uint32_t kind, uint32_t code, int32_t x, 
     const LPARAM key_down_lp = static_cast<LPARAM>(1u | ((scan & 0xFFu) << 16));
     const LPARAM key_up_lp   = static_cast<LPARAM>(1u | ((scan & 0xFFu) << 16) | (1u << 30) | (1u << 31));
 
+    // Held control-plane modifiers: the game thread's key state follows them, mouse messages carry MK_SHIFT/MK_CONTROL.
+    std::lock_guard<std::mutex> lock(send_input_mutex_);
+    bool subclassed = false;  // only our subclass applies kWmLeceKeyState; elsewhere behave as before (no MK_ bits)
+    {
+        std::lock_guard<std::mutex> wlock(g_wndproc_mutex);
+        subclassed = g_subclassed_wndprocs.find(hwnd) != g_subclassed_wndprocs.end();
+    }
+    const auto hwnd_id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd));
+    if (synthetic_mods_hwnd_ != hwnd_id) {
+        // Held modifiers belong to one window; a window change not seen by attach_window (set_backend_info) ends them.
+        release_synthetic_mods_locked();
+        synthetic_mods_hwnd_ = hwnd_id;
+    }
+    const uint32_t mod_bit = subclassed ? synthetic_modifier_bit(code) : 0u;
+    auto set_mod = [&](bool down) {
+        if (mod_bit == 0u) return;
+        synthetic_mods_ = down ? (synthetic_mods_ | mod_bit) : (synthetic_mods_ & ~mod_bit);
+        PostMessageW(hwnd, kWmLeceKeyState, mod_bit, static_cast<LPARAM>(synthetic_mods_));
+    };
+    // Re-apply held modifiers ahead of a mouse message: the thread's key state may have been resynced since
+    // (the user released the real key, focus changed). Only held keys are touched.
+    auto reassert = [&] {
+        if (synthetic_mods_ != 0u) {
+            PostMessageW(hwnd, kWmLeceKeyState, synthetic_mods_, static_cast<LPARAM>(synthetic_mods_));
+        }
+    };
+    const WPARAM mk = subclassed ? synthetic_modifier_mk(synthetic_mods_) : 0u;
+    if (subclassed && kind >= static_cast<uint32_t>(InputSendKind::MouseMove) && kind <= static_cast<uint32_t>(InputSendKind::MouseWheel)) {
+        reassert();
+    }
+
     switch (static_cast<InputSendKind>(kind)) {
         case InputSendKind::KeyDown:
+            set_mod(true);
             PostMessageW(hwnd, WM_KEYDOWN, code, key_down_lp);
             return NM_OK;
         case InputSendKind::KeyUp:
+            set_mod(false);
             PostMessageW(hwnd, WM_KEYUP, code, key_up_lp);
             return NM_OK;
         case InputSendKind::KeyPress:
+            set_mod(true);
             PostMessageW(hwnd, WM_KEYDOWN, code, key_down_lp);
+            set_mod(false);
             PostMessageW(hwnd, WM_KEYUP, code, key_up_lp);
             return NM_OK;
         case InputSendKind::Char:
@@ -968,34 +1048,34 @@ nm_status_t OverlayRuntime::send_input(uint32_t kind, uint32_t code, int32_t x, 
             }
             return NM_OK;
         case InputSendKind::MouseMove:
-            PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp);
+            PostMessageW(hwnd, WM_MOUSEMOVE, mk, lp);
             return NM_OK;
         case InputSendKind::MouseDown: {
             UINT m = (code == 2) ? WM_RBUTTONDOWN : ((code == 3) ? WM_MBUTTONDOWN : WM_LBUTTONDOWN);
             WPARAM w = (code == 2) ? MK_RBUTTON : ((code == 3) ? MK_MBUTTON : MK_LBUTTON);
-            PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp);
-            PostMessageW(hwnd, m, w, lp);
+            PostMessageW(hwnd, WM_MOUSEMOVE, mk, lp);
+            PostMessageW(hwnd, m, w | mk, lp);
             return NM_OK;
         }
         case InputSendKind::MouseUp: {
             UINT m = (code == 2) ? WM_RBUTTONUP : ((code == 3) ? WM_MBUTTONUP : WM_LBUTTONUP);
-            PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp);
-            PostMessageW(hwnd, m, 0, lp);
+            PostMessageW(hwnd, WM_MOUSEMOVE, mk, lp);
+            PostMessageW(hwnd, m, mk, lp);
             return NM_OK;
         }
         case InputSendKind::MouseClick: {
             UINT md = (code == 2) ? WM_RBUTTONDOWN : ((code == 3) ? WM_MBUTTONDOWN : WM_LBUTTONDOWN);
             UINT mu = (code == 2) ? WM_RBUTTONUP   : ((code == 3) ? WM_MBUTTONUP   : WM_LBUTTONUP);
             WPARAM w = (code == 2) ? MK_RBUTTON : ((code == 3) ? MK_MBUTTON : MK_LBUTTON);
-            PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp);
-            PostMessageW(hwnd, md, w, lp);
-            PostMessageW(hwnd, mu, 0, lp);
+            PostMessageW(hwnd, WM_MOUSEMOVE, mk, lp);
+            PostMessageW(hwnd, md, w | mk, lp);
+            PostMessageW(hwnd, mu, mk, lp);
             return NM_OK;
         }
         case InputSendKind::MouseWheel: {
             POINT pt{x, y};
             ClientToScreen(hwnd, &pt);
-            PostMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<int16_t>(delta)), MAKELPARAM(pt.x, pt.y));
+            PostMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(static_cast<WORD>(mk), static_cast<int16_t>(delta)), MAKELPARAM(pt.x, pt.y));
             return NM_OK;
         }
         default:
@@ -1078,6 +1158,11 @@ void OverlayRuntime::reset_for_tests() {
     rendered_frames_.store(0, std::memory_order_release);
     hwnd_.store(0, std::memory_order_release);
     dropped_events_.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(send_input_mutex_);
+        synthetic_mods_ = 0;
+        synthetic_mods_hwnd_ = 0;
+    }
     {
         std::lock_guard<std::mutex> lock(cmd_mutex_);
         submitted_cmds_.clear();
@@ -3816,9 +3901,40 @@ done:
 
 #if defined(_WIN32)
 
+void OverlayRuntime::release_synthetic_mods_locked() {
+    // Held control-plane modifiers end with their window (detach, shutdown, switch): release them in that window
+    // thread's key state while our subclass is still in place (sent, bounded wait; a direct call on that thread), and
+    // forget them. Callers hold send_input_mutex_ so no new modifier slips in, and not yet g_wndproc_mutex, which the
+    // window procedure takes for every message (the sent message would otherwise wait out the timeout).
+    auto* held_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(synthetic_mods_hwnd_.load()));
+    const uint32_t held = synthetic_mods_.load();
+    if (held != 0u && held_hwnd && IsWindow(held_hwnd)) {
+        DWORD_PTR ignored = 0;
+        SendMessageTimeoutW(held_hwnd, kWmLeceKeyState, held, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, &ignored);
+    }
+    synthetic_mods_ = 0;
+    synthetic_mods_hwnd_ = 0;
+}
+
+void OverlayRuntime::release_synthetic_mods_on_destroy(void* hwnd) {
+    // The window is going away with modifiers held: release them in this (its) thread's key state, so a later window
+    // on the thread does not inherit them. The record is left to send_input/detach, which find the window gone.
+    const uint32_t held = synthetic_mods_.load();
+    if (held == 0u || synthetic_mods_hwnd_.load() != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd))) return;
+    BYTE keys[256];
+    if (GetKeyboardState(keys)) {
+        apply_synthetic_modifiers(keys, held, 0u);
+        SetKeyboardState(keys);
+    }
+}
+
 void OverlayRuntime::attach_window(void* hwnd_ptr) {
     auto* hwnd = static_cast<HWND>(hwnd_ptr);
     if (!hwnd || !IsWindow(hwnd)) return;
+    // send_input_mutex_ for the whole switch (taken before g_wndproc_mutex, as in send_input): no input can start a
+    // new held modifier on a window between its release and the subclass change.
+    std::lock_guard<std::mutex> input_lock(send_input_mutex_);
+    if (synthetic_mods_hwnd_ != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd))) release_synthetic_mods_locked();
     std::lock_guard<std::mutex> lock(g_wndproc_mutex);
     if (g_subclassed_wndprocs.find(hwnd) != g_subclassed_wndprocs.end()) {
         hwnd_.store(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)), std::memory_order_release);
@@ -3846,6 +3962,8 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
 }
 
 void OverlayRuntime::detach_window() {
+    std::lock_guard<std::mutex> input_lock(send_input_mutex_);  // whole detach, see attach_window
+    release_synthetic_mods_locked();
     std::lock_guard<std::mutex> lock(g_wndproc_mutex);
     for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
         if (!IsWindow(it->first)) {

@@ -52,6 +52,15 @@ struct Utf16SurrogateDecoder {
 // Cross-platform Win32 VK -> ImGuiKey mapping (includes F13-F24, VK_APPS, browser/OEM102, numpad Enter).
 int32_t map_win32_vk_to_imgui_key(uint32_t vk, bool is_extended = false) noexcept;
 
+// Control-plane modifier keys (Shift/Ctrl/Alt, generic or left/right VKs) as a bit per sided key:
+// bit 0/1 left/right Shift, 2/3 Ctrl, 4/5 Alt. A generic VK counts as the left key. 0 for other VKs.
+uint32_t synthetic_modifier_bit(uint32_t vk) noexcept;
+// MK_SHIFT/MK_CONTROL for the held modifier bits, for posted mouse messages.
+uint32_t synthetic_modifier_mk(uint32_t held) noexcept;
+// Sets the sided keys named by `changed` to their `held` bit in a 256-byte key state (GetKeyboardState layout),
+// then each generic key to "left or right down". Other keys are left alone.
+void apply_synthetic_modifiers(uint8_t* key_state, uint32_t changed, uint32_t held) noexcept;
+
 // Runs comprehensive C++20 LOV1 1.6.0 protocol, replay, bounds, LIFO unwind, HUD input, and UTF-16 tests.
 // Returns 0 on success, non-zero on failure.
 int run_overlay_160_selftests();
@@ -182,6 +191,7 @@ public:
     void attach_window(void* hwnd);
     void detach_window();
     void handle_window_ctl_message(void* hwnd);
+    void release_synthetic_mods_on_destroy(void* hwnd);  // window thread, WM_NCDESTROY of the subclassed window
 #endif
 
 private:
@@ -280,6 +290,14 @@ private:
     int64_t               saved_win_style_ = 0;
     int64_t               saved_win_ex_style_ = 0;
     int32_t               saved_win_rect_[4] = {};
+
+    // Modifier keys held through send_input (synthetic_modifier_bit). The mutex keeps the update and its posted
+    // key-state message in the same order as the input messages.
+    std::mutex            send_input_mutex_;
+    // Written under send_input_mutex_; atomic so WM_NCDESTROY can read them without it.
+    std::atomic<uint32_t> synthetic_mods_{0};
+    std::atomic<uint64_t> synthetic_mods_hwnd_{0};  // window the held modifiers were sent to
+    void release_synthetic_mods_locked();             // caller holds send_input_mutex_
 
     // Render-thread-only ImGui + ImPlot state
     ImGuiContext*         imgui_ctx_ = nullptr;

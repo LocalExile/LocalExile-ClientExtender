@@ -2322,6 +2322,11 @@ public interface IOverlayService
     bool SetWindowMode(OverlayWindowMode mode, int width = 0, int height = 0);
 
     /// <summary>Posts a synthetic input message onto the game client window.</summary>
+    /// <remarks>A <see cref="OverlaySyntheticInputKind.KeyDown"/> of Shift, Ctrl or Alt (generic or left/right virtual key) stays held
+    /// for later synthetic input until its <see cref="OverlaySyntheticInputKind.KeyUp"/>: the game thread's <c>GetKeyState</c> reports it
+    /// and synthetic mouse messages carry <c>MK_SHIFT</c>/<c>MK_CONTROL</c>, so KeyDown 0x11, MouseClick, KeyUp 0x11 is a Ctrl+click.
+    /// Always send the KeyUp: a held modifier only ends with it or when the overlay detaches from or switches to another game window, or the window is destroyed. Alt shows only in
+    /// <c>GetKeyState</c>; key messages stay <c>WM_KEYDOWN</c>/<c>WM_KEYUP</c>, not <c>WM_SYSKEYDOWN</c>.</remarks>
     bool SendSyntheticInput(OverlaySyntheticInputKind kind, uint code = 0, int x = 0, int y = 0, int delta = 0);
 
     /// <summary>

@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Custom tooltips (`ShowTooltip` / `AttachTooltip`, and the server bridge's `ShowTooltipAsync`) are drawn where they belong and readable:** the overlay now lands with its top-left corner at the asked position (next to the hovered control for `AttachTooltip`, or left of it when there is no room on the right). Before, the game took the position as an offset from the screen centre, so the tooltip showed far down and to the right. Lines now wrap by estimated text width into rows tall enough for the font, and the overlay is wider (580 units). Before, lines were cut at 46 characters, about twice what fitted, so the game wrapped them again itself and the extra rows covered the next lines. A title too wide for the tooltip is shortened with "...".
+- **Synthetic input modifiers:** `SendSyntheticInput` and the control server's `POST /input` now keep Shift, Ctrl and Alt held between a `KeyDown` and its `KeyUp`. The native shim updates the game thread's key state in order with the posted messages (`GetKeyState` sees the modifier) and adds `MK_SHIFT`/`MK_CONTROL` to synthetic mouse messages, so a scripted Ctrl+click (for example moving an item into the open stash) works; before, the game saw a plain click. Input without a modifier is unchanged.
 
 ## [1.6.11] - 2026-12-08
 
