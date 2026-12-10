@@ -550,4 +550,105 @@ public sealed class PoeToGlbExportTests(ITestOutputHelper output)
         Assert.DoesNotContain(reports, r => r.Status == "FAIL");
         Assert.Contains(reports, r => r.Status == "PASS");
     }
+
+    [Fact]
+    public void RoundTrip_NaNFailsAllToleranceChecks_AndTightensOneKeyAndBoundsChecks()
+    {
+        // NaN must NEVER pass a tolerance check.
+        Assert.True(PoeGlbRoundTrip.ExceedsTolerance(float.NaN, PoeGlbRoundTrip.PositionTolerance));
+        Assert.True(PoeGlbRoundTrip.ExceedsTolerance(float.PositiveInfinity, PoeGlbRoundTrip.BindTolerance));
+        Assert.False(PoeGlbRoundTrip.ExceedsTolerance(0f, PoeGlbRoundTrip.PositionTolerance));
+
+        var problems = new List<string>();
+        PoeGlbRoundTrip.AppendToleranceProblems(float.NaN, float.NaN, float.NaN, float.NaN, float.NaN, float.NaN, float.NaN, float.NaN, problems);
+        Assert.Equal(8, problems.Count);
+
+        // 1-key channels accept only count 1 or 2, and when duplicated (count 2) must verify b[1].Value equals a[0].Value.
+        var oneVec = new[] { new AstVec3Keyframe(0f, new Vector3(1f, 2f, 3f)) };
+        var fiveVec = Enumerable.Range(0, 5).Select(i => new AstVec3Keyframe(i, new Vector3(1f, 2f, 3f))).ToArray();
+        Assert.True(float.IsPositiveInfinity(PoeGlbRoundTrip.VecKeyError(oneVec, 30, fiveVec, 30, relative: false)));
+        Assert.True(float.IsPositiveInfinity(PoeGlbRoundTrip.KeyTimeError([0f], 30, [0f, 1f, 2f, 3f, 4f], 30)));
+
+        var dupBadVec = new[] { new AstVec3Keyframe(0f, new Vector3(1f, 2f, 3f)), new AstVec3Keyframe(1f, new Vector3(9f, 2f, 3f)) };
+        Assert.True(PoeGlbRoundTrip.VecKeyError(oneVec, 30, dupBadVec, 30, relative: false) > 1f);
+
+        var oneQuat = new[] { new AstQuatKeyframe(0f, Quaternion.Identity) };
+        var dupBadQuat = new[] { new AstQuatKeyframe(0f, Quaternion.Identity), new AstQuatKeyframe(1f, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f)) };
+        Assert.True(PoeGlbRoundTrip.QuatKeyAngleDegrees(oneQuat, dupBadQuat) > 10f);
+
+        // RestPoseError handles omitted IBMs (defaulting to identity) and throws InvalidDataException on out-of-range joints or short IBMs.
+        (byte[] smd, byte[] ast) = BuildSkinnedQuad();
+        GlbScene scene = GlbParser.Parse(PoeToGlbExporter.Export(PoeGlbMeshInput.FromSmd(PoeSmdWriter.Read(smd), [null, null]), PoeAstWriter.Read(ast)).Glb);
+        GlbSkin skin = Assert.Single(scene.Skins!);
+        // Empty IBMs -> identity (rest pose error is finite, non-zero because bone 1 is translated).
+        float emptyIbmErr = PoeGlbRoundTrip.RestPoseError(scene with { Skins = [skin with { InverseBindMatrices = [] }] });
+        Assert.True(float.IsFinite(emptyIbmErr) && emptyIbmErr > 0.1f);
+        // Short IBMs (1 IBM for 2 joints) -> InvalidDataException.
+        Assert.Throws<InvalidDataException>(() => PoeGlbRoundTrip.RestPoseError(scene with { Skins = [skin with { InverseBindMatrices = [Matrix4x4.Identity] }] }));
+        // Out-of-range joint node index -> InvalidDataException.
+        Assert.Throws<InvalidDataException>(() => PoeGlbRoundTrip.RestPoseError(scene with { Skins = [skin with { JointNodeIndices = [0, 99] }] }));
+        // NaN IBM -> NaN error (caught by ExceedsTolerance).
+        Matrix4x4 nanMat = Matrix4x4.Identity with { M11 = float.NaN };
+        float nanRest = PoeGlbRoundTrip.RestPoseError(scene with { Skins = [skin with { InverseBindMatrices = [nanMat, Matrix4x4.Identity] }] });
+        Assert.True(PoeGlbRoundTrip.ExceedsTolerance(nanRest, PoeGlbRoundTrip.RestPoseTolerance));
+    }
+
+    [Fact]
+    public void RoundTrip_FindsCaseInsensitiveRigAst_HandlesUnreadableFile_AndCheckCorpusCliExitCodes()
+    {
+        (byte[] smd, byte[] ast) = BuildSkinnedQuad();
+        string root = Path.Combine(Path.GetTempPath(), "lece-roundtrip-cli-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // 1. Missing/unreadable file and bad extension return FAIL report instead of throwing.
+            PoeGlbRoundTripReport missing = PoeGlbRoundTrip.CheckFile(Path.Combine(root, "does-not-exist.smd"));
+            Assert.Equal("FAIL", missing.Status);
+            PoeGlbRoundTripReport badExt = PoeGlbRoundTrip.CheckFile(Path.Combine(root, "mesh.obj"));
+            Assert.Equal("FAIL", badExt.Status);
+
+            // 2. Empty corpus -> CLI exit 1.
+            string emptyDir = Path.Combine(root, "empty");
+            Directory.CreateDirectory(emptyDir);
+            Assert.Empty(PoeGlbRoundTrip.CheckCorpus(emptyDir));
+            Assert.Equal(1, LocalExile.Client.AssetPipeline.Program.Main(["roundtrip-check", "--corpus", emptyDir]));
+
+            // 3. All-skip corpus -> CLI exit 1.
+            string skipDir = Path.Combine(root, "skip");
+            Directory.CreateDirectory(skipDir);
+            File.WriteAllBytes(Path.Combine(skipDir, "old.smd"), [1, 0, 0, 0]);
+            Assert.Equal("SKIP", Assert.Single(PoeGlbRoundTrip.CheckCorpus(skipDir)).Status);
+            Assert.Equal(1, LocalExile.Client.AssetPipeline.Program.Main(["roundtrip-check", "--corpus", skipDir]));
+
+            // 4. Pass corpus with mixed-case "Rig.ast" on Linux -> CheckCorpus & CLI exit 0, skeleton actually checked (Bones == 2)!
+            string passDir = Path.Combine(root, "pass");
+            Directory.CreateDirectory(passDir);
+            File.WriteAllBytes(Path.Combine(passDir, "hero.smd"), smd);
+            File.WriteAllBytes(Path.Combine(passDir, "Rig.ast"), ast);
+            IReadOnlyList<PoeGlbRoundTripReport> passReports = PoeGlbRoundTrip.CheckCorpus(passDir);
+            PoeGlbRoundTripReport passReport = Assert.Single(passReports);
+            Assert.True(passReport.Status == "PASS", passReport.Detail);
+            Assert.Equal(2, passReport.Bones);
+            Assert.Equal(1, passReport.Clips);
+            Assert.Equal(string.Empty, passReport.Warnings);
+            Assert.Equal(0, LocalExile.Client.AssetPipeline.Program.Main(["roundtrip-check", "--corpus", passDir]));
+
+            // 5. Failing corpus (valid v3 magic byte, truncated body) -> CLI exit 1.
+            string failDir = Path.Combine(root, "fail");
+            Directory.CreateDirectory(failDir);
+            File.WriteAllBytes(Path.Combine(failDir, "hero.smd"), smd);
+            File.WriteAllBytes(Path.Combine(failDir, "Rig.ast"), ast);
+            File.WriteAllBytes(Path.Combine(failDir, "broken.smd"), [3, 0, 0, 0]);
+            IReadOnlyList<PoeGlbRoundTripReport> failReports = PoeGlbRoundTrip.CheckCorpus(failDir);
+            Assert.Contains(failReports, r => r.Status == "PASS");
+            Assert.Contains(failReports, r => r.Status == "FAIL");
+            Assert.Equal(1, LocalExile.Client.AssetPipeline.Program.Main(["roundtrip-check", "--corpus", failDir]));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
 }

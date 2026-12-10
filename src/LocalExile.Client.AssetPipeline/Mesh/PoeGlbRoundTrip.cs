@@ -63,22 +63,29 @@ public static class PoeGlbRoundTrip
     /// <summary>Round-trips one <c>.smd</c> (with the sibling <c>rig.ast</c> when present) or <c>.fmt</c>.</summary>
     public static PoeGlbRoundTripReport CheckFile(string file, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)
     {
-        bool isSmd = file.EndsWith(".smd", StringComparison.OrdinalIgnoreCase);
-        byte[] data = File.ReadAllBytes(file);
-        int supportedVersion = isSmd ? 3 : PoeFmtWriter.FmtVersion;
-        if (data.Length == 0 || data[0] != supportedVersion)
-        {
-            return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only v{supportedVersion}).");
-        }
-
-        string? ast = isSmd ? Path.Combine(Path.GetDirectoryName(file) ?? ".", "rig.ast") : null;
-        if (ast is not null && !System.IO.File.Exists(ast))
-        {
-            ast = null;
-        }
-
         try
         {
+            if (string.IsNullOrWhiteSpace(file))
+            {
+                throw new ArgumentException("File path cannot be empty.", nameof(file));
+            }
+
+            bool isSmd = file.EndsWith(".smd", StringComparison.OrdinalIgnoreCase);
+            bool isFmt = file.EndsWith(".fmt", StringComparison.OrdinalIgnoreCase);
+            if (!isSmd && !isFmt)
+            {
+                throw new ArgumentException($"Unsupported mesh extension '{Path.GetExtension(file)}' (expected .smd or .fmt).", nameof(file));
+            }
+
+            byte[] data = File.ReadAllBytes(file);
+            int supportedVersion = isSmd ? 3 : PoeFmtWriter.FmtVersion;
+            if (data.Length == 0 || data[0] != supportedVersion)
+            {
+                return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only v{supportedVersion}).");
+            }
+
+            string? ast = isSmd ? FindSiblingRigAst(file) : null;
+
             PoeGlbSource source;
             try
             {
@@ -99,8 +106,26 @@ public static class PoeGlbRoundTrip
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // One unreadable asset must not abort a corpus run.
-            return new PoeGlbRoundTripReport(file, "FAIL", $"{ex.GetType().Name}: {ex.Message}");
+            return new PoeGlbRoundTripReport(file ?? string.Empty, "FAIL", $"{ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private static string? FindSiblingRigAst(string meshFile)
+    {
+        string dir = Path.GetDirectoryName(Path.GetFullPath(meshFile)) ?? ".";
+        string exact = Path.Combine(dir, "rig.ast");
+        if (System.IO.File.Exists(exact))
+        {
+            return exact;
+        }
+
+        if (!Directory.Exists(dir))
+        {
+            return null;
+        }
+
+        return Directory.EnumerateFiles(dir)
+            .FirstOrDefault(f => string.Equals(Path.GetFileName(f), "rig.ast", StringComparison.OrdinalIgnoreCase));
     }
 
     private static PoeGlbRoundTripReport Check(string file, PoeGlbSource source)
@@ -144,7 +169,7 @@ public static class PoeGlbRoundTrip
             var driftProblems = new List<string>();
             float driftBind = 0f, driftKey = 0f, driftRot = 0f;
             CompareSkeleton(backSkel2!, backSkel3!, driftProblems, [], ref driftBind, ref driftKey, ref driftRot);
-            if (driftProblems.Count > 0 || driftBind > StableFloatTolerance || driftKey > StableFloatTolerance || driftRot > KeyRotationToleranceDegrees)
+            if (driftProblems.Count > 0 || ExceedsTolerance(driftBind, StableFloatTolerance) || ExceedsTolerance(driftKey, StableFloatTolerance) || ExceedsTolerance(driftRot, KeyRotationToleranceDegrees))
             {
                 stable = false;
                 problems.Add($"third export/import changed the .ast beyond float rounding (bind {driftBind:G3}, keys {driftKey:G3}{(driftProblems.Count > 0 ? "; " + driftProblems[0] : string.Empty)})");
@@ -155,14 +180,7 @@ public static class PoeGlbRoundTrip
             }
         }
 
-        if (posErr > PositionTolerance) problems.Add($"position error {posErr:G4}");
-        if (uvErr > UvTolerance) problems.Add($"UV error {uvErr:G4}");
-        if (nrmErr > NormalAngleToleranceDegrees) problems.Add($"normal error {nrmErr:G4}°");
-        if (wErr > WeightTolerance) problems.Add($"weight error {wErr:G4}");
-        if (bindErr > BindTolerance) problems.Add($"bind matrix error {bindErr:G4}");
-        if (keyErr > KeyTolerance) problems.Add($"keyframe error {keyErr:G4}");
-        if (rotErr > KeyRotationToleranceDegrees) problems.Add($"rotation key error {rotErr:G4}°");
-        if (restErr > RestPoseTolerance) problems.Add($"glTF rest pose does not match the inverse bind matrices (error {restErr:G4})");
+        AppendToleranceProblems(posErr, uvErr, nrmErr, wErr, bindErr, keyErr, rotErr, restErr, problems);
 
         return new PoeGlbRoundTripReport(
             file,
@@ -184,6 +202,29 @@ public static class PoeGlbRoundTrip
             rotErr,
             restErr,
             string.Join("; ", warnings));
+    }
+
+    internal static bool ExceedsTolerance(float err, float tolerance) => !float.IsFinite(err) || err > tolerance;
+
+    internal static void AppendToleranceProblems(
+        float posErr,
+        float uvErr,
+        float nrmErr,
+        float wErr,
+        float bindErr,
+        float keyErr,
+        float rotErr,
+        float restErr,
+        List<string> problems)
+    {
+        if (ExceedsTolerance(posErr, PositionTolerance)) problems.Add($"position error {posErr:G4}");
+        if (ExceedsTolerance(uvErr, UvTolerance)) problems.Add($"UV error {uvErr:G4}");
+        if (ExceedsTolerance(nrmErr, NormalAngleToleranceDegrees)) problems.Add($"normal error {nrmErr:G4}°");
+        if (ExceedsTolerance(wErr, WeightTolerance)) problems.Add($"weight error {wErr:G4}");
+        if (ExceedsTolerance(bindErr, BindTolerance)) problems.Add($"bind matrix error {bindErr:G4}");
+        if (ExceedsTolerance(keyErr, KeyTolerance)) problems.Add($"keyframe error {keyErr:G4}");
+        if (ExceedsTolerance(rotErr, KeyRotationToleranceDegrees)) problems.Add($"rotation key error {rotErr:G4}°");
+        if (ExceedsTolerance(restErr, RestPoseTolerance)) problems.Add($"glTF rest pose does not match the inverse bind matrices (error {restErr:G4})");
     }
 
     private static (PoeGlbMeshInput Mesh, AstSkeleton? Skeleton, byte[] MeshBytes, byte[]? AstBytes, GlbScene Scene) ExportAndImport(
@@ -414,14 +455,14 @@ public static class PoeGlbRoundTrip
 
     // A stock channel with no keys is filled with bind keys by the importer, and a single key is
     // duplicated one frame later; both are expected, so only keys present in the stock channel are compared.
-    private static float VecKeyError(IReadOnlyList<AstVec3Keyframe> a, byte fpsA, IReadOnlyList<AstVec3Keyframe> b, byte fpsB, bool relative)
+    internal static float VecKeyError(IReadOnlyList<AstVec3Keyframe> a, byte fpsA, IReadOnlyList<AstVec3Keyframe> b, byte fpsB, bool relative)
     {
         if (a.Count == 0)
         {
             return 0f;
         }
 
-        if (b.Count < a.Count || (b.Count != a.Count && a.Count != 1))
+        if (a.Count == 1 ? b.Count is not (1 or 2) : b.Count != a.Count)
         {
             return float.PositiveInfinity;
         }
@@ -434,17 +475,23 @@ public static class PoeGlbRoundTrip
             err = MathF.Max(err, relative ? d / MathF.Max(1f, a[i].Value.Length()) : d);
         }
 
+        if (a.Count == 1 && b.Count == 2)
+        {
+            float d = Vector3.Distance(a[0].Value, b[1].Value);
+            err = MathF.Max(err, relative ? d / MathF.Max(1f, a[0].Value.Length()) : d);
+        }
+
         return err;
     }
 
-    private static float KeyTimeError(List<float> a, byte fpsA, List<float> b, byte fpsB)
+    internal static float KeyTimeError(List<float> a, byte fpsA, List<float> b, byte fpsB)
     {
         if (a.Count == 0)
         {
             return 0f;
         }
 
-        if (b.Count < a.Count || (b.Count != a.Count && a.Count != 1))
+        if (a.Count == 1 ? b.Count is not (1 or 2) : b.Count != a.Count)
         {
             return float.PositiveInfinity;
         }
@@ -459,12 +506,27 @@ public static class PoeGlbRoundTrip
     }
 
     /// <summary>Largest rotation angle (degrees) between matching rotation keys; key counts are checked by <see cref="KeyTimeError"/>.</summary>
-    private static float QuatKeyAngleDegrees(IReadOnlyList<AstQuatKeyframe> a, IReadOnlyList<AstQuatKeyframe> b)
+    internal static float QuatKeyAngleDegrees(IReadOnlyList<AstQuatKeyframe> a, IReadOnlyList<AstQuatKeyframe> b)
     {
+        if (a.Count == 0)
+        {
+            return 0f;
+        }
+
+        if (a.Count == 1 ? b.Count is not (1 or 2) : b.Count != a.Count)
+        {
+            return float.PositiveInfinity;
+        }
+
         float err = 0f;
-        for (int i = 0; i < Math.Min(a.Count, b.Count); i++)
+        for (int i = 0; i < a.Count; i++)
         {
             err = MathF.Max(err, RotationAngleDegrees(a[i].Value, b[i].Value));
+        }
+
+        if (a.Count == 1 && b.Count == 2)
+        {
+            err = MathF.Max(err, RotationAngleDegrees(a[0].Value, b[1].Value));
         }
 
         return err;
@@ -485,6 +547,7 @@ public static class PoeGlbRoundTrip
     /// </summary>
     public static float RestPoseError(GlbScene scene)
     {
+        ArgumentNullException.ThrowIfNull(scene);
         if (scene.Skins is not { Count: > 0 } skins || scene.Nodes is null)
         {
             return 0f;
@@ -493,10 +556,25 @@ public static class PoeGlbRoundTrip
         float err = 0f;
         foreach (GlbSkin skin in skins)
         {
+            bool hasIbms = skin.InverseBindMatrices is { Count: > 0 };
+            if (hasIbms && skin.InverseBindMatrices.Count < skin.JointNodeIndices.Count)
+            {
+                throw new InvalidDataException(
+                    $"Skin '{skin.Name}' has {skin.InverseBindMatrices.Count} inverseBindMatrices for {skin.JointNodeIndices.Count} joints.");
+            }
+
             for (int j = 0; j < skin.JointNodeIndices.Count; j++)
             {
-                Matrix4x4 world = scene.Nodes[skin.JointNodeIndices[j]].WorldMatrix;
-                Matrix4x4 p = skin.InverseBindMatrices[j] * world;
+                int nodeIndex = skin.JointNodeIndices[j];
+                if ((uint)nodeIndex >= (uint)scene.Nodes.Count)
+                {
+                    throw new InvalidDataException(
+                        $"Skin '{skin.Name}' joint {j} references node {nodeIndex} beyond {scene.Nodes.Count} nodes.");
+                }
+
+                Matrix4x4 world = scene.Nodes[nodeIndex].WorldMatrix;
+                Matrix4x4 ibm = hasIbms ? skin.InverseBindMatrices[j] : Matrix4x4.Identity;
+                Matrix4x4 p = ibm * world;
                 float scale = MathF.Max(1f, new Vector3(world.M41, world.M42, world.M43).Length());
                 for (int r = 0; r < 4; r++)
                 {
