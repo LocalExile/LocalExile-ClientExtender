@@ -9,8 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Mod areas:** `.datpatch.json` `append` now accepts `WorldAreas`, `Maps` and `AtlasNode` (34 appendable tables). A mod can clone an area (`cloneFromId: "MapWorldsBeach"`) under its own `Id` and name; `HASH16` is allocated and recorded in `content-row-map.json`. Live-verified on 3.29.3d: an appended map area enters via `/goto` and its level layout matches the server's. Built-in 3.29.3d schemas for `Maps` (143 B) and `AtlasNode` (261 B).
 
-### Fixed
-- **`VerifyNoPointerArrayAliasing` missed shared `string[]` and scalar arrays:** appended rows are now checked for every array type. A `WorldAreas` row sharing its template's `LoadingScreens` data crashes the client on area entry.
+### Changed
+- **`VerifyNoPointerArrayAliasing` checks every array type on appended rows** (it checked only `foreignrow[]`/`row[]`). `CloneRowDeep` already gives clones their own arrays; this guards the rule, because a `WorldAreas` row sharing another row's `LoadingScreens` `string[]` (made by hand, byte-copying a row) crashes the 3.29.3d client on area entry.
 
 ## [1.6.11] - 2026-12-08
 

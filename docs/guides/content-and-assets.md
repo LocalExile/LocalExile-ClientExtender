@@ -272,7 +272,8 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 }
 ```
 
-- The appended row gets its own copy of every array (`LoadingScreens`, `Topologies`, `Bosses`, `Tags`, ...). The 3.29.3d client crashes on area entry when a new `WorldAreas` row shares a `string[]` with its template, so `VerifyNoPointerArrayAliasing` now checks every array type on appended rows, not only `foreignrow[]`/`row[]`.
+- The appended row gets its own copy of every typed array (`LoadingScreens`, `Topologies`, `Bosses`, `Tags`, ...); untyped `array` columns are cleared (`WorldAreas` has one, its last column, empty in every 3.29.3d row). The 3.29.3d client crashes on area entry when a new `WorldAreas` row shares a `string[]` with another row, so `VerifyNoPointerArrayAliasing` checks every array type on appended rows, not only `foreignrow[]`/`row[]`.
+- A clone keeps the template's links to other rows: `WorldAreas.Connections_WorldAreasKeys` (one way: neighbours don't link back), `Maps` `Shaped_Base_MapsKey` / `UpgradedFrom_MapsKey` / `MapsKey2` / `MapsKey3`, and `AtlasNode` `Connections`, `Area2`, `StartingNode`, `VoidstoneSlot`. Override the ones your area should not share.
 - `HASH16` is allocated collision-free and written to `content-row-map.json` (`rowIndex`, `hash16`). This is the hash the server sends for the area, so the server must load the **same merged `WorldAreas` row** (same row index, `HASH16` and level generation fields); otherwise the client refuses the area (`Instance sent world area that does not exist with hash`).
 - `Maps` and `AtlasNode` rows can point at the new area with `"$ref:WorldAreas:<key>"`. `Maps.BaseItemTypesKey` is unique, so a map row needs its own base item. Atlas placement and unlocks also need server support.
 
@@ -289,7 +290,7 @@ uint petHash32   = PoeContentHash.MurmurHash2("Metadata/Pet/Mods/Maxwell/Maxwell
 ushort petHash16 = PoeContentHash.FoldHash16(petHash32);                                 // 0xAE20
 ```
 
-### Generic `Dat64TablePatcher` (31 Verified Appendable Tables)
+### Generic `Dat64TablePatcher` (34 Verified Appendable Tables)
 
 See [Capabilities & Limits](capabilities-and-limits.md#what-you-can-do-vs-what-you-cannot-do) for all 34 verified appendable tables vs. closed `ItemClasses` & `Stats`.
 

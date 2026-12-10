@@ -953,7 +953,9 @@ public static class DatPatchMerger
                     {
                         throw new InvalidDataException(
                             $"{schema.Name}[{r}].{col.Name} (offset {col.Offset}) aliases row {priorRow} variable offset 0x{varOffset:X}; " +
-                            "in-place pointer array resolution would crash PoE 3.29.");
+                            (col.Type is Dat64ColumnType.ForeignRow or Dat64ColumnType.Row
+                                ? "in-place pointer array resolution would crash PoE 3.29."
+                                : "an appended row must own every array (a shared WorldAreas string[] crashes PoE 3.29 on area entry)."));
                     }
                 }
                 else

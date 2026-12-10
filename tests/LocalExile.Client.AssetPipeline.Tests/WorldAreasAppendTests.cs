@@ -138,23 +138,17 @@ public sealed class WorldAreasAppendTests
         Assert.NotEqual(nodes.ReadUInt16(0, 123), nodes.ReadUInt16(1, 123));
     }
 
-    [Fact]
+    [LiveClientFact]
     public void Live329_StridesMatchAndAppendedMapAreaHasNoSharedArrays()
     {
-        string? liveClientDir = Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR");
-        if (liveClientDir is null || !File.Exists(Path.Combine(liveClientDir, "Bundles2", "_.index.bin")))
-        {
-            return; // Live 3.29.3d client not available.
-        }
-
-        using var stock = new DirectoryDat64Source(liveClientDir);
+        using var stock = new DirectoryDat64Source(LiveClientFactAttribute.ClientDir!);
         DatPatchMergeResult result = DatPatchMerger.Merge(stock, [Parse("""
         {
           "schemaVersion": 1,
           "modId": "lece-beach",
           "tables": {
             "WorldAreas": { "append": [ { "key": "lece_beach", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "MapLeceBeach", "Name": "Lece Beach" } } ] },
-            "Maps": { "append": [ { "key": "lece_beach_map", "cloneFromRow": 0, "fields": { "BaseItemTypesKey": 999999, "Regular_WorldAreasKey": "$ref:WorldAreas:lece_beach" } } ] },
+            "Maps": { "append": [ { "key": "lece_beach_map", "cloneFromRow": 0, "fields": { "BaseItemTypesKey": "$lookup:BaseItemTypes:Metadata/Items/Currency/CurrencyIdentification", "Regular_WorldAreasKey": "$ref:WorldAreas:lece_beach" } } ] },
             "AtlasNode": { "append": [ { "key": "lece_beach_node", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "MapLeceBeach", "Area1": "$ref:WorldAreas:lece_beach" } } ] }
           }
         }
@@ -168,6 +162,40 @@ public sealed class WorldAreasAppendTests
             DatPatchMerger.VerifyNoPointerArrayAliasing(Schema.GetRequiredTable(table), merged, stockRows);
         }
     }
+
+    [Theory]
+    [InlineData("WorldAreas", """{ "key": "same_id", "cloneFromId": "MapWorldsBeach" }""")]
+    [InlineData("AtlasNode", """{ "key": "same_id", "cloneFromId": "MapWorldsBeach" }""")]
+    [InlineData("Maps", """{ "key": "same_base", "cloneFromRow": 0 }""")]
+    [InlineData("WorldAreas", """{ "key": "stock_hash", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "MapX", "HASH16": 48652 } }""")]
+    public void Merge_RejectsACloneThatKeepsAUniqueKeyOrReusesAStockHash16(string table, string entry)
+    {
+        Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(StockWithMapsAndNodes(), [Parse($$"""
+        { "schemaVersion": 1, "modId": "dup", "tables": { "{{table}}": { "append": [ {{entry}} ] } } }
+        """)], Schema));
+    }
+
+    [Fact]
+    public void Merge_ModifyingAStockAreaThatSharesLoadingScreensWithAnotherStockRowStillSucceeds()
+    {
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["WorldAreas"] = BuildStockTable(rows: 2, shareLoadingScreens: true),
+        });
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [Parse("""
+        { "schemaVersion": 1, "modId": "rename", "tables": { "WorldAreas": { "modify": [ { "id": "Area1", "fields": { "Name": "Renamed" } } ] } } }
+        """)], Schema);
+        Assert.Equal("Renamed", Dat64Table.Parse(result.MergedTables["WorldAreas"]).ReadString(1, NameOff));
+    }
+
+    private static InMemoryDat64Source StockWithMapsAndNodes() =>
+        new(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["WorldAreas"] = BuildStockTable(rows: 1, shareLoadingScreens: false),
+            ["Maps"] = BuildStockMaps(),
+            ["AtlasNode"] = BuildStockAtlasNode(),
+        });
 
     private static DatPatchDocument Parse(string json) => DatPatchDocument.Parse(json);
 
@@ -315,5 +343,19 @@ public sealed class WorldAreasAppendTests
         public byte[] ToArray() => _ms.ToArray();
 
         public void Dispose() => _ms.Dispose();
+    }
+}
+
+/// <summary>A fact that runs only when <c>LOCALEXILE_STOCK_CLIENT_DIR</c> names a live 3.29.3d client (reported as skipped otherwise).</summary>
+public sealed class LiveClientFactAttribute : FactAttribute
+{
+    public static readonly string? ClientDir = Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR");
+
+    public LiveClientFactAttribute()
+    {
+        if (ClientDir is null || !File.Exists(Path.Combine(ClientDir, "Bundles2", "_.index.bin")))
+        {
+            Skip = "Set LOCALEXILE_STOCK_CLIENT_DIR to a live 3.29.3d client.";
+        }
     }
 }

@@ -1,6 +1,6 @@
 # LECE (LocalExile Client Extender) Documentation Wiki
 
-Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.6.11`, C ABI `0.9.0`, `528` symbols / `553` offsets across `3.29.3d` and both `3.29.3c` builds)* — the universal client extender, managed `.NET 10` mod host, DX12/Vulkan Dear ImGui + ImPlot overlay, Pause Menu MCM, public Client SDK, LocalExile ServerBridge + `ServerBridgeLite`, Asset Pipeline (`DatPatchMerger` across `31` appendable tables + `.fmt`/`.ast`/`.smd` PBR 3D pipeline + `GgpkReader`), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
+Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.6.11`, C ABI `0.9.0`, `528` symbols / `553` offsets across `3.29.3d` and both `3.29.3c` builds)* — the universal client extender, managed `.NET 10` mod host, DX12/Vulkan Dear ImGui + ImPlot overlay, Pause Menu MCM, public Client SDK, LocalExile ServerBridge + `ServerBridgeLite`, Asset Pipeline (`DatPatchMerger` across `34` appendable tables + `.fmt`/`.ast`/`.smd` PBR 3D pipeline + `GgpkReader`), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
 
 ---
 
