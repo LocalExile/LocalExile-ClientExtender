@@ -272,10 +272,12 @@ public sealed class DualModManifestAndSemVerTests
             "DivinationCardStashTabLayout",
             "HarvestCraftOptions",
             "UniqueStashTypes",
-            "DropEffects"
+            "DropEffects",
+            // Voice lines for mods (live-verified on 3.29.3d):
+            "NPCTextAudio"
         ];
 
-        Assert.Equal(31, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(32, DualModPackageValidator.AppendableRegistryTables.Count);
         foreach (string table in expected)
         {
             Assert.Contains(table, DualModPackageValidator.AppendableRegistryTables, StringComparer.OrdinalIgnoreCase);

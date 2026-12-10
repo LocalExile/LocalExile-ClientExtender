@@ -16,6 +16,53 @@ namespace LocalExile.Client.Cli.Tests;
 
 public sealed class Lece160CliTests
 {
+    [Theory]
+    [InlineData("Audio/Dialogue/NPC/Nessa/Mods/m/Hi.wav")]
+    [InlineData("Audio/Music/Mods/m/Hi.ogg")]
+    [InlineData("")]
+    public void DatPatchValidator_RejectsBadVoiceLines(string file)
+    {
+        string tempDir = CreateTempDir("dpv-voice");
+        try
+        {
+            string path = Path.Combine(tempDir, "voice.datpatch.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                modId = "m",
+                voiceLines = new[] { new { id = "M_Hi", npc = "Metadata/NPC/Act1/Nessa", file } },
+            }));
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            Assert.Contains(res.Diagnostics, d => d.Code == "DAT032");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DatPatchValidator_AcceptsDialogueVoiceLine()
+    {
+        string tempDir = CreateTempDir("dpv-voice-ok");
+        try
+        {
+            string path = Path.Combine(tempDir, "voice.datpatch.json");
+            File.WriteAllText(path, """
+            { "schemaVersion": 1, "modId": "m",
+              "voiceLines": [ { "id": "M_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" } ] }
+            """);
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            Assert.DoesNotContain(res.Diagnostics, d => d.Code == "DAT032");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     [Fact]
     public void DatPatchValidator_ValidatesFieldTypesRangesLookupsArrayOpsAndCrossModModifyConflicts()
     {

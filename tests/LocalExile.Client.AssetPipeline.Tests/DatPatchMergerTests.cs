@@ -13,9 +13,9 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 31 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0)
+        // All 32 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0 + NPCTextAudio)
         // must be present in the bundled schema with zero compiled enum caps.
-        Assert.Equal(31, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        Assert.Equal(32, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
             Assert.True(schema.TryGetTable(tableName, out Dat64TableSchema? tbl), $"Missing schema for appendable table '{tableName}'.");

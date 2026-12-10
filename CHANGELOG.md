@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **NPC voice lines for mods (`voiceLines`):** a `.datpatch.json` can list `voiceLines` (`id`, `npc`, `text`, `file`). At merge time each one becomes an `NPCTextAudio` append, cloned from a stock line of the same NPC, and gets a `content-row-map.json` entry. The server plays it with S→C `0x01c7` TextAudio. The merge rejects a file whose dialogue folder maps to an FMOD event that no stock line of that NPC uses, since the client could not play it; `nativemods validate` reports malformed entries as `DAT032`. `NPCTextAudio` (127 B stride) joins the appendable tables (31 → 32). Example: `examples/DualMod.VoiceLines`.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

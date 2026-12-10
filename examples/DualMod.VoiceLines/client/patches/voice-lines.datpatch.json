@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "modId": "voice-lines-example",
+  "voiceLines": [
+    {
+      "id": "VoiceLinesExample_NessaGreeting",
+      "npc": "Metadata/NPC/Act1/Nessa",
+      "text": "[Voice lines example] A new line for Nessa.",
+      "file": "Audio/Dialogue/NPC/Nessa/Mods/voice-lines-example/Greeting.ogg"
+    }
+  ]
+}

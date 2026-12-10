@@ -456,6 +456,26 @@ public static class DatPatchValidator
             }
         }
 
+        foreach (VoiceLineSpec line in doc.VoiceLines)
+        {
+            // Stock-data checks (NPC exists, folder matches an existing FMOD event) run at merge time in VoiceLineExpander.
+            string file = (line.File ?? "").Replace('\\', '/').TrimStart('/');
+            string? problem =
+                string.IsNullOrWhiteSpace(line.Id) || string.IsNullOrWhiteSpace(line.Npc) || string.IsNullOrWhiteSpace(file)
+                    ? "needs 'id', 'npc' and 'file'"
+                    : !file.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase)
+                        ? $"file '{line.File}' must be an .ogg"
+                        : VoiceLineExpander.DialogueEventKey(file) is null
+                            ? $"file '{line.File}' must be under 'Audio/Dialogue/'"
+                            : null;
+            if (problem is not null)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT032",
+                    $"Voice line '{line.Id}' in mod '{doc.ModId}' {problem}.",
+                    filePath));
+            }
+        }
+
         foreach (var (rawTableName, tablePatch) in doc.Tables)
         {
             if (tablePatch is null || !registry.TryGetTable(rawTableName, out Dat64TableSchema? schema) || schema is null)
