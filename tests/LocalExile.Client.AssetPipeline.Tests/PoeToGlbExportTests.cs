@@ -142,19 +142,151 @@ public sealed class PoeToGlbExportTests
     }
 
     [Fact]
-    public void Export_UndecomposableBone_WritesMatrixUnlessAnimated()
+    public void Export_NonTrsBoneMatrix_IsRejectedWithoutEmittingInvalidNodeMatrix()
     {
-        Matrix4x4 flat = Matrix4x4.Identity;
-        flat.M21 = 0.8f; // shear: invertible but not translation/rotation/scale
-        var still = new AstSkeleton(7, [new AstBone("root", -1, Matrix4x4.Identity), new AstBone("flat", 0, flat)], [], 0, 0);
-        JsonNode node = GlbJson(PoeToGlbExporter.Export(Triangle(true), still).Glb)["nodes"]![1]!;
-        Assert.Equal(16, node["matrix"]!.AsArray().Count);
-        Assert.Null(node["translation"]);
+        // Both strong shear (M21 = 0.8f), moderate shear (M21 = 0.1f, which .NET Matrix4x4.Decompose silently accepts with error),
+        // and projective matrices (M14 = 0.5f) violate glTF 2.0 §3.7.3.1 (NODE_MATRIX_NON_TRS) and must throw InvalidDataException.
+        foreach (Matrix4x4 bad in new[]
+        {
+            Matrix4x4.Identity with { M21 = 0.8f },
+            Matrix4x4.Identity with { M21 = 0.1f },
+            Matrix4x4.Identity with { M14 = 0.5f },
+        })
+        {
+            var skel = new AstSkeleton(7, [new AstBone("root", -1, Matrix4x4.Identity), new AstBone("flat", 0, bad)], [], 0, 0);
+            InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeToGlbExporter.Export(Triangle(true), skel));
+            Assert.Contains("'flat'", ex.Message, StringComparison.Ordinal);
+        }
 
-        var track = new AstBoneTrack(1, [], [new AstQuatKeyframe(0f, Quaternion.Identity)], []);
-        var animated = still with { Animations = [new AstAnimationClip("move", 30, (byte)'l', [track])] };
-        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeToGlbExporter.Export(Triangle(true), animated));
-        Assert.Contains("'flat'", ex.Message, StringComparison.Ordinal);
+        // Valid negative-scale reflection TRS still decomposes accurately and exports without error.
+        Matrix4x4 reflected = Matrix4x4.CreateScale(-1f, 1f, 1f) * Matrix4x4.CreateTranslation(2f, 3f, 4f);
+        var reflectedSkel = new AstSkeleton(7, [new AstBone("root", -1, Matrix4x4.Identity), new AstBone("mirror", 0, reflected)], [], 0, 0);
+        JsonNode node = GlbJson(PoeToGlbExporter.Export(Triangle(true), reflectedSkel).Glb)["nodes"]![1]!;
+        Assert.NotNull(node["translation"]);
+        Assert.NotNull(node["rotation"]);
+        Assert.NotNull(node["scale"]);
+        Assert.Null(node["matrix"]);
+    }
+
+    [Fact]
+    public void Export_GuardsZeroAndNonFiniteInputsDuplicateChannelsAndBoneWeightCounts()
+    {
+        // Zero and non-finite quaternions sanitize to Identity rather than NaN.
+        Assert.Equal(Quaternion.Identity, PoeToGlbExporter.ConvertQuaternionPoeToGltf(default));
+        Assert.Equal(Quaternion.Identity, PoeToGlbExporter.ConvertQuaternionPoeToGltf(new Quaternion(float.NaN, 0f, 0f, 1f)));
+
+        // Non-finite positions or UVs throw InvalidDataException.
+        PoeGlbMeshInput badPos = Triangle(false) with { Positions = [new Vector3(float.NaN, 0f, 0f), Vector3.UnitX, Vector3.UnitY] };
+        Assert.Throws<InvalidDataException>(() => PoeToGlbExporter.Export(badPos));
+
+        PoeGlbMeshInput badUv = Triangle(false) with { Uvs = [new Vector2(float.PositiveInfinity, 0f), Vector2.UnitX, Vector2.UnitY] };
+        Assert.Throws<InvalidDataException>(() => PoeToGlbExporter.Export(badUv));
+
+        // Mismatched Bones / Weights count throws InvalidDataException instead of IndexOutOfRangeException.
+        var skel = new AstSkeleton(7, [new AstBone("root", -1, Matrix4x4.Identity)], [], 0, 0);
+        PoeGlbMeshInput shortBones = Triangle(true) with { Bones = [(0, 0, 0, 0)] };
+        Assert.Throws<InvalidDataException>(() => PoeToGlbExporter.Export(shortBones, skel));
+
+        // Non-finite keyframe value throws InvalidDataException.
+        var nanTrack = new AstBoneTrack(0, [], [], [new AstVec3Keyframe(0f, new Vector3(float.NaN, 0f, 0f))]);
+        var nanSkel = skel with { Animations = [new AstAnimationClip("nan", 30, (byte)'l', [nanTrack])] };
+        Assert.Throws<InvalidDataException>(() => PoeToGlbExporter.Export(Triangle(true), nanSkel));
+
+        // Duplicate (node, path) animation channels throw InvalidDataException instead of producing ANIMATION_DUPLICATE_TARGETS.
+        var t1 = new AstBoneTrack(0, [], [new AstQuatKeyframe(0f, Quaternion.Identity)], []);
+        var t2 = new AstBoneTrack(0, [], [new AstQuatKeyframe(1f, Quaternion.Identity)], []);
+        var dupSkel = skel with { Animations = [new AstAnimationClip("dup", 30, (byte)'l', [t1, t2])] };
+        InvalidDataException dupEx = Assert.Throws<InvalidDataException>(() => PoeToGlbExporter.Export(Triangle(true), dupSkel));
+        Assert.Contains("duplicate 'rotation'", dupEx.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Export_DeduplicatesSharedMaterialTextureAndStripsShapeSuffixCaseInsensitively()
+    {
+        var mesh = new PoeGlbMeshInput(
+            [Vector3.Zero, Vector3.UnitX, Vector3.UnitY, new Vector3(1f, 1f, 0f)],
+            [-Vector3.UnitZ, -Vector3.UnitZ, -Vector3.UnitZ, -Vector3.UnitZ],
+            [Vector2.Zero, Vector2.UnitX, Vector2.UnitY, Vector2.One],
+            [0, 2, 1, 1, 2, 3],
+            [
+                new PoeGlbShape("bodyshape", "Art/shared.mat", 0, 3),
+                new PoeGlbShape("trimSHAPE", "Art/shared.mat", 3, 3),
+            ]);
+        var pngs = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Art/shared.mat"] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+        };
+
+        JsonNode glb = GlbJson(PoeToGlbExporter.Export(mesh, null, pngs).Glb);
+        Assert.Equal(["body", "trim"], glb["materials"]!.AsArray().Select(m => (string)m!["name"]!));
+        // Two materials share the same single embedded PNG image & texture.
+        Assert.Single(glb["images"]!.AsArray());
+        Assert.Single(glb["textures"]!.AsArray());
+        Assert.Equal(0, (int)glb["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["index"]!);
+        Assert.Equal(0, (int)glb["materials"]![1]!["pbrMetallicRoughness"]!["baseColorTexture"]!["index"]!);
+    }
+
+    [Fact]
+    public void Load_HandlesBackslashPathsCaseInsensitiveVirtualTreeAndTrailingCommaMatJson()
+    {
+        (byte[] smd, _) = BuildSkinnedQuad();
+        string root = Path.Combine(Path.GetTempPath(), "lece-export-glb-linux-" + Guid.NewGuid().ToString("N"));
+        // Lowercase directory/files on disk (as extracted by Bundles2Reader) referenced with mixed-case backslash paths in .sm/.mat.
+        string art = Path.Combine(root, "art", "test");
+        Directory.CreateDirectory(art);
+        try
+        {
+            byte[] pixels = [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
+            File.WriteAllBytes(Path.Combine(art, "albedo.dds"), DdsTextureConverter.ConvertFromRgba(new RgbaImage(2, 2, pixels), PoeDdsFormat.Rgba8, generateMipmaps: false).DdsBytes);
+            File.WriteAllText(Path.Combine(art, "mat.mat"), """
+            {
+              "version": 4,
+              "graphinstances": [
+                {
+                  "custom_parameters": [
+                    { "name": "base_color_texture", "parameters": [ { "path": "Art\\Test\\Albedo.dds", }, ], },
+                  ],
+                },
+              ],
+            }
+            """);
+            File.WriteAllBytes(Path.Combine(art, "rig.smd"), smd);
+            File.WriteAllText(Path.Combine(art, "rig.sm"), "version 7\nSkinnedMeshData \"Art\\Test\\Rig.smd\"\nMaterials 1\n\t\"Art\\Test\\Mat.mat\" 2\n");
+
+            PoeGlbSource viaSmd = PoeGlbSourceLoader.Load(Path.Combine(art, "rig.smd"), smPath: Path.Combine(art, "rig.sm"), root: root);
+            Assert.Single(viaSmd.BaseColorPngByMaterial);
+
+            PoeGlbSource viaSm = PoeGlbSourceLoader.Load(Path.Combine(art, "rig.sm"), root: root);
+            Assert.Single(viaSm.BaseColorPngByMaterial);
+
+            // Truncated Materials N block throws InvalidDataException instead of silently truncating.
+            Assert.Throws<InvalidDataException>(() => PoeGlbSourceLoader.ReadSm("version 7\nMaterials 2\n\t\"Art/a.mat\" 1\n"u8.ToArray()));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PoeFmtMeshAndPoeSmdMesh_PreservePositionalDeconstructArityWithLodCountProperty()
+    {
+        (byte[] smdBytes, _) = BuildSkinnedQuad();
+        PoeSmdMesh smd = PoeSmdWriter.Read(smdBytes);
+        var (sVer, sLodVer, sFlags, sBounds, sVerts, sIndices, sShapes) = smd;
+        Assert.Equal(smd.Version, sVer);
+        Assert.Equal(1, smd.LodCount);
+        Assert.NotEmpty(sShapes);
+        _ = (sLodVer, sFlags, sBounds, sVerts, sIndices);
+
+        var fmtVerts = new[] { new PoeFmtVertex(Vector3.Zero, -Vector3.UnitZ, Vector3.UnitX, 1f, Vector2.Zero), new PoeFmtVertex(Vector3.UnitX, -Vector3.UnitZ, Vector3.UnitX, 1f, Vector2.UnitX), new PoeFmtVertex(Vector3.UnitY, -Vector3.UnitZ, Vector3.UnitX, 1f, Vector2.UnitY) };
+        byte[] fmtBytes = PoeFmtWriter.Write(fmtVerts, [0u, 1u, 2u], [new PoeFmtShape("s", "Art/a.mat", 0, 3)]).FmtBytes;
+        PoeFmtMesh fmt = PoeFmtWriter.Read(fmtBytes);
+        var (fVer, fLodVer, fFlags, fBounds, fVerts, fIndices, fShapes, fAtts) = fmt;
+        Assert.Equal(fmt.Version, fVer);
+        Assert.Equal(1, fmt.LodCount);
+        Assert.NotEmpty(fShapes);
+        _ = (fLodVer, fFlags, fBounds, fVerts, fIndices, fAtts);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Dds;
@@ -21,6 +22,7 @@ public sealed record PoeGlbSource(
 public static class PoeGlbSourceLoader
 {
     private static readonly string[] ColourParameterNames = ["base_color_texture", "AlbedoTransparency_TEX"];
+    private static readonly JsonDocumentOptions MatJsonOptions = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
 
     public static PoeGlbSource Load(
         string inputPath,
@@ -64,7 +66,7 @@ public static class PoeGlbSourceLoader
                     if (smPath is not null)
                     {
                         SmInfo smInfo = ReadSm(File.ReadAllBytes(smPath));
-                        if (smInfo.SmdPath is not null && !string.Equals(Path.GetFileName(smInfo.SmdPath), Path.GetFileName(inputPath), StringComparison.OrdinalIgnoreCase))
+                        if (smInfo.SmdPath is not null && !string.Equals(VirtualFileName(smInfo.SmdPath), Path.GetFileName(inputPath), StringComparison.OrdinalIgnoreCase))
                         {
                             // Materials are assigned by shape index, so another mesh's .sm would texture the wrong shapes.
                             throw new InvalidDataException($"'{smPath}' belongs to '{smInfo.SmdPath}', not '{Path.GetFileName(inputPath)}'. Pass the .sm as --in to load its own .smd.");
@@ -155,10 +157,15 @@ public static class PoeGlbSourceLoader
                 smd = Unquote(line["SkinnedMeshData".Length..].Trim());
             }
             else if (line.StartsWith("Materials", StringComparison.Ordinal)
-                && int.TryParse(line["Materials".Length..].Trim(), out int n))
+                && int.TryParse(line["Materials".Length..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n))
             {
-                for (int k = 0; k < n && i + 1 < lines.Length; k++)
+                for (int k = 0; k < n; k++)
                 {
+                    if (i + 1 >= lines.Length)
+                    {
+                        throw new InvalidDataException($"Truncated .sm Materials block: expected {n} material line(s), found {k}.");
+                    }
+
                     string m = lines[++i].Trim();
                     int close = m.LastIndexOf('"');
                     if (!m.StartsWith('"') || close <= 0)
@@ -166,7 +173,17 @@ public static class PoeGlbSourceLoader
                         throw new InvalidDataException($"Malformed .sm material line: '{m}'.");
                     }
 
-                    int count = int.TryParse(m[(close + 1)..].Trim(), out int c) ? c : 1;
+                    string countText = m[(close + 1)..].Trim();
+                    int count;
+                    if (countText.Length == 0)
+                    {
+                        count = 1;
+                    }
+                    else if (!int.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out count) || count <= 0)
+                    {
+                        throw new InvalidDataException($"Invalid .sm material shape count in line: '{m}'.");
+                    }
+
                     materials.Add((m[1..close], count));
                 }
             }
@@ -201,7 +218,7 @@ public static class PoeGlbSourceLoader
         try
         {
             string file = ResolveVirtual(root, matPath, inputPath);
-            using JsonDocument doc = JsonDocument.Parse(DecodeText(File.ReadAllBytes(file)));
+            using JsonDocument doc = JsonDocument.Parse(DecodeText(File.ReadAllBytes(file)), MatJsonOptions);
             string? ddsPath = FindColourTexture(doc.RootElement);
             if (ddsPath is null)
             {
@@ -276,22 +293,84 @@ public static class PoeGlbSourceLoader
         return null;
     }
 
+    private static string VirtualFileName(string virtualPath) =>
+        Path.GetFileName(virtualPath.Replace('\\', '/'));
+
     private static string ResolveVirtual(string root, string virtualPath, string inputPath)
     {
-        string candidate = Path.Combine(root, virtualPath.Replace('\\', '/').TrimStart('/'));
+        string normalized = virtualPath.Replace('\\', '/').TrimStart('/');
+        string candidate = Path.Combine(root, normalized);
         if (File.Exists(candidate))
         {
             return candidate;
         }
 
+        if (TryResolveCaseInsensitive(root, normalized) is { } matched)
+        {
+            return matched;
+        }
+
         // Loose files next to the input (e.g. a folder copied out of the game without its Art tree).
-        string sibling = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(inputPath)) ?? ".", Path.GetFileName(virtualPath));
+        string inputDir = Path.GetDirectoryName(Path.GetFullPath(inputPath)) ?? ".";
+        string fileName = VirtualFileName(virtualPath);
+        string sibling = Path.Combine(inputDir, fileName);
         if (File.Exists(sibling))
         {
             return sibling;
         }
 
+        if (TryResolveCaseInsensitive(inputDir, fileName) is { } matchedSibling)
+        {
+            return matchedSibling;
+        }
+
         throw new FileNotFoundException($"'{virtualPath}' not found under '{root}' (set --root to the folder containing Art).", candidate);
+    }
+
+    private static string? TryResolveCaseInsensitive(string baseDir, string relativePath)
+    {
+        if (!Directory.Exists(baseDir) || string.IsNullOrEmpty(relativePath))
+        {
+            return null;
+        }
+
+        string[] segments = relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            return null;
+        }
+
+        string current = baseDir;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string seg = segments[i];
+            if (seg is "." or "..")
+            {
+                return null;
+            }
+
+            string direct = Path.Combine(current, seg);
+            bool isLast = i == segments.Length - 1;
+            if (isLast ? File.Exists(direct) : Directory.Exists(direct))
+            {
+                current = direct;
+                continue;
+            }
+
+            IEnumerable<string> entries = isLast
+                ? Directory.EnumerateFiles(current)
+                : Directory.EnumerateDirectories(current);
+            string? found = entries.FirstOrDefault(e =>
+                string.Equals(Path.GetFileName(e), seg, StringComparison.OrdinalIgnoreCase));
+            if (found is null)
+            {
+                return null;
+            }
+
+            current = found;
+        }
+
+        return File.Exists(current) ? current : null;
     }
 
     /// <summary>Decodes PoE text files: UTF-16LE (with or without BOM) or UTF-8.</summary>

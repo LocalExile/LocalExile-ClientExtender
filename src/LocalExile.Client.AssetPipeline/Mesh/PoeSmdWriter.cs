@@ -71,8 +71,10 @@ public sealed record PoeSmdMesh(
     PoeBounds Bounds,
     IReadOnlyList<PoeVertex> Vertices,
     IReadOnlyList<uint> Indices,
-    IReadOnlyList<PoeShapeRange> Shapes,
-    int LodCount = 1);
+    IReadOnlyList<PoeShapeRange> Shapes)
+{
+    public int LodCount { get; init; } = 1;
+}
 
 /// <summary>
 /// Reads, writes, inspects, and round-trip verifies Path of Exile 3.29.3d <c>.smd</c>
@@ -323,7 +325,7 @@ public static class PoeSmdWriter
             throw new InvalidDataException($"SMD missing 32-byte trailer (only {smdBytes.Length - pos} trailing bytes).");
         }
 
-        return new PoeSmdMesh(version, lodVer, flags, bounds, lodVertices, lodIndices, shapes, levels);
+        return new PoeSmdMesh(version, lodVer, flags, bounds, lodVertices, lodIndices, shapes) { LodCount = levels };
     }
 
     /// <summary>

@@ -57,6 +57,11 @@ public static class PoeToGlbExporter
 
     public static Quaternion ConvertQuaternionPoeToGltf(Quaternion q)
     {
+        if (!IsFinite(q) || q.LengthSquared() <= 1e-12f)
+        {
+            return Quaternion.Identity;
+        }
+
         Quaternion n = Quaternion.Normalize(q);
         Vector3 axis = PoeToGltfAxes(new Vector3(n.X, n.Y, n.Z));
         return Quaternion.Normalize(new Quaternion(axis.X, axis.Y, axis.Z, n.W));
@@ -89,6 +94,17 @@ public static class PoeToGlbExporter
         if (mesh.Normals.Count != vertexCount || mesh.Uvs.Count != vertexCount)
         {
             throw new InvalidDataException("Mesh positions, normals and UVs must have the same count.");
+        }
+
+        if ((mesh.Bones is null) != (mesh.Weights is null))
+        {
+            throw new InvalidDataException("Mesh Bones and Weights must either both be provided or both be null.");
+        }
+
+        if (mesh.Bones is not null && (mesh.Bones.Count != vertexCount || mesh.Weights!.Count != vertexCount))
+        {
+            throw new InvalidDataException(
+                $"Mesh skin data count mismatch: Positions={vertexCount}, Bones={mesh.Bones.Count}, Weights={mesh.Weights!.Count}.");
         }
 
         bool skinned = skeleton is not null && mesh.Bones is not null && mesh.Weights is not null;
@@ -135,6 +151,7 @@ public static class PoeToGlbExporter
         }
 
         var materialIndexByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var textureIndexByMaterialPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int fixedWeights = 0;
         for (int s = 0; s < mesh.Shapes.Count; s++)
         {
@@ -177,10 +194,22 @@ public static class PoeToGlbExporter
             var uv = new Vector2[used.Count];
             for (int i = 0; i < used.Count; i++)
             {
-                pos[i] = PoeToGltfAxes(mesh.Positions[used[i]]);
+                Vector3 p = PoeToGltfAxes(mesh.Positions[used[i]]);
+                if (!IsFinite(p))
+                {
+                    throw new InvalidDataException($"Vertex {used[i]} in shape '{shape.Name}' has a non-finite position.");
+                }
+
+                Vector2 t = mesh.Uvs[used[i]];
+                if (!IsFinite(t))
+                {
+                    throw new InvalidDataException($"Vertex {used[i]} in shape '{shape.Name}' has a non-finite UV.");
+                }
+
+                pos[i] = p;
                 Vector3 n = PoeToGltfAxes(mesh.Normals[used[i]]);
-                nrm[i] = n.LengthSquared() > 1e-12f && float.IsFinite(n.X + n.Y + n.Z) ? Vector3.Normalize(n) : Vector3.UnitY;
-                uv[i] = mesh.Uvs[used[i]];
+                nrm[i] = IsFinite(n) && n.LengthSquared() > 1e-12f ? Vector3.Normalize(n) : Vector3.UnitY;
+                uv[i] = t;
             }
 
             var attributes = new JsonObject
@@ -207,7 +236,7 @@ public static class PoeToGlbExporter
             }
 
             string matKey = shape.MaterialPath ?? $"<shape {s}>";
-            string matName = shape.Name.EndsWith("Shape", StringComparison.Ordinal) && shape.Name.Length > 5
+            string matName = shape.Name.EndsWith("Shape", StringComparison.OrdinalIgnoreCase) && shape.Name.Length > 5
                 ? shape.Name[..^5]
                 : shape.Name;
             if (!materialIndexByPath.TryGetValue(matKey + "|" + matName, out int matIndex))
@@ -216,10 +245,16 @@ public static class PoeToGlbExporter
                 if (shape.MaterialPath is not null && baseColorPngByMaterial is not null
                     && baseColorPngByMaterial.TryGetValue(shape.MaterialPath, out byte[]? png))
                 {
-                    int view = bin.AddView(bufferViews, png, target: null);
-                    images.Add(new JsonObject { ["bufferView"] = view, ["mimeType"] = "image/png" });
-                    textures.Add(new JsonObject { ["sampler"] = 0, ["source"] = images.Count - 1 });
-                    pbr["baseColorTexture"] = new JsonObject { ["index"] = textures.Count - 1 };
+                    if (!textureIndexByMaterialPath.TryGetValue(shape.MaterialPath, out int texIndex))
+                    {
+                        int view = bin.AddView(bufferViews, png, target: null);
+                        images.Add(new JsonObject { ["bufferView"] = view, ["mimeType"] = "image/png" });
+                        textures.Add(new JsonObject { ["sampler"] = 0, ["source"] = images.Count - 1 });
+                        texIndex = textures.Count - 1;
+                        textureIndexByMaterialPath[shape.MaterialPath] = texIndex;
+                    }
+
+                    pbr["baseColorTexture"] = new JsonObject { ["index"] = texIndex };
                 }
 
                 var mat = new JsonObject { ["name"] = matName, ["pbrMetallicRoughness"] = pbr };
@@ -376,7 +411,6 @@ public static class PoeToGlbExporter
         JsonArray skins)
     {
         int count = skeleton.Bones.Count;
-        var animated = new HashSet<int>(skeleton.Animations.SelectMany(a => a.Tracks).Select(t => t.BoneIndex));
         Matrix4x4[] worldPoe = new Matrix4x4[count];
         int[] state = new int[count]; // 0 = todo, 1 = in progress, 2 = done
         for (int i = 0; i < count; i++)
@@ -440,26 +474,19 @@ public static class PoeToGlbExporter
         for (int i = 0; i < count; i++)
         {
             Matrix4x4 local = ConvertMatrixPoeToGltf(skeleton.Bones[i].BindPoseLocalMatrix);
-            var node = new JsonObject { ["name"] = skeleton.Bones[i].Name };
-            if (Matrix4x4.Decompose(local, out Vector3 s, out Quaternion r, out Vector3 t))
-            {
-                node["translation"] = Arr(t.X, t.Y, t.Z);
-                r = Quaternion.Normalize(r);
-                node["rotation"] = Arr(r.X, r.Y, r.Z, r.W);
-                node["scale"] = Arr(s.X, s.Y, s.Z);
-            }
-            else if (!animated.Contains(i))
-            {
-                // glTF allows a matrix on nodes that no animation targets.
-                float[] columns = new float[16];
-                CopyMatrix(local, columns);
-                node["matrix"] = Arr(columns);
-            }
-            else
+            if (!TryDecomposeTrsExact(local, out Vector3 s, out Quaternion r, out Vector3 t))
             {
                 throw new InvalidDataException(
-                    $"Bind matrix of animated bone '{skeleton.Bones[i].Name}' cannot be decomposed to translation/rotation/scale, which glTF animation needs.");
+                    $"Bind matrix of bone '{skeleton.Bones[i].Name}' is not a valid glTF 2.0 TRS transform (contains shear, projection, or non-finite values).");
             }
+
+            var node = new JsonObject
+            {
+                ["name"] = skeleton.Bones[i].Name,
+                ["translation"] = Arr(t.X, t.Y, t.Z),
+                ["rotation"] = Arr(r.X, r.Y, r.Z, r.W),
+                ["scale"] = Arr(s.X, s.Y, s.Z),
+            };
 
             if (children[i].Count > 0)
             {
@@ -512,6 +539,7 @@ public static class PoeToGlbExporter
             float fps = clip.Fps > 0 ? clip.Fps : 30f;
             var samplers = new JsonArray();
             var channels = new JsonArray();
+            var seenTargets = new HashSet<(int Node, string Path)>();
             foreach (AstBoneTrack track in clip.Tracks)
             {
                 if ((uint)track.BoneIndex >= (uint)skeleton.Bones.Count)
@@ -537,12 +565,24 @@ public static class PoeToGlbExporter
                             continue;
                         }
 
+                        if (!IsFinite(k.Value))
+                        {
+                            throw new InvalidDataException(
+                                $"Clip '{clip.Name}' bone {track.BoneIndex} has a non-finite '{path}' keyframe value at frame {k.Frame}.");
+                        }
+
                         times.Add(time);
                         values.Add(convert(k.Value));
                     }
 
                     if (times.Count > 0)
                     {
+                        if (!seenTargets.Add((track.BoneIndex, path)))
+                        {
+                            throw new InvalidDataException(
+                                $"Clip '{clip.Name}' has duplicate '{path}' animation channels targeting bone {track.BoneIndex}.");
+                        }
+
                         int input = AddTimes(bin, accessors, bufferViews, times);
                         int output = AddVec3(bin, accessors, bufferViews, values.ToArray(), withBounds: false, vertexData: false);
                         AddChannel(input, output, path);
@@ -562,6 +602,12 @@ public static class PoeToGlbExporter
                             continue;
                         }
 
+                        if (!IsFinite(k.Value))
+                        {
+                            throw new InvalidDataException(
+                                $"Clip '{clip.Name}' bone {track.BoneIndex} has a non-finite 'rotation' keyframe value at frame {k.Frame}.");
+                        }
+
                         Quaternion q = ConvertQuaternionPoeToGltf(k.Value);
                         times.Add(time);
                         values.AddRange([q.X, q.Y, q.Z, q.W]);
@@ -569,6 +615,12 @@ public static class PoeToGlbExporter
 
                     if (times.Count > 0)
                     {
+                        if (!seenTargets.Add((track.BoneIndex, "rotation")))
+                        {
+                            throw new InvalidDataException(
+                                $"Clip '{clip.Name}' has duplicate 'rotation' animation channels targeting bone {track.BoneIndex}.");
+                        }
+
                         int input = AddTimes(bin, accessors, bufferViews, times);
                         int view = bin.AddView(bufferViews, FloatsToLittleEndianBytes(values.ToArray()), target: null);
                         accessors.Add(new JsonObject { ["bufferView"] = view, ["componentType"] = 5126, ["count"] = times.Count, ["type"] = "VEC4" });
@@ -710,6 +762,75 @@ public static class PoeToGlbExporter
     }
 
     private static JsonArray Arr(params float[] values) => new([.. values.Select(v => (JsonNode)v)]);
+
+    private static bool IsFinite(Vector2 v) => float.IsFinite(v.X) && float.IsFinite(v.Y);
+
+    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+
+    private static bool IsFinite(Quaternion q) =>
+        float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W);
+
+    private static bool TryDecomposeTrsExact(Matrix4x4 local, out Vector3 scale, out Quaternion rotation, out Vector3 translation)
+    {
+        scale = default;
+        rotation = default;
+        translation = default;
+
+        Span<float> orig = stackalloc float[16];
+        CopyMatrix(local, orig);
+        float maxMag = 1f;
+        for (int i = 0; i < 16; i++)
+        {
+            if (!float.IsFinite(orig[i]))
+            {
+                return false;
+            }
+
+            float mag = MathF.Abs(orig[i]);
+            if (mag > maxMag)
+            {
+                maxMag = mag;
+            }
+        }
+
+        // glTF 2.0 §3.7.3.1 requires affine TRS matrices (last column [0, 0, 0, 1]).
+        if (MathF.Abs(local.M14) > 1e-4f || MathF.Abs(local.M24) > 1e-4f ||
+            MathF.Abs(local.M34) > 1e-4f || MathF.Abs(local.M44 - 1f) > 1e-4f)
+        {
+            return false;
+        }
+
+        Matrix4x4 affine = local;
+        affine.M14 = 0f;
+        affine.M24 = 0f;
+        affine.M34 = 0f;
+        affine.M44 = 1f;
+
+        if (!Matrix4x4.Decompose(affine, out Vector3 s, out Quaternion r, out Vector3 t) ||
+            !IsFinite(s) || !IsFinite(r) || !IsFinite(t) || r.LengthSquared() <= 1e-12f)
+        {
+            return false;
+        }
+
+        r = Quaternion.Normalize(r);
+        Matrix4x4 rebuilt = Matrix4x4.CreateScale(s) * Matrix4x4.CreateFromQuaternion(r) * Matrix4x4.CreateTranslation(t);
+        Span<float> check = stackalloc float[16];
+        CopyMatrix(rebuilt, check);
+        CopyMatrix(affine, orig);
+        float tolerance = 1e-3f * maxMag;
+        for (int i = 0; i < 16; i++)
+        {
+            if (!float.IsFinite(check[i]) || MathF.Abs(check[i] - orig[i]) > tolerance)
+            {
+                return false;
+            }
+        }
+
+        scale = s;
+        rotation = r;
+        translation = t;
+        return true;
+    }
 
     private static void CopyMatrix(Matrix4x4 m, Span<float> dst)
     {

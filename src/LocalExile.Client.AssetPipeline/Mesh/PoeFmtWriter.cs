@@ -30,8 +30,10 @@ public sealed record PoeFmtMesh(
     IReadOnlyList<PoeFmtVertex> Vertices,
     IReadOnlyList<uint> Indices,
     IReadOnlyList<PoeFmtShape> Shapes,
-    IReadOnlyList<PoeFmtAttachment> Attachments,
-    int LodCount = 1);
+    IReadOnlyList<PoeFmtAttachment> Attachments)
+{
+    public int LodCount { get; init; } = 1;
+}
 
 public sealed record FmtValidationInfo(
     byte Version,
@@ -373,8 +375,10 @@ public static class PoeFmtWriter
             lodVertices,
             lodIndices,
             shapes,
-            attachments,
-            levels);
+            attachments)
+        {
+            LodCount = levels,
+        };
     }
 
     /// <summary>
