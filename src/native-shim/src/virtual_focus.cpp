@@ -99,21 +99,28 @@ std::size_t virtual_focus_enable(void* module, void* hwnd) {
 
     const auto base = reinterpret_cast<uintptr_t>(module);
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return 0;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<size_t>(dos->e_lfanew));
     if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return 0;
+    if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IMPORT) return 0;
+    const uint32_t image_size = nt->OptionalHeader.SizeOfImage;
     const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
 
-    if (dir.VirtualAddress != 0 && dir.Size != 0) {
+    if (dir.VirtualAddress != 0 && dir.Size != 0 && dir.VirtualAddress < image_size) {
         const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
         for (; desc->Name != 0; ++desc) {
+            if (desc->Name >= image_size) break;
             if (_stricmp(reinterpret_cast<const char*>(base + desc->Name), "user32.dll") != 0) continue;
-            const uint32_t names_rva = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
-            if (names_rva == 0 || desc->FirstThunk == 0) continue;
-            const auto* name_thunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + names_rva);
+            // OriginalFirstThunk (INT) holds RVAs to IMAGE_IMPORT_BY_NAME; in a loaded PE image, FirstThunk (IAT)
+            // has already been overwritten by the loader with resolved 64-bit VAs, so never fall back to it.
+            if (desc->OriginalFirstThunk == 0 || desc->FirstThunk == 0) continue;
+            if (desc->OriginalFirstThunk >= image_size || desc->FirstThunk >= image_size) continue;
+            const auto* name_thunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + desc->OriginalFirstThunk);
             auto* iat_thunk = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->FirstThunk);
             for (; name_thunk->u1.AddressOfData != 0; ++name_thunk, ++iat_thunk) {
                 if (IMAGE_SNAP_BY_ORDINAL64(name_thunk->u1.Ordinal)) continue;
+                if (name_thunk->u1.AddressOfData >= image_size) continue;
                 const auto* ibn = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + name_thunk->u1.AddressOfData);
                 for (int i = 0; i < kRedirectCount; ++i) {
                     const Redirect& r = kRedirects[i];

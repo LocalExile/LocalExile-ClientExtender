@@ -194,6 +194,7 @@ public:
     void release_synthetic_mods_on_destroy(void* hwnd);  // window thread, WM_NCDESTROY of the subclassed window
     // Turns virtual focus on/off on the game window thread; returns the import slots redirected (on) or restored (off).
     std::size_t handle_virtual_focus_message(void* hwnd);
+    void clear_virtual_focus_wanted() noexcept { virtual_focus_wanted_.store(false, std::memory_order_release); }
 #endif
 
 private:

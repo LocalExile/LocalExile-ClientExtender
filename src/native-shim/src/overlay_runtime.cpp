@@ -310,6 +310,10 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             orig = it->second;
             if (msg == WM_NCDESTROY) {
                 g_subclassed_wndprocs.erase(it);
+                if (g_vf_window == hwnd) {
+                    g_vf_window = nullptr;
+                    rt.clear_virtual_focus_wanted();
+                }
                 if (GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(overlay_wndproc)) {
                     SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
                 }
@@ -4038,7 +4042,7 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
         if (g_vf_window != hwnd) {
             // Kept in the chain after a detach (third-party subclass above ours) and attached again.
             virtual_focus_wanted_.store(false, std::memory_order_release);
-            end_virtual_focus(g_vf_window, "off (window replaced)");
+            end_virtual_focus(static_cast<HWND>(virtual_focus_window()), "off (window replaced)");
             g_vf_window = hwnd;
         }
         hwnd_.store(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)), std::memory_order_release);
@@ -4052,8 +4056,7 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
     // Clearing the request first keeps a late queued request from turning it on again.
     virtual_focus_wanted_.store(false, std::memory_order_release);
     g_vf_window = nullptr;
-    end_virtual_focus(reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_.load(std::memory_order_acquire))),
-                      "off (window replaced)");
+    end_virtual_focus(static_cast<HWND>(virtual_focus_window()), "off (window replaced)");
     // Unhook any older window only if our WndProc is still at the top of its chain.
     for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
         if (!IsWindow(it->first)) {
@@ -4083,8 +4086,7 @@ void OverlayRuntime::detach_window() {
     // Without our subclass nothing could turn it off again or keep real deactivations from the game.
     virtual_focus_wanted_.store(false, std::memory_order_release);
     g_vf_window = nullptr; // also after shutdown, when a third-party subclass keeps our entry in the chain
-    end_virtual_focus(reinterpret_cast<HWND>(static_cast<uintptr_t>(hwnd_.load(std::memory_order_acquire))),
-                      "off (window detached)");
+    end_virtual_focus(static_cast<HWND>(virtual_focus_window()), "off (window detached)");
     for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
         if (!IsWindow(it->first)) {
             it = g_subclassed_wndprocs.erase(it);

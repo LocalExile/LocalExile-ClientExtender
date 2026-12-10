@@ -4421,13 +4421,20 @@ int test_virtual_focus_redirects_and_restores_module_imports() {
     // An off whose send times out (window thread busy past 2 s) fails, but is still applied once the thread pumps.
     CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK);
     CHECK(virtual_focus_active());
-    CHECK(from_other_thread(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, [] { Sleep(2300); }) == NM_ERR_NOT_INITIALIZED);
-    CHECK(virtual_focus_active());
     {
+        // Join the caller without pumping messages so SendMessageTimeoutW deterministically times out and posts
+        // kWmLeceVirtualFocus before the window thread pumps again.
+        MSG pm;
+        while (PeekMessageW(&pm, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&pm);
+        std::atomic<int> timeout_result{-1000};
+        std::thread caller([&] { timeout_result = rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS_OFF, 0, 0); });
+        caller.join();
+        CHECK(timeout_result.load() == NM_ERR_NOT_INITIALIZED);
+        CHECK(virtual_focus_active());
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        CHECK(!virtual_focus_active());
     }
-    CHECK(!virtual_focus_active());
     // A subclass above ours that doesn't pass our message on: off from another thread still ends virtual focus.
     g_vf_next = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(vf_swallow_ctl_proc)));
     CHECK(rt.set_window_mode(NM_OVERLAY_WIN_VIRTUAL_FOCUS, 0, 0) == NM_OK); // window thread: applied directly
