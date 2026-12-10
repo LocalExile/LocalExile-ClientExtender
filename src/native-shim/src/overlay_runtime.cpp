@@ -1017,7 +1017,12 @@ nm_status_t OverlayRuntime::send_input(uint32_t kind, uint32_t code, int32_t x, 
         }
     };
     const WPARAM mk = subclassed ? synthetic_modifier_mk(synthetic_mods_) : 0u;
-    if (subclassed && kind >= static_cast<uint32_t>(InputSendKind::MouseMove) && kind <= static_cast<uint32_t>(InputSendKind::MouseWheel)) {
+    const auto send_kind = static_cast<InputSendKind>(kind);
+    const bool is_mouse_input = kind >= static_cast<uint32_t>(InputSendKind::MouseMove) &&
+                                kind <= static_cast<uint32_t>(InputSendKind::MouseWheel);
+    const bool is_non_mod_key = mod_bit == 0u &&
+                                (send_kind == InputSendKind::KeyDown || send_kind == InputSendKind::KeyPress);
+    if (subclassed && (is_mouse_input || is_non_mod_key)) {
         reassert();
     }
 
@@ -3940,6 +3945,10 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
         hwnd_.store(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)), std::memory_order_release);
         return;
     }
+    // If a destroyed window's HWND value was reused by a new window before send_input/detach cleared it,
+    // WM_NCDESTROY already cleared the thread key state; drop the stale record so the new window starts clean.
+    synthetic_mods_ = 0;
+    synthetic_mods_hwnd_ = 0;
     // Unhook any older window only if our WndProc is still at the top of its chain.
     for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
         if (!IsWindow(it->first)) {

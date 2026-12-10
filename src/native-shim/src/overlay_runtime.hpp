@@ -297,7 +297,9 @@ private:
     // Written under send_input_mutex_; atomic so WM_NCDESTROY can read them without it.
     std::atomic<uint32_t> synthetic_mods_{0};
     std::atomic<uint64_t> synthetic_mods_hwnd_{0};  // window the held modifiers were sent to
+#if defined(_WIN32)
     void release_synthetic_mods_locked();             // caller holds send_input_mutex_
+#endif
 
     // Render-thread-only ImGui + ImPlot state
     ImGuiContext*         imgui_ctx_ = nullptr;
