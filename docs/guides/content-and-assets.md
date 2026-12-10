@@ -82,6 +82,11 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 # 1e. Stock (or generated) .smd/.fmt/.sm + rig.ast -> glTF 2.0 .glb for editing in Blender: one primitive per shape,
 #     skin + inverse bind matrices, every clip as an animation, colour textures as PNG (alphaMode MASK only when the .mat is
 #     not declared Opaque and some texel has alpha < 128). LOD 0 unless --lod n. Light animation tracks are not supported.
+#     Materials and textures come from the .sm: pass it as --in (or --sm); with a bare .smd the one .sm next to it that names
+#     the .smd is used (if several do, none is picked: pass one with --sm), and the .mat/.dds files it points at must be
+#     extracted too, or the materials stay untextured.
+#     Blender's glTF importer adds a hidden 'Icosphere' object as the bone display shape (Disable Bone Shape turns it off);
+#     it is not part of the .glb.
 #     v8+ .ast tracks need an Oodle decoder: --ooz points at LocalExile's Tools/ooz/ooz_worker.mjs (it fails loudly without).
 #     Units stay PoE units (stock human NPCs are 160-190 units tall, so about 1 cm each): Blender imports them as metres,
 #     a person shows up ~170 m tall; scale the view, not the model. To bring an edit back unchanged in size and position,
@@ -97,8 +102,9 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     1e-5), UVs (1e-5), normals, weights by bone name, bind matrices, the glTF rest pose (node chain x inverse bind = I),
 #     clip key times/translations/scales and rotation keys as an angle (0.05 deg), shape names. Known losses (material
 #     paths, clip playback mode, per-clip fps when clips differ, lower-cased shape names) are printed as warnings, not
-#     failures. A lone .smd is checked without its .sm, so materials are not part of the check;
-#     an .smd with no rig.ast next to it is checked as a mesh only (warning). Unsupported versions and
+#     failures. An .smd uses the .sm next to it that names it (as in export-glb), so its textures go through the importers too;
+#     when no single .sm is found (none, several, or unreadable) or a material has no readable texture, that is printed as
+#     a warning. An .smd with no rig.ast next to it is checked as a mesh only (warning). Unsupported versions and
 #     light animation tracks are SKIP; rigs whose tracks need an Oodle decoder are SKIP with their own count when
 #     --ooz is not given (the ooz worker folder needs its node_modules installed). Exit 1 on any FAIL or when nothing
 #     passed. The same check runs in the test suite when LECE_STOCK_CORPUS points at such a folder; the test has no --ooz, so it prints how many rigs it could not check.
