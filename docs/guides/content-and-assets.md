@@ -343,7 +343,7 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 
 ### Mod Layouts (`Topologies`)
 
-A mod area can use a layout of its own: its own `.dgr` graph, `.tsi` tile set, `.arm` rooms and tiles, served as new paths from the mod's `files/` folder. Append a `Topologies` row for the graph and point the area at it:
+A mod area can use a layout of its own: its own `.dgr` graph, the `.tsi` tile set the graph names, `.arm` rooms and tiles, all served as new paths from the mod's `files/` folder. Append a `Topologies` row for the graph and point the area at it:
 
 ```json
 {
@@ -351,17 +351,18 @@ A mod area can use a layout of its own: its own `.dgr` graph, `.tsi` tile set, `
   "modId": "lece-room",
   "tables": {
     "Topologies": { "append": [ { "key": "lece_room", "cloneFromId": "HideoutBlankBlack",
-                                  "fields": { "Id": "LeceRoom", "DGRFile": "Metadata/Terrain/Mods/LeceRoom/room.dgr" } } ] },
+                                  "fields": { "Id": "LeceRoom", "DGRFile": "Metadata/Terrain/Mods/LeceRoom/graphs/room.dgr" } } ] },
     "WorldAreas": { "append": [ { "key": "lece_room_area", "cloneFromId": "HideoutBlankBlack",
-                                  "fields": { "Id": "LeceRoom", "Name": "Lece Room",
-                                              "TSIFile": "Metadata/Terrain/Mods/LeceRoom/master.tsi",
+                                  "fields": { "Id": "LeceRoom", "Name": "Lece Room", "IsHideout": false,
+                                              "EnvironmentsKey": 996,
                                               "TopologiesKeys": [ "$ref:Topologies:lece_room" ] } } ] }
   }
 }
 ```
 
 - `Topologies` is 48 bytes a row: `Id`, `DGRFile`, three `i32`, `Orientations` (`i32[]`) and `Variant`. The level generator picks one of the area's topologies by `Variant` (60 for most areas), then an orientation from `Orientations`. Clone a topology whose `Orientations` and `Variant` suit your graph.
-- The area's `TSIFile` is the tile set it generates with; set it to your own `.tsi` as well.
+- The `.dgr` names its tile set (`MasterFile`, a `.tsi`); leave `TSIFile` as the clone has it (empty for `HideoutBlankBlack`).
+- `IsHideout: false` turns the level randomness back on (hideouts always pick the first fill tile). `EnvironmentsKey` picks the lighting: `HideoutBlankBlack`'s environment has no directional light, so raised surfaces render near black; 996 (`HideoutBlankGrass`) lights them.
 - The server must generate the same layout: it needs the same files and the same `Topologies` and `WorldAreas` values, or the client and server tile hashes differ.
 
 ---
