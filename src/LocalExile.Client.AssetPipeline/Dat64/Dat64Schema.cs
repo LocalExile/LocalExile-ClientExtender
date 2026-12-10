@@ -661,10 +661,7 @@ public sealed class Dat64SchemaRegistry
                 (null, Dat64ColumnType.Bool, false, false, false, null),
                 (null, Dat64ColumnType.F32, false, false, false, null),
                 (null, Dat64ColumnType.Bool, false, false, false, null),
-                (null, Dat64ColumnType.I32, false, false, false, null),
-                (null, Dat64ColumnType.I32, false, false, false, null),
-                (null, Dat64ColumnType.I32, false, false, false, null),
-                (null, Dat64ColumnType.I32, false, false, false, null),
+                ("MapNodeHeader", Dat64ColumnType.ForeignRow, false, false, false, "MapNodeHeader"),
                 (null, Dat64ColumnType.Bool, false, false, false, null),
                 (null, Dat64ColumnType.I32, false, false, false, null)),
         ];

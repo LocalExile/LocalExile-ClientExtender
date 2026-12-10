@@ -189,6 +189,34 @@ public sealed class WorldAreasAppendTests
         Assert.Equal("Renamed", Dat64Table.Parse(result.MergedTables["WorldAreas"]).ReadString(1, NameOff));
     }
 
+    [Fact]
+    public void AtlasNode_MapNodeHeaderIsForeignRowAtOffset240WithStride261()
+    {
+        Dat64TableSchema nodeSchema = Schema.GetRequiredTable("AtlasNode");
+        Assert.Equal(261, nodeSchema.RowStride);
+        Assert.True(nodeSchema.TryResolveColumn("MapNodeHeader", out Dat64ColumnSchema? headerCol));
+        Assert.NotNull(headerCol);
+        Assert.Equal(240, headerCol!.Offset);
+        Assert.Equal(16, headerCol.Size);
+        Assert.Equal(Dat64ColumnType.ForeignRow, headerCol.Type);
+        Assert.False(headerCol.IsArray);
+        Assert.Equal("MapNodeHeader", headerCol.ReferenceTable);
+
+        // Blank appended row must initialize MapNodeHeader to NullForeignRow rather than 0 (MapNodeHeader[0]).
+        DatPatchMergeResult result = DatPatchMerger.Merge(StockWithMapsAndNodes(), [Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "blank-node",
+          "tables": {
+            "AtlasNode": { "append": [ { "key": "blank", "fields": { "Id": "MapBlank" } } ] }
+          }
+        }
+        """)], Schema);
+        Dat64Table nodes = Dat64Table.Parse(result.MergedTables["AtlasNode"]);
+        Assert.Equal(Dat64Table.NullForeignRow, nodes.ReadUInt64(1, 240));
+        Assert.Equal(Dat64Table.NullForeignRow, nodes.ReadUInt64(1, 248));
+    }
+
     private static InMemoryDat64Source StockWithMapsAndNodes() =>
         new(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
         {

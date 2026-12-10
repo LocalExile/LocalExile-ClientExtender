@@ -70,6 +70,11 @@ public sealed class DatPatchWaypointPipelineTests
               "append": [
                 { "key": "appendable_area", "fields": { "Id": "CustomArea" } }
               ]
+            },
+            "ActiveSkills": {
+              "append": [
+                { "key": "non_appendable_skill", "fields": { "Id": "CustomSkill" } }
+              ]
             }
           },
           "allocateDeadStat": [
@@ -79,12 +84,37 @@ public sealed class DatPatchWaypointPipelineTests
         }
         """;
 
-        ValidationReport report = DualModPackageValidator.ValidateDatPatchJson(badStatsAppendJson, expectedModId: "bad-mod");
+        var extendedTables = new Dictionary<string, Dat64TableSchema>(
+            Dat64SchemaRegistry.LoadDefault329().Tables,
+            StringComparer.OrdinalIgnoreCase)
+        {
+            ["ActiveSkills"] = new Dat64TableSchema("ActiveSkills", 1,
+            [
+                new Dat64ColumnSchema
+                {
+                    Index = 0,
+                    Name = "Id",
+                    Type = Dat64ColumnType.String,
+                    IsUnique = true,
+                    Offset = 0,
+                    Size = 8,
+                    ElementSize = 8,
+                }
+            ])
+        };
+        var extendedSchema = new Dat64SchemaRegistry(extendedTables);
+
+        ValidationReport report = DualModPackageValidator.ValidateDatPatchJson(
+            badStatsAppendJson,
+            expectedModId: "bad-mod",
+            filePath: null,
+            schemaRegistry: extendedSchema);
         Assert.False(report.IsValid);
         Assert.Contains(report.Errors, d => d.Code == "DAT004" && d.Message.Contains("Stats", StringComparison.Ordinal));
         Assert.Contains(report.Errors, d => d.Code == "DAT004" && d.Message.Contains("ItemClasses", StringComparison.Ordinal));
         // WorldAreas is appendable since mod areas (cloned map areas) were live-verified.
         Assert.DoesNotContain(report.Errors, d => d.Message.Contains("WorldAreas", StringComparison.Ordinal));
+        Assert.Contains(report.Errors, d => d.Code == "DAT005" && d.Message.Contains("ActiveSkills", StringComparison.Ordinal));
         Assert.Contains(report.Errors, d => d.Code == "DAT009" && d.Message.Contains("464", StringComparison.Ordinal));
         Assert.Contains(report.Errors, d => d.Code == "DAT009" && d.Message.Contains("12", StringComparison.Ordinal));
     }
