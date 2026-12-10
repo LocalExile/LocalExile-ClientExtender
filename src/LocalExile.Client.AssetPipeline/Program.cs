@@ -35,6 +35,7 @@ public static class Program
                 "convert-glb-fmt" => RunConvertGlbFmt(opts),
                 "convert-glb-smd" => RunConvertGlbSmd(opts),
                 "export-glb" => RunExportGlb(opts),
+                "roundtrip-check" => RunRoundtripCheck(opts),
                 "inspect-mesh" => RunInspectMesh(opts),
                 "convert-audio" => RunConvertAudio(opts),
                 "patch-dat" => RunPatchDat(opts),
@@ -608,6 +609,59 @@ public static class Program
         return 0;
     }
 
+    private static int RunRoundtripCheck(Dictionary<string, string> opts)
+    {
+        string corpus = RequireOption(opts, "--corpus");
+        if (!Directory.Exists(corpus))
+        {
+            throw new DirectoryNotFoundException($"Corpus folder not found: '{corpus}'.");
+        }
+
+        using Bundles2Reader.HybridOodleDecoder? decoder = OpenOozDecoder(opts);
+        IReadOnlyList<PoeGlbRoundTripReport> reports = PoeGlbRoundTrip.CheckCorpus(
+            corpus,
+            decoder is null ? null : (comp, rawSize) => decoder.Decompress(comp.Span, rawSize));
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        Console.WriteLine("status | file | verts | tris | bones | clips | pos err | uv err | normal err (deg) | weight err | bind err | rest pose err | key err | key rot err (deg) | stable | detail");
+        foreach (PoeGlbRoundTripReport r in reports)
+        {
+            Console.WriteLine(string.Join(
+                " | ",
+                r.Status,
+                Path.GetRelativePath(corpus, r.File),
+                r.Vertices.ToString(ci),
+                r.Triangles.ToString(ci),
+                r.Bones.ToString(ci),
+                r.Clips.ToString(ci),
+                r.MaxPositionError.ToString("G3", ci),
+                r.MaxUvError.ToString("G3", ci),
+                r.MaxNormalAngleDegrees.ToString("G3", ci),
+                r.MaxWeightError.ToString("G3", ci),
+                r.MaxBindError.ToString("G3", ci),
+                r.MaxRestPoseError.ToString("G3", ci),
+                r.MaxKeyError.ToString("G3", ci),
+                r.MaxKeyRotationDegrees.ToString("G3", ci),
+                r.Status == "SKIP" ? "-" : (r.Stable ? "yes" : "no"),
+                r.Warnings.Length == 0 ? r.Detail : (r.Detail.Length == 0 ? $"warning: {r.Warnings}" : $"{r.Detail}; warning: {r.Warnings}")));
+        }
+
+        int pass = reports.Count(r => r.Status == "PASS");
+        int fail = reports.Count(r => r.Status == "FAIL");
+        int skip = reports.Count(r => r.Status == "SKIP");
+        int needOoz = reports.Count(r => r.Status == "SKIP" && r.Detail.StartsWith(PoeGlbRoundTrip.NeedsOozPrefix, StringComparison.Ordinal));
+        Console.WriteLine($"{pass} passed, {fail} failed, {skip} skipped.");
+        if (needOoz > 0)
+        {
+            Console.WriteLine($"{needOoz} of the skipped files were not checked because their rig.ast tracks need --ooz <ooz_worker.mjs>.");
+        }
+
+        if (pass == 0)
+        {
+            Console.WriteLine("Nothing was checked: no file passed, so this run proves nothing (exit 1).");
+        }
+        return fail > 0 || pass == 0 ? 1 : 0;
+    }
+
     private static Bundles2Reader.HybridOodleDecoder? OpenOozDecoder(Dictionary<string, string> opts)
     {
         if (!opts.TryGetValue("--ooz", out string? oozWorker))
@@ -1009,6 +1063,7 @@ public static class Program
         Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao]");
         Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao]");
         Console.WriteLine("  export-glb         --in <file.fmt|file.smd|file.sm> --out <file.glb> [--ast <rig.ast>] [--sm <file.sm>] [--root <folder containing Art>] [--lod <n>] [--ooz <ooz_worker.mjs>]");
+        Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|rgba8]");
         Console.WriteLine("  convert-audio      --in <audio> --out <file.ogg>");

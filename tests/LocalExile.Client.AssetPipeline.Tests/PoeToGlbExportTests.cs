@@ -3,10 +3,11 @@ using System.Text.Json.Nodes;
 using LocalExile.Client.AssetPipeline.Dds;
 using LocalExile.Client.AssetPipeline.Mesh;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace LocalExile.Client.AssetPipeline.Tests;
 
-public sealed class PoeToGlbExportTests
+public sealed class PoeToGlbExportTests(ITestOutputHelper output)
 {
     private static (byte[] Smd, byte[] Ast) BuildSkinnedQuad()
     {
@@ -380,5 +381,173 @@ public sealed class PoeToGlbExportTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void RoundTrip_SyntheticSkinnedSmd_Passes()
+    {
+        (byte[] smd, byte[] ast) = BuildSkinnedQuad();
+        string dir = WriteTemp(smd, ast);
+        try
+        {
+            PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
+            Assert.True(report.Status == "PASS", report.Detail);
+            Assert.Equal(2, report.Bones);
+            Assert.Equal(1, report.Clips);
+            Assert.True(report.Stable);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RoundTrip_UnsupportedVersion_IsSkippedWithReason()
+    {
+        string dir = WriteTemp([1, 0, 0, 0], []);
+        try
+        {
+            PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
+            Assert.Equal("SKIP", report.Status);
+            Assert.Contains("SMD v1", report.Detail, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RoundTrip_SmdWithoutRigAst_WarnsMeshOnly()
+    {
+        (byte[] smd, byte[] ast) = BuildSkinnedQuad();
+        string dir = WriteTemp(smd, ast);
+        try
+        {
+            File.Delete(Path.Combine(dir, "rig.ast"));
+            PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
+            Assert.True(report.Status == "PASS", report.Detail);
+            Assert.Contains("no sibling rig.ast", report.Warnings, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RoundTrip_MixedClipFps_PassesWithWarning()
+    {
+        (byte[] smd, byte[] ast) = BuildSkinnedQuad();
+        AstSkeleton skel = PoeAstWriter.Read(ast);
+        AstAnimationClip wave = skel.Animations[0];
+        byte[] mixed = PoeAstWriter.WriteV7(skel.Bones, [wave, wave with { Name = "slow", Fps = 15 }]);
+        string dir = WriteTemp(smd, mixed);
+        try
+        {
+            PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
+            Assert.True(report.Status == "PASS", report.Detail);
+            Assert.Contains("1 clip fps value(s) not carried back", report.Warnings, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RoundTrip_LightAnimationTrack_IsSkippedAsUnsupported()
+    {
+        (byte[] smd, _) = BuildSkinnedQuad();
+        byte[] blob = AstTrackDecodingTests.BuildTrackBlob(boneIndex: 1);
+        string dir = WriteTemp(smd, AstTrackDecodingTests.BuildV8Ast(blob, blob.Length, version: 9, lights: 1));
+        try
+        {
+            PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
+            Assert.Equal("SKIP", report.Status);
+            Assert.StartsWith("unsupported: ", report.Detail, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RoundTrip_UndecodedRigTracks_SkipsAsNeedsOoz()
+    {
+        (byte[] smd, _) = BuildSkinnedQuad();
+        byte[] blob = AstTrackDecodingTests.BuildTrackBlob();
+        string dir = WriteTemp(smd, AstTrackDecodingTests.BuildV8Ast([0xDE, 0xAD, 0xBE, 0xEF, 0x01], blob.Length));
+        try
+        {
+            PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
+            Assert.Equal("SKIP", report.Status);
+            Assert.StartsWith(PoeGlbRoundTrip.NeedsOozPrefix, report.Detail, StringComparison.Ordinal);
+
+            // With a decoder that fails too, the file is a failure, not a quiet skip.
+            report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"), (_, _) => throw new InvalidOperationException("decoder offline"));
+            Assert.Equal("FAIL", report.Status);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RestPoseError_IsZeroForExportAndCatchesMismatchedInverseBind()
+    {
+        (byte[] smd, byte[] ast) = BuildSkinnedQuad();
+        var mesh = PoeGlbMeshInput.FromSmd(PoeSmdWriter.Read(smd), [null, null]);
+        GlbScene scene = GlbParser.Parse(PoeToGlbExporter.Export(mesh, PoeAstWriter.Read(ast)).Glb);
+        Assert.True(PoeGlbRoundTrip.RestPoseError(scene) < 1e-5f);
+
+        GlbSkin skin = Assert.Single(scene.Skins!);
+        var shifted = skin.InverseBindMatrices.Select(m => m * Matrix4x4.CreateTranslation(0f, 0.5f, 0f)).ToList();
+        GlbScene broken = scene with { Skins = [skin with { InverseBindMatrices = shifted }] };
+        Assert.True(PoeGlbRoundTrip.RestPoseError(broken) > 0.01f);
+    }
+
+    [Fact]
+    public void RotationAngleDegrees_MeasuresSmallAnglesAndTreatsNegatedQuaternionAsEqual()
+    {
+        Quaternion q = Quaternion.CreateFromAxisAngle(Vector3.Normalize(new Vector3(1f, 2f, 3f)), 1.2f);
+        Assert.Equal(0f, PoeGlbRoundTrip.RotationAngleDegrees(q, -q), 3);
+        Quaternion tiny = q * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.1f * MathF.PI / 180f);
+        Assert.InRange(PoeGlbRoundTrip.RotationAngleDegrees(q, tiny), 0.095f, 0.105f);
+        Assert.True(PoeGlbRoundTrip.RotationAngleDegrees(q, tiny) > PoeGlbRoundTrip.KeyRotationToleranceDegrees);
+    }
+
+    /// <summary>
+    /// Runs the round trip over extracted stock assets when LECE_STOCK_CORPUS points at a folder of them
+    /// (see the roundtrip-check command). Game files are never part of the repository, so without the variable
+    /// this test prints that it did not run instead of pretending to pass.
+    /// </summary>
+    [Fact]
+    public void RoundTrip_StockCorpus_WhenAvailable()
+    {
+        string? corpus = Environment.GetEnvironmentVariable("LECE_STOCK_CORPUS");
+        if (string.IsNullOrEmpty(corpus) || !Directory.Exists(corpus))
+        {
+            output.WriteLine("SKIPPED: set LECE_STOCK_CORPUS to a folder of extracted stock .smd/.fmt/rig.ast files to run this check.");
+            return;
+        }
+
+        IReadOnlyList<PoeGlbRoundTripReport> reports = PoeGlbRoundTrip.CheckCorpus(corpus);
+        foreach (PoeGlbRoundTripReport r in reports)
+        {
+            output.WriteLine($"{r.Status} {r.File} {r.Detail} {r.Warnings}");
+        }
+
+        int needOoz = reports.Count(r => r.Status == "SKIP" && r.Detail.StartsWith(PoeGlbRoundTrip.NeedsOozPrefix, StringComparison.Ordinal));
+        if (needOoz > 0)
+        {
+            output.WriteLine($"NOT CHECKED: {needOoz} rig(s) need an Oodle decoder; run the roundtrip-check command with --ooz to cover them.");
+        }
+
+        Assert.DoesNotContain(reports, r => r.Status == "FAIL");
+        Assert.Contains(reports, r => r.Status == "PASS");
     }
 }
