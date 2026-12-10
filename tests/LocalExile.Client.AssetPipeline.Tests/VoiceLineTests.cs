@@ -10,6 +10,8 @@ public sealed class VoiceLineTests
     private const int NtaStride = 127;
     private const int NtaNpcsOffset = 70;
     private const int NtaPortraitOffset = 86;
+    private const int NtaCharactersOffset = 8;
+    private const int NtaCooldownOffset = 107;
 
     private static readonly Dat64SchemaRegistry Schema = Dat64SchemaRegistry.LoadDefault329();
 
@@ -41,17 +43,48 @@ public sealed class VoiceLineTests
 
         DatPatchMergeResult result = DatPatchMerger.Merge(BuildStock(), [doc], Schema);
 
-        Assert.Equal(3, result.RowMap.Tables["NPCTextAudio"].Entries["VoiceExample_NessaHello"].RowIndex);
+        Assert.Equal(4, result.RowMap.Tables["NPCTextAudio"].Entries["VoiceExample_NessaHello"].RowIndex);
         Dat64Table merged = Dat64Table.Parse(result.MergedTables["NPCTextAudio"]);
-        Assert.Equal(4, merged.RowCount);
-        Assert.Equal("VoiceExample_NessaHello", merged.ReadString(3, 0));
-        Assert.Equal("Hello, exile.", merged.ReadString(3, 24));
-        Assert.Equal("Audio/Dialogue/NPC/Nessa/VoiceExample_Hello.ogg", merged.ReadString(3, 32));
-        Assert.Equal(string.Empty, merged.ReadString(3, 40));
-        Assert.False(merged.ReadBool(3, 48));
-        Assert.Equal([0UL], merged.ReadForeignRowArray(3, NtaNpcsOffset));
-        // Cloned from Nessa's own stock line (row 1), not row 0.
-        Assert.Equal(7UL, merged.ReadForeignRow(3, NtaPortraitOffset));
+        Assert.Equal(5, merged.RowCount);
+        Assert.Equal("VoiceExample_NessaHello", merged.ReadString(4, 0));
+        Assert.Equal("Hello, exile.", merged.ReadString(4, 24));
+        Assert.Equal("Audio/Dialogue/NPC/Nessa/VoiceExample_Hello.ogg", merged.ReadString(4, 32));
+        Assert.Equal(string.Empty, merged.ReadString(4, 40));
+        Assert.False(merged.ReadBool(4, 48));
+        Assert.Equal([0UL], merged.ReadForeignRowArray(4, NtaNpcsOffset));
+        // Cloned from Nessa's own stock line (row 1), not row 0 ...
+        Assert.Equal(7UL, merged.ReadForeignRow(4, NtaPortraitOffset));
+        // ... but without that line's class restriction and shared cooldown.
+        Assert.Equal([2UL], merged.ReadForeignRowArray(1, NtaCharactersOffset));
+        Assert.Empty(merged.ReadForeignRowArray(4, NtaCharactersOffset));
+        Assert.Empty(merged.ReadForeignRowArray(4, NtaCooldownOffset));
+    }
+
+    [Fact]
+    public void Merge_MatchesStereoOnlyCharacterFolderAndPicksThatTemplate()
+    {
+        VoiceLineSpec line = Line(file: "Audio/Dialogue/Character/Templar/Mods/voice-example/a.ogg") with { Npc = "Metadata/NPC/Act1/Tarkleigh" };
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(
+            BuildStock(), [new DatPatchDocument { ModId = "voice-example", VoiceLines = [line] }], Schema);
+
+        Dat64Table merged = Dat64Table.Parse(result.MergedTables["NPCTextAudio"]);
+        Assert.Equal(4UL, merged.ReadForeignRow(4, NtaPortraitOffset)); // stock row 3, not Tarkleigh's first line (portrait 3)
+        Assert.Equal([1UL], merged.ReadForeignRowArray(4, NtaNpcsOffset));
+    }
+
+    [Fact]
+    public void Merge_TwoModsWithVoiceLinesGetOwnRowsAndClashingIdsFail()
+    {
+        DatPatchDocument a = new() { ModId = "mod-a", VoiceLines = [Line() with { Id = "A_Line" }] };
+        DatPatchDocument b = new() { ModId = "mod-b", VoiceLines = [Line() with { Id = "B_Line" }] };
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(BuildStock(), [a, b], Schema);
+
+        Assert.Equal(4, result.RowMap.Tables["NPCTextAudio"].Entries["A_Line"].RowIndex);
+        Assert.Equal(5, result.RowMap.Tables["NPCTextAudio"].Entries["B_Line"].RowIndex);
+        DatPatchDocument clash = b with { VoiceLines = [Line() with { Id = "A_Line" }] };
+        Assert.ThrowsAny<Exception>(() => DatPatchMerger.Merge(BuildStock(), [a, clash], Schema));
     }
 
     [Fact]
@@ -68,8 +101,8 @@ public sealed class VoiceLineTests
 
         DatPatchMergeResult result = DatPatchMerger.Merge(BuildStock(), [doc], Schema);
 
-        Assert.Equal(3, result.RowMap.Tables["NPCTextAudio"].Entries["explicit_row"].RowIndex);
-        Assert.Equal(4, result.RowMap.Tables["NPCTextAudio"].Entries["Line2"].RowIndex);
+        Assert.Equal(4, result.RowMap.Tables["NPCTextAudio"].Entries["explicit_row"].RowIndex);
+        Assert.Equal(5, result.RowMap.Tables["NPCTextAudio"].Entries["Line2"].RowIndex);
     }
 
     [Theory]
@@ -79,7 +112,7 @@ public sealed class VoiceLineTests
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Expand(Line(file: file)));
         Assert.Contains(expectedEvent, ex.Message, StringComparison.Ordinal);
-        Assert.Contains("Audio/dialogue/npc/nessa/", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("Audio/Dialogue/NPC/Nessa/", ex.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -95,6 +128,9 @@ public sealed class VoiceLineTests
     [Theory]
     [InlineData("Audio/Dialogue/NPC/Nessa/hello.wav", ".ogg")]
     [InlineData("Art/Nessa/hello.ogg", "Audio/Dialogue/")]
+    [InlineData("Audio/Dialogue/NPC/Nessa/../Tarkleigh/hello.ogg", "plain relative path")]
+    [InlineData("C:/Audio/Dialogue/NPC/Nessa/hello.ogg", "plain relative path")]
+    [InlineData("", "needs 'id', 'npc' and 'file'")]
     public void Expand_RejectsBadFilePaths(string file, string expected)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Expand(Line(file: file)));
@@ -128,9 +164,10 @@ public sealed class VoiceLineTests
     {
         ["NPCs"] = BuildNpcs("Metadata/NPC/Act1/Nessa", "Metadata/NPC/Act1/Tarkleigh"),
         ["NPCTextAudio"] = BuildNpcTextAudio(
-            ("TarkleighIntro1", "Audio/Dialogue/NPC/Tarkleigh/ta01.ogg", 1UL, 3UL),
-            ("NessaIntro1", "Audio/Dialogue/NPC/Nessa/ne01c.ogg", 0UL, 7UL),
-            ("NessaGone", "", 0UL, 9UL)),
+            ("TarkleighIntro1", "Audio/Dialogue/NPC/Tarkleigh/ta01.ogg", "", 1UL, 3UL, false),
+            ("NessaIntro1", "Audio/Dialogue/NPC/Nessa/ne01c.ogg", "", 0UL, 7UL, true),
+            ("NessaGone", "", "", 0UL, 9UL, false),
+            ("TarkleighTemplar", "", "Audio/Dialogue/Character/Templar/t1.ogg", 1UL, 4UL, false)),
     });
 
     private static byte[] BuildNpcs(params string[] ids)
@@ -155,7 +192,7 @@ public sealed class VoiceLineTests
         return new Dat64Table(ids.Length, schema.RowStride, rows, varMs.ToArray()).Serialize();
     }
 
-    private static byte[] BuildNpcTextAudio(params (string Id, string File, ulong Npc, ulong Portrait)[] lines)
+    private static byte[] BuildNpcTextAudio(params (string Id, string Mono, string Stereo, ulong Npc, ulong Portrait, bool Restricted)[] lines)
     {
         using var varMs = new MemoryStream();
         WriteSentinel(varMs);
@@ -166,8 +203,14 @@ public sealed class VoiceLineTests
             byte[] row = new byte[NtaStride];
             BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(0, 8), AppendStr(varMs, lines[i].Id));
             BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(24, 8), AppendStr(varMs, "stock text"));
-            BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(32, 8), AppendStr(varMs, lines[i].File));
-            BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(40, 8), emptyOff);
+            BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(32, 8), AppendStr(varMs, lines[i].Mono));
+            BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(40, 8), AppendStr(varMs, lines[i].Stereo));
+            if (lines[i].Restricted)
+            {
+                Dat64TablePatcher.WriteArrayHeader(row, NtaCharactersOffset, 1UL, AppendForeignRowArray(varMs, [2UL]));
+                Dat64TablePatcher.WriteArrayHeader(row, NtaCooldownOffset, 1UL, AppendForeignRowArray(varMs, [5UL]));
+            }
+
             BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(50, 8), emptyOff);
             Dat64TablePatcher.WriteArrayHeader(row, NtaNpcsOffset, 1UL, AppendForeignRowArray(varMs, [lines[i].Npc]));
             Dat64TablePatcher.WriteForeignRow(row, NtaPortraitOffset, lines[i].Portrait);

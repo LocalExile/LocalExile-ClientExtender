@@ -42,6 +42,27 @@ public sealed class Lece160CliTests
         }
     }
 
+    [Theory]
+    [InlineData("""[ { "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" } ]""")]
+    [InlineData("""[ { "id": "M_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/../Hi.ogg" } ]""")]
+    [InlineData("""[ { "id": "M_Hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi.ogg" }, { "id": "m_hi", "npc": "Metadata/NPC/Act1/Nessa", "file": "Audio/Dialogue/NPC/Nessa/Mods/m/Hi2.ogg" } ]""")]
+    public void DatPatchValidator_ReportsMissingIdUnsafePathAndDuplicateIdAsDat032(string voiceLines)
+    {
+        string tempDir = CreateTempDir("dpv-voice-shape");
+        try
+        {
+            string path = Path.Combine(tempDir, "voice.datpatch.json");
+            File.WriteAllText(path, $$"""{ "schemaVersion": 1, "modId": "m", "voiceLines": {{voiceLines}} }""");
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            Assert.Contains(res.Diagnostics, d => d.Code == "DAT032");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     [Fact]
     public void DatPatchValidator_AcceptsDialogueVoiceLine()
     {

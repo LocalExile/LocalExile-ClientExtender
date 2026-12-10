@@ -214,7 +214,7 @@ Instead of shipping conflicting whole-file `.datc64` binaries or overriding stoc
 
 ### New NPC Voice Lines (`voiceLines`)
 
-A `.datpatch.json` can list `voiceLines`: new lines for existing NPCs, each with its own `.ogg`. At merge time (`nativemods merge`, `nativemods deploy`, the Waypoint installer) every entry becomes an `NPCTextAudio` append. The new row is cloned from a stock line of the same NPC, so its portrait, cooldown and flags match that NPC. `Id` is also the row-map key.
+A `.datpatch.json` can list `voiceLines`: new lines for existing NPCs, each with its own `.ogg`. At merge time (`nativemods merge`, `nativemods deploy`, the Waypoint installer) every entry becomes an `NPCTextAudio` append. The new row is cloned from a stock line of the same NPC whose file uses the same FMOD event, so it gets that NPC's portrait, flags and timings; `Characters` and `Cooldown` are cleared so the new line is not limited to one class or tied to a stock cooldown. `Id` is also the row-map key. Only existing NPCs and their stock lines count; an NPC a mod adds cannot have voice lines yet.
 
 ```json
 {
@@ -231,8 +231,8 @@ A `.datpatch.json` can list `voiceLines`: new lines for existing NPCs, each with
 }
 ```
 
-- **Where the file goes:** the client plays a dialogue file through the FMOD event of its folder (`Audio/Dialogue/NPC/<Name>/...` plays through `event:/dialogue/npc/<name>`). New FMOD events cannot be added without new banks. So the file must sit in a folder whose event some stock line of the same NPC already uses. The merge rejects any other folder and names the folder the NPC uses. Ship the `.ogg` as an overlay under a `Mods/<id>/` subfolder of that folder.
-- **Checks:** `id` must be new (not a stock `NPCTextAudio` Id), `npc` must be an `NPCs` Id, and `file` must be an `.ogg` under `Audio/Dialogue/`.
+- **Where the file goes:** the client plays a dialogue file through the FMOD event of its folder (`Audio/Dialogue/NPC/<Name>/...` plays through `event:/dialogue/npc/<name>`). New FMOD events cannot be added without new banks. So the file must sit in a folder whose event some stock line of the same NPC already uses. The merge rejects any other folder and names the folder the NPC uses. Ship the `.ogg` as an overlay under a `Mods/<id>/` subfolder of that folder. Subfolders only work for `Audio/Dialogue/NPC/<Name>/` and `Audio/Dialogue/Character/<Name>/`, where the event depends on `<Name>` alone; for any other folder (for example `NPC/BetrayalLeague/<Name>/` or `Audio/Dialogue/<Other>/`) the whole folder decides the event, so the file has to sit directly in the NPC's stock folder.
+- **Checks:** `nativemods validate` (`DAT032`) needs `id`, `npc` and `file`, a plain relative `.ogg` path under `Audio/Dialogue/` (no `..`, no drive) and ids not reused inside the same patch. At merge time `id` must also be new (no stock `NPCTextAudio` Id, no other mod's key), `npc` must be an `NPCs` Id, and the folder rule above must hold. Whether the `.ogg` really ships in the mod's overlays is not checked.
 - **Playing it:** the server sends S→C `0x01c7` (TextAudio: object id, `NPCs` row, `NPCTextAudio` row, delay) with the row from `content-row-map.json` (`ServerContentRowMap.RequireRowIndex("NPCTextAudio", id)`). The client shows the text and plays the line.
 - Example: [`examples/DualMod.VoiceLines/`](../../examples/DualMod.VoiceLines/).
 

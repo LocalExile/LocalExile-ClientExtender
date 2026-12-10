@@ -10,13 +10,13 @@ namespace LocalExile.Client.AssetPipeline.Dat64;
 public sealed record VoiceLineSpec
 {
     /// <summary>New unique <c>NPCTextAudio.Id</c>; also the append entry key (<c>$ref:NPCTextAudio:&lt;Id&gt;</c>).</summary>
-    public required string Id { get; init; }
+    public string Id { get; init; } = "";
 
     /// <summary>Stock <c>NPCs.Id</c> of the speaker, e.g. <c>Metadata/NPC/Act1/Nessa</c>.</summary>
-    public required string Npc { get; init; }
+    public string Npc { get; init; } = "";
 
     /// <summary>Virtual path of the mod's <c>.ogg</c>, e.g. <c>Audio/Dialogue/NPC/Nessa/Mods/my-mod/Greeting.ogg</c>.</summary>
-    public required string File { get; init; }
+    public string File { get; init; } = "";
 
     /// <summary>Chat text shown with the line (empty for none).</summary>
     public string Text { get; init; } = "";
@@ -29,6 +29,7 @@ public sealed record VoiceLineSpec
 /// The client plays dialogue files through the FMOD event chosen from the file's folder (game function at
 /// 0x1429C5A20 in 3.29.3d), and mods cannot add events. A file therefore only plays if the NPC already has a stock
 /// line whose file maps to the same event; that stock line is also the clone template (portrait, flags, timings).
+/// Only stock NPCs and stock lines are considered.
 /// </remarks>
 public static class VoiceLineExpander
 {
@@ -56,20 +57,15 @@ public static class VoiceLineExpander
         var appends = new List<DatAppendEntry>();
         foreach (VoiceLineSpec line in doc.VoiceLines)
         {
-            string context = $"voice line '{line.Id}' in mod '{doc.ModId}'";
-            if (string.IsNullOrWhiteSpace(line.Id) || string.IsNullOrWhiteSpace(line.Npc) || string.IsNullOrWhiteSpace(line.File))
+            string context = $"mod '{doc.ModId}'";
+            if (ShapeProblem(line) is { } problem)
             {
-                throw new InvalidOperationException($"Every voice line needs 'id', 'npc' and 'file' ({context}).");
+                throw new InvalidOperationException($"Voice line '{line.Id}' {problem} ({context}).");
             }
 
-            string file = line.File.Replace('\\', '/').TrimStart('/');
-            if (!file.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"Voice line file '{line.File}' must be an .ogg ({context}).");
-            }
-
-            string? eventKey = DialogueEventKey(file)
-                ?? throw new InvalidOperationException($"Voice line file '{line.File}' must be under 'Audio/Dialogue/' ({context}).");
+            string file = NormalizeFile(line.File);
+            string eventKey = DialogueEventKey(file)!;
+            context = $"voice line '{line.Id}' in {context}";
 
             if (nta.FindRowByString(idOffset, line.Id, StringComparison.OrdinalIgnoreCase) >= 0)
             {
@@ -83,7 +79,7 @@ public static class VoiceLineExpander
             }
 
             int template = -1;
-            var npcEvents = new SortedSet<string>(StringComparer.Ordinal);
+            var npcFolders = new SortedDictionary<string, string>(StringComparer.Ordinal); // event key -> a stock folder, as written
             for (int r = 0; r < nta.RowCount && template < 0; r++)
             {
                 if (!nta.ReadForeignRowArray(r, npcsOffset).Contains((ulong)npcRow))
@@ -99,7 +95,8 @@ public static class VoiceLineExpander
                         continue;
                     }
 
-                    npcEvents.Add(stockKey);
+                    string stockPath = NormalizeFile(stockFile);
+                    npcFolders.TryAdd(stockKey, stockPath[..(stockPath.LastIndexOf('/') + 1)]);
                     if (stockKey == eventKey)
                     {
                         template = r;
@@ -109,7 +106,7 @@ public static class VoiceLineExpander
 
             if (template < 0)
             {
-                string known = npcEvents.Count == 0 ? "none" : string.Join(", ", npcEvents.Select(e => "Audio/" + e + "/"));
+                string known = npcFolders.Count == 0 ? "none" : string.Join(", ", npcFolders.Values);
                 throw new InvalidOperationException(
                     $"Voice line file '{line.File}' would play through FMOD event 'event:/{eventKey}', which no stock line of '{line.Npc}' uses, " +
                     $"so the client would not play it. Put the file in a folder the NPC already uses ({known}) ({context}).");
@@ -128,6 +125,9 @@ public static class VoiceLineExpander
                     ["HasStereo"] = JsonSerializer.SerializeToElement(false),
                     ["Video"] = JsonSerializer.SerializeToElement(""),
                     ["NPCs"] = JsonSerializer.SerializeToElement(new[] { npcRow }),
+                    // not inherited from the template: a class-only or cooldown-sharing stock line would restrict the new one
+                    ["Characters"] = JsonSerializer.SerializeToElement(Array.Empty<int>()),
+                    ["Cooldown"] = JsonSerializer.SerializeToElement(Array.Empty<int>()),
                 },
             });
         }
@@ -137,6 +137,33 @@ public static class VoiceLineExpander
             ? existing with { Append = [.. existing.Append, .. appends] }
             : new DatTablePatch { Append = appends };
         return doc with { Tables = tables, VoiceLines = [] };
+    }
+
+    /// <summary>
+    /// What is wrong with a voice line without looking at stock data (missing <c>id</c>/<c>npc</c>/<c>file</c>, not an
+    /// <c>.ogg</c>, not a plain relative path under <c>Audio/Dialogue/</c>), or <see langword="null"/>.
+    /// Used by the merge and by <c>nativemods validate</c> (<c>DAT032</c>).
+    /// </summary>
+    public static string? ShapeProblem(VoiceLineSpec line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        if (string.IsNullOrWhiteSpace(line.Id) || string.IsNullOrWhiteSpace(line.Npc) || string.IsNullOrWhiteSpace(line.File))
+        {
+            return "needs 'id', 'npc' and 'file'";
+        }
+
+        string file = NormalizeFile(line.File);
+        if (file.Contains(':', StringComparison.Ordinal) || file.Split('/').Any(s => s is "" or "." or ".."))
+        {
+            return $"file '{line.File}' is not a plain relative path";
+        }
+
+        if (!file.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"file '{line.File}' must be an .ogg";
+        }
+
+        return DialogueEventKey(file) is null ? $"file '{line.File}' must be under 'Audio/Dialogue/'" : null;
     }
 
     /// <summary>
@@ -151,7 +178,7 @@ public static class VoiceLineExpander
             return null;
         }
 
-        string p = path.Replace('\\', '/').TrimStart('/').ToLowerInvariant();
+        string p = NormalizeFile(path).ToLowerInvariant();
         if (!p.StartsWith("audio/dialogue/", StringComparison.Ordinal))
         {
             return null;
@@ -165,6 +192,8 @@ public static class VoiceLineExpander
 
         return p["audio/".Length..p.LastIndexOf('/')];
     }
+
+    private static string NormalizeFile(string file) => file.Replace('\\', '/').TrimStart('/');
 
     private static int Offset(Dat64TableSchema schema, string column) =>
         schema.TryResolveColumn(column, out Dat64ColumnSchema? col) && col is not null

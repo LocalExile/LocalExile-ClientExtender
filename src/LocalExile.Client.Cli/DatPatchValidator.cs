@@ -456,18 +456,20 @@ public static class DatPatchValidator
             }
         }
 
+        // Stock-data checks (NPC exists, folder matches an existing FMOD event) and cross-mod id clashes run at merge time.
+        var voiceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawTableName, tablePatch) in doc.Tables)
+        {
+            if (string.Equals(rawTableName, "NPCTextAudio", StringComparison.OrdinalIgnoreCase) && tablePatch is not null)
+            {
+                voiceIds.UnionWith(tablePatch.Append.Select(a => a.Key).Where(k => !string.IsNullOrEmpty(k))!);
+            }
+        }
+
         foreach (VoiceLineSpec line in doc.VoiceLines)
         {
-            // Stock-data checks (NPC exists, folder matches an existing FMOD event) run at merge time in VoiceLineExpander.
-            string file = (line.File ?? "").Replace('\\', '/').TrimStart('/');
-            string? problem =
-                string.IsNullOrWhiteSpace(line.Id) || string.IsNullOrWhiteSpace(line.Npc) || string.IsNullOrWhiteSpace(file)
-                    ? "needs 'id', 'npc' and 'file'"
-                    : !file.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase)
-                        ? $"file '{line.File}' must be an .ogg"
-                        : VoiceLineExpander.DialogueEventKey(file) is null
-                            ? $"file '{line.File}' must be under 'Audio/Dialogue/'"
-                            : null;
+            string? problem = VoiceLineExpander.ShapeProblem(line)
+                ?? (voiceIds.Add(line.Id) ? null : "reuses an id already used by another NPCTextAudio append or voice line in this patch");
             if (problem is not null)
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT032",
