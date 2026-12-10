@@ -30,7 +30,8 @@ public sealed record PoeFmtMesh(
     IReadOnlyList<PoeFmtVertex> Vertices,
     IReadOnlyList<uint> Indices,
     IReadOnlyList<PoeFmtShape> Shapes,
-    IReadOnlyList<PoeFmtAttachment> Attachments);
+    IReadOnlyList<PoeFmtAttachment> Attachments,
+    int LodCount = 1);
 
 public sealed record FmtValidationInfo(
     byte Version,
@@ -153,9 +154,10 @@ public static class PoeFmtWriter
 
     /// <summary>
     /// Full binary reader for PoE 3.29.3d version 9 <c>DOLm</c> <c>.fmt</c> static meshes.
-    /// Reads LOD 0 vertices/indices, shape/material submeshes, optional attachment entries, and bounding box.
+    /// Reads the vertices/indices of level <paramref name="lod"/> (0 = full detail), shape/material submeshes, optional attachment entries,
+    /// and bounding box; <see cref="PoeFmtMesh.LodCount"/> reports how many levels the file has.
     /// </summary>
-    public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes)
+    public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)
     {
         if (fmtBytes.Length < 44)
         {
@@ -207,10 +209,15 @@ public static class PoeFmtWriter
             pos += 8;
         }
 
+        if (lod < 0 || lod >= Math.Max(1, (int)levels))
+        {
+            throw new ArgumentOutOfRangeException(nameof(lod), lod, $"FMT has {levels} LOD level(s).");
+        }
+
         int stride = ComputeVertexStride(flags);
-        var lod0Ranges = new (uint First, uint Count)[shapeCount];
-        uint[] lod0Indices = [];
-        PoeFmtVertex[] lod0Vertices = [];
+        var lodRanges = new (uint First, uint Count)[shapeCount];
+        uint[] lodIndices = [];
+        PoeFmtVertex[] lodVertices = [];
 
         for (int lv = 0; lv < levels; lv++)
         {
@@ -221,9 +228,9 @@ public static class PoeFmtWriter
             {
                 uint fi = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos, 4));
                 uint ic = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos + 4, 4));
-                if (lv == 0)
+                if (lv == lod)
                 {
-                    lod0Ranges[s] = (fi, ic);
+                    lodRanges[s] = (fi, ic);
                 }
 
                 rangeSum += ic;
@@ -240,10 +247,10 @@ public static class PoeFmtWriter
             int idxBytes = checked((int)(expectedIndices * (uint)idxWidth));
             EnsureAvailable(fmtBytes, pos, idxBytes, $"FMT DOLm level {lv} indices");
 
-            if (lv == 0)
+            if (lv == lod)
             {
-                lod0Indices = new uint[expectedIndices];
-                for (int i = 0; i < lod0Indices.Length; i++)
+                lodIndices = new uint[expectedIndices];
+                for (int i = 0; i < lodIndices.Length; i++)
                 {
                     uint idx = idxWidth == 2
                         ? BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(pos + (i * 2), 2))
@@ -253,7 +260,7 @@ public static class PoeFmtWriter
                         throw new InvalidDataException($"FMT index {idx} out of range for {verts} vertices.");
                     }
 
-                    lod0Indices[i] = idx;
+                    lodIndices[i] = idx;
                 }
             }
 
@@ -262,9 +269,9 @@ public static class PoeFmtWriter
             int vertBytes = checked((int)(verts * (uint)stride));
             EnsureAvailable(fmtBytes, pos, vertBytes, $"FMT DOLm level {lv} vertices");
 
-            if (lv == 0)
+            if (lv == lod)
             {
-                lod0Vertices = DecodeVertices(fmtBytes.Slice(pos, vertBytes), checked((int)verts), flags, stride);
+                lodVertices = DecodeVertices(fmtBytes.Slice(pos, vertBytes), checked((int)verts), flags, stride);
             }
 
             pos += vertBytes;
@@ -347,7 +354,7 @@ public static class PoeFmtWriter
         {
             string shapeName = ReadNullTerminatedString(stringTable, checked((int)shapeOffsets[s].NameOff));
             string matPath = ReadNullTerminatedString(stringTable, checked((int)shapeOffsets[s].MatOff));
-            (uint fi, uint ic) = levels > 0 ? lod0Ranges[s] : (0u, 0u);
+            (uint fi, uint ic) = levels > 0 ? lodRanges[s] : (0u, 0u);
             shapes.Add(new PoeFmtShape(shapeName, matPath, fi, ic));
         }
 
@@ -363,10 +370,11 @@ public static class PoeFmtWriter
             lodVer,
             flags,
             bounds,
-            lod0Vertices,
-            lod0Indices,
+            lodVertices,
+            lodIndices,
             shapes,
-            attachments);
+            attachments,
+            levels);
     }
 
     /// <summary>
