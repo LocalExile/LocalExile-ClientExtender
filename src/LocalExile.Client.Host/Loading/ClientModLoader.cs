@@ -328,6 +328,7 @@ public sealed class ClientModLoader : IDisposable
     private readonly Dictionary<string, int> _generations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ModReloadStateBag> _reloadStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<FileSystemWatcher> _watchers = [];
+    private readonly Dictionary<string, HashSet<string>> _startupSpriteNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CancellationTokenSource> _reloadDebounces = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CancellationTokenSource> _assetReloadDebounces = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
@@ -842,6 +843,8 @@ public sealed class ClientModLoader : IDisposable
             TrackModDisposable(loaded, _runtime.FileOverlayService.RegisterDirectoryForMod(manifest.Id, payloadDir, priority: 0));
         }
 
+        WarnUnservedSpritePatches(manifest.Id, fullDir, payloadDir);
+
         if (!string.IsNullOrWhiteSpace(assemblyPath))
         {
             if (!File.Exists(assemblyPath))
@@ -903,6 +906,187 @@ public sealed class ClientModLoader : IDisposable
 
         ModLoaded?.Invoke(loaded);
         return loaded;
+    }
+
+    // Only Waypoint merges nativeClient.spritePatches (into .merged-cache, when it installs a mod), so a mod copied into
+    // Mods/ by hand, or one the cache was built without, gets blank pictures with no error from the game.
+    private void WarnUnservedSpritePatches(string modId, string modDir, string? payloadDir)
+    {
+        try
+        {
+            List<string> declared = ReadSpritePatchNames(Path.Combine(modDir, "mod.json"));
+            if (declared.Count == 0)
+            {
+                return;
+            }
+
+            string modsRoot = Path.GetDirectoryName(Path.GetFullPath(modDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? modDir;
+            HashSet<string>? served = StartupSpriteNames(modsRoot);
+            if (served is null)
+            {
+                return;
+            }
+
+            if (payloadDir is not null && ReadSpriteList(Path.Combine(payloadDir, "art", "uiimages1.txt")) is { } own)
+            {
+                served = new HashSet<string>(served, StringComparer.OrdinalIgnoreCase);
+                served.UnionWith(own);
+            }
+
+            List<string> missing = [.. declared.Where(n => !served.Contains(n))];
+            if (missing.Count == 0)
+            {
+                return;
+            }
+
+            string shown = string.Join(", ", missing.Take(5).Select(n => $"'{n}'")) + (missing.Count > 5 ? $" and {missing.Count - 5} more" : string.Empty);
+            _runtime.Log(
+                "WARN",
+                modId,
+                $"{missing.Count} of the {declared.Count} sprite(s) in mod.json nativeClient.spritePatches are not in any sprite list the game reads at startup ({shown}), so they show blank. "
+                + "Only Waypoint merges spritePatches (into Mods/.merged-cache when it installs the mod): install or re-install the mod with Waypoint, then restart the game.");
+        }
+        catch (Exception ex)
+        {
+            // Best effort: a hint must never stop a mod from loading.
+            _runtime.Log("DEBUG", modId, $"Skipped the spritePatches check: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Every sprite name the game can have read from <c>art/uiimages1.txt</c> at startup: the stock list and each copy the
+    /// native shim mounts before the game starts (<c>files</c> and <c>client</c> of each
+    /// <c>Mods/&lt;dir&gt;</c> not starting with a dot, <c>.merged-cache</c>, <c>LECE_MERGED_CACHE_DIR</c>, <c>LECE_OVERLAY_DIR</c>). A union, so only names in none of
+    /// them are reported. Null when the stock list cannot be read. Computed once per mods folder: the game reads the list
+    /// only at startup.
+    /// </summary>
+    private HashSet<string>? StartupSpriteNames(string modsRoot)
+    {
+        lock (_startupSpriteNames)
+        {
+            if (_startupSpriteNames.TryGetValue(modsRoot, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        HashSet<string>? names = null;
+        if (_runtime.FileOverlayService.ReadStockGameFile("art/uiimages1.txt") is { } stock)
+        {
+            names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            AddSpriteNames(names, stock);
+            var dirs = new List<string>();
+            foreach (string dir in Directory.EnumerateDirectories(modsRoot))
+            {
+                // Like the shim: files/ and client/ of each non-dot folder, and the root of .merged-cache only.
+                string name = Path.GetFileName(dir);
+                if (name.StartsWith('.'))
+                {
+                    if (name.Equals(".merged-cache", StringComparison.OrdinalIgnoreCase))
+                    {
+                        dirs.Add(dir);
+                    }
+
+                    continue;
+                }
+
+                dirs.AddRange([Path.Combine(dir, "files"), Path.Combine(dir, "client")]);
+            }
+
+            foreach (string variable in (string[])["LECE_MERGED_CACHE_DIR", "NATIVEMODS_MERGED_CACHE_DIR", "LECE_OVERLAY_DIR", "NATIVEMODS_OVERLAY_DIR"])
+            {
+                dirs.AddRange((Environment.GetEnvironmentVariable(variable) ?? string.Empty)
+                    .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            }
+
+            foreach (string dir in dirs)
+            {
+                if (ReadSpriteList(Path.Combine(dir, "art", "uiimages1.txt")) is { } list)
+                {
+                    names.UnionWith(list);
+                }
+            }
+        }
+
+        if (names is not null)
+        {
+            // A failed stock read is retried by the next mod rather than turning the check off for the session.
+            lock (_startupSpriteNames)
+            {
+                _startupSpriteNames[modsRoot] = names;
+            }
+        }
+
+        return names;
+    }
+
+    private static HashSet<string>? ReadSpriteList(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        AddSpriteNames(names, File.ReadAllBytes(path));
+        return names;
+    }
+
+    private static void AddSpriteNames(HashSet<string> names, byte[] list)
+    {
+        foreach (string line in ClientTextEncoding.DecodeText(list).Split('\n'))
+        {
+            string s = line.TrimStart();
+            int end = s.Length > 1 && s[0] == '"' ? s.IndexOf('"', 1) : -1;
+            if (end > 1)
+            {
+                names.Add(s[1..end]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The distinct <c>name</c>s of the <c>nativeClient.spritePatches</c> entries in a mod.json (keys matched
+    /// case-insensitively, like Waypoint); empty when there are none.
+    /// </summary>
+    internal static List<string> ReadSpritePatchNames(string manifestPath)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            File.ReadAllText(manifestPath),
+            new System.Text.Json.JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (Property(doc.RootElement, "nativeClient") is { } nc
+            && Property(nc, "spritePatches") is { ValueKind: System.Text.Json.JsonValueKind.Array } patches)
+        {
+            foreach (var patch in patches.EnumerateArray())
+            {
+                if (Property(patch, "name") is { ValueKind: System.Text.Json.JsonValueKind.String } name
+                    && name.GetString()!.Trim() is { Length: > 0 } trimmed
+                    && seen.Add(trimmed))
+                {
+                    names.Add(trimmed);
+                }
+            }
+        }
+
+        return names;
+
+        static System.Text.Json.JsonElement? Property(System.Text.Json.JsonElement element, string key)
+        {
+            if (element.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (string.Equals(property.Name, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return property.Value;
+                    }
+                }
+            }
+
+            return null;
+        }
     }
 
     private static void VerifyAssemblyPayloadHash(string assemblyPath, string payloadHash, string modId)
