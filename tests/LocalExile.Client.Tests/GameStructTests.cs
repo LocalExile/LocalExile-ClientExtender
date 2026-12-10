@@ -340,6 +340,11 @@ public sealed class GameStructTests : IDisposable
     [Fact]
     public void MemoryProbe_ChecksCommitAndProtectionOfEveryRegion()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000;
         const uint ReadWrite = 0x04, ReadOnly = 0x02, NoAccess = 0x01, Guard = 0x100, ExecuteOnly = 0x10;
         const int Page = 0x1000;
@@ -391,8 +396,13 @@ public sealed class GameStructTests : IDisposable
     }
 
     [Fact]
-    public void MemoryProbe_Cached_AnswersFromTheRegionUntilItExpires()
+    public void MemoryProbe_Cached_AnswersFromTheRegionUntilItExpires_AndInvalidateCachedClearsIt()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // On its own thread: the stale entry this leaves must not answer for other tests that reuse the address.
         RunOnOwnThread(() =>
         {
@@ -406,7 +416,34 @@ public sealed class GameStructTests : IDisposable
             // exception wall.
             Assert.True(MemoryProbe.IsReadableCached(page, 8));
             Assert.False(MemoryProbe.IsReadable(page, 8));
+
+            // Invalidating the faulted address evicts the stale region so subsequent reads do not re-fault.
+            MemoryProbe.InvalidateCached(page + 16);
+            Assert.False(MemoryProbe.IsReadableCached(page, 8));
         });
+    }
+
+    [Fact]
+    public void MemoryProbe_NonWindows_ReturnsFalseAndInvalidateIsNoOp()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        Assert.False(MemoryProbe.IsReadable(0x1000, 8));
+        Assert.False(MemoryProbe.IsReadableCached(0x1000, 8));
+        MemoryProbe.InvalidateCached(nint.Zero);
+        MemoryProbe.InvalidateCached(0x1000);
+    }
+
+    [Fact]
+    public void GameStruct_Global_WhitespaceStructName_ThrowsBeforeResolvingSymbol()
+    {
+        (RawMemoryService raw, JsonAddressLibrary lib, _) = CreateSynthetic();
+        Assert.Throws<ArgumentException>(() => GameStruct.Global(raw, lib, "does.not.exist", "   "));
+        Assert.Throws<ArgumentException>(() => GameStruct.Global(raw, lib, "does.not.exist", ""));
+        Assert.Throws<ArgumentNullException>(() => GameStruct.Global(raw, lib, "does.not.exist", null!));
     }
 
     private static void RunOnOwnThread(Action body)
@@ -431,11 +468,16 @@ public sealed class GameStructTests : IDisposable
     [Fact]
     public unsafe void NativeShimBridge_TryReadMemory_CopiesBehindTheExceptionWall()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         NmAbiTable table = default;
         table.StructSize = (uint)sizeof(NmAbiTable);
         table.AbiVersion = NativeShimConstants.AbiVersion;
         table.CallNativeGuarded = &MockCallNativeGuarded;
-        var bridge = new NativeShimBridge((nint)(&table));
+        using var bridge = new NativeShimBridge((nint)(&table));
 
         long value = 0x1122334455667788;
         Span<byte> dest = stackalloc byte[8];
@@ -471,10 +513,15 @@ public sealed class GameStructTests : IDisposable
     [Fact]
     public unsafe void NativeShimBridge_TryReadMemory_WithoutTheGuardedCall_ChecksEveryRead()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         NmAbiTable table = default;
         table.StructSize = (uint)sizeof(NmAbiTable);
         table.AbiVersion = NativeShimConstants.AbiVersion;
-        var bridge = new NativeShimBridge((nint)(&table));
+        using var bridge = new NativeShimBridge((nint)(&table));
 
         int value = 42;
         Span<byte> dest = stackalloc byte[4];

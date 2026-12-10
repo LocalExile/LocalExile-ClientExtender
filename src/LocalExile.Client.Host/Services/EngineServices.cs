@@ -3055,14 +3055,13 @@ public sealed class RawMemoryService(IAddressLibrary addresses, INativeBridge br
     /// <inheritdoc/>
     public bool TryRead<T>(nint address, out T value) where T : unmanaged
     {
-        Span<byte> buf = stackalloc byte[Unsafe.SizeOf<T>()];
-        if (!bridge.TryReadMemory(address, buf))
+        value = default;
+        if (!bridge.TryReadMemory(address, MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref value, 1))))
         {
             value = default;
             return false;
         }
 
-        value = MemoryMarshal.Read<T>(buf);
         return true;
     }
 

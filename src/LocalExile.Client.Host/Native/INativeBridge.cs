@@ -1474,9 +1474,15 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 status = _table->CallNativeGuarded(&desc, &exInfo);
             }
 
-            if (status is NmStatus.Ok or NmStatus.ErrGameException)
+            if (status == NmStatus.Ok)
             {
-                return status == NmStatus.Ok;
+                return true;
+            }
+
+            if (status == NmStatus.ErrGameException)
+            {
+                MemoryProbe.InvalidateCached(address);
+                return false;
             }
 
             // Any other status means the shim refused the call itself (nothing ran): check uncached and copy below.

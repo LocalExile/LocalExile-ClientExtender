@@ -76,6 +76,7 @@ public readonly struct GameStruct
     {
         ArgumentNullException.ThrowIfNull(raw);
         ArgumentNullException.ThrowIfNull(addresses);
+        ArgumentException.ThrowIfNullOrWhiteSpace(structName);
         nint slot = addresses.ResolveAddress(symbolName);
         raw.TryRead(slot, out nint pointer);
         return new GameStruct(raw, addresses, structName, pointer);

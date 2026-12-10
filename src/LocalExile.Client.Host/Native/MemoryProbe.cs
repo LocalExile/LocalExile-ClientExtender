@@ -18,7 +18,7 @@ internal static unsafe class MemoryProbe
     /// </summary>
     public static bool IsReadable(nint address, int length)
     {
-        if (address == nint.Zero || length < 0)
+        if (!OperatingSystem.IsWindows() || address == nint.Zero || length < 0)
         {
             return false;
         }
@@ -43,7 +43,13 @@ internal static unsafe class MemoryProbe
                 return false;
             }
 
-            cursor = unchecked((ulong)info.BaseAddress) + info.RegionSize;
+            ulong next = unchecked((ulong)info.BaseAddress) + info.RegionSize;
+            if (next <= cursor)
+            {
+                return false;
+            }
+
+            cursor = next;
         }
         while (cursor < end);
 
@@ -58,13 +64,37 @@ internal static unsafe class MemoryProbe
     [ThreadStatic] private static int t_next;
 
     /// <summary>
+    /// Drops any per-thread cached region entry covering <paramref name="address"/> so the next
+    /// <see cref="IsReadableCached"/> call re-queries <c>VirtualQuery</c>. Call after a guarded copy catches a fault on
+    /// a region that was freed after being cached.
+    /// </summary>
+    public static void InvalidateCached(nint address)
+    {
+        var regions = t_regions;
+        if (regions is null || address == nint.Zero)
+        {
+            return;
+        }
+
+        ulong target = unchecked((ulong)address);
+        for (int i = 0; i < regions.Length; i++)
+        {
+            var r = regions[i];
+            if (r.Expires != 0 && target >= r.Lo && target < r.Hi)
+            {
+                regions[i].Expires = 0;
+            }
+        }
+    }
+
+    /// <summary>
     /// <see cref="IsReadable"/> answered from the regions this thread saw readable in the last few seconds, like the native
     /// shim's <c>ptr_readable_cached</c> (<c>src/native-shim/src/readable_cache.hpp</c>). A region released since it was
     /// cached still passes, so the caller must copy behind the exception wall.
     /// </summary>
     public static bool IsReadableCached(nint address, int length)
     {
-        if (address == nint.Zero || length <= 0)
+        if (!OperatingSystem.IsWindows() || address == nint.Zero || length <= 0)
         {
             return false;
         }
@@ -103,7 +133,7 @@ internal static unsafe class MemoryProbe
 
         ulong lo = unchecked((ulong)info.BaseAddress);
         ulong hi = lo + info.RegionSize;
-        if (end > hi)
+        if (hi <= lo || end > hi)
         {
             return IsReadable(address, length); // spans regions: rare, check them all uncached
         }
