@@ -383,6 +383,7 @@ public static class VfxAssetParser
         var statements = new List<EpkStatement>();
         var passes = new List<EpkRenderPass>();
         string header = string.Empty;
+        bool canContinueStatement = false;
 
         int idx = SkipBlankAndCommentLines(lines, 0);
         while (idx < lines.Length)
@@ -395,7 +396,7 @@ public static class VfxAssetParser
 
             if (line.StartsWith('"'))
             {
-                if (statements.Count == 0)
+                if (!canContinueStatement)
                 {
                     throw new InvalidDataException($"Line {idx + 1} of the .epk document starts with a quote but follows no statement.");
                 }
@@ -423,6 +424,7 @@ public static class VfxAssetParser
             if (keyword != "RenderPasses")
             {
                 statements.Add(new EpkStatement(keyword, arguments));
+                canContinueStatement = true;
                 idx = SkipBlankAndCommentLines(lines, idx + 1);
                 continue;
             }
@@ -433,6 +435,7 @@ public static class VfxAssetParser
             }
 
             header = keyword;
+            canContinueStatement = false;
             idx = SkipBlankAndCommentLines(lines, idx + 1);
             if (arguments.Length > 0 || idx >= lines.Length || lines[idx].Trim() != "{")
             {

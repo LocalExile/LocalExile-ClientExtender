@@ -495,4 +495,21 @@ public sealed class VfxGameGrammarTests
         Assert.EndsWith("\r\nParticleEffect\r\n", text);
         Assert.Equal("a/é<.mat", Assert.Single(VfxAssetParser.ParseEpk(bytes).Passes).Filename);
     }
+
+    [Fact]
+    public void EpkRejectsQuoteContinuationImmediatelyAfterRenderPassesBlock()
+    {
+        const string epk = """
+            AttachedObject "<root>" "Metadata/Effects/x/loop.ao"
+            RenderPasses
+            {
+                "passes": [ { "type": "Append", "filename": "a/b.mat" } ]
+            }
+            "stray_after_render_passes"
+            """;
+
+        VfxValidationResult res = VfxAssetParser.ValidateEpk(Utf16(epk));
+        Assert.False(res.IsValid);
+        Assert.Contains("follows no statement", Assert.Single(res.Errors));
+    }
 }
