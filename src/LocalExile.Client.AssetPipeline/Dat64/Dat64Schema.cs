@@ -519,7 +519,7 @@ public sealed class Dat64SchemaRegistry
     /// Builds exact 3.29.3d stride-verified schemas for supplementary appendable tables:
     /// <c>ItemVisualEffect</c> (131 B, 336 stock rows), <c>DivinationCardStashTabLayout</c> (18 B, 470 stock rows),
     /// <c>HarvestCraftOptions</c> (112 B, 74 stock rows), <c>UniqueStashTypes</c> (53 B, 23 stock rows),
-    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), and <c>NPCTextAudio</c> (127 B, 27,828 stock rows).
+    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), <c>NPCTextAudio</c> (127 B, 27,828 stock rows), and <c>Topologies</c> (48 B, 2,655 stock rows).
     /// </summary>
     private static IReadOnlyList<Dat64TableSchema> BuildSupplementaryVerified329Schemas()
     {

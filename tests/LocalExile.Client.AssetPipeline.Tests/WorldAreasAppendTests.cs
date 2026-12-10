@@ -244,6 +244,9 @@ public sealed class WorldAreasAppendTests
         Assert.Equal(2, tops.RowCount);
         Assert.Equal("LeceRoom", tops.ReadString(1, 0));
         Assert.Equal("Metadata/Terrain/Mods/LeceRoom/room.dgr", tops.ReadString(1, 8));
+        Assert.Equal(100, tops.ReadInt32(1, 16));
+        Assert.Equal(50, tops.ReadInt32(1, 20));
+        Assert.Equal(100, tops.ReadInt32(1, 24));
         Assert.Equal([0, 2], tops.ReadInt32Array(1, 28));
         Assert.NotEqual(tops.ReadUInt64(0, 28 + 8), tops.ReadUInt64(1, 28 + 8));
         Assert.Equal(60, tops.ReadInt32(1, 44));
@@ -272,7 +275,13 @@ public sealed class WorldAreasAppendTests
         Dat64Table tops = Dat64Table.Parse(result.MergedTables["Topologies"]);
         Assert.Equal(48, tops.RowStride);
         int stockRows = tops.RowCount - 1;
-        Assert.Equal("Metadata/Terrain/Missions/Hideouts/BlankBlack/Graphs/hideout.dgr", tops.ReadString(FindRow(tops, "HideoutBlankBlack"), 8), ignoreCase: true);
+        int blankBlack = FindRow(tops, "HideoutBlankBlack");
+        Assert.Equal("Metadata/Terrain/Missions/Hideouts/BlankBlack/Graphs/hideout.dgr", tops.ReadString(blankBlack, 8), ignoreCase: true);
+        Assert.Equal([0], tops.ReadInt32Array(blankBlack, 28));
+        Assert.Equal(60, tops.ReadInt32(blankBlack, 44));
+        Assert.Equal("LeceRoom", tops.ReadString(stockRows, 0));
+        Assert.Equal("Metadata/Terrain/Mods/LeceRoom/room.dgr", tops.ReadString(stockRows, 8));
+        Assert.Equal([0], tops.ReadInt32Array(stockRows, 28));
         Assert.Equal(60, tops.ReadInt32(stockRows, 44));
         DatPatchMerger.VerifyNoPointerArrayAliasing(Schema.GetRequiredTable("Topologies"), tops, stockRows);
 

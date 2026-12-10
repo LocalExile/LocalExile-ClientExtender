@@ -361,8 +361,8 @@ A mod area can use a layout of its own: its own `.dgr` graph, the `.tsi` tile se
 ```
 
 - `Topologies` is 48 bytes a row: `Id`, `DGRFile`, three `i32`, `Orientations` (`i32[]`) and `Variant`. The level generator picks one of the area's topologies by `Variant` (60 for most areas), then an orientation from `Orientations`. Clone a topology whose `Orientations` and `Variant` suit your graph.
-- The `.dgr` names its tile set (`MasterFile`, a `.tsi`); leave `TSIFile` as the clone has it (empty for `HideoutBlankBlack`).
-- `IsHideout: false` turns the level randomness back on (hideouts always pick the first fill tile). `EnvironmentsKey` picks the lighting: `HideoutBlankBlack`'s environment has no directional light, so raised surfaces render near black; 996 (`HideoutBlankGrass`) lights them.
+- The `.dgr` names its tile set (`MasterFile`, a `.tsi`); leave `WorldAreas.TSIFile` as the clone has it (empty for `HideoutBlankBlack`).
+- `IsHideout: false` turns the level randomness back on (hideouts always pick the first fill tile). `EnvironmentsKey` picks the lighting: `HideoutBlankBlack`'s environment has no directional light, so raised surfaces render near black; 996 (`HideoutBlankGrass`, a 3.29.3d `Environments` row index; that table has no schema here, so `$lookup` cannot name it) lights them.
 - The server must generate the same layout: it needs the same files and the same `Topologies` and `WorldAreas` values, or the client and server tile hashes differ.
 
 ---
