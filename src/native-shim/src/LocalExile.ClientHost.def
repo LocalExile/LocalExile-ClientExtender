@@ -249,6 +249,7 @@ EXPORTS
     nm_dispatch_player_lifecycle
     nm_dispatch_packet_observed
     nm_files_oodle_decompress
+    nm_ui_create_window_with_ids
     nm_bootstrap_managed_host
     nm_initialize_for_build
     nm_shutdown

@@ -15,6 +15,7 @@
 #include "phase6_services.hpp"
 #include "shim_logger.hpp"
 #include "virtual_focus.hpp"
+#include "ui_mount_guard.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -1256,6 +1257,8 @@ int test_overlay_hash_prefilter_and_connection_token() {
     CHECK(nm_ui_get_root(nullptr) == NM_ERR_INVALID_ARG);
     CHECK(nm_ui_create_window(nullptr, &ui_ptr) == NM_ERR_INVALID_ARG);
     CHECK(nm_ui_create_window("Metadata/UI/Mods/Siphon/SiphonPicker.ui", &ui_ptr) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_ui_create_window_with_ids(nullptr, nullptr, "a", &ui_ptr) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_create_window_with_ids(nullptr, "Metadata/UI/Mods/Siphon/SiphonPicker.ui", "a", &ui_ptr) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_ui_find_child(nullptr, "affix_row_0", &ui_ptr) == NM_ERR_INVALID_ARG);
     CHECK(nm_ui_set_visible(nullptr, 0) == NM_ERR_INVALID_ARG);
     CHECK(nm_ui_set_text(nullptr, "test", 1) == NM_ERR_INVALID_ARG);
@@ -8062,6 +8065,23 @@ int test_ctl_input_modifiers() {
     return 0;
 }
 
+// ui_mount_guard.hpp: what LECE checks before Control::Load into a game control (a clash makes the game delete every
+// child of that control, which with InGameUI as the parent is the whole HUD).
+int test_ui_mount_guard() {
+    using nativemods::ui_split_root_ids;
+    std::vector<std::wstring> ids;
+    CHECK(ui_split_root_ids(L"nativemods_toasts_root", ids) && ids == std::vector<std::wstring>{L"nativemods_toasts_root"});
+    CHECK(ui_split_root_ids(L"a\nb", ids) && ids == (std::vector<std::wstring>{L"a", L"b"}));
+    // An empty id anywhere: unknown, nothing returned.
+    CHECK(!ui_split_root_ids(L"", ids) && ids.empty());
+    CHECK(!ui_split_root_ids(L"a\n", ids) && ids.empty());
+    CHECK(!ui_split_root_ids(L"a\n\nb", ids) && ids.empty());
+
+    ++g_tests_passed;
+    std::printf("  [OK] ui mount guard (top-level ids)\n");
+    return 0;
+}
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
@@ -8140,6 +8160,7 @@ int main(int argc, char** argv) {
     if (test_read_original_code_under_hooks() != 0) return 1;
     if (test_files_oodle_decompress() != 0) return 1;
     if (test_tooltip_rebuild_identity_and_invalidation() != 0) return 1;
+    if (test_ui_mount_guard() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

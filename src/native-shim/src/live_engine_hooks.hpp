@@ -80,6 +80,8 @@ public:
     nm_status_t ui_get_root(void** out_root);
     nm_status_t ui_create_window(const char* virtual_path_utf8, void** out_control);
     nm_status_t ui_create_window_into(void* parent_control, const char* virtual_path_utf8, void** out_control);
+    nm_status_t ui_create_window_with_ids(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
+                                          void** out_control);
     nm_status_t ui_find_child(void* parent_control, const char* dot_path_utf8, void** out_child);
     nm_status_t ui_set_visible(void* control, int32_t visible);
     nm_status_t ui_set_text(void* control, const char* text_utf8, int32_t is_button);
@@ -126,7 +128,8 @@ public:
     static std::vector<uint8_t> encode_c2s_raw_packet(uint16_t opcode, const uint8_t* payload, uint32_t length);
 
 private:
-    nm_status_t ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, void** out_control);
+    nm_status_t ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
+                                           void** out_control);
 
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;
     uint64_t                      image_base_ = 0;

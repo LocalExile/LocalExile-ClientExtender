@@ -223,6 +223,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// </summary>
     public bool EnableSimulatedNativeUi { get; set; }
 
+    /// <summary>The top-level ids passed with the last native window mount (null: unknown).</summary>
+    public string? LastNativeUiRootIds { get; private set; }
+
     /// <inheritdoc/>
     public ClientBuildId DetectedBuild { get; }
 
@@ -1484,8 +1487,12 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public nint CreateNativeUiWindow(string virtualPath)
+    public nint CreateNativeUiWindow(string virtualPath) => CreateNativeUiWindow(virtualPath, null);
+
+    /// <inheritdoc/>
+    public nint CreateNativeUiWindow(string virtualPath, string? rootIds)
     {
+        LastNativeUiRootIds = rootIds;
         if (!EnableSimulatedNativeUi || string.IsNullOrWhiteSpace(virtualPath))
         {
             return nint.Zero;
@@ -1518,8 +1525,12 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public nint CreateNativeUiWindowInto(nint parentControl, string virtualPath)
+    public nint CreateNativeUiWindowInto(nint parentControl, string virtualPath) => CreateNativeUiWindowInto(parentControl, virtualPath, null);
+
+    /// <inheritdoc/>
+    public nint CreateNativeUiWindowInto(nint parentControl, string virtualPath, string? rootIds)
     {
+        LastNativeUiRootIds = rootIds;
         if (!EnableSimulatedNativeUi || parentControl == nint.Zero || string.IsNullOrWhiteSpace(virtualPath))
         {
             return nint.Zero;

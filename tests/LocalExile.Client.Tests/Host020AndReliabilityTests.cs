@@ -271,6 +271,25 @@ public sealed class Host020AndReliabilityTests
         return NmStatus.Ok;
     }
 
+    private static nint s_withIdsParent;
+    private static string? s_withIdsRootIds;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiCreateWindowWithIds(void* parent, byte* path, byte* rootIds, void** outControl)
+    {
+        s_withIdsParent = (nint)parent;
+        s_withIdsRootIds = Marshal.PtrToStringUTF8((nint)rootIds);
+        *outControl = (void*)0x2200;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockUiCreateWindowInto(void* parent, byte* path, void** outControl)
+    {
+        *outControl = (void*)0x2300;
+        return NmStatus.Ok;
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe NmStatus MockUiFindChild(void* parent, byte* dotPath, void** outChild)
     {
@@ -801,6 +820,39 @@ public sealed class Host020AndReliabilityTests
         Assert.Equal(0, host.SubscribedUiEventCount);
         repChild.Destroy();
         Assert.Throws<ObjectDisposedException>(() => _ = repChild.Text);
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_CreateNativeUiWindow_UsesTheIdsExportWhenGivenIds_ElseTheOldSlots()
+    {
+        NmAbiTable table = CreateMockAbiTable();
+        table.UiCreateWindow = &MockUiCreateWindow;
+        table.UiCreateWindowInto = &MockUiCreateWindowInto;
+        using var bridge = new NativeShimBridge((nint)(&table));
+        bridge.UiCreateWindowWithIdsExport = &MockUiCreateWindowWithIds;
+
+        s_withIdsRootIds = null;
+        Assert.Equal((nint)0x2200, bridge.CreateNativeUiWindow("Metadata/UI/Mods/A.ui", "a\nb"));
+        Assert.Equal(nint.Zero, s_withIdsParent);
+        Assert.Equal("a\nb", s_withIdsRootIds);
+
+        Assert.Equal((nint)0x2200, bridge.CreateNativeUiWindowInto(0x3000, "Metadata/UI/Mods/A.ui", "a"));
+        Assert.Equal((nint)0x3000, s_withIdsParent);
+
+        // A zero parent must not reach the ids export, where null means the UI root.
+        s_withIdsRootIds = null;
+        Assert.Equal(nint.Zero, bridge.CreateNativeUiWindowInto(nint.Zero, "Metadata/UI/Mods/A.ui", "a"));
+        Assert.Null(s_withIdsRootIds);
+
+        Assert.Equal((nint)0x2100, bridge.CreateNativeUiWindow("Metadata/UI/Mods/A.ui"));
+        Assert.Equal((nint)0x2300, bridge.CreateNativeUiWindowInto(0x3000, "Metadata/UI/Mods/A.ui"));
+        Assert.Null(s_withIdsRootIds);
+
+        // A shim without the export: the old slots, unchecked.
+        bridge.UiCreateWindowWithIdsExport = null;
+        Assert.Equal((nint)0x2100, bridge.CreateNativeUiWindow("Metadata/UI/Mods/A.ui", "a"));
+        Assert.Equal((nint)0x2300, bridge.CreateNativeUiWindowInto(0x3000, "Metadata/UI/Mods/A.ui", "a"));
+        Assert.Null(s_withIdsRootIds);
     }
 
     [Fact]

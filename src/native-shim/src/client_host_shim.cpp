@@ -994,6 +994,12 @@ NM_API nm_status_t NM_CALL nm_ui_create_window_into(void* parent_control, const 
     return state().live_hooks.ui_create_window_into(parent_control, virtual_path_utf8, out_control);
 }
 
+NM_API nm_status_t NM_CALL nm_ui_create_window_with_ids(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
+                                                        void** out_control) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().live_hooks.ui_create_window_with_ids(parent_control, virtual_path_utf8, root_ids_utf8, out_control);
+}
+
 NM_API nm_status_t NM_CALL nm_ui_get_rect(void* control, float* out_x, float* out_y, float* out_w, float* out_h) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_get_rect(control, out_x, out_y, out_w, out_h);

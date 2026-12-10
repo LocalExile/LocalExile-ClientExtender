@@ -551,9 +551,11 @@ public sealed class ScreensService : IScreensService, IDisposable
         string virtualPath = $"Metadata/UI/Mods/NativeMods/Slots/{slot}_{safeId}_{seq}.ui";
         // The .ui parser has no escape for a quote inside a quoted value.
         string escapedText = (text ?? string.Empty).Replace('"', '\'').Replace('\n', ' ').Replace('\r', ' ');
+        // The root id carries the sequence: the same button id in two slots that share a parent (StashHeader and
+        // StashFooter) would be a duplicate id, and the game deletes every child of the parent when a load hits one.
         string uiSource = string.Create(
             CultureInfo.InvariantCulture,
-            $"// NativeMods slot button\n<DEFINITIONS>\n\nbegin Frame\n\tid = slot_{safeId};\n\tsize = {w}, {h};\n\tvisible = true;\n\tmouse_enabled = true;\n\n\tbegin Button\n\t\tid = btn;\n\t\tlocation = 0, 0;\n\t\tsize = {w}, {h};\n\t\ttext = \"{escapedText}\";\n\tend\nend\n");
+            $"// NativeMods slot button\n<DEFINITIONS>\n\nbegin Frame\n\tid = slot_{safeId}_{seq};\n\tsize = {w}, {h};\n\tvisible = true;\n\tmouse_enabled = true;\n\n\tbegin Button\n\t\tid = btn;\n\t\tlocation = 0, 0;\n\t\tsize = {w}, {h};\n\t\ttext = \"{escapedText}\";\n\tend\nend\n");
 
         IDisposable overlaySub = _files.RegisterVirtualTextFileForMod("nativemods.slots", virtualPath, uiSource, priority: 100);
         ManagedSlotAttachment? attachment = null;
