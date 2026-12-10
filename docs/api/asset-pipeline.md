@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `115`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `117`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -57,6 +57,8 @@
 | [`PatchedPetMtxResult`](#patchedpetmtxresult) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`MaxwellDatPatcher`](#maxwelldatpatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Appends a brand-new Pet MTX row cleanly across `MtxTypes.datc64`, `MtxTypeGameSpecific.datc64`, and `Pet.datc64` (verified column offsets against 3.29.3d `schema.min.json` and stock tables). Never modifies or replaces any stock pet row. |
 | [`PoeHashing`](#poehashing) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Path of Exile 3.29 hashing functions verified against `Game.exe` and stock `.datc64` / `Bundles2`. |
+| [`VoiceLineSpec`](#voicelinespec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A new voice line for an existing NPC, declared in a `.datpatch.json` `voiceLines` list. It becomes one `NPCTextAudio` row whose content-row-map key is `Id`; the server plays it with `InstanceNpcs.TextAudio` (0x01c7) using that row index. |
+| [`VoiceLineExpander`](#voicelineexpander) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Expands `VoiceLines` into `NPCTextAudio` appends cloned from a stock line of the same NPC. |
 | [`PoeDdsFormat`](#poeddsformat) | `enum` | `LocalExile.Client.AssetPipeline.Dds` | Supported DDS pixel formats for Path of Exile 3.29.3d textures (verified against stock `Bundles2` textures). |
 | [`DdsOutput`](#ddsoutput) | `record` | `LocalExile.Client.AssetPipeline.Dds` | — |
 | [`DdsValidationInfo`](#ddsvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Dds` | — |
@@ -630,7 +632,7 @@ public sealed class Dat64SchemaRegistry
 
 | Property | Summary |
 |---|---|
-| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 34 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
+| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 35 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
 | `public static IReadOnlySet<string> ClosedRegistryTables { get; }` | Closed tables that MUST NEVER accept appended rows in 3.29.3d (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows). |
 | `public static IReadOnlyList<int> DeadStatSlots { get; }` | The 30 live-verified dead `Stats.datc64` stock rows (`old_do_not_use_*` / `currently_unused_*`) with zero references in `Mods.sql`, `LocalExile`, and `Game.exe`'s virtual stat graph. Row `464` (`dummy_stat_display_nothing`, 375 stock refs) is strictly excluded. |
 | `public static IReadOnlySet<int> DeadStatSlotSet { get; }` | — |
@@ -885,6 +887,7 @@ public sealed record DatPatchDocument
 | `public IReadOnlyDictionary<string, DatTablePatch> Tables { get; init; }` | Per-table patch operations keyed by `.datc64` table name (e.g. `BaseItemTypes`, `CurrencyItems`, `Mods`). |
 | `public IReadOnlyList<DeadStatAllocationSpec> AllocateDeadStat { get; init; }` | Custom tooltip stat allocations carved out of the 30 live-verified dead `Stats.datc64` stock rows (keeping stock `Stats[row].Id` intact for `LocalExile`'s `Stat.Checksum` and emitting Route A `Metadata/StatDescriptions/<mod>_custom_stats.txt` overlays). |
 | `public IReadOnlyList<MultiStatDescriptionSpec> StatDescriptions { get; init; }` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` blocks (e.g. `\t2 <stat1> <stat2>` min/max damage ranges) referencing allocated dead stats via `$ref:Stats:<key>` or stock `Stats.Id` names. |
+| `public IReadOnlyList<VoiceLineSpec> VoiceLines { get; init; }` | New NPC voice lines, expanded at merge time into `NPCTextAudio` append entries (see `VoiceLineSpec`). |
 
 **Methods:**
 
@@ -1276,7 +1279,7 @@ public static class DatPatchMerger
 | `public static DatPatchMergeResult Merge(IDat64Source source, IReadOnlyList<DatPatchDocument> patches, Dat64SchemaRegistry? schemaRegistry = null, string? outputDirectory = null)` | Merges an ordered/unordered set of `DatPatchDocument` patches against stock `.datc64` tables and optionally writes the `Client/Mods/.merged-cache/` output directory layout. |
 | `public static byte[] BuildStatDescriptionsOverlayBytes(IReadOnlyList<(string StockId, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes mapping single-stat display templates onto stock dead-slot `Stats[row].Id` identifiers. |
 | `public static byte[] BuildMultiStatDescriptionsOverlayBytes(IReadOnlyList<(IReadOnlyList<string> StatIds, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes supporting both single-stat (`\t1 <stat>`) and multi-stat (`\t2 <stat1> <stat2>`) min/max range templates. |
-| `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row shares a non-empty variable-section offset on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`). |
+| `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row shares a non-empty variable-section offset on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`), and that no appended row shares any other array (`string[]`, `i32[]`, ...) with another row (a shared `WorldAreas.LoadingScreens` crashes 3.29.3d on area entry). |
 
 ---
 
@@ -1510,6 +1513,49 @@ public static class PoeHashing
 | `public static uint MurmurHash2(ReadOnlySpan<byte> data, uint seed = 0)` | 32-bit MurmurHash2 over raw bytes. |
 | `public static ulong MurmurHash64A(ReadOnlySpan<byte> data, ulong seed = BundleIndexSeed)` | MurmurHash64A used by PoE 3.29 `Bundles2/_.index.bin` file path hashing (seed `0x1337b33f`). |
 | `public static ulong HashBundlePath(string virtualPath)` | Computes the `Bundles2/_.index.bin` path hash (lowercase forward-slash path, UTF-8). |
+
+---
+
+### `VoiceLineSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/VoiceLines.cs`
+
+A new voice line for an existing NPC, declared in a `.datpatch.json` `voiceLines` list. It becomes one `NPCTextAudio` row whose content-row-map key is `Id`; the server plays it with `InstanceNpcs.TextAudio` (0x01c7) using that row index.
+
+```csharp
+public sealed record VoiceLineSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Id { get; init; }` | New unique `NPCTextAudio.Id`; also the append entry key (`$ref:NPCTextAudio:<Id>`). |
+| `public string Npc { get; init; }` | Stock `NPCs.Id` of the speaker, e.g. `Metadata/NPC/Act1/Nessa`. |
+| `public string File { get; init; }` | Virtual path of the mod's `.ogg`, e.g. `Audio/Dialogue/NPC/Nessa/Mods/my-mod/Greeting.ogg`. |
+| `public string Text { get; init; }` | Chat text shown with the line (empty for none). |
+
+---
+
+### `VoiceLineExpander`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/VoiceLines.cs`
+
+Expands `VoiceLines` into `NPCTextAudio` appends cloned from a stock line of the same NPC.
+
+> The client plays dialogue files through the FMOD event chosen from the file's folder (game function at 0x1429C5A20 in 3.29.3d), and mods cannot add events. A file therefore only plays if the NPC already has a stock line whose file maps to the same event; that stock line is also the clone template (portrait, flags, timings). Only stock NPCs and stock lines are considered.
+
+```csharp
+public static class VoiceLineExpander
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static DatPatchDocument Expand(DatPatchDocument doc, IDat64Source source, Dat64SchemaRegistry registry)` | Returns `doc` with its voice lines turned into `NPCTextAudio` append entries. |
+| `public static string? ShapeProblem(VoiceLineSpec line)` | What is wrong with a voice line without looking at stock data (missing `id`/`npc`/`file`, not an `.ogg`, not a plain relative path under `Audio/Dialogue/`), or `null`. Used by the merge and by `nativemods validate` (`DAT032`). |
+| `public static string? DialogueEventKey(string? path)` | Folder key of the FMOD event the client uses for a dialogue file, or `null` outside `Audio/Dialogue/`. `Audio/Dialogue/NPC/<Name>/…` and `Audio/Dialogue/Character/<Name>/…` share one event per name; any other folder (including `NPC/BetrayalLeague`, which the client special-cases) is compared whole, which is stricter. |
 
 ---
 

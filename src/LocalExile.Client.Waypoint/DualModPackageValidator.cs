@@ -53,7 +53,7 @@ public static class DualModPackageValidator
         "3.29.3d", "3.29.3c"
     };
 
-    /// <summary>Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (34 tables: the 31 of LECE 1.6.0 plus <c>WorldAreas</c>, <c>Maps</c> and <c>AtlasNode</c>; mirrors <see cref="Dat64SchemaRegistry.AppendableRegistryTables"/>).</summary>
+    /// <summary>Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (35 tables: the 31 of LECE 1.6.0 plus <c>WorldAreas</c>, <c>Maps</c>, <c>AtlasNode</c>, and <c>NPCTextAudio</c>; mirrors <see cref="Dat64SchemaRegistry.AppendableRegistryTables"/>).</summary>
     public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables;
 
     /// <summary>

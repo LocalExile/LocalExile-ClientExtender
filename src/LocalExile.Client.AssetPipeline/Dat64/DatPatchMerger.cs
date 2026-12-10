@@ -238,6 +238,7 @@ public static class DatPatchMerger
         ArgumentNullException.ThrowIfNull(patches);
 
         Dat64SchemaRegistry registry = schemaRegistry ?? Dat64SchemaRegistry.LoadDefault329();
+        patches = [.. patches.Select(p => VoiceLineExpander.Expand(p, source, registry))];
 
         // 1. Deterministic topological sort by Declared Depends + OrdinalIgnoreCase ModId tie-breaker.
         List<DatPatchDocument> orderedMods = SortModsDeterministically(patches);

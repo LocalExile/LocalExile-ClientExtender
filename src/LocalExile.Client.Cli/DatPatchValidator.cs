@@ -456,6 +456,28 @@ public static class DatPatchValidator
             }
         }
 
+        // Stock-data checks (NPC exists, folder matches an existing FMOD event) and cross-mod id clashes run at merge time.
+        var voiceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawTableName, tablePatch) in doc.Tables)
+        {
+            if (string.Equals(rawTableName, "NPCTextAudio", StringComparison.OrdinalIgnoreCase) && tablePatch is not null)
+            {
+                voiceIds.UnionWith(tablePatch.Append.Select(a => a.Key).Where(k => !string.IsNullOrEmpty(k))!);
+            }
+        }
+
+        foreach (VoiceLineSpec line in doc.VoiceLines)
+        {
+            string? problem = VoiceLineExpander.ShapeProblem(line)
+                ?? (voiceIds.Add(line.Id) ? null : "reuses an id already used by another NPCTextAudio append or voice line in this patch");
+            if (problem is not null)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT032",
+                    $"Voice line '{line.Id}' in mod '{doc.ModId}' {problem}.",
+                    filePath));
+            }
+        }
+
         foreach (var (rawTableName, tablePatch) in doc.Tables)
         {
             if (tablePatch is null || !registry.TryGetTable(rawTableName, out Dat64TableSchema? schema) || schema is null)
