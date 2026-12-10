@@ -183,7 +183,10 @@ public interface IClientPhase4Session
 {
     // ---- Tooltips ----
 
-    /// <summary>Displays a custom anchored tooltip overlay at <c>(screenX, screenY)</c> on the client.</summary>
+    /// <summary>
+    /// Displays the custom tooltip overlay on the client with its top-left corner at <c>(screenX, screenY)</c>, in UI
+    /// units (the units of <c>IUiControl.Rect</c>), moved inside the screen if it would not fit.
+    /// </summary>
     Task ShowTooltipAsync(
         TooltipContent content,
         float screenX,

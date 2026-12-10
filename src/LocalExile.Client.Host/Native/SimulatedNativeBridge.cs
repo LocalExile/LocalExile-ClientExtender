@@ -1649,6 +1649,20 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
     }
 
+    /// <summary>
+    /// Test hook: where <see cref="SetNativeUiPosition"/> puts a control, given its current rect and the position asked
+    /// for. The game takes a root window's position as an offset from where it centres the window, not as its top-left.
+    /// </summary>
+    internal Func<UiRect, float, float, (float X, float Y)>? SimulatedPositionMapping { get; set; }
+
+    /// <summary>
+    /// Test hook: like the game, a control's rect only moves to a new position at the next
+    /// <see cref="UpdateNativeUiLayout"/>.
+    /// </summary>
+    internal bool SimulatedRectFollowsLayout { get; set; }
+
+    private readonly Dictionary<nint, (float X, float Y)> _pendingPositions = [];
+
     /// <inheritdoc/>
     public void SetNativeUiPosition(nint control, float x, float y)
     {
@@ -1661,7 +1675,15 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         {
             if (_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
             {
-                ctrl.Rect = ctrl.Rect with { X = x, Y = y };
+                (x, y) = SimulatedPositionMapping?.Invoke(ctrl.Rect, x, y) ?? (x, y);
+                if (SimulatedRectFollowsLayout)
+                {
+                    _pendingPositions[control] = (x, y);
+                }
+                else
+                {
+                    ctrl.Rect = ctrl.Rect with { X = x, Y = y };
+                }
             }
         }
     }
@@ -2250,6 +2272,10 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             if (_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
             {
                 ctrl.LayoutUpdateCount++;
+                if (_pendingPositions.Remove(control, out (float X, float Y) pending))
+                {
+                    ctrl.Rect = ctrl.Rect with { X = pending.X, Y = pending.Y };
+                }
             }
         }
     }

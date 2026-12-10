@@ -337,6 +337,7 @@ public sealed class ClientHostRuntime : IDisposable
         Hover = new HoverService(_bridge, Ui);
         Camera = new CameraService(_bridge);
         Tooltips = new TooltipService(_bridge, Ui, FileOverlayService, Hover);
+        Tooltips.AttachLog(Log);
         Tooltips.AttachCameraService(Camera);
         Screens.AttachTooltipService(Tooltips);
         Ui.AttachPhase4Services(Tooltips, Input, Camera);

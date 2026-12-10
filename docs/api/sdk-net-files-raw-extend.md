@@ -3844,10 +3844,10 @@ public interface ITooltipService
 
 | Method | Summary |
 |---|---|
-| `(float X, float Y) CustomTooltipPosition` | Current screen anchor coordinates of the custom tooltip overlay. |
+| `(float X, float Y) CustomTooltipPosition` | Top-left corner of the custom tooltip overlay in UI units, after it was moved inside the screen. |
 | `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, int priority = 0)` | Registers a stock item tooltip augmenter invoked on the game thread whenever `ItemPopup::Rebuild` builds or rebuilds a hovered item tooltip (for all item rarities, including Normal items with no mod sections, currency-use updates, and Alt-held Advanced Mod Descriptions rebuilds). Returns: Disposable handle that unregisters the augmenter. |
 | `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, TooltipAugmentMode mode, int priority = 0)` | Registers a stock item tooltip augmenter with an explicit default `TooltipAugmentMode` (`Append`, `Prepend`, or `Replace`) (SDK 1.6.0+). |
-| `void ShowTooltip(TooltipContent content, float screenX, float screenY)` | Displays a custom anchored tooltip at screen coordinates `(screenX, screenY)`. |
+| `void ShowTooltip(TooltipContent content, float screenX, float screenY)` | Displays a custom anchored tooltip with its top-left corner at `(screenX, screenY)`, moved inside the screen if it would not fit there. |
 | `void HideTooltip()` | Hides the currently visible custom anchored tooltip overlay. |
 | `IDisposable AttachTooltip(IUiControl control, Func<TooltipContent?> contentProvider)` | Binds a dynamic tooltip provider to `control` so hovering it automatically shows the returned `TooltipContent` and leaving hides it. Returns: Disposable handle that detaches the tooltip binding. |
 | `bool InvalidateHoveredItemTooltip()` | Marks any currently displayed stock item tooltip(s) (primary and comparison) dirty so the client rebuilds them on the next UI tick and re-runs all registered item tooltip augmenters. Safe to call from any thread (marshals to the game thread when called off-thread). Returns: `true` if at least one hovered item tooltip was invalidated (on the game thread) or an invalidation was queued for the next game-thread drain (when called off-thread); otherwise `false`. |

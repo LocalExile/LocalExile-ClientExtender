@@ -128,7 +128,7 @@ public static class Tier1MessageTypes
 
     // ---- Phase 4 + 5 (ServerBridge 1.2.0) ----
 
-    /// <summary>S→C command displaying a custom anchored tooltip at screen coordinates.</summary>
+    /// <summary>S→C command displaying the custom tooltip overlay with its top-left corner at a position in UI units.</summary>
     public const string ShowTooltip = "Tier1ShowTooltip";
 
     /// <summary>S→C command hiding the server-owned custom anchored tooltip.</summary>
