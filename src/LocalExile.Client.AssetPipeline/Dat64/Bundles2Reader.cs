@@ -591,33 +591,46 @@ public sealed class Bundles2Reader : IGameArchiveReader
         {
             EnsureWorkerStarted();
 
-            Span<byte> reqHeader = stackalloc byte[8];
-            BinaryPrimitives.WriteUInt32LittleEndian(reqHeader[..4], (uint)uncompressedSize);
-            BinaryPrimitives.WriteUInt32LittleEndian(reqHeader[4..8], (uint)compressed.Length);
-            _toWorker!.Write(reqHeader);
-            _toWorker.Write(compressed);
-            _toWorker.Flush();
-
-            Span<byte> respHeader = stackalloc byte[8];
-            ReadExactly(_fromWorker!, respHeader);
-            uint status = BinaryPrimitives.ReadUInt32LittleEndian(respHeader[..4]);
-            int outLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(respHeader[4..8]));
-
-            byte[] payload = new byte[outLen];
-            ReadExactly(_fromWorker!, payload);
-            if (status != 0)
+            try
             {
-                throw new InvalidDataException($"ooz_worker error: {Encoding.UTF8.GetString(payload)}");
-            }
+                Span<byte> reqHeader = stackalloc byte[8];
+                BinaryPrimitives.WriteUInt32LittleEndian(reqHeader[..4], (uint)uncompressedSize);
+                BinaryPrimitives.WriteUInt32LittleEndian(reqHeader[4..8], (uint)compressed.Length);
+                _toWorker!.Write(reqHeader);
+                _toWorker.Write(compressed);
+                _toWorker.Flush();
 
-            return payload;
+                Span<byte> respHeader = stackalloc byte[8];
+                ReadExactly(_fromWorker!, respHeader);
+                uint status = BinaryPrimitives.ReadUInt32LittleEndian(respHeader[..4]);
+                int outLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(respHeader[4..8]));
+
+                byte[] payload = new byte[outLen];
+                ReadExactly(_fromWorker!, payload);
+                if (status != 0)
+                {
+                    throw new InvalidDataException($"ooz_worker error: {Encoding.UTF8.GetString(payload)}");
+                }
+
+                return payload;
+            }
+            catch (Exception ex) when (ex is IOException or EndOfStreamException)
+            {
+                ResetWorker();
+                throw;
+            }
         }
 
         private void EnsureWorkerStarted()
         {
             if (_nodeProcess is not null)
             {
-                return;
+                if (!_nodeProcess.HasExited)
+                {
+                    return;
+                }
+
+                ResetWorker();
             }
 
             if (string.IsNullOrEmpty(oozWorkerScript) || !File.Exists(oozWorkerScript))
@@ -665,7 +678,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
             }
         }
 
-        public void Dispose()
+        private void ResetWorker()
         {
             if (_nodeProcess is null)
             {
@@ -682,7 +695,15 @@ public sealed class Bundles2Reader : IGameArchiveReader
 
             try
             {
-                if (!_nodeProcess.WaitForExit(2000))
+                _fromWorker?.Dispose();
+            }
+            catch (IOException)
+            {
+            }
+
+            try
+            {
+                if (!_nodeProcess.HasExited && !_nodeProcess.WaitForExit(2000))
                 {
                     _nodeProcess.Kill(entireProcessTree: true);
                 }
@@ -696,5 +717,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
             _toWorker = null;
             _fromWorker = null;
         }
+
+        public void Dispose() => ResetWorker();
     }
 }

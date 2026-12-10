@@ -258,4 +258,88 @@ public sealed class AstTrackDecodingTests
         NotSupportedException ex = Assert.Throws<NotSupportedException>(() => PoeAstWriter.Read(ast, (_, _) => blob));
         Assert.Contains("animates light 0", ex.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void IsTracksNotDecoded_GuardsNullAndClearsDecoderMissingForNonInvalidData()
+    {
+        Assert.Throws<ArgumentNullException>(() => PoeAstWriter.IsTracksNotDecoded(null!, out _));
+
+        var other = new InvalidOperationException("not an InvalidDataException");
+        other.Data["LocalExile.AstTracksNotDecoded"] = true;
+        Assert.False(PoeAstWriter.IsTracksNotDecoded(other, out bool decoderMissing));
+        Assert.False(decoderMissing);
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, 1, 256 * 1024)] // decompressedSize > chunkCount * granularity (pre-alloc DoS)
+    [InlineData(80, 2, 256 * 1024)]           // (chunkCount - 1) * granularity >= decompressedSize
+    public void Read_V8BadBundleHeaderSizeVsGranularity_ThrowsTracksNotDecodedWithoutOverAllocating(
+        int declaredSize,
+        int chunkCount,
+        int granularity)
+    {
+        byte[] ast = BuildV8Ast([1, 2, 3, 4, 5, 6, 7, 8], rawSize: 80);
+        // Locate the 64-byte bundle header at the tail (64 + 8 = 72 bytes from end, enough for 2 chunk-size entries).
+        int headerStart = ast.Length - 72;
+        BitConverter.GetBytes(declaredSize).CopyTo(ast, headerStart);
+        BitConverter.GetBytes(chunkCount).CopyTo(ast, headerStart + 36);
+        BitConverter.GetBytes(granularity).CopyTo(ast, headerStart + 40);
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PoeAstWriter.Read(ast));
+        Assert.True(PoeAstWriter.IsTracksNotDecoded(ex, out bool decoderMissing));
+        Assert.False(decoderMissing);
+        Assert.Contains("bad bundle header", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HybridOodleDecoder_RestartsWorkerAfterUnexpectedExit()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"lece-ooz-restart-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // Minimal worker script: replies to one request with a constant 4-byte payload, then exits so the next call
+            // hits EOF / HasExited and must restart the worker process cleanly.
+            string scriptPath = Path.Combine(tempDir, "flaky_worker.mjs");
+            File.WriteAllText(scriptPath, """
+                import fs from 'node:fs';
+                const chunks = [];
+                process.stdin.on('data', (c) => {
+                  chunks.push(c);
+                  const buf = Buffer.concat(chunks);
+                  if (buf.length < 8) return;
+                  const uncomp = buf.readUInt32LE(0);
+                  const compLen = buf.readUInt32LE(4);
+                  if (buf.length < 8 + compLen) return;
+                  const marker = buf[8];
+                  if (marker === 0xFF) {
+                    process.exit(1);
+                  }
+                  const out = Buffer.alloc(8 + uncomp);
+                  out.writeUInt32LE(0, 0);
+                  out.writeUInt32LE(uncomp, 4);
+                  out.fill(marker, 8);
+                  fs.writeSync(1, out);
+                  process.exit(0);
+                });
+                """);
+
+            using var decoder = new LocalExile.Client.AssetPipeline.Dat64.Bundles2Reader.HybridOodleDecoder(scriptPath);
+
+            // First call: Kraken fails on bogus bytes, falls back to node worker which returns 4 bytes of 0x42 and exits.
+            byte[] first = decoder.Decompress([0x42, 0x00, 0x00], 4);
+            Assert.Equal([0x42, 0x42, 0x42, 0x42], first);
+
+            // Second call: worker crashes immediately (0xFF) -> throws EndOfStreamException/IOException and resets worker.
+            Assert.ThrowsAny<IOException>(() => decoder.Decompress([0xFF, 0x00, 0x00], 4));
+
+            // Third call: worker restarts cleanly and succeeds!
+            byte[] third = decoder.Decompress([0x55, 0x00, 0x00], 4);
+            Assert.Equal([0x55, 0x55, 0x55, 0x55], third);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

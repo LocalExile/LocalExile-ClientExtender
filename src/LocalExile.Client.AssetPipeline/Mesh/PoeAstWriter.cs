@@ -436,7 +436,8 @@ public static class PoeAstWriter
     /// (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor).
     /// When v8+ tracks exist but cannot be decoded (e.g. Leviathan chunks without <paramref name="oodleDecompressor"/>),
     /// throws <see cref="InvalidDataException"/> instead of returning clips without tracks.
-    /// Pass <paramref name="skipTracks"/> to read only bones and animation headers (clips then have no tracks).
+    /// Pass <paramref name="skipTracks"/> to skip decompressing v8+ track bundles and read only bones and animation headers
+    /// (v7 tracks are inline and always read).
     /// </summary>
     public static AstSkeleton Read(
         ReadOnlySpan<byte> astBytes,
@@ -747,8 +748,15 @@ public static class PoeAstWriter
     /// </summary>
     public static bool IsTracksNotDecoded(Exception ex, out bool decoderMissing)
     {
+        ArgumentNullException.ThrowIfNull(ex);
+        if (ex is not InvalidDataException || !ex.Data.Contains(TracksNotDecodedKey))
+        {
+            decoderMissing = false;
+            return false;
+        }
+
         decoderMissing = ex.Data[TracksNotDecodedKey] is true;
-        return ex is InvalidDataException && ex.Data.Contains(TracksNotDecodedKey);
+        return true;
     }
 
     private static InvalidDataException TracksNotDecoded(bool decoderMissing, string message, Exception? inner = null)
@@ -772,14 +780,30 @@ public static class PoeAstWriter
         int decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
         int chunkCount = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(36, 4));
         int granularity = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(40, 4));
-        if (decompressedSize <= 0 || chunkCount <= 0 || granularity <= 0 || 60 + ((long)chunkCount * 4) > bundle.Length)
+        if (decompressedSize <= 0 || chunkCount <= 0 || granularity <= 0 ||
+            60 + ((long)chunkCount * 4) > bundle.Length ||
+            (long)(chunkCount - 1) * granularity >= decompressedSize ||
+            (long)chunkCount * granularity < decompressedSize)
         {
-            throw new InvalidDataException(
+            throw TracksNotDecoded(
+                decoderMissing: false,
                 $"{prefix}: bad bundle header (size={decompressedSize}, chunks={chunkCount}, granularity={granularity}).");
         }
 
-        byte[] output = new byte[decompressedSize];
         int chunkBegin = 60 + (chunkCount * 4);
+        long expectedChunkCursor = chunkBegin;
+        for (int idx = 0; idx < chunkCount; idx++)
+        {
+            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(60 + (idx * 4), 4));
+            if (chunkSize < 0 || expectedChunkCursor + chunkSize > bundle.Length)
+            {
+                throw TracksNotDecoded(decoderMissing: false, $"{prefix}: chunk {idx} is out of range.");
+            }
+
+            expectedChunkCursor += chunkSize;
+        }
+
+        byte[] output = new byte[decompressedSize];
         int decompOffset = 0;
         Kraken? kraken = oodleDecompressor is null ? new Kraken() : null;
 
@@ -787,7 +811,7 @@ public static class PoeAstWriter
         {
             int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(60 + (idx * 4), 4));
             int decompChunkSize = idx == chunkCount - 1 ? decompressedSize - decompOffset : granularity;
-            if (chunkSize < 0 || (long)chunkBegin + chunkSize > bundle.Length || decompChunkSize < 0 || decompOffset + decompChunkSize > output.Length)
+            if (chunkSize < 0 || (long)chunkBegin + chunkSize > bundle.Length || decompChunkSize < 0 || (long)decompOffset + decompChunkSize > output.Length)
             {
                 throw TracksNotDecoded(decoderMissing: false, $"{prefix}: chunk {idx} is out of range.");
             }
