@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `118`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `127`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -106,12 +106,21 @@
 | [`PoeFmtMesh`](#poefmtmesh) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`FmtValidationInfo`](#fmtvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeFmtWriter`](#poefmtwriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads, writes, inspects, and round-trip validates Path of Exile 3.29.3d static mesh `.fmt` (version 9 `DOLm` lver=4, 24-byte vertices with flags `0x0238`) and matching `.fmt.header` files, verified byte-for-byte against stock 3.29.3d `.fmt` and `.fmt.header` assets. |
+| [`PoeGlbRoundTripReport`](#poeglbroundtripreport) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Result of one stock → glb → PoE round trip. `Status` is PASS, FAIL or SKIP. |
+| [`PoeGlbRoundTrip`](#poeglbroundtrip) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Checks that `PoeToGlbExporter` and the glb importers (`GlbToSmdConverter`, `GlbToFmtConverter`) are inverses on a real asset: the stock mesh is exported to glb and converted back, then compared corner by corner (positions, normals, UVs, skin weights by bone name), bone by bone (parent and local bind matrix) and key by key (time in seconds and value). A second export/import of the converted asset must then reproduce the same `.smd`/`.fmt`/`.ast` bytes. |
+| [`PoeGlbSource`](#poeglbsource) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`PoeGlbSourceLoader`](#poeglbsourceloader) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Loads a stock or LECE-built PoE mesh (`.fmt`, `.smd`, or the `.sm` that names an `.smd`), its optional `.ast` skeleton, and the colour texture of each material, for `PoeToGlbExporter`. Virtual paths (`Art/...`) are resolved against `root`, the folder that contains `Art`. |
+| [`PoeGlbSourceLoader.SmInfo`](#poeglbsourceloadersminfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeVertex`](#poevertex) | `record struct` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeShapeRange`](#poeshaperange) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeBounds`](#poebounds) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`SmdValidationInfo`](#smdvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeSmdMesh`](#poesmdmesh) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeSmdWriter`](#poesmdwriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads, writes, inspects, and round-trip verifies Path of Exile 3.29.3d `.smd` (version 3 `DOLm` lver=4, 32-byte 4-bone skinned vertices) and matching `.smd.header` files, verified byte-for-byte against stock 3.29.3d `.smd[.header]` assets. |
+| [`PoeGlbShape`](#poeglbshape) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | A shape (index range) of a PoE mesh with the material it is drawn with. |
+| [`PoeGlbMeshInput`](#poeglbmeshinput) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | A PoE mesh in PoE axes, ready for glTF export. `Bones`/`Weights` hold four PoE bone indices and byte weights per vertex (null for static meshes). |
+| [`PoeGlbExportResult`](#poeglbexportresult) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`PoeToGlbExporter`](#poetoglbexporter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Writes a PoE mesh (+ optional `.ast` skeleton and clips) as a glTF 2.0 binary. This is the inverse of `GlbToSmdConverter`/`GlbToFmtConverter`/`GlbToAstConverter`: positions use glTF = (poe.Y, -poe.Z, -poe.X), glTF node i is PoE bone i (so `JOINTS_0` equals the PoE bone index), and one primitive + material is emitted per shape, named after the shape without its `Shape` suffix so that re-importing reproduces the shape names. |
 | [`SpriteSheetEntry`](#spritesheetentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single sprite definition row in Path of Exile 3.29's `art/uiimages1.txt`: `"<Name>" "<TexturePath>" <X1> <Y1> <X2> <Y2>`. |
 | [`ModSpriteSheetPatch`](#modspritesheetpatch) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative sprite sheet additions contributed by a single mod. |
 | [`SpriteSheetConflict`](#spritesheetconflict) | `record` | `LocalExile.Client.AssetPipeline.Text` | A duplicate sprite name collision detected across mods or against stock `art/uiimages1.txt`. |
@@ -2548,8 +2557,9 @@ public static class PoeAstWriter
 | `public static byte[] BuildAmd(IReadOnlyList<SpinFloatClipSpec>? clips = null)` | Builds a matching `.amd` version 5 animation metadata file (BOM-less UTF-16LE CRLF, matching stock `rig.amd`). |
 | `public static byte[] BuildAmd(IReadOnlyList<AstAnimationClip> clips)` | Builds a matching `.amd` version 5 animation metadata file (BOM-less UTF-16LE CRLF) from multi-bone `AstAnimationClip` definitions. |
 | `public static AstValidationInfo ValidateV7(ReadOnlySpan<byte> astBytes)` | Round-trip parses and validates a version 7 `.ast` file against `Game.exe`'s exact byte consumption rules. |
-| `public static AstSkeleton Read(ReadOnlySpan<byte> astBytes, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | Full binary reader for PoE 3.29.3d `.ast` skeletons. Supports v7 (inline uncompressed tracks, exact round-trip) as well as stock v8..v12 (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor). |
+| `public static AstSkeleton Read(ReadOnlySpan<byte> astBytes, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null, bool skipTracks = false)` | Full binary reader for PoE 3.29.3d `.ast` skeletons. Supports v7 (inline uncompressed tracks, exact round-trip) as well as stock v8..v12 (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor). When v8+ tracks exist but cannot be decoded (e.g. Leviathan chunks without `oodleDecompressor`), throws `InvalidDataException` instead of returning clips without tracks. Pass `skipTracks` to skip decompressing v8+ track bundles and read only bones and animation headers (v7 tracks are inline and always read). |
 | `public static AstValidationInfo Inspect(ReadOnlySpan<byte> astBytes)` | Inspects any PoE 3.29.3d `.ast` file (v7..v12) and returns summary metadata. |
+| `public static bool IsTracksNotDecoded(Exception ex, out bool decoderMissing)` | True when `ex` says the v8+ animation track bundle could not be decompressed; `decoderMissing` is true when only the built-in Kraken decoder was tried, so an Oodle decompressor may succeed. (`InvalidDataException` is sealed, so the marker lives in Data.) |
 
 ---
 
@@ -2631,6 +2641,12 @@ public sealed record PoeFmtMesh(byte Version, ushort LodVersion, uint Flags, Poe
 | `IReadOnlyList<PoeFmtShape> Shapes` | — |
 | `IReadOnlyList<PoeFmtAttachment> Attachments` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int LodCount { get; init; }` | — |
+
 ---
 
 ### `FmtValidationInfo`
@@ -2682,9 +2698,138 @@ public static class PoeFmtWriter
 |---|---|
 | `public static (byte[] FmtBytes, byte[] HeaderBytes) Write(IReadOnlyList<PoeFmtVertex> vertices, IReadOnlyList<uint> indices, IReadOnlyList<PoeFmtShape> shapes, PoeBounds? bounds = null, IReadOnlyList<PoeFmtAttachment>? attachments = null)` | — |
 | `public static PoeBounds ComputeBounds(ReadOnlySpan<PoeFmtVertex> vertices)` | — |
-| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes. Reads LOD 0 vertices/indices, shape/material submeshes, optional attachment entries, and bounding box. |
+| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes. Reads the vertices/indices of level `lod` (0 = full detail), shape/material submeshes, optional attachment entries, and bounding box; `LodCount` reports how many levels the file has. |
 | `public static FmtValidationInfo Inspect(ReadOnlySpan<byte> fmtBytes)` | Inspects any PoE 3.29.3d `.fmt` file (both v9 `DOLm` and legacy v6-v8 static meshes). |
 | `public static FmtValidationInfo Validate(ReadOnlySpan<byte> fmtBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and cross-checks a `.fmt` + `.fmt.header` pair against PoE 3.29.3d invariants. |
+
+---
+
+### `PoeGlbRoundTripReport`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbRoundTrip.cs`
+
+Result of one stock → glb → PoE round trip. `Status` is PASS, FAIL or SKIP.
+
+```csharp
+public sealed record PoeGlbRoundTripReport(string File, string Status, string Detail, int Vertices = 0, int Triangles = 0, int Bones = 0, int Clips = 0, float MaxPositionError = 0f, float MaxNormalAngleDegrees = 0f, float MaxWeightError = 0f, float MaxBindError = 0f, float MaxKeyError = 0f, bool Stable = false, float MaxUvError = 0f, float MaxKeyRotationDegrees = 0f, float MaxRestPoseError = 0f, string Warnings = "")
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string File` | — |
+| `string Status` | — |
+| `string Detail` | — |
+| `int Vertices = 0` | — |
+| `int Triangles = 0` | — |
+| `int Bones = 0` | — |
+| `int Clips = 0` | — |
+| `float MaxPositionError = 0f` | — |
+| `float MaxNormalAngleDegrees = 0f` | — |
+| `float MaxWeightError = 0f` | — |
+| `float MaxBindError = 0f` | — |
+| `float MaxKeyError = 0f` | — |
+| `bool Stable = false` | — |
+| `float MaxUvError = 0f` | — |
+| `float MaxKeyRotationDegrees = 0f` | — |
+| `float MaxRestPoseError = 0f` | — |
+| `string Warnings = ""` | — |
+
+---
+
+### `PoeGlbRoundTrip`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbRoundTrip.cs`
+
+Checks that `PoeToGlbExporter` and the glb importers (`GlbToSmdConverter`, `GlbToFmtConverter`) are inverses on a real asset: the stock mesh is exported to glb and converted back, then compared corner by corner (positions, normals, UVs, skin weights by bone name), bone by bone (parent and local bind matrix) and key by key (time in seconds and value). A second export/import of the converted asset must then reproduce the same `.smd`/`.fmt`/`.ast` bytes.
+
+```csharp
+public static class PoeGlbRoundTrip
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const float PositionTolerance = 1e - 5f` | — |
+| `public const float UvTolerance = 1e - 5f` | — |
+| `public const float NormalAngleToleranceDegrees = 2f` | — |
+| `public const float WeightTolerance = 2f / 255f` | — |
+| `public const float BindTolerance = 1e - 3f` | — |
+| `public const float KeyTolerance = 1e - 3f` | — |
+| `public const float KeyRotationToleranceDegrees = 0.05f` | — |
+| `public const float RestPoseTolerance = 1e - 3f` | — |
+| `public const float StableFloatTolerance = 1e - 4f` | — |
+| `public const string NeedsOozPrefix = "rig.ast tracks need an Oodle decoder (--ooz): "` | Detail prefix of SKIP reports whose rig.ast tracks could not be decoded (no Oodle decoder given). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyList<PoeGlbRoundTripReport> CheckCorpus(string corpusDirectory, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | Round-trips every `.smd` and `.fmt` under `corpusDirectory`. |
+| `public static PoeGlbRoundTripReport CheckFile(string file, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | Round-trips one `.smd` (with the sibling `rig.ast` when present) or `.fmt`. |
+| `public static float RotationAngleDegrees(Quaternion a, Quaternion b)` | Angle of the rotation taking `a` to `b` (q and -q are the same rotation). |
+| `public static float RestPoseError(GlbScene scene)` | The skin's rest pose as a viewer sees it: for each joint, the world matrix built from the node translation/rotation/scale chain times its inverse bind matrix must be the identity. |
+
+---
+
+### `PoeGlbSource`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbSourceLoader.cs`
+
+```csharp
+public sealed record PoeGlbSource(PoeGlbMeshInput Mesh, AstSkeleton? Skeleton, IReadOnlyDictionary<string, byte[]> BaseColorPngByMaterial, int LodCount, int Lod, IReadOnlyList<string> Notices, IReadOnlySet<string>? AlphaMaskMaterials = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `PoeGlbMeshInput Mesh` | — |
+| `AstSkeleton? Skeleton` | — |
+| `IReadOnlyDictionary<string, byte[]> BaseColorPngByMaterial` | — |
+| `int LodCount` | — |
+| `int Lod` | — |
+| `IReadOnlyList<string> Notices` | — |
+| `IReadOnlySet<string>? AlphaMaskMaterials = null` | — |
+
+---
+
+### `PoeGlbSourceLoader`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbSourceLoader.cs`
+
+Loads a stock or LECE-built PoE mesh (`.fmt`, `.smd`, or the `.sm` that names an `.smd`), its optional `.ast` skeleton, and the colour texture of each material, for `PoeToGlbExporter`. Virtual paths (`Art/...`) are resolved against `root`, the folder that contains `Art`.
+
+```csharp
+public static class PoeGlbSourceLoader
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static PoeGlbSource Load(string inputPath, string? astPath = null, string? smPath = null, string? root = null, int lod = 0, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null)` | — |
+| `public static string GuessRoot(string path)` | The folder containing the `Art` folder of `path`, or its own folder. |
+| `public static SmInfo ReadSm(byte[] data)` | — |
+
+---
+
+### `PoeGlbSourceLoader.SmInfo`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeGlbSourceLoader.cs`
+
+```csharp
+public sealed record SmInfo(string? SmdPath, IReadOnlyList<(string Path, int ShapeCount)> Materials)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string? SmdPath` | — |
+| `IReadOnlyList<(string Path, int ShapeCount)> Materials` | — |
 
 ---
 
@@ -2801,6 +2946,12 @@ public sealed record PoeSmdMesh(byte Version, ushort LodVersion, uint Flags, Poe
 | `IReadOnlyList<uint> Indices` | — |
 | `IReadOnlyList<PoeShapeRange> Shapes` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int LodCount { get; init; }` | — |
+
 ---
 
 ### `PoeSmdWriter`
@@ -2819,9 +2970,100 @@ public static class PoeSmdWriter
 |---|---|
 | `public static (byte W0, byte W1, byte W2, byte W3) NormalizeWeights(float w0, float w1, float w2, float w3)` | Quantizes 4 floating-point bone weights to normalized `byte` weights summing to exactly 255 using largest-remainder rounding. Falls back to `(255, 0, 0, 0)` if all weights are zero or negative. |
 | `public static (byte[] SmdBytes, byte[] HeaderBytes) Write(IReadOnlyList<PoeVertex> vertices, IReadOnlyList<uint> indices, IReadOnlyList<PoeShapeRange> shapes, PoeBounds? bounds = null)` | — |
-| `public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes)` | Full binary reader for PoE 3.29.3d version 3 `DOLm` `.smd` skinned meshes (supports lver 2/3/4, multi-LOD, flags `0x3C`/`0x23C` and extended vertex attributes, and 4-bone weights). |
+| `public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 3 `DOLm` `.smd` skinned meshes (supports lver 2/3/4, multi-LOD, flags `0x3C`/`0x23C` and extended vertex attributes, and 4-bone weights). Returns the geometry of level `lod` (0 = full detail); `LodCount` reports how many levels the file has. |
 | `public static SmdValidationInfo Inspect(ReadOnlySpan<byte> smdBytes)` | Inspects any PoE 3.29.3d `.smd` file (v3 `DOLm` as well as legacy v1/v2 headers). |
 | `public static SmdValidationInfo Validate(ReadOnlySpan<byte> smdBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and verifies a `.smd` + `.smd.header` pair. |
+
+---
+
+### `PoeGlbShape`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+A shape (index range) of a PoE mesh with the material it is drawn with.
+
+```csharp
+public sealed record PoeGlbShape(string Name, string? MaterialPath, uint FirstIndex, uint IndexCount)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `string? MaterialPath` | — |
+| `uint FirstIndex` | — |
+| `uint IndexCount` | — |
+
+---
+
+### `PoeGlbMeshInput`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+A PoE mesh in PoE axes, ready for glTF export. `Bones`/`Weights` hold four PoE bone indices and byte weights per vertex (null for static meshes).
+
+```csharp
+public sealed record PoeGlbMeshInput(IReadOnlyList<Vector3> Positions, IReadOnlyList<Vector3> Normals, IReadOnlyList<Vector2> Uvs, IReadOnlyList<uint> Indices, IReadOnlyList<PoeGlbShape> Shapes, IReadOnlyList<(byte B0, byte B1, byte B2, byte B3)>? Bones = null, IReadOnlyList<(byte W0, byte W1, byte W2, byte W3)>? Weights = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<Vector3> Positions` | — |
+| `IReadOnlyList<Vector3> Normals` | — |
+| `IReadOnlyList<Vector2> Uvs` | — |
+| `IReadOnlyList<uint> Indices` | — |
+| `IReadOnlyList<PoeGlbShape> Shapes` | — |
+| `IReadOnlyList<(byte B0, byte B1, byte B2, byte B3)>? Bones = null` | — |
+| `IReadOnlyList<(byte W0, byte W1, byte W2, byte W3)>? Weights = null` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static PoeGlbMeshInput FromSmd(PoeSmdMesh smd, IReadOnlyList<string?> shapeMaterialPaths)` | — |
+| `public static PoeGlbMeshInput FromFmt(PoeFmtMesh fmt)` | — |
+
+---
+
+### `PoeGlbExportResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+```csharp
+public sealed record PoeGlbExportResult(byte[] Glb, IReadOnlyList<string> Notices)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte[] Glb` | — |
+| `IReadOnlyList<string> Notices` | — |
+
+---
+
+### `PoeToGlbExporter`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeToGlbExporter.cs`
+
+Writes a PoE mesh (+ optional `.ast` skeleton and clips) as a glTF 2.0 binary. This is the inverse of `GlbToSmdConverter`/`GlbToFmtConverter`/`GlbToAstConverter`: positions use glTF = (poe.Y, -poe.Z, -poe.X), glTF node i is PoE bone i (so `JOINTS_0` equals the PoE bone index), and one primitive + material is emitted per shape, named after the shape without its `Shape` suffix so that re-importing reproduces the shape names.
+
+```csharp
+public static class PoeToGlbExporter
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static Vector3 PoeToGltfAxes(Vector3 p)` | — |
+| `public static Matrix4x4 ConvertMatrixPoeToGltf(Matrix4x4 poe)` | — |
+| `public static Quaternion ConvertQuaternionPoeToGltf(Quaternion q)` | — |
+| `public static Vector3 ConvertScalePoeToGltf(Vector3 s)` | — |
+| `public static PoeGlbExportResult Export(PoeGlbMeshInput mesh, AstSkeleton? skeleton = null, IReadOnlyDictionary<string, byte[]>? baseColorPngByMaterial = null, IReadOnlySet<string>? alphaMaskMaterials = null)` | — |
 
 ---
 
