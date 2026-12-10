@@ -4,6 +4,14 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Mod areas:** `.datpatch.json` `append` now accepts `WorldAreas`, `Maps` and `AtlasNode` (34 appendable tables). A mod can clone an area (`cloneFromId: "MapWorldsBeach"`) under its own `Id` and name; `HASH16` is allocated and recorded in `content-row-map.json`. Live-verified on 3.29.3d: an appended map area enters via `/goto` and its level layout matches the server's. Built-in 3.29.3d schemas for `Maps` (143 B) and `AtlasNode` (261 B).
+
+### Fixed
+- **`VerifyNoPointerArrayAliasing` missed shared `string[]` and scalar arrays:** appended rows are now checked for every array type. A `WorldAreas` row sharing its template's `LoadingScreens` data crashes the client on area entry.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

@@ -887,7 +887,9 @@ public static class DatPatchMerger
     /// <summary>
     /// Verifies that no appended or modified row shares a non-empty variable-section offset on any
     /// <c>foreignrow[]</c> or <c>row[]</c> column with any other row in the table (preventing PoE 3.29's
-    /// in-place pointer resolution crash at <c>Game.patched.exe + 0x129838</c>).
+    /// in-place pointer resolution crash at <c>Game.patched.exe + 0x129838</c>), and that no appended row shares
+    /// any other array (<c>string[]</c>, <c>i32[]</c>, ...) with another row (a shared <c>WorldAreas.LoadingScreens</c>
+    /// crashes 3.29.3d on area entry).
     /// </summary>
     public static void VerifyNoPointerArrayAliasing(
         Dat64TableSchema schema,
@@ -898,17 +900,13 @@ public static class DatPatchMerger
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(table);
 
-        if (schema.PointerArrayColumns.Count == 0)
-        {
-            return;
-        }
-
-        var rowsToCheck = new HashSet<int>();
+        var appendedRows = new HashSet<int>();
         for (int r = stockRowCount; r < table.RowCount; r++)
         {
-            rowsToCheck.Add(r);
+            appendedRows.Add(r);
         }
 
+        var rowsToCheck = new HashSet<int>(appendedRows);
         if (modifiedRows is not null)
         {
             foreach (int r in modifiedRows)
@@ -922,8 +920,22 @@ public static class DatPatchMerger
             return;
         }
 
-        foreach (Dat64ColumnSchema col in schema.PointerArrayColumns)
+        foreach (Dat64ColumnSchema col in schema.VariableSectionColumns)
         {
+            if (!col.IsArray)
+            {
+                continue;
+            }
+
+            // Appended rows must own every array (a WorldAreas row sharing its template's string[] LoadingScreens crashed
+            // 3.29.3d on area entry). Modified rows keep their stock offsets, so only pointer arrays are checked for them.
+            bool pointerArray = col.IsForeignRowArray || col.IsRowArray;
+            HashSet<int> checkedRows = pointerArray ? rowsToCheck : appendedRows;
+            if (checkedRows.Count == 0)
+            {
+                continue;
+            }
+
             // Map every non-empty variable-section offset across ALL rows to detect any collision against checked rows.
             var offsetOwners = new Dictionary<ulong, int>();
             for (int r = 0; r < table.RowCount; r++)
@@ -937,7 +949,7 @@ public static class DatPatchMerger
                 ulong varOffset = table.ReadUInt64(r, col.Offset + 8);
                 if (offsetOwners.TryGetValue(varOffset, out int priorRow))
                 {
-                    if (rowsToCheck.Contains(r) || rowsToCheck.Contains(priorRow))
+                    if (checkedRows.Contains(r) || checkedRows.Contains(priorRow))
                     {
                         throw new InvalidDataException(
                             $"{schema.Name}[{r}].{col.Name} (offset {col.Offset}) aliases row {priorRow} variable offset 0x{varOffset:X}; " +
