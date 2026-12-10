@@ -23,4 +23,4 @@ ushort line = (ushort)rows.RequireRowIndex("NPCTextAudio", "VoiceLinesExample_Ne
 // u16 0x01c7, u32 object id (0: heard everywhere), u32 0, u16 0, u16 NPCs row (Nessa: 1), u16 line, u32 delay ms, u8 0, u8 0
 ```
 
-The client shows the text in Nessa's dialogue box and plays `Greeting.ogg`.
+The client plays `Greeting.ogg` through Nessa's dialogue FMOD event. I checked that with an FMOD trace on a 3.29.3d client: the file is opened and its channel plays. I did not check whether the text shows on screen.
