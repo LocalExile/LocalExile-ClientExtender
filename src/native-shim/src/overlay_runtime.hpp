@@ -192,6 +192,8 @@ public:
     void detach_window();
     void handle_window_ctl_message(void* hwnd);
     void release_synthetic_mods_on_destroy(void* hwnd);  // window thread, WM_NCDESTROY of the subclassed window
+    // Turns virtual focus on/off on the game window thread; returns the import slots redirected (on) or restored (off).
+    std::size_t handle_virtual_focus_message(void* hwnd);
 #endif
 
 private:
@@ -284,6 +286,8 @@ private:
     // Window-mode request marshaled onto game window thread via WM_APP+0x43
     mutable std::mutex    win_ctl_mutex_;
     int32_t               pending_win_mode_ = 0;
+    // Last virtual focus request; the window thread applies this, so the message posted after a timed-out send converges to it.
+    std::atomic<bool>     virtual_focus_wanted_{false};
     int32_t               pending_win_w_ = 0;
     int32_t               pending_win_h_ = 0;
     bool                  has_saved_win_rect_ = false;

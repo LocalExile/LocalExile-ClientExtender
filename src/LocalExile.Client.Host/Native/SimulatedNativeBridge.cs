@@ -4563,6 +4563,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <summary>Last window mode recorded via <see cref="OverlaySetWindowMode"/>.</summary>
     public (OverlayWindowMode Mode, int Width, int Height)? LastSimulatedWindowMode { get; private set; }
 
+    /// <summary>Result <see cref="OverlaySetWindowMode"/> returns (default true).</summary>
+    public bool SimulatedWindowModeResult { get; set; } = true;
+
     /// <summary>Enqueues raw binary event record(s) to be returned by the next <see cref="OverlayPollEvents"/>.</summary>
     public void EnqueueSimulatedOverlayEvents(ReadOnlySpan<byte> eventBytes)
     {
@@ -4711,7 +4714,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     public bool OverlaySetWindowMode(OverlayWindowMode mode, int width, int height)
     {
         LastSimulatedWindowMode = (mode, width, height);
-        return true;
+        return SimulatedWindowModeResult;
     }
 
     /// <inheritdoc/>
