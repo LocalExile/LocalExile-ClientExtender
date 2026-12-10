@@ -333,6 +333,7 @@ public sealed class OverlayControlServer : IDisposable
             {
                 "/health" => (200, "OK", BuildHealthJson()),
                 "/state" => (200, "OK", await OnGameThreadAsync(BuildStateJson, ct).ConfigureAwait(false)),
+                "/item" => await HandleItemGetAsync(query, ct).ConfigureAwait(false),
                 "/stats" => (200, "OK", await OnGameThreadAsync(BuildStatsJson, ct).ConfigureAwait(false)),
                 "/entities" => (200, "OK", await OnGameThreadAsync(BuildEntitiesJson, ct).ConfigureAwait(false)),
                 "/panels" => (200, "OK", await OnGameThreadAsync(BuildPanelsJson, ct).ConfigureAwait(false)),
@@ -415,6 +416,131 @@ public sealed class OverlayControlServer : IDisposable
                 w.WriteEndObject();
             }));
         }, ct);
+
+    private async Task<(int, string, string)> HandleItemGetAsync(string query, CancellationToken ct)
+    {
+        uint inventoryId = ParseUIntQuery(query, "inventory");
+        if (inventoryId == 0)
+        {
+            return (400, "Bad Request", """{"error":"invalid_inventory_id"}""");
+        }
+
+        uint itemId = ParseUIntQuery(query, "id");
+        if (itemId == 0)
+        {
+            return (400, "Bad Request", """{"error":"invalid_item_id"}""");
+        }
+
+        ItemDetails? item = await OnGameThreadAsync(
+            () => _runtime.Inventory.GetItemDetails(inventoryId, itemId), ct).ConfigureAwait(false);
+        if (item is null)
+        {
+            return (404, "Not Found", """{"error":"item_not_found"}""");
+        }
+
+        return (200, "OK", WriteJson(w => WriteItemDetails(w, item)));
+    }
+
+    // 0 when the value is missing, malformed or outside the uint range the SDK ids use.
+    private static uint ParseUIntQuery(string query, string key)
+    {
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0 && string.Equals(part[..eq], key, StringComparison.OrdinalIgnoreCase))
+            {
+                return uint.TryParse(part[(eq + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out uint parsed) ? parsed : 0;
+            }
+        }
+
+        return 0;
+    }
+
+    private static void WriteItemDetails(Utf8JsonWriter w, ItemDetails item)
+    {
+        w.WriteStartObject();
+        w.WriteNumber("itemId", item.ItemId);
+        w.WriteNumber("inventoryId", item.InventoryId);
+        w.WriteNumber("x", item.GridX);
+        w.WriteNumber("y", item.GridY);
+        w.WriteNumber("width", item.Width);
+        w.WriteNumber("height", item.Height);
+        w.WriteString("path", item.MetadataPath);
+        w.WriteString("baseName", item.BaseName);
+        w.WriteString("name", item.ItemName);
+        w.WriteNumber("stackSize", item.StackSize);
+        w.WriteNumber("maxStackSize", item.MaxStackSize);
+        w.WriteString("rarity", item.Rarity.ToString());
+        w.WriteNumber("itemLevel", item.ItemLevel);
+        w.WriteNumber("requiredLevel", item.RequiredLevel);
+        w.WriteNumber("quality", item.Quality);
+        w.WriteBoolean("identified", item.IsIdentified);
+        w.WriteBoolean("corrupted", item.IsCorrupted);
+        w.WriteBoolean("mirrored", item.IsMirrored);
+        w.WriteBoolean("fractured", item.IsFractured);
+        w.WriteBoolean("split", item.IsSplit);
+        w.WriteBoolean("synthesised", item.IsSynthesised);
+        w.WriteBoolean("foil", item.IsFoil);
+        w.WriteBoolean("accountBound", item.IsAccountBound);
+        w.WritePropertyName("influences");
+        w.WriteStartArray();
+        foreach (string influence in item.InfluenceNames)
+        {
+            w.WriteStringValue(influence);
+        }
+
+        w.WriteEndArray();
+        w.WriteNumber("mapTier", item.MapTier);
+        w.WriteNumber("gemLevel", item.GemLevel);
+        w.WritePropertyName("mods");
+        w.WriteStartObject();
+        WriteMods(w, "implicit", item.ImplicitMods);
+        WriteMods(w, "explicit", item.ExplicitMods);
+        WriteMods(w, "crafted", item.CraftedMods);
+        WriteMods(w, "fractured", item.FracturedMods);
+        WriteMods(w, "enchant", item.EnchantMods);
+        WriteMods(w, "scourge", item.ScourgeMods);
+        WriteMods(w, "hidden", item.HiddenMods);
+        w.WriteEndObject();
+        w.WritePropertyName("sockets");
+        w.WriteStartArray();
+        foreach (ItemSocketInfo socket in item.Sockets.Sockets)
+        {
+            w.WriteStartObject();
+            w.WriteNumber("index", socket.Index);
+            w.WriteNumber("group", socket.Group);
+            w.WriteString("color", socket.ColorCode);
+            w.WriteEndObject();
+        }
+
+        w.WriteEndArray();
+        w.WriteEndObject();
+    }
+
+    private static void WriteMods(Utf8JsonWriter w, string name, IReadOnlyList<ItemModInfo> mods)
+    {
+        w.WritePropertyName(name);
+        w.WriteStartArray();
+        foreach (ItemModInfo mod in mods)
+        {
+            w.WriteStartObject();
+            w.WriteString("id", mod.Id);
+            w.WriteString("name", mod.Name);
+            w.WriteNumber("generationType", mod.GenerationType);
+            w.WriteNumber("domain", mod.Domain);
+            w.WritePropertyName("values");
+            w.WriteStartArray();
+            foreach (int value in mod.Values)
+            {
+                w.WriteNumberValue(value);
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+
+        w.WriteEndArray();
+    }
 
     private string BuildHealthJson()
     {
