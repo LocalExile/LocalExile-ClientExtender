@@ -92,6 +92,19 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   export-glb --in extracted/Art/Models/Pet/Cat/GreyCat.sm --ast extracted/Art/Models/Pet/Cat/Rig.ast \
   --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs --out cat.glb
 
+# 1f. Round-trip check over extracted stock files (never commit them): each .smd (+ sibling rig.ast) and .fmt goes
+#     through export-glb and back through convert-glb-smd/-fmt and is compared corner by corner: positions (relative
+#     1e-5), UVs (1e-5), normals, weights by bone name, bind matrices, the glTF rest pose (node chain x inverse bind = I),
+#     clip key times/translations/scales and rotation keys as an angle (0.05 deg), shape names. Known losses (material
+#     paths, clip playback mode, per-clip fps when clips differ, lower-cased shape names) are printed as warnings, not
+#     failures. A lone .smd is checked without its .sm, so materials are not part of the check;
+#     an .smd with no rig.ast next to it is checked as a mesh only (warning). Unsupported versions and
+#     light animation tracks are SKIP; rigs whose tracks need an Oodle decoder are SKIP with their own count when
+#     --ooz is not given (the ooz worker folder needs its node_modules installed). Exit 1 on any FAIL or when nothing
+#     passed. The same check runs in the test suite when LECE_STOCK_CORPUS points at such a folder; the test has no --ooz, so it prints how many rigs it could not check.
+dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
+  roundtrip-check --corpus extracted/Art/Models --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs
+
 # 2. PNG/JPEG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (bc1 | bc3 | rgba8)
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-dds --in /path/to/icon.png --out dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds --format rgba8
