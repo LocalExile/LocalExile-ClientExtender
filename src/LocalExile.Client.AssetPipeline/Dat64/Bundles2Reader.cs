@@ -560,7 +560,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
         return result;
     }
 
-    private sealed class HybridOodleDecoder(string? oozWorkerScript) : IDisposable
+    internal sealed class HybridOodleDecoder(string? oozWorkerScript) : IDisposable
     {
         private readonly Kraken _kraken = new();
         private Process? _nodeProcess;
