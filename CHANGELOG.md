@@ -4,6 +4,21 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **VFX parser (`VfxAssetParser`) now reads the game's own `.pet`/`.trl`/`.epk` files.** It rejected most of them before: a `.pet` `version N` line, bare LF line endings, the trailing `{"gpu_emitters": [...]}` JSON block of `.pet`/`.trl` files, and `.epk` files made only of statement lines (`AttachedObject ...`, `ParticleEffect ...`) without a `RenderPasses` JSON. Checked against the 3.29.3d client's files: all 4000 `.pet`, all 6440 `.trl` and 9525 of 9567 `.epk` now validate and round-trip (the other 42 `.epk` are one byte long and were not checked).
+- **A `.pet` whose emitter count line differs from its emitter blocks is now an error.** The parser read the count line as the version and never compared it with the blocks; the client stalls for minutes loading such a file. So is an emitter type the game's own files never use (the client fails with "Emitter type incorrect" and stalls), and a block after the trailing JSON block.
+
+### Added
+- `PetDocument.GpuJson` / `TrlDocument.GpuJson` (the trailing JSON block, kept and written back), `EpkDocument.Statements` (`EpkStatement(Keyword, Arguments)`), and `VfxValidationResult.ReferencedFiles` (quoted paths in `.epk` statements). They are init properties, so the existing constructors and deconstruction are unchanged.
+- `nativemods inspect` prints the referenced files and the validation warnings of a `.pet`/`.trl`/`.epk`.
+
+### Changed
+- **`PetDocument.Version` is now the optional `version N` line (0 = none).** It used to hold the count line; the count now comes from `Emitters`, and `WritePet` writes `Version` as a `version N` line when it is not 0. A version outside 2 to 5 (the ones the game uses) is a warning. `TrlDocument.Version` is 0 too when the file has no `version` line, and `WriteTrl` then writes none (it used to add `version 2`); a `.trl` version other than 2 or 4 (the ones the game uses) is a warning. A `.trl` must start with its trail count line.
+- VFX validation reports these as warnings instead of errors: a `.trl` with no trail blocks, an `.epk` with a BOM and no content, an `.epk` render pass with an empty `filename` (the game ships all three). A `.epk` statement keyword the game's files never use, an unclosed quote, a non-string pass `type`/`filename`, or a `RenderPasses` member other than `passes` is an error.
+- The VFX writers throw `ArgumentException` for input that would write a file they cannot read back: an emitter type the game's files never use, a property key with whitespace or `=`, a property key that reads back as something else (one starting with a quote or `//`, unbalanced `{`/`}` lines, a `material` key in a `.trl`), a property value with a line break or starting with `=`, a quote or line break in a material path, a line break or unclosed quote in a statement, an unknown statement keyword, an `.epk` `HeaderKeyword` other than `RenderPasses`, a render pass without a `Type` or with a null `Filename`, pass `ExtraFields` named `is_main`/`type`/`filename`, or a `GpuJson` that is not a JSON object with at least one member. A `GpuJson` not already in the game's shape (`{` alone on the first line) is re-indented, without escaping non-ASCII text. `WriteEpk` keeps an empty `RenderPasses` block when `HeaderKeyword` is set, and writes an empty document as an empty file.
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

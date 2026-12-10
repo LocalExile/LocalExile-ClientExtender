@@ -528,6 +528,16 @@ internal static class NativeModsInspectCommands
                             stdout.WriteLine($"  Material: {m}");
                         }
 
+                        foreach (string file in vfx.ReferencedFiles)
+                        {
+                            stdout.WriteLine($"  File: {file}");
+                        }
+
+                        foreach (string warning in vfx.Warnings)
+                        {
+                            stdout.WriteLine($"  [WARN] {warning}");
+                        }
+
                         foreach (string err in vfx.Errors)
                         {
                             stderr.WriteLine($"  [ERROR] {err}");
