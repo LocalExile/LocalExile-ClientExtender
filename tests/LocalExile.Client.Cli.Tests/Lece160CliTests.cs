@@ -494,6 +494,18 @@ public sealed class Lece160CliTests
                 Assert.Equal("pet", pd.RootElement.GetProperty("format").GetString());
             }
 
+            // 3b. inspect an .epk in text mode: referenced files and warnings (a pass with no material) are printed
+            string epkPath = Path.Combine(tempRoot, "buff.epk");
+            File.WriteAllBytes(epkPath, VfxAssetParser.WriteEpk(new EpkDocument("RenderPasses", [new EpkRenderPass(true, "Append", string.Empty)])
+            {
+                Statements = [new EpkStatement("ParticleEffect", "\"<root>\" \"Metadata/x/orb.pet\"")],
+            }));
+            var (eExit, eOut, eErr) = RunCli("inspect", "mesh", epkPath);
+            Assert.Equal(0, eExit);
+            Assert.Equal(string.Empty, eErr);
+            Assert.Contains("  File: Metadata/x/orb.pet", eOut);
+            Assert.Contains("  [WARN] .epk pass[0] has no 'filename' material.", eOut);
+
             string fmtPath = Path.Combine(tempRoot, "prop.fmt");
             var verts = new[]
             {
