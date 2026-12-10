@@ -450,9 +450,9 @@ internal static class NativeModsInspectCommands
                     {
                         skel = PoeAstWriter.Read(astData);
                     }
-                    catch (InvalidDataException ex)
+                    catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
                     {
-                        // Bones and clip headers are still readable when only the Oodle track bundle cannot be decoded.
+                        // Bones and clip headers are still readable when only the tracks cannot be decoded or are unsupported.
                         trackError = ex.Message;
                         skel = PoeAstWriter.Read(astData, skipTracks: true);
                     }
@@ -475,7 +475,7 @@ internal static class NativeModsInspectCommands
                         stdout.WriteLine($"AST v{skel.Version}: {skel.Bones.Count} bone(s), {skel.Animations.Count} animation(s), {skel.LightCount} light(s)");
                         if (trackError is not null)
                         {
-                            stdout.WriteLine($"  Tracks not decoded: {trackError}");
+                            stdout.WriteLine($"  Tracks not read: {trackError}");
                         }
 
                         foreach (AstAnimationClip anim in skel.Animations)

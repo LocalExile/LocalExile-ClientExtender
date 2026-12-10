@@ -41,7 +41,7 @@ public static class Program
                 _ => UnknownCommand(cmd),
             };
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
             return 2;
@@ -649,7 +649,7 @@ public static class Program
                     {
                         skel = ReadAst(data, opts);
                     }
-                    catch (InvalidDataException ex)
+                    catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
                     {
                         // Bones and clip headers are still readable when only the Oodle track bundle cannot be decoded.
                         trackError = ex.Message;
@@ -660,7 +660,7 @@ public static class Program
                         $"AST v{skel.Version}: {skel.Bones.Count} bone(s), {skel.Animations.Count} animation(s), {skel.LightCount} light(s)");
                     if (trackError is not null)
                     {
-                        Console.WriteLine($"  Tracks not decoded: {trackError}");
+                        Console.WriteLine($"  Tracks not read: {trackError}");
                     }
                     for (int i = 0; i < skel.Bones.Count; i++)
                     {

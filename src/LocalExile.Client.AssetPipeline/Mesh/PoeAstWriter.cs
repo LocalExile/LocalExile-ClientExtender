@@ -513,7 +513,9 @@ public static class PoeAstWriter
             }
 
             byte nameLen = astBytes[pos];
-            pos += 0x38 + nameLen;
+            // Light record = name length byte + fixed data + name. Stock files: the name starts at +56 in v8 and at +60 in v9..v12
+            // (checked on ~140 stock .ast with lights).
+            pos += (version >= 9 ? 60 : 0x38) + nameLen;
             if (pos > astBytes.Length)
             {
                 throw new InvalidDataException($"AST truncated in light {l} payload.");
@@ -549,7 +551,7 @@ public static class PoeAstWriter
                 string name = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
                 pos += nameLen;
 
-                List<AstBoneTrack> tracks = ReadTracks(astBytes, ref pos, trackCount, boneCount, version, name);
+                List<AstBoneTrack> tracks = ReadTracks(astBytes, ref pos, trackCount, boneCount, lightCount, version, name);
                 animations.Add(new AstAnimationClip(name, fps, playback, tracks));
             }
 
@@ -568,6 +570,7 @@ public static class PoeAstWriter
                 byte fps;
                 byte playback;
                 int nameLen;
+                int secondNameLen = 0;
                 int blobOffset;
                 int blobSize;
 
@@ -596,19 +599,23 @@ public static class PoeAstWriter
                     trackCount = astBytes[pos];
                     fps = astBytes[pos + 2];
                     playback = astBytes[pos + 3];
-                    nameLen = BinaryPrimitives.ReadUInt16LittleEndian(astBytes.Slice(pos + 5, 2));
+                    nameLen = astBytes[pos + 5];
+                    // Byte 6 is the length of a second name that follows the clip name (the clip it is based on,
+                    // e.g. "hit_reaction_bwd_01" + "hit_reaction"). Byte 4 is not a reliable flag for it (stock files have 124 with no second name).
+                    secondNameLen = astBytes[pos + 6];
+
                     blobOffset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(astBytes.Slice(pos + 7, 4)));
                     blobSize = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(astBytes.Slice(pos + 11, 4)));
                     pos += 15;
                 }
 
-                if (pos + nameLen > astBytes.Length)
+                if (pos + nameLen + secondNameLen > astBytes.Length)
                 {
                     throw new InvalidDataException($"AST v{version} truncated in animation {a} name.");
                 }
 
                 string name = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
-                pos += nameLen;
+                pos += nameLen + secondNameLen;
                 animMetas.Add((name, trackCount, fps, playback, blobOffset, blobSize));
             }
 
@@ -627,7 +634,12 @@ public static class PoeAstWriter
 
                     int localPos = 0;
                     ReadOnlySpan<byte> slice = decompressedBlob.AsSpan(meta.BlobOffset, meta.BlobSize);
-                    tracks = ReadTracks(slice, ref localPos, meta.TrackCount, boneCount, version, meta.Name);
+                    tracks = ReadTracks(slice, ref localPos, meta.TrackCount, boneCount, lightCount, version, meta.Name);
+                    if (localPos != meta.BlobSize)
+                    {
+                        throw new InvalidDataException(
+                            $"AST v{version} animation '{meta.Name}' consumed {localPos} of {meta.BlobSize} track blob bytes.");
+                    }
                 }
 
                 animations.Add(new AstAnimationClip(meta.Name, meta.Fps, meta.Playback, tracks));
@@ -655,6 +667,7 @@ public static class PoeAstWriter
         ref int pos,
         int trackCount,
         int boneCount,
+        int lightCount,
         byte version,
         string animName)
     {
@@ -672,6 +685,13 @@ public static class PoeAstWriter
             uint boneIdx = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 1, 4));
             if (boneIdx >= (uint)boneCount)
             {
+                // Seen in stock files with lights (e.g. a light_attachment rig): indices past the bones animate lights.
+                if (boneIdx < (uint)(boneCount + lightCount))
+                {
+                    throw new NotSupportedException(
+                        $"AST animation '{animName}' animates light {boneIdx - boneCount} (track index {boneIdx}); light animation tracks are not supported.");
+                }
+
                 throw new InvalidDataException($"Track bone index {boneIdx} out of range (boneCount={boneCount}).");
             }
 
@@ -789,7 +809,7 @@ public static class PoeAstWriter
                 catch (Exception ex) when (ex is DecoderException or ArgumentException or IndexOutOfRangeException or InvalidDataException or InvalidOperationException or IOException or NotImplementedException or NotSupportedException)
                 {
                     string hint = oodleDecompressor is null
-                        ? " The built-in Kraken decoder cannot decode Selkie/Leviathan chunks; pass an Oodle decompressor (CLI: --ooz <ooz_worker.mjs>)."
+                        ? " The built-in Kraken decoder cannot decode Selkie/Leviathan chunks; pass an Oodle decompressor (AssetPipeline CLI: --ooz <ooz_worker.mjs>)."
                         : string.Empty;
                     throw TracksNotDecoded(oodleDecompressor is null, $"{prefix}: chunk {idx}: {ex.Message.TrimEnd('.')}.{hint}", ex);
                 }
