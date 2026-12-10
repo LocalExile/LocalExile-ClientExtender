@@ -1,21 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Addresses;
 
 namespace LocalExile.Client.Host.Addresses;
-
-/// <summary>
-/// Struct field offset entry parsed from <c>data/addresses/*.json</c>.
-/// </summary>
-public sealed record StructOffsetEntry(
-    string Name,
-    string StructName,
-    ulong Offset,
-    string TypeName,
-    string Status,
-    string? Notes = null,
-    string? Source = null);
 
 /// <summary>
 /// Recognized client executable build metadata from <c>data/addresses/*.json</c>.
@@ -329,9 +318,16 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         return _builds.Any(b => string.Equals(b.ExecutableSha256, sha256.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Attempts to retrieve a struct field offset entry by canonical name.</summary>
+    /// <summary>Attempts to retrieve a struct field offset entry by canonical name; same as <see cref="TryGetOffsetEntry"/>.</summary>
     public bool TryGetOffset(string offsetName, out StructOffsetEntry? offset) =>
-        _offsets.TryGetValue(offsetName, out offset);
+        TryGetOffsetEntry(offsetName, out offset);
+
+    /// <inheritdoc/>
+    public bool TryGetOffsetEntry(string offsetName, [NotNullWhen(true)] out StructOffsetEntry? entry)
+    {
+        entry = null;
+        return !string.IsNullOrWhiteSpace(offsetName) && _offsets.TryGetValue(offsetName, out entry);
+    }
 
     /// <inheritdoc/>
     public bool TryGetOffset(string offsetName, out uint offset)

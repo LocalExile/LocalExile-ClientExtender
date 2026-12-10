@@ -2070,6 +2070,7 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
 {
     public nint GetAddress(string symbolName) => inner.GetAddress(symbolName);
     public T Read<T>(nint address) where T : unmanaged => inner.Read<T>(address);
+    public bool TryRead<T>(nint address, out T value) where T : unmanaged => inner.TryRead(address, out value);
     public void Write<T>(nint address, T value) where T : unmanaged => inner.Write(address, value);
     public byte[] ReadBytes(nint address, int count) => inner.ReadBytes(address, count);
     public void WriteBytes(nint address, ReadOnlySpan<byte> data) => inner.WriteBytes(address, data);

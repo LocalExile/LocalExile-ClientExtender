@@ -450,6 +450,29 @@ context.TrackDisposable(context.Raw.InstallHookChain(
 context.TrackDisposable(context.Raw.InstallVtableHook(vtableAddr, vtableSlotIndex: 8, detourTarget: myFnPtr, out nint origSlot));
 ```
 
+#### Reading game structs by field name (`GameStruct`)
+
+`GameStruct` walks game objects using the Address Library's struct offsets (`IAddressLibrary.Offsets`, with each field's struct, type and status from `TryGetOffsetEntry`) instead of hardcoded `+0x...` arithmetic. Fields are looked up by full name or by their last segment (`"cur_hp"` for `components.life.cur_hp`), case-insensitively; an unknown struct or an unknown or ambiguous field name throws `KeyNotFoundException` listing the known fields, reading a `T` whose size contradicts the field's recorded type throws `ArgumentException`, and a field not verified on the running build (for example the `unverified_3_29_3c` entries of the 3.29.3c tables) throws `InvalidOperationException`, as `ResolveAddress` does for symbols. `Follow` types the target from the pointer type; pass the struct name when the type is an alias of a declared struct (`Entity*` → `ClientEntity`). `Control*` fields target `Control`, which only lists the tooltip vector (`ui.control.tooltips_begin`/`_end`); pass `"UI::Control"` for the other control fields (`parent`, `width`, ...). Pointers to anything without fields in the library (`void*`, `const wchar_t*`, `Control**`) are read with `TryRead<nint>`; `Follow` throws `ArgumentException` for them, and `KeyNotFoundException` for an unknown `structName`, before reading the pointer. A failed `Follow` hands back a null view, so reads through it return `false`. Reads go through `IRawMemory.TryRead<T>`, so a null pointer or a pointer to unmapped memory returns `false` instead of crashing the game.
+
+```csharp
+IRawMemory raw = context.Raw;
+IAddressLibrary addresses = context.Addresses;
+
+var app = GameStruct.Global(raw, addresses, "network.app_global", "App");
+if (app.Follow("instance_client", out var ic)
+    && ic.Follow("world", out var world)
+    && world.Follow("local_player", out var player, "ClientEntity")) // Entity* -> override the target struct
+{
+    nint life = raw.Call("components.get_life", player.Address);
+    if (GameStruct.At(raw, addresses, "Life", life).TryRead<int>("cur_hp", out int hp))
+    {
+        context.Logger.Info($"HP: {hp}");
+    }
+}
+```
+
+`Follow` only accepts pointer-typed fields (`X*`) and targets struct `X` unless you pass `structName`. For an embedded struct field (for example `world.client_world.entity_manager`), use `GameStruct.At(raw, addresses, "EntityManager", world.Address + (nint)offset)` with the offset from `addresses.TryGetOffset`. Each struct only lists its own fields, so base-class fields are read through a view of the base struct at the same address (`GameStruct.At(raw, addresses, "UI::Control", textBox.Address)` for a `UI::Controls::TextBox`). The host answers the protection check from regions it saw readable in the last 5-8 seconds, as the native services do (`VirtualQuery` costs 0.3-0.6 ms in the game), and copies inside the shim's exception wall, so a pointer into memory the game released in that window fails the read instead of crashing the client (the MinGW shim logs a `[GUARD]` warning for the first 20 caught faults per process, a budget it shares with the native services). A page turned into a guard page within that window is not detected (the read can crash the client or consume the guard), and a shim without `call_native_guarded` falls back to checking every read and copying directly, where memory freed between the check and the copy can still fault. Read on the game thread (e.g. a frame tick) so the objects do not change while you walk them.
+
 ---
 
 ## Related API Reference

@@ -1628,6 +1628,24 @@ int test_exception_wall_seh_faults() {
     CloseHandle(th);
     CHECK(run.status == NM_ERR_GAME_EXCEPTION);
     CHECK(run.ex.exception_code == EXCEPTION_STACK_OVERFLOW);
+
+    // The managed IRawMemory.TryRead copies with ntdll memmove through this call: a source page released after the
+    // caller's (cached) check must fail the call and leave the destination untouched.
+    void* page = VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    CHECK(page != nullptr);
+    CHECK(VirtualFree(page, 0, MEM_RELEASE) != 0);
+    unsigned char dest[16];
+    std::memset(dest, 0xAB, sizeof(dest));
+    nm_native_call_desc_t copy{};
+    copy.target_address = reinterpret_cast<uint64_t>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "memmove"));
+    CHECK(copy.target_address != 0);
+    copy.arg_count = 3;
+    copy.args[0] = reinterpret_cast<uint64_t>(dest);
+    copy.args[1] = reinterpret_cast<uint64_t>(page);
+    copy.args[2] = sizeof(dest);
+    CHECK(nm_call_native_guarded(&copy, &ex) == NM_ERR_GAME_EXCEPTION);
+    CHECK(ex.exception_code == EXCEPTION_ACCESS_VIOLATION);
+    for (unsigned char b : dest) CHECK(b == 0xAB);
 #endif
     ++g_tests_passed;
     return 0;

@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `161`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `162`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -167,6 +167,7 @@
 | [`EnvelopeChunkReassembler`](#envelopechunkreassembler) | `class` | `LocalExile.Client.Sdk.Protocol` | Thread-safe, memory-bounded reassembler for `NMCK` v1 chunked `ModEnvelope` frames. Also accepts unchunked `NMOD` frames directly for seamless backward compatibility. |
 | [`RpcRequestEnvelope`](#rpcrequestenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Wire payload envelope for correlated RPC requests sent by `RequestAsync<TReq,TResp>` (SDK 1.6.0+). |
 | [`RpcResponseEnvelope`](#rpcresponseenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Wire payload envelope for correlated RPC responses matching `RpcRequestEnvelope` (SDK 1.6.0+). |
+| [`GameStruct`](#gamestruct) | `struct` | `LocalExile.Client.Sdk.Raw` | A typed view of a native client struct at an address. Fields are looked up by name in the active build's address database (`Offsets` and `TryGetOffsetEntry`), so mods never hard-code build-specific offsets. All reads go through `IRawMemory.TryRead<T>(nint, out T)` and fail with `false` instead of crashing. |
 | [`HookOriginal`](#hookoriginal) | `class` | `LocalExile.Client.Sdk.Raw` | Stable native storage for a raw hook's original-function pointer (inline trampoline or previous vtable entry). |
 | [`HookType`](#hooktype) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies the native hook installation mechanism. |
 | [`HookPhase`](#hookphase) | `enum` | `LocalExile.Client.Sdk.Raw` | Specifies when a chained hook callback executes relative to the original target function. |
@@ -4636,6 +4637,37 @@ public sealed record RpcResponseEnvelope(string CorrelationId, bool Succeeded, s
 
 ## Namespace `LocalExile.Client.Sdk.Raw`
 
+### `GameStruct`
+
+**Kind:** `struct` · **Namespace:** `LocalExile.Client.Sdk.Raw` · **Source:** `LocalExile.Client.Sdk/Raw/GameStruct.cs`
+
+A typed view of a native client struct at an address. Fields are looked up by name in the active build's address database (`Offsets` and `TryGetOffsetEntry`), so mods never hard-code build-specific offsets. All reads go through `IRawMemory.TryRead<T>(nint, out T)` and fail with `false` instead of crashing.
+
+> A field name is matched by its full canonical name (`components.life.cur_hp`) or by its last segment (`cur_hp`) among the fields of `StructName`; struct and field names are case-insensitive. Unknown structs and unknown or ambiguous field names throw `KeyNotFoundException` (listing the struct's fields), and a field that is not verified on the active build throws `InvalidOperationException`, like `IAddressLibrary.ResolveAddress(string)` does for symbols. Reads need an `IRawMemory` that implements `IRawMemory.TryRead<T>(nint, out T)`; with the interface default every read returns `false`. Embedded struct fields (not pointers) are reached with `IAddressLibrary.TryGetOffset(string, out uint)` and `At`. Each struct only has its own fields; read base-class fields through a view of the base struct at the same address (for example `At(raw, addresses, "UI::Control", textBox.Address)`). The same applies when the tables split one class across two struct names: `Control*` fields target `Control`, which only lists `ui.control.tooltips_*`; pass `"UI::Control"` to `Follow` for the other control fields.
+
+```csharp
+public readonly struct GameStruct
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string StructName { get; }` | The native struct name this view reads fields of (for example `Life`). |
+| `public nint Address { get; }` | The address of the struct in process memory (`0` for a null view). |
+| `public bool IsNull { get; }` | Gets whether `Address` is null; every read on a null view returns `false`. A `default` (uninitialized) `GameStruct` is also null, but its reads throw `InvalidOperationException`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static GameStruct At(IRawMemory raw, IAddressLibrary addresses, string structName, nint address)` | Creates a view of struct `structName` at `address`. |
+| `public static GameStruct Global(IRawMemory raw, IAddressLibrary addresses, string symbolName, string structName)` | Dereferences the pointer stored at data symbol `symbolName` and returns a view of struct `structName` at the pointed-to address. Returns a null view (`IsNull`) when the global is null or unreadable. |
+| `public bool TryRead<T>(string fieldName, out T value) where T: unmanaged` | Reads field `fieldName` as `T` without faulting. Returns: `true` if the value was read; `false` on a null view or unreadable memory. |
+| `public bool Follow(string fieldName, out GameStruct target, string? structName = null)` | Reads pointer field `fieldName` and returns a view of the pointed-to struct, typed from the field's declared type (`ClientWorld*` becomes `ClientWorld`) unless `structName` overrides it. Returns: `true` if a non-null pointer was read; `false` on a null view, unreadable memory or a null pointer. |
+
+---
+
 ### `HookOriginal`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Raw` · **Source:** `LocalExile.Client.Sdk/Raw/HookOriginal.cs`
@@ -4821,6 +4853,7 @@ public interface IRawMemory
 |---|---|
 | `nint GetAddress(string symbolName)` | Resolves a verified runtime address by canonical Address Library symbol name. |
 | `T Read<T>(nint address) where T: unmanaged` | Reads an unmanaged value of type `T` from `address`. |
+| `bool TryRead<T>(nint address, out T value) where T: unmanaged` | Reads an unmanaged value of type `T` from `address` only if the whole range is committed, readable memory; returns `false` instead of faulting on a null, stale or unmapped pointer. Returns: `true` if the value was read; otherwise `false`. |
 | `void Write<T>(nint address, T value) where T: unmanaged` | Writes an unmanaged value of type `T` to `address`. |
 | `byte[] ReadBytes(nint address, int count)` | Reads `count` raw bytes starting at `address`. |
 | `void WriteBytes(nint address, ReadOnlySpan<byte> data)` | Writes raw bytes starting at `address`. |

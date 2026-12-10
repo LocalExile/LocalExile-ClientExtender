@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace LocalExile.Client.Sdk.Addresses;
 
 /// <summary>
@@ -49,6 +51,37 @@ public sealed record AddressEntry(
          || string.Equals(Status, "static_verified", StringComparison.OrdinalIgnoreCase)
          || string.Equals(Status, "doc_verified", StringComparison.OrdinalIgnoreCase)
          || string.Equals(Status, "code_shared_3_29_3c", StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>
+/// Struct field offset entry parsed from <c>data/addresses/*.json</c>.
+/// </summary>
+/// <param name="Name">Canonical field name (for example <c>components.life.cur_hp</c>).</param>
+/// <param name="StructName">Native struct the field belongs to (for example <c>Life</c>).</param>
+/// <param name="Offset">Byte offset of the field from the start of the struct.</param>
+/// <param name="TypeName">Declared native type (for example <c>int32_t</c>, <c>float[3]</c>, <c>ClientWorld*</c>).</param>
+/// <param name="Status">Verification status string, with the same values as <see cref="AddressEntry.Status">AddressEntry.Status</see>.</param>
+/// <param name="Notes">Optional notes from the database.</param>
+/// <param name="Source">Optional reference to the verification document.</param>
+public sealed record StructOffsetEntry(
+    string Name,
+    string StructName,
+    ulong Offset,
+    string TypeName,
+    string Status,
+    string? Notes = null,
+    string? Source = null)
+{
+    /// <summary>
+    /// Gets whether this field is marked verified (or code-shared) for the active build, with the same statuses as
+    /// <see cref="AddressEntry.IsVerified">AddressEntry.IsVerified</see>.
+    /// </summary>
+    public bool IsVerified =>
+        string.Equals(Status, "verified", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Status, "live_verified", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Status, "static_verified", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Status, "doc_verified", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Status, "code_shared_3_29_3c", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>
@@ -115,6 +148,16 @@ public interface IAddressLibrary
         }
 
         return Offsets.TryGetValue(offsetName, out offset);
+    }
+
+    /// <summary>Attempts to look up a named struct field with its struct, declared type and verification status.</summary>
+    /// <param name="offsetName">Canonical offset key, one of the <see cref="Offsets"/> keys (for example <c>components.life.cur_hp</c>).</param>
+    /// <param name="entry">The matching entry if found.</param>
+    /// <returns><c>true</c> if the library has an entry for <paramref name="offsetName"/>; the default implementation returns <c>false</c>.</returns>
+    bool TryGetOffsetEntry(string offsetName, [NotNullWhen(true)] out StructOffsetEntry? entry)
+    {
+        entry = null;
+        return false;
     }
 
     /// <summary>Attempts to look up an integer constant (supports decimal and <c>0x</c> hex strings) (SDK 1.6.0+).</summary>
