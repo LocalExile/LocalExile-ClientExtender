@@ -443,7 +443,20 @@ internal static class NativeModsInspectCommands
 
             case ".ast":
                 {
-                    AstSkeleton skel = PoeAstWriter.Read(File.ReadAllBytes(fullPath));
+                    byte[] astData = File.ReadAllBytes(fullPath);
+                    AstSkeleton skel;
+                    string? trackError = null;
+                    try
+                    {
+                        skel = PoeAstWriter.Read(astData);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
+                    {
+                        // Bones and clip headers are still readable when only the tracks cannot be decoded or are unsupported.
+                        trackError = ex.Message;
+                        skel = PoeAstWriter.Read(astData, skipTracks: true);
+                    }
+
                     if (jsonOutput)
                     {
                         stdout.WriteLine(JsonSerializer.Serialize(new
@@ -452,16 +465,23 @@ internal static class NativeModsInspectCommands
                             BoneCount = skel.Bones.Count,
                             AnimationCount = skel.Animations.Count,
                             skel.LightCount,
+                            TrackError = trackError,
                             Bones = skel.Bones.Select((b, idx) => new { Index = idx, b.Name, b.ParentIndex }),
-                            Animations = skel.Animations.Select(a => new { a.Name, a.Fps, Playback = ((char)a.Playback).ToString(), TrackCount = a.Tracks.Count }),
+                            Animations = skel.Animations.Select(a => new { a.Name, a.Fps, Playback = ((char)a.Playback).ToString(), TrackCount = trackError is null ? a.Tracks.Count : (int?)null }),
                         }, JsonOutputOptions));
                     }
                     else
                     {
                         stdout.WriteLine($"AST v{skel.Version}: {skel.Bones.Count} bone(s), {skel.Animations.Count} animation(s), {skel.LightCount} light(s)");
+                        if (trackError is not null)
+                        {
+                            stdout.WriteLine($"  Tracks not read: {trackError}");
+                        }
+
                         foreach (AstAnimationClip anim in skel.Animations)
                         {
-                            stdout.WriteLine($"  Anim '{anim.Name}': fps={anim.Fps}, tracks={anim.Tracks.Count}");
+                            string tracks = trackError is null ? anim.Tracks.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : "?";
+                            stdout.WriteLine($"  Anim '{anim.Name}': fps={anim.Fps}, tracks={tracks}");
                         }
                     }
 

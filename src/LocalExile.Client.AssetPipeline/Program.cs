@@ -41,7 +41,7 @@ public static class Program
                 _ => UnknownCommand(cmd),
             };
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
             return 2;
@@ -567,6 +567,23 @@ public static class Program
         return 0;
     }
 
+    /// <summary>Reads an <c>.ast</c> with tracks, using the ooz worker from <c>--ooz</c> for chunks Kraken cannot decode.</summary>
+    private static AstSkeleton ReadAst(byte[] data, Dictionary<string, string> opts)
+    {
+        if (!opts.TryGetValue("--ooz", out string? oozWorker))
+        {
+            return PoeAstWriter.Read(data);
+        }
+
+        if (!File.Exists(oozWorker))
+        {
+            throw new FileNotFoundException($"ooz worker not found: '{oozWorker}'.", oozWorker);
+        }
+
+        using var decoder = new Bundles2Reader.HybridOodleDecoder(oozWorker);
+        return PoeAstWriter.Read(data, (comp, rawSize) => decoder.Decompress(comp.Span, rawSize));
+    }
+
     private static int RunInspectMesh(Dictionary<string, string> opts)
     {
         string input = RequireOption(opts, "--in");
@@ -626,9 +643,25 @@ public static class Program
 
             case ".ast":
                 {
-                    AstSkeleton skel = PoeAstWriter.Read(data);
+                    AstSkeleton skel;
+                    string? trackError = null;
+                    try
+                    {
+                        skel = ReadAst(data, opts);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
+                    {
+                        // Bones and clip headers are still readable when only the Oodle track bundle cannot be decoded.
+                        trackError = ex.Message;
+                        skel = PoeAstWriter.Read(data, skipTracks: true);
+                    }
+
                     Console.WriteLine(
                         $"AST v{skel.Version}: {skel.Bones.Count} bone(s), {skel.Animations.Count} animation(s), {skel.LightCount} light(s)");
+                    if (trackError is not null)
+                    {
+                        Console.WriteLine($"  Tracks not read: {trackError}");
+                    }
                     for (int i = 0; i < skel.Bones.Count; i++)
                     {
                         AstBone b = skel.Bones[i];
@@ -638,7 +671,7 @@ public static class Program
                     foreach (AstAnimationClip anim in skel.Animations)
                     {
                         Console.WriteLine(
-                            $"  Anim '{anim.Name}': fps={anim.Fps} playback='{(char)anim.Playback}' tracks={anim.Tracks.Count}");
+                            $"  Anim '{anim.Name}': fps={anim.Fps} playback='{(char)anim.Playback}' tracks={(trackError is null ? anim.Tracks.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : "?")}");
                     }
 
                     return 0;
@@ -927,7 +960,7 @@ public static class Program
         Console.WriteLine("  convert-glb        --in <model.glb> --out <outDir>");
         Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao]");
         Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao]");
-        Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>]");
+        Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|rgba8]");
         Console.WriteLine("  convert-audio      --in <audio> --out <file.ogg>");
     }

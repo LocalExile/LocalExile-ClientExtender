@@ -560,7 +560,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
         return result;
     }
 
-    private sealed class HybridOodleDecoder(string? oozWorkerScript) : IDisposable
+    internal sealed class HybridOodleDecoder(string? oozWorkerScript) : IDisposable
     {
         private readonly Kraken _kraken = new();
         private Process? _nodeProcess;
@@ -576,7 +576,9 @@ public sealed class Bundles2Reader : IGameArchiveReader
                 {
                     return _kraken.Decompress(compressed, uncompressedSize).ToArray();
                 }
-                catch (DecoderException) when (!string.IsNullOrEmpty(oozWorkerScript))
+                // OozSharp also fails some stock Mermaid chunks with non-DecoderException errors (e.g. "DecodeBytes" in
+                // v8 rig.ast bundles) that the ooz worker decodes fine.
+                catch (Exception ex) when (!string.IsNullOrEmpty(oozWorkerScript) && ex is not OutOfMemoryException)
                 {
                     _preferWorker = true;
                 }
@@ -635,7 +637,15 @@ public sealed class Bundles2Reader : IGameArchiveReader
             };
             psi.ArgumentList.Add(oozWorkerScript);
 
-            _nodeProcess = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start node ooz_worker.");
+            try
+            {
+                _nodeProcess = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start node ooz_worker.");
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                throw new InvalidOperationException($"Could not start 'node' for ooz_worker ({ex.Message}); Node.js must be on PATH.", ex);
+            }
+
             _toWorker = _nodeProcess.StandardInput.BaseStream;
             _fromWorker = _nodeProcess.StandardOutput.BaseStream;
         }
