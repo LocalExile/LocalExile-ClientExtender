@@ -642,7 +642,7 @@ public sealed class Dat64SchemaRegistry
 
 | Property | Summary |
 |---|---|
-| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 35 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
+| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 36 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
 | `public static IReadOnlySet<string> ClosedRegistryTables { get; }` | Closed tables that MUST NEVER accept appended rows in 3.29.3d (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows). |
 | `public static IReadOnlyList<int> DeadStatSlots { get; }` | The 30 live-verified dead `Stats.datc64` stock rows (`old_do_not_use_*` / `currently_unused_*`) with zero references in `Mods.sql`, `LocalExile`, and `Game.exe`'s virtual stat graph. Row `464` (`dummy_stat_display_nothing`, 375 stock refs) is strictly excluded. |
 | `public static IReadOnlySet<int> DeadStatSlotSet { get; }` | — |

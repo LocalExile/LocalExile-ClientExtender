@@ -277,10 +277,11 @@ public sealed class DualModManifestAndSemVerTests
             "Maps",
             "AtlasNode",
             // Voice lines for mods (live-verified on 3.29.3d):
-            "NPCTextAudio"
+            "NPCTextAudio",
+            "Topologies"
         ];
 
-        Assert.Equal(35, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(36, DualModPackageValidator.AppendableRegistryTables.Count);
         foreach (string table in expected)
         {
             Assert.Contains(table, DualModPackageValidator.AppendableRegistryTables, StringComparer.OrdinalIgnoreCase);
