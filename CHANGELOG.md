@@ -4,6 +4,11 @@ All notable changes to **LECE (LocalExile Client Extender)** are documented in t
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Monster re-skin example (`examples/MonsterReskin.CheckerCorpse`):** a client mod that appends one `MonsterVarieties` row cloned from a stock zombie, with its own `.ao` (`remove_skin` of the stock skin, then `skin` = the new `.sm`), `.sm`, `.mat` and BC1 texture, plus the matching LocalExile server script that registers the row from `content-row-map.json` so `/spawn_mob CheckerCorpse` spawns it. The content guide explains why skins must be removed before they are replaced (they add up through `.ao` inheritance).
+
 ## [1.6.11] - 2026-12-08
 
 ### Added

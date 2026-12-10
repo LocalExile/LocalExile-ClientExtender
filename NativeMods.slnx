@@ -49,6 +49,7 @@
     <Project Path="tests/DualMod.SkipCampaign.Tests/DualMod.SkipCampaign.Tests.csproj" />
     <Project Path="tests/DualMod.LootTools.Tests/DualMod.LootTools.Tests.csproj" />
     <Project Path="tests/DualMod.ContentPackDemo.Tests/DualMod.ContentPackDemo.Tests.csproj" />
+    <Project Path="tests/MonsterReskin.CheckerCorpse.Tests/MonsterReskin.CheckerCorpse.Tests.csproj" />
     <Project Path="tests/DualMod.IdolsAndGearVault.Tests/DualMod.IdolsAndGearVault.Tests.csproj" />
     <Project Path="examples/DualMod.OverlayWorkbench/Tests/DualMod.OverlayWorkbench.Tests.csproj" />
     <Project Path="tests/RawAccess.Examples.Tests/RawAccess.Examples.Tests.csproj" />

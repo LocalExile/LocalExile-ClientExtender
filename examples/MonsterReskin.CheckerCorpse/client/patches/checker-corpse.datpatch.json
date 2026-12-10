@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "modId": "checker-corpse",
+  "tables": {
+    "MonsterVarieties": {
+      "append": [
+        {
+          "key": "checker_corpse",
+          "cloneFromId": "Metadata/Monsters/Zombies/ZombieBite",
+          "fields": {
+            "Id": "Metadata/Monsters/Mods/checker-corpse/CheckerCorpse",
+            "Name": "Checker Corpse",
+            "AOFiles": [
+              "Metadata/Monsters/Mods/checker-corpse/CheckerCorpse.ao"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
