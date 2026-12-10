@@ -8,7 +8,7 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 public sealed class AstTrackDecodingTests
 {
     // One v8 track for bone 0: 1 scale key, 1 rotation key, 1 translation key (29-byte header + 52 bytes of keys).
-    private static byte[] BuildTrackBlob(byte version = 8, float tx = 1f, uint boneIndex = 0)
+    internal static byte[] BuildTrackBlob(byte version = 8, float tx = 1f, uint boneIndex = 0)
     {
         using var ms = new MemoryStream();
         using var bw = new BinaryWriter(ms);
@@ -33,7 +33,7 @@ public sealed class AstTrackDecodingTests
     }
 
     // Minimal v8 .ast: one root bone, one clip with one track whose bundle chunk is "compressed" (opaque bytes).
-    private static byte[] BuildV8Ast(byte[] compressedChunk, int rawSize, int declaredTracks = 1, byte version = 8, int lights = 0)
+    internal static byte[] BuildV8Ast(byte[] compressedChunk, int rawSize, int declaredTracks = 1, byte version = 8, int lights = 0)
     {
         using var ms = new MemoryStream();
         using var bw = new BinaryWriter(ms);

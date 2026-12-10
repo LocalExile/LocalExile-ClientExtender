@@ -79,6 +79,19 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   inspect-mesh --in dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt --header dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt.header
 
+# 1e. Stock (or generated) .smd/.fmt/.sm + rig.ast -> glTF 2.0 .glb for editing in Blender: one primitive per shape,
+#     skin + inverse bind matrices, every clip as an animation, colour textures as PNG (alphaMode MASK only when the .mat is
+#     not declared Opaque and some texel has alpha < 128). LOD 0 unless --lod n. Light animation tracks are not supported.
+#     v8+ .ast tracks need an Oodle decoder: --ooz points at LocalExile's Tools/ooz/ooz_worker.mjs (it fails loudly without).
+#     Units stay PoE units (stock human NPCs are 160-190 units tall, so about 1 cm each): Blender imports them as metres,
+#     a person shows up ~170 m tall; scale the view, not the model. To bring an edit back unchanged in size and position,
+#     re-import with convert-glb-smd/-fmt WITHOUT --span or --center. Not carried back by the converters today: material paths (glTF extras poe_material; write the .sm/.mat by
+#     hand), clip fps/playback (extras poe_fps/poe_playback; convert-glb-smd uses --fps), shape names lose their "Shape"
+#     suffix in glTF (re-import adds it back), tangents, other LODs, .ast lights, bone flags, and second clip names.
+dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
+  export-glb --in extracted/Art/Models/Pet/Cat/GreyCat.sm --ast extracted/Art/Models/Pet/Cat/Rig.ast \
+  --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs --out cat.glb
+
 # 2. PNG/JPEG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (bc1 | bc3 | rgba8)
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-dds --in /path/to/icon.png --out dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds --format rgba8

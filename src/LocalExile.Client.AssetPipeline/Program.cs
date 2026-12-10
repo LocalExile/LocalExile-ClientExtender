@@ -34,6 +34,7 @@ public static class Program
                 "convert-glb" => RunConvertGlb(opts),
                 "convert-glb-fmt" => RunConvertGlbFmt(opts),
                 "convert-glb-smd" => RunConvertGlbSmd(opts),
+                "export-glb" => RunExportGlb(opts),
                 "inspect-mesh" => RunInspectMesh(opts),
                 "convert-audio" => RunConvertAudio(opts),
                 "patch-dat" => RunPatchDat(opts),
@@ -567,12 +568,51 @@ public static class Program
         return 0;
     }
 
-    /// <summary>Reads an <c>.ast</c> with tracks, using the ooz worker from <c>--ooz</c> for chunks Kraken cannot decode.</summary>
-    private static AstSkeleton ReadAst(byte[] data, Dictionary<string, string> opts)
+    private static int RunExportGlb(Dictionary<string, string> opts)
+    {
+        string input = RequireOption(opts, "--in");
+        string output = RequireOption(opts, "--out");
+        int lod = 0;
+        if (opts.TryGetValue("--lod", out string? lodStr)
+            && (!int.TryParse(lodStr, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out lod)))
+        {
+            throw new ArgumentException($"--lod must be a LOD number (0, 1, ...), got '{lodStr}'.");
+        }
+
+        using Bundles2Reader.HybridOodleDecoder? decoder = OpenOozDecoder(opts);
+        PoeGlbSource source = PoeGlbSourceLoader.Load(
+            input,
+            opts.GetValueOrDefault("--ast"),
+            opts.GetValueOrDefault("--sm"),
+            opts.GetValueOrDefault("--root"),
+            lod,
+            decoder is null ? null : (comp, rawSize) => decoder.Decompress(comp.Span, rawSize));
+        PoeGlbExportResult result = PoeToGlbExporter.Export(source.Mesh, source.Skeleton, source.BaseColorPngByMaterial, source.AlphaMaskMaterials);
+
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(output));
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllBytes(output, result.Glb);
+        foreach (string notice in source.Notices.Concat(result.Notices))
+        {
+            Console.WriteLine($"NOTE: {notice}");
+        }
+
+        Console.WriteLine(
+            $"Exported '{input}' -> '{output}': {source.Mesh.Positions.Count} verts, {source.Mesh.Indices.Count / 3} tris, " +
+            $"{source.Mesh.Shapes.Count} shape(s), {source.Skeleton?.Bones.Count ?? 0} bone(s), " +
+            $"{source.Skeleton?.Animations.Count ?? 0} clip(s), {source.BaseColorPngByMaterial.Count} texture(s), LOD {source.Lod}/{source.LodCount}.");
+        return 0;
+    }
+
+    private static Bundles2Reader.HybridOodleDecoder? OpenOozDecoder(Dictionary<string, string> opts)
     {
         if (!opts.TryGetValue("--ooz", out string? oozWorker))
         {
-            return PoeAstWriter.Read(data);
+            return null;
         }
 
         if (!File.Exists(oozWorker))
@@ -580,8 +620,16 @@ public static class Program
             throw new FileNotFoundException($"ooz worker not found: '{oozWorker}'.", oozWorker);
         }
 
-        using var decoder = new Bundles2Reader.HybridOodleDecoder(oozWorker);
-        return PoeAstWriter.Read(data, (comp, rawSize) => decoder.Decompress(comp.Span, rawSize));
+        return new Bundles2Reader.HybridOodleDecoder(oozWorker);
+    }
+
+    /// <summary>Reads an <c>.ast</c> with tracks, using the ooz worker from <c>--ooz</c> for chunks Kraken cannot decode.</summary>
+    private static AstSkeleton ReadAst(byte[] data, Dictionary<string, string> opts)
+    {
+        using Bundles2Reader.HybridOodleDecoder? decoder = OpenOozDecoder(opts);
+        return decoder is null
+            ? PoeAstWriter.Read(data)
+            : PoeAstWriter.Read(data, (comp, rawSize) => decoder.Decompress(comp.Span, rawSize));
     }
 
     private static int RunInspectMesh(Dictionary<string, string> opts)
@@ -960,6 +1008,7 @@ public static class Program
         Console.WriteLine("  convert-glb        --in <model.glb> --out <outDir>");
         Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao]");
         Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao]");
+        Console.WriteLine("  export-glb         --in <file.fmt|file.smd|file.sm> --out <file.glb> [--ast <rig.ast>] [--sm <file.sm>] [--root <folder containing Art>] [--lod <n>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|rgba8]");
         Console.WriteLine("  convert-audio      --in <audio> --out <file.ogg>");
