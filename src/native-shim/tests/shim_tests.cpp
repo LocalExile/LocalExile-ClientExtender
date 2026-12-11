@@ -8162,7 +8162,6 @@ int test_ui_mount_guard() {
     return 0;
 }
 
-#if defined(_WIN32)
 namespace audio_volume_test {
 float g_volume = 1.0f;
 float g_final = 1.0f;
@@ -8252,6 +8251,7 @@ int test_audio_follows_game_volume() {
     CHECK(LiveAudioManager::game_volume_change_worth_logging(0.97f, 1.0f));
     CHECK(!LiveAudioManager::game_volume_change_worth_logging(0.0f, 0.0f));
 
+#if defined(_WIN32)
     // A synthetic image: a VA-based fmodstudio descriptor (left alone), an RVA-based one with an ordinal entry,
     // getVCA and update, and a descriptor for another DLL that also names update.
     constexpr char kUpdate[] = "?update@System@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ";
@@ -8385,11 +8385,11 @@ int test_audio_follows_game_volume() {
     CHECK(!LiveAudioManager::capture_game_studio_system(img));
 
     LiveAudioManager::reset_game_studio_capture_for_tests();
+#endif
     ++g_tests_passed;
     std::printf("  [OK] mod sounds follow the game's volume\n");
     return 0;
 }
-#endif
 
 int main(int argc, char** argv) {
 #if defined(_WIN32)
