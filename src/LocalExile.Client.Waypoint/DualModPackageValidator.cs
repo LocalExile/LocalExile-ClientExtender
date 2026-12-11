@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
+using LocalExile.Client.AssetPipeline.Vfx;
 
 namespace LocalExile.Client.Waypoint;
 
@@ -514,6 +515,12 @@ public static class DualModPackageValidator
                         $"Loose PoE asset '{virtualPath}' contains forbidden {bomKind}; .sm/.mat/.amd files must be BOM-less UTF-16LE CRLF.",
                         virtualPath));
                 }
+                continue;
+            }
+
+            if (IsVfxFile(virtualPath))
+            {
+                ValidateVfxPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, diagnostics);
                 continue;
             }
 
@@ -1206,6 +1213,62 @@ public static class DualModPackageValidator
         return false;
     }
 
+    private static bool IsVfxFile(string virtualPath) =>
+        virtualPath.EndsWith(".pet", StringComparison.OrdinalIgnoreCase)
+        || virtualPath.EndsWith(".epk", StringComparison.OrdinalIgnoreCase)
+        || virtualPath.EndsWith(".trl", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Runs <see cref="VfxAssetParser"/> over one payload <c>.pet</c>/<c>.epk</c>/<c>.trl</c>: parser errors are
+    /// <c>VFX001</c> errors, parser warnings <c>VFX002</c> warnings, and a material or file it references inside this
+    /// mod's own <c>Mods/&lt;id&gt;/</c> (or <c>Mods/&lt;last-hyphen-segment&gt;/</c>, see <see cref="IsModNamespacedPath"/>)
+    /// namespace that the payload does not contain is a <c>VFX003</c> warning (the
+    /// game would show nothing for it). References outside the namespace are stock files and are not checked. The file
+    /// is checked the way the game gets it: decoded like the packer decodes it and re-encoded as UTF-16LE with a BOM.
+    /// </summary>
+    private static void ValidateVfxPayloadFile(
+        string virtualPath,
+        string fullPath,
+        string modId,
+        HashSet<string> lowerAssetSet,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        VfxValidationResult result;
+        try
+        {
+            result = ValidateVfxAsDelivered(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "VFX001", $"Cannot read VFX file '{virtualPath}': {ex.Message}", virtualPath));
+            return;
+        }
+
+        foreach (string error in result.Errors)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "VFX001", $"VFX file '{virtualPath}': {error}", virtualPath));
+        }
+
+        foreach (string warning in result.Warnings)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Warning, "VFX002", $"VFX file '{virtualPath}': {warning}", virtualPath));
+        }
+
+        foreach (string reference in result.ReferencedMaterials.Concat(result.ReferencedFiles).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            string normalized = NormalizeVirtualPath(reference);
+            if (IsModNamespacedPath(normalized, modId)
+                && !lowerAssetSet.Contains(normalized.ToLowerInvariant()))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Warning,
+                    "VFX003",
+                    $"VFX file '{virtualPath}' references '{reference}' in this mod's namespace, but the payload has no such file.",
+                    virtualPath));
+            }
+        }
+    }
+
     public static string NormalizeVirtualPath(string path) =>
         path.Replace('\\', '/').Trim().TrimStart('/');
 
@@ -1239,6 +1302,22 @@ public static class DualModPackageValidator
     {
         using var stream = File.OpenRead(path);
         return Convert.ToHexStringLower(SHA256.HashData(stream));
+    }
+
+    /// <summary>
+    /// Runs <see cref="VfxAssetParser"/> over a <c>.pet</c>, <c>.epk</c> or <c>.trl</c> file as the game gets it:
+    /// decoded like the packer and the Waypoint installer decode it, then re-encoded as UTF-16LE with a BOM and CRLF.
+    /// </summary>
+    public static VfxValidationResult ValidateVfxAsDelivered(string fullPath)
+    {
+        byte[] bytes = ModBundlePacker.EncodeClientText(ReadTextAutoEncoding(fullPath));
+        return Path.GetExtension(fullPath).ToLowerInvariant() switch
+        {
+            ".pet" => VfxAssetParser.ValidatePet(bytes),
+            ".epk" => VfxAssetParser.ValidateEpk(bytes),
+            ".trl" => VfxAssetParser.ValidateTrl(bytes),
+            _ => throw new ArgumentException("Not a .pet, .epk or .trl file.", nameof(fullPath)),
+        };
     }
 
     /// <summary>Reads a text file from disk, auto-detecting UTF-16LE/BE (with or without BOM) or UTF-8 and stripping leading BOM characters.</summary>

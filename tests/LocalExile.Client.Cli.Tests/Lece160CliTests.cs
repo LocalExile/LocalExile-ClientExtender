@@ -494,6 +494,16 @@ public sealed class Lece160CliTests
                 Assert.Equal("pet", pd.RootElement.GetProperty("format").GetString());
             }
 
+            // 3a. a UTF-16BE .pet is checked as the game gets it (converted like `validate` and the packer do)
+            string bePath = Path.Combine(tempRoot, "spark-be.pet");
+            File.WriteAllBytes(bePath, [0xFE, 0xFF, .. Encoding.BigEndianUnicode.GetBytes("1\r\n{\r\n\tPointEmitter\r\n\t\"Art/spark.mat\"\r\n}\r\n")]);
+            var (beExit, beOut, beErr) = RunCli("inspect", "mesh", bePath, "--json");
+            Assert.Equal((0, string.Empty), (beExit, beErr));
+            using (JsonDocument bed = JsonDocument.Parse(beOut))
+            {
+                Assert.True(bed.RootElement.GetProperty("isValid").GetBoolean(), beOut);
+            }
+
             // 3b. inspect an .epk in text mode: referenced files and warnings (a pass with no material) are printed
             string epkPath = Path.Combine(tempRoot, "buff.epk");
             File.WriteAllBytes(epkPath, VfxAssetParser.WriteEpk(new EpkDocument("RenderPasses", [new EpkRenderPass(true, "Append", string.Empty)])

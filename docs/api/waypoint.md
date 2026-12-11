@@ -497,6 +497,7 @@ public static class DualModPackageValidator
 | `public static bool IsSafeRelativeVirtualPath(string path)` | — |
 | `public static bool IsPhysicalPath(string path)` | — |
 | `public static string ComputeFileSha256(string path)` | — |
+| `public static VfxValidationResult ValidateVfxAsDelivered(string fullPath)` | Runs `VfxAssetParser` over a `.pet`, `.epk` or `.trl` file as the game gets it: decoded like the packer and the Waypoint installer decode it, then re-encoded as UTF-16LE with a BOM and CRLF. |
 | `public static string ReadTextAutoEncoding(string path)` | Reads a text file from disk, auto-detecting UTF-16LE/BE (with or without BOM) or UTF-8 and stripping leading BOM characters. |
 
 ---

@@ -8,6 +8,7 @@ using LocalExile.Client.AssetPipeline.Audio;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Mesh;
 using LocalExile.Client.AssetPipeline.Vfx;
+using LocalExile.Client.Waypoint;
 
 namespace LocalExile.Client.Cli;
 
@@ -535,7 +536,8 @@ internal static class NativeModsInspectCommands
 
             case ".pet" or ".epk" or ".trl":
                 {
-                    VfxValidationResult vfx = VfxAssetParser.ValidateFile(fullPath, requireStrictEncoding: false);
+                    // as the game gets it, the same check `validate` makes
+                    VfxValidationResult vfx = DualModPackageValidator.ValidateVfxAsDelivered(fullPath);
                     if (jsonOutput)
                     {
                         stdout.WriteLine(JsonSerializer.Serialize(vfx, JsonOutputOptions));
