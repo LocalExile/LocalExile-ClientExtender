@@ -150,9 +150,17 @@ public static class GlbToPoeMeshConverter
             string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
             string albedoPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}.mat";
-            string normalPath = (mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue)
+            bool ownNormal = mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue;
+            string normalPath = ownNormal
                 ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_normal.dds"
                 : flatNormalPath;
+            // A material named "flat" with its own normal would get the shared flat normal's file name and render flat.
+            if (ownNormal && string.Equals(normalPath, flatNormalPath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    $"Material '{mat.Name}' has its own normal/roughness/occlusion images, but its name gives them the shared flat normal's file '{flatNormalPath}'; rename the material.");
+            }
+
             string? mrPath = mat.MetallicRoughnessImageIndex.HasValue
                 ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_mr.dds"
                 : null;

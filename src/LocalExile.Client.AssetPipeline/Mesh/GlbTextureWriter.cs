@@ -34,7 +34,8 @@ public static class GlbTextureWriter
     /// <param name="bindings">The bundle's <c>MaterialBindings</c>.</param>
     /// <param name="flatNormalPath">The bundle's <c>FlatNormalTexturePath</c>; built only when a material uses it.</param>
     /// <param name="maxTotalPixels">Most pixels (decoded images, resized and packed maps, converted textures) one call may hold;
-    /// 0 means <see cref="DefaultMaxTotalPixels"/>. A 16-bit PNG counts twice per pixel.</param>
+    /// 0 means <see cref="DefaultMaxTotalPixels"/>. While a PNG decodes, the decoder's buffers count too (its inflated rows,
+    /// briefly twice while that buffer grows, and the output); afterwards the image counts one per pixel.</param>
     /// <exception cref="InvalidDataException">A PNG image is not a PNG, cannot be decoded, is larger than
     /// <see cref="MaxImageDimension"/>, or the call would exceed <paramref name="maxTotalPixels"/>.</exception>
     public static GlbTextureSet BuildMaterialTextures(
@@ -104,6 +105,9 @@ public static class GlbTextureWriter
         foreach (PoeMaterialTextureBinding b in bindings)
         {
             ArgumentNullException.ThrowIfNull(b, nameof(bindings));
+            ArgumentException.ThrowIfNullOrEmpty(b.MaterialPath, nameof(bindings));
+            ArgumentException.ThrowIfNullOrEmpty(b.AlbedoPath, nameof(bindings));
+            ArgumentException.ThrowIfNullOrEmpty(b.NormalPath, nameof(bindings));
             // The converter writes one .mat per path (first material wins); only that material's textures are named.
             if (!doneMats.Add(b.MaterialPath))
             {
@@ -181,7 +185,7 @@ public static class GlbTextureWriter
 
     private static RgbaImage? Decode(GlbScene scene, int idx, Action<long, string> spend, List<string> warnings)
     {
-        if ((uint)idx >= (uint)scene.Images.Count || scene.Images[idx].Data.Length == 0)
+        if ((uint)idx >= (uint)scene.Images.Count || scene.Images[idx] is not { Data.Length: > 0 })
         {
             return null;
         }
@@ -208,13 +212,20 @@ public static class GlbTextureWriter
                 $"GLB image #{idx} is {width}x{height}, too large (max {MaxImageDimension}x{MaxImageDimension}).");
         }
 
-        // The decoder holds the inflated rows too; a 16-bit PNG's rows are twice an 8-bit one's.
-        spend((long)width * height * (bitDepth == 16 ? 2 : 1), $"GLB image #{idx} ({width}x{height})");
+        // Charge the decoder's peak before decoding: its inflate buffer (up to twice the limit while it grows), then that
+        // buffer and the RGBA output together. Afterwards only the image itself (4 bytes per pixel) stays charged.
+        int channels = data[25] switch { 0 => 1, 2 => 3, 3 => 1, 4 => 2, _ => 4 };
+        long inflateLimit = PureImageCodec.PngInflateLimit(width, height, channels, bitDepth);
+        long imagePixels = (long)width * height;
+        long peakPixels = Math.Max(imagePixels, (Math.Max(2 * inflateLimit, inflateLimit + (4 * imagePixels)) + 3) / 4);
+        spend(peakPixels, $"GLB image #{idx} ({width}x{height})");
         try
         {
             // The decoder refuses a PNG whose IHDR is not the first and only chunk of its kind, so the size checked above
             // is the size decoded.
-            return PureImageCodec.Decode(data, ".png");
+            RgbaImage image = PureImageCodec.Decode(data, ".png");
+            spend(imagePixels - peakPixels, $"GLB image #{idx} ({width}x{height})");
+            return image;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

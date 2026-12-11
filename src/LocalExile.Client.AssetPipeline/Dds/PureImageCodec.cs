@@ -191,14 +191,17 @@ public static class PureImageCodec
         int pos = 8;
         while (pos + 12 <= data.Length)
         {
-            int chunkLen = checked((int)BinaryPrimitives.ReadUInt32BigEndian(data.Slice(pos, 4)));
+            uint declaredLen = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(pos, 4));
             ReadOnlySpan<byte> chunkType = data.Slice(pos + 4, 4);
             pos += 8;
 
-            if (chunkLen < 0 || pos + chunkLen + 4 > data.Length)
+            // Compared unsigned against what is left, so a length near 2^32 can neither overflow nor wrap the bound.
+            if (declaredLen > (uint)(data.Length - pos - 4))
             {
                 throw new InvalidDataException($"Truncated PNG chunk at offset {pos - 8}.");
             }
+
+            int chunkLen = (int)declaredLen;
 
             ReadOnlySpan<byte> payload = data.Slice(pos, chunkLen);
             pos += chunkLen + 4; // skip payload + CRC
@@ -293,7 +296,7 @@ public static class PureImageCodec
         }
 
         long rowBytesMax = ((long)width * channels * bitDepth + 7) / 8;
-        long inflateLimit = checked(((long)height * (rowBytesMax + 1)) + (7L * ((long)height + 7)) + 64);
+        long inflateLimit = PngInflateLimit(width, height, channels, bitDepth);
         if (inflateLimit > Array.MaxLength)
         {
             throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
@@ -340,14 +343,15 @@ public static class PureImageCodec
             throw new InvalidDataException($"PNG image data is truncated ({inflated} of {rowsNeeded} bytes for {width}x{height}).");
         }
 
-        Array.Resize(ref rawInflated, inflated);
+        // Read in place (no trimmed copy), so the inflated rows and the RGBA output are the only big buffers.
+        ReadOnlySpan<byte> raw = rawInflated.AsSpan(0, inflated);
         byte[] rgba = new byte[width * height * 4];
 
         int bytesPerPixel = Math.Max(1, (channels * bitDepth + 7) / 8);
 
         if (interlace == 0)
         {
-            DecodePngPass(rawInflated, 0, width, height, 0, 0, 1, 1, width, colorType, bitDepth, channels, bytesPerPixel, palette, trns, rgba);
+            DecodePngPass(raw, 0, width, height, 0, 0, 1, 1, width, colorType, bitDepth, channels, bytesPerPixel, palette, trns, rgba);
         }
         else
         {
@@ -367,7 +371,7 @@ public static class PureImageCodec
                 }
 
                 rawOffset = DecodePngPass(
-                    rawInflated,
+                    raw,
                     rawOffset,
                     passW,
                     passH,
@@ -389,8 +393,13 @@ public static class PureImageCodec
         return new RgbaImage(width, height, rgba);
     }
 
+    /// <summary>Most bytes a PNG of this header can inflate to: every row's filter byte and pixels, plus what Adam7
+    /// passes add (at most one filter byte and one rounded byte per row per pass).</summary>
+    internal static long PngInflateLimit(int width, int height, int channels, int bitDepth) =>
+        checked(((long)height * ((((long)width * channels * bitDepth) + 7) / 8 + 1)) + (7L * ((long)height + 7)) + 64);
+
     private static int DecodePngPass(
-        byte[] raw,
+        ReadOnlySpan<byte> raw,
         int offset,
         int passW,
         int passH,
@@ -419,7 +428,7 @@ public static class PureImageCodec
             }
 
             byte filter = raw[offset++];
-            Buffer.BlockCopy(raw, offset, curr, 0, stride);
+            raw.Slice(offset, stride).CopyTo(curr);
             offset += stride;
 
             UnfilterPngScanline(filter, curr, prev, bpp);

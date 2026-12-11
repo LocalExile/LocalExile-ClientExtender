@@ -1543,8 +1543,95 @@ public sealed class Lece160AssetPipelineTests
         PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0) with { AlphaMode = null! };
 
         Assert.Throws<ArgumentNullException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [null!], "Art/m/flat-normal.dds"));
+        Assert.ThrowsAny<ArgumentException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b with { AlbedoPath = null! }], "Art/m/flat-normal.dds"));
+        Assert.ThrowsAny<ArgumentException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b with { NormalPath = "" }], "Art/m/flat-normal.dds"));
         GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds");
         Assert.Contains(r.Files, f => f.Key == "Art/m/a_dxt1.dds" && DdsTextureConverter.Validate(f.Value.DdsBytes, f.Value.HeaderBytes).DxgiFormat == 71u);
+
+        GlbTextureSet noData = GlbTextureWriter.BuildMaterialTextures(scene with { Images = [new GlbImage("image/png", null!)] }, [b], "Art/m/flat-normal.dds");
+        Assert.Contains("Art/m/a_dxt1.dds", noData.Missing);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_PixelBudget_ChargesTheDecodersWorkingSet()
+    {
+        // A 4096x4096 RGBA 16-bit PNG: 16.8M pixels, but the decoder may hold 2 x 134 MB of inflated rows (67M "pixels").
+        byte[] ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr, 4096);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4), 4096);
+        ihdr[8] = 16;
+        ihdr[9] = 6;
+        var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        foreach ((string type, byte[] payload) in new[] { ("IHDR", ihdr), ("IDAT", new byte[] { 0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01 }), ("IEND", []) })
+        {
+            byte[] len = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
+            png.Write(len);
+            png.Write(Encoding.ASCII.GetBytes(type));
+            png.Write(payload);
+            png.Write(new byte[4]);
+        }
+
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb()) with { Images = [new GlbImage("image/png", png.ToArray())] };
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0);
+
+        // Above the image's own pixels (x2 for 16 bit) but below the decoder's peak: refused before decoding.
+        var refused = Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: 40_000_000));
+        Assert.Contains("pixels in total", refused.Message, StringComparison.Ordinal);
+
+        // With room for the peak it decodes (and fails only because the data is missing).
+        var decoded = Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: 70_000_000));
+        Assert.Contains("could not be decoded", decoded.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0x7FFFFFF8u)]
+    [InlineData(0xFFFFFFF0u)]
+    public void PureImageCodec_ChunkLengthPastEnd_ThrowsInvalidData(uint length)
+    {
+        byte[] png = PureImageCodec.EncodePng(RgbaImage.CreateSolid(1, 1, 1, 2, 3, 255));
+        BinaryPrimitives.WriteUInt32BigEndian(png.AsSpan(33), length); // the chunk right after the IHDR
+
+        var ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(png));
+
+        Assert.Contains("Truncated PNG chunk", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GlbToPoeMeshConverter_MaterialNamedFlatWithItsOwnNormal_IsRefused()
+    {
+        // The pet converter keeps the "_flat_normal" name, so a material "flat" with a normal map would collide with it.
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("flat", null, null));
+
+        var ex = Assert.Throws<InvalidDataException>(() => GlbToPoeMeshConverter.Convert(scene, new PoePetMeshOptions()));
+
+        Assert.Contains("rename the material", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConvertGlbSmd_WithoutTextures_NamesTheExpectedFlatNormal()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "rig.glb");
+            File.WriteAllBytes(glbPath, Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false));
+            var err = new StringWriter();
+            Console.SetError(err);
+
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", Path.Combine(tempDir, "out"), "--name", "rig"]));
+
+            Assert.Contains("NOTE: the .mat files name the shared flat normal", err.ToString(), StringComparison.Ordinal);
+            Assert.Contains("rig_flat-normal.dds", err.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     [Fact]

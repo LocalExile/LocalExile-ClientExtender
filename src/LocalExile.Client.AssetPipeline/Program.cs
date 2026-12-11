@@ -1115,6 +1115,13 @@ public static class Program
 
         if (textures is null)
         {
+            // Without --textures nothing writes the shared flat normal; say which file the .mat files expect.
+            if (flatNormalPath is not null && !File.Exists(ResolveVirtualPath(outDir, flatNormalPath)))
+            {
+                Console.Error.WriteLine(
+                    $"NOTE: the .mat files name the shared flat normal '{flatNormalPath}'; add it to the mod (or run with --textures).");
+            }
+
             return;
         }
 
