@@ -35,6 +35,7 @@ public static class Program
                 "convert-glb-fmt" => RunConvertGlbFmt(opts),
                 "convert-glb-smd" => RunConvertGlbSmd(opts),
                 "export-glb" => RunExportGlb(opts),
+                "copy-clip" => RunCopyClip(opts),
                 "roundtrip-check" => RunRoundtripCheck(opts),
                 "inspect-mesh" => RunInspectMesh(opts),
                 "convert-audio" => RunConvertAudio(opts),
@@ -609,6 +610,40 @@ public static class Program
         return 0;
     }
 
+    private static int RunCopyClip(Dictionary<string, string> opts)
+    {
+        string astPath = RequireOption(opts, "--ast");
+        string amdPath = RequireOption(opts, "--amd");
+        string source = RequireOption(opts, "--from");
+        string name = RequireOption(opts, "--name");
+        string contact = RequireOption(opts, "--contact");
+        string outDir = RequireOption(opts, "--out");
+        if (!double.TryParse(contact, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out double fraction))
+        {
+            throw new ArgumentException($"--contact must be a fraction of the clip such as 0.85, got '{contact}'.");
+        }
+
+        AstSkeleton skeleton = ReadAst(File.ReadAllBytes(astPath), opts);
+        AmdDocument amd = PoeAmdFile.Read(File.ReadAllBytes(amdPath));
+        ClipCopyResult result = PoeClipCopy.CopyWithContact(skeleton, amd, source, name, fraction);
+
+        Directory.CreateDirectory(outDir);
+        string outAst = Path.Combine(outDir, Path.GetFileName(astPath));
+        string outAmd = Path.Combine(outDir, Path.GetFileName(amdPath));
+        if (string.Equals(Path.GetFullPath(outAst), Path.GetFullPath(astPath), StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Path.GetFullPath(outAmd), Path.GetFullPath(amdPath), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("--out must not be the folder of the input files (they would be overwritten).");
+        }
+
+        File.WriteAllBytes(outAst, PoeAstWriter.WriteV7(result.Skeleton));
+        File.WriteAllBytes(outAmd, PoeAmdFile.Write(result.Amd));
+        Console.WriteLine(
+            $"Copied '{source}' to '{name}': index {result.Index}, length {result.LengthMs} ms, contact {result.ContactMs} ms " +
+            $"-> '{outAst}', '{outAmd}' (version 7 .ast).");
+        return 0;
+    }
+
     private static int RunRoundtripCheck(Dictionary<string, string> opts)
     {
         string corpus = RequireOption(opts, "--corpus");
@@ -1063,6 +1098,7 @@ public static class Program
         Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao]");
         Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao]");
         Console.WriteLine("  export-glb         --in <file.fmt|file.smd|file.sm> --out <file.glb> [--ast <rig.ast>] [--sm <file.sm>] [--root <folder containing Art>] [--lod <n>] [--ooz <ooz_worker.mjs>]");
+        Console.WriteLine("  copy-clip          --ast <rig.ast> --amd <rig.amd> --from <clip> --name <new clip> --contact <fraction> --out <outDir> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|rgba8]");
