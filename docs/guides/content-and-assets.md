@@ -284,7 +284,7 @@ audio.SetChannelPosition(spatial, newX, newY, newZ, maxDistance: 900f);
 int sfx = audio.PlayEvent("event:/UI/ButtonClick", volume: 1.0f);
 ```
 
-Mod `.ogg` sounds follow the game's volume: their volume is multiplied by the game's sound-effect slider times its master slider (`vca:/SoundEffect`), so a player who turns sound effects down or off turns mod sounds down too. They do not follow the music or ambient sliders, the game's mute-in-background option or its output device (they play on the default device). `PlayEvent` plays a game event through the game's own audio, which already follows the sliders.
+Mod `.ogg` sounds follow the game's volume: their volume is multiplied by the game's sound-effect slider times its master slider (`vca:/SoundEffect` × `vca:/Master`), so a player who turns sound effects down or off turns mod sounds down too. They do not follow the music or ambient sliders, the game's mute-in-background option or its output device (they play on the default device). `PlayEvent` plays a game event through the game's own audio, which already follows the sliders.
 
 ---
 

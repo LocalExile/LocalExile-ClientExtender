@@ -160,7 +160,9 @@ struct MsvcWString {
     uint64_t cap;
 };
 
-// The game's sound-effect slider; its final volume already includes the master slider.
+// FMOD can report a final gain of 1 while a bus is idle, even when master is muted.
+// Read the two slider values directly, independent of whether a stock sound is playing.
+constexpr char kGameMasterVca[] = "vca:/Master";
 constexpr char kGameSfxVca[] = "vca:/SoundEffect";
 constexpr char kStudioUpdateExport[] = "?update@System@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ";
 using StudioUpdateFn = int32_t(NM_CALL*)(void* self);
@@ -178,6 +180,7 @@ std::atomic<bool>   g_studio_api_looked_up{false};  // done once fmodstudio.dll 
 // The VCA handle for the Studio system the game updates on this thread.
 thread_local void*  t_vca_studio = nullptr;
 thread_local void*  t_vca = nullptr;
+thread_local void*  t_master_vca = nullptr;
 
 // Same as store_slot in virtual_focus.cpp.
 bool store_import_slot(void** slot, void* value) {
@@ -216,10 +219,12 @@ void publish_game_sfx_volume(void* studio_system) {
     if (studio_system != t_vca_studio) {
         t_vca_studio = studio_system;
         t_vca = nullptr;
+        t_master_vca = nullptr;
     }
-    float volume = 0.0f;
-    if (LiveAudioManager::read_vca_final_volume(studio_system, kGameSfxVca, &t_vca, get_vca, get_volume, &volume)) {
-        g_game_sfx_volume.store(volume, std::memory_order_release);
+    float volume = 0.0f, master = 0.0f;
+    if (LiveAudioManager::read_vca_slider(studio_system, kGameSfxVca, &t_vca, get_vca, get_volume, &volume) &&
+        LiveAudioManager::read_vca_slider(studio_system, kGameMasterVca, &t_master_vca, get_vca, get_volume, &master)) {
+        g_game_sfx_volume.store(volume * master, std::memory_order_release);
     }
 }
 
@@ -386,7 +391,7 @@ float LiveAudioManager::game_sfx_volume() noexcept {
 #endif
 }
 
-bool LiveAudioManager::read_vca_final_volume(void* studio_system, const char* path, void** cached_vca,
+bool LiveAudioManager::read_vca_slider(void* studio_system, const char* path, void** cached_vca,
                                              StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume,
                                              float* out) noexcept {
     if (!studio_system || !path || !cached_vca || !get_vca || !get_volume || !out) return false;
@@ -398,8 +403,8 @@ bool LiveAudioManager::read_vca_final_volume(void* studio_system, const char* pa
         }
         float volume = 1.0f;
         float final_volume = 1.0f;
-        if (get_volume(*cached_vca, &volume, &final_volume) == 0 && std::isfinite(final_volume)) {
-            *out = clamp_volume(final_volume);
+        if (get_volume(*cached_vca, &volume, &final_volume) == 0 && std::isfinite(volume)) {
+            *out = clamp_volume(volume);
             return true;
         }
         *cached_vca = nullptr; // a stale handle (banks reloaded): look it up once more
@@ -437,6 +442,7 @@ void LiveAudioManager::reset_game_studio_capture_for_tests() noexcept {
     g_studio_api_looked_up.store(false, std::memory_order_release);
     t_vca_studio = nullptr;
     t_vca = nullptr;
+    t_master_vca = nullptr;
 #endif
     set_studio_api_for_tests(nullptr, nullptr);
 }

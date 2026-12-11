@@ -8167,6 +8167,8 @@ float g_volume = 1.0f;
 float g_final = 1.0f;
 int32_t g_volume_rc = 0;
 int g_vca = 0;
+int g_master_vca = 0;
+float g_master = 1.0f;
 int g_lookups = 0;
 void* g_update_self = nullptr;
 int32_t g_update_rc = 0;
@@ -8175,11 +8177,19 @@ void** g_thunk_slot = nullptr;
 
 int32_t NM_CALL fake_get_vca(void* /*system*/, const char* path, void** out_vca) {
     ++g_lookups;
+    if (std::strcmp(path, "vca:/Master") == 0) {
+        *out_vca = &g_master_vca;
+        return 0;
+    }
     if (std::strcmp(path, "vca:/SoundEffect") != 0) return 74;
     *out_vca = &g_vca;
     return 0;
 }
 int32_t NM_CALL fake_vca_get_volume(void* vca, float* out_volume, float* out_final) {
+    if (vca == &g_master_vca) {
+        *out_volume = *out_final = g_master;
+        return 0;
+    }
     if (vca != &g_vca) return 30;
     *out_volume = g_volume;
     *out_final = g_final;
@@ -8205,20 +8215,20 @@ int32_t NM_CALL fake_thunk(void* self) {
 } // namespace audio_volume_test
 
 // Mod sounds follow the game's sound-effect volume: the exe's delay-load import of Studio::System::update is
-// wrapped, and after each update the wrapper reads the VCA's final volume on the game's thread.
+// wrapped, and after each update the wrapper reads both sliders on the game's thread.
 int test_audio_follows_game_volume() {
     using nativemods::LiveAudioManager;
     namespace t = audio_volume_test;
     auto read = [](void* studio, const char* path, void** cache, float* out) {
-        return LiveAudioManager::read_vca_final_volume(studio, path, cache, t::fake_get_vca, t::fake_vca_get_volume, out);
+        return LiveAudioManager::read_vca_slider(studio, path, cache, t::fake_get_vca, t::fake_vca_get_volume, out);
     };
     int studio = 0;
     void* cache = nullptr;
     float v = -1.0f;
 
-    t::g_final = 0.07f;
+    t::g_volume = 0.07f;
     CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 0.07f && cache == &t::g_vca && t::g_lookups == 1);
-    t::g_final = 0.5f;
+    t::g_volume = 0.5f;
     CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 0.5f && t::g_lookups == 1); // cached VCA
     int stale = 0;
     cache = &stale; // a handle that no longer works is looked up again
@@ -8229,15 +8239,15 @@ int test_audio_follows_game_volume() {
     CHECK(!read(nullptr, "vca:/SoundEffect", &cache, &v));
     CHECK(!read(&studio, "vca:/SoundEffect", nullptr, &v));
     CHECK(!read(&studio, "vca:/SoundEffect", &cache, nullptr));
-    CHECK(!LiveAudioManager::read_vca_final_volume(&studio, "vca:/SoundEffect", &cache, nullptr, t::fake_vca_get_volume, &v));
+    CHECK(!LiveAudioManager::read_vca_slider(&studio, "vca:/SoundEffect", &cache, nullptr, t::fake_vca_get_volume, &v));
     t::g_volume_rc = 30;
     CHECK(!read(&studio, "vca:/SoundEffect", &cache, &v) && v == -1.0f);
     t::g_volume_rc = 0;
-    t::g_final = std::nanf("");
+    t::g_volume = std::nanf("");
     CHECK(!read(&studio, "vca:/SoundEffect", &cache, &v) && v == -1.0f);
-    t::g_final = 1.5f;
+    t::g_volume = 1.5f;
     CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 1.0f);
-    t::g_final = -0.2f;
+    t::g_volume = -0.2f;
     CHECK(read(&studio, "vca:/SoundEffect", &cache, &v) && v == 0.0f);
 
     CHECK(!LiveAudioManager::game_volume_changed(std::nanf(""), 1.0f)); // never read: keep full volume
@@ -8339,16 +8349,26 @@ int test_audio_follows_game_volume() {
     // The game calls through the slot: the wrapper forwards, then reads the volume on the game's thread.
     auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
     int game_studio = 0;
-    t::g_final = 0.07f;
+    t::g_volume = 0.07f;
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_update_self == &game_studio);
     CHECK(LiveAudioManager::game_studio_system() == &game_studio);
     CHECK(LiveAudioManager::game_sfx_volume() == 0.07f);
-    t::g_final = 0.5f;
+    t::g_volume = 0.5f;
     t::g_update_rc = 7; // a failed update: nothing read
     CHECK(update(&game_studio) == 7);
     CHECK(LiveAudioManager::game_sfx_volume() == 0.07f);
     t::g_update_rc = 0;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    // The final gain may be stale while the sound-effect bus has no active voices.
+    t::g_final = 1.0f;
+    t::g_master = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_master = 0.25f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.125f);
+    t::g_master = std::nanf("");
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.125f);
+    t::g_master = 1.0f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_volume_rc = 30; // a failed read keeps the last value
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);

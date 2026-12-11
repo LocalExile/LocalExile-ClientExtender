@@ -89,14 +89,14 @@ public:
     // Same; a slot value inside [loader_begin, loader_end) is taken for the delay-load thunk (default: the exe image).
     static bool  capture_game_studio_system(void* exe_module, uintptr_t loader_begin, uintptr_t loader_end) noexcept;
     static void* game_studio_system() noexcept;
-    // The game's sound-effect final volume read after its latest update, or NaN before the first successful read.
+    // The game's combined sound-effect and master volume read after its latest update, or NaN before the first successful read.
     static float game_sfx_volume() noexcept;
 
     using StudioGetVcaFn       = int32_t(NM_CALL*)(void* studio_system, const char* path, void** out_vca);
     using StudioVcaGetVolumeFn = int32_t(NM_CALL*)(void* vca, float* out_volume, float* out_final_volume);
-    // Final volume (0..1) of the game's VCA at path into *out. *cached_vca keeps the VCA between calls and is looked
+    // Slider value (0..1) of the game's VCA at path into *out. *cached_vca keeps the VCA between calls and is looked
     // up again when reading through it fails. False, *out untouched, when it cannot be read.
-    static bool read_vca_final_volume(void* studio_system, const char* path, void** cached_vca,
+    static bool read_vca_slider(void* studio_system, const char* path, void** cached_vca,
                                       StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume, float* out) noexcept;
     // Whether LECE's master volume should change to the published game volume (NaN = never read: keep it).
     static bool game_volume_changed(float published, float applied) noexcept;
