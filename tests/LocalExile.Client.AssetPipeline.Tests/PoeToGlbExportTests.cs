@@ -407,12 +407,12 @@ public sealed class PoeToGlbExportTests(ITestOutputHelper output)
     [Fact]
     public void RoundTrip_UnsupportedVersion_IsSkippedWithReason()
     {
-        string dir = WriteTemp([1, 0, 0, 0], []);
+        string dir = WriteTemp([2, 0, 0, 0], []);
         try
         {
             PoeGlbRoundTripReport report = PoeGlbRoundTrip.CheckFile(Path.Combine(dir, "rig_test.smd"));
             Assert.Equal("SKIP", report.Status);
-            Assert.Contains("SMD v1", report.Detail, StringComparison.Ordinal);
+            Assert.Contains("SMD v2", report.Detail, StringComparison.Ordinal);
         }
         finally
         {
@@ -617,7 +617,7 @@ public sealed class PoeToGlbExportTests(ITestOutputHelper output)
             // 3. All-skip corpus -> CLI exit 1.
             string skipDir = Path.Combine(root, "skip");
             Directory.CreateDirectory(skipDir);
-            File.WriteAllBytes(Path.Combine(skipDir, "old.smd"), [1, 0, 0, 0]);
+            File.WriteAllBytes(Path.Combine(skipDir, "old.smd"), [2, 0, 0, 0]);
             Assert.Equal("SKIP", Assert.Single(PoeGlbRoundTrip.CheckCorpus(skipDir)).Status);
             Assert.Equal(1, LocalExile.Client.AssetPipeline.Program.Main(["roundtrip-check", "--corpus", skipDir]));
 
