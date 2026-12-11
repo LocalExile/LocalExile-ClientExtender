@@ -1033,6 +1033,18 @@ public sealed partial class SimulatedNativeBridge
         lock (_gate) { return _simGroundEffects.TryGetValue(entityId, out GroundEffectInfo? g) ? g : null; }
     }
 
+    /// <summary>Registered simulated packet observers and entity lifecycle callbacks (tests check for leaks).</summary>
+    internal (int PacketObservers, int EntityLifecycleCallbacks) SimSubscriptionCounts
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return (_simPacketObservers.Count, _simEntityLifecycleCallbacks.Count);
+            }
+        }
+    }
+
     /// <inheritdoc/>
     public IDisposable RegisterPacketObserver(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback)
     {
