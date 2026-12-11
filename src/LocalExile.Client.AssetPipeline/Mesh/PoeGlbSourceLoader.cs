@@ -63,6 +63,7 @@ public static class PoeGlbSourceLoader
                     PoeSmdMesh smd = PoeSmdWriter.Read(File.ReadAllBytes(inputPath), lod);
                     lodCount = smd.LodCount;
                     IReadOnlyList<string?> materials = [];
+                    smPath ??= FindSiblingSm(inputPath, root, notices);
                     if (smPath is not null)
                     {
                         SmInfo smInfo = ReadSm(File.ReadAllBytes(smPath));
@@ -74,11 +75,6 @@ public static class PoeGlbSourceLoader
 
                         materials = AssignMaterials(smInfo, smd.Shapes.Count, notices);
                     }
-                    else
-                    {
-                        notices.Add("No .sm given (--sm): materials have no PoE path and no texture.");
-                    }
-
                     mesh = PoeGlbMeshInput.FromSmd(smd, materials);
                     break;
                 }
@@ -140,6 +136,70 @@ public static class PoeGlbSourceLoader
         }
 
         return Path.GetDirectoryName(full) ?? ".";
+    }
+
+    // Stock .smd files sit next to the .sm that names them and lists their materials; without it the export has no textures.
+    private static string? FindSiblingSm(string smdPath, string root, List<string> notices)
+    {
+        string smdFull = Path.GetFullPath(smdPath);
+        string smdName = Path.GetFileName(smdFull);
+        var owners = new List<string>();
+        foreach (string f in Directory.EnumerateFiles(Path.GetDirectoryName(smdFull)!, "*.sm", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 }).Order(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(Path.GetExtension(f), ".sm", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string? named;
+            try
+            {
+                named = ReadSm(File.ReadAllBytes(f)).SmdPath;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // A broken .sm that is not this mesh's must not stop the export.
+                notices.Add($"Skipped '{Path.GetFileName(f)}' while looking for the .smd's .sm: {ex.Message}");
+                continue;
+            }
+
+            if (named is null || !string.Equals(VirtualFileName(named), smdName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // Same file name is not enough when the virtual path resolves (generic names like rig.smd repeat across folders).
+            string? resolved;
+            try
+            {
+                resolved = Path.GetFullPath(ResolveVirtual(root, named, f));
+            }
+            catch (FileNotFoundException)
+            {
+                resolved = null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                notices.Add($"Skipped '{Path.GetFileName(f)}' while looking for the .smd's .sm: {ex.Message}");
+                continue;
+            }
+
+            if (resolved is null || string.Equals(resolved, smdFull, StringComparison.OrdinalIgnoreCase))
+            {
+                owners.Add(f);
+            }
+        }
+
+        if (owners.Count == 1)
+        {
+            notices.Add($"Using materials from '{Path.GetFileName(owners[0])}' next to the .smd (override with --sm).");
+            return owners[0];
+        }
+
+        notices.Add(owners.Count == 0
+            ? "No .sm given (--sm) and none next to the .smd names it: materials have no PoE path and no texture."
+            : $"No .sm given (--sm) and {owners.Count} next to the .smd name it ({string.Join(", ", owners.Select(Path.GetFileName))}): pick one with --sm or pass it as --in; materials have no texture.");
+        return null;
     }
 
     public sealed record SmInfo(string? SmdPath, IReadOnlyList<(string Path, int ShapeCount)> Materials);
@@ -239,7 +299,7 @@ public static class PoeGlbSourceLoader
 
             return (PureImageCodec.EncodePng(image), hasAlpha);
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or NotSupportedException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or NotSupportedException or ArgumentException)
         {
             notices.Add($"Material '{matPath}': colour texture not exported ({ex.Message}).");
             return null;

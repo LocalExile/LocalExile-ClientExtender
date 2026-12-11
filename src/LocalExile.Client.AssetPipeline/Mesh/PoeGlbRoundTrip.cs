@@ -141,6 +141,11 @@ public static class PoeGlbRoundTrip
             warnings.Add("no sibling rig.ast: weights, bones and clips not checked (mesh only)");
         }
 
+        // Material sourcing problems (no/ambiguous/broken .sm, unreadable texture) mean the file was checked without them.
+        warnings.AddRange(source.Notices.Where(n => n.StartsWith("No .sm given", StringComparison.Ordinal)
+            || n.StartsWith("Skipped '", StringComparison.Ordinal)
+            || n.StartsWith("Material '", StringComparison.Ordinal)));
+
         (PoeGlbMeshInput back, AstSkeleton? backSkel, _, _, GlbScene scene) = ExportAndImport(stock, stockSkel, source.BaseColorPngByMaterial, source.AlphaMaskMaterials);
 
         float posErr = 0f, uvErr = 0f, nrmErr = 0f, wErr = 0f, bindErr = 0f, keyErr = 0f, rotErr = 0f;

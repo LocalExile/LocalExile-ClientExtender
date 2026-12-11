@@ -369,6 +369,51 @@ public sealed class PoeToGlbExportTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Load_BareSmd_UsesTheSiblingSmThatNamesIt_AndExportWiresTheTexture()
+    {
+        (byte[] smd, _) = BuildSkinnedQuad();
+        string root = Path.Combine(Path.GetTempPath(), "lece-export-glb-" + Guid.NewGuid().ToString("N"));
+        string art = Path.Combine(root, "Art", "Test");
+        Directory.CreateDirectory(art);
+        try
+        {
+            byte[] pixels = [200, 50, 20, 255, 200, 50, 20, 255, 200, 50, 20, 255, 200, 50, 20, 255];
+            File.WriteAllBytes(Path.Combine(art, "c.dds"), DdsTextureConverter.ConvertFromRgba(new RgbaImage(2, 2, pixels), PoeDdsFormat.Rgba8, generateMipmaps: false).DdsBytes);
+            // UTF-16 with BOM and the stock AlbedoTransparency_TEX name, as in stock monster .mat files.
+            File.WriteAllBytes(Path.Combine(art, "c.mat"), System.Text.Encoding.Unicode.GetPreamble().Concat(System.Text.Encoding.Unicode.GetBytes(
+                "{\"version\":4,\"graphinstances\":[{\"custom_parameters\":[{\"name\":\"AlbedoTransparency_TEX\",\"parameters\":[{\"path\":\"Art/Test/c.dds\"}]}]}]}")).ToArray());
+            File.WriteAllBytes(Path.Combine(art, "rig.smd"), smd);
+            File.WriteAllText(Path.Combine(art, "other.sm"), "version 7\nSkinnedMeshData \"Art/Test/other.smd\"\nMaterials 1\n\t\"Art/Test/x.mat\" 2\n");
+            File.WriteAllText(Path.Combine(art, "Rig.sm"), "version 7\nSkinnedMeshData \"Art/Test/RIG.smd\"\nMaterials 1\n\t\"Art/Test/c.mat\" 2\n");
+            // Not owners: a broken .sm (skipped with a notice) and one naming a same-named .smd in another folder.
+            File.WriteAllText(Path.Combine(art, "bad.sm"), "version 7\nSkinnedMeshData \"Art/Test/rig.smd\"\nMaterials 3\n\t\"x\" 1\n");
+            Directory.CreateDirectory(Path.Combine(root, "Art", "Other"));
+            File.WriteAllBytes(Path.Combine(root, "Art", "Other", "rig.smd"), smd);
+            File.WriteAllText(Path.Combine(art, "elsewhere.sm"), "version 7\nSkinnedMeshData \"Art/Other/rig.smd\"\nMaterials 1\n\t\"Art/Test/c.mat\" 2\n");
+
+            PoeGlbSource source = PoeGlbSourceLoader.Load(Path.Combine(art, "rig.smd"));
+            Assert.Contains(source.Notices, n => n.Contains("'Rig.sm'", StringComparison.Ordinal));
+            Assert.Contains(source.Notices, n => n.StartsWith("Skipped 'bad.sm'", StringComparison.Ordinal));
+            Assert.Single(source.BaseColorPngByMaterial);
+
+            JsonNode glb = GlbJson(PoeToGlbExporter.Export(source.Mesh, source.Skeleton, source.BaseColorPngByMaterial, source.AlphaMaskMaterials).Glb);
+            Assert.Single(glb["meshes"]!.AsArray());
+            Assert.Single(glb["images"]!.AsArray());
+            Assert.All(glb["materials"]!.AsArray(), m => Assert.Equal(0, (int)m!["pbrMetallicRoughness"]!["baseColorTexture"]!["index"]!));
+
+            // Two .sm files naming the same .smd: no guess, the user is told to pick one.
+            File.WriteAllText(Path.Combine(art, "variant.sm"), "version 7\nSkinnedMeshData \"Art/Test/rig.smd\"\nMaterials 1\n\t\"Art/Test/c.mat\" 2\n");
+            PoeGlbSource ambiguous = PoeGlbSourceLoader.Load(Path.Combine(art, "rig.smd"));
+            Assert.Empty(ambiguous.BaseColorPngByMaterial);
+            Assert.Contains(ambiguous.Notices, n => n.Contains("Rig.sm, variant.sm", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Load_LightAnimationTrack_ThrowsNotSupported()
     {
         (byte[] smd, _) = BuildSkinnedQuad();
@@ -631,7 +676,8 @@ public sealed class PoeToGlbExportTests(ITestOutputHelper output)
             Assert.True(passReport.Status == "PASS", passReport.Detail);
             Assert.Equal(2, passReport.Bones);
             Assert.Equal(1, passReport.Clips);
-            Assert.Equal(string.Empty, passReport.Warnings);
+            // No .sm in the folder: checked without materials, and the report says so.
+            Assert.StartsWith("No .sm given", passReport.Warnings, StringComparison.Ordinal);
             Assert.Equal(0, LocalExile.Client.AssetPipeline.Program.Main(["roundtrip-check", "--corpus", passDir]));
 
             // 5. Failing corpus (valid v3 magic byte, truncated body) -> CLI exit 1.
