@@ -28,6 +28,11 @@ public sealed class OverlayControlServer : IDisposable
     private const int MinExplicitTokenLength = 32;
     private const int ChatLogCapacity = 500;
     private const int ChatLineMaxChars = 4096;
+    private const int EntitiesDefaultLimit = 256;
+    private const int EntitiesMaxLimit = 4096;
+
+    // The native world query keeps at most 127 bytes of the prefix (NmWorldEntityQuery.MetadataPrefix is 128 with the NUL).
+    private const int EntitiesPrefixMaxBytes = 127;
 
     private readonly ClientHostRuntime _runtime;
     private readonly Action<string, string, string> _log;
@@ -335,7 +340,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/state" => (200, "OK", await OnGameThreadAsync(BuildStateJson, ct).ConfigureAwait(false)),
                 "/item" => await HandleItemGetAsync(query, ct).ConfigureAwait(false),
                 "/stats" => (200, "OK", await OnGameThreadAsync(BuildStatsJson, ct).ConfigureAwait(false)),
-                "/entities" => (200, "OK", await OnGameThreadAsync(BuildEntitiesJson, ct).ConfigureAwait(false)),
+                "/entities" => await HandleEntitiesGetAsync(query, ct).ConfigureAwait(false),
                 "/panels" => (200, "OK", await OnGameThreadAsync(BuildPanelsJson, ct).ConfigureAwait(false)),
                 "/hover" => (200, "OK", await OnGameThreadAsync(BuildHoverJson, ct).ConfigureAwait(false)),
                 "/inventory" => await HandleInventoryGetAsync(query, ct).ConfigureAwait(false),
@@ -660,9 +665,24 @@ public sealed class OverlayControlServer : IDisposable
         });
     }
 
-    private string BuildEntitiesJson()
+    private async Task<(int Status, string Reason, string Body)> HandleEntitiesGetAsync(string query, CancellationToken ct)
     {
-        IReadOnlyList<WorldEntitySnapshot> entities = _runtime.World.GetEntities(new WorldEntityQuery(MaxResults: 256));
+        string? prefix = GetQueryString(query, "prefix");
+        if (prefix is not null &&
+            (prefix.Length == 0 || prefix.Contains('\0') || Encoding.UTF8.GetByteCount(prefix) > EntitiesPrefixMaxBytes))
+        {
+            return (400, "Bad Request", """{"error":"invalid_prefix"}""");
+        }
+
+        // Parsed as long so a huge limit still means "as many as allowed" instead of falling back to the default.
+        int limit = (int)Math.Clamp(ParseLongQuery(query, "limit", EntitiesDefaultLimit), 1, EntitiesMaxLimit);
+        var worldQuery = new WorldEntityQuery(MetadataPrefix: prefix, MaxResults: limit);
+        return (200, "OK", await OnGameThreadAsync(() => BuildEntitiesJson(worldQuery), ct).ConfigureAwait(false));
+    }
+
+    private string BuildEntitiesJson(WorldEntityQuery worldQuery)
+    {
+        IReadOnlyList<WorldEntitySnapshot> entities = _runtime.World.GetEntities(worldQuery);
         return WriteJson(w =>
         {
             w.WriteStartObject();
