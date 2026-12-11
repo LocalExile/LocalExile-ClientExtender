@@ -26,7 +26,8 @@ public static class GlbTextureWriter
     public static readonly int MaxImageDimension = 8192;
 
     /// <summary>Default budget for <see cref="BuildMaterialTextures"/>: the pixels of every decoded image, resized and
-    /// packed map and converted texture of one call together (about 4 bytes of memory each).</summary>
+    /// packed map and converted texture of one call together (about 4 bytes of memory each; a converted texture is
+    /// charged 8/3 per pixel for its mip chain and encoded output).</summary>
     public static readonly long DefaultMaxTotalPixels = 4L * 8192 * 8192;
 
     /// <param name="scene">The parsed GLB the bundle was converted from.</param>
@@ -93,7 +94,8 @@ public static class GlbTextureWriter
                 return;
             }
 
-            Spend((long)image.Width * image.Height, $"Converting '{path}' ({image.Width}x{image.Height})");
+            // The mip chain (x4/3) and the encoded output (up to another x4/3) live alongside the image.
+            Spend((long)image.Width * image.Height * 8 / 3, $"Converting '{path}' ({image.Width}x{image.Height})");
             files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format)));
             built.Add(path);
             missing.RemoveAll(m => string.Equals(m, path, StringComparison.OrdinalIgnoreCase));
@@ -158,6 +160,14 @@ public static class GlbTextureWriter
         // PackNormalRoughnessAo resizes every smaller map to max width x max height, then builds the packed map.
         long w = Math.Max(n?.Width ?? 0, Math.Max(mr?.Width ?? 0, ao?.Width ?? 0));
         long h = Math.Max(n?.Height ?? 0, Math.Max(mr?.Height ?? 0, ao?.Height ?? 0));
+        // Maps of very different shapes (8192x1 with 1x8192) would blow a few bytes up to the max width x max height.
+        long largest = new[] { n, mr, ao }.Max(m => m is null ? 0L : (long)m.Width * m.Height);
+        if (w * h > 2 * largest)
+        {
+            throw new InvalidDataException(
+                $"Packing the normal of material '{b.MaterialPath}': its normal, metallic-roughness and occlusion images differ too much in shape ({w}x{h} would be needed); give them the same aspect ratio.");
+        }
+
         long resized = new[] { n, mr, ao }.Count(m => m is not null && (m.Width != w || m.Height != h));
         spend((resized + 1) * w * h, $"Packing the normal of material '{b.MaterialPath}' ({w}x{h})");
 
@@ -190,7 +200,7 @@ public static class GlbTextureWriter
             throw new InvalidDataException($"GLB image #{idx}: its bytes do not match the declared type '{mime}'.");
         }
 
-        (int width, int height) = ReadPngSize(data)
+        (int width, int height, int bitDepth) = ReadPngSize(data)
             ?? throw new InvalidDataException($"GLB image #{idx} ({mime}) could not be decoded: no readable size in its header.");
         if (width > MaxImageDimension || height > MaxImageDimension)
         {
@@ -199,7 +209,7 @@ public static class GlbTextureWriter
         }
 
         // The decoder holds the inflated rows too; a 16-bit PNG's rows are twice an 8-bit one's.
-        spend((long)width * height * (data[24] == 16 ? 2 : 1), $"GLB image #{idx} ({width}x{height})");
+        spend((long)width * height * (bitDepth == 16 ? 2 : 1), $"GLB image #{idx} ({width}x{height})");
         try
         {
             // The decoder refuses a PNG whose IHDR is not the first and only chunk of its kind, so the size checked above
@@ -212,13 +222,14 @@ public static class GlbTextureWriter
         }
     }
 
-    /// <summary>Width and height from a PNG's IHDR (the first chunk), without decoding.</summary>
-    internal static (int Width, int Height)? ReadPngSize(ReadOnlySpan<byte> d) =>
-        d.Length >= 24 && d.Slice(12, 4).SequenceEqual("IHDR"u8)
-            ? Positive(BinaryPrimitives.ReadInt32BigEndian(d.Slice(16, 4)), BinaryPrimitives.ReadInt32BigEndian(d.Slice(20, 4)))
+    /// <summary>Width, height and bit depth from a PNG's IHDR (the first chunk), without decoding.</summary>
+    /// <remarks>Needs the whole IHDR chunk with its CRC (33 bytes), the same minimum the decoder enforces.</remarks>
+    internal static (int Width, int Height, int BitDepth)? ReadPngSize(ReadOnlySpan<byte> d) =>
+        d.Length >= 33 && d.Slice(12, 4).SequenceEqual("IHDR"u8)
+            ? Positive(BinaryPrimitives.ReadInt32BigEndian(d.Slice(16, 4)), BinaryPrimitives.ReadInt32BigEndian(d.Slice(20, 4)), d[24])
             : null;
 
-    private static (int, int)? Positive(int w, int h) => w > 0 && h > 0 ? (w, h) : null;
+    private static (int, int, int)? Positive(int w, int h, int depth) => w > 0 && h > 0 ? (w, h, depth) : null;
 
     // The MIME type comes from the GLB; keep control characters out of console lines.
     private static string Printable(string? s) =>

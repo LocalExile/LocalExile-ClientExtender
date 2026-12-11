@@ -934,6 +934,8 @@ public sealed class Lece160AssetPipelineTests
             { 0, null, huge, "too large" },
             { 0, null, liar, "too large" },
             { 0, null, PngWithSecondIhdr(46000, 64), "first and only header chunk" },
+            // Signature + IHDR length/type + 1x1, cut before the bit depth.
+            { 0, null, liar[..24], "no readable size" },
         };
     }
 
@@ -1264,8 +1266,8 @@ public sealed class Lece160AssetPipelineTests
         byte[] large = PureImageCodec.EncodePng(RgbaImage.CreateSolid(64, 64, 255, 255, 255, 255));
         GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("pbr_mat", [small, large, null, null, null], null));
         PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/a_normal.dds", normalImage: 0) with { OcclusionImageIndex = 1 };
-        // Decode 16 + 4096, pack: one resized input + the packed map (2 x 4096), converted output 4096.
-        const long need = 16 + 4096 + (2 * 4096) + 4096;
+        // Decode 16 + 4096, pack: one resized input + the packed map (2 x 4096), converted output 4096 x 8/3.
+        const long need = 16 + 4096 + (2 * 4096) + (4096 * 8 / 3);
 
         Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: need - 1));
         Assert.Contains(GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: need).Files, f => f.Key == "Art/m/a_normal.dds");
@@ -1399,6 +1401,82 @@ public sealed class Lece160AssetPipelineTests
         {
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void WriteAllOrNothing_StagingManifest_MapsEachBackupToItsPath()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var writes = new ManifestSpy(tempDir, [(Path.Combine(tempDir, "Art", "a.dds"), [1]), (Path.Combine(tempDir, "b.dds"), [2])]);
+
+            Program.WriteAllOrNothing(tempDir, writes);
+
+            Assert.Equal([$"old-0\t{Path.Combine("Art", "a.dds")}", "old-1\tb.dds"], Assert.IsType<string[]>(writes.Manifest));
+            Assert.Empty(Directory.GetDirectories(tempDir, ".lece-staging-*"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    // Reads the staging manifest the moment the move phase asks for a target, as a killed run would leave it.
+    private sealed class ManifestSpy(string root, (string Full, byte[] Data)[] items) : IReadOnlyList<(string Full, byte[] Data)>
+    {
+        public string[]? Manifest { get; private set; }
+
+        public int Count => items.Length;
+
+        public (string Full, byte[] Data) this[int index]
+        {
+            get
+            {
+                string? m = Directory.GetDirectories(root, ".lece-staging-*")
+                    .Select(d => Path.Combine(d, Program.StageManifestName)).FirstOrDefault(File.Exists);
+                if (m is not null && Manifest is null)
+                {
+                    Manifest = File.ReadAllLines(m);
+                }
+
+                return items[index];
+            }
+        }
+
+        public IEnumerator<(string Full, byte[] Data)> GetEnumerator() => ((IEnumerable<(string Full, byte[] Data)>)items).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void GlbTextureWriter_PackOfVeryDifferentShapes_IsRefusedBeforeResizing()
+    {
+        byte[] wide = PureImageCodec.EncodePng(RgbaImage.CreateSolid(8192, 1, 128, 128, 255, 255));
+        byte[] tall = PureImageCodec.EncodePng(RgbaImage.CreateSolid(1, 8192, 255, 255, 255, 255));
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("pbr_mat", [wide, tall, null, null, null], null));
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/a_normal.dds", normalImage: 0) with { OcclusionImageIndex = 1 };
+
+        var ex = Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds"));
+
+        Assert.Contains("differ too much in shape", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(6, 1)]
+    [InlineData(2, 4)]
+    [InlineData(3, 16)]
+    [InlineData(4, 2)]
+    public void PureImageCodec_BitDepthNotAllowedForColorType_IsRejected(byte colorType, byte bitDepth)
+    {
+        byte[] png = PureImageCodec.EncodePng(RgbaImage.CreateSolid(1, 1, 1, 2, 3, 255));
+        png[24] = bitDepth;
+        png[25] = colorType;
+
+        var ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(png));
+
+        Assert.Contains("bit depth", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

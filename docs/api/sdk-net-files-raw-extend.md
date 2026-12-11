@@ -1689,11 +1689,11 @@ public interface INetChannel
 | `void Send<T>(T message, string? messageType = null)` | Serializes and sends a typed message record to the server half of the mod. |
 | `void SendRaw(ushort opcode, ReadOnlySpan<byte> payload)` | Sends a raw opcode packet payload to the server. |
 | `IDisposable On<T>(Action<T> handler, string? messageType = null)` | Subscribes to incoming typed messages from the server on this channel. |
-| `IDisposable OnRaw(ushort opcode, Action<ReadOnlyMemory<byte >> handler)` | Subscribes to incoming raw payloads for a specific opcode. |
+| `IDisposable OnRaw(ushort opcode, Action<ReadOnlyMemory<byte>> handler)` | Subscribes to incoming raw payloads for a specific opcode. |
 | `IDisposable OnGameThread<T>(Action<T> handler, string? messageType = null)` | Subscribes to incoming typed messages from the server and marshals every callback invocation onto the game thread via `IModScheduler` (SDK 1.6.0+). |
 | `Task<TResp> RequestAsync<TReq, TResp>(TReq request, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Sends a correlated typed RPC request and awaits the matching typed response (SDK 1.6.0+). |
 | `IDisposable OnRequest<TReq, TResp>(Func<TReq, TResp> handler, string? requestMessageType = null)` | Registers a correlated typed RPC request handler for requests sent via `RequestAsync<TReq,TResp>` (SDK 1.6.0+). |
-| `IDisposable OnRequestAsync<TReq, TResp>(Func<TReq, Task<TResp >> handler, string? requestMessageType = null)` | Registers an asynchronous correlated typed RPC request handler (SDK 1.6.0+). |
+| `IDisposable OnRequestAsync<TReq, TResp>(Func<TReq, Task<TResp>> handler, string? requestMessageType = null)` | Registers an asynchronous correlated typed RPC request handler (SDK 1.6.0+). |
 
 ---
 
@@ -3848,8 +3848,8 @@ public interface ITooltipService
 | Method | Summary |
 |---|---|
 | `(float X, float Y) CustomTooltipPosition` | Top-left corner of the custom tooltip overlay in UI units, after it was moved inside the screen. |
-| `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, int priority = 0)` | Registers a stock item tooltip augmenter invoked on the game thread whenever `ItemPopup::Rebuild` builds or rebuilds a hovered item tooltip (for all item rarities, including Normal items with no mod sections, currency-use updates, and Alt-held Advanced Mod Descriptions rebuilds). Returns: Disposable handle that unregisters the augmenter. |
-| `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection >> augmenter, TooltipAugmentMode mode, int priority = 0)` | Registers a stock item tooltip augmenter with an explicit default `TooltipAugmentMode` (`Append`, `Prepend`, or `Replace`) (SDK 1.6.0+). |
+| `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, int priority = 0)` | Registers a stock item tooltip augmenter invoked on the game thread whenever `ItemPopup::Rebuild` builds or rebuilds a hovered item tooltip (for all item rarities, including Normal items with no mod sections, currency-use updates, and Alt-held Advanced Mod Descriptions rebuilds). Returns: Disposable handle that unregisters the augmenter. |
+| `IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, TooltipAugmentMode mode, int priority = 0)` | Registers a stock item tooltip augmenter with an explicit default `TooltipAugmentMode` (`Append`, `Prepend`, or `Replace`) (SDK 1.6.0+). |
 | `void ShowTooltip(TooltipContent content, float screenX, float screenY)` | Displays a custom anchored tooltip with its top-left corner at `(screenX, screenY)`, moved inside the screen if it would not fit there. |
 | `void HideTooltip()` | Hides the currently visible custom anchored tooltip overlay. |
 | `IDisposable AttachTooltip(IUiControl control, Func<TooltipContent?> contentProvider)` | Binds a dynamic tooltip provider to `control` so hovering it automatically shows the returned `TooltipContent` and leaving hides it. Returns: Disposable handle that detaches the tooltip binding. |
@@ -4057,8 +4057,8 @@ public interface IOpcodeRegistry
 
 | Method | Summary |
 |---|---|
-| `IDisposable RegisterHandler(ushort opcode, Action<ReadOnlyMemory<byte >> handler, string? groupName = null)` | Registers a handler callback for an incoming opcode (`>= 0x02FC`). |
-| `IDisposable RegisterGroup(ushort minOpcode, ushort maxOpcode, Action<ushort, ReadOnlyMemory<byte >> handler, string? groupName = null)` | Registers a handler callback for an inclusive opcode range (`>= 0x02FC`). |
+| `IDisposable RegisterHandler(ushort opcode, Action<ReadOnlyMemory<byte>> handler, string? groupName = null)` | Registers a handler callback for an incoming opcode (`>= 0x02FC`). |
+| `IDisposable RegisterGroup(ushort minOpcode, ushort maxOpcode, Action<ushort, ReadOnlyMemory<byte>> handler, string? groupName = null)` | Registers a handler callback for an inclusive opcode range (`>= 0x02FC`). |
 | `IDisposable RegisterStreamHandler(ushort minOpcode, ushort maxOpcode, Func<ushort, INativePacketStream, ReadOnlyMemory<byte>, bool> handler, string? groupName = null)` | Registers a native stream-reading handler for an inclusive opcode range (`>= 0x02FC`). |
 | `bool IsRegistered(ushort opcode)` | Returns `true` if at least one handler is registered for `opcode`. |
 | `bool TryDispatch(ushort opcode, ReadOnlyMemory<byte> payload)` | Dispatches a raw packet payload to registered handlers for `opcode`. |

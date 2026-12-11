@@ -168,6 +168,101 @@ public sealed class ClientBridgeHost: IDisposable
 |---|---|
 | `public const string HostChannelId = MessageCodec.SystemChannel` | Reserved host system channel identifier (`SystemChannel`). |
 
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public ClientBridgeHost(IGatewayPacketSink sink, ClientBridgeOptions? options = null)` | Creates a new `ClientBridgeHost` writing outbound traffic through `sink`. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public ClientBridgeOptions Options { get; }` | Active bridge configuration options. |
+| `public string? ExpectedContentRowMapDigest { get; }` | Expected SHA-256 `content-row-map.json` digest enforced during client handshakes, or `null` if unset. |
+| `public ContentRowMap? ContentRowMap { get; }` | Optional `ContentRowMap` bound to this bridge for server-side row/hash resolution. |
+| `public string? DefaultChannel { get; }` | Default channel used by channel-less `SendAsync` overloads when configured. |
+| `public IReadOnlyCollection<IClientSession> Sessions { get; }` | Snapshot of all tracked sessions. |
+| `public bool IsAttachedToGatewayBus { get; }` | Whether this host is currently attached to a cross-ALC `GatewayBridgeBus`. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `public event Action<IClientSession>? ClientReady` | Raised when a client completes a NativeMods handshake. |
+| `public event Func<IClientSession, CancellationToken, Task>? ClientReadyAsync` | Raised asynchronously when a client completes a NativeMods handshake. |
+| `public event Action<IClientSession, ModEnvelope>? MessageReceived` | Raised whenever any valid `ModEnvelope` arrives from a client. |
+| `public event Action<string, Exception>? HandlerError` | Raised whenever a subscribed sync or async handler throws an unhandled exception. |
+| `public event Action<ContentRowMapDigestMismatchEventArgs>? ContentRowMapDigestMismatch` | Raised when a client's `ContentRowMapDigest` does not match `ExpectedContentRowMapDigest` (preventing silent row-ID desynchronization). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public void SetExpectedContentRowMap(ContentRowMap? rowMap)` | Binds a server-loaded `ContentRowMap` and enforces its digest on future handshakes. |
+| `public void SetExpectedContentRowMapDigest(string? digest)` | Sets or clears the expected SHA-256 `content-row-map.json` digest enforced during client handshakes. |
+| `public GatewayBridgeRegistration AttachToGatewayBus(string ownerId, Action<string, string?, object?>? onGatewayContext = null, string? domainKey = null, Action<string, Exception>? onDispatchError = null)` | Attaches this bridge to the process-wide cross-`AssemblyLoadContext` `GatewayBridgeBus` so multiple LocalExile server mods loaded simultaneously receive fanned-out `ClientHandshake`, `ClientUiEventNotification`, and mod-channel packets over `0x02CA` and `/nm` while emitting only a single deduplicated `ServerHandshake` on the wire. Dispose the returned handle when the mod unloads. |
+| `public IClientSession For(string connectionId)` | Gets or creates the `IClientSession` for `connectionId`. |
+| `public IClientSession GetOrCreateSession(string connectionId)` | Gets or creates the `IClientSession` for `connectionId`. |
+| `public bool IsClientReady(string connectionId)` | Returns `true` if `connectionId` has completed a NativeMods client handshake. |
+| `public bool HasMod(string connectionId, string modId, string? expectedPayloadHash = null)` | Returns `true` if `connectionId` has completed a NativeMods handshake and reports `modId` (and optional matching `expectedPayloadHash`). |
+| `public bool RemoveSession(string connectionId)` | Removes a closed connection's session state and closes any open server UI windows. |
+| `public async Task<bool> RemoveSessionAsync(string connectionId, CancellationToken cancellationToken = default)` | Removes a closed connection's session state and awaits closing any open server UI windows. |
+| `public IDisposable OnClientReady(Action<IClientSession> handler)` | Subscribes a synchronous callback invoked when any client completes a NativeMods handshake. |
+| `public IDisposable OnClientReady(Func<IClientSession, Task> handler)` | Subscribes an asynchronous callback invoked when any client completes a NativeMods handshake. |
+| `public IDisposable OnClientReady(Func<IClientSession, CancellationToken, Task> handler)` | Subscribes an asynchronous callback with cancellation support invoked when any client completes a NativeMods handshake. |
+| `public IDisposable On<T>(string channel, Action<IClientSession, T> handler, string? messageType = null)` | Subscribes to incoming typed messages from any connected client on `channel`. |
+| `public IDisposable On<T>(string channel, Func<IClientSession, T, Task> handler, string? messageType = null)` | Subscribes asynchronously to incoming typed messages from any connected client on `channel`. |
+| `public IDisposable On<T>(string channel, Func<IClientSession, T, CancellationToken, Task> handler, string? messageType = null)` | Subscribes asynchronously with cancellation support to incoming typed messages from any connected client on `channel`. |
+| `public IDisposable On<T>(Action<IClientSession, T> handler, string? messageType = null)` | Subscribes to incoming typed messages from any connected client across any channel. |
+| `public IDisposable On<T>(Func<IClientSession, T, Task> handler, string? messageType = null)` | Subscribes asynchronously to incoming typed messages from any connected client across any channel. |
+| `public IDisposable On<T>(Func<IClientSession, T, CancellationToken, Task> handler, string? messageType = null)` | Subscribes asynchronously with cancellation support to incoming typed messages from any connected client across any channel. |
+| `public Task SendAsync<T>(string connectionId, string channel, T message, string? messageType = null, CancellationToken cancellationToken = default)` | Sends a typed message to `connectionId` on `channel`. |
+| `public Task SendAsync<T>(string connectionId, T message, CancellationToken cancellationToken = default)` | Sends a typed message to `connectionId` using `DefaultChannel` (or `HostChannelId`). |
+| `public async Task<bool> TrySendAsync<T>(string connectionId, string channel, T message, string? messageType = null, CancellationToken cancellationToken = default)` | Attempts to send a typed message to an existing, handshake-ready `connectionId` on `channel`. Returns `false` without throwing if the session does not exist or is not ready. |
+| `public Task<bool> TrySendAsync<T>(string connectionId, T message, CancellationToken cancellationToken = default)` | Attempts to send a typed message to an existing, handshake-ready `connectionId` using `DefaultChannel`. Returns `false` without throwing if the session does not exist or is not ready. |
+| `public Task ShowToastAsync(string connectionId, string title, string message, ToastSeverity severity = ToastSeverity.Info, int durationMs = 4000, CancellationToken cancellationToken = default)` | Displays a NativeMods HUD toast notification on `connectionId`. |
+| `public Task<ClientScreenStateSnapshot> QueryScreenStateAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the current active screen, open panels, active stash tab, and map tier on `connectionId`. |
+| `public Task<ClientHoverStateSnapshot> QueryHoverStateAsync(string connectionId, bool refresh = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the currently hovered control, hovered item, and cursor item on `connectionId`. |
+| `public Task<IReadOnlyList<ClientWorldEntitySnapshot>> QueryVisibleGroundItemsAsync(string connectionId, float? maxDistance = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all currently filter-visible ground items on `connectionId`. |
+| `public Task<IReadOnlyList<ClientWorldEntitySnapshot>> QueryWorldEntitiesAsync(string connectionId, ClientWorldEntityQuery? query = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries live world entities on `connectionId`. |
+| `public Task<ClientWorldEntitySnapshot?> QueryLocalPlayerAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the local player entity snapshot on `connectionId`. |
+| `public Task<ClientEntityStatsSnapshot> QueryEntityStatsAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all live numeric stats on an entity (or local player when `entityId` is `0`) on `connectionId`. |
+| `public Task<ClientStatValueSnapshot> QueryStatAsync(string connectionId, int statId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries a single live numeric stat on an entity (or local player when `entityId` is `0`) on `connectionId`. |
+| `public Task<AreaInfo?> QueryAreaInfoAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the currently loaded game area metadata on `connectionId`. |
+| `public Task<ItemFilterState> QueryItemFilterStateAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the active item-filter state on `connectionId`. |
+| `public Task<bool> ReloadItemFilterAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Triggers a game-thread reload of the currently selected item filter on `connectionId`. |
+| `public Task<ItemFilterResult> EvaluateWorldItemFilterAsync(string connectionId, uint entityId, bool liveEvaluate = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Evaluates a world-item or item entity against the active item filter on `connectionId`. |
+| `public Task<CameraState> QueryCameraStateAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the active in-game camera state on `connectionId`. |
+| `public Task SetCameraZoomOverrideAsync(string connectionId, float? zoomOverride, CancellationToken cancellationToken = default)` | Sets or clears a server-owned camera zoom override on `connectionId` (auto-restored on disconnect/dispose). |
+| `public Task<uint> QueryPlayerAllocationKeyAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries a player's loot allocation key (`Player+0x188`) on `connectionId`. |
+| `public Task<WorldItemAllocationInfo?> QueryWorldItemAllocationAsync(string connectionId, uint entityId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries ground `WorldItem` loot allocation state on `connectionId`. |
+| `public Task<EntityLifePoolsSnapshot?> QueryEntityLifePoolsAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries full Life/Mana/Energy Shield pool snapshots and corpse flags for an entity on `connectionId`. |
+| `public Task<bool> QueryPlayerQuestFlagAsync(string connectionId, uint flagId, bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries whether a quest flag or league quest flag is set on a player entity on `connectionId`. |
+| `public Task<IReadOnlyList<uint>> QueryPlayerQuestFlagsAsync(string connectionId, bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all active quest flag IDs or league quest flag IDs on a player entity on `connectionId`. |
+| `public IServerModChannel GetChannel(string connectionId, string channelId)` | Returns a scoped `IServerModChannel` bound to `channelId` on `connectionId`. |
+| `public Task<TResp> RequestAsync<TReq, TResp>(string connectionId, string channel, TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated RPC request on `channel` to `connectionId` and awaits the typed response. |
+| `public Task<TResp> RequestAsync<TReq, TResp>(string connectionId, TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated RPC request on `DefaultChannel` to `connectionId` and awaits the typed response. |
+| `public Task<OverlayState> QueryOverlayStateAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the client's Dear ImGui `OverlayState` snapshot on `connectionId`. |
+| `public Task<ClientScreenshotResult> CaptureScreenshotAsync(string connectionId, bool includeOverlay = true, int timeoutMs = 3000, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Captures a backbuffer PNG screenshot from `connectionId`. |
+| `public Task<ClientInventorySnapshot> QueryInventoryItemsAsync(string connectionId, uint inventoryId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all items inside `inventoryId` on `connectionId`. |
+| `public Task<IReadOnlyList<StashTabInfo>> QueryStashTabsAsync(string connectionId, bool includeGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all stash tabs visible on `connectionId`. |
+| `public Task<ClientItemDetailsSnapshot?> QueryItemDetailsAsync(string connectionId, uint inventoryId, uint itemId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries deep item details for an item on `connectionId`. |
+| `public Task<IReadOnlyList<ClientBuffSnapshot>> QueryEntityBuffsAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries active buffs, debuffs, and flasks on an entity (or local player when `entityId` is `0`) on `connectionId`. |
+| `public Task<ClientPlayerIdentitySnapshot?> QueryPlayerIdentityAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries player character identity, class/ascendancy, level/XP, and death state on `connectionId`. |
+| `public Task<ClientActorSkillsSnapshot?> QueryActorSkillsAsync(string connectionId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries actor skills, cooldowns, and deployed objects on `connectionId`. |
+| `public Task<ClientTerrainGridSnapshot?> QueryTerrainGridAsync(string connectionId, bool includeMinimapIcons = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the active area terrain walkability grid and minimap icons on `connectionId`. |
+| `public Task<ClientPassiveTreeSnapshot> QueryAllocatedPassivesAsync(string connectionId, bool atlasTree = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries allocated passive or Atlas passive tree nodes on `connectionId`. |
+| `public Task<ClientWorldEntitySnapshot?> QueryHoveredWorldEntityAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the world entity currently hovered under the cursor on `connectionId`. |
+| `public Task<string?> GetClipboardTextAsync(string connectionId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Reads the OS clipboard text from `connectionId`. |
+| `public Task SetClipboardTextAsync(string connectionId, string text, CancellationToken cancellationToken = default)` | Writes text to the OS clipboard on `connectionId`. |
+| `public async Task<bool> HandleIncomingEnvelopeAsync(string connectionId, ModEnvelope envelope, string? characterName = null, object? gatewayContext = null, CancellationToken cancellationToken = default)` | Handles an incoming decoded `ModEnvelope` directly (useful for standalone tests and custom transports). When attached via `AttachToGatewayBus` and within the ruleset payload limit, fans out via the shared bus. |
+| `public Task<bool> HandleIncomingPacketAsync(string connectionId, ushort opcode, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)` | Handles an incoming C→S packet from LocalExile's `GameEvents.Packet(0x02CA)` hook. When attached via `AttachToGatewayBus`, fans out across all loaded mods' bridges (across separate `AssemblyLoadContext`s) and deduplicates `ServerHandshake` replies. Returns `true` if the packet belonged to NativeMods and was consumed; `false` so stock handlers continue running. |
+| `public async Task<bool> HandleIncomingPacketAsync(string connectionId, ushort opcode, ReadOnlyMemory<byte> payload, string? characterName, object? gatewayContext = null, CancellationToken cancellationToken = default)` | Handles an incoming C→S packet from LocalExile's `GameEvents.Packet(0x02CA)` hook, propagating optional `characterName` and live Gateway `gatewayContext` (for example the live `Player` instance) to every mod attached to the `GatewayBridgeBus`. |
+| `public Task<bool> HandleIncomingChatCommandAsync(string connectionId, string commandLine, CancellationToken cancellationToken = default)` | Handles an incoming C→S chat command line (`/nm env <base64>`) for the chat fallback transport. When attached via `AttachToGatewayBus`, fans out across all loaded mods' bridges and deduplicates `ServerHandshake` replies. Returns `true` if the command was a NativeMods envelope and was consumed. |
+| `public async Task<bool> HandleIncomingChatCommandAsync(string connectionId, string commandLine, string? characterName, object? gatewayContext = null, CancellationToken cancellationToken = default)` | Handles an incoming C→S chat command line (`/nm env <base64>`), propagating optional `characterName` and live Gateway `gatewayContext` to every mod attached to the `GatewayBridgeBus`. |
+| `public void Dispose()` | — |
+
 ---
 
 ### `Client`
@@ -342,6 +437,31 @@ public sealed class LocalExileCurrencyRegistrar: IDisposable
 | `public const int UseItemOnPacketLength = 18` | Exact wire byte length of `C->S 0x0071` including the 2-byte opcode header. |
 | `public const ushort UseItemTypeOnOpcode = 0x0072` | PoE 3.29 `C->S 0x0072` (`InstanceItems.UseItemTypeOnId`) opcode (23 bytes). |
 | `public const int UseItemTypeOnPacketLength = 23` | Exact wire byte length of `C->S 0x0072` including the 2-byte opcode header. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<CustomCurrencyItemDefinition> RegisteredCurrencies { get; }` | All custom currency definitions currently registered with this registrar. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IDisposable Register(CustomCurrencyItemDefinition definition, Func<CurrencyUseContext, Task<bool>>? useHandler = null)` | Registers a brand-new `CustomCurrencyItemDefinition` and optional right-click-on-item handler. Disposing the returned handle unregisters both the definition and its handler. |
+| `public IDisposable SetUseHandler(uint currencyTypeHash, Func<CurrencyUseContext, Task<bool>> handler)` | Binds or replaces the asynchronous `UseCurrency` handler for a registered currency `currencyTypeHash`. |
+| `public bool IsRegisteredCurrency(uint typeHash)` | Returns `true` if `typeHash` matches a custom currency registered with this registrar. |
+| `public bool TryGetDefinition(uint typeHash, out CustomCurrencyItemDefinition? definition)` | Looks up a registered currency definition by its `BaseItemTypes.HASH32`. |
+| `public bool TryGetDefinitionById(string baseItemTypeId, out CustomCurrencyItemDefinition? definition)` | Looks up a registered currency definition by its `BaseItemTypes.Id`. |
+| `public int ApplyToLiveCatalog(object? itemCatalog, Action<string>? log = null)` | Appends all registered custom currencies into a live LocalExile `ItemCatalog` instance (`Program.Items` or `Game.ItemsFor(player)`) without modifying LocalExile core. Idempotent per catalog instance; all injected entries are cleanly removed on `Dispose`. Returns: Number of newly registered currency definitions added to `itemCatalog`. |
+| `public static bool TryDecodeUseItemOn(ReadOnlySpan<byte> packetBytes, out DecodedUseItemOn decoded)` | Decodes a `C->S 0x0071` (`UseItemOn`) wire frame (with its 2-byte opcode header). |
+| `public static bool TryDecodeUseItemTypeOn(ReadOnlySpan<byte> packetBytes, out DecodedUseItemTypeOn decoded)` | Decodes a `C->S 0x0072` (`UseItemTypeOn`) Shift-repeat wire frame (with its 2-byte opcode header). |
+| `public static byte[] EncodeUseItemOn(uint currencyInventoryId, uint currencyItemId, uint targetInventoryId, uint targetItemId)` | Encodes a 18-byte `C->S 0x0071` (`UseItemOn`) packet for testing or simulation. |
+| `public static byte[] EncodeUseItemTypeOn(uint currencyTypeHash, uint targetInventoryId, uint targetItemId)` | Encodes a 23-byte `C->S 0x0072` (`UseItemTypeOn`) Shift-repeat packet for testing or simulation. |
+| `public async Task<bool> HandleUseItemOnPacketAsync(string connectionId, string characterName, ReadOnlyMemory<byte> packetBytes, Func<uint, uint, uint?> resolveItemTypeHash, object? gatewayPlayer = null)` | Inspects an incoming `C->S 0x0071` (`UseItemOn`) packet and dispatches it to the registered custom currency handler ONLY if the used item's `TypeHash` belongs to this registrar. Returns `false` for all stock Path of Exile currencies so stock crafting proceeds untouched. Returns: `true` if claimed by a registered custom currency handler; `false` otherwise. |
+| `public async Task<bool> HandleUseItemTypeOnPacketAsync(string connectionId, string characterName, ReadOnlyMemory<byte> packetBytes, Func<uint, (uint InventoryId, uint ItemId)?> locateStackByTypeHash, object? gatewayPlayer = null)` | Inspects an incoming `C->S 0x0072` (`UseItemTypeOn`, Shift-repeat) packet and dispatches it ONLY if `TypeHash` belongs to this registrar. Returns `false` for all stock currencies. Returns: `true` if claimed by a registered custom currency handler; `false` otherwise. |
+| `public static object? CreateLiveItem(object itemCatalog, CustomCurrencyItemDefinition definition, ushort stackSize = 1)` | Reflection-assisted helper that creates a live LocalExile `GameServer.Core.Protocol.Instance.Item` for `definition` using `itemCatalog`'s `ItemCatalog.Create(BaseType)`. |
+| `public void Dispose()` | — |
 
 ---
 
@@ -1296,14 +1416,14 @@ public interface ILocalExileGatewayAdapter
 | `object? TryGetClientChannel(object player)` | Returns the optional `global::Client.For(player)` channel object for `player`. |
 | `Task SendPacketAsync(object player, ushort opcode, ReadOnlyMemory<byte> payload, string? log, CancellationToken cancellationToken)` | Sends a raw S→C packet to `player`. |
 | `Task SendChatReplyAsync(object player, string text, CancellationToken cancellationToken)` | Sends a chat reply to `player`. |
-| `IDisposable SubscribeRuleset(string ownerId, byte rulesetId, Func<object, string, ReadOnlyMemory<byte>, Task<bool >> onInnerPayload)` | Subscribes to unframed C→S `0x02CA` ruleset payloads via `global::Client.OnRuleset`. |
-| `IDisposable SubscribeClientCommand(string ownerId, Func<object, string, string, Task<bool >> onCommand)` | Subscribes to `/nm` commands via `global::Client.OnCommand`. |
-| `IDisposable SubscribePacket(string ownerId, ushort opcode, Func<object, byte[], Task<bool >> onPacket)` | Subscribes to raw C→S packets via `GameEvents.Packet(opcode)`. |
+| `IDisposable SubscribeRuleset(string ownerId, byte rulesetId, Func<object, string, ReadOnlyMemory<byte>, Task<bool>> onInnerPayload)` | Subscribes to unframed C→S `0x02CA` ruleset payloads via `global::Client.OnRuleset`. |
+| `IDisposable SubscribeClientCommand(string ownerId, Func<object, string, string, Task<bool>> onCommand)` | Subscribes to `/nm` commands via `global::Client.OnCommand`. |
+| `IDisposable SubscribePacket(string ownerId, ushort opcode, Func<object, byte[], Task<bool>> onPacket)` | Subscribes to raw C→S packets via `GameEvents.Packet(opcode)`. |
 | `IDisposable SubscribeCommand(string ownerId, string commandName, string usage, Func<object, string[], Task> onCommand)` | Subscribes to a slash command via `GameEvents.Command`. |
 | `IDisposable SubscribePlayerEntered(string ownerId, Func<object, Task> onEntered)` | Subscribes to `GameEvents.PlayerEntered`. |
 | `IDisposable SubscribePlayerLeaving(string ownerId, Func<object, string, Task> onLeaving)` | Subscribes to `GameEvents.PlayerLeaving`. |
 | `IDisposable? SubscribeClientReady(string ownerId, Func<object, Task> onReady)` | Subscribes to `GameEvents.ClientReady` if available. |
-| `IDisposable? SubscribeClientMessage(string ownerId, Func<GatewayClientMessageContext, Task<bool >> onMessage)` | Subscribes to `GameEvents.ClientMessage` if available. |
+| `IDisposable? SubscribeClientMessage(string ownerId, Func<GatewayClientMessageContext, Task<bool>> onMessage)` | Subscribes to `GameEvents.ClientMessage` if available. |
 | `IDisposable? SubscribeCosmeticChanged(string ownerId, Func<GatewayCosmeticChangeContext, Task> onCosmeticChanged)` | Subscribes to `GameEvents.CosmeticChanged` if available. |
 | `IDisposable? SubscribeCharacterCreated(string ownerId, Func<GatewayCharacterCreatedContext, Task> onCharacterCreated)` | Subscribes to `GameEvents.CharacterCreated` (LocalExile Core Hooks Part 2a) if available. |
 | `GatewayVendorQuoteResult? TryQuoteVendor(object player, IEnumerable offeredItems)` | Evaluates a vendor sale quote via `GameEvents.QuoteVendor` (LocalExile Core Hooks Part 2a) if available. |
@@ -1323,12 +1443,6 @@ Configuration options for `LocalExileGatewayHost`.
 public sealed class LocalExileGatewayHostOptions
 ```
 
-**Constants & Fields:**
-
-| Member | Summary |
-|---|---|
-| `public Func<GatewayClientMessageContext, Task<bool >>? OnClientMessage { get; set; } public Func<GatewayCosmeticChangeContext, Task>? OnCosmeticChanged { get; set; } public Func<GatewayCharacterCreatedContext, Task>? OnCharacterCreated { get; set; } public ILocalExileGatewayAdapter? Adapter { get; set; } public Assembly? GatewayAssembly { get; set; }` | Optional callback invoked when `GameEvents.ClientMessage` fires. |
-
 **Properties:**
 
 | Property | Summary |
@@ -1345,6 +1459,11 @@ public sealed class LocalExileGatewayHostOptions
 | `public Func<GatewayPlayerContext, Task>? OnPlayerEntered { get; set; }` | Optional callback invoked when a player enters an area. |
 | `public Func<GatewayPlayerContext, string, Task>? OnPlayerLeaving { get; set; }` | Optional callback invoked when a player leaves an area or disconnects. |
 | `public Func<GatewayPlayerContext, Task>? OnClientReady { get; set; }` | Optional callback invoked when `GameEvents.ClientReady` fires. |
+| `public Func<GatewayClientMessageContext, Task<bool>>? OnClientMessage { get; set; }` | Optional callback invoked when `GameEvents.ClientMessage` fires. |
+| `public Func<GatewayCosmeticChangeContext, Task>? OnCosmeticChanged { get; set; }` | Optional callback invoked when `GameEvents.CosmeticChanged` fires. |
+| `public Func<GatewayCharacterCreatedContext, Task>? OnCharacterCreated { get; set; }` | Optional callback invoked when `GameEvents.CharacterCreated` (Core Hooks Part 2a) fires. |
+| `public ILocalExileGatewayAdapter? Adapter { get; set; }` | Optional Gateway adapter override (defaults to cached reflection over `GameServer.Gateway`). |
+| `public Assembly? GatewayAssembly { get; set; }` | Optional Gateway/Modding assembly hint scoping reflection resolution to its `AssemblyLoadContext`. |
 
 ---
 
@@ -1373,7 +1492,7 @@ public sealed class LocalExileGatewayHostBuilder
 | `public LocalExileGatewayHostBuilder OnPlayerEntered(Func<GatewayPlayerContext, Task> handler)` | Sets a callback invoked on `GameEvents.PlayerEntered`. |
 | `public LocalExileGatewayHostBuilder OnPlayerLeaving(Func<GatewayPlayerContext, string, Task> handler)` | Sets a callback invoked on `GameEvents.PlayerLeaving`. |
 | `public LocalExileGatewayHostBuilder OnClientReady(Func<GatewayPlayerContext, Task> handler)` | Sets a callback invoked on `GameEvents.ClientReady`. |
-| `public LocalExileGatewayHostBuilder OnClientMessage(Func<GatewayClientMessageContext, Task<bool >> handler)` | Sets a callback invoked on `GameEvents.ClientMessage`. |
+| `public LocalExileGatewayHostBuilder OnClientMessage(Func<GatewayClientMessageContext, Task<bool>> handler)` | Sets a callback invoked on `GameEvents.ClientMessage`. |
 | `public LocalExileGatewayHostBuilder OnCosmeticChanged(Func<GatewayCosmeticChangeContext, Task> handler)` | Sets a callback invoked on `GameEvents.CosmeticChanged`. |
 | `public LocalExileGatewayHostBuilder OnCharacterCreated(Func<GatewayCharacterCreatedContext, Task> handler)` | Sets a callback invoked on `GameEvents.CharacterCreated` (LocalExile Core Hooks Part 2a). |
 
@@ -1436,7 +1555,7 @@ public sealed class LocalExileGatewayHost: IDisposable
 | `public static string GetCharacterName(object player)` | Returns the active character name for `player`. |
 | `public bool TryGetPlayer(string connectionId, out object? player)` | Looks up an active Gateway `Player` object by `connectionId`. |
 | `public IDisposable RegisterCommand(string name, string usage, Func<GatewayPlayerContext, string[], Task> handler)` | Registers a Gateway slash command (`GameEvents.Command`) tracked for automatic disposal. |
-| `public IDisposable RegisterPacket(ushort opcode, Func<GatewayPlayerContext, byte[], Task<bool >> handler)` | Registers a Gateway packet handler (`GameEvents.Packet(opcode)`) tracked for automatic disposal. |
+| `public IDisposable RegisterPacket(ushort opcode, Func<GatewayPlayerContext, byte[], Task<bool>> handler)` | Registers a Gateway packet handler (`GameEvents.Packet(opcode)`) tracked for automatic disposal. |
 | `public IDisposable? RegisterCharacterCreated(Func<GatewayCharacterCreatedContext, Task> handler)` | Registers a `GameEvents.CharacterCreated` handler (Core Hooks Part 2a) tracked for automatic disposal. Returns `null` when running against an older Gateway build that does not expose `GameEvents.CharacterCreated`. |
 | `public GatewayVendorQuoteResult? QuoteVendor(object player, IEnumerable offeredItems)` | Evaluates a vendor sale quote via `GameEvents.QuoteVendor` (Core Hooks Part 2a), returning `null` when no vendor quote provider is registered or when running on an older Gateway build. |
 | `public IDisposable? RegisterCustomBaseItem(GatewayCustomBaseItemRegistration registration)` | Registers a custom base item into LocalExile Part 2b's `ItemCatalog` via reflection and tracks the returned `IDisposable` for automatic cleanup on unload. Returns `null` when running on an older Gateway build without Part 2b catalog hooks. |
@@ -1764,6 +1883,49 @@ Ergonomic handle referencing an open server-driven window on a specific client c
 public sealed class ServerUiWindowHandle
 ```
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string WindowId { get; }` | The window identifier. |
+| `public string VirtualPath { get; }` | The virtual `.ui` layout path. |
+| `public bool IsOpen { get; }` | Whether this window handle is still open. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `public event Action? Closed` | Raised strictly once when this window is closed, replaced, or its session disconnects. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IDisposable OnClosed(Action handler)` | Registers a synchronous callback invoked once when this window closes. |
+| `public IDisposable OnClosed(Func<Task> handler)` | Registers an asynchronous callback invoked once when this window closes. |
+| `public IDisposable OnClosed(Func<CancellationToken, Task> handler)` | Registers an asynchronous callback with cancellation support invoked once when this window closes. |
+| `public Task SetTextAsync(string controlPath, string text, CancellationToken cancellationToken = default)` | Sets the text of `controlPath` inside this window. |
+| `public Task SetVisibleAsync(string controlPath, bool visible, CancellationToken cancellationToken = default)` | Sets the visibility of `controlPath` inside this window. |
+| `public Task SetPropertyAsync(string controlPath, string propertyName, string value, CancellationToken cancellationToken = default)` | Sets an arbitrary property on `controlPath` inside this window. |
+| `public IDisposable OnButtonClick(string controlPath, Action<IClientSession> handler)` | Subscribes to button click events on `controlPath` inside this window. |
+| `public IDisposable OnButtonClick(string controlPath, Func<IClientSession, Task> handler)` | Subscribes asynchronously to button click events on `controlPath` inside this window. |
+| `public IDisposable OnButtonClick(string controlPath, Func<IClientSession, CancellationToken, Task> handler)` | Subscribes asynchronously with cancellation support to button click events on `controlPath` inside this window. |
+| `public async Task<IDisposable> OnButtonClickAsync(string controlPath, Action<IClientSession> handler, CancellationToken cancellationToken = default)` | Subscribes to button click events on `controlPath` and awaits remote subscription delivery. |
+| `public async Task<IDisposable> OnButtonClickAsync(string controlPath, Func<IClientSession, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to button click events on `controlPath` and awaits remote subscription delivery. |
+| `public async Task<IDisposable> OnButtonClickAsync(string controlPath, Func<IClientSession, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to button click events on `controlPath` and awaits remote subscription delivery. |
+| `public IDisposable OnControlEvent(string controlPath, string eventName, Action<IClientSession, string?> handler)` | Subscribes to a named control event on `controlPath` inside this window. |
+| `public IDisposable OnControlEvent(string controlPath, string eventName, Func<IClientSession, string?, Task> handler)` | Subscribes asynchronously to a named control event on `controlPath` inside this window. |
+| `public IDisposable OnControlEvent(string controlPath, string eventName, Func<IClientSession, string?, CancellationToken, Task> handler)` | Subscribes asynchronously with cancellation support to a named control event on `controlPath` inside this window. |
+| `public async Task<IDisposable> OnControlEventAsync(string controlPath, string eventName, Action<IClientSession, string?> handler, CancellationToken cancellationToken = default)` | Subscribes to a named control event on `controlPath` and awaits remote subscription delivery. |
+| `public async Task<IDisposable> OnControlEventAsync(string controlPath, string eventName, Func<IClientSession, string?, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to a named control event on `controlPath` and awaits remote subscription delivery. |
+| `public async Task<IDisposable> OnControlEventAsync(string controlPath, string eventName, Func<IClientSession, string?, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to a named control event on `controlPath` and awaits remote subscription delivery. |
+| `public Task ReloadAsync(CancellationToken cancellationToken = default)` | Reloads this window from its `.ui` overlay. |
+| `public Task CloseAsync(CancellationToken cancellationToken = default)` | Closes this window and raises `Closed` once. |
+| `public IClientCommandBatch BeginBatch()` | Begins a command/UI batch on the underlying session. |
+| `public Task FlushAsync(CancellationToken cancellationToken = default)` | Flushes any buffered commands on the underlying session. |
+| `public async Task BatchAsync(Func<ServerUiWindowHandle, Task> action, CancellationToken cancellationToken = default)` | Executes `action` inside a UI batch targeting this window, flushing on success or discarding on exception. |
+| `public async Task BatchAsync(Func<ServerUiWindowHandle, CancellationToken, Task> action, CancellationToken cancellationToken = default)` | Executes `action` inside a UI batch targeting this window with cancellation, flushing on success or discarding on exception. |
+
 ---
 
 ### `IClientSession`
@@ -1821,8 +1983,8 @@ public interface IClientSession: IClientPhase1Session, IClientPhase2Session, ICl
 | `Task<TResp> RequestAsync<TReq, TResp>(string channel, TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated request `TReq` on `channel` and awaits the matching `TResp` response within `timeout` (default 5 seconds). |
 | `Task<TResp> RequestAsync<TReq, TResp>(TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated request `TReq` on the host's default channel and awaits the matching `TResp` response within `timeout`. |
 | `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, TResp> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers a synchronous RPC handler on `channel` answering client-initiated `RequestAsync` calls. |
-| `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler on `channel` answering client-initiated `RequestAsync` calls. |
-| `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, CancellationToken, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler with cancellation support on `channel`. |
+| `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, Task<TResp>> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler on `channel` answering client-initiated `RequestAsync` calls. |
+| `IDisposable OnRequest<TReq, TResp>(string channel, Func<IClientSession, TReq, CancellationToken, Task<TResp>> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler with cancellation support on `channel`. |
 
 ---
 
@@ -2260,13 +2422,38 @@ public interface IClientGameStateSession
 
 | Event | Summary |
 |---|---|
-| `Task<IReadOnlyList<StashTabInfo >> QueryStashTabsAsync(bool includeGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<StashTabInfo >> ([]); Task<bool> SelectStashTabAsync(int tabIndex, bool isGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(false); Task<ClientItemDetailsSnapshot?> QueryItemDetailsAsync(uint inventoryId, uint itemId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientItemDetailsSnapshot?>(null); Task<IReadOnlyList<ClientBuffSnapshot >> QueryEntityBuffsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ClientBuffSnapshot >> ([]); Task<ClientPlayerIdentitySnapshot?> QueryPlayerIdentityAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientPlayerIdentitySnapshot?>(null); Task<ClientActorSkillsSnapshot?> QueryActorSkillsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientActorSkillsSnapshot?>(null); Task<ClientTerrainGridSnapshot?> QueryTerrainGridAsync(bool includeMinimapIcons = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientTerrainGridSnapshot?>(null); Task<ClientPassiveTreeSnapshot> QueryAllocatedPassivesAsync(bool atlasTree = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(new ClientPassiveTreeSnapshot(atlasTree, [])); Task<ClientWorldEntitySnapshot?> QueryHoveredWorldEntityAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<ClientWorldEntitySnapshot?>(null); Task CloseAllPanelsAsync(CancellationToken cancellationToken = default) => Task.CompletedTask; event Action<IClientSession, ClientPlayerDiedEvent>? PlayerDied { add { } remove { } } event Action<IClientSession, ClientPlayerRespawnedEvent>? PlayerRespawned { add { } remove { } } event Action<IClientSession, ClientWorldEntitySnapshot>? EntitySpawned { add { } remove { } } event Action<IClientSession, ClientEntityRemovedEvent>? EntityRemoved { add { } remove { } } Task<IDisposable> OnPlayerDiedAsync(Action<IClientSession, ClientPlayerDiedEvent> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerRespawnedAsync(Action<IClientSession, ClientPlayerRespawnedEvent> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntitySpawnedAsync(Action<IClientSession, ClientWorldEntitySnapshot> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntityRemovedAsync(Action<IClientSession, ClientEntityRemovedEvent> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance); Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(ClientBridgeHost.NoOpDisposable.Instance);` | Queries all stash tabs visible to the client (personal, and optionally guild). |
+| `event Action<IClientSession, ClientPlayerDiedEvent>? PlayerDied` | Opt-in event raised when the local player dies (ref-counted wire subscription). |
+| `event Action<IClientSession, ClientPlayerRespawnedEvent>? PlayerRespawned` | Opt-in event raised when the local player respawns (ref-counted wire subscription). |
+| `event Action<IClientSession, ClientWorldEntitySnapshot>? EntitySpawned` | Opt-in event raised when a world entity spawns in `EntityManager` (ref-counted wire subscription). |
+| `event Action<IClientSession, ClientEntityRemovedEvent>? EntityRemoved` | Opt-in event raised when a world entity is removed from `EntityManager` (ref-counted wire subscription). |
 
 **Methods:**
 
 | Method | Summary |
 |---|---|
 | `Task<ClientInventorySnapshot> QueryInventoryItemsAsync(uint inventoryId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all items inside inventory `inventoryId` on the client. |
+| `Task<IReadOnlyList<StashTabInfo>> QueryStashTabsAsync(bool includeGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all stash tabs visible to the client (personal, and optionally guild). |
+| `Task<bool> SelectStashTabAsync(int tabIndex, bool isGuild = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Switches the active stash tab on the client to zero-based `tabIndex`. |
+| `Task<ClientItemDetailsSnapshot?> QueryItemDetailsAsync(uint inventoryId, uint itemId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries deep item details (mods, rolls, sockets/links/gems, quality, influences, defences) for an item. |
+| `Task<IReadOnlyList<ClientBuffSnapshot>> QueryEntityBuffsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all active buffs, debuffs, and flask effects on `entityId` (`0` = local player). |
+| `Task<ClientPlayerIdentitySnapshot?> QueryPlayerIdentityAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries player character identity, class/ascendancy, level/XP, and death state (`0` = local player). |
+| `Task<ClientActorSkillsSnapshot?> QueryActorSkillsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries an entity's `Actor` active skills, cooldowns, Vaal souls, and deployed objects (`0` = local player). |
+| `Task<ClientTerrainGridSnapshot?> QueryTerrainGridAsync(bool includeMinimapIcons = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the active area's terrain walkability grid and minimap icons. |
+| `Task<ClientPassiveTreeSnapshot> QueryAllocatedPassivesAsync(bool atlasTree = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries currently allocated passive skill tree (or Atlas passive tree) node IDs. |
+| `Task<ClientWorldEntitySnapshot?> QueryHoveredWorldEntityAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the world entity currently hovered under the player's cursor, or `null`. |
+| `Task CloseAllPanelsAsync(CancellationToken cancellationToken = default)` | Closes all open stock in-game UI panels (`InGameUI::CloseAllPanels`). |
+| `Task<IDisposable> OnPlayerDiedAsync(Action<IClientSession, ClientPlayerDiedEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to opt-in client `PlayerDied` lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to opt-in client `PlayerDied` lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnPlayerDiedAsync(Func<IClientSession, ClientPlayerDiedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to opt-in client `PlayerDied` notifications (ref-counted). |
+| `Task<IDisposable> OnPlayerRespawnedAsync(Action<IClientSession, ClientPlayerRespawnedEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to opt-in client `PlayerRespawned` lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to opt-in client `PlayerRespawned` lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnPlayerRespawnedAsync(Func<IClientSession, ClientPlayerRespawnedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to opt-in client `PlayerRespawned` notifications (ref-counted). |
+| `Task<IDisposable> OnEntitySpawnedAsync(Action<IClientSession, ClientWorldEntitySnapshot> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to opt-in client `EntitySpawned` world lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to opt-in client `EntitySpawned` world lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnEntitySpawnedAsync(Func<IClientSession, ClientWorldEntitySnapshot, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to opt-in client `EntitySpawned` notifications (ref-counted). |
+| `Task<IDisposable> OnEntityRemovedAsync(Action<IClientSession, ClientEntityRemovedEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to opt-in client `EntityRemoved` world lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to opt-in client `EntityRemoved` world lifecycle notifications (ref-counted). |
+| `Task<IDisposable> OnEntityRemovedAsync(Func<IClientSession, ClientEntityRemovedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to opt-in client `EntityRemoved` notifications (ref-counted). |
 
 ---
 
@@ -2362,7 +2549,7 @@ public enum ServerOverlayDrawPrimitiveKind
 Structured table specification for a declarative remote overlay element.
 
 ```csharp
-public sealed record ServerOverlayTableData(string Id, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<string >> Rows, OverlayTableFlags Flags = OverlayTableFlags.DataTable)
+public sealed record ServerOverlayTableData(string Id, IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<string>> Rows, OverlayTableFlags Flags = OverlayTableFlags.DataTable)
 ```
 
 **Parameters / Properties:**
@@ -2371,7 +2558,8 @@ public sealed record ServerOverlayTableData(string Id, IReadOnlyList<string> Col
 |---|---|
 | `string Id` | ImGui table identifier. |
 | `IReadOnlyList<string> Columns` | Ordered column header captions. |
-| `IReadOnlyList<IReadOnlyList<string >> Rows, OverlayTableFlags Flags = OverlayTableFlags.DataTable` | — |
+| `IReadOnlyList<IReadOnlyList<string>> Rows` | Ordered rows of cell display strings. |
+| `OverlayTableFlags Flags = OverlayTableFlags.DataTable` | Optional ImGui table flags (defaults to `DataTable`). |
 
 ---
 
@@ -2682,12 +2870,6 @@ Tier 1 `ServerBridge 1.6.0` Overlay session surface allowing server-only mods to
 public interface IClientOverlaySession
 ```
 
-**Constants & Fields:**
-
-| Member | Summary |
-|---|---|
-| `Task<IReadOnlyList<OverlayLogEntry >> QueryRecentLogsAsync(int maxCount = 500, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<OverlayLogEntry >> ([]); Task<ClientControlActionResult> InvokeControlActionAsync(string actionName, string? requestJson = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(new ClientControlActionResult(false, string.Empty, "Not supported."));` | Queries up to `maxCount` recent unified native + managed host log entries. |
-
 **Methods:**
 
 | Method | Summary |
@@ -2701,6 +2883,8 @@ public interface IClientOverlaySession
 | `Task SetOverlayVisibleAsync(bool visible, CancellationToken cancellationToken = default)` | Shows or hides the client's Dear ImGui overlay shell. |
 | `Task<OverlayState> QueryOverlayStateAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the client's current `OverlayState` snapshot. |
 | `Task<ClientScreenshotResult> CaptureScreenshotAsync(bool includeOverlay = true, int timeoutMs = 3000, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Requests a client backbuffer PNG screenshot (transparently chunked over `NMCK` when > 65,535 bytes). |
+| `Task<IReadOnlyList<OverlayLogEntry>> QueryRecentLogsAsync(int maxCount = 500, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries up to `maxCount` recent unified native + managed host log entries. |
+| `Task<ClientControlActionResult> InvokeControlActionAsync(string actionName, string? requestJson = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Invokes a named client control action registered on `IOverlayService.RegisterControlAction(string, Func<string?, string>)`. |
 
 ---
 
@@ -2867,11 +3051,32 @@ Tier 1 `ServerBridge 0.4.0` Phase 2 session surface allowing single-`.cs` Roslyn
 public interface IClientPhase2Session
 ```
 
-**Constants & Fields:**
+**Methods:**
 
-| Member | Summary |
+| Method | Summary |
 |---|---|
-| `Task<IReadOnlyList<ClientWorldEntitySnapshot >> QueryVisibleGroundItemsAsync(float? maxDistance = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<IReadOnlyList<ClientWorldEntitySnapshot >> QueryWorldEntitiesAsync(ClientWorldEntityQuery? query = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<ClientWorldEntitySnapshot?> QueryLocalPlayerAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<ClientEntityStatsSnapshot> QueryEntityStatsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<ClientStatValueSnapshot> QueryStatAsync(int statId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<AreaInfo?> QueryAreaInfoAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<IDisposable> OnAreaChangedAsync(Action<IClientSession, ClientAreaChangedEvent> handler, CancellationToken cancellationToken = default); Task<IDisposable> OnAreaChangedAsync(Func<IClientSession, ClientAreaChangedEvent, Task> handler, CancellationToken cancellationToken = default); Task<IDisposable> OnAreaChangedAsync(Func<IClientSession, ClientAreaChangedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default); Task<ItemFilterState> QueryItemFilterStateAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<bool> ReloadItemFilterAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<ItemFilterResult> EvaluateWorldItemFilterAsync(uint entityId, bool liveEvaluate = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task<IDisposable> OnFilterReloadedAsync(Action<IClientSession, ItemFilterReloadedEventArgs> handler, CancellationToken cancellationToken = default); Task<IDisposable> OnFilterReloadedAsync(Func<IClientSession, ItemFilterReloadedEventArgs, Task> handler, CancellationToken cancellationToken = default); Task<IDisposable> OnFilterReloadedAsync(Func<IClientSession, ItemFilterReloadedEventArgs, CancellationToken, Task> handler, CancellationToken cancellationToken = default); Task<CameraState> QueryCameraStateAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default); Task SetCameraZoomOverrideAsync(float? zoomOverride, CancellationToken cancellationToken = default); Task<uint> QueryPlayerAllocationKeyAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(0u); Task<WorldItemAllocationInfo?> QueryWorldItemAllocationAsync(uint entityId, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<WorldItemAllocationInfo?>(null); Task<EntityLifePoolsSnapshot?> QueryEntityLifePoolsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<EntityLifePoolsSnapshot?>(null); Task<bool> QueryPlayerQuestFlagAsync(uint flagId, bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(false); Task<IReadOnlyList<uint >> QueryPlayerQuestFlagsAsync(bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<uint >> ([]);` | Queries all currently item-filter-visible ground loot (`WorldItem`) entities in the client's active area, optionally bounded by 3D distance from the local player. |
+| `Task<IReadOnlyList<ClientWorldEntitySnapshot>> QueryVisibleGroundItemsAsync(float? maxDistance = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all currently item-filter-visible ground loot (`WorldItem`) entities in the client's active area, optionally bounded by 3D distance from the local player. |
+| `Task<IReadOnlyList<ClientWorldEntitySnapshot>> QueryWorldEntitiesAsync(ClientWorldEntityQuery? query = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries live entities in the client's active world (`EntityManager`), optionally filtered by `query`. |
+| `Task<ClientWorldEntitySnapshot?> QueryLocalPlayerAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the live snapshot of the local player entity in the client's active area, or `null` when not in-game. |
+| `Task<ClientEntityStatsSnapshot> QueryEntityStatsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all live numeric stats (including high-ID `>= 0x10000` custom stats) on `entityId`. Passing `0` targets the local player entity. |
+| `Task<ClientStatValueSnapshot> QueryStatAsync(int statId, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries a single live numeric stat on `entityId` (supports high-ID custom stats `>= 0x10000`). Passing `0` for `entityId` targets the local player entity. |
+| `Task<AreaInfo?> QueryAreaInfoAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries full `AreaInfo` metadata for the client's currently loaded game area, or `null` when outside an area. |
+| `Task<IDisposable> OnAreaChangedAsync(Action<IClientSession, ClientAreaChangedEvent> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to opt-in client area enter/leave notifications (ref-counted across mods). |
+| `Task<IDisposable> OnAreaChangedAsync(Func<IClientSession, ClientAreaChangedEvent, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to opt-in client area enter/leave notifications (ref-counted across mods). |
+| `Task<IDisposable> OnAreaChangedAsync(Func<IClientSession, ClientAreaChangedEvent, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to opt-in client area enter/leave notifications (ref-counted across mods). |
+| `Task<ItemFilterState> QueryItemFilterStateAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the client's active `ItemFilterState` configuration and highlight flags. |
+| `Task<bool> ReloadItemFilterAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Triggers a game-thread reload of the client's currently selected item filter. Returns: `true` if the client host dispatched the reload request; otherwise `false`. |
+| `Task<ItemFilterResult> EvaluateWorldItemFilterAsync(uint entityId, bool liveEvaluate = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Reads the cached filter result (or triggers live `ItemFilter::Match` evaluation) for a ground world-item or item entity on the client. |
+| `Task<IDisposable> OnFilterReloadedAsync(Action<IClientSession, ItemFilterReloadedEventArgs> handler, CancellationToken cancellationToken = default)` | Subscribes synchronously to opt-in client item-filter reload notifications (ref-counted across mods). |
+| `Task<IDisposable> OnFilterReloadedAsync(Func<IClientSession, ItemFilterReloadedEventArgs, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously to opt-in client item-filter reload notifications (ref-counted across mods). |
+| `Task<IDisposable> OnFilterReloadedAsync(Func<IClientSession, ItemFilterReloadedEventArgs, CancellationToken, Task> handler, CancellationToken cancellationToken = default)` | Subscribes asynchronously with cancellation support to opt-in client item-filter reload notifications (ref-counted across mods). |
+| `Task<CameraState> QueryCameraStateAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the client's active `CameraState` (position, target, zoom, FOV, viewport, and view-projection matrix). |
+| `Task SetCameraZoomOverrideAsync(float? zoomOverride, CancellationToken cancellationToken = default)` | Sets or clears a server-owned camera zoom override on the client (`CameraController + 0x4ac`). Passing `null` (or a negative value) clears the override and restores stock zoom (`-1.0f`). Automatically restored to stock zoom when the client disconnects or the host disposes. |
+| `Task<uint> QueryPlayerAllocationKeyAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries the loot allocation key (`Player+0x188`) of `entityId` on the connected client (passing `0` targets the local player). Returns `0` when unavailable. |
+| `Task<WorldItemAllocationInfo?> QueryWorldItemAllocationAsync(uint entityId, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries ground `WorldItem` loot allocation state (`WorldItem+0x40..0x52`) for `entityId` on the connected client, or `null` if absent or not a `WorldItem`. |
+| `Task<EntityLifePoolsSnapshot?> QueryEntityLifePoolsAsync(uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries full `Life`, `Mana`, and `EnergyShield` pool snapshots (including reservation and recharge delay) plus corpse flags for `entityId` on the connected client (`0` targets the local player). |
+| `Task<bool> QueryPlayerQuestFlagAsync(uint flagId, bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries whether a quest flag (`Player+0x1b8`) or league quest flag (`Player+0x1d0`) is set on `entityId` on the connected client (`0` targets the local player). |
+| `Task<IReadOnlyList<uint>> QueryPlayerQuestFlagsAsync(bool isLeagueFlag = false, uint entityId = 0, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all active quest flag IDs (`Player+0x1b8`) or league quest flag IDs (`Player+0x1d0`) on `entityId` on the connected client (`0` targets the local player), sorted ascending. |
 
 ---
 
@@ -3274,12 +3479,6 @@ Tier 1 `ServerBridge 1.6.0` Phase 5 gap-closing session surface providing full s
 public interface IClientPhase5Session
 ```
 
-**Constants & Fields:**
-
-| Member | Summary |
-|---|---|
-| `Task<IReadOnlyList<string >> QueryGealBuiltinsAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<string >> ([]); Task CreateControlAsync(string windowId, string parentControlPath, UiControlKind kind, string controlId, string? initialText = null, string? texturePath = null, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetControlPositionAsync(string windowId, string controlPath, float x, float y, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetControlSizeAsync(string windowId, string controlPath, float width, float height, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetControlEnabledAsync(string windowId, string controlPath, bool enabled, CancellationToken cancellationToken = default) => Task.CompletedTask; Task DestroyControlAsync(string windowId, string controlPath, CancellationToken cancellationToken = default) => Task.CompletedTask; Task AddComboBoxItemAsync(string windowId, string controlPath, string text, bool enabled = true, uint tag = 0, CancellationToken cancellationToken = default) => Task.CompletedTask; Task AddTabAsync(string windowId, string controlPath, string title, string? iconPath = null, bool hidden = false, CancellationToken cancellationToken = default) => Task.CompletedTask; Task ClearTabsAsync(string windowId, string controlPath, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetLocalStatAsync(int statId, int value, uint entityId = 0, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetLocalStatAsync(string statKey, int value, CancellationToken cancellationToken = default) => Task.CompletedTask; Task SetAudioChannelVolumeAsync(AudioChannelHandle channel, float volume, CancellationToken cancellationToken = default) => Task.CompletedTask; Task<bool> QueryAudioChannelPlayingAsync(AudioChannelHandle channel, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(false); Task<ulong> ShowToastWithIdAsync(string title, string message, ToastSeverity severity = ToastSeverity.Info, int durationMs = 4000, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(0UL); Task DismissToastAsync(ulong toastId, CancellationToken cancellationToken = default) => Task.CompletedTask; Task ClearToastsAsync(CancellationToken cancellationToken = default) => Task.CompletedTask; Task<IReadOnlyList<ClientItemFilterEntry >> ListItemFiltersAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ClientItemFilterEntry >> ([]); Task<bool> SelectItemFilterAsync(string filterNameOrPath, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(false); Task SetCameraRotationAsync(float? zRotationRadians, float? offsetX = null, float? offsetY = null, float? offsetZ = null, CancellationToken cancellationToken = default) => Task.CompletedTask; Task<ClientScreenToWorldResult> ScreenToWorldAsync(float screenX, float screenY, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => Task.FromResult(new ClientScreenToWorldResult(false, default));` | Queries all registered GEAL built-in function names in the client VM (stock + mod extensions). |
-
 **Methods:**
 
 | Method | Summary |
@@ -3297,6 +3496,26 @@ public interface IClientPhase5Session
 | `Task<ClientGameFileReadResult> ReadStockGameFileAsync(string virtualPath, bool asText = true, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Reads a stock or overlaid game file from the client's virtual filesystem. |
 | `Task InvalidateAssetAsync(string virtualPath, CancellationToken cancellationToken = default)` | Invalidates any cached client engine representation of `virtualPath`. |
 | `Task<GealInvocationResult> InvokeGealFunctionAsync(uint objectId, string functionName, IReadOnlyList<GealValue>? arguments = null, bool isEvent = false, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Invokes a GEAL `Functions { ... }` entry (or `on_*` event when `isEvent` is `true`) on a client world object. |
+| `Task<IReadOnlyList<string>> QueryGealBuiltinsAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries all registered GEAL built-in function names in the client VM (stock + mod extensions). |
+| `Task CreateControlAsync(string windowId, string parentControlPath, UiControlKind kind, string controlId, string? initialText = null, string? texturePath = null, CancellationToken cancellationToken = default)` | Dynamically creates a native slab-pooled UI control under `parentControlPath` inside `windowId`. |
+| `Task SetControlPositionAsync(string windowId, string controlPath, float x, float y, CancellationToken cancellationToken = default)` | Sets the relative UI position of `controlPath` inside `windowId`. |
+| `Task SetControlSizeAsync(string windowId, string controlPath, float width, float height, CancellationToken cancellationToken = default)` | Sets the dimensions of `controlPath` inside `windowId`. |
+| `Task SetControlEnabledAsync(string windowId, string controlPath, bool enabled, CancellationToken cancellationToken = default)` | Enables or disables user interaction on `controlPath` inside `windowId`. |
+| `Task DestroyControlAsync(string windowId, string controlPath, CancellationToken cancellationToken = default)` | Destroys `controlPath` inside `windowId` safely via `Control::ReleaseOrDestroy`. |
+| `Task AddComboBoxItemAsync(string windowId, string controlPath, string text, bool enabled = true, uint tag = 0, CancellationToken cancellationToken = default)` | Appends an item to a `IComboBox` control inside `windowId`. |
+| `Task AddTabAsync(string windowId, string controlPath, string title, string? iconPath = null, bool hidden = false, CancellationToken cancellationToken = default)` | Appends a tab to an `ITabContainer` control inside `windowId`. |
+| `Task ClearTabsAsync(string windowId, string controlPath, CancellationToken cancellationToken = default)` | Clears all tabs from an `ITabContainer` control inside `windowId`. |
+| `Task SetLocalStatAsync(int statId, int value, uint entityId = 0, CancellationToken cancellationToken = default)` | Sets a display-only local numeric stat on `entityId` (`0` = local player). |
+| `Task SetLocalStatAsync(string statKey, int value, CancellationToken cancellationToken = default)` | Sets a display-only local named stat key on the client. |
+| `Task SetAudioChannelVolumeAsync(AudioChannelHandle channel, float volume, CancellationToken cancellationToken = default)` | Updates the linear volume (`0.0..1.0`) of an active client audio channel. |
+| `Task<bool> QueryAudioChannelPlayingAsync(AudioChannelHandle channel, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Queries whether an audio channel is currently playing on the client. |
+| `Task<ulong> ShowToastWithIdAsync(string title, string message, ToastSeverity severity = ToastSeverity.Info, int durationMs = 4000, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Displays a HUD toast notification and returns its assigned client toast ID (usable with `DismissToastAsync`). |
+| `Task DismissToastAsync(ulong toastId, CancellationToken cancellationToken = default)` | Dismisses an active or queued HUD toast by its client identifier. |
+| `Task ClearToastsAsync(CancellationToken cancellationToken = default)` | Clears all active and queued server-owned HUD toasts on the client. |
+| `Task<IReadOnlyList<ClientItemFilterEntry>> ListItemFiltersAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Lists all item filters installed/visible in the client's filter manager. |
+| `Task<bool> SelectItemFilterAsync(string filterNameOrPath, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Selects and applies an installed item filter by name or path on the client. |
+| `Task SetCameraRotationAsync(float? zRotationRadians, float? offsetX = null, float? offsetY = null, float? offsetZ = null, CancellationToken cancellationToken = default)` | Sets or clears camera Z-rotation (radians) and optional camera target offset overrides on the client. |
+| `Task<ClientScreenToWorldResult> ScreenToWorldAsync(float screenX, float screenY, TimeSpan? timeout = null, CancellationToken cancellationToken = default)` | Unprojects a 2D client screen pixel coordinate into 3D world and grid space. |
 
 ---
 
@@ -3327,8 +3546,8 @@ public interface IServerModChannel
 | `IDisposable On<T>(Func<T, CancellationToken, Task> handler, string? messageType = null)` | Subscribes asynchronously with cancellation support to incoming typed messages from the client on `ChannelId`. |
 | `Task<TResp> RequestAsync<TReq, TResp>(TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated request `TReq` on `ChannelId` and awaits the matching `TResp` response from the client within `timeout` (defaults to 5 seconds). |
 | `IDisposable OnRequest<TReq, TResp>(Func<TReq, TResp> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers a synchronous RPC handler answering client-initiated `RequestAsync` calls on `ChannelId`. |
-| `IDisposable OnRequest<TReq, TResp>(Func<TReq, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler answering client-initiated `RequestAsync` calls on `ChannelId`. |
-| `IDisposable OnRequest<TReq, TResp>(Func<TReq, CancellationToken, Task<TResp >> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler with cancellation support answering client-initiated `RequestAsync` calls on `ChannelId`. |
+| `IDisposable OnRequest<TReq, TResp>(Func<TReq, Task<TResp>> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler answering client-initiated `RequestAsync` calls on `ChannelId`. |
+| `IDisposable OnRequest<TReq, TResp>(Func<TReq, CancellationToken, Task<TResp>> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler with cancellation support answering client-initiated `RequestAsync` calls on `ChannelId`. |
 
 ---
 
@@ -4068,6 +4287,46 @@ Zero-dependency, collectible-ALC-safe thin LECE ServerBridge replacing ~300-line
 ```csharp
 public sealed class ServerBridgeLite<TClient>: IDisposable where TClient: class
 ```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public ServerBridgeLite(LiteBridgeOptions options, Func<TClient, byte[], string, Task> sendFullPacketAsync, Func<TClient, bool>? isClientClosed = null, Func<TClient, string>? getConnectionKey = null, Func<TClient, string, Task>? sendChatReplyAsync = null, Action<string, Exception>? onError = null)` | Creates a new `ServerBridgeLite<TClient>` sending complete `0x02C9` packets via `sendFullPacketAsync` (matching LocalExile's `(player, packet, log) => Program.Send(player, packet, log)`). |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public LiteBridgeOptions Options { get; }` | Active bridge configuration. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool IsClientReady(TClient client)` | Returns `true` if `client` has completed a LECE handshake (including via shared GatewayBus hydration). |
+| `public bool IsPluginReady(TClient client)` | Returns `true` if `client` has completed a handshake and reports `ClientModId` (or any LECE host if `ClientModId` is unset). |
+| `public bool HasClientMod(TClient client, string modId, string? expectedPayloadHash = null)` | Returns `true` if `client` reported `modId` in its handshake. |
+| `public LiteClientHandshake? GetHandshake(TClient client)` | Returns the parsed `LiteClientHandshake` for `client`, or `null` if stock/unseen. |
+| `public void Remove(TClient client)` | Removes per-client state and fails any in-flight RPCs for `client` (call on `PlayerLeaving` / disconnect). |
+| `public void Clear()` | Clears all tracked client states and fails any in-flight RPCs. |
+| `public IDisposable OnClientReady(Action<TClient, LiteClientHandshake> handler)` | Subscribes synchronously to client handshakes. |
+| `public IDisposable OnClientReady(Func<TClient, LiteClientHandshake, CancellationToken, Task> handler)` | Subscribes asynchronously to client handshakes. |
+| `public IDisposable OnPluginReady(Action<TClient, LiteClientHandshake> handler)` | Subscribes synchronously when a client with the target `ClientModId` completes handshake. |
+| `public IDisposable OnPluginReady(Func<TClient, LiteClientHandshake, CancellationToken, Task> handler)` | Subscribes asynchronously when a client with the target `ClientModId` completes handshake. |
+| `public IDisposable On<T>(Action<TClient, T> handler, string? messageType = null)` | Subscribes synchronously to incoming typed messages on `Channel`. |
+| `public IDisposable On<T>(Func<TClient, T, Task> handler, string? messageType = null)` | Subscribes asynchronously to incoming typed messages on `Channel`. |
+| `public IDisposable On<T>(Func<TClient, T, CancellationToken, Task> handler, string? messageType = null)` | Subscribes asynchronously with cancellation support to incoming typed messages on `Channel`. |
+| `public Task SendAsync<T>(TClient client, T message, string? messageType = null, CancellationToken cancellationToken = default)` | Sends a typed message on `Channel`, automatically chunking via `NMCK` when > 65,535 bytes. |
+| `public async Task<bool> TrySendAsync<T>(TClient client, T message, string? messageType = null, CancellationToken cancellationToken = default)` | Attempts to send a typed message only if `client` is ready and open. |
+| `public async Task SendRawJsonAsync(TClient client, string channel, string messageType, string payloadJson, CancellationToken cancellationToken = default)` | Sends a raw JSON payload on `channel` / `messageType` with automatic `NMCK` chunking. |
+| `public async Task<TResp> RequestAsync<TReq, TResp>(TClient client, TReq request, TimeSpan? timeout = null, string? requestMessageType = null, string? responseMessageType = null, CancellationToken cancellationToken = default)` | Sends a correlated RPC request on `Channel` and awaits the typed response. |
+| `public IDisposable OnRequest<TReq, TResp>(Func<TClient, TReq, TResp> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers a synchronous RPC handler answering client-initiated `RequestAsync` calls on `Channel`. |
+| `public IDisposable OnRequest<TReq, TResp>(Func<TClient, TReq, Task<TResp>> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler answering client-initiated `RequestAsync` calls on `Channel`. |
+| `public IDisposable OnRequest<TReq, TResp>(Func<TClient, TReq, CancellationToken, Task<TResp>> handler, string? requestMessageType = null, string? responseMessageType = null)` | Registers an asynchronous RPC handler with cancellation support on `Channel`. |
+| `public async Task<bool> TryHandleRulesetActionAsync(TClient client, ReadOnlyMemory<byte> packetOrBody, CancellationToken cancellationToken = default)` | Handles an incoming `C→S 0x02CA` packet (either full packet with 2-byte opcode prefix or body-only). Returns `false` for `ClientHandshake` so all other co-loaded mods and any external GatewayBus also receive it; returns `true` when consuming a message addressed to `Channel`. |
+| `public async Task<bool> TryHandleChatCommandAsync(TClient client, string commandLine, CancellationToken cancellationToken = default)` | Handles an incoming `C→S` chat fallback command (`/nm env ...` or `/nm chk ...`). |
+| `public void Dispose()` | — |
 
 ---
 

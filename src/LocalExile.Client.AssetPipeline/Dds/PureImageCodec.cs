@@ -267,9 +267,16 @@ public static class PureImageCodec
             _ => throw new InvalidDataException($"Unsupported PNG color type {colorType}."),
         };
 
-        if (bitDepth is not (1 or 2 or 4 or 8 or 16))
+        // Only the pairs the PNG spec allows; others would make the scanline shorter than the pixel reads.
+        bool depthOk = colorType switch
         {
-            throw new InvalidDataException($"Unsupported PNG bit depth {bitDepth}.");
+            0 => bitDepth is 1 or 2 or 4 or 8 or 16,
+            3 => bitDepth is 1 or 2 or 4 or 8,
+            _ => bitDepth is 8 or 16,
+        };
+        if (!depthOk)
+        {
+            throw new InvalidDataException($"Unsupported PNG bit depth {bitDepth} for color type {colorType}.");
         }
 
         if (colorType == 3 && palette is null)

@@ -496,7 +496,8 @@ def tokenize_cs(source: str) -> List[Token]:
 
         # Multi-character symbols
         two = source[i:i + 2]
-        if two in ("=>", "<<", ">>", "==", "!=", "<=", ">=", "&&", "||", "??", "::", ".."):
+        # No ">>": like the C# lexer, leave it as two ">" so nested generics (List<KeyValuePair<A, B>>) close both.
+        if two in ("=>", "<<", "==", "!=", "<=", ">=", "&&", "||", "??", "::", ".."):
             tokens.append(Token("SYM", two, line))
             i += 2
             continue

@@ -387,6 +387,30 @@ public sealed class Bundles2Reader: IGameArchiveReader
 |---|---|
 | `public const long DefaultBundleCacheBudgetBytes = 256L * 1024 * 1024` | Default compressed-bundle LRU cache budget (256 MiB). |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int FileCount { get; }` | — |
+| `public int BundleCount { get; }` | Number of `.bundle.bin` files registered in `_.index.bin`. |
+| `public int CachedBundleCount { get; }` | Number of compressed bundle files currently held in the LRU cache. |
+| `public long CachedBundleBytes { get; }` | Total compressed bytes currently held in the bundle LRU cache. |
+| `public long BundleDiskReads { get; }` | Total number of bundle cache misses loaded from disk / backing loader. |
+| `public long BundleCacheHits { get; }` | Total number of bundle reads satisfied directly from the LRU cache. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static Bundles2Reader Open(string clientDirectory, string? oozWorkerScript = null, long bundleCacheBudgetBytes = DefaultBundleCacheBudgetBytes)` | Opens a Steam PoE 3.29 client directory containing `Bundles2/_.index.bin`. |
+| `public static Bundles2Reader OpenFromLoader(ReadOnlySpan<byte> indexBundleBytes, Func<string, byte[]?> bundleLoader, string? oozWorkerScript = null, long bundleCacheBudgetBytes = DefaultBundleCacheBudgetBytes)` | Opens a `Bundles2Reader` from raw `_.index.bin` bytes and an arbitrary bundle-file loader (used by `GgpkReader` for standalone `Content.ggpk` and by unit tests). |
+| `public bool FileExists(string virtualPath)` | — |
+| `public bool TryReadFile(string virtualPath, out byte[] data)` | — |
+| `public byte[] ReadFile(string virtualPath)` | — |
+| `public IReadOnlyList<string> ListPaths(string? prefix = null)` | — |
+| `public void ClearCache()` | Clears all cached compressed bundles and decompressed chunks. |
+| `public void Dispose()` | — |
+
 ---
 
 ### `CurrencyItemPatchSpec`
@@ -2077,14 +2101,16 @@ public static class GlbParser
 Result of `BuildMaterialTextures`.
 
 ```csharp
-public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings)
+public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings)
 ```
 
 **Parameters / Properties:**
 
 | Parameter | Description |
 |---|---|
-| `IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings` | Why an image was not used (for example a JPEG or WebP image), one line per image. |
+| `IReadOnlyList<KeyValuePair<string, DdsOutput>> Files` | Virtual path of each `.dds` to write, with its converted data (write the `.dds.header` too). |
+| `IReadOnlyList<string> Missing` | Virtual paths a `.mat` names but the GLB has no usable embedded image for (nothing built). |
+| `IReadOnlyList<string> Warnings` | Why an image was not used (for example a JPEG or WebP image), one line per image. |
 
 ---
 
@@ -2103,7 +2129,7 @@ public static class GlbTextureWriter
 | Member | Summary |
 |---|---|
 | `public static readonly int MaxImageDimension = 8192` | Largest width or height accepted for an embedded image. |
-| `public static readonly long DefaultMaxTotalPixels = 4L * 8192 * 8192` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each). |
+| `public static readonly long DefaultMaxTotalPixels = 4L * 8192 * 8192` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each; a converted texture is charged 8/3 per pixel for its mip chain and encoded output). |
 
 **Methods:**
 
@@ -3823,7 +3849,7 @@ public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyL
 Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file.
 
 ```csharp
-public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IReadOnlyList<KeyValuePair<string, string >> Properties)
+public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IReadOnlyList<KeyValuePair<string, string>> Properties)
 ```
 
 **Parameters / Properties:**
@@ -3832,7 +3858,7 @@ public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IR
 |---|---|
 | `string EmitterType` | — |
 | `string MaterialPath` | — |
-| `IReadOnlyList<KeyValuePair<string, string >> Properties` | — |
+| `IReadOnlyList<KeyValuePair<string, string>> Properties` | — |
 
 ---
 
@@ -3933,7 +3959,7 @@ public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPa
 Represents one trail block inside a Path of Exile 3.29 `.trl` ribbon/trail definition.
 
 ```csharp
-public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePair<string, string >> Properties)
+public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePair<string, string>> Properties)
 ```
 
 **Parameters / Properties:**
@@ -3941,7 +3967,7 @@ public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePa
 | Parameter | Description |
 |---|---|
 | `string MaterialPath` | — |
-| `IReadOnlyList<KeyValuePair<string, string >> Properties` | — |
+| `IReadOnlyList<KeyValuePair<string, string>> Properties` | — |
 
 ---
 

@@ -1144,12 +1144,12 @@ public static class Program
         {
             foreach (string stale in Directory.GetDirectories(root, ".lece-staging-*"))
             {
-                Console.Error.WriteLine($"WARNING: '{stale}' was left by an interrupted run and may hold previous files; check it, then delete it.");
+                Console.Error.WriteLine($"WARNING: '{stale}' was left by an interrupted run and may hold previous files ({StageManifestName} there says where each old-<n> file came from); check it, then delete it.");
             }
         }
 
         string stage = Path.Combine(root, $".lece-staging-{Guid.NewGuid():N}");
-        var done = new List<(string Full, string? Backup)>();
+        var done = new List<(string Full, string? Backup, bool Wrote)>();
         var createdDirs = new List<string>();
         try
         {
@@ -1164,6 +1164,10 @@ public static class Program
                 File.WriteAllBytes(Path.Combine(stage, i.ToString(CultureInfo.InvariantCulture)), writes[i].Data);
             }
 
+            // A killed run leaves the old files as old-<n>; the manifest maps them back to their paths.
+            File.WriteAllLines(Path.Combine(stage, StageManifestName),
+                writes.Select((w, i) => $"old-{i.ToString(CultureInfo.InvariantCulture)}\t{Path.GetRelativePath(root, w.Full)}"));
+
             for (int i = 0; i < writes.Count; i++)
             {
                 string full = writes[i].Full;
@@ -1175,8 +1179,18 @@ public static class Program
                     File.Move(full, backup);
                 }
 
-                done.Add((full, backup));
-                File.Move(Path.Combine(stage, i.ToString(CultureInfo.InvariantCulture)), full);
+                try
+                {
+                    File.Move(Path.Combine(stage, i.ToString(CultureInfo.InvariantCulture)), full);
+                }
+                catch
+                {
+                    // Not written by this run: only its backup (if any) is put back, the path itself is never deleted.
+                    done.Add((full, backup, false));
+                    throw;
+                }
+
+                done.Add((full, backup, true));
             }
         }
         catch
@@ -1184,10 +1198,10 @@ public static class Program
             bool restored = true;
             for (int i = done.Count - 1; i >= 0; i--)
             {
-                (string full, string? backup) = done[i];
+                (string full, string? backup, bool wrote) = done[i];
                 try
                 {
-                    if (File.Exists(full) && (backup is null || File.Exists(backup)))
+                    if (wrote && File.Exists(full) && (backup is null || File.Exists(backup)))
                     {
                         File.Delete(full);
                     }
@@ -1210,7 +1224,7 @@ public static class Program
             }
             else
             {
-                Console.Error.WriteLine($"WARNING: some previous files could not be put back; they are in '{stage}'.");
+                Console.Error.WriteLine($"WARNING: some previous files could not be put back; they are in '{stage}' ({StageManifestName} says where each old-<n> file came from).");
             }
 
             for (int i = createdDirs.Count - 1; i >= 0; i--)
@@ -1232,6 +1246,8 @@ public static class Program
 
         RemoveStage(stage);
     }
+
+    internal const string StageManifestName = "manifest.txt";
 
     private static void CreateDirectoryTracked(string dir, List<string> created)
     {
