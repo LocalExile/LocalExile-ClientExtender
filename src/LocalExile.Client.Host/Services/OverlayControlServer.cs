@@ -678,12 +678,14 @@ public sealed class OverlayControlServer : IDisposable
         // Parsed as long so a huge limit still means "as many as allowed" instead of falling back to the default.
         int limit = (int)Math.Clamp(ParseLongQuery(query, "limit", EntitiesDefaultLimit), 1, EntitiesMaxLimit);
         var worldQuery = new WorldEntityQuery(MetadataPrefix: prefix, MaxResults: limit);
-        return (200, "OK", await OnGameThreadAsync(() => BuildEntitiesJson(worldQuery), ct).ConfigureAwait(false));
+        // Only the world snapshot needs the game thread. Serializing up to 4096 rows can wait until afterwards.
+        IReadOnlyList<WorldEntitySnapshot> entities =
+            await OnGameThreadAsync(() => _runtime.World.GetEntities(worldQuery), ct).ConfigureAwait(false);
+        return (200, "OK", BuildEntitiesJson(entities));
     }
 
-    private string BuildEntitiesJson(WorldEntityQuery worldQuery)
+    private static string BuildEntitiesJson(IReadOnlyList<WorldEntitySnapshot> entities)
     {
-        IReadOnlyList<WorldEntitySnapshot> entities = _runtime.World.GetEntities(worldQuery);
         return WriteJson(w =>
         {
             w.WriteStartObject();
