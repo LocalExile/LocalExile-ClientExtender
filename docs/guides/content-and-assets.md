@@ -1,6 +1,6 @@
 # Brand-New Content, Assets, Overlays, Audio & Packaging
 
-Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **35 verified appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
+Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **36 verified appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
 
 [← Documentation Home](../README.md) · [AssetPipeline API Reference](../api/asset-pipeline.md) · [Waypoint API Reference](../api/waypoint.md) · [Capabilities & Limits](capabilities-and-limits.md)
 
@@ -241,7 +241,7 @@ Instead of shipping conflicting whole-file `.datc64` binaries or overriding stoc
 
 | Operation / Feature | Semantics & Automatic Safety Invariants |
 |---|---|
-| **`append`** | Appends rows to any of the **35 verified appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), and `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling. Hard-rejects closed `Stats`/`ItemClasses` appends. |
+| **`append`** | Appends rows to any of the **36 verified appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), and `Topologies` for [mod layouts](#mod-layouts-topologies)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling. Hard-rejects closed `Stats`/`ItemClasses` appends. |
 | **`modify` & `arrayOps`** | In-place column updates by `rowIndex` or `id` (e.g., raising currency `StackSize` / `CurrencyTab_StackSize` to `65535`, or safe non-ID edits on existing `Mods` / `Stats` rows), plus **`1.6.0` incremental array operations** (`DatArrayOperation`: `appendItems`, `removeItems`, `setIndex` inline in `fields` or via `arrayOps`, preserving `IsInterval` 2-element pairs and zero `foreignrow[]` aliasing). Protects `Stats.Id` and `Stats.HASH32` from mutation. Cross-mod collisions on `(Table, Row/Id, Column)` are caught at validation (`CNF010` / `DPF006`). |
 | **`allocateDeadStat` & Multi-Stat `StatDescriptions`** | Allocates a deterministic slot from the **30 verified dead stock `Stats` rows** (`old_do_not_use_*` / `currently_unused_*`, strictly excluding row `464`), **preserves each row's stock `Stats[row].Id` & `HASH32`**, wires `$ref:Stats:<key>` into `Mods.datc64`, and emits UTF-16LE BOM+CRLF **`Metadata/StatDescriptions/<mod>_custom_stats.txt`** overlays — including **`1.6.0` multi-stat templates** (`\t2 <stat1> <stat2>` min/max ranges via `statDescriptions` and `allocateDeadStat.additionalStats`). |
 | **Upfront Type & Range Validation (`1.6.0`)** | `DatPatchValidator` catches field type mismatches (`DAT027`), numeric overflow/underflow (`DAT028`), invalid `$lookup` syntax/table mismatches (`DAT029`), `arrayOps`/`IsInterval` errors (`DAT030`), `statDescriptions` errors (`DAT031`) and malformed `voiceLines` (`DAT032`) at `nativemods validate` time. |
@@ -347,6 +347,30 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 - Append area rows with `cloneFromId` / `cloneFromRow`; a blank row (no clone source) has no tileset, topology or level and is not verified in the client. `Maps` has no string `Id`: clone it with `cloneFromRow`.
 - `Maps` and `AtlasNode` rows can point at the new area with `"$ref:WorldAreas:<key>"`. `Maps.BaseItemTypesKey` is unique, so a map row needs its own base item. Atlas placement and unlocks also need server support.
 
+### Mod Layouts (`Topologies`)
+
+A mod area can use a layout of its own: its own `.dgr` graph, the `.tsi` tile set the graph names, `.arm` rooms and tiles, all served as new paths from the mod's `files/` folder. Append a `Topologies` row for the graph and point the area at it:
+
+```json
+{
+  "schemaVersion": 1,
+  "modId": "lece-room",
+  "tables": {
+    "Topologies": { "append": [ { "key": "lece_room", "cloneFromId": "HideoutBlankBlack",
+                                  "fields": { "Id": "LeceRoom", "DGRFile": "Metadata/Terrain/Mods/LeceRoom/graphs/room.dgr" } } ] },
+    "WorldAreas": { "append": [ { "key": "lece_room_area", "cloneFromId": "HideoutBlankBlack",
+                                  "fields": { "Id": "LeceRoom", "Name": "Lece Room", "IsHideout": false,
+                                              "EnvironmentsKey": 996,
+                                              "TopologiesKeys": [ "$ref:Topologies:lece_room" ] } } ] }
+  }
+}
+```
+
+- `Topologies` is 48 bytes a row: `Id`, `DGRFile`, three `i32`, `Orientations` (`i32[]`) and `Variant`. The level generator picks one of the area's topologies by `Variant` (60 for most areas), then an orientation from `Orientations`. Clone a topology whose `Orientations` and `Variant` suit your graph.
+- The `.dgr` names its tile set (`MasterFile`, a `.tsi`); leave `WorldAreas.TSIFile` as the clone has it (empty for `HideoutBlankBlack`).
+- `IsHideout: false` turns the level randomness back on (hideouts always pick the first fill tile). `EnvironmentsKey` picks the lighting: `HideoutBlankBlack`'s environment has no directional light, so raised surfaces render near black; 996 (`HideoutBlankGrass`, a 3.29.3d `Environments` row index; that table has no schema here, so `$lookup` cannot name it) lights them.
+- The server must generate the same layout: it needs the same files and the same `Topologies` and `WorldAreas` values, or the client and server tile hashes differ.
+
 ---
 
 ## 4. `.datc64` Hashing, Low-Level `Dat64TablePatcher` & `foreignrow[]` Deep-Copy Rule
@@ -360,9 +384,9 @@ uint petHash32   = PoeContentHash.MurmurHash2("Metadata/Pet/Mods/Maxwell/Maxwell
 ushort petHash16 = PoeContentHash.FoldHash16(petHash32);                                 // 0xAE20
 ```
 
-### Generic `Dat64TablePatcher` (35 Verified Appendable Tables)
+### Generic `Dat64TablePatcher` (36 Verified Appendable Tables)
 
-See [Capabilities & Limits](capabilities-and-limits.md#what-you-can-do-vs-what-you-cannot-do) for all 35 verified appendable tables vs. closed `ItemClasses` & `Stats`.
+See [Capabilities & Limits](capabilities-and-limits.md#what-you-can-do-vs-what-you-cannot-do) for all 36 verified appendable tables vs. closed `ItemClasses` & `Stats`.
 
 > **Critical `foreignrow[]` Deep-Copy Rule:** PoE resolves `foreignrow[]` entries in-place inside the variable-data section. **Never** leave a cloned row pointing at the template row's `foreignrow[]` variable-section offset (causes a `+0x129838` crash on town entry). Always use `DatPatchMerger` (`CloneRowDeep`) or deep-copy/clear every `foreignrow[]` array column via `SetForeignRowArray(...)`.
 

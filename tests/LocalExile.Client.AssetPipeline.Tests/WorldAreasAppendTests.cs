@@ -217,6 +217,103 @@ public sealed class WorldAreasAppendTests
         Assert.Equal(Dat64Table.NullForeignRow, nodes.ReadUInt64(1, 248));
     }
 
+    [Fact]
+    public void Merge_AppendTopologyAndPointANewAreaAtIt()
+    {
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["WorldAreas"] = BuildStockTable(rows: 1, shareLoadingScreens: false),
+            ["Topologies"] = BuildStockTopologies(),
+        });
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "lece-room",
+          "tables": {
+            "Topologies": { "append": [ { "key": "lece_room", "cloneFromId": "HideoutBlankBlack",
+                                          "fields": { "Id": "LeceRoom", "DGRFile": "Metadata/Terrain/Mods/LeceRoom/room.dgr" } } ] },
+            "WorldAreas": { "append": [ { "key": "lece_room_area", "cloneFromId": "MapWorldsBeach",
+                                          "fields": { "Id": "LeceRoom", "TopologiesKeys": [ "$ref:Topologies:lece_room" ] } } ] }
+          }
+        }
+        """)], Schema);
+
+        Dat64Table tops = Dat64Table.Parse(result.MergedTables["Topologies"]);
+        Assert.Equal(48, tops.RowStride);
+        Assert.Equal(2, tops.RowCount);
+        Assert.Equal("LeceRoom", tops.ReadString(1, 0));
+        Assert.Equal("Metadata/Terrain/Mods/LeceRoom/room.dgr", tops.ReadString(1, 8));
+        Assert.Equal(100, tops.ReadInt32(1, 16));
+        Assert.Equal(50, tops.ReadInt32(1, 20));
+        Assert.Equal(100, tops.ReadInt32(1, 24));
+        Assert.Equal([0, 2], tops.ReadInt32Array(1, 28));
+        Assert.NotEqual(tops.ReadUInt64(0, 28 + 8), tops.ReadUInt64(1, 28 + 8));
+        Assert.Equal(60, tops.ReadInt32(1, 44));
+        Assert.Equal(1, result.RowMap.Tables["Topologies"].Entries["lece_room"].RowIndex);
+
+        Dat64Table areas = Dat64Table.Parse(result.MergedTables["WorldAreas"]);
+        Assert.Equal([1UL], areas.ReadForeignRowArray(1, TopologiesOff));
+        Assert.Equal([5UL], areas.ReadForeignRowArray(0, TopologiesOff));
+    }
+
+    [LiveClientFact]
+    public void Live329_TopologiesStrideAndAppendedTopologyHasNoSharedArrays()
+    {
+        using var stock = new DirectoryDat64Source(LiveClientFactAttribute.ClientDir!);
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "lece-room",
+          "tables": {
+            "Topologies": { "append": [ { "key": "lece_room", "cloneFromId": "HideoutBlankBlack",
+                                          "fields": { "Id": "LeceRoom", "DGRFile": "Metadata/Terrain/Mods/LeceRoom/room.dgr" } } ] }
+          }
+        }
+        """)], Schema);
+
+        Dat64Table tops = Dat64Table.Parse(result.MergedTables["Topologies"]);
+        Assert.Equal(48, tops.RowStride);
+        int stockRows = tops.RowCount - 1;
+        int blankBlack = FindRow(tops, "HideoutBlankBlack");
+        Assert.Equal("Metadata/Terrain/Missions/Hideouts/BlankBlack/Graphs/hideout.dgr", tops.ReadString(blankBlack, 8), ignoreCase: true);
+        Assert.Equal([0], tops.ReadInt32Array(blankBlack, 28));
+        Assert.Equal(60, tops.ReadInt32(blankBlack, 44));
+        Assert.Equal("LeceRoom", tops.ReadString(stockRows, 0));
+        Assert.Equal("Metadata/Terrain/Mods/LeceRoom/room.dgr", tops.ReadString(stockRows, 8));
+        Assert.Equal([0], tops.ReadInt32Array(stockRows, 28));
+        Assert.Equal(60, tops.ReadInt32(stockRows, 44));
+        DatPatchMerger.VerifyNoPointerArrayAliasing(Schema.GetRequiredTable("Topologies"), tops, stockRows);
+
+        static int FindRow(Dat64Table t, string id)
+        {
+            for (int r = 0; r < t.RowCount; r++)
+            {
+                if (t.ReadString(r, 0) == id)
+                {
+                    return r;
+                }
+            }
+
+            throw new InvalidOperationException($"no Topologies row {id}");
+        }
+    }
+
+    /// <summary>Stock Topologies: row 0 HideoutBlankBlack (Orientations [0, 2], Variant 60).</summary>
+    private static byte[] BuildStockTopologies()
+    {
+        using var v = new VarSection();
+        byte[] row = new byte[48];
+        BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(0, 8), v.Str("HideoutBlankBlack"));
+        BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(8, 8), v.Str("Metadata/Terrain/Missions/Hideouts/BlankBlack/Graphs/hideout.dgr"));
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(16, 4), 100);
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(20, 4), 50);
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(24, 4), 100);
+        WriteArray(row, 28, 2, v.I32s(0, 2));
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(44, 4), 60);
+        return new Dat64Table(1, 48, row, v.ToArray()).Serialize();
+    }
+
     private static InMemoryDat64Source StockWithMapsAndNodes() =>
         new(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
         {

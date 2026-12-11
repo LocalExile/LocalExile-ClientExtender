@@ -473,7 +473,7 @@ public static class DualModPackageValidator
 
 | Member | Summary |
 |---|---|
-| `public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables` | Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (35 tables: the 31 of LECE 1.6.0 plus `WorldAreas`, `Maps`, `AtlasNode`, and `NPCTextAudio`; mirrors `AppendableRegistryTables`). |
+| `public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables` | Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (36 tables: the 31 of LECE 1.6.0 plus `WorldAreas`, `Maps`, `AtlasNode`, `NPCTextAudio`, and `Topologies`; mirrors `AppendableRegistryTables`). |
 
 **Properties:**
 

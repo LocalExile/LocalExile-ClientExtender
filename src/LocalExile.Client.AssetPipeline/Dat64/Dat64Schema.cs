@@ -213,7 +213,7 @@ public sealed class Dat64SchemaRegistry
     private const string EmbeddedSchemaResourceName = "LocalExile.Client.AssetPipeline.Schemas.poe-3.29-dat-schema.json";
 
     /// <summary>
-    /// The 35 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d
+    /// The 36 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d
     /// (mirrors <c>DualModPackageValidator.AppendableRegistryTables</c>).
     /// Every entry has been verified against live 3.29.3d <c>.datc64</c> row strides with zero compiled enum caps.
     /// Closed tables (<c>Stats</c> fixed 23,362 rows, <c>ItemClasses</c> 103-entry enum) and PoE 2-only tables
@@ -260,6 +260,9 @@ public sealed class Dat64SchemaRegistry
         "AtlasNode",
         // Live-verified 3.29.3d: an appended row played through InstanceNpcs TextAudio (0x01c7) on an existing NPC's FMOD event.
         "NPCTextAudio",
+        // Live-verified 3.29.3d: an appended row (own .dgr) named by an appended WorldAreas row's TopologiesKeys generates
+        // that graph's layout.
+        "Topologies",
     };
 
     /// <summary>
@@ -516,7 +519,7 @@ public sealed class Dat64SchemaRegistry
     /// Builds exact 3.29.3d stride-verified schemas for supplementary appendable tables:
     /// <c>ItemVisualEffect</c> (131 B, 336 stock rows), <c>DivinationCardStashTabLayout</c> (18 B, 470 stock rows),
     /// <c>HarvestCraftOptions</c> (112 B, 74 stock rows), <c>UniqueStashTypes</c> (53 B, 23 stock rows),
-    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), and <c>NPCTextAudio</c> (127 B, 27,828 stock rows).
+    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), <c>NPCTextAudio</c> (127 B, 27,828 stock rows), and <c>Topologies</c> (48 B, 2,655 stock rows).
     /// </summary>
     private static IReadOnlyList<Dat64TableSchema> BuildSupplementaryVerified329Schemas()
     {
@@ -685,6 +688,16 @@ public sealed class Dat64SchemaRegistry
                 (null, Dat64ColumnType.F32, false, false, false, null),
                 ("Cooldown", Dat64ColumnType.ForeignRow, true, false, false, "MiscCooldowns"),
                 (null, Dat64ColumnType.I32, false, false, false, null)),
+
+            // 48 B. The level generator picks one of an area's topologies by Variant, then an orientation from Orientations.
+            Build("Topologies", 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("DGRFile", Dat64ColumnType.String, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                ("Orientations", Dat64ColumnType.I32, true, false, false, null),
+                ("Variant", Dat64ColumnType.I32, false, false, false, null)),
         ];
     }
 }
