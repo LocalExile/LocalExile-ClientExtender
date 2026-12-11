@@ -4304,6 +4304,9 @@ int test_xinput_throttle_caches_not_connected_slots() {
 
 #if defined(_WIN32)
     // Opt-out: 0 / false / off (any case) turn it off; unset or anything else keeps it on.
+    wchar_t saved_env[64] = {};
+    const DWORD saved_len = GetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", saved_env, 64);
+    SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", nullptr);
     CHECK(xinput_throttle_enabled_by_env());
     for (const wchar_t* off : {L"0", L"false", L"OFF"}) {
         SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", off);
@@ -4311,7 +4314,7 @@ int test_xinput_throttle_caches_not_connected_slots() {
     }
     SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", L"1");
     CHECK(xinput_throttle_enabled_by_env());
-    SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", nullptr);
+    SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", saved_len > 0 && saved_len < 64 ? saved_env : nullptr);
 
     // Live: the hooked export gives the same answers as the stock one for every slot.
     HMODULE m = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -4325,8 +4328,16 @@ int test_xinput_throttle_caches_not_connected_slots() {
         {
             HookEngine hooks;
             CHECK(xinput_throttle_install(hooks));
+            const uint64_t calls0 = xinput_throttle_real_calls_for_test();
+            const ULONGLONG t0 = GetTickCount64();
             for (int round = 0; round < 3; ++round) {
                 for (DWORD i = 0; i < 4; ++i) CHECK(fn(i, st) == before[i]);
+            }
+            // Within one recheck period a missing pad reaches the real export once; a connected one every round.
+            if (GetTickCount64() - t0 < kXInputRecheckMs) {
+                uint64_t expected = 0;
+                for (DWORD i = 0; i < 4; ++i) expected += before[i] == kXInputErrorNotConnected ? 1 : 3;
+                CHECK(xinput_throttle_real_calls_for_test() - calls0 == expected);
             }
         }
         for (DWORD i = 0; i < 4; ++i) CHECK(fn(i, st) == before[i]); // hook removed with the engine

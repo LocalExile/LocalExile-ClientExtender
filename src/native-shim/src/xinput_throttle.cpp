@@ -39,7 +39,12 @@ namespace {
 XInputThrottle g_throttle;
 HookOriginal<DWORD(WINAPI*)(DWORD, void*)> g_real;
 
-uint32_t call_real(uint32_t user_index, void* state) { return g_real.load()(user_index, state); }
+std::atomic<uint64_t> g_real_calls{0};
+
+uint32_t call_real(uint32_t user_index, void* state) {
+    g_real_calls.fetch_add(1, std::memory_order_relaxed);
+    return g_real.load()(user_index, state);
+}
 
 DWORD WINAPI xinput_get_state_detour(DWORD user_index, void* state) {
     return g_throttle.get_state(user_index, state, GetTickCount64(), &call_real);
@@ -48,9 +53,13 @@ DWORD WINAPI xinput_get_state_detour(DWORD user_index, void* state) {
 } // namespace
 
 bool xinput_throttle_install(HookEngine& hooks) {
-    // The game loads this DLL itself (LoadLibrary + GetProcAddress); loading it first lets the hook be in place
-    // whenever the game resolves XInputGetState. System32 only, like the game's own load.
-    HMODULE m = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    // Hook the copy the game uses if it is already loaded (it may come from somewhere other than System32); else load
+    // the System32 one, which is what the game's own LoadLibrary finds. Pinned either way, so the patched code is never
+    // unloaded under the hook.
+    HMODULE m = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"xinput1_4.dll", &m)) {
+        m = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
     if (!m) {
         logger_logf("INFO", "[XINPUT] xinput1_4.dll not available (%lu); throttle off", GetLastError());
         return false;
@@ -60,6 +69,7 @@ bool xinput_throttle_install(HookEngine& hooks) {
         logger_logf("WARN", "[XINPUT] XInputGetState export missing; throttle off");
         return false;
     }
+    g_throttle.reset();
     nm_hook_handle_t handle = NM_HOOK_INVALID;
     const nm_status_t st = hooks.install_inline(reinterpret_cast<uint64_t>(target), nullptr,
                                                 reinterpret_cast<void*>(&xinput_get_state_detour), g_real.slot(), &handle);
@@ -67,12 +77,17 @@ bool xinput_throttle_install(HookEngine& hooks) {
         logger_logf("WARN", "[XINPUT] XInputGetState hook failed (status=%d); throttle off", static_cast<int>(st));
         return false;
     }
-    logger_logf("INFO", "[XINPUT] XInputGetState throttle on (not-connected pads rechecked every %llu ms; "
-                "LECE_XINPUT_THROTTLE=0 turns it off)", static_cast<unsigned long long>(kXInputRecheckMs));
+    char path[MAX_PATH] = {};
+    GetModuleFileNameA(m, path, MAX_PATH);
+    logger_logf("INFO", "[XINPUT] XInputGetState throttle on in %s (not-connected pads rechecked every %llu ms; "
+                "LECE_XINPUT_THROTTLE=0 turns it off)", path, static_cast<unsigned long long>(kXInputRecheckMs));
     return true;
 }
+
+uint64_t xinput_throttle_real_calls_for_test() { return g_real_calls.load(std::memory_order_relaxed); }
 #else
 bool xinput_throttle_install(HookEngine&) { return false; }
+uint64_t xinput_throttle_real_calls_for_test() { return 0; }
 #endif
 
 } // namespace nativemods

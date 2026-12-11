@@ -29,5 +29,6 @@ private:
 // Hooks XInputGetState in xinput1_4.dll (loaded here if the game has not yet). Returns true when the hook is live.
 bool xinput_throttle_install(HookEngine& hooks);
 bool xinput_throttle_enabled_by_env();
+uint64_t xinput_throttle_real_calls_for_test(); // calls the hook passed on to the real export
 
 } // namespace nativemods
