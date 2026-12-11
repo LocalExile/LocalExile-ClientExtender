@@ -8313,6 +8313,18 @@ int test_audio_follows_game_volume() {
     d[1].ImportNameTableRVA = 0x300;
     CHECK(slots[2] == bound);
 
+    // Missing or misaligned tables and an unbound null target must leave the image alone.
+    for (DWORD rva : {0u, 0x381u}) {
+        d[1].ImportAddressTableRVA = rva;
+        CHECK(!LiveAudioManager::capture_game_studio_system(img));
+        CHECK(slots[2] == bound);
+    }
+    d[1].ImportAddressTableRVA = 0x380;
+    slots[2] = nullptr;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    CHECK(slots[2] == nullptr);
+    slots[2] = bound;
+
     // Slot already bound to the export (outside the image): wrapped, and the wrapper forwards to it.
     CHECK(!LiveAudioManager::capture_game_studio_system(nullptr));
     CHECK(LiveAudioManager::capture_game_studio_system(img));

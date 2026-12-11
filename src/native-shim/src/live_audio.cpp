@@ -314,7 +314,9 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
     for (size_t i = 0; i < desc_count && descs[i].DllNameRVA != 0; ++i) {
         const IMAGE_DELAYLOAD_DESCRIPTOR& d = descs[i];
         // Bit 0 = RVA-based tables (every x64 linker); the old VA-based form is not read.
-        if ((d.Attributes.AllAttributes & 1u) == 0) continue;
+        if ((d.Attributes.AllAttributes & 1u) == 0 || !d.ImportNameTableRVA || !d.ImportAddressTableRVA) continue;
+        if (d.ImportNameTableRVA % alignof(IMAGE_THUNK_DATA64) != 0 ||
+            d.ImportAddressTableRVA % std::atomic_ref<void*>::required_alignment != 0) continue;
         if (!rva_string_equals(base, image_size, d.DllNameRVA, "fmodstudio.dll", true)) continue;
         for (uint64_t k = 0;; ++k) {
             const uint64_t name_rva = d.ImportNameTableRVA + k * sizeof(IMAGE_THUNK_DATA64);
@@ -330,6 +332,7 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
             auto** slot = reinterpret_cast<void**>(base + slot_rva);
             void* const wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
             void* const current = std::atomic_ref<void*>(*slot).load(std::memory_order_acquire);
+            if (!current) return false;
             if (current == wrapper) return true;
             // Captured before and another hook has since chained onto the wrapper: forwarding to that hook would
             // make the two call each other, so leave the chain as it is.
@@ -351,9 +354,9 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
             g_studio_update_slot.store(slot, std::memory_order_release);
             // The wrapper lives in this DLL, so it must never be unloaded while the slot points here.
             HMODULE self = nullptr;
-            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                               reinterpret_cast<LPCWSTR>(wrapper), &self);
-            if (store_import_slot(slot, wrapper)) return true;
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                   reinterpret_cast<LPCWSTR>(wrapper), &self) &&
+                store_import_slot(slot, wrapper)) return true;
             g_studio_update_slot.store(nullptr, std::memory_order_release); // not captured after all
             return false;
         }
