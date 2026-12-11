@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `127`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `133`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -91,6 +91,10 @@
 | [`PoeSmdMeshOptions`](#poesmdmeshoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeSmdAssetBundle`](#poesmdassetbundle) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbToSmdConverter`](#glbtosmdconverter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Converts a rigged glTF 2.0 `.glb` scene (`JOINTS_0`, `WEIGHTS_0`, `skins`, `animations`) into a complete native Path of Exile 3.29.3d skinned asset set: `.smd` + `.smd.header`, multi-bone `.ast` (v7), BOM-less UTF-16LE CRLF `.sm`/`.mat`/`.amd`, and an optional BOM UTF-16LE CRLF `.ao` wrapper. |
+| [`AmdEvent`](#amdevent) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One timed event of an `.amd` clip, for example `"contact"` at 966 ms. |
+| [`AmdClip`](#amdclip) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One clip of an `.amd` file. |
+| [`AmdDocument`](#amddocument) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | A parsed `.amd` file. |
+| [`PoeAmdFile`](#poeamdfile) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads and writes Path of Exile 3.29.3d `.amd` animation metadata (UTF-16LE text, no BOM, CRLF). A clip is a quoted name line, a playback line, a length line, an event count and three lines per event (name, ms, position). Everything after a clip's events and after the last clip is kept line for line, so `Write` gives back the bytes `Read` was given for a stock file. |
 | [`SpinFloatClipSpec`](#spinfloatclipspec) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`AstValidationInfo`](#astvalidationinfo) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`AstBone`](#astbone) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | A single bone in a Path of Exile `.ast` skeleton hierarchy. `BindPoseLocalMatrix` is the bone's local bind-pose transform in parent space (DirectX / `Matrix4x4` row-vector layout `S * R * T`, verified against stock 3.29.3d `.ast` rigs). |
@@ -100,6 +104,8 @@
 | [`AstAnimationClip`](#astanimationclip) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`AstSkeleton`](#astskeleton) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeAstWriter`](#poeastwriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads, writes, inspects, and validates Path of Exile 3.29.3d `.ast` skeletons (multi-bone hierarchical v7 uncompressed inline bone tracks — verified directly in `Game.exe` `0x142bf8090`, `0x142bf7a70`, `0x142bf7350` to bypass Oodle compression — plus stock v8..v12 binary reader/inspector) and matching BOM-less UTF-16LE CRLF `.amd` version 5 animation metadata files. |
+| [`ClipCopyResult`](#clipcopyresult) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | The result of `CopyWithContact`. |
+| [`PoeClipCopy`](#poeclipcopy) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Copies a stock attack clip under a new name with its `contact` event moved to another point of the clip. The copy keeps the clip length. Time is warped piecewise-linearly: the wind-up (start to contact) is stretched or squeezed so the contact lands at the requested fraction, the follow-through fills the rest. Every key and every `.amd` event moves with the same warp, so the pose at the contact stays the pose the game shows at the hit. |
 | [`PoeFmtVertex`](#poefmtvertex) | `record struct` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeFmtShape`](#poefmtshape) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeFmtAttachment`](#poefmtattachment) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
@@ -2365,6 +2371,88 @@ public static class GlbToSmdConverter
 
 ---
 
+### `AmdEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeAmdFile.cs`
+
+One timed event of an `.amd` clip, for example `"contact"` at 966 ms.
+
+```csharp
+public sealed record AmdEvent(string Name, int Ms, string Position)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | The event name without quotes. |
+| `int Ms` | The event time in milliseconds from the clip start. |
+| `string Position` | The event's position line without its indent (usually `"x y z"`). |
+
+---
+
+### `AmdClip`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeAmdFile.cs`
+
+One clip of an `.amd` file.
+
+```csharp
+public sealed record AmdClip(string Name, string Playback, int LengthMs, IReadOnlyList<AmdEvent> Events, IReadOnlyList<string> RestLines, string Indent = "\t")
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | The clip name without quotes; it matches a clip of the `.ast`. |
+| `string Playback` | `once`, `loop` or `loopnoint`. |
+| `int LengthMs` | The clip length in milliseconds. |
+| `IReadOnlyList<AmdEvent> Events` | The clip's events. |
+| `IReadOnlyList<string> RestLines` | The lines after the events (floats, server bones and so on), kept as they are. |
+| `string Indent = "\t"` | The indent of the clip's lines (a tab in stock files). |
+
+---
+
+### `AmdDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeAmdFile.cs`
+
+A parsed `.amd` file.
+
+```csharp
+public sealed record AmdDocument(int Version, IReadOnlyList<AmdClip> Clips, IReadOnlyList<string> TailLines)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Version` | The `version` line's number. |
+| `IReadOnlyList<AmdClip> Clips` | The clips in file order (stock files sort them by name, the order of the `.ast`). |
+| `IReadOnlyList<string> TailLines` | The lines after the last clip (the `BoneGroups` block in version 5), kept as they are. |
+
+---
+
+### `PoeAmdFile`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeAmdFile.cs`
+
+Reads and writes Path of Exile 3.29.3d `.amd` animation metadata (UTF-16LE text, no BOM, CRLF). A clip is a quoted name line, a playback line, a length line, an event count and three lines per event (name, ms, position). Everything after a clip's events and after the last clip is kept line for line, so `Write` gives back the bytes `Read` was given for a stock file.
+
+```csharp
+public static class PoeAmdFile
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static AmdDocument Read(ReadOnlySpan<byte> amdBytes)` | Parses an `.amd` file. |
+| `public static byte[] Write(AmdDocument doc)` | Writes an `.amd` file (UTF-16LE, no BOM, CRLF). Every string is written as it is. |
+
+---
+
 ### `SpinFloatClipSpec`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeAstWriter.cs`
@@ -2560,6 +2648,52 @@ public static class PoeAstWriter
 | `public static AstSkeleton Read(ReadOnlySpan<byte> astBytes, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null, bool skipTracks = false)` | Full binary reader for PoE 3.29.3d `.ast` skeletons. Supports v7 (inline uncompressed tracks, exact round-trip) as well as stock v8..v12 (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor). When v8+ tracks exist but cannot be decoded (e.g. Leviathan chunks without `oodleDecompressor`), throws `InvalidDataException` instead of returning clips without tracks. Pass `skipTracks` to skip decompressing v8+ track bundles and read only bones and animation headers (v7 tracks are inline and always read). |
 | `public static AstValidationInfo Inspect(ReadOnlySpan<byte> astBytes)` | Inspects any PoE 3.29.3d `.ast` file (v7..v12) and returns summary metadata. |
 | `public static bool IsTracksNotDecoded(Exception ex, out bool decoderMissing)` | True when `ex` says the v8+ animation track bundle could not be decompressed; `decoderMissing` is true when only the built-in Kraken decoder was tried, so an Oodle decompressor may succeed. (`InvalidDataException` is sealed, so the marker lives in Data.) |
+
+---
+
+### `ClipCopyResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeClipCopy.cs`
+
+The result of `CopyWithContact`.
+
+```csharp
+public sealed record ClipCopyResult(AstSkeleton Skeleton, AmdDocument Amd, int Index, int LengthMs, int ContactMs)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `AstSkeleton Skeleton` | The rig with the new clip appended. Write it with `PoeAstWriter.WriteV7(AstSkeleton)`: the whole rig, every stock clip included, becomes a version 7 `.ast`, which carries no lights, no bone flags, no extra key sets (the fourth to sixth key arrays of a track), none of the v10+ track flags or second clip names, and writes the header's unknown third byte as 0. |
+| `AmdDocument Amd` | The `.amd` with the new clip appended (write it with `Write`). |
+| `int Index` | The new clip's index in the clip list (the index a server sends to play it). |
+| `int LengthMs` | The new clip's length in milliseconds (the source clip's length). |
+| `int ContactMs` | The new clip's `contact` event time in milliseconds. |
+
+---
+
+### `PoeClipCopy`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeClipCopy.cs`
+
+Copies a stock attack clip under a new name with its `contact` event moved to another point of the clip. The copy keeps the clip length. Time is warped piecewise-linearly: the wind-up (start to contact) is stretched or squeezed so the contact lands at the requested fraction, the follow-through fills the rest. Every key and every `.amd` event moves with the same warp, so the pose at the contact stays the pose the game shows at the hit.
+
+```csharp
+public static class PoeClipCopy
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string ContactEvent = "contact"` | The `.amd` event that marks when an attack lands. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static ClipCopyResult CopyWithContact(AstSkeleton skeleton, AmdDocument amd, string sourceClip, string newClip, double contactFraction)` | Appends a copy of `sourceClip` named `newClip` whose contact lands at `contactFraction` of the clip. The new name must sort (ordinal) after every existing clip, so the copy is appended and every stock clip keeps its index. |
 
 ---
 

@@ -111,6 +111,21 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   roundtrip-check --corpus extracted/Art/Models --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs
 
+# 1g. Copy a stock attack clip with its "contact" moved (the hit lands at 0.85 of the clip instead of 0.64).
+#     The copy keeps the clip length: the wind-up is stretched to end at --contact, the follow-through fills the rest,
+#     and every key and .amd event moves with it. --name must sort after every clip of the rig (zz_...) so stock clips
+#     keep their indices; the output prints the new clip's index, length and contact in ms. The whole rig, every clip,
+#     is re-written as .ast v7 into --out (never over the input): no lights (such rigs are refused), no bone flags, no
+#     extra key sets (a track's 4th-6th key arrays), no v10+ track flags or second clip names, header byte 3 = 0.
+#     A clip whose keys end more than a frame away from its .amd length is refused.
+#     Point the monster's .act at the new clip in the mod's client files. The server times hits from its own data,
+#     so the mod must also tell the server the new clip's index and contact.
+dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
+  copy-clip --ast extracted/Art/Models/MONSTERS/SkeletonSoldier/SkeletonSoldier02/Rig.ast \
+  --amd extracted/Art/Models/MONSTERS/SkeletonSoldier/SkeletonSoldier02/Rig.amd \
+  --from attack1 --name zz_attack1_late --contact 0.85 --out mymod/client/Art/Models/MONSTERS/SkeletonSoldier/SkeletonSoldier02 \
+  --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs
+
 # 2. PNG/JPEG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (bc1 | bc3 | rgba8)
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-dds --in /path/to/icon.png --out dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds --format rgba8
