@@ -4391,7 +4391,7 @@ public sealed record InstalledClientModInfo(string Id, string Version, string? P
 Handshake sent from the client host to the LocalExile server upon entering an area or connecting.
 
 ```csharp
-public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, ClientBuildId Build, string BuildVersion, int ProtocolVersion, IReadOnlyList<InstalledClientModInfo> InstalledMods, IReadOnlyList<string> Capabilities, string? ContentRowMapDigest = null, string? AreaRowsDigest = null)
+public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, ClientBuildId Build, string BuildVersion, int ProtocolVersion, IReadOnlyList<InstalledClientModInfo> InstalledMods, IReadOnlyList<string> Capabilities, string? ContentRowMapDigest = null)
 ```
 
 **Parameters / Properties:**
@@ -4406,7 +4406,12 @@ public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, 
 | `IReadOnlyList<InstalledClientModInfo> InstalledMods` | — |
 | `IReadOnlyList<string> Capabilities` | — |
 | `string? ContentRowMapDigest = null` | — |
-| `string? AreaRowsDigest = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? AreaRowsDigest { get; init; }` | Optional SHA-256 digest of the appended WorldAreas rows. |
 
 ---
 
@@ -4417,7 +4422,7 @@ public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, 
 Handshake response sent from the LocalExile server bridge to the client host.
 
 ```csharp
-public sealed record ServerHandshake(string ServerVersion, string BridgeVersion, int ProtocolVersion, byte HostRulesetId, NetTransportKind PreferredTransport, IReadOnlyList<string> RequiredMods, IReadOnlyList<string> ServerCapabilities, string? ExpectedContentRowMapDigest = null, string? ExpectedAreaRowsDigest = null)
+public sealed record ServerHandshake(string ServerVersion, string BridgeVersion, int ProtocolVersion, byte HostRulesetId, NetTransportKind PreferredTransport, IReadOnlyList<string> RequiredMods, IReadOnlyList<string> ServerCapabilities, string? ExpectedContentRowMapDigest = null)
 ```
 
 **Parameters / Properties:**
@@ -4432,7 +4437,12 @@ public sealed record ServerHandshake(string ServerVersion, string BridgeVersion,
 | `IReadOnlyList<string> RequiredMods` | — |
 | `IReadOnlyList<string> ServerCapabilities` | — |
 | `string? ExpectedContentRowMapDigest = null` | — |
-| `string? ExpectedAreaRowsDigest = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? ExpectedAreaRowsDigest { get; init; }` | Optional SHA-256 digest of the appended WorldAreas rows. |
 
 ---
 

@@ -500,8 +500,7 @@ public static class DatPatchMerger
 
         // 6. Pass 2b — Apply in-place modify entries on existing stock rows.
         // WorldAreas columns a modify changed, per stock row: an area cloned from that row carries them in its digest.
-        var modifiedAreaFields = new Dictionary<int, Dictionary<string, JsonElement>>();
-        var modifiedAreaArrayOps = new Dictionary<int, HashSet<string>>();
+        var modifiedAreaOffsets = new Dictionary<int, HashSet<int>>();
         foreach (DatPatchDocument mod in orderedMods)
         {
             foreach (string rawTableName in mod.Tables.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
@@ -528,7 +527,7 @@ public static class DatPatchMerger
                     byte[] rowBytes = state.Patcher.CloneRow(targetRow);
                     string ctx = $"modify row {targetRow}";
                     bool isStats = schema.Name.Equals("Stats", StringComparison.OrdinalIgnoreCase);
-                    ApplyFields(
+                    var fieldOffsets = ApplyFields(
                         state,
                         rowBytes,
                         modEntry.Fields,
@@ -538,7 +537,7 @@ public static class DatPatchMerger
                         lookupContext,
                         forbidStatsId: isStats);
 
-                    ApplyExplicitArrayOps(
+                    var opOffsets = ApplyExplicitArrayOps(
                         state,
                         rowBytes,
                         modEntry.ArrayOps,
@@ -552,18 +551,13 @@ public static class DatPatchMerger
                     state.ModifiedRows.Add(targetRow);
                     if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
                     {
-                        Dictionary<string, JsonElement> fields = modifiedAreaFields.TryGetValue(targetRow, out var f)
-                            ? f
-                            : modifiedAreaFields[targetRow] = new(StringComparer.OrdinalIgnoreCase);
-                        foreach (var (name, value) in modEntry.Fields)
+                        if (!modifiedAreaOffsets.TryGetValue(targetRow, out var modified))
                         {
-                            fields[name] = value;
+                            modifiedAreaOffsets[targetRow] = modified = [];
                         }
 
-                        HashSet<string> ops = modifiedAreaArrayOps.TryGetValue(targetRow, out var o)
-                            ? o
-                            : modifiedAreaArrayOps[targetRow] = new(StringComparer.OrdinalIgnoreCase);
-                        ops.UnionWith(modEntry.ArrayOps.Where(kv => kv.Value is { HasOperations: true }).Select(kv => kv.Key));
+                        modified.UnionWith(fieldOffsets);
+                        modified.UnionWith(opOffsets);
                     }
                 }
             }
@@ -591,7 +585,7 @@ public static class DatPatchMerger
                 rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
                 if (isArea)
                 {
-                    copyOf = ReadPrimaryStringOrFallback(state, rowBytes, string.Empty);
+                    copyOf = state.StockTable.ReadString(templateRow, state.Schema.PrimaryIdColumn!.Offset);
                     areaTemplateRow = templateRow;
                 }
             }
@@ -711,12 +705,17 @@ public static class DatPatchMerger
 
             if (isArea)
             {
+                if (areaTemplateRow is int template && modifiedAreaOffsets.TryGetValue(template, out var inherited))
+                {
+                    explicitlyWrittenOffsets.UnionWith(inherited);
+                }
+
                 areaRows.Add(new AreaRow(
                     actualRowIndex,
                     ReadPrimaryStringOrFallback(state, rowBytes, string.Empty),
                     computedHash16 ?? 0,
                     copyOf,
-                    AreaOverrideTexts(state, rowBytes, entry.Fields, entry.ArrayOps, areaTemplateRow, modifiedAreaFields, modifiedAreaArrayOps)));
+                    AreaOverrideTexts(state, rowBytes, explicitlyWrittenOffsets)));
             }
         }
 
@@ -1290,65 +1289,36 @@ public static class DatPatchMerger
         }
     }
 
-    /// <summary>
-    /// The overrides of an appended WorldAreas row for <see cref="AreaRowsDigest"/>: each field other than Id, Name and
-    /// HASH16 with the value written to the row, so <c>0</c> and <c>false</c>, <c>"0x44"</c> and <c>68</c>, or
-    /// <c>1.10000002</c> and <c>1.1</c> give the same text. Columns a server cannot declare (arrays, intervals, row
-    /// references) keep their JSON text. A column that a <c>modify</c> changed on the stock row the area was cloned from
-    /// counts too (the clone holds the modified value, the server's copy the game's). A column changed by array
-    /// operations, on that stock row or on the appended row itself, gets the text <c>&lt;arrayops&gt;</c>, which no
-    /// server value has.
-    /// </summary>
+    // Read merged cells so aliases, row references, array operations and template edits all reflect
+    // the final values. Variable-section offsets are allocator details and must never enter the digest.
     private static Dictionary<string, string> AreaOverrideTexts(
-        TableMergeState state,
-        byte[] rowBytes,
-        IReadOnlyDictionary<string, JsonElement> appendFields,
-        IReadOnlyDictionary<string, DatArrayOperation> appendArrayOps,
-        int? templateRow,
-        Dictionary<int, Dictionary<string, JsonElement>> modifiedTemplateFields,
-        Dictionary<int, HashSet<string>> modifiedTemplateArrayOps)
+        TableMergeState state, ReadOnlySpan<byte> rowBytes, HashSet<int> writtenOffsets)
     {
-        var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-        if (templateRow is int t && modifiedTemplateFields.TryGetValue(t, out var modified))
-        {
-            foreach (var (name, value) in modified)
-            {
-                fields[name] = value;
-            }
-        }
-
-        foreach (var (name, value) in appendFields)
-        {
-            fields[name] = value;
-        }
-
         var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        void MarkArrayOps(IEnumerable<string> names)
+        foreach (var col in state.Schema.Columns)
         {
-            foreach (string name in names)
-            {
-                if (state.Schema.TryResolveColumn(name, out Dat64ColumnSchema? c) && c is not null && AreaRowsDigest.IsOverride(c.Name))
-                {
-                    texts[c.Name] = "<arrayops>";
-                }
-            }
-        }
-
-        if (templateRow is int u && modifiedTemplateArrayOps.TryGetValue(u, out var arrayOps))
-        {
-            MarkArrayOps(arrayOps);
-        }
-
-        foreach (var (name, value) in fields)
-        {
-            // Resolve first: a field may name its column by offset ("@42" is HASH16).
-            if (!state.Schema.TryResolveColumn(name, out Dat64ColumnSchema? col) || col is null || !AreaRowsDigest.IsOverride(col.Name))
+            if (!writtenOffsets.Contains(col.Offset) || !AreaRowsDigest.IsOverride(col.Name))
             {
                 continue;
             }
 
-            ReadOnlySpan<byte> cell = rowBytes.AsSpan(col.Offset);
-            texts[col.Name] = col.IsArray || col.IsOpaqueArray || col.IsInterval ? value.GetRawText() : col.Type switch
+            ReadOnlySpan<byte> cell = rowBytes.Slice(col.Offset, col.Size);
+            if (col.IsArray)
+            {
+                // All array types in the 3.29 WorldAreas schema. Opaque arrays can only be cleared.
+                texts[col.Name] = col.Type switch
+                {
+                    Dat64ColumnType.String => JsonSerializer.Serialize(state.Patcher.ReadStringArrayFromRow(rowBytes, col.Offset)),
+                    Dat64ColumnType.Row => JsonSerializer.Serialize(state.Patcher.ReadRowArrayFromRow(rowBytes, col.Offset)),
+                    Dat64ColumnType.ForeignRow => JsonSerializer.Serialize(state.Patcher.ReadForeignRowArrayFromRow(rowBytes, col.Offset)),
+                    Dat64ColumnType.I32 => JsonSerializer.Serialize(state.Patcher.ReadInt32ArrayFromRow(rowBytes, col.Offset)),
+                    Dat64ColumnType.Array => "[]",
+                    _ => Convert.ToHexStringLower(state.Patcher.ReadRawArrayFromRow(rowBytes, col.Offset, col.ElementSize).RawBytes),
+                };
+                continue;
+            }
+
+            texts[col.Name] = col.Type switch
             {
                 Dat64ColumnType.Bool => AreaRowsDigest.Text(cell[0] != 0),
                 Dat64ColumnType.I8 => AreaRowsDigest.Text((long)(sbyte)cell[0]),
@@ -1361,13 +1331,12 @@ public static class DatPatchMerger
                 Dat64ColumnType.U64 => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(cell)),
                 Dat64ColumnType.F32 => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(cell)),
                 Dat64ColumnType.F64 => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(cell)),
-                Dat64ColumnType.String => AreaRowsDigest.Text(value.ValueKind == JsonValueKind.Null ? string.Empty : value.GetString()!),
-                _ => value.GetRawText(),
+                Dat64ColumnType.String => AreaRowsDigest.Text(state.Patcher.ReadStringAtOffset(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(cell))),
+                Dat64ColumnType.Row or Dat64ColumnType.ForeignRow => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(cell)),
+                _ => Convert.ToHexStringLower(cell),
             };
         }
 
-        // The append's own array operations run after its fields.
-        MarkArrayOps(appendArrayOps.Where(kv => kv.Value is { HasOperations: true }).Select(kv => kv.Key));
         return texts;
     }
 

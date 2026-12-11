@@ -108,6 +108,9 @@ public sealed record ClientBridgeOptions
     /// </summary>
     public string? ExpectedContentRowMapDigest { get; init; }
 
+    /// <summary>Optional area digest advertised to the client. Defaults to the bound content row map's area digest.</summary>
+    public string? ExpectedAreaRowsDigest { get; init; }
+
     /// <summary>
     /// Optional server-loaded <see cref="ContentRowMap"/> whose <see cref="ContentRowMap.Digest"/> is used
     /// when <see cref="ExpectedContentRowMapDigest"/> is not explicitly set.

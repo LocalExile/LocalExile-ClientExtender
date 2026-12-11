@@ -1673,6 +1673,7 @@ public sealed record ClientBridgeOptions
 | `public string? DefaultChannel { get; init; }` | Optional default mod channel identifier used by channel-less `SendAsync` overloads. |
 | `public IReadOnlyList<string> RequiredMods { get; init; }` | Optional list of client mod ids requested by the server. |
 | `public string? ExpectedContentRowMapDigest { get; init; }` | Optional SHA-256 digest of the server's expected `content-row-map.json`. When configured (directly or via `ContentRowMap`), `ClientBridgeHost` verifies every incoming `ContentRowMapDigest` and raises `ContentRowMapDigestMismatch` rather than silently desyncing row IDs. |
+| `public string? ExpectedAreaRowsDigest { get; init; }` | Optional area digest advertised to the client. Defaults to the bound content row map's area digest. |
 | `public ContentRowMap? ContentRowMap { get; init; }` | Optional server-loaded `ContentRowMap` whose `Digest` is used when `ExpectedContentRowMapDigest` is not explicitly set. |
 | `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `HostRuleset` when an encoded `NMOD` envelope exceeds `MaxRulesetPayloadBytes` (65,535 B). |
 | `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `ChatFallback`. |
@@ -3889,6 +3890,12 @@ public sealed record LiteClientHandshake(string ExtenderVersion, string SdkVersi
 | `IReadOnlyList<string> Capabilities` | — |
 | `string? ContentRowMapDigest = null` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? AreaRowsDigest { get; init; }` | Optional SHA-256 digest of the client's appended WorldAreas rows. |
+
 **Methods:**
 
 | Method | Summary |
@@ -3941,6 +3948,7 @@ public sealed record LiteBridgeOptions
 | `public IReadOnlyList<string> RequiredMods { get; init; }` | Optional client mod IDs advertised in `ServerHandshake.requiredMods`. |
 | `public IReadOnlyList<string> ServerCapabilities { get; init; }` | Optional server capabilities advertised in `ServerHandshake.serverCapabilities`. |
 | `public string? ExpectedContentRowMapDigest { get; init; }` | Optional expected SHA-256 `content-row-map.json` digest. |
+| `public string? ExpectedAreaRowsDigest { get; init; }` | Optional SHA-256 digest of the server's appended WorldAreas rows. |
 | `public string GatewayBusDomainKey { get; init; }` | Shared `CurrentDomain` slot key for cross-ALC GatewayBus coexistence. |
 | `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum payload bytes per outbound `NMCK` chunk over `HostRuleset` (`0x02C9`). |
 | `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes per outbound `NMCK` chunk over `ChatFallback`. |

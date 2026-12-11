@@ -178,7 +178,42 @@ public sealed class WorldAreasAppendTests
         ], Schema);
 
         string act = where == "append" ? "act=1;" : string.Empty;
-        Assert.Equal(Sha256Hex($"1\tMapLeceBeach\t4660\tmapworldsbeach\t{act}loadingscreens=<arrayops>\n"), result.RowMap.AreaRowsDigest);
+        const string screens = """["Art/Textures/Interface/Loadingimages/Beach.dds","Art/Textures/Interface/Loadingimages/Lece.dds"]""";
+        Assert.Equal(Sha256Hex($"1\tMapLeceBeach\t4660\tmapworldsbeach\t{act}loadingscreens={screens}\n"), result.RowMap.AreaRowsDigest);
+    }
+
+    [Fact]
+    public void Merge_AreaRowsDigestReflectsResolvedTopologyArraysAndFinalOverrides()
+    {
+        string Digest(string fields, string op = "") => DatPatchMerger.Merge(BuildStock(), [Parse($$"""
+            { "schemaVersion": 1, "modId": "m", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "MapLeceBeach", "HASH16": 4660{{fields}} }{{op}} } ] } } }
+            """)], Schema).RowMap.AreaRowsDigest!;
+
+        const string addSix = """, "arrayOps": { "TopologiesKeys": { "appendItems": [6] } }""";
+        string expected = Sha256Hex("1\tMapLeceBeach\t4660\tmapworldsbeach\ttopologieskeys=[5,6]\n");
+        Assert.Equal(expected, Digest("", addSix));
+        Assert.Equal(expected, Digest(""", "@104": [ 5, 6 ]"""));
+        Assert.Equal(expected, Digest(""", "TopologiesKeys": { "appendItems": [6] }"""));
+        Assert.NotEqual(expected, Digest("", """, "arrayOps": { "TopologiesKeys": { "appendItems": [7] } }"""));
+    }
+
+    [Fact]
+    public void Merge_AreaRowsDigestRetainsStockCopyIdAndResolvesReferenceOverrides()
+    {
+        var result = DatPatchMerger.Merge(BuildStock(), [Parse("""
+          { "schemaVersion": 1, "modId": "m", "tables": {
+            "WorldAreas": {
+              "modify": [ { "id": "MapWorldsBeach", "fields": { "Id": "Renamed", "Inflection": "original" } } ],
+              "append": [ { "key": "a", "cloneFromRow": 0, "fields": {
+                "Id": "MapLeceBeach", "HASH16": 4660, "Inflection": "changed", "ParentTown_WorldAreasKey": "$lookup:WorldAreas:MapWorldsBeach"
+              } } ]
+            }
+          } }
+          """)], Schema);
+
+        Assert.Equal(Sha256Hex("1\tMapLeceBeach\t4660\tmapworldsbeach\tinflection=\"changed\";parenttown_worldareaskey=0\n"),
+            result.RowMap.AreaRowsDigest);
     }
 
     [Fact]

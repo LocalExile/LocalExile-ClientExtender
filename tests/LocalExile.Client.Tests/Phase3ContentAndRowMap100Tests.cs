@@ -12,6 +12,7 @@ using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Extend;
 using LocalExile.Client.Sdk.Protocol;
 using LocalExile.Client.ServerBridge;
+using LocalExile.Client.ServerBridge.Lite;
 using Xunit;
 
 namespace LocalExile.Client.Tests;
@@ -206,8 +207,10 @@ public sealed class Phase3ContentAndRowMap100Tests
                 HostRulesetId: IRulesetRegistry.DefaultHostChannelRulesetId,
                 PreferredTransport: NetTransportKind.HostRuleset,
                 RequiredMods: [],
-                ServerCapabilities: [],
-                ExpectedAreaRowsDigest: kind == "match" ? SampleDigestB : SampleDigestA);
+                ServerCapabilities: [])
+            {
+                ExpectedAreaRowsDigest = kind == "match" ? SampleDigestB : SampleDigestA,
+            };
             ModEnvelope env = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, serverHs);
             bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
 
@@ -224,6 +227,30 @@ public sealed class Phase3ContentAndRowMap100Tests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void AreaDigests_PreserveHandshakeConstructorsAndDeconstructors()
+    {
+        foreach (Type type in new[] { typeof(ClientHandshake), typeof(ServerHandshake), typeof(LiteClientHandshake) })
+        {
+            Assert.Equal(8, Assert.Single(type.GetConstructors()).GetParameters().Length);
+            Assert.Equal(8, type.GetMethod("Deconstruct")!.GetParameters().Length);
+        }
+    }
+
+    [Fact]
+    public void LiteBridge_AreaDigestIsOptionalInBothDirections()
+    {
+        var options = new LiteBridgeOptions { Channel = "mod-areas" };
+        Assert.Null(LiteWireCodec.TryParseClientHandshake("{}")!.AreaRowsDigest);
+        using var legacy = JsonDocument.Parse(LiteWireCodec.SerializeServerHandshakeJson(options));
+        Assert.False(legacy.RootElement.TryGetProperty("expectedAreaRowsDigest", out _));
+
+        var client = LiteWireCodec.TryParseClientHandshake($$"""{ "areaRowsDigest": "{{SampleDigestA}}" }""");
+        Assert.Equal(SampleDigestA, client!.AreaRowsDigest);
+        using var reply = JsonDocument.Parse(LiteWireCodec.SerializeServerHandshakeJson(options with { ExpectedAreaRowsDigest = SampleDigestB }));
+        Assert.Equal(SampleDigestB, reply.RootElement.GetProperty("expectedAreaRowsDigest").GetString());
     }
 
     [Fact]
@@ -307,6 +334,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             var rowMap = new ContentRowMap
             {
                 Digest = SampleDigestA,
+                AreaRowsDigest = SampleDigestB,
                 Mods = ["siphon"],
                 Tables = new Dictionary<string, ContentTableMap>
                 {
@@ -371,6 +399,11 @@ public sealed class Phase3ContentAndRowMap100Tests
             Assert.True(session.HasNativeHost);
             Assert.Equal(SampleDigestA, session.ClientContentRowMapDigest);
             Assert.True(session.IsContentRowMapDigestMatched);
+            Assert.Equal(SampleDigestB, session.Handshake!.AreaRowsDigest);
+            var packet = Assert.Single(sink.SentPackets);
+            Assert.True(MessageCodec.TryDecodeRulesetBody(packet.Payload, out _, out ReadOnlyMemory<byte> reply));
+            ServerHandshake response = MessageCodec.DeserializePayload<ServerHandshake>(MessageCodec.DecodeEnvelope(reply.Span));
+            Assert.Equal(SampleDigestB, response.ExpectedAreaRowsDigest);
         }
         finally
         {

@@ -48,8 +48,11 @@ public sealed record ClientHandshake(
     int ProtocolVersion,
     IReadOnlyList<InstalledClientModInfo> InstalledMods,
     IReadOnlyList<string> Capabilities,
-    string? ContentRowMapDigest = null,
-    string? AreaRowsDigest = null);
+    string? ContentRowMapDigest = null)
+{
+    /// <summary>Optional SHA-256 digest of the appended WorldAreas rows.</summary>
+    public string? AreaRowsDigest { get; init; }
+}
 
 /// <summary>
 /// Handshake response sent from the LocalExile server bridge to the client host.
@@ -62,8 +65,11 @@ public sealed record ServerHandshake(
     NetTransportKind PreferredTransport,
     IReadOnlyList<string> RequiredMods,
     IReadOnlyList<string> ServerCapabilities,
-    string? ExpectedContentRowMapDigest = null,
-    string? ExpectedAreaRowsDigest = null);
+    string? ExpectedContentRowMapDigest = null)
+{
+    /// <summary>Optional SHA-256 digest of the appended WorldAreas rows.</summary>
+    public string? ExpectedAreaRowsDigest { get; init; }
+}
 
 /// <summary>
 /// Closed set of server-driven client UI/media operations available even without a custom client mod DLL.

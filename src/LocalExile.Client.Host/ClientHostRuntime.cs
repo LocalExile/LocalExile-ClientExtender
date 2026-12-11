@@ -723,8 +723,10 @@ public sealed class ClientHostRuntime : IDisposable
                 "tier1.ui-ex",
                 "tier1.phase5",
             ],
-            ContentRowMapDigest: Content.ContentRowMapDigest,
-            AreaRowsDigest: Content.RowMap?.AreaRowsDigest);
+            ContentRowMapDigest: Content.ContentRowMapDigest)
+        {
+            AreaRowsDigest = Content.RowMap?.AreaRowsDigest,
+        };
 
         _systemChannel.Send(handshake);
         return handshake;
@@ -996,7 +998,7 @@ public sealed class ClientHostRuntime : IDisposable
                 && areas.Entries.Values.Any(e => e.StockId is null);
             Log(same ? "INFO" : "WARN", "host", same
                 ? $"Mod area rows match the server's ({expectedAreas})."
-                : $"Mod area rows differ from the server's (server {expectedAreas}, client {mine ?? "none"}): the server will not send this client to its mod areas."
+                : $"Mod area rows differ from the server's (server {expectedAreas}, client {mine ?? "none"}): the server may refuse entry to its mod areas."
                     + (staleCache ? " The merged cache was built by an older LECE and has no area digest: rebuild it (reinstall the mod or run `nativemods merge`)." : string.Empty));
         }
         HandshakeCompleted?.Invoke(handshake);

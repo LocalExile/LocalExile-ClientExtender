@@ -42,6 +42,9 @@ public sealed record LiteClientHandshake(
     IReadOnlyList<string> Capabilities,
     string? ContentRowMapDigest = null)
 {
+    /// <summary>Optional SHA-256 digest of the client's appended WorldAreas rows.</summary>
+    public string? AreaRowsDigest { get; init; }
+
     /// <summary>Returns <c>true</c> if <paramref name="modId"/> (and optional matching <paramref name="expectedPayloadHash"/>) is installed.</summary>
     public bool HasMod(string modId, string? expectedPayloadHash = null)
     {
@@ -105,6 +108,9 @@ public sealed record LiteBridgeOptions
 
     /// <summary>Optional expected SHA-256 <c>content-row-map.json</c> digest.</summary>
     public string? ExpectedContentRowMapDigest { get; init; }
+
+    /// <summary>Optional SHA-256 digest of the server's appended WorldAreas rows.</summary>
+    public string? ExpectedAreaRowsDigest { get; init; }
 
     /// <summary>Shared <see cref="AppDomain.CurrentDomain"/> slot key for cross-ALC GatewayBus coexistence.</summary>
     public string GatewayBusDomainKey { get; init; } = LiteWireCodec.DefaultGatewayBusDomainKey;
@@ -1333,7 +1339,10 @@ public static class LiteWireCodec
                 }
             }
 
-            return new LiteClientHandshake(extenderVersion, sdkVersion, build, buildVersion, protocolVersion, mods, caps, digest);
+            return new LiteClientHandshake(extenderVersion, sdkVersion, build, buildVersion, protocolVersion, mods, caps, digest)
+            {
+                AreaRowsDigest = GetString(root, "areaRowsDigest"),
+            };
         }
         catch (JsonException)
         {
@@ -1383,6 +1392,11 @@ public static class LiteWireCodec
             else
             {
                 w.WriteNull("expectedContentRowMapDigest");
+            }
+
+            if (options.ExpectedAreaRowsDigest is not null)
+            {
+                w.WriteString("expectedAreaRowsDigest", options.ExpectedAreaRowsDigest);
             }
 
             w.WriteEndObject();

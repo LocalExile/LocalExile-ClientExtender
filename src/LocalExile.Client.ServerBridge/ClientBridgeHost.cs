@@ -1110,7 +1110,10 @@ public sealed class ClientBridgeHost : IDisposable
                         PreferredTransport: session.ActiveTransport,
                         RequiredMods: mergedRequiredMods ?? _options.RequiredMods,
                         ServerCapabilities: mergedCapabilities ?? _options.ServerCapabilities,
-                        ExpectedContentRowMapDigest: ExpectedContentRowMapDigest);
+                        ExpectedContentRowMapDigest: ExpectedContentRowMapDigest)
+                    {
+                        ExpectedAreaRowsDigest = _options.ExpectedAreaRowsDigest ?? ContentRowMap?.AreaRowsDigest,
+                    };
 
                     await session.SendDirectAsync(MessageCodec.SystemChannel, reply, messageType: null, cancellationToken).ConfigureAwait(false);
                     onServerHandshakeSent?.Invoke();
