@@ -412,7 +412,12 @@ public static class TextAssetPatcher
         }
     }
 
-    private static readonly Regex ListKeyPattern = new(@"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant);
+    private static readonly Regex ListKeyPattern = new(@"\A[A-Za-z_][A-Za-z0-9_]*\z", RegexOptions.CultureInvariant);
+
+    // Consume comments and quoted literals as whole tokens so disabled assignments do not count.
+    private static readonly Regex ListAssignmentPattern = new(
+        @"//[^\n]*|/\*[\s\S]*?(?:\*/|\z)|^[ \t]*(?<key>[A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*""(?<value>[^""\n]*)""|""[^""\n]*""",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
     private static (string Text, bool Applied) AppendToList(
         string text,
@@ -428,6 +433,11 @@ public static class TextAssetPatcher
             throw new InvalidOperationException($"{where}: anchor must be a key name such as 'Melee' (got '{op.Anchor}').");
         }
 
+        if (content.Contains('\n'))
+        {
+            throw new InvalidOperationException($"{where} ('{key}'): content may not contain a line break.");
+        }
+
         List<string> items = SplitListItems(content);
         if (items.Count == 0)
         {
@@ -436,26 +446,28 @@ public static class TextAssetPatcher
 
         foreach (string item in items)
         {
-            if (item.IndexOfAny(['"', ';', '{', '}', '\n']) >= 0 || item.StartsWith('@'))
+            if (item.IndexOfAny(['"', ';', '{', '}']) >= 0 || item.StartsWith('@') || item == "delete")
             {
-                throw new InvalidOperationException($"{where} ('{key}'): item '{item}' may not contain '\"', ';', braces or a line break, or start with '@'.");
+                throw new InvalidOperationException($"{where} ('{key}'): item '{item}' may not contain '\"', ';', or braces, start with '@', or be 'delete'.");
             }
         }
 
-        // The key at the start of a line: `Key = "value"` (spaces, tabs and a trailing `;` as in stock files).
-        var assignment = new Regex($@"^[ \t]*{key}[ \t]*=[ \t]*""([^""\n]*)""", RegexOptions.Multiline | RegexOptions.CultureInvariant);
-        Match m = assignment.Match(text);
-        for (int n = 1; m.Success && n < op.Occurrence; n++)
+        int occurrence = 0;
+        Group? value = null;
+        foreach (Match m in ListAssignmentPattern.Matches(text))
         {
-            m = m.NextMatch();
+            if (m.Groups["key"].Value == key && ++occurrence == op.Occurrence)
+            {
+                value = m.Groups["value"];
+                break;
+            }
         }
 
-        if (!m.Success)
+        if (value is null)
         {
             return HandleMissingAnchor(text, op, modId, virtualPath, $"{key} = \"...\"");
         }
 
-        Group value = m.Groups[1];
         List<string> existing = SplitListItems(value.Value);
         if (existing.Any(e => e.StartsWith('@')) || value.Value.Trim() == "delete")
         {
@@ -763,6 +775,7 @@ public static class TextAssetPatcher
         }
         else if (ext.Equals(".ot", StringComparison.OrdinalIgnoreCase) ||
                  ext.Equals(".ao", StringComparison.OrdinalIgnoreCase) ||
+                 ext.Equals(".act", StringComparison.OrdinalIgnoreCase) ||
                  ext.Equals(".it", StringComparison.OrdinalIgnoreCase) ||
                  ext.Equals(".otc", StringComparison.OrdinalIgnoreCase) ||
                  ext.Equals(".aoc", StringComparison.OrdinalIgnoreCase))

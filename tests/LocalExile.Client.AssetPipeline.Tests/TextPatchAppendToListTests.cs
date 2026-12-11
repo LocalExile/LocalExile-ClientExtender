@@ -122,6 +122,20 @@ public sealed class TextPatchAppendToListTests
     }
 
     [Fact]
+    public void BlockCommentsDoNotCountTowardsOccurrence()
+    {
+        const string text = "/*\nRun = \"unused\";\n*/\nRun = \"walk\";\n";
+        string patched = TextAssetPatcher.ApplyText(ActPath, text, [Append("Run", "zz")]);
+        Assert.Equal("/*\r\nRun = \"unused\";\r\n*/\r\nRun = \"walk, zz\";\r\n", patched);
+    }
+
+    [Fact]
+    public void UnbalancedActIsRejected()
+    {
+        Assert.Throws<InvalidDataException>(() => TextAssetPatcher.ApplyText(ActPath, "{\nRun = \"walk\";", [Append("Run", "zz")]));
+    }
+
+    [Fact]
     public void MissingKeyFailsUnlessOptional()
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Apply(Append("Charge", "zz")));
@@ -135,6 +149,9 @@ public sealed class TextPatchAppendToListTests
     [InlineData("Puncture", "zz", "alias or a delete")]
     [InlineData("Revive", "zz", "alias or a delete")]
     [InlineData("Melee =", "zz", "anchor must be a key name")]
+    [InlineData("Melee\n", "zz", "anchor must be a key name")]
+    [InlineData("Melee", "a,\r\nb", "may not contain")]
+    [InlineData("Taunt", "delete", "may not contain")]
     [InlineData("Melee", " , ", "lists no items")]
     [InlineData("Melee", "a\"b", "may not contain")]
     [InlineData("Melee", "a; b", "may not contain")]
