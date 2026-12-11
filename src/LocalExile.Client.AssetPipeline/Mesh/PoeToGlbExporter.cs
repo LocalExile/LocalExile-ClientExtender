@@ -36,7 +36,16 @@ public sealed record PoeGlbMeshInput(
         fmt.Vertices.Select(v => v.Normal).ToArray(),
         fmt.Vertices.Select(v => v.Uv).ToArray(),
         fmt.Indices,
-        fmt.Shapes.Select(s => new PoeGlbShape(s.Name, s.MaterialPath, s.FirstIndex, s.IndexCount)).ToArray());
+        fmt.Shapes.Select(s => new PoeGlbShape(s.Name, s.MaterialPath, s.FirstIndex, s.IndexCount)).ToArray())
+    {
+        Attachments = fmt.Attachments,
+    };
+
+    /// <summary>
+    /// Named attachment points of a static <c>.fmt</c> (in PoE axes), exported as empty nodes named
+    /// <c>attach:&lt;name&gt;:&lt;point&gt;</c>; see <see cref="GlbToFmtConverter.AttachmentNodePrefix"/>.
+    /// </summary>
+    public IReadOnlyList<PoeFmtAttachment> Attachments { get; init; } = [];
 }
 
 public sealed record PoeGlbExportResult(byte[] Glb, IReadOnlyList<string> Notices);
@@ -299,6 +308,7 @@ public static class PoeToGlbExporter
 
         nodes.Add(meshNode);
         sceneRoots.Add((JsonNode)meshNodeIndex);
+        AddAttachmentNodes(mesh.Attachments, nodes, sceneRoots, notices);
 
         var root = new JsonObject
         {
@@ -331,6 +341,51 @@ public static class PoeToGlbExporter
         }
 
         return new PoeGlbExportResult(WriteGlb(root, bin.ToArray()), notices);
+    }
+
+    /// <summary>
+    /// One empty scene-root node per attachment point, named <c>attach:&lt;name&gt;:&lt;point&gt;</c>, at the point.
+    /// A name that repeats in the same mesh (10 stock .fmt files) cannot be told apart in glTF, so only its first
+    /// attachment is exported.
+    /// </summary>
+    private static void AddAttachmentNodes(IReadOnlyList<PoeFmtAttachment> attachments, JsonArray nodes, JsonArray sceneRoots, List<string> notices)
+    {
+        var exported = new HashSet<string>(StringComparer.Ordinal);
+        foreach (PoeFmtAttachment att in attachments)
+        {
+            if (!GlbToFmtConverter.IsValidAttachmentName(att.Name))
+            {
+                notices.Add($"Attachment '{att.Name}' has a name glTF nodes cannot carry back (letters, digits and _ only); not exported.");
+                continue;
+            }
+
+            if (!exported.Add(att.Name))
+            {
+                notices.Add($"Attachment '{att.Name}' appears more than once; only the first one is exported.");
+                continue;
+            }
+
+            if (att.Flags != GlbToFmtConverter.AttachmentFlags)
+            {
+                notices.Add($"Attachment '{att.Name}' has flags {att.Flags}; re-import writes {GlbToFmtConverter.AttachmentFlags} (every stock attachment uses it).");
+            }
+
+            for (int i = 0; i < att.Points.Count; i++)
+            {
+                Vector3 p = PoeToGltfAxes(att.Points[i]);
+                if (!IsFinite(p))
+                {
+                    throw new InvalidDataException($"Attachment '{att.Name}' point {i} is not finite.");
+                }
+
+                nodes.Add(new JsonObject
+                {
+                    ["name"] = $"{GlbToFmtConverter.AttachmentNodePrefix}{att.Name}:{i}",
+                    ["translation"] = new JsonArray(p.X, p.Y, p.Z),
+                });
+                sceneRoots.Add((JsonNode)(nodes.Count - 1));
+            }
+        }
     }
 
     /// <summary>

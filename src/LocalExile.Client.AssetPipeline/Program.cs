@@ -524,7 +524,8 @@ public static class Program
 
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
-            $"{bundle.FmtVirtualPath} ({bundle.VertexCount} verts, {bundle.TriangleCount} tris, {bundle.Shapes.Count} shape(s)).");
+            $"{bundle.FmtVirtualPath} ({bundle.VertexCount} verts, {bundle.TriangleCount} tris, {bundle.Shapes.Count} shape(s)" +
+            (bundle.Attachments.Count > 0 ? $", attachments [{string.Join(", ", bundle.Attachments.Select(a => $"{a.Name} ({a.Points.Count} pt)"))}]" : string.Empty) + ").");
         return 0;
     }
 

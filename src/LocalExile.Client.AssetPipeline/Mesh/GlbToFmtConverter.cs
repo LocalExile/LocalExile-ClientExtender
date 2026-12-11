@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace LocalExile.Client.AssetPipeline.Mesh;
 
@@ -104,7 +106,11 @@ public sealed record PoeFmtAssetBundle(
     IReadOnlyList<bool> TextureIsAlphaBlend,
     string FmtVirtualPath,
     string? AoVirtualPath,
-    IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null);
+    IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null)
+{
+    /// <summary>Attachment points written to the .fmt (from <c>attach:&lt;name&gt;:&lt;point&gt;</c> glTF nodes).</summary>
+    public IReadOnlyList<PoeFmtAttachment> Attachments { get; init; } = [];
+}
 
 /// <summary>
 /// Converts a parsed glTF 2.0 <c>.glb</c> static mesh scene into a native Path of Exile 3.29.3d static mesh asset set:
@@ -261,8 +267,9 @@ public static class GlbToFmtConverter
                 mat.EmissiveFactor));
         }
 
+        IReadOnlyList<PoeFmtAttachment> attachments = ReadAttachments(scene, gltfCenter, scale);
         PoeBounds bounds = PoeFmtWriter.ComputeBounds([.. allVertices]);
-        (byte[] fmtBytes, byte[] fmtHeaderBytes) = PoeFmtWriter.Write(allVertices, allIndices, shapes, bounds);
+        (byte[] fmtBytes, byte[] fmtHeaderBytes) = PoeFmtWriter.Write(allVertices, allIndices, shapes, bounds, attachments);
         PoeFmtWriter.Validate(fmtBytes, fmtHeaderBytes);
 
         string fmtPath = $"{artBase}/{options.ModelBaseName}.fmt";
@@ -289,7 +296,91 @@ public static class GlbToFmtConverter
             isAlphaBlends,
             fmtPath,
             aoPath,
-            materialBindings);
+            materialBindings)
+        {
+            Attachments = attachments,
+        };
+    }
+
+    /// <summary>
+    /// Empty glTF nodes named <c>attach:&lt;name&gt;:&lt;point&gt;</c> become the .fmt's named attachment points
+    /// (what an <c>.ao</c> binds effects to, e.g. <c>continuous_effect = "fire1 Metadata/Effects/....pet"</c>).
+    /// Points of one name are ordered by <c>&lt;point&gt;</c>, which must run 0, 1, 2, ...
+    /// </summary>
+    public const string AttachmentNodePrefix = "attach:";
+
+    /// <summary>Flags written for every attachment; all 4029 attachments in the stock 3.29.3d .fmt files use 1.</summary>
+    public const byte AttachmentFlags = 1;
+
+    private static readonly Regex AttachmentNodeName = new(@"^attach:([A-Za-z0-9_]+):(0|[1-9][0-9]{0,2})\z", RegexOptions.CultureInvariant);
+
+    /// <summary>Attachment names the glTF node convention can carry: letters, digits and <c>_</c> (all stock names are).</summary>
+    public static bool IsValidAttachmentName(string name) =>
+        name.Length > 0 && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+
+    internal static IReadOnlyList<PoeFmtAttachment> ReadAttachments(GlbScene scene, Vector3 gltfCenter, float scale)
+    {
+        if (scene.Nodes is null)
+        {
+            return [];
+        }
+
+        var pointsByName = new Dictionary<string, SortedDictionary<int, Vector3>>(StringComparer.Ordinal);
+        var order = new List<string>();
+        foreach (GlbNode node in scene.Nodes)
+        {
+            if (!node.Name.StartsWith(AttachmentNodePrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            Match m = AttachmentNodeName.Match(node.Name);
+            if (!m.Success)
+            {
+                throw new InvalidDataException(
+                    $"Node '{node.Name}' must be named attach:<name>:<point> (name: letters, digits, _; point: 0, 1, 2, ...). " +
+                    "Blender adds .001 to copied objects: rename them.");
+            }
+
+            if (node.MeshIndex is not null)
+            {
+                throw new InvalidDataException($"Attachment node '{node.Name}' has a mesh; attachment points must be empties.");
+            }
+
+            string name = m.Groups[1].Value;
+            int point = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+            if (!pointsByName.TryGetValue(name, out SortedDictionary<int, Vector3>? points))
+            {
+                points = [];
+                pointsByName[name] = points;
+                order.Add(name);
+            }
+
+            // Node translation in world space; WorldMatrix is column-major, so M41..M43 hold it.
+            var world = new Vector3(node.WorldMatrix.M41, node.WorldMatrix.M42, node.WorldMatrix.M43);
+            if (!points.TryAdd(point, GlbToPoeMeshConverter.GltfToPoeAxes((world - gltfCenter) * scale)))
+            {
+                throw new InvalidDataException($"Attachment '{name}' has point {point} twice.");
+            }
+        }
+
+        var result = new List<PoeFmtAttachment>(order.Count);
+        foreach (string name in order)
+        {
+            SortedDictionary<int, Vector3> points = pointsByName[name];
+            int expected = 0;
+            foreach (int key in points.Keys)
+            {
+                if (key != expected++)
+                {
+                    throw new InvalidDataException($"Attachment '{name}' points must be numbered 0..{points.Count - 1} without gaps (found {string.Join(", ", points.Keys)}).");
+                }
+            }
+
+            result.Add(new PoeFmtAttachment(AttachmentFlags, name, [.. points.Values]));
+        }
+
+        return result;
     }
 
     /// <summary>
