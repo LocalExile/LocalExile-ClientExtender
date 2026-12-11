@@ -15,6 +15,7 @@
 #include "phase6_services.hpp"
 #include "shim_logger.hpp"
 #include "virtual_focus.hpp"
+#include "xinput_throttle.hpp"
 #include "ui_mount_guard.hpp"
 
 #include <atomic>
@@ -4269,6 +4270,85 @@ LRESULT CALLBACK vf_swallow_ctl_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
 }
 #endif
 
+int g_xi_calls = 0;
+uint32_t g_xi_answer = nativemods::kXInputErrorNotConnected;
+uint32_t xi_fake_get_state(uint32_t, void*) {
+    ++g_xi_calls;
+    return g_xi_answer;
+}
+
+int test_xinput_throttle_caches_not_connected_slots() {
+    using namespace nativemods;
+    XInputThrottle t;
+    // A missing pad is asked once, then answered from the cache until the recheck time.
+    CHECK(t.get_state(0, nullptr, 1000, &xi_fake_get_state) == kXInputErrorNotConnected && g_xi_calls == 1);
+    CHECK(t.get_state(0, nullptr, 1000 + kXInputRecheckMs - 1, &xi_fake_get_state) == kXInputErrorNotConnected);
+    CHECK(g_xi_calls == 1);
+    // Each slot has its own cache.
+    CHECK(t.get_state(1, nullptr, 1000, &xi_fake_get_state) == kXInputErrorNotConnected && g_xi_calls == 2);
+    // A pad plugged in is found at the recheck, and a connected pad is always asked.
+    g_xi_answer = 0;
+    CHECK(t.get_state(0, nullptr, 1000 + kXInputRecheckMs, &xi_fake_get_state) == 0 && g_xi_calls == 3);
+    CHECK(t.get_state(0, nullptr, 1000 + kXInputRecheckMs, &xi_fake_get_state) == 0 && g_xi_calls == 4);
+    // Other errors are not cached; out-of-range slots always go through.
+    g_xi_answer = 5;
+    CHECK(t.get_state(2, nullptr, 0, &xi_fake_get_state) == 5u && t.get_state(2, nullptr, 0, &xi_fake_get_state) == 5u);
+    CHECK(g_xi_calls == 6);
+    g_xi_answer = kXInputErrorNotConnected;
+    CHECK(t.get_state(7, nullptr, 0, &xi_fake_get_state) == kXInputErrorNotConnected);
+    CHECK(t.get_state(7, nullptr, 0, &xi_fake_get_state) == kXInputErrorNotConnected && g_xi_calls == 8);
+    // reset asks again.
+    CHECK(t.get_state(3, nullptr, 0, &xi_fake_get_state) == kXInputErrorNotConnected && g_xi_calls == 9);
+    t.reset();
+    CHECK(t.get_state(3, nullptr, 0, &xi_fake_get_state) == kXInputErrorNotConnected && g_xi_calls == 10);
+
+#if defined(_WIN32)
+    // Opt-out: 0 / false / off (any case) turn it off; unset or anything else keeps it on.
+    wchar_t saved_env[64] = {};
+    const DWORD saved_len = GetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", saved_env, 64);
+    SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", nullptr);
+    CHECK(xinput_throttle_enabled_by_env());
+    for (const wchar_t* off : {L"0", L"false", L"OFF"}) {
+        SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", off);
+        CHECK(!xinput_throttle_enabled_by_env());
+    }
+    SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", L"1");
+    CHECK(xinput_throttle_enabled_by_env());
+    SetEnvironmentVariableW(L"LECE_XINPUT_THROTTLE", saved_len > 0 && saved_len < 64 ? saved_env : nullptr);
+
+    // Live: the hooked export gives the same answers as the stock one for every slot.
+    HMODULE m = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (m) {
+        using GetStateFn = DWORD(WINAPI*)(DWORD, void*);
+        auto* fn = reinterpret_cast<GetStateFn>(reinterpret_cast<void*>(GetProcAddress(m, "XInputGetState")));
+        CHECK(fn != nullptr);
+        unsigned char st[16];
+        DWORD before[4];
+        for (DWORD i = 0; i < 4; ++i) before[i] = fn(i, st);
+        {
+            HookEngine hooks;
+            CHECK(xinput_throttle_install(hooks));
+            const uint64_t calls0 = xinput_throttle_real_calls_for_test();
+            const ULONGLONG t0 = GetTickCount64();
+            for (int round = 0; round < 3; ++round) {
+                for (DWORD i = 0; i < 4; ++i) CHECK(fn(i, st) == before[i]);
+            }
+            // Within one recheck period a missing pad reaches the real export once; a connected one every round.
+            if (GetTickCount64() - t0 < kXInputRecheckMs) {
+                uint64_t expected = 0;
+                for (DWORD i = 0; i < 4; ++i) expected += before[i] == kXInputErrorNotConnected ? 1 : 3;
+                CHECK(xinput_throttle_real_calls_for_test() - calls0 == expected);
+            }
+        }
+        for (DWORD i = 0; i < 4; ++i) CHECK(fn(i, st) == before[i]); // hook removed with the engine
+        FreeLibrary(m);
+    }
+#endif
+    std::printf("  [OK] xinput throttle\n");
+    ++g_tests_passed;
+    return 0;
+}
+
 int test_virtual_focus_redirects_and_restores_module_imports() {
 #if defined(_WIN32)
     using namespace nativemods::overlay;
@@ -8143,6 +8223,7 @@ int main(int argc, char** argv) {
     if (test_hook_install_alloc_failure_rolls_back() != 0) return 1;
     if (test_vulkan_export_original_stored_before_redirect() != 0) return 1;
     if (test_virtual_focus_redirects_and_restores_module_imports() != 0) return 1;
+    if (test_xinput_throttle_caches_not_connected_slots() != 0) return 1;
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
     if (test_phase4_rich_ui_tooltips_and_stash_affinity() != 0) return 1;

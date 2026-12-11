@@ -16,6 +16,7 @@
 #include "phase5_services.hpp"
 #include "phase6_services.hpp"
 #include "shim_logger.hpp"
+#include "xinput_throttle.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -2599,6 +2600,11 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         s.phase5.install_live_hooks(detected_build, base, s.hooks, s.allocator, s.phase4);
         s.phase6.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         overlay::OverlayRuntime::instance().start_live_hooks(&s.hooks);
+        if (xinput_throttle_enabled_by_env()) {
+            xinput_throttle_install(s.hooks);
+        } else {
+            logger_logf("INFO", "[XINPUT] turned off by LECE_XINPUT_THROTTLE; XInputGetState left stock");
+        }
     }
 
     // Install register-preserving prologue hook at frame.state_stack_pass_a
