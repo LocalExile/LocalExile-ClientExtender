@@ -314,6 +314,7 @@ A new monster that keeps a stock monster's rig, mesh and animations but has its 
 - The `.datpatch.json` appends a row with `cloneFromId` = the stock variety and a new `Id`, `Name` and `AOFiles` (a new `.ao` under the mod's `Mods/<id>/` folder).
 - The new `.ao` `extends` the stock `.ao`. Skins **add up** through `.ao` inheritance, so its `SkinMesh` first drops the stock skin with `remove_skin = "<stock .sm>"` and then adds its own with `skin = "<new .sm>"` (the game's own variants do the same). Only `skin` would draw both bodies. To change one shape's material and keep the rest, write `<ShapeName> = "<material>.mat:0"` inside `SkinMesh` instead.
 - The new `.sm` points at the stock `.smd` and a new `.mat`; the `.mat` names the new `.dds` (from `convert-dds`).
+- To add a sound to a stock clip, give the new `.ao` a `SoundEvents` block in `client { }`; its events add to the stock ones. The sound must be one the game already has (copy the name from a stock `.ao`): sound effects live in the FMOD banks, so a new name, or a mod `.ogg`, named in `SoundEvents` is silent (a mod `.ogg` plays through `IAudioService`, see above). See the example's README, "Adding a sound".
 
 The server must know the row too, since it sends a monster's row index and HASH16. The example's `server/checker-corpse/` script for a LocalExile server reads both from `content-row-map.json` and registers a copy of the stock variety, so `/spawn_mob CheckerCorpse` spawns it. See the example's README.
 
