@@ -1346,6 +1346,130 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Fact]
+    public void ConvertGlbSmd_WithoutTextures_StillWarnsAboutAStaleUnderscoreFlatNormal()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "rig.glb");
+            File.WriteAllBytes(glbPath, Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false));
+            string outDir = Path.Combine(tempDir, "out");
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig"]));
+            string mat = Directory.GetFiles(outDir, "*.mat", SearchOption.AllDirectories).First();
+            string old = Path.Combine(Path.GetDirectoryName(mat)!, "rig_flat_normal.dds");
+            File.WriteAllBytes(old, [0]);
+            var err = new StringWriter();
+            Console.SetError(err);
+
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig"]));
+
+            Assert.Contains("rig_flat_normal.dds' is from an older conversion", err.ToString(), StringComparison.Ordinal);
+            Assert.Contains("rig_flat-normal.dds", err.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WriteAllOrNothing_FailureInTheMovePhase_PutsBackTheFilesItReplaced()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string a = Path.Combine(tempDir, "a.bin");
+            File.WriteAllBytes(a, [1, 2, 3]);
+            string blocker = Path.Combine(tempDir, "blocker");
+            File.WriteAllBytes(blocker, [9]);
+            // The second target's parent is a regular file, so creating its folder fails after a.bin was swapped.
+            string b = Path.Combine(blocker, "b.bin");
+
+            Assert.ThrowsAny<IOException>(() => Program.WriteAllOrNothing(tempDir, [(a, [7, 7]), (b, [8])]));
+
+            Assert.Equal([1, 2, 3], File.ReadAllBytes(a));
+            Assert.Equal([9], File.ReadAllBytes(blocker));
+            Assert.Empty(Directory.GetDirectories(tempDir, ".lece-staging-*"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PureImageCodec_HugeHeaderWithNoData_ThrowsWithoutAllocatingTheImage()
+    {
+        // 20000x20000 RGBA promises 1.6 GB of pixels; the IDAT holds an empty zlib stream.
+        var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        void Chunk(string type, byte[] payload)
+        {
+            byte[] len = new byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
+            png.Write(len);
+            png.Write(Encoding.ASCII.GetBytes(type));
+            png.Write(payload);
+            png.Write(new byte[4]);
+        }
+
+        byte[] ihdr = new byte[13];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(ihdr, 20000);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4), 20000);
+        ihdr[8] = 8;
+        ihdr[9] = 6;
+        Chunk("IHDR", ihdr);
+        Chunk("IDAT", [0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        Chunk("IEND", []);
+        byte[] data = png.ToArray();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(data));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Contains("truncated", ex.Message, StringComparison.Ordinal);
+        Assert.True(allocated < 64L * 1024 * 1024, $"allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void GlbTextureWriter_MimeTypeWithControlCharacters_IsPrintedSafely()
+    {
+        // A JSON-escaped "\n\u001b" in the GLB parses to these characters.
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb()) with { Images = [new GlbImage("image/x\n\u001b[31mOK", [1, 2, 3])] };
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0);
+
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds");
+
+        string warning = Assert.Single(r.Warnings);
+        Assert.DoesNotContain(warning, char.IsControl);
+        Assert.Contains("image/x??", warning, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(-1L)]
+    [InlineData(long.MinValue)]
+    public void GlbTextureWriter_NegativeBudget_IsRejected(long budget)
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        Assert.Throws<ArgumentOutOfRangeException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [], "Art/m/flat-normal.dds", budget));
+    }
+
+    [Fact]
+    public void GlbTextureWriter_NullBindingOrAlphaMode()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0) with { AlphaMode = null! };
+
+        Assert.Throws<ArgumentNullException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [null!], "Art/m/flat-normal.dds"));
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds");
+        Assert.Contains(r.Files, f => f.Key == "Art/m/a_dxt1.dds" && DdsTextureConverter.Validate(f.Value.DdsBytes, f.Value.HeaderBytes).DxgiFormat == 71u);
+    }
+
+    [Fact]
     public void VfxAssetParser_RoundTripsAndValidatesPetEpkAndTrlWithStrictBomCrlf()
     {
         // .pet round-trip

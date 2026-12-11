@@ -2102,14 +2102,14 @@ public static class GlbTextureWriter
 
 | Member | Summary |
 |---|---|
-| `public const int MaxImageDimension = 8192` | Largest width or height accepted for an embedded image. |
-| `public const long DefaultMaxTotalPixels = 4L * MaxImageDimension * MaxImageDimension` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each). |
+| `public static readonly int MaxImageDimension = 8192` | Largest width or height accepted for an embedded image. |
+| `public static readonly long DefaultMaxTotalPixels = 4L * 8192 * 8192` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each). |
 
 **Methods:**
 
 | Method | Summary |
 |---|---|
-| `public static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath, long maxTotalPixels = DefaultMaxTotalPixels)` | — |
+| `public static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath, long maxTotalPixels = 0)` | — |
 
 ---
 

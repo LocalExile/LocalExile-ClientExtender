@@ -47,7 +47,7 @@ public static class Program
                 _ => UnknownCommand(cmd),
             };
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
             return 2;
@@ -585,7 +585,7 @@ public static class Program
             EmitAoWrapper = emitAo,
         });
 
-        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null);
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, FlatNormalInUse(bundle.MaterialBindings, bundle.FlatNormalTexturePath));
 
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
@@ -654,7 +654,7 @@ public static class Program
             ClipSettings = clipSettings,
         });
 
-        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null);
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, FlatNormalInUse(bundle.MaterialBindings, bundle.FlatNormalTexturePath));
 
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} skinned mesh file(s) in '{outDir}': " +
@@ -1084,8 +1084,11 @@ public static class Program
     private static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath) =>
         GlbTextureWriter.BuildMaterialTextures(scene, bindings ?? [], flatNormalPath);
 
+    private static string? FlatNormalInUse(IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath) =>
+        bindings?.Any(b => string.Equals(b.NormalPath, flatNormalPath, StringComparison.OrdinalIgnoreCase)) == true ? flatNormalPath : null;
+
     /// <summary>Writes the mesh files and, when given, the textures; everything was converted before the first write.</summary>
-    private static void WriteBundle(string outDir, IEnumerable<KeyValuePair<string, byte[]>> files, GlbTextureSet? textures)
+    private static void WriteBundle(string outDir, IEnumerable<KeyValuePair<string, byte[]>> files, GlbTextureSet? textures, string? flatNormalPath)
     {
         // Resolve every path first so a bad --art-base/--name fails before anything is written.
         var writes = files.Select(f => (Full: ResolveVirtualPath(outDir, f.Key), f.Value)).ToList();
@@ -1096,6 +1099,19 @@ public static class Program
         }
 
         WriteAllOrNothing(outDir, writes);
+
+        // Older builds named the shared flat normal "_flat_normal.dds"; the .mat files now name "_flat-normal.dds"
+        // (with or without --textures), so a hand-made or older file under the old name is no longer used.
+        if (flatNormalPath is not null && flatNormalPath.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase))
+        {
+            string old = ResolveVirtualPath(outDir, flatNormalPath[..^"_flat-normal.dds".Length] + "_flat_normal.dds");
+            if (File.Exists(old))
+            {
+                Console.Error.WriteLine(
+                    $"WARNING: '{old}' is from an older conversion; the .mat files now name '{Path.GetFileName(flatNormalPath)}'. " +
+                    "Rename or delete it (and its .header).");
+            }
+        }
 
         if (textures is null)
         {
@@ -1110,16 +1126,6 @@ public static class Program
         foreach (string path in textures.Missing)
         {
             Console.Error.WriteLine($"WARNING: no usable embedded image for '{path}' (named by a .mat); not written.");
-        }
-
-        // Older builds named the shared flat normal "_flat_normal.dds"; no .mat written now names that file.
-        foreach (string vp in textures.Files.Select(f => f.Key).Where(k => k.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase)))
-        {
-            string old = ResolveVirtualPath(outDir, vp[..^"_flat-normal.dds".Length] + "_flat_normal.dds");
-            if (File.Exists(old))
-            {
-                Console.Error.WriteLine($"WARNING: '{old}' is from an older conversion and no .mat names it now; delete it (and its .header).");
-            }
         }
 
         Console.WriteLine($"Textures: {textures.Files.Count} .dds written, {textures.Missing.Count} missing.");
@@ -1281,7 +1287,14 @@ public static class Program
         if ((uint)imgIdx < (uint)scene.Images.Count && scene.Images[imgIdx].Data.Length > 0)
         {
             GlbImage emb = scene.Images[imgIdx];
-            return (emb.Data, GlbTextureWriter.GlbImageExtension(emb.MimeType, fallbackExtension));
+            string ext = emb.MimeType.ToLowerInvariant() switch
+            {
+                "image/png" => ".png",
+                "image/jpeg" or "image/jpg" => ".jpeg",
+                "image/webp" => ".webp",
+                _ => fallbackExtension,
+            };
+            return (emb.Data, ext);
         }
 
         if (fallbackZipBytes is { Length: > 0 })
@@ -1314,11 +1327,9 @@ public static class Program
         return full;
     }
 
-    private static void WriteVirtualFile(string rootDir, string virtualPath, byte[] data) =>
-        WriteFile(ResolveVirtualPath(rootDir, virtualPath), data);
-
-    private static void WriteFile(string full, byte[] data)
+    private static void WriteVirtualFile(string rootDir, string virtualPath, byte[] data)
     {
+        string full = ResolveVirtualPath(rootDir, virtualPath);
         string? dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir))
         {

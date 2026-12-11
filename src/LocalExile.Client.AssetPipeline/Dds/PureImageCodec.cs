@@ -285,28 +285,56 @@ public static class PureImageCodec
             throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
         }
 
-        byte[] rgba = new byte[width * height * 4];
         long rowBytesMax = ((long)width * channels * bitDepth + 7) / 8;
         long inflateLimit = checked(((long)height * (rowBytesMax + 1)) + (7L * ((long)height + 7)) + 64);
-        byte[] rawInflated;
+        if (inflateLimit > Array.MaxLength)
+        {
+            throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
+        }
+
+        // Grow the buffer only as data actually arrives (no 2x MemoryStream growth, no copy), so a header that
+        // promises a huge image costs nothing until its data is there.
+        byte[] rawInflated = [];
+        int inflated = 0;
         idatStream.Position = 0;
         using (var zlib = new ZLibStream(idatStream, CompressionMode.Decompress))
-        using (var outMs = new MemoryStream())
         {
-            byte[] buffer = new byte[81920];
-            int read;
-            while ((read = zlib.Read(buffer, 0, buffer.Length)) > 0)
+            while (true)
             {
-                if (outMs.Length + read > inflateLimit)
+                if (inflated == rawInflated.Length)
                 {
-                    throw new InvalidDataException($"PNG image data inflates past the {inflateLimit} bytes a {width}x{height} image needs.");
+                    if (inflated == inflateLimit)
+                    {
+                        if (zlib.ReadByte() >= 0)
+                        {
+                            throw new InvalidDataException($"PNG image data inflates past the {inflateLimit} bytes a {width}x{height} image needs.");
+                        }
+
+                        break;
+                    }
+
+                    Array.Resize(ref rawInflated, (int)Math.Min(inflateLimit, Math.Max(65536L, (long)rawInflated.Length * 2)));
                 }
 
-                outMs.Write(buffer, 0, read);
-            }
+                int read = zlib.Read(rawInflated, inflated, rawInflated.Length - inflated);
+                if (read == 0)
+                {
+                    break;
+                }
 
-            rawInflated = outMs.ToArray();
+                inflated += read;
+            }
         }
+
+        // Every row needs its filter byte and its pixels; anything shorter is truncated data.
+        long rowsNeeded = interlace == 0 ? (long)height * (rowBytesMax + 1) : 0;
+        if (inflated < rowsNeeded)
+        {
+            throw new InvalidDataException($"PNG image data is truncated ({inflated} of {rowsNeeded} bytes for {width}x{height}).");
+        }
+
+        Array.Resize(ref rawInflated, inflated);
+        byte[] rgba = new byte[width * height * 4];
 
         int bytesPerPixel = Math.Max(1, (channels * bitDepth + 7) / 8);
 

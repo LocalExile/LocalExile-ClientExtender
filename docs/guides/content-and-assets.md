@@ -80,7 +80,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     normal when the material has none of those maps; metallic-roughness RGBA8, occlusion BC4, emissive BC1.
 #     Without it only the .mat paths are written and the model renders black until you supply the .dds yourself.
 #     A texture whose image is not embedded (external uri) is reported as a WARNING and skipped; the exit code
-#     stays 0 because untextured materials also name an albedo, so check the "Textures: N written, M missing" line.
+#     stays 0 because untextured materials also name an albedo, so check the "Textures: N .dds written, M missing." line.
 #     Only PNG images are decoded (in process, no external tool); a JPEG/WebP/other image gets a WARNING and its
 #     textures count as missing, so convert those images to PNG first. A PNG whose bytes are not a PNG, or whose
 #     header says over 8192 px, fails before decoding; so does a GLB whose images, resized maps and converted
@@ -88,8 +88,8 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     through a staging folder: on any error (exit 2) the output folder keeps what it had (a staging folder left by a
 #     killed run is reported, not deleted). Every output path must stay under --out ("resolves outside" otherwise;
 #     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
-#     "<name>_flat-normal.dds" (was "_flat_normal"); a stale "_flat_normal.dds" in the output folder gets a WARNING:
-#     delete it and its .header.
+#     "<name>_flat-normal.dds" (was "_flat_normal"), with or without --textures; a "_flat_normal.dds" left in the
+#     output folder gets a WARNING: rename it to the new name (or let --textures write it) and delete the old .header.
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \

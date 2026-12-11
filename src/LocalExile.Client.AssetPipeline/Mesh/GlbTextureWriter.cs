@@ -23,27 +23,33 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>
 public static class GlbTextureWriter
 {
     /// <summary>Largest width or height accepted for an embedded image.</summary>
-    public const int MaxImageDimension = 8192;
+    public static readonly int MaxImageDimension = 8192;
 
     /// <summary>Default budget for <see cref="BuildMaterialTextures"/>: the pixels of every decoded image, resized and
     /// packed map and converted texture of one call together (about 4 bytes of memory each).</summary>
-    public const long DefaultMaxTotalPixels = 4L * MaxImageDimension * MaxImageDimension;
+    public static readonly long DefaultMaxTotalPixels = 4L * 8192 * 8192;
 
     /// <param name="scene">The parsed GLB the bundle was converted from.</param>
     /// <param name="bindings">The bundle's <c>MaterialBindings</c>.</param>
     /// <param name="flatNormalPath">The bundle's <c>FlatNormalTexturePath</c>; built only when a material uses it.</param>
-    /// <param name="maxTotalPixels">Most pixels (decoded images, resized and packed maps, converted textures) one call may hold.</param>
+    /// <param name="maxTotalPixels">Most pixels (decoded images, resized and packed maps, converted textures) one call may hold;
+    /// 0 means <see cref="DefaultMaxTotalPixels"/>. A 16-bit PNG counts twice per pixel.</param>
     /// <exception cref="InvalidDataException">A PNG image is not a PNG, cannot be decoded, is larger than
     /// <see cref="MaxImageDimension"/>, or the call would exceed <paramref name="maxTotalPixels"/>.</exception>
     public static GlbTextureSet BuildMaterialTextures(
         GlbScene scene,
         IReadOnlyList<PoeMaterialTextureBinding> bindings,
         string flatNormalPath,
-        long maxTotalPixels = DefaultMaxTotalPixels)
+        long maxTotalPixels = 0)
     {
         ArgumentNullException.ThrowIfNull(scene);
         ArgumentNullException.ThrowIfNull(bindings);
         ArgumentException.ThrowIfNullOrEmpty(flatNormalPath);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxTotalPixels);
+        if (maxTotalPixels == 0)
+        {
+            maxTotalPixels = DefaultMaxTotalPixels;
+        }
 
         var files = new List<KeyValuePair<string, DdsOutput>>();
         var missing = new List<string>();
@@ -95,14 +101,15 @@ public static class GlbTextureWriter
 
         foreach (PoeMaterialTextureBinding b in bindings)
         {
+            ArgumentNullException.ThrowIfNull(b, nameof(bindings));
             // The converter writes one .mat per path (first material wins); only that material's textures are named.
             if (!doneMats.Add(b.MaterialPath))
             {
                 continue;
             }
 
-            bool alpha = b.AlphaMode.Equals("MASK", StringComparison.OrdinalIgnoreCase)
-                || b.AlphaMode.Equals("BLEND", StringComparison.OrdinalIgnoreCase);
+            bool alpha = string.Equals(b.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(b.AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase);
             Add(b.AlbedoPath, () => Image(b.BaseColorImageIndex), alpha ? PoeDdsFormat.Rgba8 : PoeDdsFormat.Bc1);
 
             bool hasNormalInputs = b.NormalImageIndex.HasValue || b.MetallicRoughnessImageIndex.HasValue || b.OcclusionImageIndex.HasValue;
@@ -171,26 +178,28 @@ public static class GlbTextureWriter
 
         GlbImage img = scene.Images[idx];
         byte[] data = img.Data;
-        if (!img.MimeType.Equals("image/png", StringComparison.OrdinalIgnoreCase))
+        string mime = Printable(img.MimeType);
+        if (!string.Equals(img.MimeType, "image/png", StringComparison.OrdinalIgnoreCase))
         {
-            warnings.Add($"GLB image #{idx} is '{img.MimeType}'; --textures reads PNG only, so convert it to PNG to get its textures.");
+            warnings.Add($"GLB image #{idx} is '{mime}'; --textures reads PNG only, so convert it to PNG to get its textures.");
             return null;
         }
 
         if (!data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
         {
-            throw new InvalidDataException($"GLB image #{idx}: its bytes do not match the declared type '{img.MimeType}'.");
+            throw new InvalidDataException($"GLB image #{idx}: its bytes do not match the declared type '{mime}'.");
         }
 
         (int width, int height) = ReadPngSize(data)
-            ?? throw new InvalidDataException($"GLB image #{idx} ({img.MimeType}) could not be decoded: no readable size in its header.");
+            ?? throw new InvalidDataException($"GLB image #{idx} ({mime}) could not be decoded: no readable size in its header.");
         if (width > MaxImageDimension || height > MaxImageDimension)
         {
             throw new InvalidDataException(
                 $"GLB image #{idx} is {width}x{height}, too large (max {MaxImageDimension}x{MaxImageDimension}).");
         }
 
-        spend((long)width * height, $"GLB image #{idx} ({width}x{height})");
+        // The decoder holds the inflated rows too; a 16-bit PNG's rows are twice an 8-bit one's.
+        spend((long)width * height * (data[24] == 16 ? 2 : 1), $"GLB image #{idx} ({width}x{height})");
         try
         {
             // The decoder refuses a PNG whose IHDR is not the first and only chunk of its kind, so the size checked above
@@ -199,7 +208,7 @@ public static class GlbTextureWriter
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            throw new InvalidDataException($"GLB image #{idx} ({img.MimeType}) could not be decoded: {ex.Message}", ex);
+            throw new InvalidDataException($"GLB image #{idx} ({mime}) could not be decoded: {ex.Message}", ex);
         }
     }
 
@@ -211,12 +220,7 @@ public static class GlbTextureWriter
 
     private static (int, int)? Positive(int w, int h) => w > 0 && h > 0 ? (w, h) : null;
 
-    /// <summary>File extension the image decoder expects for a GLB image MIME type (<paramref name="fallback"/> when unknown).</summary>
-    internal static string GlbImageExtension(string mimeType, string fallback) => mimeType.ToLowerInvariant() switch
-    {
-        "image/png" => ".png",
-        "image/jpeg" or "image/jpg" => ".jpeg",
-        "image/webp" => ".webp",
-        _ => fallback,
-    };
+    // The MIME type comes from the GLB; keep control characters out of console lines.
+    private static string Printable(string? s) =>
+        new((s ?? "").Take(64).Select(c => char.IsAsciiLetterOrDigit(c) || "/+.-".Contains(c) ? c : '?').ToArray());
 }
