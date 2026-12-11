@@ -72,7 +72,14 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     (stock: Metadata/Terrain/Hideouts/BeaconOfSalvation/Objects/HangingqwBrazier.ao).
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb-fmt --in /path/to/prop.glb --out dist/my-assets --name MyProp \
-  --art-base Art/Models/Mods/MyMod --meta-base Metadata/MiscellaneousObjects/Mods/MyMod --span 84 --center
+  --art-base Art/Models/Mods/MyMod --meta-base Metadata/MiscellaneousObjects/Mods/MyMod --span 84 --center --textures
+
+#     --textures (convert-glb-fmt and convert-glb-smd) also writes every .dds the .mat files name, from the GLB's
+#     embedded images (GlbTextureWriter): albedo BC1 (RGBA8 for alpha MASK/BLEND materials), NormalGlossAO packed
+#     from normal + metallic-roughness (G = roughness x roughnessFactor) + occlusion (x strength), or a shared flat
+#     normal when the material has none of those maps; metallic-roughness RGBA8, occlusion BC4, emissive BC1.
+#     Without it only the .mat paths are written and the model renders black until you supply the .dds yourself.
+#     A texture whose image is not embedded (external uri) is reported as a WARNING and skipped.
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \

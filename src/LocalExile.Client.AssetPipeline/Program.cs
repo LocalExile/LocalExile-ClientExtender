@@ -589,6 +589,11 @@ public static class Program
             WriteVirtualFile(outDir, vp, data);
         }
 
+        if (opts.ContainsKey("--textures"))
+        {
+            WriteMaterialTextures(outDir, scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
+        }
+
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
             $"{bundle.FmtVirtualPath} ({bundle.VertexCount} verts, {bundle.TriangleCount} tris, {bundle.Shapes.Count} shape(s)" +
@@ -659,6 +664,11 @@ public static class Program
         foreach (var (vp, data) in bundle.Files)
         {
             WriteVirtualFile(outDir, vp, data);
+        }
+
+        if (opts.ContainsKey("--textures"))
+        {
+            WriteMaterialTextures(outDir, scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
         }
 
         Console.WriteLine(
@@ -1086,6 +1096,17 @@ public static class Program
         }
     }
 
+    private static void WriteMaterialTextures(string outDir, GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath)
+    {
+        GlbTextureWriteResult r = GlbTextureWriter.WriteMaterialTextures(outDir, scene, bindings ?? [], flatNormalPath);
+        foreach (string path in r.Missing)
+        {
+            Console.Error.WriteLine($"WARNING: no embedded image for '{path}' (named by a .mat); not written.");
+        }
+
+        Console.WriteLine($"Textures: {r.Written.Count} .dds written, {r.Missing.Count} missing.");
+    }
+
     public static (byte[] Data, string FileExtension) ResolveGlbMaterialImage(
         GlbScene scene,
         PoePetAssetBundle bundle,
@@ -1192,8 +1213,8 @@ public static class Program
         Console.WriteLine("  patch-dat          --client <PoE Client or Dat dir> --out <outDir>");
         Console.WriteLine("  merge-dat-patches  --client <PoE Client or Dat dir> --patches <dir-or-files> --out <outDir> [--schema <schema.min.json>]");
         Console.WriteLine("  convert-glb        --in <model.glb> --out <outDir>");
-        Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao]");
-        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao] [--clips <clips.json> | --bind-to <stock.ast> --bind-ast-path <Art/...ast> [--bind-amd-path <Art/...amd>]]");
+        Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao] [--textures]");
+        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao] [--textures] [--clips <clips.json> | --bind-to <stock.ast> --bind-ast-path <Art/...ast> [--bind-amd-path <Art/...amd>]]");
         Console.WriteLine("  export-glb         --in <file.fmt|file.smd|file.sm> --out <file.glb> [--ast <rig.ast>] [--sm <file.sm>] [--root <folder containing Art>] [--lod <n>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  copy-clip          --ast <rig.ast> --amd <rig.amd> --from <clip> --name <new clip> --contact <fraction> --out <outDir> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");

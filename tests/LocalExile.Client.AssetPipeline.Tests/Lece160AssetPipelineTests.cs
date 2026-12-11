@@ -804,6 +804,79 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Fact]
+    public void ConvertGlbFmt_TexturesFlag_WritesEveryTextureTheMatNames()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb());
+            string plainOut = Path.Combine(tempDir, "plain");
+            string texOut = Path.Combine(tempDir, "tex");
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", plainOut, "--name", "relic"]));
+            Assert.Empty(Directory.GetFiles(plainOut, "*.dds", SearchOption.AllDirectories));
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", texOut, "--name", "relic", "--textures"]));
+            PoeFmtAssetBundle bundle = GlbToFmtConverter.Convert(GlbParser.Parse(BuildSyntheticPbrGlb()), new PoeFmtMeshOptions
+            {
+                ArtBasePath = "Art/Models/Mods/relic",
+                MetadataBasePath = "Metadata/Props/Mods/relic",
+                ModelBaseName = "relic",
+                ObjectBaseName = "relic",
+            });
+            PoeMaterialTextureBinding b = Assert.Single(bundle.MaterialBindings!);
+            string[] named = [b.AlbedoPath, b.NormalPath, b.MetallicRoughnessPath!, b.OcclusionPath!, b.EmissivePath!];
+            Assert.EndsWith("_rgba.dds", b.AlbedoPath, StringComparison.Ordinal); // MASK material keeps alpha
+            uint[] dxgi = [28, 28, 28, 80, 71]; // RGBA8 albedo (alpha), RGBA8 packed normal, RGBA8 MR, BC4 AO, BC1 emissive
+            for (int i = 0; i < named.Length; i++)
+            {
+                string dds = Path.Combine(texOut, named[i].Replace('/', Path.DirectorySeparatorChar));
+                Assert.True(File.Exists(dds), named[i]);
+                Assert.Equal(dxgi[i], DdsTextureConverter.Validate(File.ReadAllBytes(dds), File.ReadAllBytes(dds + ".header")).DxgiFormat);
+            }
+
+            Assert.Equal(named.Length, Directory.GetFiles(texOut, "*.dds", SearchOption.AllDirectories).Length);
+            Assert.False(File.Exists(Path.Combine(texOut, bundle.FlatNormalTexturePath.Replace('/', Path.DirectorySeparatorChar))));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void GlbTextureWriter_ImageLessMaterial_GetsFlatNormalAndReportsMissingAlbedo()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        try
+        {
+            GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+            var binding = new PoeMaterialTextureBinding(
+                "Art/m/plain.mat", "Art/m/plain_dxt1.dds", "Art/m/flat_normal.dds", null, null, null,
+                BaseColorImageIndex: null, NormalImageIndex: null, MetallicRoughnessImageIndex: null, OcclusionImageIndex: null,
+                EmissiveImageIndex: null, "OPAQUE", 0.5f, 1f, 1f, 1f, 1f, Vector3.Zero);
+
+            GlbTextureWriteResult r = GlbTextureWriter.WriteMaterialTextures(tempDir, scene, [binding, binding], "Art/m/flat_normal.dds");
+
+            Assert.Equal(["Art/m/flat_normal.dds"], r.Written);
+            Assert.Equal(["Art/m/plain_dxt1.dds"], r.Missing);
+            Assert.True(File.Exists(Path.Combine(tempDir, "Art", "m", "flat_normal.dds.header")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void VfxAssetParser_RoundTripsAndValidatesPetEpkAndTrlWithStrictBomCrlf()
     {
         // .pet round-trip
