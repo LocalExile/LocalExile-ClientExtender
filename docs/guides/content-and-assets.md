@@ -121,6 +121,10 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   build-currency --spec my-currencies.json --client /home/nam/Git/LocalExile/Client --out dist/my-currency-assets
 
+# 6. Minimap pictures for new .tdt tiles -> Minimap/<tile dir>.mtp + BC3 sRGB page(s) (see "Minimap Pictures for New Tiles")
+dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
+  build-minimap --manifest my-room/minimap.json --out dist/my-room/client
+
 # Turnkey showcase scripts:
 ./scripts/build-maxwell-assets.sh
 ./scripts/build-siphon-assets.sh
@@ -340,6 +344,24 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 - `HASH16` is allocated collision-free and written to `content-row-map.json` (`rowIndex`, `hash16`). This is the hash the server sends for the area, so the server must load the **same merged `WorldAreas` row** (same row index, `HASH16` and level generation fields); otherwise the client refuses the area (`Instance sent world area that does not exist with hash`).
 - Append area rows with `cloneFromId` / `cloneFromRow`; a blank row (no clone source) has no tileset, topology or level and is not verified in the client. `Maps` has no string `Id`: clone it with `cloneFromRow`.
 - `Maps` and `AtlasNode` rows can point at the new area with `"$ref:WorldAreas:<key>"`. `Maps.BaseItemTypesKey` is unique, so a map row needs its own base item. Atlas placement and unlocks also need server support.
+
+### Minimap Pictures for New Tiles (`build-minimap`, `.mtp`)
+
+The minimap draws two layers: the walkable area (`minimap_walkability_alpha` in the game's config `.ini`) and a picture of each tile (`minimap_geometry_alpha`). The pictures come from one **tile pack** per tile directory: `Minimap/<directory>.mtp`, named after the `.tdt` directory in lower case with `/` turned into `_` (`Metadata/Terrain/Mods/MyRoom/tiles/a.tdt` -> `Minimap/metadata_terrain_mods_myroom_tiles.mtp`), plus its picture pages `Minimap/<Directory>.dds`, `<Directory>_1.dds`, .... A new tile directory has no pack, so its tiles have no picture (the walkable area still shows). The 3.29.3d client loads a pack that a mod adds for a new directory (checked live on a mod room, magenta pictures on, none off). If `minimap_geometry_alpha=0` in the config, no tile pictures are drawn at all, stock or modded.
+
+`build-minimap` writes the pack and pages from a manifest. Paths are relative to the manifest; each tile gets one picture used for all four rotations, or four (rotation 0, 1, 2, 3):
+
+```json
+{ "tiles": [
+  { "tdt": "Metadata/Terrain/Mods/MyRoom/tiles/a.tdt", "images": ["minimap/a.png"] },
+  { "tdt": "Metadata/Terrain/Mods/MyRoom/tiles/b.tdt", "images": ["b0.png", "b1.png", "b2.png", "b3.png"] }
+] }
+```
+
+- A picture is the tile seen from the game camera: an isometric diamond **40 px wide per tile of the `.tdt` size** (`size = ceil((x + y) / 2)` in stock packs, so a 1x1 tile is 40 px wide), the ground diamond at the bottom of the picture (32 px high for a 1x1 tile, 16 px per `(x + y)`), and anything taller than the ground above it. On rotation 0, tile `+x` runs up-right on the screen and `+y` up-left. Which way rotations 1-3 turn the picture was not checked; a tile placed only at rotation 0 needs only that one.
+- The command checks that each width is a multiple of 40 and each height at most 4094, that a tile has 1 or 4 pictures and that no `.tdt` is listed twice. It packs the pictures of each directory into power-of-two pages of at most 4096x4096 with a clear 1 px border, starts a new page when one is full, and writes them BC3 sRGB without mipmaps like the stock pages.
+- Put the output in the mod's `client` folder. `LocalExile.Client.AssetPipeline.Minimap.MinimapTilePack` reads and writes `.mtp` files (all 896 stock packs of 3.29.3d write back byte-identical; set `LECE_STOCK_MINIMAP` to an extracted stock `Minimap` folder to run that check in the tests), and `MinimapAtlasBuilder` packs pictures without writing files.
+- LECE does not draw the pictures: render each tile from your own tile geometry or paint them.
 
 ---
 

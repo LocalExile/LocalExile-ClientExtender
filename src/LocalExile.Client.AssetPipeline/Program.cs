@@ -5,6 +5,7 @@ using LocalExile.Client.AssetPipeline.Audio;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Dds;
 using LocalExile.Client.AssetPipeline.Mesh;
+using LocalExile.Client.AssetPipeline.Minimap;
 
 namespace LocalExile.Client.AssetPipeline;
 
@@ -31,6 +32,7 @@ public static class Program
                 "verify-siphon" => RunVerifySiphon(opts),
                 "build-currency" => RunBuildCurrency(opts),
                 "convert-dds" => RunConvertDds(opts),
+                "build-minimap" => RunBuildMinimap(opts),
                 "convert-glb" => RunConvertGlb(opts),
                 "convert-glb-fmt" => RunConvertGlbFmt(opts),
                 "convert-glb-smd" => RunConvertGlbSmd(opts),
@@ -473,6 +475,70 @@ public static class Program
         DdsTextureConverter.Validate(dds.DdsBytes, dds.HeaderBytes);
         DdsTextureConverter.WritePair(output, dds);
         Console.WriteLine($"Wrote {output} + .header ({dds.Width}x{dds.Height}, {dds.MipCount} mips, {fmt}).");
+        return 0;
+    }
+
+    private static int RunBuildMinimap(Dictionary<string, string> opts)
+    {
+        string manifestPath = RequireOption(opts, "--manifest");
+        string outDir = RequireOption(opts, "--out");
+        if (!File.Exists(manifestPath)) throw new FileNotFoundException($"Minimap manifest not found: '{manifestPath}'.", manifestPath);
+        string baseDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"'{manifestPath}' is not valid JSON: {ex.Message}", ex);
+        }
+
+        using var _ = doc;
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("tiles", out JsonElement list) || list.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidDataException($"'{manifestPath}' needs a \"tiles\" array of {{ \"tdt\": \"Metadata/....tdt\", \"images\": [\"tile.png\"] }}.");
+        }
+
+        var tiles = new List<MinimapTileImages>();
+        int index = 0;
+        foreach (JsonElement t in list.EnumerateArray())
+        {
+            string where = $"Minimap manifest tile #{index++}";
+            if (t.ValueKind != JsonValueKind.Object) throw new InvalidDataException($"{where} must be an object with \"tdt\" and \"images\".");
+            string tdt = t.TryGetProperty("tdt", out JsonElement p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : "";
+            if (tdt.Length == 0) throw new InvalidDataException($"{where}: \"tdt\" must be a .tdt path string.");
+            where += $" ('{tdt}')";
+            if (!t.TryGetProperty("images", out JsonElement imgs) || imgs.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException($"{where} needs an \"images\" array (1 image, or 4 for rotation 0..3).");
+            }
+
+            var images = new List<RgbaImage>();
+            int k = 0;
+            foreach (JsonElement i in imgs.EnumerateArray())
+            {
+                string file = i.ValueKind == JsonValueKind.String ? i.GetString()! : "";
+                if (file.Length == 0) throw new InvalidDataException($"{where}: images[{k}] must be a file path string.");
+                k++;
+                images.Add(RgbaImage.DecodeFile(Path.IsPathRooted(file) ? file : Path.Combine(baseDir, file)));
+            }
+
+            tiles.Add(new MinimapTileImages(tdt, images));
+        }
+
+        if (tiles.Count == 0) throw new InvalidDataException($"'{manifestPath}' lists no tiles.");
+        foreach (MinimapPackOutput pack in MinimapAtlasBuilder.Build(tiles))
+        {
+            WriteVirtualFile(outDir, pack.PackPath, pack.PackBytes);
+            foreach (var (path, image) in pack.Pages)
+            {
+                DdsTextureConverter.WritePair(ResolveVirtualPath(outDir, path), DdsTextureConverter.ConvertFromRgba(image, PoeDdsFormat.Bc3Srgb, generateMipmaps: false));
+            }
+
+            Console.WriteLine($"Wrote {pack.PackPath} ({pack.Pages.Count} page(s): {string.Join(", ", pack.Pages.Select(pg => $"{pg.Path} {pg.Image.Width}x{pg.Image.Height}"))}).");
+        }
+
         return 0;
     }
 
@@ -1066,6 +1132,7 @@ public static class Program
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|rgba8]");
+        Console.WriteLine("  build-minimap      --manifest <tiles.json> --out <outDir>   (minimap images of new .tdt tiles -> Minimap/*.mtp + pages)");
         Console.WriteLine("  convert-audio      --in <audio> --out <file.ogg>");
     }
 }

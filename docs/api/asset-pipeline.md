@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `127`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `132`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -121,6 +121,11 @@
 | [`PoeGlbMeshInput`](#poeglbmeshinput) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | A PoE mesh in PoE axes, ready for glTF export. `Bones`/`Weights` hold four PoE bone indices and byte weights per vertex (null for static meshes). |
 | [`PoeGlbExportResult`](#poeglbexportresult) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeToGlbExporter`](#poetoglbexporter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Writes a PoE mesh (+ optional `.ast` skeleton and clips) as a glTF 2.0 binary. This is the inverse of `GlbToSmdConverter`/`GlbToFmtConverter`/`GlbToAstConverter`: positions use glTF = (poe.Y, -poe.Z, -poe.X), glTF node i is PoE bone i (so `JOINTS_0` equals the PoE bone index), and one primitive + material is emitted per shape, named after the shape without its `Shape` suffix so that re-importing reproduces the shape names. |
+| [`MinimapTileImages`](#minimaptileimages) | `record` | `LocalExile.Client.AssetPipeline.Minimap` | The minimap images of one tile (`.tdt`): one image per rotation 0..3, or a single image used for all four. Each image is `40 * size` pixels wide (size = the tile's minimap size) and as tall as the tile's drawing; the tile's ground diamond sits at the bottom of the image. |
+| [`MinimapPackOutput`](#minimappackoutput) | `record` | `LocalExile.Client.AssetPipeline.Minimap` | A built minimap tile pack: its `.mtp` path and bytes, and its pages (virtual path, image). |
+| [`MinimapAtlasBuilder`](#minimapatlasbuilder) | `class` | `LocalExile.Client.AssetPipeline.Minimap` | Packs the minimap images of new tiles into the files the client's minimap geometry layer reads: one `.mtp` per tile directory plus its pages, laid out as stock packs are (1 pixel of clear border around each image, power-of-two pages without mipmaps, at most `MaxPageSide` pixels a side). |
+| [`MinimapTileEntry`](#minimaptileentry) | `record` | `LocalExile.Client.AssetPipeline.Minimap` | One image of a tile in a minimap tile pack: the rectangle on page `ImageIndex` that the minimap draws for tile `TdtPath` placed at rotation `Rotation`. The rectangle is `40 * Size` pixels wide and `Height` pixels tall, with the tile's ground diamond at its bottom. |
+| [`MinimapTilePack`](#minimaptilepack) | `class` | `LocalExile.Client.AssetPipeline.Minimap` | A Path of Exile 3.29 minimap tile pack (`Minimap/<tile directory>.mtp`): the pages (`Minimap/*.dds`) and, per tile file of one `.tdt` directory and rotation, the rectangle the minimap's geometry layer draws. Layout (little-endian): `u32 version`; `u32 imageCount` and that many `u32` character offsets of the page names; `u32 entryCount` and that many 20-byte entries (`u32` tdt name offset, `u8` rotation, `u8` page, `u16` height, size, top, left, right, bottom, reserved); then `u32` character count and the UTF-16LE string table of NUL-terminated names. |
 | [`SpriteSheetEntry`](#spritesheetentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single sprite definition row in Path of Exile 3.29's `art/uiimages1.txt`: `"<Name>" "<TexturePath>" <X1> <Y1> <X2> <Y2>`. |
 | [`ModSpriteSheetPatch`](#modspritesheetpatch) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative sprite sheet additions contributed by a single mod. |
 | [`SpriteSheetConflict`](#spritesheetconflict) | `record` | `LocalExile.Client.AssetPipeline.Text` | A duplicate sprite name collision detected across mods or against stock `art/uiimages1.txt`. |
@@ -3064,6 +3069,134 @@ public static class PoeToGlbExporter
 | `public static Quaternion ConvertQuaternionPoeToGltf(Quaternion q)` | — |
 | `public static Vector3 ConvertScalePoeToGltf(Vector3 s)` | — |
 | `public static PoeGlbExportResult Export(PoeGlbMeshInput mesh, AstSkeleton? skeleton = null, IReadOnlyDictionary<string, byte[]>? baseColorPngByMaterial = null, IReadOnlySet<string>? alphaMaskMaterials = null)` | — |
+
+---
+
+## Namespace `LocalExile.Client.AssetPipeline.Minimap`
+
+### `MinimapTileImages`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Minimap` · **Source:** `LocalExile.Client.AssetPipeline/Minimap/MinimapAtlasBuilder.cs`
+
+The minimap images of one tile (`.tdt`): one image per rotation 0..3, or a single image used for all four. Each image is `40 * size` pixels wide (size = the tile's minimap size) and as tall as the tile's drawing; the tile's ground diamond sits at the bottom of the image.
+
+```csharp
+public sealed record MinimapTileImages(string TdtPath, IReadOnlyList<RgbaImage> Rotations)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string TdtPath` | — |
+| `IReadOnlyList<RgbaImage> Rotations` | — |
+
+---
+
+### `MinimapPackOutput`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Minimap` · **Source:** `LocalExile.Client.AssetPipeline/Minimap/MinimapAtlasBuilder.cs`
+
+A built minimap tile pack: its `.mtp` path and bytes, and its pages (virtual path, image).
+
+```csharp
+public sealed record MinimapPackOutput(string PackPath, byte[] PackBytes, IReadOnlyList<(string Path, RgbaImage Image)> Pages)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string PackPath` | — |
+| `byte[] PackBytes` | — |
+| `IReadOnlyList<(string Path, RgbaImage Image)> Pages` | — |
+
+---
+
+### `MinimapAtlasBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Minimap` · **Source:** `LocalExile.Client.AssetPipeline/Minimap/MinimapAtlasBuilder.cs`
+
+Packs the minimap images of new tiles into the files the client's minimap geometry layer reads: one `.mtp` per tile directory plus its pages, laid out as stock packs are (1 pixel of clear border around each image, power-of-two pages without mipmaps, at most `MaxPageSide` pixels a side).
+
+```csharp
+public static class MinimapAtlasBuilder
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxPageSide = 4096` | The largest page side; a directory whose images do not fit one page gets more pages. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyList<MinimapPackOutput> Build(IReadOnlyList<MinimapTileImages> tiles)` | Builds one pack per tile directory, in the order the directories first appear in `tiles`. |
+
+---
+
+### `MinimapTileEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Minimap` · **Source:** `LocalExile.Client.AssetPipeline/Minimap/MinimapTilePack.cs`
+
+One image of a tile in a minimap tile pack: the rectangle on page `ImageIndex` that the minimap draws for tile `TdtPath` placed at rotation `Rotation`. The rectangle is `40 * Size` pixels wide and `Height` pixels tall, with the tile's ground diamond at its bottom.
+
+```csharp
+public sealed record MinimapTileEntry(string TdtPath, byte Rotation, byte ImageIndex, ushort Height, ushort Size, ushort Top, ushort Left, ushort Right, ushort Bottom, ushort Reserved = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string TdtPath` | — |
+| `byte Rotation` | — |
+| `byte ImageIndex` | — |
+| `ushort Height` | — |
+| `ushort Size` | — |
+| `ushort Top` | — |
+| `ushort Left` | — |
+| `ushort Right` | — |
+| `ushort Bottom` | — |
+| `ushort Reserved = 0` | — |
+
+---
+
+### `MinimapTilePack`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Minimap` · **Source:** `LocalExile.Client.AssetPipeline/Minimap/MinimapTilePack.cs`
+
+A Path of Exile 3.29 minimap tile pack (`Minimap/<tile directory>.mtp`): the pages (`Minimap/*.dds`) and, per tile file of one `.tdt` directory and rotation, the rectangle the minimap's geometry layer draws. Layout (little-endian): `u32 version`; `u32 imageCount` and that many `u32` character offsets of the page names; `u32 entryCount` and that many 20-byte entries (`u32` tdt name offset, `u8` rotation, `u8` page, `u16` height, size, top, left, right, bottom, reserved); then `u32` character count and the UTF-16LE string table of NUL-terminated names.
+
+```csharp
+public sealed class MinimapTilePack
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int PixelsPerSize = 40` | Width in pixels of one tile unit of `Size`. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint Version { get; init; }` | The format version; 1 in every stock file. |
+| `public List<string> Images { get; init; }` | Page names, e.g. `Minimap/Metadata_Terrain.dds`. |
+| `public List<MinimapTileEntry> Entries { get; init; }` | Tile images, in file order. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string PackPathFor(string tdtPath)` | The pack the client looks up for a tile: `Minimap/` + the tile's directory in lower case with `/` replaced by `_` + `.mtp` (`Metadata/Terrain/Blank.tdt` → `Minimap/metadata_terrain.mtp`). |
+| `public static string PagePathFor(string tdtDirectory, int page)` | Page `page` of a tile directory: `Minimap/<dir>.dds`, then `<dir>_1.dds`, `_2`, ... (stock names keep the directory's case). |
+| `public static string TileDirectory(string tdtPath)` | The directory part of a `.tdt` path (forward slashes, no trailing slash). |
+| `public static MinimapTilePack Read(ReadOnlySpan<byte> data)` | Parses a `.mtp` file. |
+| `public byte[] Write()` | Writes the pack. The string table holds each name once, in first-use order: the first page, then per entry its page (when first used) and its tile, then any page no entry uses. That is the order of all 896 stock files of 3.29.3d, so a stock file read and written again is byte-identical. |
 
 ---
 
