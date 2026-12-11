@@ -598,7 +598,7 @@ public static class PoeGlbRoundTrip
 
     private static float Fps(byte fps) => fps > 0 ? fps : 30f;
 
-    private static float MatrixError(Matrix4x4 a, Matrix4x4 b)
+    internal static float MatrixError(Matrix4x4 a, Matrix4x4 b)
     {
         float scale = MathF.Max(1f, new Vector3(a.M41, a.M42, a.M43).Length());
         float rot = 0f;

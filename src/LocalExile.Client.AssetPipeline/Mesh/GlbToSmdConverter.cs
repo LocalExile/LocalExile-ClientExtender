@@ -20,6 +20,23 @@ public sealed record PoeSmdMeshOptions
     public bool CenterBase { get; init; }
     public bool EmitAoWrapper { get; init; } = true;
     public bool DoubleSidedAlphaBackFaces { get; init; } = true;
+
+    /// <summary>
+    /// A stock skeleton to bind the mesh to (for example a stock <c>.ast</c> read with
+    /// <see cref="PoeAstWriter.Read"/> and <c>skipTracks: true</c>), so an edited stock mesh keeps the stock animations.
+    /// When set, each glTF joint is matched to the stock bone of the same name, which must have the same parent and the
+    /// same bind pose (within <see cref="PoeGlbRoundTrip.BindTolerance"/>); no <c>.ast</c>/<c>.amd</c> is written and the
+    /// <c>.ao</c> points at <see cref="BindAstPath"/> and <see cref="BindAmdPath"/>. Cannot be combined with
+    /// <see cref="TargetLongestHorizontalSpan"/> or <see cref="CenterBase"/>, which would move the mesh off the skeleton.
+    /// The GLB's own animations are ignored: the monster keeps the stock clips.
+    /// </summary>
+    public AstSkeleton? BindSkeleton { get; init; }
+
+    /// <summary>Game path of the stock <c>.ast</c> given in <see cref="BindSkeleton"/> (required with it; relative, ending in <c>.ast</c>).</summary>
+    public string? BindAstPath { get; init; }
+
+    /// <summary>Game path of the stock <c>.amd</c> that goes with <see cref="BindAstPath"/> (required with it; relative, ending in <c>.amd</c>).</summary>
+    public string? BindAmdPath { get; init; }
 }
 
 public sealed record PoeSmdAssetBundle(
@@ -60,6 +77,25 @@ public static class GlbToSmdConverter
             throw new InvalidDataException("GLB scene contains no primitives.");
         }
 
+        AstSkeleton? bindTo = options.BindSkeleton;
+        if (bindTo is not null)
+        {
+            if (string.IsNullOrWhiteSpace(options.BindAstPath) || string.IsNullOrWhiteSpace(options.BindAmdPath))
+            {
+                throw new ArgumentException("BindAstPath and BindAmdPath are required with BindSkeleton.", nameof(options));
+            }
+
+            if (options.TargetLongestHorizontalSpan.HasValue || options.CenterBase)
+            {
+                throw new ArgumentException(
+                    "TargetLongestHorizontalSpan and CenterBase cannot be used with BindSkeleton: scaling or centring the mesh would move it off the stock skeleton.",
+                    nameof(options));
+            }
+
+            RequireVirtualPath(options.BindAstPath, ".ast", nameof(options.BindAstPath), nameof(options));
+            RequireVirtualPath(options.BindAmdPath, ".amd", nameof(options.BindAmdPath), nameof(options));
+        }
+
         string artBase = options.ArtBasePath.TrimEnd('/');
         string metaBase = options.MetadataBasePath.TrimEnd('/');
         string flatNormalPath = $"{artBase}/textures/{options.ModelBaseName}_flat_normal.dds";
@@ -69,7 +105,8 @@ public static class GlbToSmdConverter
             options.TargetLongestHorizontalSpan,
             options.CenterBase);
 
-        GlbAstConversionResult astResult = GlbToAstConverter.Convert(scene, new GlbToAstOptions
+        // Bound to a stock rig, only the skin's bones are used: the GLB's own animations are not converted.
+        GlbAstConversionResult astResult = GlbToAstConverter.Convert(bindTo is null ? scene : scene with { Animations = [] }, new GlbToAstOptions
         {
             SkinIndex = options.SkinIndex,
             DefaultFps = options.AnimationFps,
@@ -78,8 +115,8 @@ public static class GlbToSmdConverter
             GltfCenterOffset = gltfCenter,
         });
 
-        IReadOnlyList<int> jointMap = astResult.GltfJointToPoeBoneMap;
-        int boneCount = astResult.Skeleton.Bones.Count;
+        IReadOnlyList<int> jointMap = bindTo is null ? astResult.GltfJointToPoeBoneMap : MapJointsToStockBones(scene, options.SkinIndex, astResult, bindTo);
+        int boneCount = (bindTo ?? astResult.Skeleton).Bones.Count;
 
         var allVertices = new List<PoeVertex>();
         var allIndices = new List<uint>();
@@ -229,8 +266,17 @@ public static class GlbToSmdConverter
         files[smdPath] = smdBytes;
         files[smdPath + ".header"] = smdHeaderBytes;
         files[smPath] = BuildSm(smdPath, materialPaths, bounds);
-        files[astPath] = astResult.AstBytes;
-        files[amdPath] = astResult.AmdBytes;
+        if (bindTo is null)
+        {
+            files[astPath] = astResult.AstBytes;
+            files[amdPath] = astResult.AmdBytes;
+        }
+        else
+        {
+            // The stock rig already exists in the game files: point at it instead of writing a copy.
+            astPath = options.BindAstPath!;
+            amdPath = options.BindAmdPath!;
+        }
 
         string? aoPath = null;
         if (options.EmitAoWrapper)
@@ -246,7 +292,7 @@ public static class GlbToSmdConverter
             allIndices.Count / 3,
             boneCount,
             [.. shapes.Select(s => s.Name)],
-            [.. astResult.Skeleton.Animations.Select(a => a.Name)],
+            [.. (bindTo ?? astResult.Skeleton).Animations.Select(a => a.Name)],
             materialPaths,
             albedoPaths,
             flatNormalPath,
@@ -258,6 +304,82 @@ public static class GlbToSmdConverter
             amdPath,
             aoPath,
             materialBindings);
+    }
+
+    /// <summary>
+    /// Maps each glTF joint of the converted skin to the stock bone of the same name, checking that the bone has the
+    /// same parent and the same bind pose, so vertex weights index the stock skeleton.
+    /// </summary>
+    internal static int[] MapJointsToStockBones(GlbScene scene, int skinIndex, GlbAstConversionResult converted, AstSkeleton stock)
+    {
+        IReadOnlyList<GlbSkin> skins = scene.Skins ?? [];
+        if ((uint)skinIndex >= (uint)skins.Count || skins[skinIndex].JointNodeIndices.Count == 0)
+        {
+            throw new InvalidDataException("Binding to a stock skeleton needs a skinned mesh, but the GLB has no skin with joints.");
+        }
+
+        if (stock.Bones.Count > 256)
+        {
+            throw new InvalidDataException($"The stock skeleton has {stock.Bones.Count} bones; vertex weights can index at most 256.");
+        }
+
+        // Joint names come from the importer (PoeMeshHelpers.SanitizeAsciiName), so stock names are cleaned the same way.
+        var stockIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        string[] stockNames = new string[stock.Bones.Count];
+        for (int i = 0; i < stock.Bones.Count; i++)
+        {
+            stockNames[i] = PoeMeshHelpers.SanitizeAsciiName(stock.Bones[i].Name, $"bone_{i}");
+            if (!stockIndex.TryAdd(stockNames[i], i))
+            {
+                throw new InvalidDataException(
+                    $"The stock skeleton has more than one bone named '{stockNames[i]}' (after the importer's name clean-up); binding needs unique bone names.");
+            }
+        }
+
+        IReadOnlyList<AstBone> bones = converted.Skeleton.Bones;
+        IReadOnlyList<int> jointToBone = converted.GltfJointToPoeBoneMap;
+        int[] map = new int[jointToBone.Count];
+        for (int j = 0; j < jointToBone.Count; j++)
+        {
+            AstBone bone = bones[jointToBone[j]];
+            if (!stockIndex.TryGetValue(bone.Name, out int s))
+            {
+                throw new InvalidDataException($"Joint '{bone.Name}' has no bone of that name in the stock skeleton.");
+            }
+
+            AstBone stockBone = stock.Bones[s];
+            string? parent = bone.ParentIndex >= 0 ? bones[bone.ParentIndex].Name : null;
+            string? stockParent = stockBone.ParentIndex >= 0 ? stockNames[stockBone.ParentIndex] : null;
+            if (!string.Equals(parent, stockParent, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException(
+                    $"Joint '{bone.Name}' has parent '{parent ?? "(none)"}' but the stock bone has parent '{stockParent ?? "(none)"}'.");
+            }
+
+            float error = PoeGlbRoundTrip.MatrixError(bone.BindPoseLocalMatrix, stockBone.BindPoseLocalMatrix);
+            if (!(error <= PoeGlbRoundTrip.BindTolerance))
+            {
+                throw new InvalidDataException(FormattableString.Invariant(
+                    $"Joint '{bone.Name}' bind pose differs from the stock bone by {error:0.######} (tolerance {PoeGlbRoundTrip.BindTolerance}); the mesh must keep the stock rest pose."));
+            }
+
+            map[j] = s;
+        }
+
+        return map;
+    }
+
+    private static void RequireVirtualPath(string? path, string extension, string name, string paramName)
+    {
+        // The path is written into the .ao as it is, so only the game's own form is accepted (the CLI turns '\' into '/').
+        if (path!.Contains(':', StringComparison.Ordinal) || path.Contains('\\', StringComparison.Ordinal) || path.StartsWith('/')
+            || path != path.Trim() || path.Split('/').Any(part => part is ".." or "." or "")
+            || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"{name} must be a game path such as Art/Models/MONSTERS/X/Rig{extension} (relative, '/' separators, no drive, no '.' or '..' parts, ending in {extension}); got '{path}'.",
+                paramName);
+        }
     }
 
     /// <summary>
@@ -328,7 +450,8 @@ public static class GlbToSmdConverter
 
     private static byte MapJoint(ushort gltfJoint, IReadOnlyList<int> jointMap, int boneCount)
     {
-        int mapped = gltfJoint < jointMap.Count ? jointMap[gltfJoint] : gltfJoint;
+        // A joint index outside the skin is invalid glTF; it falls to bone 0 like any other out-of-range bone.
+        int mapped = gltfJoint < jointMap.Count ? jointMap[gltfJoint] : -1;
         if ((uint)mapped >= (uint)boneCount)
         {
             return 0;
