@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `142`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `144`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -20,6 +20,8 @@
 | [`FmodFsb5Info`](#fmodfsb5info) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Parsed `FSB5` embedded sample bank header inside an FMOD `.bank` `SND` chunk. |
 | [`FmodBankInfo`](#fmodbankinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Read-only inspection summary of an FMOD Studio `.bank` or `.strings.bank` file (RIFF `FEV` header, bank GUID, event GUIDs, string-table metadata, and embedded `FSB5` header). |
 | [`FmodBankInspector`](#fmodbankinspector) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Pure-C# read-only inspector for FMOD Studio `.bank` and `.strings.bank` files (matching Path of Exile 3.29.3d `FMOD/Desktop/*.bank` RIFF `FEV` containers). |
+| [`AreaRow`](#arearow) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | One appended `WorldAreas` row as the area digest sees it. |
+| [`AreaRowsDigest`](#arearowsdigest) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | SHA-256 over the appended `WorldAreas` rows (row index, Id, HASH16, the stock area it copies, sorted overrides). A server computes the same digest from its mod areas, so a client whose new areas differ is told apart from one whose other mod content differs. The server side must keep `CanonicalText` byte for byte the same. |
 | [`Bundles2Reader`](#bundles2reader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Read-only Path of Exile 3.29 Steam `Bundles2/` file reader implementing `IGameArchiveReader`. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. Supports bounded thread-safe LRU bundle-file + chunk caching and full virtual path enumeration via `Bundles2/_.index.bin`'s embedded path representation table. |
 | [`CurrencyItemPatchSpec`](#currencyitempatchspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Specification for appending a brand-new custom Currency item across the three PoE 3.29.3d tables: `Data/BaseItemTypes.datc64`, `Data/ItemVisualIdentity.datc64`, and `Data/CurrencyItems.datc64`, together with its `Metadata/Items/Currency/....it` metadata file. |
 | [`PatchedCurrencyEntry`](#patchedcurrencyentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Metadata and generated `.it` payload for a single appended currency item. |
@@ -318,6 +320,54 @@ public static class FmodBankInspector
 ---
 
 ## Namespace `LocalExile.Client.AssetPipeline.Dat64`
+
+### `AreaRow`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/AreaRowsDigest.cs`
+
+One appended `WorldAreas` row as the area digest sees it.
+
+```csharp
+public sealed record AreaRow(int RowIndex, string Id, ushort Hash16, string CopyOf, IReadOnlyDictionary<string, string> Overrides)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int RowIndex` | Row index in the merged table. |
+| `string Id` | The row's `Id`. |
+| `ushort Hash16` | The row's `HASH16`. |
+| `string CopyOf` | The `Id` of the stock row it was cloned from, or empty. |
+| `IReadOnlyDictionary<string, string> Overrides` | The columns the patch set, other than `Id`, `Name` and `HASH16`, each with the value written to the row in the form of `AreaRowsDigest.Text(bool)` and its overloads. |
+
+---
+
+### `AreaRowsDigest`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/AreaRowsDigest.cs`
+
+SHA-256 over the appended `WorldAreas` rows (row index, Id, HASH16, the stock area it copies, sorted overrides). A server computes the same digest from its mod areas, so a client whose new areas differ is told apart from one whose other mod content differs. The server side must keep `CanonicalText` byte for byte the same.
+
+```csharp
+public static class AreaRowsDigest
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool IsOverride(string field)` | Whether a field of an append entry counts as an override (all but `Id`, `Name` and `HASH16`). |
+| `public static string? Compute(IEnumerable<AreaRow> rows)` | Lower-case hex SHA-256 of `CanonicalText`, or null when there are no rows. |
+| `public static string CanonicalText(IEnumerable<AreaRow> rows)` | One line per row in row order: `rowIndex \t Id \t HASH16 \t copyOf \t overrides \n`; `copyOf` is lower-cased, overrides are `name=value` joined by `;`, names lower-cased and sorted ordinally. |
+| `public static string Text(bool value)` | A bool column's value: `true` or `false`. |
+| `public static string Text(long value)` | An integer column's value, in decimal. |
+| `public static string Text(ulong value)` | An unsigned integer column's value, in decimal. |
+| `public static string Text(float value)` | An f32 column's value, in its shortest round-trip form (`1.1`, however the patch spelled it). |
+| `public static string Text(double value)` | An f64 column's value, in its shortest round-trip form. |
+| `public static string Text(string value)` | A string column's value, JSON-quoted. |
+
+---
 
 ### `Bundles2Reader`
 
@@ -1256,6 +1306,7 @@ public sealed record ContentRowMap
 | `public required IReadOnlyList<string> Mods { get; init; }` | — |
 | `public required IReadOnlyDictionary<string, ContentTableRowMap> Tables { get; init; }` | — |
 | `public required IReadOnlyList<GeneratedOverlayEntry> GeneratedOverlays { get; init; }` | — |
+| `public string? AreaRowsDigest { get; init; }` | SHA-256 over the appended `WorldAreas` rows (`AreaRowsDigest`); null without any. |
 
 **Methods:**
 

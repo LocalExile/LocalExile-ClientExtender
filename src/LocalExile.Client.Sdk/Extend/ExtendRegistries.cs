@@ -389,6 +389,12 @@ public sealed record ContentRowMap
     [JsonPropertyName("digest")]
     public required string Digest { get; init; }
 
+    /// <summary>SHA-256 over the appended <c>WorldAreas</c> rows only (row index, Id, HASH16, copied stock area,
+    /// sorted overrides), or <c>null</c> when no mod appends an area. Lets a server refuse its mod areas to a client
+    /// whose areas differ without refusing it over unrelated mod content.</summary>
+    [JsonPropertyName("areaRowsDigest")]
+    public string? AreaRowsDigest { get; init; }
+
     /// <summary>Deterministically ordered list of mod identifiers included in this merged cache.</summary>
     [JsonPropertyName("mods")]
     public IReadOnlyList<string> Mods { get; init; } = [];

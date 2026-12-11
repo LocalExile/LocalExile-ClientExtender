@@ -723,7 +723,8 @@ public sealed class ClientHostRuntime : IDisposable
                 "tier1.ui-ex",
                 "tier1.phase5",
             ],
-            ContentRowMapDigest: Content.ContentRowMapDigest);
+            ContentRowMapDigest: Content.ContentRowMapDigest,
+            AreaRowsDigest: Content.RowMap?.AreaRowsDigest);
 
         _systemChannel.Send(handshake);
         return handshake;
@@ -985,6 +986,19 @@ public sealed class ClientHostRuntime : IDisposable
         _handshakeConnectionToken = _lastObservedConnectionToken;
         Router.NotifyHandshakeCompleted(handshake);
         Log("INFO", "host", $"Handshake acknowledged by server {handshake.ServerVersion} (preferred transport {handshake.PreferredTransport}, token=0x{_handshakeConnectionToken:X16}).");
+        if (handshake.ExpectedAreaRowsDigest is { } expectedAreas)
+        {
+            string? mine = Content.RowMap?.AreaRowsDigest;
+            bool same = string.Equals(mine, expectedAreas, StringComparison.OrdinalIgnoreCase);
+            // A merged cache written before LECE had areaRowsDigest lists appended area rows but no digest.
+            bool staleCache = mine is null
+                && Content.RowMap?.Tables.TryGetValue("WorldAreas", out var areas) == true
+                && areas.Entries.Values.Any(e => e.StockId is null);
+            Log(same ? "INFO" : "WARN", "host", same
+                ? $"Mod area rows match the server's ({expectedAreas})."
+                : $"Mod area rows differ from the server's (server {expectedAreas}, client {mine ?? "none"}): the server will not send this client to its mod areas."
+                    + (staleCache ? " The merged cache was built by an older LECE and has no area digest: rebuild it (reinstall the mod or run `nativemods merge`)." : string.Empty));
+        }
         HandshakeCompleted?.Invoke(handshake);
     }
 
