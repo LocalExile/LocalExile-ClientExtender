@@ -165,7 +165,15 @@ public static class PoeClipCopy
                 nameof(contactFraction), contactFraction, $"The contact would land at {contactMs} ms, outside the {meta.LengthMs} ms clip.");
         }
 
-        AstSkeleton outSkeleton = skeleton with { Animations = [.. skeleton.Animations, clip with { Name = newClip, Tracks = tracks }] };
+        // In-memory GLB conversions also carry typed events. Keep BuildAmd on the copied
+        // skeleton consistent with the standalone .amd, which retains the stock text.
+        AstAnimationClip copy = clip with
+        {
+            Name = newClip,
+            Tracks = tracks,
+            Events = [.. clip.Events.Select(e => e with { Ms = WarpMs(e.Ms) })],
+        };
+        AstSkeleton outSkeleton = skeleton with { Animations = [.. skeleton.Animations, copy] };
         AmdDocument outAmd = amd with { Clips = [.. amd.Clips, meta with { Name = newClip, Events = events }] };
         return new ClipCopyResult(outSkeleton, outAmd, amd.Clips.Count, meta.LengthMs, contactMs);
     }

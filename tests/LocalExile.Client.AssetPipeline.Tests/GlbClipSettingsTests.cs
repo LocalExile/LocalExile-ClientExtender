@@ -60,6 +60,23 @@ public sealed class GlbClipSettingsTests
     }
 
     [Fact]
+    public void CopyClipRetimesTypedEventsAndStandaloneMetadataTogether()
+    {
+        GlbAstConversionResult source = GlbToAstConverter.Convert(Rig(), new GlbToAstOptions
+        {
+            ClipSettings = new Dictionary<string, GlbClipSettings>
+            {
+                ["slam"] = new((byte)'o', [new GlbClipEvent("contact", 500), new GlbClipEvent("footstep", 100)]),
+            },
+        });
+        ClipCopyResult copy = PoeClipCopy.CopyWithContact(source.Skeleton, PoeAmdFile.Read(source.AmdBytes), "slam", "zz_slam", 0.8);
+        AmdDocument rebuilt = PoeAmdFile.Read(PoeAstWriter.BuildAmd(copy.Skeleton.Animations));
+        Assert.NotEqual(500, copy.ContactMs);
+        Assert.Equal(copy.Amd.Clips[copy.Index].Events, rebuilt.Clips[copy.Index].Events);
+        Assert.Equal(500, source.Skeleton.Animations.Single(c => c.Name == "slam").Events[0].Ms);
+    }
+
+    [Fact]
     public void EventPositionsMoveWithTheMeshWhenItIsCentredAndScaled()
     {
         GlbScene scene = Rig();
