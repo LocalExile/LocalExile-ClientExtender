@@ -1041,7 +1041,11 @@ public static class LocalExileGatewayTransactions
                 t => IsGameTypeCompatible(t, player, playerInventories))
             : null;
 
-        MethodInfo? invChangeMethod = instanceItemsType?.GetMethod("InventoryChange", BindingFlags.Public | BindingFlags.Static);
+        // Newer gateways also expose a six-argument overload for blocked cells. Resolve the original
+        // five-argument API against the inventory item type from this gateway's load context.
+        MethodInfo? invChangeMethod = invItemType is null ? null : instanceItemsType?.GetMethod(
+            "InventoryChange", BindingFlags.Public | BindingFlags.Static,
+            [typeof(uint), typeof(uint), typeof(IReadOnlyList<uint>), typeof(IReadOnlyList<>).MakeGenericType(invItemType), typeof(byte)]);
         MethodInfo? invIdMethod = invType.GetMethod("InventoryId", BindingFlags.Public | BindingFlags.Static, [typeof(byte)]);
         MethodInfo? nextRevMethod = invType.GetMethod("NextRevision", BindingFlags.Public | BindingFlags.Instance, [typeof(byte)]);
         MethodInfo? showsOnModelMethod = invType.GetMethod("ShowsOnModel", BindingFlags.Public | BindingFlags.Static, [typeof(byte)]);
