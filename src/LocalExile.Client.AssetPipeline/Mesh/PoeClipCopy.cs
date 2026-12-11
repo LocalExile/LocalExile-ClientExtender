@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace LocalExile.Client.AssetPipeline.Mesh;
 
 /// <summary>The result of <see cref="PoeClipCopy.CopyWithContact"/>.</summary>
@@ -97,7 +99,7 @@ public static class PoeClipCopy
 
         AstAnimationClip clip = skeleton.Animations[src];
         float frames = clip.Tracks.SelectMany(t => LastFrames(t)).DefaultIfEmpty(0f).Max();
-        if (frames <= 0f)
+        if (clip.Fps == 0 || !float.IsFinite(frames) || frames <= 0f)
         {
             throw new ArgumentException($"Clip '{sourceClip}' has no keys after frame 0, so there is no time to warp.", nameof(sourceClip));
         }
@@ -113,14 +115,47 @@ public static class PoeClipCopy
         }
 
         double from = (double)contacts[0].Ms / meta.LengthMs;
-        float WarpFrame(float f) => (float)(Warp(f / frames, from, contactFraction) * frames);
+        float sourceFrame = (float)(frames * from);
+        float targetFrame = (float)(frames * contactFraction);
+        float WarpFrame(float f) => (float)(Warp((double)f / frames, from, contactFraction) * frames);
         int WarpMs(int ms) => (int)Math.Round(Warp((double)ms / meta.LengthMs, from, contactFraction) * meta.LengthMs);
+
+        // A segment spanning the change in speed needs a key at the contact. Moving just
+        // its endpoints would leave e.g. a two-key translation completely unchanged.
+        List<T> WarpKeys<T>(IReadOnlyList<T> keys, Func<T, float> frame, Func<T, float, T> retime, Func<T, T, float, T> interpolate)
+        {
+            var result = new List<T>(keys.Count + 1);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                float current = frame(keys[i]);
+                float previous = i == 0 ? current : frame(keys[i - 1]);
+                if (!float.IsFinite(current) || previous > current)
+                {
+                    throw new ArgumentException($"Clip '{sourceClip}' needs finite keys in frame order.", nameof(skeleton));
+                }
+
+                if (sourceFrame != targetFrame && previous < sourceFrame && sourceFrame < current)
+                {
+                    float t = (sourceFrame - previous) / (current - previous);
+                    result.Add(retime(interpolate(keys[i - 1], keys[i], t), targetFrame));
+                }
+
+                result.Add(retime(keys[i], current == sourceFrame ? targetFrame : WarpFrame(current)));
+            }
+
+            return result;
+        }
+
+        List<AstVec3Keyframe> WarpVector(IReadOnlyList<AstVec3Keyframe> keys) =>
+            WarpKeys(keys, k => k.Frame, (k, f) => k with { Frame = f },
+                (a, b, t) => new AstVec3Keyframe(0, Vector3.Lerp(a.Value, b.Value, t)));
 
         AstBoneTrack[] tracks = [.. clip.Tracks.Select(t => t with
         {
-            ScaleKeys = [.. t.ScaleKeys.Select(k => k with { Frame = WarpFrame(k.Frame) })],
-            RotationKeys = [.. t.RotationKeys.Select(k => k with { Frame = WarpFrame(k.Frame) })],
-            TranslationKeys = [.. t.TranslationKeys.Select(k => k with { Frame = WarpFrame(k.Frame) })],
+            ScaleKeys = WarpVector(t.ScaleKeys),
+            RotationKeys = WarpKeys(t.RotationKeys, k => k.Frame, (k, f) => k with { Frame = f },
+                (a, b, u) => new AstQuatKeyframe(0, Quaternion.Slerp(a.Value, b.Value, u))),
+            TranslationKeys = WarpVector(t.TranslationKeys),
         })];
         AmdEvent[] events = [.. meta.Events.Select(e => e with { Ms = WarpMs(e.Ms) })];
         int contactMs = events.Single(e => e.Name == ContactEvent).Ms;

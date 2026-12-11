@@ -233,6 +233,26 @@ public sealed class ClipCopyTests
     }
 
     [Fact]
+    public void SparseTracksKeepTheirPoseAtTheMovedContact()
+    {
+        AstSkeleton rig = Rig();
+        AstBoneTrack sparse = Track(0, 0f, 30f) with
+        {
+            RotationKeys = [new(0f, Quaternion.Identity), new(30f, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 1f))],
+            ScaleKeys = [new(0f, Vector3.One), new(30f, Vector3.One * 3f)],
+        };
+        rig = rig with { Animations = [rig.Animations[0] with { Tracks = [sparse] }, rig.Animations[1]] };
+
+        ClipCopyResult result = PoeClipCopy.CopyWithContact(rig, Amd(), "attack", "zz_late", 0.8);
+        AstBoneTrack copy = PoeAstWriter.Read(PoeAstWriter.WriteV7(result.Skeleton)).Animations[2].Tracks[0];
+        Assert.Equal([0f, 24f, 30f], copy.TranslationKeys.Select(k => k.Frame));
+        Assert.Equal(15f, copy.TranslationKeys[1].Value.X);
+        Assert.Equal(new Vector3(2f), copy.ScaleKeys[1].Value);
+        Assert.Equal(MathF.Sin(0.25f), copy.RotationKeys[1].Value.Y, 5);
+        Assert.Equal(2, sparse.TranslationKeys.Count);
+    }
+
+    [Fact]
     public void ACopyCanAlsoMoveTheContactEarlier()
     {
         ClipCopyResult r = PoeClipCopy.CopyWithContact(Rig(), Amd(), "attack", "zz_fast", 0.25);
