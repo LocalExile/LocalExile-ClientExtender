@@ -3563,6 +3563,7 @@ public enum TextPatchOperationKind
 | `ReplaceBlock = 3` | Replaces an entire balanced `{ ... }` (`.ot`/`.ao`) or `begin ... end` (`.ui`) block matching `anchor`. |
 | `MergeBlock = 4` | Merges new lines/properties/children into an existing balanced block immediately before its closing delimiter (or appends the block when `createIfMissing` is true). |
 | `Delete = 5` | Deletes the matched anchor text or balanced block. |
+| `AppendToList = 6` | Appends items to a quoted comma-separated list value `Key = "a, b"`, such as an `.act` animation pool (`Melee = "attack1, attack2"`). `anchor` is the key name, `content` the items to add (comma-separated, options such as `:weight=2` kept as written). Items already in the list are skipped, so several mods can add to the same pool. |
 
 ---
 
@@ -3580,8 +3581,8 @@ public sealed record TextPatchOperation
 
 | Property | Summary |
 |---|---|
-| `public required TextPatchOperationKind Kind { get; init; }` | Operation kind (`insertBefore`, `insertAfter`, `replace`, `replaceBlock`, `mergeBlock`, `delete`). |
-| `public required string Anchor { get; init; }` | Literal substring anchor (for `insertBefore`/`insertAfter`/`replace`/`delete`), or block header/control id selector (for `replaceBlock`/`mergeBlock`, e.g. `"Positioned"` or `"id = my_frame;"`). |
+| `public required TextPatchOperationKind Kind { get; init; }` | Operation kind (`insertBefore`, `insertAfter`, `replace`, `replaceBlock`, `mergeBlock`, `delete`, `appendToList`). |
+| `public required string Anchor { get; init; }` | Literal substring anchor (for `insertBefore`/`insertAfter`/`replace`/`delete`), or block header/control id selector (for `replaceBlock`/`mergeBlock`, e.g. `"Positioned"` or `"id = my_frame;"`), or the key name of a list assignment (for `appendToList`, e.g. `"Melee"`). |
 | `public string? EndAnchor { get; init; }` | Optional end anchor for range `replace` or `delete` operations (inclusive of both anchors). |
 | `public string Content { get; init; }` | Text content to insert, replace with, or merge into the target block. |
 | `public int Occurrence { get; init; }` | One-based occurrence index to target when the anchor appears multiple times (default `1`). |
