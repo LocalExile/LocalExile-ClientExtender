@@ -117,7 +117,7 @@ public static class VfxAssetParser
     private static readonly HashSet<string> KnownEmitterTypes = new(StringComparer.Ordinal)
     {
         "PointEmitter", "LineEmitter", "CylinderEmitter", "CircleEmitter", "SphereEmitter", "AxisAlignedBoxEmitter",
-        "SphereSurfaceEmitter", "CircleAxisEmitter", "CylinderAxisEmitter",
+        "SphereSurfaceEmitter", "CircleAxisEmitter", "CylinderAxisEmitter", "CameraFrustumPlaneEmitter",
     };
 
     private static readonly HashSet<string> KnownEpkKeywords = new(StringComparer.Ordinal)
@@ -562,10 +562,10 @@ public static class VfxAssetParser
 
             foreach (EpkStatement statement in doc.Statements)
             {
-                // Quoted arguments holding a '/' are file paths (.ao, .pet, .trl, .fmt); the others are bone names.
+                // Quoted arguments holding a directory separator are file paths (.ao, .pet, .trl, .fmt); the others are bone names.
                 foreach (string quoted in QuotedTokens(statement.Arguments))
                 {
-                    if (quoted.Contains('/'))
+                    if (quoted.Contains('/') || quoted.Contains('\\'))
                     {
                         files.Add(quoted);
                     }

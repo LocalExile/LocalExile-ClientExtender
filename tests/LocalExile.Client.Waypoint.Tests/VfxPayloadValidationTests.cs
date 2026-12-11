@@ -131,6 +131,13 @@ public sealed class VfxPayloadValidationTests
     }
 
     [Fact]
+    public void StockRainEmitterIsAllowed()
+    {
+        string rain = Emitter.Replace("PointEmitter", "CameraFrustumPlaneEmitter");
+        Assert.Empty(Vfx(Validate(($"{Dir}/rain.pet", Utf16("1\r\n" + rain)))));
+    }
+
+    [Fact]
     public void AParserWarningIsAVfx002Warning()
     {
         ValidationReport report = Validate(($"{Dir}/empty.pet", Utf16("0\r\n")));
@@ -187,9 +194,10 @@ public sealed class VfxPayloadValidationTests
         Assert.Empty(Vfx(report));
     }
 
-    // each file references Mods/vfx-check/<x> (.epk statement paths are only paths when they hold a '/'); "present" is the file put in the payload when it exists
+    // each file references Mods/vfx-check/<x>; "present" is the file put in the payload when it exists
     [Theory]
     [InlineData("a.pet", "1\r\n{\r\n\tPointEmitter\r\n\t\"Art\\Particles\\Mods\\vfx-check\\b.mat\"\r\n}\r\n", "Art/Particles/Mods/vfx-check/b.mat")]
+    [InlineData("a.epk", "ParticleEffect \"a\" \"Metadata\\Effects\\Mods\\vfx-check\\x.pet\"\r\n", "Metadata/Effects/Mods/vfx-check/x.pet")]
     [InlineData("a.epk", "ParticleEffect \"a\" \"/Metadata/Effects/Mods/vfx-check/x.pet\"\r\n", "Metadata/Effects/Mods/vfx-check/x.pet")]
     [InlineData("a.trl", "1\r\n{\r\n\tmaterial \"Art/Particles/Mods/vfx-check/t.mat\"\r\n}\r\n", "Art/Particles/Mods/vfx-check/t.mat")]
     [InlineData("a.epk", "RenderPasses\r\n{\n  \"passes\": [\n    { \"is_main\": false, \"type\": \"StandAlone\", \"filename\": \"Art/Particles/Mods/vfx-check/skin.mat\" }\n  ]\n}\n", "Art/Particles/Mods/vfx-check/skin.mat")]
