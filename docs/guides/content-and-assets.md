@@ -84,13 +84,17 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     Only PNG images are decoded (in process, no external tool); a JPEG/WebP/other image gets a WARNING and its
 #     textures count as missing, so convert those images to PNG first. A PNG whose bytes are not a PNG, or whose
 #     header says over 8192 px, fails before decoding; so does a GLB whose images, resized maps and converted
-#     textures together pass 4 x 8192^2 pixels. Every texture is converted before any file is written, and files go
-#     through a staging folder: on any error (exit 2) the output folder keeps what it had (a staging folder left by a
-#     killed run is reported, not deleted; its manifest.txt says which path each old-<n> file came from). Maps packed
+#     textures (plus the decoder's buffers while a PNG decodes) together pass 5 x 8192^2 pixels. Every texture is
+#     converted before any file is written, and files go through a staging folder: on any error (exit 2) the output
+#     folder keeps what it had (a staging folder left by a killed run is reported, not deleted; its manifest.txt says
+#     which path each old-<n> file came from). Existing outputs are replaced, not written through (a symbolic link
+#     becomes a regular file). A run holds .lece-staging.lock in --out, so a second run into the same folder fails
+#     until the first ends. Maps packed
 #     into one normal must have about the same shape (not 8192x1 with 1x8192). Every output path must stay under --out ("resolves outside" otherwise;
 #     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
 #     "<name>_flat-normal.dds" (was "_flat_normal"), with or without --textures; a "_flat_normal.dds" left in the
 #     output folder gets a WARNING: rename it to the new name (or let --textures write it) and delete the old .header.
+#     (A material named "flat" with its own maps keeps "<name>_flat_normal.dds" as its own normal; no warning then.)
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \

@@ -1423,6 +1423,32 @@ public sealed class Lece160AssetPipelineTests
         }
     }
 
+    [Fact]
+    public void WriteAllOrNothing_WhileAnotherRunHoldsTheFolder_FailsAndWritesNothing()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using (new FileStream(Path.Combine(tempDir, Program.StageLockName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                var ex = Assert.Throws<IOException>(() => Program.WriteAllOrNothing(tempDir, [(Path.Combine(tempDir, "a.dds"), [1])]));
+                Assert.Contains("Another conversion", ex.Message, StringComparison.Ordinal);
+            }
+
+            Assert.Equal([Path.Combine(tempDir, Program.StageLockName)], Directory.GetFileSystemEntries(tempDir));
+
+            // Once it is released the write goes through, and the lock file is gone afterwards.
+            File.Delete(Path.Combine(tempDir, Program.StageLockName));
+            Program.WriteAllOrNothing(tempDir, [(Path.Combine(tempDir, "a.dds"), [1])]);
+            Assert.Equal([Path.Combine(tempDir, "a.dds")], Directory.GetFileSystemEntries(tempDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     // Reads the staging manifest the moment the move phase asks for a target, as a killed run would leave it.
     private sealed class ManifestSpy(string root, (string Full, byte[] Data)[] items) : IReadOnlyList<(string Full, byte[] Data)>
     {
@@ -1599,14 +1625,124 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Fact]
-    public void GlbToPoeMeshConverter_MaterialNamedFlatWithItsOwnNormal_IsRefused()
+    public void GlbToPoeMeshConverter_MaterialNamedFlatWithItsOwnNormal_GetsItsOwnNormalPath()
     {
         // The pet converter keeps the "_flat_normal" name, so a material "flat" with a normal map would collide with it.
-        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("flat", null, null));
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("flat", null, null, plainSecondMaterial: true));
 
-        var ex = Assert.Throws<InvalidDataException>(() => GlbToPoeMeshConverter.Convert(scene, new PoePetMeshOptions()));
+        PoePetAssetBundle bundle = GlbToPoeMeshConverter.Convert(scene, new PoePetMeshOptions());
 
-        Assert.Contains("rename the material", ex.Message, StringComparison.Ordinal);
+        PoeMaterialTextureBinding flat = bundle.MaterialBindings!.First(b => b.MaterialPath.EndsWith("_flat.mat", StringComparison.Ordinal));
+        Assert.EndsWith("_flat_own-normal.dds", flat.NormalPath, StringComparison.Ordinal);
+        Assert.Contains(bundle.MaterialBindings!, b => b.NormalPath == bundle.FlatNormalTexturePath);
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, bundle.MaterialBindings!, bundle.FlatNormalTexturePath);
+        Assert.Contains(r.Files, f => f.Key == flat.NormalPath);
+        Assert.Contains(r.Files, f => f.Key == bundle.FlatNormalTexturePath);
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_MaterialNamedFlatBesideAPlainOne_IsNotCalledStale()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb("Flat", null, null, plainSecondMaterial: true));
+            string withTex = Path.Combine(tempDir, "tex");
+            string plain = Path.Combine(tempDir, "plain");
+            string own = "Art/Models/Mods/relic/textures/relic_flat_normal.dds";
+            var err = new StringWriter();
+            Console.SetError(err);
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", withTex, "--name", "relic", "--textures"]));
+            // Without --textures, after the user has added the material's own normal by hand.
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(plain, own))!);
+            File.WriteAllBytes(Path.Combine(plain, own), [1]);
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", plain, "--name", "relic"]));
+
+            Assert.DoesNotContain("older conversion", err.ToString(), StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(withTex, own)));
+            Assert.True(File.Exists(Path.Combine(withTex, "Art/Models/Mods/relic/textures/relic_flat-normal.dds")));
+            Assert.True(File.Exists(Path.Combine(plain, own)));
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PureImageCodec_RowBitsPastInt_ThrowsBeforeInflating()
+    {
+        byte[] ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr, 134217730);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4), 1);
+        ihdr[8] = 8;
+        ihdr[9] = 6;
+        byte[] data = HeaderOnlyPng(ihdr);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(data));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Contains("too large", ex.Message, StringComparison.Ordinal);
+        Assert.True(allocated < 64L * 1024 * 1024, $"allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void GlbTextureWriter_MaxSize16BitImage_FitsTheDefaultBudget_AndBadDepthIsNamed()
+    {
+        byte[] ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr, GlbTextureWriter.MaxImageDimension);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4), GlbTextureWriter.MaxImageDimension);
+        ihdr[8] = 16;
+        ihdr[9] = 6;
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0);
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb()) with { Images = [new GlbImage("image/png", HeaderOnlyPng(ihdr))] };
+
+        // Within the default budget, so it reaches the decoder (which finds no data).
+        var truncated = Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds"));
+        Assert.Contains("truncated", truncated.Message, StringComparison.Ordinal);
+
+        ihdr[8] = 200;
+        scene = scene with { Images = [new GlbImage("image/png", HeaderOnlyPng(ihdr))] };
+        var depth = Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds"));
+        Assert.Contains("Unsupported PNG bit depth 200", depth.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_ManyImagelessMaterials_AreListedQuickly()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding[] bindings = [.. Enumerable.Range(0, 20000)
+            .Select(i => Binding($"Art/m/{i}.mat", $"Art/m/{i}_dxt1.dds", "Art/m/flat-normal.dds"))];
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, bindings, "Art/m/flat-normal.dds");
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}");
+        Assert.Equal(20000, r.Missing.Count);
+    }
+
+    /// <summary>A PNG of this IHDR with an empty zlib stream as its only IDAT.</summary>
+    private static byte[] HeaderOnlyPng(byte[] ihdr)
+    {
+        var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        foreach ((string type, byte[] payload) in new[] { ("IHDR", ihdr), ("IDAT", new byte[] { 0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01 }), ("IEND", []) })
+        {
+            byte[] len = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
+            png.Write(len);
+            png.Write(Encoding.ASCII.GetBytes(type));
+            png.Write(payload);
+            png.Write(new byte[4]);
+        }
+
+        return png.ToArray();
     }
 
     [Fact]
@@ -2107,8 +2243,11 @@ public sealed class Lece160AssetPipelineTests
 
     /// <param name="images">Per image slot (0 base colour, 1 normal, 2 MR, 3 occlusion, 4 emissive): bytes, or null for a 2x2 PNG.</param>
     /// <param name="mimes">Per image slot MIME type, or null for image/png.</param>
-    private static byte[] BuildSyntheticPbrGlb(string materialName, byte[]?[]? images, string?[]? mimes)
+    /// <param name="plainSecondMaterial">Adds a second primitive whose material has no images (so it uses the flat normal).</param>
+    private static byte[] BuildSyntheticPbrGlb(string materialName, byte[]?[]? images, string?[]? mimes, bool plainSecondMaterial = false)
     {
+        string plainMaterial = plainSecondMaterial ? ", { \"name\": \"plain\" }" : "";
+        string plainPrimitive = plainSecondMaterial ? ", { \"attributes\": { \"POSITION\": 0 }, \"indices\": 1, \"material\": 1 }" : "";
         // Minimal 1-triangle GLB with 5 embedded PNG images + full PBR material (normal, metallicRoughness, occlusion, emissive, MASK alphaCutoff)
         byte[] defaultPng = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 128, 128, 255, 255));
         byte[][] img = [.. Enumerable.Range(0, 5).Select(i => images?[i] ?? defaultPng)];
@@ -2172,10 +2311,10 @@ public sealed class Lece160AssetPipelineTests
               "occlusionTexture": { "index": 3, "strength": 0.6 },
               "emissiveTexture": { "index": 4 },
               "emissiveFactor": [ 0.9, 0.2, 0.1 ]
-            }
+            }{{plainMaterial}}
           ],
           "meshes": [
-            { "name": "tri", "primitives": [ { "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 } ] }
+            { "name": "tri", "primitives": [ { "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 }{{plainPrimitive}} ] }
           ],
           "nodes": [ { "name": "root", "mesh": 0 } ]
         }

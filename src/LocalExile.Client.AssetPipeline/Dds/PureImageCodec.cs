@@ -271,13 +271,7 @@ public static class PureImageCodec
         };
 
         // Only the pairs the PNG spec allows; others would make the scanline shorter than the pixel reads.
-        bool depthOk = colorType switch
-        {
-            0 => bitDepth is 1 or 2 or 4 or 8 or 16,
-            3 => bitDepth is 1 or 2 or 4 or 8,
-            _ => bitDepth is 8 or 16,
-        };
-        if (!depthOk)
+        if (!PngDepthAllowed(colorType, bitDepth))
         {
             throw new InvalidDataException($"Unsupported PNG bit depth {bitDepth} for color type {colorType}.");
         }
@@ -290,7 +284,8 @@ public static class PureImageCodec
         // Bound the inflate by what the IHDR can need (interlaced passes add at most one filter byte per row per pass),
         // so a small zlib bomb cannot grow the buffer toward 2 GB.
         // The RGBA output must fit an array; check it before inflating anything.
-        if ((long)width * height * 4 > Array.MaxLength)
+        // A row's bit count must fit an int too (the pass decoder sizes its scanline buffers from it).
+        if ((long)width * height * 4 > Array.MaxLength || (long)width * channels * bitDepth > int.MaxValue)
         {
             throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
         }
@@ -397,6 +392,15 @@ public static class PureImageCodec
     /// passes add (at most one filter byte and one rounded byte per row per pass).</summary>
     internal static long PngInflateLimit(int width, int height, int channels, int bitDepth) =>
         checked(((long)height * ((((long)width * channels * bitDepth) + 7) / 8 + 1)) + (7L * ((long)height + 7)) + 64);
+
+    /// <summary>Whether the PNG spec allows this colour type and bit depth together (unknown colour types: false).</summary>
+    internal static bool PngDepthAllowed(int colorType, int bitDepth) => colorType switch
+    {
+        0 => bitDepth is 1 or 2 or 4 or 8 or 16,
+        3 => bitDepth is 1 or 2 or 4 or 8,
+        2 or 4 or 6 => bitDepth is 8 or 16,
+        _ => false,
+    };
 
     private static int DecodePngPass(
         ReadOnlySpan<byte> raw,

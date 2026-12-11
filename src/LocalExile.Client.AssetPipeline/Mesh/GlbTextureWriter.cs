@@ -27,8 +27,9 @@ public static class GlbTextureWriter
 
     /// <summary>Default budget for <see cref="BuildMaterialTextures"/>: the pixels of every decoded image, resized and
     /// packed map and converted texture of one call together (about 4 bytes of memory each; a converted texture is
-    /// charged 8/3 per pixel for its mip chain and encoded output).</summary>
-    public static readonly long DefaultMaxTotalPixels = 4L * 8192 * 8192;
+    /// charged 8/3 per pixel for its mip chain and encoded output). Leaves room to decode one
+    /// <see cref="MaxImageDimension"/>-square 16-bit RGBA PNG.</summary>
+    public static readonly long DefaultMaxTotalPixels = 5L * 8192 * 8192;
 
     /// <param name="scene">The parsed GLB the bundle was converted from.</param>
     /// <param name="bindings">The bundle's <c>MaterialBindings</c>.</param>
@@ -55,6 +56,7 @@ public static class GlbTextureWriter
 
         var files = new List<KeyValuePair<string, DdsOutput>>();
         var missing = new List<string>();
+        var missingSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<string>();
         var built = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var doneMats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -87,7 +89,7 @@ public static class GlbTextureWriter
             RgbaImage? image = build();
             if (image is null)
             {
-                if (!missing.Contains(path, StringComparer.OrdinalIgnoreCase))
+                if (missingSet.Add(path))
                 {
                     missing.Add(path);
                 }
@@ -99,7 +101,6 @@ public static class GlbTextureWriter
             Spend((long)image.Width * image.Height * 8 / 3, $"Converting '{path}' ({image.Width}x{image.Height})");
             files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format)));
             built.Add(path);
-            missing.RemoveAll(m => string.Equals(m, path, StringComparison.OrdinalIgnoreCase));
         }
 
         foreach (PoeMaterialTextureBinding b in bindings)
@@ -151,6 +152,8 @@ public static class GlbTextureWriter
             }
         }
 
+        // Filtered once here (a per-path RemoveAll would be quadratic in the number of materials).
+        missing.RemoveAll(built.Contains);
         return new GlbTextureSet(files, missing, warnings);
     }
 
@@ -214,6 +217,13 @@ public static class GlbTextureWriter
 
         // Charge the decoder's peak before decoding: its inflate buffer (up to twice the limit while it grows), then that
         // buffer and the RGBA output together. Afterwards only the image itself (4 bytes per pixel) stays charged.
+        // A garbled colour type / bit depth must get the decoder's message, not a budget error.
+        if (!PureImageCodec.PngDepthAllowed(data[25], bitDepth))
+        {
+            throw new InvalidDataException(
+                $"GLB image #{idx} ({mime}) could not be decoded: Unsupported PNG bit depth {bitDepth} for color type {data[25]}.");
+        }
+
         int channels = data[25] switch { 0 => 1, 2 => 3, 3 => 1, 4 => 2, _ => 4 };
         long inflateLimit = PureImageCodec.PngInflateLimit(width, height, channels, bitDepth);
         long imagePixels = (long)width * height;

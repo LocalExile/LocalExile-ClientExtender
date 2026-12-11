@@ -585,7 +585,7 @@ public static class Program
             EmitAoWrapper = emitAo,
         });
 
-        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, FlatNormalInUse(bundle.MaterialBindings, bundle.FlatNormalTexturePath));
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
 
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
@@ -654,7 +654,7 @@ public static class Program
             ClipSettings = clipSettings,
         });
 
-        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, FlatNormalInUse(bundle.MaterialBindings, bundle.FlatNormalTexturePath));
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
 
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} skinned mesh file(s) in '{outDir}': " +
@@ -1084,12 +1084,22 @@ public static class Program
     private static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath) =>
         GlbTextureWriter.BuildMaterialTextures(scene, bindings ?? [], flatNormalPath);
 
-    private static string? FlatNormalInUse(IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath) =>
-        bindings?.Any(b => string.Equals(b.NormalPath, flatNormalPath, StringComparison.OrdinalIgnoreCase)) == true ? flatNormalPath : null;
-
     /// <summary>Writes the mesh files and, when given, the textures; everything was converted before the first write.</summary>
-    private static void WriteBundle(string outDir, IEnumerable<KeyValuePair<string, byte[]>> files, GlbTextureSet? textures, string? flatNormalPath)
+    private static void WriteBundle(
+        string outDir,
+        IEnumerable<KeyValuePair<string, byte[]>> files,
+        GlbTextureSet? textures,
+        IReadOnlyList<PoeMaterialTextureBinding>? bindings,
+        string bundleFlatNormalPath)
     {
+        bindings ??= [];
+        // Every texture a .mat of this bundle names; the shared flat normal only counts when a material uses it.
+        var named = new HashSet<string>(
+            bindings.SelectMany(b => new[] { b.AlbedoPath, b.NormalPath, b.MetallicRoughnessPath, b.OcclusionPath, b.EmissivePath })
+                .OfType<string>(),
+            StringComparer.OrdinalIgnoreCase);
+        string? flatNormalPath = named.Contains(bundleFlatNormalPath) ? bundleFlatNormalPath : null;
+
         // Resolve every path first so a bad --art-base/--name fails before anything is written.
         var writes = files.Select(f => (Full: ResolveVirtualPath(outDir, f.Key), f.Value)).ToList();
         foreach (var (vp, dds) in textures?.Files ?? [])
@@ -1104,8 +1114,10 @@ public static class Program
         // (with or without --textures), so a hand-made or older file under the old name is no longer used.
         if (flatNormalPath is not null && flatNormalPath.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase))
         {
-            string old = ResolveVirtualPath(outDir, flatNormalPath[..^"_flat-normal.dds".Length] + "_flat_normal.dds");
-            if (File.Exists(old))
+            string oldVirtual = flatNormalPath[..^"_flat-normal.dds".Length] + "_flat_normal.dds";
+            string old = ResolveVirtualPath(outDir, oldVirtual);
+            // A material named "flat" with its own normal gets exactly that name; it is live, not stale.
+            if (!named.Contains(oldVirtual) && File.Exists(old))
             {
                 Console.Error.WriteLine(
                     $"WARNING: '{old}' is from an older conversion; the .mat files now name '{Path.GetFileName(flatNormalPath)}'. " +
@@ -1144,15 +1156,56 @@ public static class Program
     /// either the old set or the new one. A staging folder left by a killed run is reported, not deleted: it may hold
     /// the previous files.
     /// </summary>
+    /// <remarks>An existing file is replaced, not written through: a symbolic link becomes a regular file, and a
+    /// read-only file is replaced. Holds <see cref="StageLockName"/> in <paramref name="outDir"/> while it runs, so a
+    /// second conversion into the same folder fails instead of mixing its files with this one's.</remarks>
     internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes)
     {
         string root = Path.GetFullPath(outDir);
-        if (Directory.Exists(root))
+        bool createdRoot = !Directory.Exists(root);
+        Directory.CreateDirectory(root);
+        try
         {
-            foreach (string stale in Directory.GetDirectories(root, ".lece-staging-*"))
+            FileStream held;
+            try
             {
-                Console.Error.WriteLine($"WARNING: '{stale}' was left by an interrupted run and may hold previous files ({StageManifestName} there says where each old-<n> file came from); check it, then delete it.");
+                held = new FileStream(Path.Combine(root, StageLockName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
             }
+            catch (IOException ex)
+            {
+                throw new IOException($"Another conversion is writing into '{root}' (it holds {StageLockName}); wait for it to finish.", ex);
+            }
+
+            using (held)
+            {
+                WriteAllOrNothingLocked(root, writes);
+            }
+        }
+        catch when (createdRoot)
+        {
+            try
+            {
+                if (Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any())
+                {
+                    Directory.Delete(root);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            throw;
+        }
+    }
+
+    internal const string StageLockName = ".lece-staging.lock";
+
+    private static void WriteAllOrNothingLocked(string root, IReadOnlyList<(string Full, byte[] Data)> writes)
+    {
+        // The lock is held, so no running conversion owns these.
+        foreach (string stale in Directory.GetDirectories(root, ".lece-staging-*"))
+        {
+            Console.Error.WriteLine($"WARNING: '{stale}' was left by an interrupted run and may hold previous files ({StageManifestName} there says where each old-<n> file came from); check it, then delete it.");
         }
 
         string stage = Path.Combine(root, $".lece-staging-{Guid.NewGuid():N}");

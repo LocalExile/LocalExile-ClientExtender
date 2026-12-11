@@ -154,11 +154,11 @@ public static class GlbToPoeMeshConverter
             string normalPath = ownNormal
                 ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_normal.dds"
                 : flatNormalPath;
-            // A material named "flat" with its own normal would get the shared flat normal's file name and render flat.
+            // A material named "flat" with its own normal would get the shared flat normal's file name and render flat;
+            // give it another name ('-' never survives SanitizeIdentifier, so no material name can produce this one).
             if (ownNormal && string.Equals(normalPath, flatNormalPath, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidDataException(
-                    $"Material '{mat.Name}' has its own normal/roughness/occlusion images, but its name gives them the shared flat normal's file '{flatNormalPath}'; rename the material.");
+                normalPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_own-normal.dds";
             }
 
             string? mrPath = mat.MetallicRoughnessImageIndex.HasValue
