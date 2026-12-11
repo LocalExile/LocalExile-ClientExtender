@@ -268,7 +268,22 @@ A `.datpatch.json` can list `voiceLines`: new lines for existing NPCs, each with
 
 - **`SpriteSheetMerger` (`nativeClient.spritePatches`):** Declaratively appends mod `.dds` sprite definitions into `.merged-cache/art/uiimages1.txt` with strict **No-BOM UTF-16LE CRLF** validation and duplicate-name collision detection (`CNF011`). Requires the stock `art/uiimages1.txt` base file (never wipes stock UI sprites if the stock directory is omitted).
   Only Waypoint applies `spritePatches`: a mod copied into `Client/Mods/` by hand (or one left out when the cache was last built) gets no sprites, and the game shows those pictures blank. The host logs a `WARN` at mod load naming up to five declared sprites that are in none of the `art/uiimages1.txt` copies the game reads at startup (stock, `files/` and `client/` of each `Client/Mods/<dir>`, `.merged-cache`, `LECE_MERGED_CACHE_DIR`, `LECE_OVERLAY_DIR`), so install or re-install such a mod with Waypoint, then restart the game.
-- **`TextAssetPatcher` (`nativeClient.textPatches`):** Applies anchor-based structural edits (`InsertBefore`, `InsertAfter`, `Replace`, `ReplaceBlock`, `MergeBlock`, `Delete`) to stock `.ui`, `.ot`, and `.ao` files into `.merged-cache/`, validating virtual path traversal safety (`TXT003`), `{}` / `begin..end` structural balance (skipping `//` and `/* */` comments and strings), and exact PoE text encodings (12 BOM+CRLF vs. 3+1 No-BOM+CRLF).
+- **`TextAssetPatcher` (`nativeClient.textPatches`):** Applies anchor-based structural edits (`InsertBefore`, `InsertAfter`, `Replace`, `ReplaceBlock`, `MergeBlock`, `Delete`, `AppendToList`) to stock `.ui`, `.ot`, `.ao` and `.act` files into `.merged-cache/`, validating virtual path traversal safety (`TXT003`), `{}` / `begin..end` structural balance (skipping `//` and `/* */` comments and strings), and exact PoE text encodings (12 BOM+CRLF vs. 3+1 No-BOM+CRLF).
+- **Adding clips to an animation pool (`AppendToList`):** an `.act` maps each action to a pool of clips, `Melee = "attack1, attack2" ;`, and the game picks one per action (options such as `:weight=70` or `:attack_time=0.55` follow a clip). `appendToList` adds items to one such list without rewriting the line, so several mods can add to the same pool: `anchor` is the key, `content` the items (comma-separated, kept as written). Items already in the list are skipped, which leaves mods that add the same clip with one copy. The key must start its line (`OffMelee` is not `Melee`); `occurrence` picks a later assignment of the same key, as in player `.act` files that repeat keys inside conditions. Aliases (`Puncture = "@Melee";`) and `"delete"` are refused: add to the key they refer to. A key the file lacks is a new line in the `animated_object` block, which `mergeBlock` already adds. It works on any `Key = "a, b"` list.
+
+  ```json
+  {
+    "schemaVersion": 1,
+    "modId": "skeleton-taunts",
+    "targetPath": "Metadata/Monsters/SkeletonSoldier/skeletonsoldier2.act",
+    "operations": [
+      { "kind": "appendToList", "anchor": "Melee", "content": "zz_overhead:weight=2" },
+      { "kind": "mergeBlock", "anchor": "animated_object", "content": "\tTaunt2 = \"zz_taunt\";" }
+    ]
+  }
+  ```
+
+  The clip must exist in the rig's `.ast`/`.amd`. The server picks the same clip only when it has the same pool: a server that times monster hits from its own copy of the stock pools needs the mod's pool too, or it keeps the stock clip's timing.
 
 ### Unified Game Archive Reader (`IGameArchiveReader`, `GgpkReader` & `Bundles2Reader`) (`1.6.0`)
 

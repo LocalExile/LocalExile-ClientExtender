@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace LocalExile.Client.AssetPipeline.Text;
 
@@ -28,6 +29,14 @@ public enum TextPatchOperationKind
 
     /// <summary>Deletes the matched anchor text or balanced block.</summary>
     Delete = 5,
+
+    /// <summary>
+    /// Appends items to a quoted comma-separated list value <c>Key = "a, b"</c>, such as an <c>.act</c> animation pool
+    /// (<c>Melee = "attack1, attack2"</c>). <c>anchor</c> is the key name, <c>content</c> the items to add
+    /// (comma-separated, options such as <c>:weight=2</c> kept as written). Items already in the list are skipped,
+    /// so several mods can add to the same pool.
+    /// </summary>
+    AppendToList = 6,
 }
 
 /// <summary>
@@ -35,12 +44,13 @@ public enum TextPatchOperationKind
 /// </summary>
 public sealed record TextPatchOperation
 {
-    /// <summary>Operation kind (<c>insertBefore</c>, <c>insertAfter</c>, <c>replace</c>, <c>replaceBlock</c>, <c>mergeBlock</c>, <c>delete</c>).</summary>
+    /// <summary>Operation kind (<c>insertBefore</c>, <c>insertAfter</c>, <c>replace</c>, <c>replaceBlock</c>, <c>mergeBlock</c>, <c>delete</c>, <c>appendToList</c>).</summary>
     public required TextPatchOperationKind Kind { get; init; }
 
     /// <summary>
     /// Literal substring anchor (for <c>insertBefore</c>/<c>insertAfter</c>/<c>replace</c>/<c>delete</c>),
-    /// or block header/control id selector (for <c>replaceBlock</c>/<c>mergeBlock</c>, e.g. <c>"Positioned"</c> or <c>"id = my_frame;"</c>).
+    /// or block header/control id selector (for <c>replaceBlock</c>/<c>mergeBlock</c>, e.g. <c>"Positioned"</c> or <c>"id = my_frame;"</c>),
+    /// or the key name of a list assignment (for <c>appendToList</c>, e.g. <c>"Melee"</c>).
     /// </summary>
     public required string Anchor { get; init; }
 
@@ -394,10 +404,80 @@ public static class TextAssetPatcher
                 return (text.Insert(insertPos, prefix + contentLf + suffix), true);
             }
 
+            case TextPatchOperationKind.AppendToList:
+                return AppendToList(text, op, anchorLf, contentLf, modId, virtualPath);
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(op), op.Kind, "Unsupported TextPatchOperationKind.");
         }
     }
+
+    private static readonly Regex ListKeyPattern = new(@"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant);
+
+    private static (string Text, bool Applied) AppendToList(
+        string text,
+        TextPatchOperation op,
+        string key,
+        string content,
+        string modId,
+        string virtualPath)
+    {
+        string where = $"appendToList in mod '{modId}' for '{virtualPath}'";
+        if (!ListKeyPattern.IsMatch(key))
+        {
+            throw new InvalidOperationException($"{where}: anchor must be a key name such as 'Melee' (got '{op.Anchor}').");
+        }
+
+        List<string> items = SplitListItems(content);
+        if (items.Count == 0)
+        {
+            throw new InvalidOperationException($"{where} ('{key}'): content lists no items to append.");
+        }
+
+        foreach (string item in items)
+        {
+            if (item.IndexOfAny(['"', ';', '{', '}', '\n']) >= 0 || item.StartsWith('@'))
+            {
+                throw new InvalidOperationException($"{where} ('{key}'): item '{item}' may not contain '\"', ';', braces or a line break, or start with '@'.");
+            }
+        }
+
+        // The key at the start of a line: `Key = "value"` (spaces, tabs and a trailing `;` as in stock files).
+        var assignment = new Regex($@"^[ \t]*{key}[ \t]*=[ \t]*""([^""\n]*)""", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        Match m = assignment.Match(text);
+        for (int n = 1; m.Success && n < op.Occurrence; n++)
+        {
+            m = m.NextMatch();
+        }
+
+        if (!m.Success)
+        {
+            return HandleMissingAnchor(text, op, modId, virtualPath, $"{key} = \"...\"");
+        }
+
+        Group value = m.Groups[1];
+        List<string> existing = SplitListItems(value.Value);
+        if (existing.Any(e => e.StartsWith('@')) || value.Value.Trim() == "delete")
+        {
+            throw new InvalidOperationException(
+                $"{where}: '{key} = \"{value.Value}\"' is an alias or a delete, not a list; append to the key it refers to instead.");
+        }
+
+        List<string> added = items.Distinct(StringComparer.Ordinal).Where(i => !existing.Contains(i, StringComparer.Ordinal)).ToList();
+        if (added.Count == 0)
+        {
+            return (text, false);
+        }
+
+        // Keep the list's own spelling: trailing spaces dropped, a trailing comma (some stock pools end with one) reused.
+        string kept = value.Value.TrimEnd();
+        string joined = string.Join(", ", added);
+        string updated = kept.Trim().Length == 0 ? joined : kept.EndsWith(',') ? kept + " " + joined : kept + ", " + joined;
+        return (string.Concat(text.AsSpan(0, value.Index), updated, text.AsSpan(value.Index + value.Length)), true);
+    }
+
+    private static List<string> SplitListItems(string value) =>
+        value.Split(',').Select(i => i.Trim()).Where(i => i.Length > 0).ToList();
 
     private static (string Text, bool Applied) HandleMissingAnchor(
         string text,
