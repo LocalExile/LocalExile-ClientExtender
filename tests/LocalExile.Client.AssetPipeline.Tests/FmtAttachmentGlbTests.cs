@@ -152,6 +152,15 @@ public sealed class FmtAttachmentGlbTests
     }
 
     [Fact]
+    public void Import_RejectsAnOverflowingScaledPosition()
+    {
+        byte[] glb = WithExtraNodes(Empty("attach:fire:0", float.MaxValue));
+        var ex = Assert.Throws<InvalidDataException>(() => Import(glb, new PoeFmtMeshOptions { TargetLongestHorizontalSpan = 84f }));
+        Assert.Contains("attach:fire:0", ex.Message);
+        Assert.Contains("non-finite", ex.Message);
+    }
+
+    [Fact]
     public void Import_OrdersPointsByIndexNotByNodeOrder()
     {
         byte[] glb = WithExtraNodes(Empty("attach:trail:1", 0f, 1f, 0f), Empty("attach:trail:0", 0f, 0f, 0f), Empty("attach:trail:2", 0f, 2f, 0f));

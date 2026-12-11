@@ -358,7 +358,13 @@ public static class GlbToFmtConverter
 
             // Node translation in world space; WorldMatrix is column-major, so M41..M43 hold it.
             var world = new Vector3(node.WorldMatrix.M41, node.WorldMatrix.M42, node.WorldMatrix.M43);
-            if (!points.TryAdd(point, GlbToPoeMeshConverter.GltfToPoeAxes((world - gltfCenter) * scale)))
+            Vector3 position = GlbToPoeMeshConverter.GltfToPoeAxes((world - gltfCenter) * scale);
+            if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+            {
+                throw new InvalidDataException($"Attachment node '{node.Name}' has a non-finite transformed position.");
+            }
+
+            if (!points.TryAdd(point, position))
             {
                 throw new InvalidDataException($"Attachment '{name}' has point {point} twice.");
             }
