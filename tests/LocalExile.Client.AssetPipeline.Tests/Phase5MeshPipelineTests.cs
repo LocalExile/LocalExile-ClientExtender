@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -232,6 +233,124 @@ public sealed class Phase5MeshPipelineTests
         Assert.Equal((byte)23, decoded.Vertices[0].Weight3);
         Assert.Equal(255, decoded.Vertices[0].Weight0 + decoded.Vertices[0].Weight1 + decoded.Vertices[0].Weight2 + decoded.Vertices[0].Weight3);
         Assert.Equal(-1f, decoded.Vertices[2].Handedness);
+    }
+
+    [Fact]
+    public void SmdHeader_ManyShapes_KeepsTheFullZeroTrailerPastTheMinimumSize()
+    {
+        // 30 shapes with long names push the header past 280 bytes; generated meshes without skin/collider extras
+        // must still emit the 0x04 0x01 marker followed by seven empty u64 counts (56 zero bytes), otherwise the
+        // client reads the header without loading the .smd.
+        var vertices = new PoeVertex[]
+        {
+            new(new(0f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0f, 0f), Bone0: 0, Weight0: 255),
+            new(new(10f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(1f, 0f), Bone0: 0, Weight0: 255),
+            new(new(5f, 10f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0.5f, 1f), Bone0: 0, Weight0: 255),
+        };
+        var indices = new List<uint>();
+        var shapes = new List<PoeShapeRange>();
+        for (int i = 0; i < 30; i++)
+        {
+            shapes.Add(new($"material_shape_with_a_long_name_{i:D2}", (uint)indices.Count, 3));
+            indices.AddRange([0, 1, 2]);
+        }
+
+        (byte[] smdBytes, byte[] hdrBytes) = PoeSmdWriter.Write(vertices, indices, shapes);
+
+        int afterShapes = 0x3D + shapes.Sum(s => 16 + s.Name.Length);
+        Assert.True(afterShapes > 280);
+        Assert.Equal(afterShapes + 2 + PoeSmdWriter.HeaderTrailerZeros, hdrBytes.Length);
+        Assert.Equal((byte)4, hdrBytes[afterShapes]);
+        Assert.Equal((byte)1, hdrBytes[afterShapes + 1]);
+        Assert.All(hdrBytes[(afterShapes + 2)..], b => Assert.Equal((byte)0, b));
+        Assert.Equal(30, PoeSmdWriter.Validate(smdBytes, hdrBytes).TriangleCount);
+    }
+
+    [Fact]
+    public void SmdHeader_ShapesNearMinimumSize_DoesNotTruncateZeroTrailerAt280Bytes()
+    {
+        // Shapes ending between 223 and 278 bytes stay under 280 bytes before the trailer, yet need > 280 bytes
+        // once the 0x04 0x01 marker and seven empty u64 counts (56 zero bytes) are written.
+        var vertices = new PoeVertex[]
+        {
+            new(new(0f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0f, 0f), Bone0: 0, Weight0: 255),
+            new(new(10f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(1f, 0f), Bone0: 0, Weight0: 255),
+            new(new(5f, 10f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0.5f, 1f), Bone0: 0, Weight0: 255),
+        };
+        var indices = new List<uint>();
+        var shapes = new List<PoeShapeRange>();
+        for (int i = 0; i < 6; i++)
+        {
+            shapes.Add(new($"shape_name_{i:D2}", (uint)indices.Count, 3));
+            indices.AddRange([0, 1, 2]);
+        }
+
+        (byte[] smdBytes, byte[] hdrBytes) = PoeSmdWriter.Write(vertices, indices, shapes);
+
+        int afterShapes = 0x3D + shapes.Sum(s => 16 + s.Name.Length);
+        Assert.InRange(afterShapes + 2, 225, 279);
+        Assert.Equal(afterShapes + 2 + PoeSmdWriter.HeaderTrailerZeros, hdrBytes.Length);
+        Assert.Equal((byte)4, hdrBytes[afterShapes]);
+        Assert.Equal((byte)1, hdrBytes[afterShapes + 1]);
+        Assert.All(hdrBytes[(afterShapes + 2)..], b => Assert.Equal((byte)0, b));
+        Assert.Equal(6, PoeSmdWriter.Validate(smdBytes, hdrBytes).TriangleCount);
+
+        // Pre-fix broken headers (truncated at 280 bytes, 61 bytes, or 1 byte short of the 58-byte trailer) must fail Validate.
+        Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(smdBytes, hdrBytes.AsSpan(0, 280)));
+        Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(smdBytes, hdrBytes.AsSpan(0, 61)));
+        Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(smdBytes, hdrBytes.AsSpan(0, hdrBytes.Length - 1)));
+    }
+
+    [Fact]
+    public void SmdHeader_Boundary222Vs223Bytes_PadsShortHeaderAndGrowsPast280()
+    {
+        var vertices = new PoeVertex[]
+        {
+            new(new(0f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0f, 0f), Bone0: 0, Weight0: 255),
+            new(new(10f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(1f, 0f), Bone0: 0, Weight0: 255),
+            new(new(5f, 10f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0.5f, 1f), Bone0: 0, Weight0: 255),
+        };
+        uint[] indices = [0, 1, 2];
+
+        // 0x3D (61) + 16 + 145 = 222 bytes before marker -> 222 + 2 + 56 = 280 bytes exactly.
+        var exactShape = new PoeShapeRange[] { new(new string('a', 145), 0, 3) };
+        (byte[] exactSmd, byte[] exactHdr) = PoeSmdWriter.Write(vertices, indices, exactShape);
+        Assert.Equal(280, exactHdr.Length);
+        Assert.Equal(1, PoeSmdWriter.Validate(exactSmd, exactHdr).TriangleCount);
+
+        // 0x3D (61) + 16 + 146 = 223 bytes before marker -> 223 + 2 + 56 = 281 bytes.
+        var overShape = new PoeShapeRange[] { new(new string('a', 146), 0, 3) };
+        (byte[] overSmd, byte[] overHdr) = PoeSmdWriter.Write(vertices, indices, overShape);
+        Assert.Equal(281, overHdr.Length);
+        Assert.Equal(1, PoeSmdWriter.Validate(overSmd, overHdr).TriangleCount);
+        Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(overSmd, overHdr.AsSpan(0, 280)));
+    }
+
+    [Fact]
+    public void SmdHeader_Validate_RejectsHostileShapeTableBounds()
+    {
+        var vertices = new PoeVertex[]
+        {
+            new(new(0f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0f, 0f), Bone0: 0, Weight0: 255),
+            new(new(10f, 0f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(1f, 0f), Bone0: 0, Weight0: 255),
+            new(new(5f, 10f, 0f), new(0f, 0f, -1f), new(1f, 0f, 0f), 1f, new(0.5f, 1f), Bone0: 0, Weight0: 255),
+        };
+        uint[] indices = [0, 1, 2];
+        var shapes = new PoeShapeRange[] { new("BodyShape", 0, 3) };
+        (byte[] smdBytes, byte[] validHdr) = PoeSmdWriter.Write(vertices, indices, shapes);
+
+        // firstIndex + indexCount overflow past hdrIdxs (uint.MaxValue + 3)
+        byte[] badRange = (byte[])validHdr.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(badRange.AsSpan(61, 4), uint.MaxValue);
+        Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(smdBytes, badRange));
+
+        // nameLen = ulong.MaxValue (overflows remaining header length)
+        byte[] badNameLen = (byte[])validHdr.Clone();
+        BinaryPrimitives.WriteUInt64LittleEndian(badNameLen.AsSpan(69, 8), ulong.MaxValue);
+        Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(smdBytes, badNameLen));
+
+        // Mid-shape-name truncation (header ends 4 bytes into the 9-byte shape name)
+        Assert.Throws<InvalidDataException>(() => PoeSmdWriter.Validate(smdBytes, validHdr.AsSpan(0, 61 + 16 + 4)));
     }
 
     [Fact]

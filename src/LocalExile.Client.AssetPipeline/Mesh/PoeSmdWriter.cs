@@ -89,6 +89,7 @@ public static class PoeSmdWriter
     private const uint FullVertexFlags = 0x23Cu;
     private const int VertexStride = 32;
     private const int MinimumHeaderSize = 280;
+    internal const int HeaderTrailerZeros = 56;
 
     /// <summary>
     /// Quantizes 4 floating-point bone weights to normalized <see cref="byte"/> weights summing to exactly 255
@@ -664,9 +665,13 @@ public static class PoeSmdWriter
             bw.Write(asciiName);
         }
 
-        // Trailer marker bytes matching Rig_8dd2fec6.smd.header (0x04, 0x01) + zero padding to >= 280 bytes
+        // Trailer: marker 0x04 0x01 followed by seven empty u64 array counts (56 zero bytes) for generated meshes
+        // without skin/collider extras (not universal stock padding — stock headers with extras store non-zero counts
+        // and data here). Without those 56 bytes, a header whose shape table runs past 222 bytes truncates or drops
+        // the trailer and the client reads the header without loading the .smd. Pad short headers to >= 280 bytes.
         bw.Write((byte)4);
         bw.Write((byte)1);
+        bw.Write(new byte[HeaderTrailerZeros]);
         bw.Flush();
 
         if (ms.Length < MinimumHeaderSize)
@@ -708,6 +713,40 @@ public static class PoeSmdWriter
         {
             throw new InvalidDataException(
                 $".smd.header mismatch: verts={hdrVerts}/{vertCount}, idxs={hdrIdxs}/{triCount * 3}, flags=0x{hdrFlags:X}/0x{expectedFlags:X}, shapes={hdrShapes}/{shapeCount}.");
+        }
+
+        int pos = 61;
+        for (int i = 0; i < shapeCount; i++)
+        {
+            if (headerBytes.Length - pos < 16)
+            {
+                throw new InvalidDataException($".smd.header truncated in shape {i} entry (offset {pos}, length {headerBytes.Length}).");
+            }
+
+            uint firstIndex = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(pos, 4));
+            uint indexCount = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(pos + 4, 4));
+            ulong nameLen = BinaryPrimitives.ReadUInt64LittleEndian(headerBytes.Slice(pos + 8, 8));
+            pos += 16;
+
+            if ((ulong)firstIndex + indexCount > hdrIdxs)
+            {
+                throw new InvalidDataException(
+                    $".smd.header shape {i} index range [{firstIndex}..{(ulong)firstIndex + indexCount}) exceeds index count {hdrIdxs}.");
+            }
+
+            if (nameLen > (ulong)(headerBytes.Length - pos))
+            {
+                throw new InvalidDataException($".smd.header truncated in shape {i} name (need {nameLen} bytes at offset {pos}, length {headerBytes.Length}).");
+            }
+
+            pos += (int)nameLen;
+        }
+
+        int minTrailerBytes = 2 + HeaderTrailerZeros;
+        if (headerBytes.Length - pos < minTrailerBytes)
+        {
+            throw new InvalidDataException(
+                $".smd.header trailer too short ({headerBytes.Length - pos} bytes after shape table; need at least {minTrailerBytes}).");
         }
 
         return new SmdValidationInfo(mesh.Version, vertCount, triCount, mesh.Shapes, mesh.Bounds);
