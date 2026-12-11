@@ -6,8 +6,10 @@
 #include "shim_logger.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #if defined(_WIN32)
@@ -71,6 +73,8 @@ using FmodChannelSet3DAttrFn          = int32_t(NM_CALL*)(void* channel, const F
 using FmodChannelSet3DMinMaxDistFn    = int32_t(NM_CALL*)(void* channel, float min_dist, float max_dist);
 using FmodChannelStopFn               = int32_t(NM_CALL*)(void* channel);
 using FmodChannelIsPlayingFn          = int32_t(NM_CALL*)(void* channel, int32_t* out_is_playing);
+using FmodSystemGetMasterGroupFn      = int32_t(NM_CALL*)(void* system, void** out_group);
+using FmodChannelGroupSetVolumeFn     = int32_t(NM_CALL*)(void* group, float volume);
 
 struct FmodApi {
     FmodSystemCreateFn            System_Create = nullptr;
@@ -91,6 +95,8 @@ struct FmodApi {
     FmodChannelSet3DMinMaxDistFn  Channel_Set3DMinMaxDistance = nullptr;
     FmodChannelStopFn             Channel_Stop = nullptr;
     FmodChannelIsPlayingFn        Channel_IsPlaying = nullptr;
+    FmodSystemGetMasterGroupFn    System_GetMasterChannelGroup = nullptr;
+    FmodChannelGroupSetVolumeFn   ChannelGroup_SetVolume = nullptr;
 };
 
 FmodApi g_fmod{};
@@ -154,6 +160,109 @@ struct MsvcWString {
     uint64_t cap;
 };
 
+// The game's sound-effect slider; its final volume already includes the master slider.
+constexpr char kGameSfxVca[] = "vca:/SoundEffect";
+constexpr char kStudioUpdateExport[] = "?update@System@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ";
+using StudioUpdateFn = int32_t(NM_CALL*)(void* self);
+
+std::mutex          g_studio_patch_mutex;
+std::atomic<void*>  g_game_studio{nullptr};
+std::atomic<void*>  g_studio_update_real{nullptr};  // where the wrapper forwards: the export, or another hook
+std::atomic<void*>  g_studio_update_thunk{nullptr}; // the delay-load thunk, called only until it has bound the slot
+std::atomic<void**> g_studio_update_slot{nullptr};
+std::atomic<float>  g_game_sfx_volume{std::numeric_limits<float>::quiet_NaN()};
+std::atomic<LiveAudioManager::StudioGetVcaFn>       g_studio_get_vca{nullptr};
+std::atomic<LiveAudioManager::StudioVcaGetVolumeFn> g_studio_vca_get_volume{nullptr};
+std::atomic<bool>   g_studio_api_from_tests{false};
+std::atomic<bool>   g_studio_api_looked_up{false};  // done once fmodstudio.dll is loaded, found or not
+// The VCA handle for the Studio system the game updates on this thread.
+thread_local void*  t_vca_studio = nullptr;
+thread_local void*  t_vca = nullptr;
+
+// Same as store_slot in virtual_focus.cpp.
+bool store_import_slot(void** slot, void* value) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(slot, &mbi, sizeof(mbi))) return false;
+    const DWORD exec = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    DWORD old_prot = 0;
+    if (!VirtualProtect(slot, sizeof(void*), (mbi.Protect & exec) ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE, &old_prot)) {
+        return false;
+    }
+    std::atomic_ref<void*>(*slot).store(value, std::memory_order_release);
+    DWORD ignored = 0;
+    VirtualProtect(slot, sizeof(void*), old_prot, &ignored);
+    return true;
+}
+
+// Reads the game's sound-effect volume right after its own update, on its own thread: the Studio API is used the
+// way the game uses it, and never on a system the game has released (it stops calling update first).
+void publish_game_sfx_volume(void* studio_system) {
+    auto get_vca = g_studio_get_vca.load(std::memory_order_acquire);
+    auto get_volume = g_studio_vca_get_volume.load(std::memory_order_acquire);
+    if ((!get_vca || !get_volume) && !g_studio_api_from_tests.load(std::memory_order_acquire) &&
+        !g_studio_api_looked_up.load(std::memory_order_acquire)) {
+        HMODULE studio = GetModuleHandleW(L"fmodstudio.dll");
+        if (studio) {
+            g_studio_api_looked_up.store(true, std::memory_order_release);
+            get_vca = reinterpret_cast<LiveAudioManager::StudioGetVcaFn>(
+                reinterpret_cast<void*>(GetProcAddress(studio, "FMOD_Studio_System_GetVCA")));
+            get_volume = reinterpret_cast<LiveAudioManager::StudioVcaGetVolumeFn>(
+                reinterpret_cast<void*>(GetProcAddress(studio, "FMOD_Studio_VCA_GetVolume")));
+            g_studio_get_vca.store(get_vca, std::memory_order_release);
+            g_studio_vca_get_volume.store(get_volume, std::memory_order_release);
+        }
+    }
+    if (!get_vca || !get_volume) return;
+    if (studio_system != t_vca_studio) {
+        t_vca_studio = studio_system;
+        t_vca = nullptr;
+    }
+    float volume = 0.0f;
+    if (LiveAudioManager::read_vca_final_volume(studio_system, kGameSfxVca, &t_vca, get_vca, get_volume, &volume)) {
+        g_game_sfx_volume.store(volume, std::memory_order_release);
+    }
+}
+
+int32_t NM_CALL studio_update_wrapper(void* self);
+
+// The delay-load thunk loads fmodstudio.dll and writes the export into the slot over the wrapper: forward to what
+// it wrote from now on and put the wrapper back.
+void rewrap_after_delay_load() {
+    void** const slot = g_studio_update_slot.load(std::memory_order_acquire);
+    if (!slot) return;
+    void* const wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
+    // Wait for a running capture rather than skip: once the thunk has bound the slot, later updates no longer
+    // reach the wrapper, so this is the only chance. A capture never calls update, so this cannot deadlock.
+    std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+    void* const bound = std::atomic_ref<void*>(*slot).load(std::memory_order_acquire);
+    if (!bound || bound == wrapper || bound == g_studio_update_thunk.load(std::memory_order_acquire)) return;
+    g_studio_update_real.store(bound, std::memory_order_release);
+    (void)store_import_slot(slot, wrapper);
+}
+
+int32_t NM_CALL studio_update_wrapper(void* self) {
+    g_game_studio.store(self, std::memory_order_release);
+    int32_t rc = 0;
+    if (void* real = g_studio_update_real.load(std::memory_order_acquire)) {
+        rc = reinterpret_cast<StudioUpdateFn>(real)(self);
+    } else {
+        void* thunk = g_studio_update_thunk.load(std::memory_order_acquire);
+        if (!thunk) return 1; // FMOD_ERR_BADCOMMAND; capture always sets one of the two before patching
+        rc = reinterpret_cast<StudioUpdateFn>(thunk)(self);
+        rewrap_after_delay_load();
+    }
+    if (rc == 0) publish_game_sfx_volume(self);
+    return rc;
+}
+
+// True when the NUL-terminated string at rva equals want and lies inside the image.
+bool rva_string_equals(uintptr_t base, uint32_t image_size, uint64_t rva, const char* want, bool ignore_case) {
+    const size_t n = std::strlen(want);
+    if (rva + n + 1 > image_size) return false;
+    const char* s = reinterpret_cast<const char*>(base + rva);
+    return (ignore_case ? _strnicmp(s, want, n) : std::strncmp(s, want, n)) == 0 && s[n] == '\0';
+}
+
 #endif
 
 } // namespace
@@ -174,9 +283,189 @@ void LiveAudioManager::configure(
     overlay_ = overlay;
 }
 
+bool LiveAudioManager::capture_game_studio_system(void* exe_module) noexcept {
+    return capture_game_studio_system(exe_module, 0, 0);
+}
+
+bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t loader_begin,
+                                                  uintptr_t loader_end) noexcept {
+#if defined(_WIN32)
+    if (!exe_module) return false;
+    std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+    const auto base = reinterpret_cast<uintptr_t>(exe_module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<size_t>(dos->e_lfanew));
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+    if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) return false;
+    const uint32_t image_size = nt->OptionalHeader.SizeOfImage;
+    const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+    if (dir.VirtualAddress == 0 || dir.Size < sizeof(IMAGE_DELAYLOAD_DESCRIPTOR) ||
+        static_cast<uint64_t>(dir.VirtualAddress) + dir.Size > image_size) {
+        return false;
+    }
+    if (loader_begin == 0 && loader_end == 0) {
+        loader_begin = base;
+        loader_end = base + image_size;
+    }
+
+    const auto* descs = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + dir.VirtualAddress);
+    const size_t desc_count = dir.Size / sizeof(IMAGE_DELAYLOAD_DESCRIPTOR);
+    for (size_t i = 0; i < desc_count && descs[i].DllNameRVA != 0; ++i) {
+        const IMAGE_DELAYLOAD_DESCRIPTOR& d = descs[i];
+        // Bit 0 = RVA-based tables (every x64 linker); the old VA-based form is not read.
+        if ((d.Attributes.AllAttributes & 1u) == 0) continue;
+        if (!rva_string_equals(base, image_size, d.DllNameRVA, "fmodstudio.dll", true)) continue;
+        for (uint64_t k = 0;; ++k) {
+            const uint64_t name_rva = d.ImportNameTableRVA + k * sizeof(IMAGE_THUNK_DATA64);
+            const uint64_t slot_rva = d.ImportAddressTableRVA + k * sizeof(IMAGE_THUNK_DATA64);
+            if (name_rva + sizeof(IMAGE_THUNK_DATA64) > image_size || slot_rva + sizeof(IMAGE_THUNK_DATA64) > image_size) {
+                break;
+            }
+            const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + name_rva);
+            if (name->u1.AddressOfData == 0) break;
+            if (IMAGE_SNAP_BY_ORDINAL64(name->u1.Ordinal)) continue;
+            // IMAGE_IMPORT_BY_NAME: a 2-byte hint, then the name.
+            if (!rva_string_equals(base, image_size, name->u1.AddressOfData + 2, kStudioUpdateExport, false)) continue;
+            auto** slot = reinterpret_cast<void**>(base + slot_rva);
+            void* const wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
+            void* const current = std::atomic_ref<void*>(*slot).load(std::memory_order_acquire);
+            if (current == wrapper) return true;
+            // Captured before and another hook has since chained onto the wrapper: forwarding to that hook would
+            // make the two call each other, so leave the chain as it is.
+            if (g_studio_update_slot.load(std::memory_order_acquire) == slot) return true;
+            const auto at = reinterpret_cast<uintptr_t>(current);
+            if (at >= loader_begin && at < loader_end) {
+                // Still the delay-load thunk: call the export directly when fmodstudio.dll is already loaded,
+                // otherwise the thunk once (it loads the DLL and binds the slot, see rewrap_after_delay_load).
+                HMODULE studio = GetModuleHandleW(L"fmodstudio.dll");
+                g_studio_update_real.store(
+                    studio ? reinterpret_cast<void*>(GetProcAddress(studio, kStudioUpdateExport)) : nullptr,
+                    std::memory_order_release);
+                g_studio_update_thunk.store(current, std::memory_order_release);
+            } else {
+                // Already bound to the export, or another hook: keep calling it.
+                g_studio_update_real.store(current, std::memory_order_release);
+                g_studio_update_thunk.store(nullptr, std::memory_order_release);
+            }
+            g_studio_update_slot.store(slot, std::memory_order_release);
+            // The wrapper lives in this DLL, so it must never be unloaded while the slot points here.
+            HMODULE self = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                               reinterpret_cast<LPCWSTR>(wrapper), &self);
+            if (store_import_slot(slot, wrapper)) return true;
+            g_studio_update_slot.store(nullptr, std::memory_order_release); // not captured after all
+            return false;
+        }
+    }
+    return false;
+#else
+    (void)exe_module;
+    (void)loader_begin;
+    (void)loader_end;
+    return false;
+#endif
+}
+
+void* LiveAudioManager::game_studio_system() noexcept {
+#if defined(_WIN32)
+    return g_game_studio.load(std::memory_order_acquire);
+#else
+    return nullptr;
+#endif
+}
+
+float LiveAudioManager::game_sfx_volume() noexcept {
+#if defined(_WIN32)
+    return g_game_sfx_volume.load(std::memory_order_acquire);
+#else
+    return std::numeric_limits<float>::quiet_NaN();
+#endif
+}
+
+bool LiveAudioManager::read_vca_final_volume(void* studio_system, const char* path, void** cached_vca,
+                                             StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume,
+                                             float* out) noexcept {
+    if (!studio_system || !path || !cached_vca || !get_vca || !get_volume || !out) return false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!*cached_vca) {
+            void* vca = nullptr;
+            if (get_vca(studio_system, path, &vca) != 0 || !vca) return false;
+            *cached_vca = vca;
+        }
+        float volume = 1.0f;
+        float final_volume = 1.0f;
+        if (get_volume(*cached_vca, &volume, &final_volume) == 0 && std::isfinite(final_volume)) {
+            *out = clamp_volume(final_volume);
+            return true;
+        }
+        *cached_vca = nullptr; // a stale handle (banks reloaded): look it up once more
+    }
+    return false;
+}
+
+bool LiveAudioManager::game_volume_changed(float published, float applied) noexcept {
+    return std::isfinite(published) && published != applied;
+}
+
+bool LiveAudioManager::game_volume_change_worth_logging(float logged, float now) noexcept {
+    return std::fabs(now - logged) >= 0.05f || ((now == 0.0f || now == 1.0f) && now != logged);
+}
+
+void LiveAudioManager::set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume) noexcept {
+#if defined(_WIN32)
+    g_studio_get_vca.store(get_vca, std::memory_order_release);
+    g_studio_vca_get_volume.store(get_volume, std::memory_order_release);
+    g_studio_api_from_tests.store(get_vca != nullptr || get_volume != nullptr, std::memory_order_release);
+#else
+    (void)get_vca;
+    (void)get_volume;
+#endif
+}
+
+void LiveAudioManager::reset_game_studio_capture_for_tests() noexcept {
+#if defined(_WIN32)
+    std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+    g_game_studio.store(nullptr, std::memory_order_release);
+    g_studio_update_real.store(nullptr, std::memory_order_release);
+    g_studio_update_thunk.store(nullptr, std::memory_order_release);
+    g_studio_update_slot.store(nullptr, std::memory_order_release);
+    g_game_sfx_volume.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);
+    g_studio_api_looked_up.store(false, std::memory_order_release);
+    t_vca_studio = nullptr;
+    t_vca = nullptr;
+#endif
+    set_studio_api_for_tests(nullptr, nullptr);
+}
+
+void LiveAudioManager::apply_game_volume_locked() {
+#if defined(_WIN32)
+    if (!fmod_system_ || !g_fmod.System_GetMasterChannelGroup || !g_fmod.ChannelGroup_SetVolume) return;
+    const float volume = game_sfx_volume();
+    if (!warned_studio_api_missing_ && g_studio_api_looked_up.load(std::memory_order_acquire) &&
+        (!g_studio_get_vca.load(std::memory_order_acquire) || !g_studio_vca_get_volume.load(std::memory_order_acquire))) {
+        warned_studio_api_missing_ = true;
+        logger_logf("WARN", "[AUDIO] Mod sounds cannot follow the game's volume: fmodstudio.dll has no "
+                            "FMOD_Studio_System_GetVCA/FMOD_Studio_VCA_GetVolume");
+    }
+    if (!game_volume_changed(volume, applied_game_volume_)) return;
+    void* master = nullptr;
+    if (g_fmod.System_GetMasterChannelGroup(fmod_system_, &master) == 0 && master &&
+        g_fmod.ChannelGroup_SetVolume(master, volume) == 0) {
+        if (game_volume_change_worth_logging(logged_game_volume_, volume)) {
+            logger_logf("INFO", "[AUDIO] Mod sounds follow the game's sound-effect volume: %.3f (was %.3f)",
+                        volume, logged_game_volume_);
+            logged_game_volume_ = volume;
+        }
+        applied_game_volume_ = volume;
+    }
+#endif
+}
+
 bool LiveAudioManager::ensure_fmod_ready_locked() {
 #if defined(_WIN32)
     if (fmod_system_ != nullptr) {
+        apply_game_volume_locked();
         return true;
     }
     if (fmod_init_attempted_) {
@@ -215,6 +504,8 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     g_fmod.Channel_Set3DMinMaxDistance = load_fmod_proc<FmodChannelSet3DMinMaxDistFn>(mod, "FMOD_Channel_Set3DMinMaxDistance");
     g_fmod.Channel_Stop       = load_fmod_proc<FmodChannelStopFn>(mod, "FMOD_Channel_Stop");
     g_fmod.Channel_IsPlaying  = load_fmod_proc<FmodChannelIsPlayingFn>(mod, "FMOD_Channel_IsPlaying");
+    g_fmod.System_GetMasterChannelGroup = load_fmod_proc<FmodSystemGetMasterGroupFn>(mod, "FMOD_System_GetMasterChannelGroup");
+    g_fmod.ChannelGroup_SetVolume = load_fmod_proc<FmodChannelGroupSetVolumeFn>(mod, "FMOD_ChannelGroup_SetVolume");
 
     if (!g_fmod.System_Create || !g_fmod.System_Init || !g_fmod.System_CreateSound ||
         !g_fmod.System_PlaySound || !g_fmod.Sound_Release || !g_fmod.Channel_Stop) {
@@ -266,6 +557,7 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     }
     logger_logf("INFO", "[AUDIO] FMOD 2.03 initialized (output=%s, 3d=%d, sys=%p)",
                 nosound ? "nosound" : "default", fmod_3d_ready_ ? 1 : 0, sys);
+    apply_game_volume_locked();
     return true;
 #else
     return false;
@@ -290,6 +582,7 @@ void LiveAudioManager::release_fmod_locked() {
     fmod_init_attempted_ = false;
     fmod_nosound_ = false;
     fmod_3d_ready_ = false;
+    applied_game_volume_ = 1.0f;
 #else
     tracks_.clear();
 #endif
@@ -944,6 +1237,7 @@ nm_status_t LiveAudioManager::is_playing(int32_t channel_handle, int32_t* out_pl
 void LiveAudioManager::tick_update() {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(mutex_);
+    apply_game_volume_locked();
     if (fmod_system_ && g_fmod.System_Update) {
         (void)g_fmod.System_Update(fmod_system_);
     }
