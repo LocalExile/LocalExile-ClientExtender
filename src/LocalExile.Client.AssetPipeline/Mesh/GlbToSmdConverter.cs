@@ -107,7 +107,8 @@ public static class GlbToSmdConverter
 
         string artBase = options.ArtBasePath.TrimEnd('/');
         string metaBase = options.MetadataBasePath.TrimEnd('/');
-        string flatNormalPath = $"{artBase}/textures/{options.ModelBaseName}_flat_normal.dds";
+        // '-' never survives SanitizeIdentifier, so no material's own "{name}_normal.dds" can equal this path.
+        string flatNormalPath = $"{artBase}/textures/{options.ModelBaseName}_flat-normal.dds";
 
         (Vector3 gltfCenter, float scale) = GlbToFmtConverter.ComputeTransform(
             scene.Primitives,

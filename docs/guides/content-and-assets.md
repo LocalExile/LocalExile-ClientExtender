@@ -79,7 +79,11 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     from normal + metallic-roughness (G = roughness x roughnessFactor) + occlusion (x strength), or a shared flat
 #     normal when the material has none of those maps; metallic-roughness RGBA8, occlusion BC4, emissive BC1.
 #     Without it only the .mat paths are written and the model renders black until you supply the .dds yourself.
-#     A texture whose image is not embedded (external uri) is reported as a WARNING and skipped.
+#     A texture whose image is not embedded (external uri) is reported as a WARNING and skipped; the exit code
+#     stays 0 because untextured materials also name an albedo, so check the "Textures: N written, M missing" line.
+#     Every texture is converted before any file is written: an undecodable image, one over 8192 px, or a material
+#     whose normal/roughness/occlusion maps differ in size and would pack above 4096x4096 pixels fails the run
+#     (exit 2) with nothing written. The shared flat normal is "<name>_flat-normal.dds".
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \

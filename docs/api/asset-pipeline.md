@@ -79,8 +79,8 @@
 | [`GlbPrimitive`](#glbprimitive) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbScene`](#glbscene) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbParser`](#glbparser) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Pure-C# glTF 2.0 binary (`.glb`) parser supporting JSON + BIN chunks, hierarchical node transforms (both `matrix` and `translation`/`rotation`/`scale`), meshes, materials, embedded images, skeletal `skins` (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`), and keyframe `animations`. |
-| [`GlbTextureWriteResult`](#glbtexturewriteresult) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Result of `WriteMaterialTextures`. |
-| [`GlbTextureWriter`](#glbtexturewriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Writes the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for `_rgba` alpha materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). |
+| [`GlbTextureSet`](#glbtextureset) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Result of `BuildMaterialTextures`. |
+| [`GlbTextureWriter`](#glbtexturewriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for `_rgba` alpha materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. |
 | [`GlbToAstOptions`](#glbtoastoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbClipSettings`](#glbclipsettings) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Settings for one glTF animation clip. |
 | [`GlbClipEvent`](#glbclipevent) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One timed event of a glTF animation clip, for `GlbClipSettings`. |
@@ -2070,22 +2070,21 @@ public static class GlbParser
 
 ---
 
-### `GlbTextureWriteResult`
+### `GlbTextureSet`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbTextureWriter.cs`
 
-Result of `WriteMaterialTextures`.
+Result of `BuildMaterialTextures`.
 
 ```csharp
-public sealed record GlbTextureWriteResult(IReadOnlyList<string> Written, IReadOnlyList<string> Missing)
+public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing)
 ```
 
 **Parameters / Properties:**
 
 | Parameter | Description |
 |---|---|
-| `IReadOnlyList<string> Written` | Virtual paths of the `.dds` files written (each with its `.dds.header`). |
-| `IReadOnlyList<string> Missing` | Virtual paths a `.mat` names but the GLB has no embedded image for (not written). |
+| `IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing` | Virtual paths a `.mat` names but the GLB has no embedded image for (nothing built). |
 
 ---
 
@@ -2093,17 +2092,24 @@ public sealed record GlbTextureWriteResult(IReadOnlyList<string> Written, IReadO
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbTextureWriter.cs`
 
-Writes the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for `_rgba` alpha materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults).
+Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for `_rgba` alpha materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything.
 
 ```csharp
 public static class GlbTextureWriter
 ```
 
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxImageDimension = 8192` | Largest width or height accepted for an embedded image. |
+
 **Methods:**
 
 | Method | Summary |
 |---|---|
-| `public static GlbTextureWriteResult WriteMaterialTextures(string outDir, GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath)` | — |
+| `public static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath)` | — |
+| `public static string GlbImageExtension(string mimeType, string fallback)` | File extension the image decoder expects for a GLB image MIME type (`fallback` when unknown). |
 
 ---
 

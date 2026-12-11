@@ -584,15 +584,7 @@ public static class Program
             EmitAoWrapper = emitAo,
         });
 
-        foreach (var (vp, data) in bundle.Files)
-        {
-            WriteVirtualFile(outDir, vp, data);
-        }
-
-        if (opts.ContainsKey("--textures"))
-        {
-            WriteMaterialTextures(outDir, scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
-        }
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null);
 
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
@@ -661,15 +653,7 @@ public static class Program
             ClipSettings = clipSettings,
         });
 
-        foreach (var (vp, data) in bundle.Files)
-        {
-            WriteVirtualFile(outDir, vp, data);
-        }
-
-        if (opts.ContainsKey("--textures"))
-        {
-            WriteMaterialTextures(outDir, scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
-        }
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null);
 
         Console.WriteLine(
             $"Converted '{input}' -> {bundle.Files.Count} skinned mesh file(s) in '{outDir}': " +
@@ -1096,15 +1080,36 @@ public static class Program
         }
     }
 
-    private static void WriteMaterialTextures(string outDir, GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath)
+    private static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath) =>
+        GlbTextureWriter.BuildMaterialTextures(scene, bindings ?? [], flatNormalPath);
+
+    /// <summary>Writes the mesh files and, when given, the textures; everything was converted before the first write.</summary>
+    private static void WriteBundle(string outDir, IEnumerable<KeyValuePair<string, byte[]>> files, GlbTextureSet? textures)
     {
-        GlbTextureWriteResult r = GlbTextureWriter.WriteMaterialTextures(outDir, scene, bindings ?? [], flatNormalPath);
-        foreach (string path in r.Missing)
+        // Resolve every path first so a bad --art-base/--name fails before anything is written.
+        var writes = files.Select(f => (Full: ResolveVirtualPath(outDir, f.Key), f.Value)).ToList();
+        foreach (var (vp, dds) in textures?.Files ?? [])
+        {
+            writes.Add((ResolveVirtualPath(outDir, vp), dds.DdsBytes));
+            writes.Add((ResolveVirtualPath(outDir, vp + ".header"), dds.HeaderBytes));
+        }
+
+        foreach (var (full, data) in writes)
+        {
+            WriteFile(full, data);
+        }
+
+        if (textures is null)
+        {
+            return;
+        }
+
+        foreach (string path in textures.Missing)
         {
             Console.Error.WriteLine($"WARNING: no embedded image for '{path}' (named by a .mat); not written.");
         }
 
-        Console.WriteLine($"Textures: {r.Written.Count} .dds written, {r.Missing.Count} missing.");
+        Console.WriteLine($"Textures: {textures.Files.Count} .dds written, {textures.Missing.Count} missing.");
     }
 
     public static (byte[] Data, string FileExtension) ResolveGlbMaterialImage(
@@ -1126,14 +1131,7 @@ public static class Program
         if ((uint)imgIdx < (uint)scene.Images.Count && scene.Images[imgIdx].Data.Length > 0)
         {
             GlbImage emb = scene.Images[imgIdx];
-            string ext = emb.MimeType.ToLowerInvariant() switch
-            {
-                "image/png" => ".png",
-                "image/jpeg" or "image/jpg" => ".jpeg",
-                "image/webp" => ".webp",
-                _ => fallbackExtension,
-            };
-            return (emb.Data, ext);
+            return (emb.Data, GlbTextureWriter.GlbImageExtension(emb.MimeType, fallbackExtension));
         }
 
         if (fallbackZipBytes is { Length: > 0 })
@@ -1152,12 +1150,23 @@ public static class Program
         return ms.ToArray();
     }
 
-    private static string ResolveVirtualPath(string rootDir, string virtualPath) =>
-        Path.Combine(rootDir, virtualPath.Replace('/', Path.DirectorySeparatorChar));
-
-    private static void WriteVirtualFile(string rootDir, string virtualPath, byte[] data)
+    private static string ResolveVirtualPath(string rootDir, string virtualPath)
     {
-        string full = ResolveVirtualPath(rootDir, virtualPath);
+        string root = Path.GetFullPath(rootDir);
+        string full = Path.GetFullPath(Path.Combine(root, virtualPath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!full.StartsWith(Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}'.");
+        }
+
+        return full;
+    }
+
+    private static void WriteVirtualFile(string rootDir, string virtualPath, byte[] data) =>
+        WriteFile(ResolveVirtualPath(rootDir, virtualPath), data);
+
+    private static void WriteFile(string full, byte[] data)
+    {
         string? dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir))
         {

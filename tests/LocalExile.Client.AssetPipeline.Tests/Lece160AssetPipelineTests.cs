@@ -849,23 +849,178 @@ public sealed class Lece160AssetPipelineTests
         }
     }
 
+    private static PoeMaterialTextureBinding Binding(
+        string matPath, string albedo, string normal, int? baseColor = null, int? normalImage = null, string? mr = null, int? mrImage = null) =>
+        new(matPath, albedo, normal, mr, null, null,
+            BaseColorImageIndex: baseColor, NormalImageIndex: normalImage, MetallicRoughnessImageIndex: mrImage, OcclusionImageIndex: null,
+            EmissiveImageIndex: null, "OPAQUE", 0.5f, 1f, 1f, 1f, 1f, Vector3.Zero);
+
     [Fact]
     public void GlbTextureWriter_ImageLessMaterial_GetsFlatNormalAndReportsMissingAlbedo()
     {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding binding = Binding("Art/m/plain.mat", "Art/m/plain_dxt1.dds", "Art/m/flat-normal.dds");
+
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [binding, binding], "Art/m/flat-normal.dds");
+
+        Assert.Equal(["Art/m/flat-normal.dds"], r.Files.Select(f => f.Key));
+        Assert.Equal(["Art/m/plain_dxt1.dds"], r.Missing);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(99)]
+    public void GlbTextureWriter_OutOfRangeImageIndex_IsMissingNotAnError(int index)
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(
+            scene, [Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", baseColor: index)], "Art/m/flat-normal.dds");
+
+        Assert.Equal(["Art/m/a_dxt1.dds"], r.Missing);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_SecondMaterialWithSameMatPath_IsSkipped()
+    {
+        // Two GLB materials that sanitize to one name share one .mat (first wins); the second's textures are named by no .mat.
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding first = Binding("Art/m/body.mat", "Art/m/body_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0);
+        PoeMaterialTextureBinding second = Binding("Art/m/body.mat", "Art/m/body_rgba.dds", "Art/m/body_normal.dds", baseColor: 0, normalImage: 1, mr: "Art/m/body_mr.dds", mrImage: 2);
+
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [first, second], "Art/m/flat-normal.dds");
+
+        Assert.Equal(["Art/m/body_dxt1.dds", "Art/m/flat-normal.dds"], r.Files.Select(f => f.Key));
+        Assert.Empty(r.Missing);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_BindingWithImagesOnFlatNormalPath_Throws()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", normalImage: 1);
+
+        Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds"));
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_MaterialNamedFlat_KeepsItsOwnNormal()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("Flat", null, null));
+        PoeFmtAssetBundle bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions
+        {
+            ArtBasePath = "Art/Models/Mods/relic",
+            ModelBaseName = "relic",
+        });
+        PoeMaterialTextureBinding b = Assert.Single(bundle.MaterialBindings!);
+        Assert.NotEqual(bundle.FlatNormalTexturePath, b.NormalPath, StringComparer.OrdinalIgnoreCase);
+
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, bundle.MaterialBindings!, bundle.FlatNormalTexturePath);
+        Assert.Contains(r.Files, f => f.Key == b.NormalPath);
+        Assert.DoesNotContain(r.Files, f => f.Key == bundle.FlatNormalTexturePath);
+    }
+
+    public static TheoryData<int, string?, byte[]?, string> BadImageCases()
+    {
+        byte[] wide = PureImageCodec.EncodePng(RgbaImage.CreateSolid(GlbTextureWriter.MaxImageDimension, 1, 1, 2, 3, 255));
+        byte[] huge = PureImageCodec.EncodePng(RgbaImage.CreateSolid(GlbTextureWriter.MaxImageDimension + 1, 1, 1, 2, 3, 255));
+        return new TheoryData<int, string?, byte[]?, string>
+        {
+            { 4, null, [0x00, 0x01, 0x02, 0x03], "could not be decoded" }, // garbage emissive, after the albedo converted
+            { 0, "image/ktx2", [0x4B, 0x54, 0x58, 0x20], "could not be decoded" }, // unknown MIME, not an image the decoder reads
+            { 0, null, huge, "too large" },
+            { 1, null, wide, "different sizes" }, // normal Nx1 + occlusion 1xN (set below)
+        };
+    }
+
+    [Theory]
+    [MemberData(nameof(BadImageCases))]
+    public void ConvertGlbFmt_TexturesFlag_BadImage_FailsAndWritesNothing(int slot, string? mime, byte[]? data, string message)
+    {
         string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
         try
         {
-            GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
-            var binding = new PoeMaterialTextureBinding(
-                "Art/m/plain.mat", "Art/m/plain_dxt1.dds", "Art/m/flat_normal.dds", null, null, null,
-                BaseColorImageIndex: null, NormalImageIndex: null, MetallicRoughnessImageIndex: null, OcclusionImageIndex: null,
-                EmissiveImageIndex: null, "OPAQUE", 0.5f, 1f, 1f, 1f, 1f, Vector3.Zero);
+            var images = new byte[]?[5];
+            var mimes = new string?[5];
+            images[slot] = data;
+            mimes[slot] = mime;
+            if (message == "different sizes")
+            {
+                images[3] = PureImageCodec.EncodePng(RgbaImage.CreateSolid(1, GlbTextureWriter.MaxImageDimension, 1, 2, 3, 255));
+            }
 
-            GlbTextureWriteResult r = GlbTextureWriter.WriteMaterialTextures(tempDir, scene, [binding, binding], "Art/m/flat_normal.dds");
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb("pbr_mat", images, mimes));
+            string outDir = Path.Combine(tempDir, "out");
+            var err = new StringWriter();
+            Console.SetError(err);
 
-            Assert.Equal(["Art/m/flat_normal.dds"], r.Written);
-            Assert.Equal(["Art/m/plain_dxt1.dds"], r.Missing);
-            Assert.True(File.Exists(Path.Combine(tempDir, "Art", "m", "flat_normal.dds.header")));
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+
+            Assert.Contains(message, err.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any(), "nothing may be written on failure");
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_ArtBaseOutsideOut_FailsAndWritesNothing()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb());
+            string outDir = Path.Combine(tempDir, "out");
+
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--art-base", "../escape", "--textures"]));
+
+            Assert.False(Directory.Exists(Path.Combine(tempDir, "escape")));
+            Assert.False(Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConvertGlbSmd_TexturesFlag_WritesTheFlatNormalForAnImageLessMaterial()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            byte[] glb = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false);
+            string glbPath = Path.Combine(tempDir, "rig.glb");
+            File.WriteAllBytes(glbPath, glb);
+            string outDir = Path.Combine(tempDir, "out");
+
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--textures"]));
+
+            PoeSmdAssetBundle bundle = GlbToSmdConverter.Convert(GlbParser.Parse(glb), new PoeSmdMeshOptions
+            {
+                ArtBasePath = "Art/Models/Mods/rig",
+                MetadataBasePath = "Metadata/Models/Mods/rig",
+                ModelBaseName = "rig",
+                ObjectBaseName = "rig",
+            });
+            string flat = Path.Combine(outDir, bundle.FlatNormalTexturePath.Replace('/', Path.DirectorySeparatorChar));
+            Assert.Equal(28u, DdsTextureConverter.Validate(File.ReadAllBytes(flat), File.ReadAllBytes(flat + ".header")).DxgiFormat);
+            Assert.Single(Directory.GetFiles(outDir, "*.dds", SearchOption.AllDirectories));
         }
         finally
         {
@@ -1345,10 +1500,16 @@ public sealed class Lece160AssetPipelineTests
         return ms.ToArray();
     }
 
-    private static byte[] BuildSyntheticPbrGlb()
+    private static byte[] BuildSyntheticPbrGlb() => BuildSyntheticPbrGlb("pbr_mat", null, null);
+
+    /// <param name="images">Per image slot (0 base colour, 1 normal, 2 MR, 3 occlusion, 4 emissive): bytes, or null for a 2x2 PNG.</param>
+    /// <param name="mimes">Per image slot MIME type, or null for image/png.</param>
+    private static byte[] BuildSyntheticPbrGlb(string materialName, byte[]?[]? images, string?[]? mimes)
     {
         // Minimal 1-triangle GLB with 5 embedded PNG images + full PBR material (normal, metallicRoughness, occlusion, emissive, MASK alphaCutoff)
-        byte[] tinyPng = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 128, 128, 255, 255));
+        byte[] defaultPng = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 128, 128, 255, 255));
+        byte[][] img = [.. Enumerable.Range(0, 5).Select(i => images?[i] ?? defaultPng)];
+        string[] mime = [.. Enumerable.Range(0, 5).Select(i => mimes?[i] ?? "image/png")];
         using var binMs = new MemoryStream();
         // Positions (3 vec3 = 36 bytes) at 0
         float[] pos = [0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f];
@@ -1360,7 +1521,7 @@ public sealed class Lece160AssetPipelineTests
         for (int i = 0; i < 5; i++)
         {
             imgOffsets[i] = (int)binMs.Position;
-            binMs.Write(tinyPng);
+            binMs.Write(img[i]);
             while ((binMs.Position & 3) != 0) binMs.WriteByte(0);
         }
 
@@ -1373,29 +1534,29 @@ public sealed class Lece160AssetPipelineTests
           "bufferViews": [
             { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
             { "buffer": 0, "byteOffset": 36, "byteLength": 6 },
-            { "buffer": 0, "byteOffset": {{imgOffsets[0]}}, "byteLength": {{tinyPng.Length}} },
-            { "buffer": 0, "byteOffset": {{imgOffsets[1]}}, "byteLength": {{tinyPng.Length}} },
-            { "buffer": 0, "byteOffset": {{imgOffsets[2]}}, "byteLength": {{tinyPng.Length}} },
-            { "buffer": 0, "byteOffset": {{imgOffsets[3]}}, "byteLength": {{tinyPng.Length}} },
-            { "buffer": 0, "byteOffset": {{imgOffsets[4]}}, "byteLength": {{tinyPng.Length}} }
+            { "buffer": 0, "byteOffset": {{imgOffsets[0]}}, "byteLength": {{img[0].Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[1]}}, "byteLength": {{img[1].Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[2]}}, "byteLength": {{img[2].Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[3]}}, "byteLength": {{img[3].Length}} },
+            { "buffer": 0, "byteOffset": {{imgOffsets[4]}}, "byteLength": {{img[4].Length}} }
           ],
           "accessors": [
             { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
             { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }
           ],
           "images": [
-            { "bufferView": 2, "mimeType": "image/png" },
-            { "bufferView": 3, "mimeType": "image/png" },
-            { "bufferView": 4, "mimeType": "image/png" },
-            { "buffer": 0, "bufferView": 5, "mimeType": "image/png" },
-            { "bufferView": 6, "mimeType": "image/png" }
+            { "bufferView": 2, "mimeType": "{{mime[0]}}" },
+            { "bufferView": 3, "mimeType": "{{mime[1]}}" },
+            { "bufferView": 4, "mimeType": "{{mime[2]}}" },
+            { "buffer": 0, "bufferView": 5, "mimeType": "{{mime[3]}}" },
+            { "bufferView": 6, "mimeType": "{{mime[4]}}" }
           ],
           "textures": [
             { "source": 0 }, { "source": 1 }, { "source": 2 }, { "source": 3 }, { "source": 4 }
           ],
           "materials": [
             {
-              "name": "pbr_mat",
+              "name": "{{materialName}}",
               "alphaMode": "MASK",
               "alphaCutoff": 0.35,
               "pbrMetallicRoughness": {
