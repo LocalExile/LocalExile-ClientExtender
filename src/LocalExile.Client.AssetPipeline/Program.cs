@@ -563,6 +563,9 @@ public static class Program
         {
             throw new ArgumentException("--bind-ast-path and --bind-amd-path need --bind-to.");
         }
+        Dictionary<string, GlbClipSettings> clipSettings = opts.TryGetValue("--clips", out string? clipsPath)
+            ? GlbClipSettingsJson.Parse(File.ReadAllText(clipsPath))
+            : [];
 
         GlbScene scene = GlbParser.ParseFile(input);
         PoeSmdAssetBundle bundle = GlbToSmdConverter.Convert(scene, new PoeSmdMeshOptions
@@ -578,6 +581,7 @@ public static class Program
             BindSkeleton = bindTo,
             BindAstPath = bindAst,
             BindAmdPath = bindAmd,
+            ClipSettings = clipSettings,
         });
 
         foreach (var (vp, data) in bundle.Files)
@@ -1117,7 +1121,7 @@ public static class Program
         Console.WriteLine("  merge-dat-patches  --client <PoE Client or Dat dir> --patches <dir-or-files> --out <outDir> [--schema <schema.min.json>]");
         Console.WriteLine("  convert-glb        --in <model.glb> --out <outDir>");
         Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao]");
-        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao] [--bind-to <stock.ast> --bind-ast-path <Art/...ast> [--bind-amd-path <Art/...amd>]]");
+        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao] [--clips <clips.json> | --bind-to <stock.ast> --bind-ast-path <Art/...ast> [--bind-amd-path <Art/...amd>]]");
         Console.WriteLine("  export-glb         --in <file.fmt|file.smd|file.sm> --out <file.glb> [--ast <rig.ast>] [--sm <file.sm>] [--root <folder containing Art>] [--lod <n>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  copy-clip          --ast <rig.ast> --amd <rig.amd> --from <clip> --name <new clip> --contact <fraction> --out <outDir> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");

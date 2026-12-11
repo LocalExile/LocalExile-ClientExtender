@@ -11,7 +11,30 @@ public sealed record GlbToAstOptions
     public Vector3 GltfCenterOffset { get; init; } = Vector3.Zero;
     public string FallbackRootBoneName { get; init; } = "root";
     public string FallbackClipName { get; init; } = "idle";
+
+    /// <summary>
+    /// Per-clip playback and <c>.amd</c> events, keyed by the glTF animation name (ordinal). A key that names no
+    /// animation of the scene is an error, so a typo cannot drop a setting silently, and so is a key that names two
+    /// animations (rename one in the modelling tool). Clips without an entry use <see cref="DefaultPlayback"/> and get
+    /// no events.
+    /// </summary>
+    public IReadOnlyDictionary<string, GlbClipSettings> ClipSettings { get; init; } = new Dictionary<string, GlbClipSettings>();
 }
+
+/// <summary>Settings for one glTF animation clip.</summary>
+/// <param name="Playback"><c>(byte)'o'</c> plays once (attacks, deaths), <c>(byte)'l'</c> loops; <see langword="null"/> keeps the default.</param>
+/// <param name="Events">Timed <c>.amd</c> events, written in this order.</param>
+public sealed record GlbClipSettings(byte? Playback = null, IReadOnlyList<GlbClipEvent>? Events = null);
+
+/// <summary>One timed event of a glTF animation clip, for <see cref="GlbClipSettings"/>.</summary>
+/// <param name="Name">The event name, for example <c>contact</c>.</param>
+/// <param name="Ms">Milliseconds from the clip start, within the clip.</param>
+/// <param name="Position">
+/// A point in the glTF file's coordinates, converted like the mesh (centre offset, scale, axes), so a point picked on
+/// the model in Blender lands on the same spot of the converted model. <see langword="null"/> writes <c>0 0 0</c>, as
+/// stock events without a place (<c>remove_collidability</c>) hold.
+/// </param>
+public sealed record GlbClipEvent(string Name, int Ms, Vector3? Position = null);
 
 public sealed record GlbAstConversionResult(
     AstSkeleton Skeleton,
@@ -76,9 +99,29 @@ public static class GlbToAstConverter
         IReadOnlyList<GlbSkin> skins = scene.Skins ?? [];
         IReadOnlyList<GlbAnimationClip> glbAnims = scene.Animations ?? [];
         byte fps = Math.Max((byte)1, options.DefaultFps);
+        IReadOnlyDictionary<string, GlbClipSettings> clipSettings = options.ClipSettings ?? new Dictionary<string, GlbClipSettings>();
+        foreach (string key in clipSettings.Keys)
+        {
+            int matches = glbAnims.Count(a => string.Equals(a.Name, key, StringComparison.Ordinal));
+            if (matches == 0)
+            {
+                string known = glbAnims.Count == 0 ? "none" : string.Join(", ", glbAnims.Select(a => $"'{a.Name}'"));
+                throw new ArgumentException($"Clip settings name '{key}', which is not an animation of the glTF scene (animations: {known}).", nameof(options));
+            }
+
+            if (matches > 1)
+            {
+                throw new ArgumentException($"Clip settings name '{key}', but the glTF scene has {matches} animations with that name; rename them so each is unique.", nameof(options));
+            }
+        }
 
         if (skins.Count == 0 || (uint)options.SkinIndex >= (uint)skins.Count || skins[options.SkinIndex].JointNodeIndices.Count == 0)
         {
+            if (clipSettings.Count > 0)
+            {
+                throw new ArgumentException("Clip settings were given, but the glTF scene has no usable skin, so its animations are not converted.", nameof(options));
+            }
+
             AstBone rootBone = new(options.FallbackRootBoneName, ParentIndex: -1, Matrix4x4.Identity);
             AstAnimationClip idleClip = BuildBindPoseClip(options.FallbackClipName, fps, options.DefaultPlayback, [rootBone]);
             AstSkeleton fallbackSkel = new(PoeAstWriter.AstVersion, [rootBone], [idleClip]);
@@ -262,7 +305,28 @@ public static class GlbToAstConverter
                 tracks.Add(new AstBoneTrack(b, scaleKeys, rotKeys, transKeys));
             }
 
-            astClips.Add(new AstAnimationClip(clipName, fps, options.DefaultPlayback, tracks, duration));
+            clipSettings.TryGetValue(glbClip.Name, out GlbClipSettings? settings);
+            if (settings?.Playback is { } p && p is not ((byte)'o' or (byte)'l'))
+            {
+                throw new ArgumentException($"Clip '{glbClip.Name}': playback must be (byte)'o' (once) or (byte)'l' (loop), got {p}.", nameof(options));
+            }
+
+            byte playback = settings?.Playback ?? options.DefaultPlayback;
+            var events = new List<AmdClipEvent>();
+            foreach (GlbClipEvent? e in settings?.Events ?? [])
+            {
+                if (e is null)
+                {
+                    throw new ArgumentException($"Clip '{glbClip.Name}': an event is null.", nameof(options));
+                }
+
+                Vector3 poePosition = e.Position is { } gltfPosition
+                    ? GlbToPoeMeshConverter.GltfToPoeAxes((gltfPosition - options.GltfCenterOffset) * options.Scale)
+                    : Vector3.Zero;
+                events.Add(new AmdClipEvent(e.Name, e.Ms, poePosition));
+            }
+
+            astClips.Add(new AstAnimationClip(clipName, fps, playback, tracks, duration) { Events = events });
         }
 
         if (astClips.Count == 0)
