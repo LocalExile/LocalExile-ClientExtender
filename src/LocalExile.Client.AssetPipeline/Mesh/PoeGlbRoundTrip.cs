@@ -79,9 +79,9 @@ public static class PoeGlbRoundTrip
 
             byte[] data = File.ReadAllBytes(file);
             int supportedVersion = isSmd ? 3 : PoeFmtWriter.FmtVersion;
-            if (data.Length == 0 || data[0] != supportedVersion)
+            if (data.Length == 0 || (data[0] != supportedVersion && !(isSmd && data[0] == 1)))
             {
-                return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only v{supportedVersion}).");
+                return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only {(isSmd ? "v1 and v3" : $"v{supportedVersion}")}).");
             }
 
             string? ast = isSmd ? FindSiblingRigAst(file) : null;
@@ -254,7 +254,7 @@ public static class PoeGlbRoundTrip
         return (PoeGlbMeshInput.FromSmd(PoeSmdWriter.Read(smdBytes), smd.MaterialPaths), PoeAstWriter.Read(astBytes), smdBytes, astBytes, scene);
     }
 
-    private static void CompareMesh(
+    internal static void CompareMesh(
         PoeGlbMeshInput a,
         AstSkeleton? aSkel,
         PoeGlbMeshInput b,
@@ -274,19 +274,19 @@ public static class PoeGlbRoundTrip
         }
 
         int materialLosses = 0, renamedShapes = 0;
+        // The importer renames shapes (and numbers names that stock v1 files repeat); only its exact rename is accepted.
+        var importerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int s = 0; s < aShapes.Count; s++)
         {
             PoeGlbShape sa = aShapes[s], sb = b.Shapes[s];
-            if (sa.Name != sb.Name)
+            string importerName = ImporterShapeName(sa.Name, s, importerNames);
+            if (sb.Name != importerName)
             {
-                if (ShapeNameKey(sa.Name) == ShapeNameKey(sb.Name))
-                {
-                    renamedShapes++;
-                }
-                else
-                {
-                    problems.Add($"shape {s} name '{sa.Name}' -> '{sb.Name}'");
-                }
+                problems.Add($"shape {s} name '{sa.Name}' -> '{sb.Name}' (the importer writes '{importerName}')");
+            }
+            else if (sa.Name != sb.Name)
+            {
+                renamedShapes++;
             }
 
             if (sa.MaterialPath is not null && !string.Equals(sa.MaterialPath, sb.MaterialPath, StringComparison.OrdinalIgnoreCase))
@@ -316,7 +316,7 @@ public static class PoeGlbRoundTrip
 
         if (renamedShapes > 0)
         {
-            warnings.Add($"{renamedShapes} shape name(s) come back lower-cased/sanitised by the importer");
+            warnings.Add($"{renamedShapes} shape name(s) come back lower-cased/sanitised by the importer (repeated names also numbered)");
         }
 
         if (materialLosses > 0)
@@ -325,11 +325,15 @@ public static class PoeGlbRoundTrip
         }
     }
 
-    /// <summary>The importers lower-case shape names, drop non-alphanumerics and add a "Shape" suffix; compare what survives.</summary>
-    private static string ShapeNameKey(string name)
+    /// <summary>
+    /// The shape name the importer writes for <paramref name="name"/>: export-glb drops the "Shape" suffix, the
+    /// importer sanitises the rest (lower case, letters, digits and '_'), adds "Shape" back and numbers a name it has
+    /// already used (<see cref="PoeMeshHelpers.MakeUniqueShapeName"/>). <paramref name="used"/> carries the names so far.
+    /// </summary>
+    internal static string ImporterShapeName(string name, int index, HashSet<string> used)
     {
-        string key = new(name.Where(char.IsAsciiLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
-        return key.EndsWith("shape", StringComparison.Ordinal) ? key[..^5] : key;
+        string matName = name.EndsWith("Shape", StringComparison.OrdinalIgnoreCase) && name.Length > 5 ? name[..^5] : name;
+        return PoeMeshHelpers.MakeUniqueShapeName(PoeMeshHelpers.SanitizeIdentifier(matName, $"shape{index}") + "Shape", used);
     }
 
     private static Dictionary<string, float> Influences(PoeGlbMeshInput m, int v, AstSkeleton skel)

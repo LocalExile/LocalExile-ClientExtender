@@ -93,6 +93,8 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     re-import with convert-glb-smd/-fmt WITHOUT --span or --center. Not carried back by the converters today: material paths (glTF extras poe_material; write the .sm/.mat by
 #     hand), clip fps/playback (extras poe_fps/poe_playback; convert-glb-smd uses --fps), shape names lose their "Shape"
 #     suffix in glTF (re-import adds it back), tangents, other LODs, .ast lights, bone flags, and second clip names.
+#     Both .smd versions the stock files use are read: v3 and the older v1 (many stock monsters, one LOD); v2 is not.
+#     convert-glb-smd always writes v3.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   export-glb --in extracted/Art/Models/Pet/Cat/GreyCat.sm --ast extracted/Art/Models/Pet/Cat/Rig.ast \
   --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs --out cat.glb
@@ -101,10 +103,10 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     through export-glb and back through convert-glb-smd/-fmt and is compared corner by corner: positions (relative
 #     1e-5), UVs (1e-5), normals, weights by bone name, bind matrices, the glTF rest pose (node chain x inverse bind = I),
 #     clip key times/translations/scales and rotation keys as an angle (0.05 deg), shape names. Known losses (material
-#     paths, clip playback mode, per-clip fps when clips differ, lower-cased shape names) are printed as warnings, not
-#     failures. An .smd uses the .sm next to it that names it (as in export-glb), so its textures go through the importers too;
-#     when no single .sm is found (none, several, or unreadable) or a material has no readable texture, that is printed as
-#     a warning. An .smd with no rig.ast next to it is checked as a mesh only (warning). Unsupported versions and
+#     paths, clip playback mode, per-clip fps when clips differ, lower-cased shape names and numbered repeats of a
+#     shape name in some v1 files) produce warnings. A bare .smd uses a unique sibling .sm that names it, as in export-glb.
+#     Missing or ambiguous material sources and unreadable textures produce warnings, as does a mesh-only check when
+#     there is no sibling rig.ast. Unsupported versions (.smd v2) and
 #     light animation tracks are SKIP; rigs whose tracks need an Oodle decoder are SKIP with their own count when
 #     --ooz is not given (the ooz worker folder needs its node_modules installed). Exit 1 on any FAIL or when nothing
 #     passed. The same check runs in the test suite when LECE_STOCK_CORPUS points at such a folder; the test has no --ooz, so it prints how many rigs it could not check.

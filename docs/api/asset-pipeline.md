@@ -3104,9 +3104,9 @@ public static class PoeSmdWriter
 |---|---|
 | `public static (byte W0, byte W1, byte W2, byte W3) NormalizeWeights(float w0, float w1, float w2, float w3)` | Quantizes 4 floating-point bone weights to normalized `byte` weights summing to exactly 255 using largest-remainder rounding. Falls back to `(255, 0, 0, 0)` if all weights are zero or negative. |
 | `public static (byte[] SmdBytes, byte[] HeaderBytes) Write(IReadOnlyList<PoeVertex> vertices, IReadOnlyList<uint> indices, IReadOnlyList<PoeShapeRange> shapes, PoeBounds? bounds = null)` | — |
-| `public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 3 `DOLm` `.smd` skinned meshes (supports lver 2/3/4, multi-LOD, flags `0x3C`/`0x23C` and extended vertex attributes, and 4-bone weights). Returns the geometry of level `lod` (0 = full detail); `LodCount` reports how many levels the file has. |
-| `public static SmdValidationInfo Inspect(ReadOnlySpan<byte> smdBytes)` | Inspects any PoE 3.29.3d `.smd` file (v3 `DOLm` as well as legacy v1/v2 headers). |
-| `public static SmdValidationInfo Validate(ReadOnlySpan<byte> smdBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and verifies a `.smd` + `.smd.header` pair. |
+| `public static PoeSmdMesh Read(ReadOnlySpan<byte> smdBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 3 `DOLm` `.smd` skinned meshes (supports lver 2/3/4, multi-LOD, flags `0x3C`/`0x23C` and extended vertex attributes, and 4-bone weights), and for the older version 1 files many stock monsters still use (one level, 32-byte vertices laid out like flags `0x3C`; `LodVersion` is 0 for them). Version 2 is not read. Returns the geometry of level `lod` (0 = full detail); `LodCount` reports how many levels the file has. |
+| `public static SmdValidationInfo Inspect(ReadOnlySpan<byte> smdBytes)` | Inspects any PoE 3.29.3d `.smd` file: v3 `DOLm` and v1 files are read in full, v2 reports its header only. |
+| `public static SmdValidationInfo Validate(ReadOnlySpan<byte> smdBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and verifies a v3 `.smd` + `.smd.header` pair. |
 
 ---
 
