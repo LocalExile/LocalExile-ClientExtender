@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `127`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `131`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -66,6 +66,7 @@
 | [`ImageContainerFormat`](#imagecontainerformat) | `enum` | `LocalExile.Client.AssetPipeline.Dds` | Supported image container formats decoded natively by `PureImageCodec` without external CLI dependencies. |
 | [`PureImageCodec`](#pureimagecodec) | `class` | `LocalExile.Client.AssetPipeline.Dds` | Pure-C# image decoder and PNG encoder supporting PNG (RFC 2083 incl. Adam7 & all color/bit-depth modes), BMP (8/16/24/32-bit, BI_RGB & BI_BITFIELDS), TGA (uncompressed & RLE, 8/15/16/24/32-bit), and DDS (legacy & DX10: RGBA8, BGRA8, BC1/DXT1, BC2/DXT3, BC3/DXT5, BC4, BC5, and full 8-mode BC7). |
 | [`RgbaImage`](#rgbaimage) | `class` | `LocalExile.Client.AssetPipeline.Dds` | Row-major RGBA8 image (straight alpha, top-left origin). |
+| [`GlbClipSettingsJson`](#glbclipsettingsjson) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads the `--clips` file of `convert-glb-smd`: an object keyed by glTF animation name, for example `{"attack": {"playback": "once", "events": [{"name": "contact", "ms": 420, "position": [0, 1, 0.5]}]}}`. `playback` is `once` or `loop` (optional); each event needs `name` and `ms`, and `position` (glTF coordinates) is optional: without it the event holds `0 0 0` in the `.amd`, as stock events without a place do. Unknown properties are errors. |
 | [`GlbMaterial`](#glbmaterial) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbImage`](#glbimage) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbSkinInfluence`](#glbskininfluence) | `record struct` | `LocalExile.Client.AssetPipeline.Mesh` | — |
@@ -77,6 +78,8 @@
 | [`GlbScene`](#glbscene) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbParser`](#glbparser) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Pure-C# glTF 2.0 binary (`.glb`) parser supporting JSON + BIN chunks, hierarchical node transforms (both `matrix` and `translation`/`rotation`/`scale`), meshes, materials, embedded images, skeletal `skins` (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`), and keyframe `animations`. |
 | [`GlbToAstOptions`](#glbtoastoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`GlbClipSettings`](#glbclipsettings) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Settings for one glTF animation clip. |
+| [`GlbClipEvent`](#glbclipevent) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One timed event of a glTF animation clip, for `GlbClipSettings`. |
 | [`GlbAstConversionResult`](#glbastconversionresult) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbToAstConverter`](#glbtoastconverter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Converts glTF 2.0 `skins`, node hierarchies, and `animations` into a Path of Exile 3.29.3d multi-bone hierarchical `.ast` v7 skeleton + BOM-less UTF-16LE CRLF `.amd` metadata file. |
 | [`PoeFmtMeshOptions`](#poefmtmeshoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
@@ -98,6 +101,7 @@
 | [`AstQuatKeyframe`](#astquatkeyframe) | `record struct` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`AstBoneTrack`](#astbonetrack) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`AstAnimationClip`](#astanimationclip) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
+| [`AmdClipEvent`](#amdclipevent) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One timed event of an `.amd` clip, written the way stock files hold it: the quoted name, the time in milliseconds from the clip start, and a position `x y z` in the rig's space (stock `contact` events hold the hit point; events without a place, such as `remove_collidability`, hold `0 0 0`). The layout (event count, then per event the name, time and position, before the remaining per-clip fields) is the one stock `version 5` files use, for example `Art/Particles/monster_particles/league_deepwater/octopusparasite/mb/lightning_vomit/rig.amd`. Events are written in the order given; stock files do not always sort them by time. |
 | [`AstSkeleton`](#astskeleton) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`PoeAstWriter`](#poeastwriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads, writes, inspects, and validates Path of Exile 3.29.3d `.ast` skeletons (multi-bone hierarchical v7 uncompressed inline bone tracks — verified directly in `Game.exe` `0x142bf8090`, `0x142bf7a70`, `0x142bf7350` to bypass Oodle compression — plus stock v8..v12 binary reader/inspector) and matching BOM-less UTF-16LE CRLF `.amd` version 5 animation metadata files. |
 | [`PoeFmtVertex`](#poefmtvertex) | `record struct` | `LocalExile.Client.AssetPipeline.Mesh` | — |
@@ -1762,6 +1766,24 @@ public sealed class RgbaImage
 
 ## Namespace `LocalExile.Client.AssetPipeline.Mesh`
 
+### `GlbClipSettingsJson`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbClipSettingsJson.cs`
+
+Reads the `--clips` file of `convert-glb-smd`: an object keyed by glTF animation name, for example `{"attack": {"playback": "once", "events": [{"name": "contact", "ms": 420, "position": [0, 1, 0.5]}]}}`. `playback` is `once` or `loop` (optional); each event needs `name` and `ms`, and `position` (glTF coordinates) is optional: without it the event holds `0 0 0` in the `.amd`, as stock events without a place do. Unknown properties are errors.
+
+```csharp
+public static class GlbClipSettingsJson
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static Dictionary<string, GlbClipSettings> Parse(string json)` | — |
+
+---
+
 ### `GlbMaterial`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbParser.cs`
@@ -2003,6 +2025,46 @@ public sealed record GlbToAstOptions
 | `public Vector3 GltfCenterOffset { get; init; }` | — |
 | `public string FallbackRootBoneName { get; init; }` | — |
 | `public string FallbackClipName { get; init; }` | — |
+| `public IReadOnlyDictionary<string, GlbClipSettings> ClipSettings { get; init; }` | Per-clip playback and `.amd` events, keyed by the glTF animation name (ordinal). A key that names no animation of the scene is an error, so a typo cannot drop a setting silently, and so is a key that names two animations (rename one in the modelling tool). Clips without an entry use `DefaultPlayback` and get no events. |
+
+---
+
+### `GlbClipSettings`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToAstConverter.cs`
+
+Settings for one glTF animation clip.
+
+```csharp
+public sealed record GlbClipSettings(byte? Playback = null, IReadOnlyList<GlbClipEvent>? Events = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte? Playback = null` | `(byte)'o'` plays once (attacks, deaths), `(byte)'l'` loops; `null` keeps the default. |
+| `IReadOnlyList<GlbClipEvent>? Events = null` | Timed `.amd` events, written in this order. |
+
+---
+
+### `GlbClipEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbToAstConverter.cs`
+
+One timed event of a glTF animation clip, for `GlbClipSettings`.
+
+```csharp
+public sealed record GlbClipEvent(string Name, int Ms, Vector3? Position = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | The event name, for example `contact`. |
+| `int Ms` | Milliseconds from the clip start, within the clip. |
+| `Vector3? Position = null` | A point in the glTF file's coordinates, converted like the mesh (centre offset, scale, axes), so a point picked on the model in Blender lands on the same spot of the converted model. `null` writes `0 0 0`, as stock events without a place (`remove_collidability`) hold. |
 
 ---
 
@@ -2305,6 +2367,7 @@ public sealed record PoeSmdMeshOptions
 | `public int SkinIndex { get; init; }` | — |
 | `public byte AnimationFps { get; init; }` | — |
 | `public byte DefaultPlayback { get; init; }` | — |
+| `public IReadOnlyDictionary<string, GlbClipSettings> ClipSettings { get; init; }` | Per-clip playback and `.amd` events; see `ClipSettings`. |
 | `public float? TargetLongestHorizontalSpan { get; init; }` | Optional target longest horizontal span in PoE world units. When `null`, preserves glTF units. |
 | `public bool CenterBase { get; init; }` | — |
 | `public bool EmitAoWrapper { get; init; }` | — |
@@ -2500,6 +2563,32 @@ public sealed record AstAnimationClip(string Name, byte Fps, byte Playback, IRea
 | `IReadOnlyList<AstBoneTrack> Tracks` | — |
 | `float? DurationSeconds = null` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<AmdClipEvent> Events { get; init; }` | The clip's timed `.amd` events (for example `contact`), written by `PoeAstWriter.BuildAmd(IReadOnlyList<AstAnimationClip>)`. |
+
+---
+
+### `AmdClipEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/PoeAstWriter.cs`
+
+One timed event of an `.amd` clip, written the way stock files hold it: the quoted name, the time in milliseconds from the clip start, and a position `x y z` in the rig's space (stock `contact` events hold the hit point; events without a place, such as `remove_collidability`, hold `0 0 0`). The layout (event count, then per event the name, time and position, before the remaining per-clip fields) is the one stock `version 5` files use, for example `Art/Particles/monster_particles/league_deepwater/octopusparasite/mb/lightning_vomit/rig.amd`. Events are written in the order given; stock files do not always sort them by time.
+
+```csharp
+public sealed record AmdClipEvent(string Name, int Ms, Vector3 Position)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `int Ms` | — |
+| `Vector3 Position` | — |
+
 ---
 
 ### `AstSkeleton`
@@ -2560,6 +2649,7 @@ public static class PoeAstWriter
 | `public static AstSkeleton Read(ReadOnlySpan<byte> astBytes, Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null, bool skipTracks = false)` | Full binary reader for PoE 3.29.3d `.ast` skeletons. Supports v7 (inline uncompressed tracks, exact round-trip) as well as stock v8..v12 (extended bone flags, Oodle-bundled animation track blobs decompressed via Kraken or an optional custom decompressor). When v8+ tracks exist but cannot be decoded (e.g. Leviathan chunks without `oodleDecompressor`), throws `InvalidDataException` instead of returning clips without tracks. Pass `skipTracks` to skip decompressing v8+ track bundles and read only bones and animation headers (v7 tracks are inline and always read). |
 | `public static AstValidationInfo Inspect(ReadOnlySpan<byte> astBytes)` | Inspects any PoE 3.29.3d `.ast` file (v7..v12) and returns summary metadata. |
 | `public static bool IsTracksNotDecoded(Exception ex, out bool decoderMissing)` | True when `ex` says the v8+ animation track bundle could not be decompressed; `decoderMissing` is true when only the built-in Kraken decoder was tried, so an Oodle decompressor may succeed. (`InvalidDataException` is sealed, so the marker lives in Data.) |
+| `public static void ValidateAmdEvent(string clipName, int clipLengthMs, AmdClipEvent amdEvent)` | Throws `ArgumentException` for an event the game's `.amd` reader would misread: a name with a quote or line break, a time outside the clip, or a non-finite position. |
 
 ---
 

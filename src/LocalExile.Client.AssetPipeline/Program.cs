@@ -544,6 +544,9 @@ public static class Program
             : null;
         bool emitAo = !opts.ContainsKey("--no-ao");
         bool centerBase = opts.ContainsKey("--center") || span.HasValue;
+        Dictionary<string, GlbClipSettings> clipSettings = opts.TryGetValue("--clips", out string? clipsPath)
+            ? GlbClipSettingsJson.Parse(File.ReadAllText(clipsPath))
+            : [];
 
         GlbScene scene = GlbParser.ParseFile(input);
         PoeSmdAssetBundle bundle = GlbToSmdConverter.Convert(scene, new PoeSmdMeshOptions
@@ -556,6 +559,7 @@ public static class Program
             TargetLongestHorizontalSpan = span,
             CenterBase = centerBase,
             EmitAoWrapper = emitAo,
+            ClipSettings = clipSettings,
         });
 
         foreach (var (vp, data) in bundle.Files)
@@ -1061,7 +1065,7 @@ public static class Program
         Console.WriteLine("  merge-dat-patches  --client <PoE Client or Dat dir> --patches <dir-or-files> --out <outDir> [--schema <schema.min.json>]");
         Console.WriteLine("  convert-glb        --in <model.glb> --out <outDir>");
         Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao]");
-        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao]");
+        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao] [--clips <clips.json>]");
         Console.WriteLine("  export-glb         --in <file.fmt|file.smd|file.sm> --out <file.glb> [--ast <rig.ast>] [--sm <file.sm>] [--root <folder containing Art>] [--lod <n>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");

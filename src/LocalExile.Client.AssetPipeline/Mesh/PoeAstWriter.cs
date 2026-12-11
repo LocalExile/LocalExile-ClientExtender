@@ -50,7 +50,21 @@ public sealed record AstAnimationClip(
     byte Fps,
     byte Playback,
     IReadOnlyList<AstBoneTrack> Tracks,
-    float? DurationSeconds = null);
+    float? DurationSeconds = null)
+{
+    /// <summary>The clip's timed <c>.amd</c> events (for example <c>contact</c>), written by <see cref="PoeAstWriter.BuildAmd(IReadOnlyList{AstAnimationClip})"/>.</summary>
+    public IReadOnlyList<AmdClipEvent> Events { get; init; } = [];
+}
+
+/// <summary>
+/// One timed event of an <c>.amd</c> clip, written the way stock files hold it: the quoted name, the time in
+/// milliseconds from the clip start, and a position <c>x y z</c> in the rig's space (stock <c>contact</c> events hold
+/// the hit point; events without a place, such as <c>remove_collidability</c>, hold <c>0 0 0</c>). The layout (event
+/// count, then per event the name, time and position, before the remaining per-clip fields) is the one stock
+/// <c>version 5</c> files use, for example <c>Art/Particles/monster_particles/league_deepwater/octopusparasite/mb/lightning_vomit/rig.amd</c>.
+/// Events are written in the order given; stock files do not always sort them by time.
+/// </summary>
+public sealed record AmdClipEvent(string Name, int Ms, Vector3 Position);
 
 public sealed record AstSkeleton(
     byte Version,
@@ -369,7 +383,8 @@ public static class PoeAstWriter
         var entries = clips.Select(c => (
             c.Name,
             c.Playback,
-            DurationMs: (int)MathF.Round((float)c.TotalFrames / Math.Max((byte)1, c.Fps) * 1000f))).ToList();
+            DurationMs: (int)MathF.Round((float)c.TotalFrames / Math.Max((byte)1, c.Fps) * 1000f),
+            Events: (IReadOnlyList<AmdClipEvent>)[])).ToList();
         return BuildAmdCore(entries);
     }
 
@@ -379,7 +394,7 @@ public static class PoeAstWriter
     public static byte[] BuildAmd(IReadOnlyList<AstAnimationClip> clips)
     {
         ArgumentNullException.ThrowIfNull(clips);
-        var entries = new List<(string Name, byte Playback, int DurationMs)>(clips.Count);
+        var entries = new List<(string Name, byte Playback, int DurationMs, IReadOnlyList<AmdClipEvent> Events)>(clips.Count);
         foreach (AstAnimationClip clip in clips)
         {
             float durationSec;
@@ -401,7 +416,7 @@ public static class PoeAstWriter
             }
 
             int durationMs = Math.Max(1, (int)MathF.Round(durationSec * 1000f));
-            entries.Add((clip.Name, clip.Playback, durationMs));
+            entries.Add((clip.Name, clip.Playback, durationMs, clip.Events ?? []));
         }
 
         return BuildAmdCore(entries);
@@ -959,7 +974,36 @@ public static class PoeAstWriter
         return parents;
     }
 
-    private static byte[] BuildAmdCore(List<(string Name, byte Playback, int DurationMs)> clips)
+    /// <summary>
+    /// Throws <see cref="ArgumentException"/> for an event the game's <c>.amd</c> reader would misread: a name with a
+    /// quote or line break, a time outside the clip, or a non-finite position.
+    /// </summary>
+    public static void ValidateAmdEvent(string clipName, int clipLengthMs, AmdClipEvent amdEvent)
+    {
+        ArgumentNullException.ThrowIfNull(amdEvent);
+        if (string.IsNullOrEmpty(amdEvent.Name) || amdEvent.Name.AsSpan().IndexOfAny("\"\r\n") >= 0)
+        {
+            throw new ArgumentException($"Clip '{clipName}': an event name must be non-empty without quotes or line breaks (got '{amdEvent.Name}').", nameof(amdEvent));
+        }
+
+        if (amdEvent.Ms < 0 || amdEvent.Ms > clipLengthMs)
+        {
+            throw new ArgumentException($"Clip '{clipName}': event '{amdEvent.Name}' at {amdEvent.Ms} ms is outside the clip (0..{clipLengthMs} ms).", nameof(amdEvent));
+        }
+
+        Vector3 p = amdEvent.Position;
+        if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z))
+        {
+            throw new ArgumentException($"Clip '{clipName}': event '{amdEvent.Name}' has a non-finite position.", nameof(amdEvent));
+        }
+    }
+
+    // Plain decimals like stock files (no exponent); rounding first turns float residues such as -1E-07 into 0, and
+    // + 0.0 turns -0 into 0.
+    private static string FormatAmdNumber(float v) =>
+        (Math.Round((double)v, 5) + 0.0).ToString("0.#####", CultureInfo.InvariantCulture);
+
+    private static byte[] BuildAmdCore(List<(string Name, byte Playback, int DurationMs, IReadOnlyList<AmdClipEvent> Events)> clips)
     {
         var sb = new StringBuilder();
         sb.Append("version 5\r\n");
@@ -971,7 +1015,18 @@ public static class PoeAstWriter
             sb.Append('"').Append(clip.Name).Append("\"\r\n");
             sb.Append('\t').Append(playbackWord).Append("\r\n");
             sb.Append('\t').Append(clip.DurationMs.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
-            sb.Append("\t0\r\n");
+            sb.Append('\t').Append(clip.Events.Count.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+            foreach (AmdClipEvent e in clip.Events)
+            {
+                ValidateAmdEvent(clip.Name, clip.DurationMs, e);
+                sb.Append("\t\"").Append(e.Name).Append("\"\r\n");
+                sb.Append("\t\t").Append(e.Ms.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+                sb.Append("\t\t")
+                    .Append(FormatAmdNumber(e.Position.X)).Append(' ')
+                    .Append(FormatAmdNumber(e.Position.Y)).Append(' ')
+                    .Append(FormatAmdNumber(e.Position.Z)).Append("\r\n");
+            }
+
             sb.Append("\t0\r\n");
             sb.Append("\t0\r\n");
             sb.Append("\r\n");

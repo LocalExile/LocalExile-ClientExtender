@@ -75,6 +75,17 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb-smd --in /path/to/creature.glb --out dist/my-assets --name MyCreature \
   --art-base Art/Models/Mods/MyMod --meta-base Metadata/Monsters/Mods/MyMod --fps 30 --span 96
 
+# 1c'. Same, with per-clip settings: every clip loops and has no .amd events unless --clips says otherwise. The file is keyed
+#      by glTF animation name (a name the .glb does not have, or has twice, is an error); "playback" is "once" (attacks,
+#      deaths: a looping death replays on the corpse) or "loop"; each event has a name, "ms" from the clip start (0..clip
+#      length) and an optional "position" in the .glb's own coordinates (moved with the mesh by --span/--center; without
+#      one the event holds 0 0 0, like stock "remove_collidability"). Stock attack clips mark their hit with a "contact"
+#      event. Events are written in the order given.
+#      clips.json: { "slam": { "playback": "once", "events": [ { "name": "contact", "ms": 420, "position": [0, 0.9, 0.6] } ] },
+#                    "death": { "playback": "once" } }
+dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
+  convert-glb-smd --in /path/to/creature.glb --out dist/my-assets --name MyCreature --span 96 --clips clips.json
+
 # 1d. Binary round-trip inspector for stock or generated .fmt, .smd, and .ast (v7..v12) files
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   inspect-mesh --in dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt --header dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt.header
@@ -86,7 +97,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     Units stay PoE units (stock human NPCs are 160-190 units tall, so about 1 cm each): Blender imports them as metres,
 #     a person shows up ~170 m tall; scale the view, not the model. To bring an edit back unchanged in size and position,
 #     re-import with convert-glb-smd/-fmt WITHOUT --span or --center. Not carried back by the converters today: material paths (glTF extras poe_material; write the .sm/.mat by
-#     hand), clip fps/playback (extras poe_fps/poe_playback; convert-glb-smd uses --fps), shape names lose their "Shape"
+#     hand), clip fps/playback/events (extras poe_fps/poe_playback; convert-glb-smd uses --fps, and --clips for playback and events), shape names lose their "Shape"
 #     suffix in glTF (re-import adds it back), tangents, other LODs, .ast lights, bone flags, and second clip names.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   export-glb --in extracted/Art/Models/Pet/Cat/GreyCat.sm --ast extracted/Art/Models/Pet/Cat/Rig.ast \

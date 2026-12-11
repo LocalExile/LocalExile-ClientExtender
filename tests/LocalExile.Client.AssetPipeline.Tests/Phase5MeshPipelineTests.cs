@@ -653,7 +653,7 @@ public sealed class Phase5MeshPipelineTests
         return PackGlb(json, binBytes);
     }
 
-    private static byte[] BuildSyntheticRiggedGlb(bool nonRootFirstJointOrder)
+    internal static byte[] BuildSyntheticRiggedGlb(bool nonRootFirstJointOrder)
     {
         // Nodes:
         //   0: root_joint (T = (0, 0, 0), child = [1])

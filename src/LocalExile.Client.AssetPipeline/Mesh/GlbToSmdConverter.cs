@@ -13,6 +13,10 @@ public sealed record PoeSmdMeshOptions
     public int SkinIndex { get; init; }
     public byte AnimationFps { get; init; } = 30;
     public byte DefaultPlayback { get; init; } = (byte)'l';
+
+    /// <summary>Per-clip playback and <c>.amd</c> events; see <see cref="GlbToAstOptions.ClipSettings"/>.</summary>
+    public IReadOnlyDictionary<string, GlbClipSettings> ClipSettings { get; init; } = new Dictionary<string, GlbClipSettings>();
+
     /// <summary>
     /// Optional target longest horizontal span in PoE world units. When <see langword="null"/>, preserves glTF units.
     /// </summary>
@@ -74,6 +78,7 @@ public static class GlbToSmdConverter
             SkinIndex = options.SkinIndex,
             DefaultFps = options.AnimationFps,
             DefaultPlayback = options.DefaultPlayback,
+            ClipSettings = options.ClipSettings,
             Scale = scale,
             GltfCenterOffset = gltfCenter,
         });
