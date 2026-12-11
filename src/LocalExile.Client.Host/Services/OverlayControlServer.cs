@@ -339,6 +339,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/panels" => (200, "OK", await OnGameThreadAsync(BuildPanelsJson, ct).ConfigureAwait(false)),
                 "/hover" => (200, "OK", await OnGameThreadAsync(BuildHoverJson, ct).ConfigureAwait(false)),
                 "/inventory" => await HandleInventoryGetAsync(query, ct).ConfigureAwait(false),
+                "/actor" => await HandleActorGetAsync(query, ct).ConfigureAwait(false),
                 "/ui" => await HandleUiGetAsync(query, ct).ConfigureAwait(false),
                 "/tabs" => (200, "OK", BuildTabsJson()),
                 "/actions" => (200, "OK", BuildActionsJson()),
@@ -760,6 +761,89 @@ public sealed class OverlayControlServer : IDisposable
 
             w.WriteEndObject();
         });
+    }
+
+    private async Task<(int, string, string)> HandleActorGetAsync(string query, CancellationToken ct)
+    {
+        uint id = ParseUIntQuery(query, "id");
+        if (id == 0)
+        {
+            return (400, "Bad Request", """{"error":"invalid_entity_id"}""");
+        }
+
+        (ActorStateInfo? state, IReadOnlyList<ActorSkillInfo> skills, IReadOnlyList<ActiveBuffInfo> buffs) =
+            await OnGameThreadAsync(() => (_runtime.Player.GetActorState(id), _runtime.Player.GetSkills(id), _runtime.Buffs.GetBuffs(id)), ct)
+                .ConfigureAwait(false);
+        if (state is null)
+        {
+            return (404, "Not Found", """{"error":"actor_not_found"}""");
+        }
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("id", state.EntityId);
+            w.WriteNumber("animation", state.CurrentAnimationId);
+            w.WriteNumber("previousAnimation", state.PreviousAnimationId);
+            w.WriteBoolean("executingAction", state.IsExecutingAction);
+            w.WriteBoolean("moving", state.IsMoving);
+            w.WriteBoolean("dead", state.IsDead);
+            // The native current action holds the skill's action type id (Einhar's "melee" skill 0x4000 acts as 0xB188),
+            // so the skill list resolves it to the skill id the server sent and the skill's internal id.
+            w.WriteNumber("actionId", state.CurrentSkillId);
+            ActorSkillInfo? current = state.CurrentSkillId == 0 ? null : skills.FirstOrDefault(s => s.ActionTypeId == state.CurrentSkillId);
+            if (current is null)
+            {
+                w.WriteNull("skillId");
+            }
+            else
+            {
+                w.WriteNumber("skillId", current.SkillId);
+            }
+
+            // Most granted skills (an NPC's basic actions) have an empty internal id: null as for no entry.
+            w.WriteString("skill", string.IsNullOrEmpty(current?.InternalId) ? null : current.InternalId);
+            w.WriteNumber("actionSeq", state.CurrentActionSeq);
+            w.WriteNumber("targetId", state.TargetEntityId);
+            w.WriteNumber("targetGridX", state.TargetGridX);
+            w.WriteNumber("targetGridY", state.TargetGridY);
+            w.WriteNumber("queuedSkillId", state.QueuedSkillId);
+            w.WritePropertyName("skills");
+            w.WriteStartArray();
+            foreach (ActorSkillInfo s in skills)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("id", s.SkillId);
+                w.WriteNumber("actionTypeId", s.ActionTypeId);
+                w.WriteString("internalId", s.InternalId);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WritePropertyName("buffs");
+            w.WriteStartArray();
+            foreach (ActiveBuffInfo b in buffs)
+            {
+                w.WriteStartObject();
+                w.WriteString("id", b.BuffId);
+                w.WriteString("name", b.DisplayName);
+                w.WriteNumber("sourceId", b.SourceEntityId);
+                w.WriteNumber("skillId", b.SkillId);
+                if (float.IsFinite(b.TimeLeft))
+                {
+                    w.WriteNumber("timeLeft", b.TimeLeft);
+                }
+                else
+                {
+                    w.WriteNull("timeLeft"); // a permanent buff (aura) has no finite time left; JSON has no Infinity
+                }
+                w.WriteBoolean("debuff", b.IsDebuff);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }));
     }
 
     private async Task<(int, string, string)> HandleInventoryGetAsync(string query, CancellationToken ct)
