@@ -172,6 +172,11 @@ public sealed class GlbSmdBindStockRigTests
     public void BindOptionsAreChecked()
     {
         GlbScene scene = ExportedQuad();
+        var error = Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(scene, Options(Stock()) with
+        {
+            ClipSettings = new Dictionary<string, GlbClipSettings> { ["wave"] = new((byte)'o') },
+        }));
+        Assert.Contains("cannot be combined with ClipSettings", error.Message, StringComparison.Ordinal);
         Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(scene, Options(Stock()) with { BindAmdPath = null }));
         Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(scene, Options(Stock()) with { BindAstPath = " " }));
         Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(scene, Options(Stock()) with { CenterBase = true }));
@@ -256,6 +261,9 @@ public sealed class GlbSmdBindStockRigTests
                 ["convert-glb-smd", "--in", glb, "--out", Path.Combine(dir, outDir), "--name", "quad",
                  "--art-base", "Art/Models/Mods/EditedQuad", "--meta-base", "Metadata/Monsters/Mods/EditedQuad", .. extra];
 
+            string clips = Path.Combine(dir, "clips.json");
+            File.WriteAllText(clips, "{}");
+            Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("clips", "--bind-to", ast, "--bind-ast-path", StockAst, "--clips", clips)));
             Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("a", "--bind-to", ast)));
             Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("b", "--bind-ast-path", StockAst)));
             Assert.Equal(2, LocalExile.Client.AssetPipeline.Program.Main(Args("c", "--bind-to", ast, "--bind-ast-path", StockAst, "--span", "50")));

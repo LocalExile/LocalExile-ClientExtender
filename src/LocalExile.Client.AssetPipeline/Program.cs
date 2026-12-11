@@ -616,6 +616,11 @@ public static class Program
         string? bindAmd = null;
         if (opts.TryGetValue("--bind-to", out string? bindFile))
         {
+            if (opts.ContainsKey("--clips"))
+            {
+                throw new ArgumentException("--bind-to uses the stock rig and cannot be combined with --clips.");
+            }
+
             bindAst = RequireOption(opts, "--bind-ast-path").Replace('\\', '/');
             bindAmd = opts.TryGetValue("--bind-amd-path", out string? amdOpt) ? amdOpt.Replace('\\', '/') : Path.ChangeExtension(bindAst, ".amd");
             if (centerBase)

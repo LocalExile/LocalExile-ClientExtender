@@ -84,6 +84,11 @@ public static class GlbToSmdConverter
         AstSkeleton? bindTo = options.BindSkeleton;
         if (bindTo is not null)
         {
+            if (options.ClipSettings is { Count: > 0 })
+            {
+                throw new ArgumentException("BindSkeleton uses the stock rig and cannot be combined with ClipSettings.", nameof(options));
+            }
+
             if (string.IsNullOrWhiteSpace(options.BindAstPath) || string.IsNullOrWhiteSpace(options.BindAmdPath))
             {
                 throw new ArgumentException("BindAstPath and BindAmdPath are required with BindSkeleton.", nameof(options));
