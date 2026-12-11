@@ -223,7 +223,7 @@ internal sealed class ControlEventRecorder : IDisposable
         {
             if (_settings is not { } s || generation != _generation) return;
             if (s.Prefixes.Length > 0 && !s.Prefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase))) return;
-            AddLocked(now, kind, e.EntityId, path, e.Snapshot?.GridX ?? 0, e.Snapshot?.GridY ?? 0, null, 0, 0, null);
+            AddLocked(now, kind, e.EntityId, path, e.Snapshot?.GridX ?? int.MinValue, e.Snapshot?.GridY ?? int.MinValue, null, 0, 0, null);
         }
     }
 
@@ -296,8 +296,11 @@ internal sealed class ControlEventRecorder : IDisposable
             {
                 w.WriteNumber("id", e.EntityId);
                 w.WriteString("path", e.Path);
-                w.WriteNumber("x", e.GridX);
-                w.WriteNumber("y", e.GridY);
+                // Many client-only entities have no grid position at spawn (INT_MIN on 3.29.3d).
+                bool positioned = e.GridX != int.MinValue && e.GridY != int.MinValue;
+                w.WriteBoolean("hasPosition", positioned);
+                w.WriteNumber("x", positioned ? e.GridX : 0);
+                w.WriteNumber("y", positioned ? e.GridY : 0);
             }
 
             w.WriteEndObject();

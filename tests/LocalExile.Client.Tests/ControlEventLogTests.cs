@@ -91,6 +91,22 @@ public sealed class ControlEventLogTests
     }
 
     [Fact]
+    public async Task MissingPositionIsDistinctFromTheGridOrigin()
+    {
+        await WithServerAsync(async (bridge, _runtime, http) =>
+        {
+            await PostAsync(http, """{"entities":["spawn","remove"]}""");
+            bridge.SimulateEntityLifecycle(1, true, Snap(1, "Doodad", int.MinValue, int.MinValue));
+            bridge.SimulateEntityLifecycle(2, true, Snap(2, "Monster", 0, 0));
+            bridge.SimulateEntityLifecycle(3, false, null);
+            List<JsonElement> events = Events(await GetAsync(http));
+            Assert.Equal([false, true, false], events.Select(e => e.GetProperty("hasPosition").GetBoolean()));
+            Assert.All(events, e => Assert.Equal(0, e.GetProperty("x").GetInt32()));
+            Assert.All(events, e => Assert.Equal(0, e.GetProperty("y").GetInt32()));
+        });
+    }
+
+    [Fact]
     public async Task EntityKindsCanBeLimitedAndNoPrefixRecordsEverything()
     {
         await WithServerAsync(async (bridge, _runtime, http) =>
