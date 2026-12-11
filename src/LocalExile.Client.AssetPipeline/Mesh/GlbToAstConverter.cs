@@ -99,7 +99,10 @@ public static class GlbToAstConverter
         IReadOnlyList<GlbSkin> skins = scene.Skins ?? [];
         IReadOnlyList<GlbAnimationClip> glbAnims = scene.Animations ?? [];
         byte fps = Math.Max((byte)1, options.DefaultFps);
-        IReadOnlyDictionary<string, GlbClipSettings> clipSettings = options.ClipSettings ?? new Dictionary<string, GlbClipSettings>();
+        // Match by the same ordinal name for validation and lookup, regardless of the caller's comparer.
+        Dictionary<string, GlbClipSettings> clipSettings = options.ClipSettings is { Count: > 0 } supplied
+            ? new(supplied, StringComparer.Ordinal)
+            : [];
         foreach (string key in clipSettings.Keys)
         {
             int matches = glbAnims.Count(a => string.Equals(a.Name, key, StringComparison.Ordinal));

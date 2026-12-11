@@ -107,6 +107,20 @@ public sealed class GlbClipSettingsTests
     }
 
     [Fact]
+    public void CaseInsensitiveSettingsDoNotChangeAnotherClip()
+    {
+        GlbScene scene = Rig();
+        GlbAnimationClip slam = scene.Animations!.Single(a => a.Name == "slam");
+        scene = scene with { Animations = [slam, slam with { Name = "Slam" }] };
+        var settings = new Dictionary<string, GlbClipSettings>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["slam"] = new((byte)'o'),
+        };
+        AstSkeleton rig = GlbToAstConverter.Convert(scene, new GlbToAstOptions { ClipSettings = settings }).Skeleton;
+        Assert.Equal([(byte)'o', (byte)'l'], rig.Animations.Select(c => c.Playback));
+    }
+
+    [Fact]
     public void ANullEventIsAnArgumentError()
     {
         Assert.Throws<ArgumentException>(() => ConvertAmd(Rig(), new() { ["slam"] = new(null, [null!]) }));
@@ -179,6 +193,8 @@ public sealed class GlbClipSettingsTests
     }
 
     [Theory]
+    [InlineData("""{"slam":{"playback":"once","playback":"loop"}}""")]
+    [InlineData("""{"slam":{"events":[{"name":"contact","ms":0,"ms":100}]}}""")]
     [InlineData("[]")]
     [InlineData("{ \"slam\": 1 }")]
     [InlineData("{ \"slam\": { \"playback\": \"loopnoint\" } }")]

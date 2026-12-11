@@ -18,7 +18,12 @@ public static class GlbClipSettingsJson
         JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(json, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            doc = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+                AllowDuplicateProperties = false,
+            });
         }
         catch (JsonException ex)
         {
@@ -76,10 +81,7 @@ public static class GlbClipSettingsJson
                     }
                 }
 
-                if (!result.TryAdd(clip.Name, new GlbClipSettings(playback, events)))
-                {
-                    throw new InvalidDataException($"Clip settings name '{clip.Name}' twice.");
-                }
+                result.Add(clip.Name, new GlbClipSettings(playback, events));
             }
 
             return result;
