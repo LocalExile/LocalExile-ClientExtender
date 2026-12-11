@@ -49,6 +49,7 @@ Deterministically generated directly from C# declarations & `///` XML docs (`pyt
 ### Architecture, Reports & Archive
 
 - **Architecture:** [Address Library](architecture/address-library.md) · [Patcher & Native Shim](architecture/patcher-and-shim.md) · [Waypoint Integration](architecture/waypoint-integration.md)
+- **Design proposal:** [PassiveGraphAPI RFC — composable Atlas and passive trees](architecture/passive-graph-api-rfc.md)
 - **Empirical Verification Reports:** [Spike R1 Proton Results](reports/r1-proton-results.md) · [Maxwell Pet MTX PoC Results](reports/maxwell-pet-poc.md)
 - **Historical Archive:** [Initial Pre-Implementation Design Docs (`01`–`12`)](archive/initial-design/README.md)
 
