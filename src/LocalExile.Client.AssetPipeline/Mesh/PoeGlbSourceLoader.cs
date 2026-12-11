@@ -83,6 +83,11 @@ public static class PoeGlbSourceLoader
                 {
                     PoeFmtMesh fmt = PoeFmtWriter.Read(File.ReadAllBytes(inputPath), lod);
                     lodCount = fmt.LodCount;
+                    if (fmt.LightCount > 0)
+                    {
+                        notices.Add($"Source has {fmt.LightCount} light(s); lights are not exported.");
+                    }
+
                     mesh = PoeGlbMeshInput.FromFmt(fmt);
                     break;
                 }

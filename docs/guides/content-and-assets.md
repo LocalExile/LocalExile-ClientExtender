@@ -104,6 +104,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb-smd --in /path/to/creature.glb --out dist/my-assets --name MyCreature --span 96 --clips clips.json
 
 # 1d. Binary round-trip inspector for stock or generated .fmt, .smd, and .ast (v7..v12) files
+#     Static meshes: .fmt v6–v9, each checked against its .fmt.header when one is given or lies next to it.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   inspect-mesh --in dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt --header dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt.header
 
@@ -125,6 +126,9 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     suffix in glTF (re-import adds it back), tangents, other LODs, .ast lights, bone flags, and second clip names.
 #     Both .smd versions the stock files use are read: v3 and the older v1 (many stock monsters, one LOD); v2 is not.
 #     convert-glb-smd always writes v3.
+#     Static meshes: .fmt v6–v9 are read. Versions 6–8 have one LOD; their lights are not exported (export-glb says
+#     how many it left out), and a file without triangles holds only lights or attachment points and is refused.
+#     convert-glb-fmt always writes v9.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   export-glb --in extracted/Art/Models/Pet/Cat/GreyCat.sm --ast extracted/Art/Models/Pet/Cat/Rig.ast \
   --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs --out cat.glb
@@ -136,7 +140,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     paths, clip playback mode, per-clip fps when clips differ, lower-cased shape names and numbered repeats of a
 #     shape name in some v1 files) produce warnings. A bare .smd uses a unique sibling .sm that names it, as in export-glb.
 #     Missing or ambiguous material sources and unreadable textures produce warnings, as does a mesh-only check when
-#     there is no sibling rig.ast. Unsupported versions (.smd v2) and
+#     there is no sibling rig.ast. Unsupported versions (.smd v2), .fmt v6–v8 without triangles and
 #     light animation tracks are SKIP; rigs whose tracks need an Oodle decoder are SKIP with their own count when
 #     --ooz is not given (the ooz worker folder needs its node_modules installed). Exit 1 on any FAIL or when nothing
 #     passed. The same check runs in the test suite when LECE_STOCK_CORPUS points at such a folder; the test has no --ooz, so it prints how many rigs it could not check.
