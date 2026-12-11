@@ -483,7 +483,7 @@ public static class DualModPackageValidator
             ValidateIntraModDatPatchCollisions(manifest.Id, parsedModPatches, diagnostics);
         }
 
-        // Lint every .ui file in the payload
+        // Lint UI, VFX and loose text assets in the payload
         var lowerAssetSet = new HashSet<string>(
             actualPayloadFiles.Keys.Select(k => k.ToLowerInvariant()),
             StringComparer.Ordinal);
@@ -1254,7 +1254,7 @@ public static class DualModPackageValidator
             diagnostics.Add(new(DiagnosticSeverity.Warning, "VFX002", $"VFX file '{virtualPath}': {warning}", virtualPath));
         }
 
-        foreach (string reference in result.ReferencedMaterials.Concat(result.ReferencedFiles).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string reference in result.ReferencedMaterials.Concat(result.ReferencedFiles).DistinctBy(NormalizeVirtualPath, StringComparer.OrdinalIgnoreCase))
         {
             string normalized = NormalizeVirtualPath(reference);
             if (IsModNamespacedPath(normalized, modId)

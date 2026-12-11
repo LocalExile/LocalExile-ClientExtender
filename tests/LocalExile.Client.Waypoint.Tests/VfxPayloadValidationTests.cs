@@ -204,6 +204,25 @@ public sealed class VfxPayloadValidationTests
     }
 
     [Fact]
+    public void InvalidEscapedUnicodeInARenderPassReportsAVfxError()
+    {
+        const string epk = "RenderPasses\r\n{\r\n\"passes\":[{\"type\":\"Append\",\"filename\":\"\\uD800\"}]\r\n}\r\n";
+        ValidationReport report = Validate(($"{Dir}/bad.epk", Utf16(epk)));
+
+        Assert.Equal("VFX001", Assert.Single(Vfx(report)).Code);
+        Assert.False(report.IsValid);
+    }
+
+    [Fact]
+    public void RepeatedReferencesAreComparedAfterPathNormalization()
+    {
+        string epk = $"ParticleEffect \"a\" \"/{Dir}/missing.pet\"\r\nParticleEffect \"b\" \"{Dir}/missing.pet\"\r\n";
+        ValidationReport report = Validate(($"{Dir}/orb.epk", Utf16(epk)));
+
+        Assert.Equal("VFX003", Assert.Single(Vfx(report)).Code);
+    }
+
+    [Fact]
     public void ARepeatedReferenceIsReportedOnce()
     {
         string pet = "2\r\n" + string.Concat(Enumerable.Repeat(Emitter.Replace("Art/Particles/spark.mat", "Art/Particles/Mods/vfx-check/glow.mat"), 2));

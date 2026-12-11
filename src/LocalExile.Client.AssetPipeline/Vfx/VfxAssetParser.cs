@@ -443,7 +443,16 @@ public static class VfxAssetParser
             }
 
             (string json, int nextIdx) = ExtractJsonBlock(lines, idx, ".epk");
-            passes.AddRange(ParseRenderPasses(json));
+            try
+            {
+                passes.AddRange(ParseRenderPasses(json));
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                // JsonDocument can defer decoding malformed Unicode escapes until a field is read.
+                throw new InvalidDataException($"Invalid .epk RenderPasses JSON at line {idx + 1}: {ex.Message}", ex);
+            }
+
             idx = SkipBlankAndCommentLines(lines, nextIdx);
         }
 
