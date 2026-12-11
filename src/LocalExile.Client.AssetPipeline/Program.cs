@@ -1112,16 +1112,17 @@ public static class Program
 
         // Older builds named the shared flat normal "_flat_normal.dds"; the .mat files now name "_flat-normal.dds"
         // (with or without --textures), so a hand-made or older file under the old name is no longer used.
-        if (flatNormalPath is not null && flatNormalPath.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase))
+        if (bundleFlatNormalPath.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase))
         {
-            string oldVirtual = flatNormalPath[..^"_flat-normal.dds".Length] + "_flat_normal.dds";
+            string oldVirtual = bundleFlatNormalPath[..^"_flat-normal.dds".Length] + "_flat_normal.dds";
             string old = ResolveVirtualPath(outDir, oldVirtual);
             // A material named "flat" with its own normal gets exactly that name; it is live, not stale.
             if (!named.Contains(oldVirtual) && File.Exists(old))
             {
-                Console.Error.WriteLine(
-                    $"WARNING: '{old}' is from an older conversion; the .mat files now name '{Path.GetFileName(flatNormalPath)}'. " +
-                    "Rename or delete it (and its .header).");
+                string now = flatNormalPath is null
+                    ? "no .mat names a flat normal now"
+                    : $"the .mat files now name '{Path.GetFileName(flatNormalPath)}'";
+                Console.Error.WriteLine($"WARNING: '{old}' is from an older conversion; {now}. Rename or delete it (and its .header).");
             }
         }
 
@@ -1157,48 +1158,54 @@ public static class Program
     /// the previous files.
     /// </summary>
     /// <remarks>An existing file is replaced, not written through: a symbolic link becomes a regular file, and a
-    /// read-only file is replaced. Holds <see cref="StageLockName"/> in <paramref name="outDir"/> while it runs, so a
-    /// second conversion into the same folder fails instead of mixing its files with this one's.</remarks>
+    /// read-only file is replaced. Holds the lock file <see cref="StageLockPath"/> names while it runs, so a second
+    /// conversion into the same folder fails instead of mixing its files with this one's.</remarks>
     internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes)
     {
         string root = Path.GetFullPath(outDir);
-        bool createdRoot = !Directory.Exists(root);
-        Directory.CreateDirectory(root);
+        string lockPath = StageLockPath(root);
+        FileStream held;
         try
         {
-            FileStream held;
-            try
-            {
-                held = new FileStream(Path.Combine(root, StageLockName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
-            }
-            catch (IOException ex)
-            {
-                throw new IOException($"Another conversion is writing into '{root}' (it holds {StageLockName}); wait for it to finish.", ex);
-            }
+            held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Another conversion is writing into '{root}' (it holds '{lockPath}'); wait for it to finish.", ex);
+        }
 
-            using (held)
+        using (held)
+        {
+            var createdRoot = new List<string>();
+            CreateDirectoryTracked(root, createdRoot);
+            try
             {
                 WriteAllOrNothingLocked(root, writes);
             }
-        }
-        catch when (createdRoot)
-        {
-            try
+            catch
             {
-                if (Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any())
-                {
-                    Directory.Delete(root);
-                }
+                RemoveEmptyDirectories(createdRoot);
+                throw;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-
-            throw;
         }
     }
 
-    internal const string StageLockName = ".lece-staging.lock";
+    /// <summary>
+    /// The lock file for an output folder: in the temp folder, named by a hash of the folder's full path, and never
+    /// deleted. Outside the output, so a killed run leaves nothing in the mod; never deleted, so two runs can never
+    /// lock two different files for one folder (as an unlink-on-close lock allows on Linux).
+    /// </summary>
+    internal static string StageLockPath(string root)
+    {
+        string key = Path.TrimEndingDirectorySeparator(root);
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+        {
+            key = key.ToUpperInvariant();
+        }
+
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key));
+        return Path.Combine(Path.GetTempPath(), $"lece-staging-{Convert.ToHexString(hash, 0, 8)}.lock");
+    }
 
     private static void WriteAllOrNothingLocked(string root, IReadOnlyList<(string Full, byte[] Data)> writes)
     {
@@ -1235,7 +1242,7 @@ public static class Program
                 string? backup = null;
                 if (File.Exists(full))
                 {
-                    backup = Path.Combine(stage, $"old-{i}");
+                    backup = Path.Combine(stage, $"old-{i.ToString(CultureInfo.InvariantCulture)}");
                     File.Move(full, backup);
                 }
 
@@ -1287,24 +1294,29 @@ public static class Program
                 Console.Error.WriteLine($"WARNING: some previous files could not be put back; they are in '{stage}' ({StageManifestName} says where each old-<n> file came from).");
             }
 
-            for (int i = createdDirs.Count - 1; i >= 0; i--)
-            {
-                try
-                {
-                    if (Directory.Exists(createdDirs[i]) && !Directory.EnumerateFileSystemEntries(createdDirs[i]).Any())
-                    {
-                        Directory.Delete(createdDirs[i]);
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                }
-            }
-
+            RemoveEmptyDirectories(createdDirs);
             throw;
         }
 
         RemoveStage(stage);
+    }
+
+    /// <summary>Removes the folders a run created (innermost last in the list) that are still empty.</summary>
+    private static void RemoveEmptyDirectories(List<string> created)
+    {
+        for (int i = created.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                if (Directory.Exists(created[i]) && !Directory.EnumerateFileSystemEntries(created[i]).Any())
+                {
+                    Directory.Delete(created[i]);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     internal const string StageManifestName = "manifest.txt";

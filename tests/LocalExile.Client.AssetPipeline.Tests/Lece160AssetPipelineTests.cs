@@ -1430,18 +1430,22 @@ public sealed class Lece160AssetPipelineTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            using (new FileStream(Path.Combine(tempDir, Program.StageLockName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            string lockPath = Program.StageLockPath(tempDir);
+            Assert.False(lockPath.StartsWith(tempDir, StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(lockPath, Program.StageLockPath(tempDir + Path.DirectorySeparatorChar));
+            using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             {
                 var ex = Assert.Throws<IOException>(() => Program.WriteAllOrNothing(tempDir, [(Path.Combine(tempDir, "a.dds"), [1])]));
                 Assert.Contains("Another conversion", ex.Message, StringComparison.Ordinal);
             }
 
-            Assert.Equal([Path.Combine(tempDir, Program.StageLockName)], Directory.GetFileSystemEntries(tempDir));
+            Assert.Empty(Directory.GetFileSystemEntries(tempDir));
 
-            // Once it is released the write goes through, and the lock file is gone afterwards.
-            File.Delete(Path.Combine(tempDir, Program.StageLockName));
+            // Once it is released the write goes through; the lock file is never in the output, and stays in temp
+            // (deleting it on close would let two later runs lock two different files on Linux).
             Program.WriteAllOrNothing(tempDir, [(Path.Combine(tempDir, "a.dds"), [1])]);
             Assert.Equal([Path.Combine(tempDir, "a.dds")], Directory.GetFileSystemEntries(tempDir));
+            Assert.True(File.Exists(lockPath));
         }
         finally
         {
@@ -1728,6 +1732,151 @@ public sealed class Lece160AssetPipelineTests
     }
 
     /// <summary>A PNG of this IHDR with an empty zlib stream as its only IDAT.</summary>
+    [Theory]
+    [InlineData(1, 1, 8)]
+    [InlineData(7, 7, 8)]
+    [InlineData(9, 3, 8)]
+    [InlineData(8192, 1, 16)]
+    public void PureImageCodec_Adam7Png_DecodesLikeTheSameImageNotInterlaced(int width, int height, int depth)
+    {
+        byte[] raw = [.. Enumerable.Range(0, width * height * depth / 2).Select(i => (byte)(i * 31 + 7))];
+
+        RgbaImage plain = PureImageCodec.DecodePng(RgbaPng(width, height, depth, raw, interlaced: false));
+        RgbaImage adam7 = PureImageCodec.DecodePng(RgbaPng(width, height, depth, raw, interlaced: true));
+
+        Assert.Equal((width, height), (adam7.Width, adam7.Height));
+        Assert.Equal(plain.Pixels, adam7.Pixels);
+    }
+
+    [Fact]
+    public void PureImageCodec_Adam7PngCutShort_ThrowsInvalidData()
+    {
+        byte[] raw = [.. Enumerable.Range(0, 9 * 3 * 4).Select(i => (byte)i)];
+
+        var ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(RgbaPng(9, 3, 8, raw, interlaced: true, cut: 1)));
+
+        Assert.Contains("Truncated PNG scanline data", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_OwnNormalsOnly_StillWarnsAboutAnOldUnderscoreFlatNormal()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb()); // its one material has its own normal map
+            string outDir = Path.Combine(tempDir, "out");
+            string old = Path.Combine(outDir, "Art", "Models", "Mods", "relic", "textures", "relic_flat_normal.dds");
+            Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+            File.WriteAllBytes(old, [0]);
+            var err = new StringWriter();
+            Console.SetError(err);
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+
+            Assert.Contains("relic_flat_normal.dds' is from an older conversion; no .mat names a flat normal now", err.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WriteAllOrNothing_FailingRunIntoNewNestedOut_LeavesNoNewFolders()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string outDir = Path.Combine(tempDir, "new1", "new2", "out");
+            // The second file's folder would be the first file, so the run fails after creating the output folders.
+            string a = Path.Combine(outDir, "a.dds");
+
+            Assert.ThrowsAny<IOException>(() => Program.WriteAllOrNothing(outDir, [(a, [1]), (Path.Combine(a, "x"), [2])]));
+
+            Assert.Empty(Directory.GetFileSystemEntries(tempDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    /// <summary>An RGBA (colour type 6) PNG at 8 or 16 bits per channel from raw samples, filter 0 on every row;
+    /// <paramref name="cut"/> drops that many bytes from the end of the image data.</summary>
+    private static byte[] RgbaPng(int w, int h, int depth, byte[] raw, bool interlaced, int cut = 0)
+    {
+        int bpp = 4 * depth / 8;
+        var scan = new MemoryStream();
+        void Rows(int x0, int y0, int dx, int dy)
+        {
+            if (x0 >= w)
+            {
+                return; // an empty pass has no rows at all
+            }
+
+            for (int y = y0; y < h; y += dy)
+            {
+                scan.WriteByte(0);
+                for (int x = x0; x < w; x += dx)
+                {
+                    scan.Write(raw, ((y * w) + x) * bpp, bpp);
+                }
+            }
+        }
+
+        if (interlaced)
+        {
+            int[] x0 = [0, 4, 0, 2, 0, 1, 0], y0 = [0, 0, 4, 0, 2, 0, 1], dx = [8, 8, 4, 4, 2, 2, 1], dy = [8, 8, 8, 4, 4, 2, 2];
+            for (int p = 0; p < 7; p++)
+            {
+                Rows(x0[p], y0[p], dx[p], dy[p]);
+            }
+        }
+        else
+        {
+            Rows(0, 0, 1, 1);
+        }
+
+        byte[] data = scan.ToArray();
+        var ms = new MemoryStream();
+        ms.Write([137, 80, 78, 71, 13, 10, 26, 10]);
+        void Chunk(string type, byte[] payload)
+        {
+            byte[] len = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
+            ms.Write(len);
+            ms.Write(Encoding.ASCII.GetBytes(type));
+            ms.Write(payload);
+            ms.Write(new byte[4]); // CRC is not checked
+        }
+
+        byte[] ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0), w);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4), h);
+        ihdr[8] = (byte)depth;
+        ihdr[9] = 6;
+        ihdr[12] = (byte)(interlaced ? 1 : 0);
+        Chunk("IHDR", ihdr);
+        using (var z = new MemoryStream())
+        {
+            using (var zlib = new System.IO.Compression.ZLibStream(z, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            {
+                zlib.Write(data, 0, data.Length - cut);
+            }
+
+            Chunk("IDAT", z.ToArray());
+        }
+
+        Chunk("IEND", []);
+        return ms.ToArray();
+    }
+
     private static byte[] HeaderOnlyPng(byte[] ihdr)
     {
         var png = new MemoryStream();
