@@ -922,7 +922,6 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         GealBuiltin = 13,
         NativeRuleset = 14,
         CustomUiControl = 15,
-        PacketObserver = 16,
     }
 
     private sealed class UiIntEventWrapper(NativeShimBridge bridge, Action<int> callback)

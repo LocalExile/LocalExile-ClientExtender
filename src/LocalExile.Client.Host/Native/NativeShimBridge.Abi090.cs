@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -12,6 +13,12 @@ public sealed unsafe partial class NativeShimBridge
         public readonly NativeShimBridge Bridge = bridge;
         public readonly Action<ObservedPacketEventArgs> Callback = callback;
     }
+
+    // The shim snapshots subscribers before calling them, so a callback can outlive unregistration.
+    // Unlike a freed and recycled GCHandle, an opaque id cannot resolve to a later subscription.
+    private static long s_nextPacketObserverId;
+    private static readonly ConcurrentDictionary<nint, PacketObserverWrapper> s_packetObservers = new();
+    private readonly Dictionary<nint, ulong> _packetObserverTokens = [];
 
     private readonly List<Action<EntityLifecycleEventArgs>> _entityLifecycleCallbacks = [];
     private readonly List<Action<uint, int, int>> _statChangedCallbacks = [];
@@ -1727,38 +1734,42 @@ public sealed unsafe partial class NativeShimBridge
     public IDisposable RegisterPacketObserver(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback)
     {
         ArgumentNullException.ThrowIfNull(callback);
-        if (Volatile.Read(ref _disposed) || flags == PacketObserverFlags.None || _table->NetRegisterPacketObserver is null)
+        lock (_phase1Gate)
         {
-            return NoopDisposable.Instance;
-        }
-
-        GCHandle handle = GCHandle.Alloc(new PacketObserverWrapper(this, callback));
-        ulong token = 0;
-        NmStatus st = _table->NetRegisterPacketObserver((uint)flags, &OnNativePacketObserved, (void*)GCHandle.ToIntPtr(handle), &token);
-        if (st != NmStatus.Ok)
-        {
-            handle.Free();
-            return NoopDisposable.Instance;
-        }
-
-        var key = (CallbackKind.PacketObserver, token);
-        _pinnedCallbacks[key] = handle;
-        ulong capturedToken = token;
-        return new ActionDisposable(() =>
-        {
-            if (_pinnedCallbacks.TryRemove(key, out GCHandle h))
+            if (Volatile.Read(ref _disposed) || flags == PacketObserverFlags.None || _table->NetRegisterPacketObserver is null)
             {
-                if (_table->NetUnregisterPacketObserver is not null)
-                {
-                    _table->NetUnregisterPacketObserver(capturedToken);
-                }
-
-                if (h.IsAllocated)
-                {
-                    h.Free();
-                }
+                return NoopDisposable.Instance;
             }
-        });
+
+            nint id = checked((nint)Interlocked.Increment(ref s_nextPacketObserverId));
+            s_packetObservers[id] = new PacketObserverWrapper(this, callback);
+            ulong token = 0;
+            NmStatus st = _table->NetRegisterPacketObserver((uint)flags, &OnNativePacketObserved, (void*)id, &token);
+            if (st != NmStatus.Ok)
+            {
+                s_packetObservers.TryRemove(id, out _);
+                return NoopDisposable.Instance;
+            }
+
+            _packetObserverTokens.Add(id, token);
+            return new ActionDisposable(() =>
+            {
+                lock (_phase1Gate)
+                {
+                    UnregisterPacketObserverLocked(id);
+                }
+            });
+        }
+    }
+
+    private void UnregisterPacketObserverLocked(nint id)
+    {
+        if (!_packetObserverTokens.Remove(id, out ulong token)) return;
+        s_packetObservers.TryRemove(id, out _);
+        if (_table->NetUnregisterPacketObserver is not null)
+        {
+            _table->NetUnregisterPacketObserver(token);
+        }
     }
 
     // ── Unmanaged Callbacks & Cleanup ──────────────────────────────────────────────────────────
@@ -1789,19 +1800,9 @@ public sealed unsafe partial class NativeShimBridge
             _playerLifecycleNativeHooked = false;
         }
 
-        if (_table->NetUnregisterPacketObserver is not null)
+        foreach (nint id in _packetObserverTokens.Keys.ToArray())
         {
-            foreach ((CallbackKind Kind, ulong Token) key in _pinnedCallbacks.Keys.ToArray())
-            {
-                if (key.Kind == CallbackKind.PacketObserver && _pinnedCallbacks.TryRemove(key, out GCHandle h))
-                {
-                    _table->NetUnregisterPacketObserver(key.Token);
-                    if (h.IsAllocated)
-                    {
-                        h.Free();
-                    }
-                }
-            }
+            UnregisterPacketObserverLocked(id);
         }
 
         _entityLifecycleCallbacks.Clear();
@@ -1976,8 +1977,8 @@ public sealed unsafe partial class NativeShimBridge
 
         try
         {
-            GCHandle handle = GCHandle.FromIntPtr((nint)userData);
-            if (!handle.IsAllocated || handle.Target is not PacketObserverWrapper wrapper || Volatile.Read(ref wrapper.Bridge._disposed))
+            if (!s_packetObservers.TryGetValue((nint)userData, out PacketObserverWrapper? wrapper) ||
+                Volatile.Read(ref wrapper.Bridge._disposed))
             {
                 return;
             }

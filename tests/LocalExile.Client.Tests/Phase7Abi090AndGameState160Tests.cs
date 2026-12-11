@@ -129,6 +129,41 @@ public sealed class Phase7Abi090AndGameState160Tests
     private static unsafe void* s_mockRulesetUd;
 
     [Fact]
+    public unsafe void PacketObserverSnapshotCannotReachAReplacementSubscription()
+    {
+        lock (MockGate)
+        {
+            NmAbiTable table = default;
+            table.StructSize = (uint)sizeof(NmAbiTable);
+            table.AbiVersion = NativeShimConstants.AbiVersion;
+            table.NetRegisterPacketObserver = &MockNetRegisterPacketObserver;
+            table.NetUnregisterPacketObserver = &MockNetUnregisterPacketObserver;
+            using var bridge = new NativeShimBridge((nint)(&table));
+
+            // The shim snapshots registrations, releases its lock and then invokes them. The control
+            // server can disarm and re-arm between those steps, including while the game is paused.
+            int calls = 0;
+            var first = bridge.RegisterPacketObserver(PacketObserverFlags.ServerToClientRaw, _ => calls++);
+            var oldCallback = s_mockPacketCb;
+            void* oldData = s_mockPacketUd;
+            first.Dispose();
+            using var second = bridge.RegisterPacketObserver(PacketObserverFlags.ServerToClientRaw, _ => calls++);
+
+            Assert.NotEqual((nint)oldData, (nint)s_mockPacketUd);
+            oldCallback((int)NmPacketDir.S2c, 1, 0, null, 0, oldData);
+            Assert.Equal(0, calls);
+            void* currentData = s_mockPacketUd;
+            s_mockPacketCb((int)NmPacketDir.S2c, 1, 0, null, 0, currentData);
+            Assert.Equal(1, calls);
+
+            bridge.Dispose();
+            Assert.True(s_mockPacketCb is null);
+            oldCallback((int)NmPacketDir.S2c, 1, 0, null, 0, currentData);
+            Assert.Equal(1, calls);
+        }
+    }
+
+    [Fact]
     public unsafe void NativeShimBridgeRoundTripsAbi090Stage1AndStage2Slots()
     {
         lock (MockGate)
