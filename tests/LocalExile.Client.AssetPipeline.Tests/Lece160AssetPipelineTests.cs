@@ -927,16 +927,13 @@ public sealed class Lece160AssetPipelineTests
         byte[] liar = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 1, 2, 3, 255));
         BinaryPrimitives.WriteInt32BigEndian(liar.AsSpan(16, 4), 60000);
         BinaryPrimitives.WriteInt32BigEndian(liar.AsSpan(20, 4), 60000);
-        byte[] png = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 1, 2, 3, 255));
         return new TheoryData<int, string?, byte[]?, string>
         {
             { 4, null, [0x00, 0x01, 0x02, 0x03], "do not match" }, // garbage emissive, after the albedo converted
-            { 0, "image/ktx2", [0x4B, 0x54, 0x58, 0x20], "unsupported type" },
-            { 0, "image/svg+xml", "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"u8.ToArray(), "unsupported type" },
-            { 0, "image/jpeg", "push graphic-context\nviewbox 0 0 1 1\npop graphic-context\n"u8.ToArray(), "do not match" }, // MVG as JPEG
-            { 0, "image/webp", png, "do not match" },
+            { 0, null, "push graphic-context\nviewbox 0 0 1 1\npop graphic-context\n"u8.ToArray(), "do not match" }, // MVG as PNG
             { 0, null, huge, "too large" },
             { 0, null, liar, "too large" },
+            { 0, null, PngWithSecondIhdr(46000, 64), "first and only header chunk" },
         };
     }
 
@@ -1164,6 +1161,188 @@ public sealed class Lece160AssetPipelineTests
         InvalidDataException ex = Assert.Throws<InvalidDataException>(
             () => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: 3));
         Assert.Contains("pixels in total", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A valid 16x16 IHDR, then a second IHDR claiming <paramref name="secondSize"/> square, then
+    /// <paramref name="zerosMb"/> MB of deflated zeros.</summary>
+    private static byte[] PngWithSecondIhdr(int secondSize, int zerosMb)
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        void Chunk(string type, byte[] payload)
+        {
+            byte[] len = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
+            ms.Write(len);
+            ms.Write(Encoding.ASCII.GetBytes(type));
+            ms.Write(payload);
+            ms.Write(new byte[4]); // CRC is not checked
+        }
+
+        byte[] Ihdr(int size)
+        {
+            byte[] h = new byte[13];
+            BinaryPrimitives.WriteInt32BigEndian(h.AsSpan(0), size);
+            BinaryPrimitives.WriteInt32BigEndian(h.AsSpan(4), size);
+            h[8] = 8;
+            h[9] = 6;
+            return h;
+        }
+
+        Chunk("IHDR", Ihdr(16));
+        Chunk("IHDR", Ihdr(secondSize));
+        using (var z = new MemoryStream())
+        {
+            using (var zlib = new System.IO.Compression.ZLibStream(z, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            {
+                byte[] block = new byte[1 << 20];
+                for (int i = 0; i < zerosMb; i++)
+                {
+                    zlib.Write(block);
+                }
+            }
+
+            Chunk("IDAT", z.ToArray());
+        }
+
+        Chunk("IEND", []);
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public void PureImageCodec_PngWithSecondIhdr_ThrowsBeforeInflating()
+    {
+        byte[] png = PngWithSecondIhdr(46000, 64);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.Decode(png, ".png"));
+
+        Assert.Contains("first and only header chunk", ex.Message, StringComparison.Ordinal);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 4 << 20, "nothing may be inflated");
+    }
+
+    [Theory]
+    [InlineData("image/jpeg")]
+    [InlineData("image/webp")]
+    [InlineData("image/ktx2")]
+    [InlineData("image/svg+xml")]
+    public void ConvertGlbFmt_TexturesFlag_NonPngImage_IsAWarningAndMissing(string mime)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            // Bytes that would be harmful if sniffed: they must never reach a decoder.
+            byte[] mvg = "push graphic-context\nviewbox 0 0 1 1\npop graphic-context\n"u8.ToArray();
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb("pbr_mat", [mvg, null, null, null, null], [mime, null, null, null, null]));
+            string outDir = Path.Combine(tempDir, "out");
+            var err = new StringWriter();
+            Console.SetError(err);
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+
+            Assert.Contains("PNG only", err.ToString(), StringComparison.Ordinal);
+            Assert.Contains("no usable embedded image", err.ToString(), StringComparison.Ordinal);
+            Assert.Equal(4, Directory.GetFiles(outDir, "*.dds", SearchOption.AllDirectories).Length);
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void GlbTextureWriter_PixelBudget_CountsPackResizesAndOutputs()
+    {
+        byte[] small = PureImageCodec.EncodePng(RgbaImage.CreateSolid(4, 4, 128, 128, 255, 255));
+        byte[] large = PureImageCodec.EncodePng(RgbaImage.CreateSolid(64, 64, 255, 255, 255, 255));
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("pbr_mat", [small, large, null, null, null], null));
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/a_normal.dds", normalImage: 0) with { OcclusionImageIndex = 1 };
+        // Decode 16 + 4096, pack: one resized input + the packed map (2 x 4096), converted output 4096.
+        const long need = 16 + 4096 + (2 * 4096) + 4096;
+
+        Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: need - 1));
+        Assert.Contains(GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: need).Files, f => f.Key == "Art/m/a_normal.dds");
+    }
+
+    [Fact]
+    public void GlbTextureWriter_PathMissingForOneMaterial_IsBuiltForALaterOne()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding first = Binding("Art/m/a.mat", "Art/m/shared_dxt1.dds", "Art/m/flat-normal.dds");
+        PoeMaterialTextureBinding second = Binding("Art/m/b.mat", "Art/m/shared_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0);
+
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [first, second], "Art/m/flat-normal.dds");
+
+        Assert.Contains(r.Files, f => f.Key == "Art/m/shared_dxt1.dds");
+        Assert.Empty(r.Missing);
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_TexturesFlag_ReadOnlyExistingFile_IsReplacedAndNoStagingIsLeft()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb());
+            string outDir = Path.Combine(tempDir, "out");
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+            string target = Directory.GetFiles(outDir, "*.dds", SearchOption.AllDirectories).Order(StringComparer.Ordinal).First();
+            byte[] old = File.ReadAllBytes(target);
+            File.SetAttributes(target, FileAttributes.ReadOnly);
+            byte[] red = PureImageCodec.EncodePng(RgbaImage.CreateSolid(4, 4, 255, 0, 0, 255));
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb("pbr_mat", [red, red, red, red, red], null));
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+
+            Assert.NotEqual(old, File.ReadAllBytes(target));
+            Assert.Empty(Directory.GetDirectories(outDir, ".lece-staging-*"));
+        }
+        finally
+        {
+            foreach (string f in Directory.GetFiles(tempDir, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(f, FileAttributes.Normal);
+            }
+
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConvertGlbSmd_TexturesFlag_WarnsAboutAStaleUnderscoreFlatNormal()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "rig.glb");
+            File.WriteAllBytes(glbPath, Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false));
+            string outDir = Path.Combine(tempDir, "out");
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--textures"]));
+            string flat = Directory.GetFiles(outDir, "*_flat-normal.dds", SearchOption.AllDirectories).Single();
+            File.WriteAllBytes(flat.Replace("_flat-normal.dds", "_flat_normal.dds", StringComparison.Ordinal), [0]);
+            var err = new StringWriter();
+            Console.SetError(err);
+
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--textures"]));
+
+            Assert.Contains("_flat_normal.dds' is from an older conversion", err.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     [Fact]

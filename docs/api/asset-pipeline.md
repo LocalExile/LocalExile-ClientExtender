@@ -80,7 +80,7 @@
 | [`GlbScene`](#glbscene) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbParser`](#glbparser) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Pure-C# glTF 2.0 binary (`.glb`) parser supporting JSON + BIN chunks, hierarchical node transforms (both `matrix` and `translation`/`rotation`/`scale`), meshes, materials, embedded images, skeletal `skins` (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`), and keyframe `animations`. |
 | [`GlbTextureSet`](#glbtextureset) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Result of `BuildMaterialTextures`. |
-| [`GlbTextureWriter`](#glbtexturewriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. Only PNG, JPEG and WebP images are accepted; the bytes must match the declared MIME type, and the size is read from the image header before anything is decoded. |
+| [`GlbTextureWriter`](#glbtexturewriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. Only PNG images are decoded (in process, no external tool): the bytes must be a PNG, and the size is read from the header before anything is decoded. Images of any other type are reported in `Warnings` and their textures in `Missing`. |
 | [`GlbToAstOptions`](#glbtoastoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbClipSettings`](#glbclipsettings) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Settings for one glTF animation clip. |
 | [`GlbClipEvent`](#glbclipevent) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One timed event of a glTF animation clip, for `GlbClipSettings`. |
@@ -2077,14 +2077,14 @@ public static class GlbParser
 Result of `BuildMaterialTextures`.
 
 ```csharp
-public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing)
+public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings)
 ```
 
 **Parameters / Properties:**
 
 | Parameter | Description |
 |---|---|
-| `IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing` | Virtual paths a `.mat` names but the GLB has no embedded image for (nothing built). |
+| `IReadOnlyList<KeyValuePair<string, DdsOutput >> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings` | Why an image was not used (for example a JPEG or WebP image), one line per image. |
 
 ---
 
@@ -2092,7 +2092,7 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput 
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbTextureWriter.cs`
 
-Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. Only PNG, JPEG and WebP images are accepted; the bytes must match the declared MIME type, and the size is read from the image header before anything is decoded.
+Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. Only PNG images are decoded (in process, no external tool): the bytes must be a PNG, and the size is read from the header before anything is decoded. Images of any other type are reported in `Warnings` and their textures in `Missing`.
 
 ```csharp
 public static class GlbTextureWriter
@@ -2103,14 +2103,13 @@ public static class GlbTextureWriter
 | Member | Summary |
 |---|---|
 | `public const int MaxImageDimension = 8192` | Largest width or height accepted for an embedded image. |
-| `public const long DefaultMaxTotalPixels = 4L * MaxImageDimension * MaxImageDimension` | Default budget for `BuildMaterialTextures`: decoded and packed pixels of one call together. |
+| `public const long DefaultMaxTotalPixels = 4L * MaxImageDimension * MaxImageDimension` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each). |
 
 **Methods:**
 
 | Method | Summary |
 |---|---|
 | `public static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath, long maxTotalPixels = DefaultMaxTotalPixels)` | — |
-| `public static string GlbImageExtension(string mimeType, string fallback)` | File extension the image decoder expects for a GLB image MIME type (`fallback` when unknown). |
 
 ---
 

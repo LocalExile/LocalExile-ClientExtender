@@ -1102,9 +1102,24 @@ public static class Program
             return;
         }
 
+        foreach (string warning in textures.Warnings)
+        {
+            Console.Error.WriteLine($"WARNING: {warning}");
+        }
+
         foreach (string path in textures.Missing)
         {
-            Console.Error.WriteLine($"WARNING: no embedded image for '{path}' (named by a .mat); not written.");
+            Console.Error.WriteLine($"WARNING: no usable embedded image for '{path}' (named by a .mat); not written.");
+        }
+
+        // Older builds named the shared flat normal "_flat_normal.dds"; no .mat written now names that file.
+        foreach (string vp in textures.Files.Select(f => f.Key).Where(k => k.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase)))
+        {
+            string old = ResolveVirtualPath(outDir, vp[..^"_flat-normal.dds".Length] + "_flat_normal.dds");
+            if (File.Exists(old))
+            {
+                Console.Error.WriteLine($"WARNING: '{old}' is from an older conversion and no .mat names it now; delete it (and its .header).");
+            }
         }
 
         Console.WriteLine($"Textures: {textures.Files.Count} .dds written, {textures.Missing.Count} missing.");
@@ -1112,15 +1127,27 @@ public static class Program
 
     /// <summary>
     /// Writes every file into a staging folder under <paramref name="outDir"/>, then moves them into place; a failure
-    /// at any point puts back the files that were there before, so the output is either the old set or the new one.
+    /// at any point puts back the files that were there before (and removes folders it created), so the output is
+    /// either the old set or the new one. A staging folder left by a killed run is reported, not deleted: it may hold
+    /// the previous files.
     /// </summary>
     internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes)
     {
-        string stage = Path.Combine(Path.GetFullPath(outDir), $".lece-staging-{Guid.NewGuid():N}");
+        string root = Path.GetFullPath(outDir);
+        if (Directory.Exists(root))
+        {
+            foreach (string stale in Directory.GetDirectories(root, ".lece-staging-*"))
+            {
+                Console.Error.WriteLine($"WARNING: '{stale}' was left by an interrupted run and may hold previous files; check it, then delete it.");
+            }
+        }
+
+        string stage = Path.Combine(root, $".lece-staging-{Guid.NewGuid():N}");
         var done = new List<(string Full, string? Backup)>();
+        var createdDirs = new List<string>();
         try
         {
-            Directory.CreateDirectory(stage);
+            CreateDirectoryTracked(stage, createdDirs);
             for (int i = 0; i < writes.Count; i++)
             {
                 if (Directory.Exists(writes[i].Full))
@@ -1134,7 +1161,7 @@ public static class Program
             for (int i = 0; i < writes.Count; i++)
             {
                 string full = writes[i].Full;
-                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                CreateDirectoryTracked(Path.GetDirectoryName(full)!, createdDirs);
                 string? backup = null;
                 if (File.Exists(full))
                 {
@@ -1148,6 +1175,7 @@ public static class Program
         }
         catch
         {
+            bool restored = true;
             for (int i = done.Count - 1; i >= 0; i--)
             {
                 (string full, string? backup) = done[i];
@@ -1163,23 +1191,74 @@ public static class Program
                         File.Move(backup, full);
                     }
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // Best effort: keep restoring the others; the original error is what gets reported.
+                    // Keep restoring the others; the original error is what gets reported.
+                    restored = false;
+                }
+            }
+
+            if (restored)
+            {
+                RemoveStage(stage);
+            }
+            else
+            {
+                Console.Error.WriteLine($"WARNING: some previous files could not be put back; they are in '{stage}'.");
+            }
+
+            for (int i = createdDirs.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    if (Directory.Exists(createdDirs[i]) && !Directory.EnumerateFileSystemEntries(createdDirs[i]).Any())
+                    {
+                        Directory.Delete(createdDirs[i]);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
                 }
             }
 
             throw;
         }
-        finally
+
+        RemoveStage(stage);
+    }
+
+    private static void CreateDirectoryTracked(string dir, List<string> created)
+    {
+        var missing = new Stack<string>();
+        for (string? d = dir; d is not null && !Directory.Exists(d); d = Path.GetDirectoryName(d))
         {
-            try
+            missing.Push(d);
+        }
+
+        Directory.CreateDirectory(dir);
+        created.AddRange(missing);
+    }
+
+    /// <summary>Deletes the staging folder; backups of read-only files keep that attribute, so it is cleared first.</summary>
+    private static void RemoveStage(string stage)
+    {
+        try
+        {
+            if (!Directory.Exists(stage))
             {
-                Directory.Delete(stage, recursive: true);
+                return;
             }
-            catch (IOException)
+
+            foreach (string f in Directory.GetFiles(stage))
             {
+                File.SetAttributes(f, FileAttributes.Normal);
             }
+
+            Directory.Delete(stage, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"WARNING: could not delete the staging folder '{stage}': {ex.Message}");
         }
     }
 

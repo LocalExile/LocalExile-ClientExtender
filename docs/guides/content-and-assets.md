@@ -81,12 +81,15 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     Without it only the .mat paths are written and the model renders black until you supply the .dds yourself.
 #     A texture whose image is not embedded (external uri) is reported as a WARNING and skipped; the exit code
 #     stays 0 because untextured materials also name an albedo, so check the "Textures: N written, M missing" line.
-#     Only PNG, JPEG and WebP images are read, and their bytes must match the declared mimeType (JPEG/WebP need
-#     ImageMagick's magick on PATH; the coder is pinned, never guessed). Sizes come from the image header: one over
-#     8192 px, or more than 4 x 8192^2 pixels for the whole GLB, fails before decoding. Every texture is converted
-#     before any file is written, and files go through a staging folder: on any error (exit 2) the output folder keeps
-#     what it had. The shared flat normal is now "<name>_flat-normal.dds" (was "_flat_normal"); when rebuilding into
-#     an old output folder, delete the stale "<name>_flat_normal.dds(.header)".
+#     Only PNG images are decoded (in process, no external tool); a JPEG/WebP/other image gets a WARNING and its
+#     textures count as missing, so convert those images to PNG first. A PNG whose bytes are not a PNG, or whose
+#     header says over 8192 px, fails before decoding; so does a GLB whose images, resized maps and converted
+#     textures together pass 4 x 8192^2 pixels. Every texture is converted before any file is written, and files go
+#     through a staging folder: on any error (exit 2) the output folder keeps what it had (a staging folder left by a
+#     killed run is reported, not deleted). Every output path must stay under --out ("resolves outside" otherwise;
+#     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
+#     "<name>_flat-normal.dds" (was "_flat_normal"); a stale "_flat_normal.dds" in the output folder gets a WARNING:
+#     delete it and its .header.
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \

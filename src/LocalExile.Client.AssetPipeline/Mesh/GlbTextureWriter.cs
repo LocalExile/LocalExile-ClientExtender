@@ -5,8 +5,9 @@ namespace LocalExile.Client.AssetPipeline.Mesh;
 
 /// <summary>Result of <see cref="GlbTextureWriter.BuildMaterialTextures"/>.</summary>
 /// <param name="Files">Virtual path of each <c>.dds</c> to write, with its converted data (write the <c>.dds.header</c> too).</param>
-/// <param name="Missing">Virtual paths a <c>.mat</c> names but the GLB has no embedded image for (nothing built).</param>
-public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>> Files, IReadOnlyList<string> Missing);
+/// <param name="Missing">Virtual paths a <c>.mat</c> names but the GLB has no usable embedded image for (nothing built).</param>
+/// <param name="Warnings">Why an image was not used (for example a JPEG or WebP image), one line per image.</param>
+public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings);
 
 /// <summary>
 /// Builds, in memory, the textures that the <c>.mat</c> files of a <see cref="GlbToFmtConverter"/> /
@@ -15,23 +16,25 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>
 /// <see cref="RgbaImage.PackNormalRoughnessAo"/>, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4)
 /// and emissive (BC1). Formats match the ones the <c>.mat</c> declares (<see cref="PoePbrMaterialSpec"/> defaults).
 /// Nothing is written to disk, so a caller can convert everything before writing anything.
-/// Only PNG, JPEG and WebP images are accepted; the bytes must match the declared MIME type, and the size is read
-/// from the image header before anything is decoded.
+/// Only PNG images are decoded (in process, no external tool): the bytes must be a PNG, and the size is read from the
+/// header before anything is decoded. Images of any other type are reported in <see cref="GlbTextureSet.Warnings"/>
+/// and their textures in <see cref="GlbTextureSet.Missing"/>.
 /// </summary>
 public static class GlbTextureWriter
 {
     /// <summary>Largest width or height accepted for an embedded image.</summary>
     public const int MaxImageDimension = 8192;
 
-    /// <summary>Default budget for <see cref="BuildMaterialTextures"/>: decoded and packed pixels of one call together.</summary>
+    /// <summary>Default budget for <see cref="BuildMaterialTextures"/>: the pixels of every decoded image, resized and
+    /// packed map and converted texture of one call together (about 4 bytes of memory each).</summary>
     public const long DefaultMaxTotalPixels = 4L * MaxImageDimension * MaxImageDimension;
 
     /// <param name="scene">The parsed GLB the bundle was converted from.</param>
     /// <param name="bindings">The bundle's <c>MaterialBindings</c>.</param>
     /// <param name="flatNormalPath">The bundle's <c>FlatNormalTexturePath</c>; built only when a material uses it.</param>
-    /// <param name="maxTotalPixels">Most pixels (decoded images plus packed normals) one call may hold.</param>
-    /// <exception cref="InvalidDataException">An image has an unsupported type, does not match its MIME type, cannot be
-    /// decoded, is larger than <see cref="MaxImageDimension"/>, or the call would exceed <paramref name="maxTotalPixels"/>.</exception>
+    /// <param name="maxTotalPixels">Most pixels (decoded images, resized and packed maps, converted textures) one call may hold.</param>
+    /// <exception cref="InvalidDataException">A PNG image is not a PNG, cannot be decoded, is larger than
+    /// <see cref="MaxImageDimension"/>, or the call would exceed <paramref name="maxTotalPixels"/>.</exception>
     public static GlbTextureSet BuildMaterialTextures(
         GlbScene scene,
         IReadOnlyList<PoeMaterialTextureBinding> bindings,
@@ -44,7 +47,8 @@ public static class GlbTextureWriter
 
         var files = new List<KeyValuePair<string, DdsOutput>>();
         var missing = new List<string>();
-        var donePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var warnings = new List<string>();
+        var built = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var doneMats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var decoded = new Dictionary<int, RgbaImage?>();
         long pixels = 0;
@@ -62,23 +66,31 @@ public static class GlbTextureWriter
         RgbaImage? Image(int? index) =>
             index is not int idx ? null
             : decoded.TryGetValue(idx, out RgbaImage? hit) ? hit
-            : decoded[idx] = Decode(scene, idx, Spend);
+            : decoded[idx] = Decode(scene, idx, Spend, warnings);
 
         void Add(string path, Func<RgbaImage?> build, PoeDdsFormat format)
         {
-            if (!donePaths.Add(path))
+            if (built.Contains(path))
             {
                 return;
             }
 
+            // A path missing for one material is still built when a later material has an image for it.
             RgbaImage? image = build();
             if (image is null)
             {
-                missing.Add(path);
+                if (!missing.Contains(path, StringComparer.OrdinalIgnoreCase))
+                {
+                    missing.Add(path);
+                }
+
                 return;
             }
 
+            Spend((long)image.Width * image.Height, $"Converting '{path}' ({image.Width}x{image.Height})");
             files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format)));
+            built.Add(path);
+            missing.RemoveAll(m => string.Equals(m, path, StringComparison.OrdinalIgnoreCase));
         }
 
         foreach (PoeMaterialTextureBinding b in bindings)
@@ -126,7 +138,7 @@ public static class GlbTextureWriter
             }
         }
 
-        return new GlbTextureSet(files, missing);
+        return new GlbTextureSet(files, missing, warnings);
     }
 
     private static RgbaImage? Pack(PoeMaterialTextureBinding b, RgbaImage? n, RgbaImage? mr, RgbaImage? ao, Action<long, string> spend)
@@ -136,10 +148,11 @@ public static class GlbTextureWriter
             return null;
         }
 
-        // PackNormalRoughnessAo resizes every map to max width x max height.
+        // PackNormalRoughnessAo resizes every smaller map to max width x max height, then builds the packed map.
         long w = Math.Max(n?.Width ?? 0, Math.Max(mr?.Width ?? 0, ao?.Width ?? 0));
         long h = Math.Max(n?.Height ?? 0, Math.Max(mr?.Height ?? 0, ao?.Height ?? 0));
-        spend(w * h, $"Packing the normal of material '{b.MaterialPath}' ({w}x{h})");
+        long resized = new[] { n, mr, ao }.Count(m => m is not null && (m.Width != w || m.Height != h));
+        spend((resized + 1) * w * h, $"Packing the normal of material '{b.MaterialPath}' ({w}x{h})");
 
         // Non-finite or absurd glTF factors would give CPU-dependent bytes; keep them in a sane range.
         return RgbaImage.PackNormalRoughnessAo(n, mr, ao,
@@ -149,7 +162,7 @@ public static class GlbTextureWriter
     private static float Finite(float value, float min, float max, float fallback) =>
         float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
-    private static RgbaImage? Decode(GlbScene scene, int idx, Action<long, string> spend)
+    private static RgbaImage? Decode(GlbScene scene, int idx, Action<long, string> spend, List<string> warnings)
     {
         if ((uint)idx >= (uint)scene.Images.Count || scene.Images[idx].Data.Length == 0)
         {
@@ -157,21 +170,19 @@ public static class GlbTextureWriter
         }
 
         GlbImage img = scene.Images[idx];
-        string mime = img.MimeType.ToLowerInvariant();
         byte[] data = img.Data;
-        (string coder, bool magicOk) = mime switch
+        if (!img.MimeType.Equals("image/png", StringComparison.OrdinalIgnoreCase))
         {
-            "image/png" => ("png", data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])),
-            "image/jpeg" or "image/jpg" => ("jpeg", data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF])),
-            "image/webp" => ("webp", data.Length >= 12 && data.AsSpan(0, 4).SequenceEqual("RIFF"u8) && data.AsSpan(8, 4).SequenceEqual("WEBP"u8)),
-            _ => throw new InvalidDataException($"GLB image #{idx} has an unsupported type '{img.MimeType}' (PNG, JPEG or WebP only)."),
-        };
-        if (!magicOk)
+            warnings.Add($"GLB image #{idx} is '{img.MimeType}'; --textures reads PNG only, so convert it to PNG to get its textures.");
+            return null;
+        }
+
+        if (!data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
         {
             throw new InvalidDataException($"GLB image #{idx}: its bytes do not match the declared type '{img.MimeType}'.");
         }
 
-        (int width, int height) = ReadImageSize(data, coder)
+        (int width, int height) = ReadPngSize(data)
             ?? throw new InvalidDataException($"GLB image #{idx} ({img.MimeType}) could not be decoded: no readable size in its header.");
         if (width > MaxImageDimension || height > MaxImageDimension)
         {
@@ -180,110 +191,28 @@ public static class GlbTextureWriter
         }
 
         spend((long)width * height, $"GLB image #{idx} ({width}x{height})");
-        RgbaImage image;
         try
         {
-            // PNG decodes in process; JPEG/WebP go to ImageMagick with the coder pinned, never sniffed.
-            image = coder == "png"
-                ? PureImageCodec.Decode(data, ".png")
-                : RgbaImage.DecodeBytesWithCoder(data, coder);
+            // The decoder refuses a PNG whose IHDR is not the first and only chunk of its kind, so the size checked above
+            // is the size decoded.
+            return PureImageCodec.Decode(data, ".png");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             throw new InvalidDataException($"GLB image #{idx} ({img.MimeType}) could not be decoded: {ex.Message}", ex);
         }
-
-        if (image.Width != width || image.Height != height)
-        {
-            throw new InvalidDataException(
-                $"GLB image #{idx} decoded to {image.Width}x{image.Height}, but its header says {width}x{height}.");
-        }
-
-        return image;
     }
 
-    /// <summary>Width and height from a PNG (IHDR), JPEG (SOFn) or WebP (VP8/VP8L/VP8X) header, without decoding.</summary>
-    internal static (int Width, int Height)? ReadImageSize(ReadOnlySpan<byte> d, string coder)
-    {
-        switch (coder)
-        {
-            case "png":
-                return d.Length >= 24 && d.Slice(12, 4).SequenceEqual("IHDR"u8)
-                    ? Positive(BinaryPrimitives.ReadInt32BigEndian(d.Slice(16, 4)), BinaryPrimitives.ReadInt32BigEndian(d.Slice(20, 4)))
-                    : null;
-            case "jpeg":
-                for (int p = 2; p + 4 <= d.Length;)
-                {
-                    if (d[p] != 0xFF)
-                    {
-                        return null;
-                    }
-
-                    byte m = d[p + 1];
-                    if (m == 0xFF)
-                    {
-                        p++; // fill byte
-                        continue;
-                    }
-
-                    if (m is 0x01 or (>= 0xD0 and <= 0xD7))
-                    {
-                        p += 2;
-                        continue;
-                    }
-
-                    int len = BinaryPrimitives.ReadUInt16BigEndian(d.Slice(p + 2, 2));
-                    if (m is >= 0xC0 and <= 0xCF and not 0xC4 and not 0xC8 and not 0xCC)
-                    {
-                        return p + 9 <= d.Length
-                            ? Positive(BinaryPrimitives.ReadUInt16BigEndian(d.Slice(p + 7, 2)), BinaryPrimitives.ReadUInt16BigEndian(d.Slice(p + 5, 2)))
-                            : null;
-                    }
-
-                    if (m is 0xD9 or 0xDA || len < 2)
-                    {
-                        return null;
-                    }
-
-                    p += 2 + len;
-                }
-
-                return null;
-            case "webp":
-                if (d.Length < 30)
-                {
-                    return null;
-                }
-
-                ReadOnlySpan<byte> fourcc = d.Slice(12, 4);
-                if (fourcc.SequenceEqual("VP8 "u8))
-                {
-                    return d[23] == 0x9D && d[24] == 0x01 && d[25] == 0x2A
-                        ? Positive(BinaryPrimitives.ReadUInt16LittleEndian(d.Slice(26, 2)) & 0x3FFF, BinaryPrimitives.ReadUInt16LittleEndian(d.Slice(28, 2)) & 0x3FFF)
-                        : null;
-                }
-
-                if (fourcc.SequenceEqual("VP8L"u8))
-                {
-                    uint bits = BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(21, 4));
-                    return d[20] == 0x2F ? ((int)(bits & 0x3FFF) + 1, (int)((bits >> 14) & 0x3FFF) + 1) : null;
-                }
-
-                if (fourcc.SequenceEqual("VP8X"u8))
-                {
-                    return (1 + (d[24] | d[25] << 8 | d[26] << 16), 1 + (d[27] | d[28] << 8 | d[29] << 16));
-                }
-
-                return null;
-            default:
-                return null;
-        }
-    }
+    /// <summary>Width and height from a PNG's IHDR (the first chunk), without decoding.</summary>
+    internal static (int Width, int Height)? ReadPngSize(ReadOnlySpan<byte> d) =>
+        d.Length >= 24 && d.Slice(12, 4).SequenceEqual("IHDR"u8)
+            ? Positive(BinaryPrimitives.ReadInt32BigEndian(d.Slice(16, 4)), BinaryPrimitives.ReadInt32BigEndian(d.Slice(20, 4)))
+            : null;
 
     private static (int, int)? Positive(int w, int h) => w > 0 && h > 0 ? (w, h) : null;
 
     /// <summary>File extension the image decoder expects for a GLB image MIME type (<paramref name="fallback"/> when unknown).</summary>
-    public static string GlbImageExtension(string mimeType, string fallback) => mimeType.ToLowerInvariant() switch
+    internal static string GlbImageExtension(string mimeType, string fallback) => mimeType.ToLowerInvariant() switch
     {
         "image/png" => ".png",
         "image/jpeg" or "image/jpg" => ".jpeg",

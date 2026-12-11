@@ -205,6 +205,12 @@ public static class PureImageCodec
 
             if (chunkType.SequenceEqual("IHDR"u8))
             {
+                // The spec allows exactly one IHDR, as the first chunk; a later one would change the size after it was checked.
+                if (hasIhdr || pos - chunkLen - 12 != 8)
+                {
+                    throw new InvalidDataException("PNG IHDR must be the first and only header chunk.");
+                }
+
                 if (chunkLen != 13)
                 {
                     throw new InvalidDataException($"Invalid PNG IHDR length {chunkLen}.");
@@ -223,6 +229,10 @@ public static class PureImageCodec
                 }
 
                 hasIhdr = true;
+            }
+            else if (!hasIhdr)
+            {
+                throw new InvalidDataException("PNG IHDR must be the first and only header chunk.");
             }
             else if (chunkType.SequenceEqual("PLTE"u8))
             {
@@ -269,8 +279,15 @@ public static class PureImageCodec
 
         // Bound the inflate by what the IHDR can need (interlaced passes add at most one filter byte per row per pass),
         // so a small zlib bomb cannot grow the buffer toward 2 GB.
+        // The RGBA output must fit an array; check it before inflating anything.
+        if ((long)width * height * 4 > Array.MaxLength)
+        {
+            throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
+        }
+
+        byte[] rgba = new byte[width * height * 4];
         long rowBytesMax = ((long)width * channels * bitDepth + 7) / 8;
-        long inflateLimit = (long)height * (rowBytesMax + 1) + 7L * (height + 7) + 64;
+        long inflateLimit = checked(((long)height * (rowBytesMax + 1)) + (7L * ((long)height + 7)) + 64);
         byte[] rawInflated;
         idatStream.Position = 0;
         using (var zlib = new ZLibStream(idatStream, CompressionMode.Decompress))
@@ -291,7 +308,6 @@ public static class PureImageCodec
             rawInflated = outMs.ToArray();
         }
 
-        byte[] rgba = new byte[checked(width * height * 4)];
         int bytesPerPixel = Math.Max(1, (channels * bitDepth + 7) / 8);
 
         if (interlace == 0)

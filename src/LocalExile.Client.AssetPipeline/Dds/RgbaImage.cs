@@ -565,27 +565,6 @@ public sealed class RgbaImage
             : image.ResizeBilinear(targetW, targetH);
     }
 
-    /// <summary>
-    /// Decodes bytes with ImageMagick, forcing the coder (<c>jpeg</c>, <c>webp</c>, ...) instead of letting it sniff the
-    /// content, so bytes that are really SVG/MVG/text never reach those coders.
-    /// </summary>
-    internal static RgbaImage DecodeBytesWithCoder(ReadOnlySpan<byte> imageBytes, string coder)
-    {
-        string tempFile = Path.Combine(Path.GetTempPath(), $"le_img_{Guid.NewGuid():N}.{coder}");
-        try
-        {
-            File.WriteAllBytes(tempFile, imageBytes.ToArray());
-            return DecodeViaImageMagickFallback($"{coder}:{tempFile}", null, null);
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                File.Delete(tempFile);
-            }
-        }
-    }
-
     private static RgbaImage DecodeViaImageMagickFallback(string imagePath, int? resizeWidth, int? resizeHeight)
     {
         string dimsOutput = RunProcessCaptureStdout("magick", ["identify", "-format", "%w %h", imagePath]).Trim();
