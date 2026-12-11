@@ -276,11 +276,12 @@ public sealed class Maxwell020LifecycleAndCosmeticEventTests
                 StatusMessage: "Ready"));
 
         // Deliver OpenMaxwellPanel from a background thread (IsOnGameThread == false) then drain frame.
-        await Task.Run(async () =>
+        // A pooled task can resume on the same worker that just simulated the game frame.
+        await Task.Factory.StartNew(async () =>
         {
             Assert.False(simBridge.IsOnGameThread);
             await serverBridge.SendAsync("maxwell-020", MaxwellProtocol.ChannelName, openPanel);
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
         simBridge.SimulateFrame(1f / 60f);
 
         IUiWindow? win1 = clientHost.Ui.GetWindow(MaxwellProtocol.PanelWindowId);

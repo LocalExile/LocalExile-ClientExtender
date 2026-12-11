@@ -217,7 +217,7 @@ public sealed class Siphon020LifecycleAndTransactionsTests
         clientHost.Loader.LoadModFromDirectory(modDir);
         clientHost.SendHandshake();
 
-        // Capture a known game thread via SimulateFrame so background Task.Run has IsOnGameThread == false.
+        // Capture the simulated game thread before sending from a dedicated worker.
         simBridge.SimulateFrame(1f / 60f);
 
         var openMsg1 = new OpenSiphonPicker(
@@ -237,11 +237,12 @@ public sealed class Siphon020LifecycleAndTransactionsTests
             ],
             PromptText: "Select modifier");
 
-        await Task.Run(async () =>
+        // A pooled task can resume on the same worker that just simulated the game frame.
+        await Task.Factory.StartNew(async () =>
         {
             Assert.False(simBridge.IsOnGameThread);
             await serverBridge.SendAsync("siphon-020", SiphonProtocol.ChannelName, openMsg1);
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
         simBridge.SimulateFrame(1f / 60f);
 
         IUiWindow? win1 = clientHost.Ui.GetWindow(SiphonProtocol.PickerWindowId);
