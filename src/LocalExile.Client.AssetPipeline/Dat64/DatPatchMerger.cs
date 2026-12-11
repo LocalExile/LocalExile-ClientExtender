@@ -179,6 +179,9 @@ public sealed record ContentRowMap
     public required IReadOnlyDictionary<string, ContentTableRowMap> Tables { get; init; }
     public required IReadOnlyList<GeneratedOverlayEntry> GeneratedOverlays { get; init; }
 
+    /// <summary>SHA-256 over the appended <c>WorldAreas</c> rows (<see cref="Dat64.AreaRowsDigest"/>); null without any.</summary>
+    public string? AreaRowsDigest { get; init; }
+
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
 
     public static ContentRowMap Parse(string json)
@@ -496,6 +499,9 @@ public static class DatPatchMerger
         }
 
         // 6. Pass 2b — Apply in-place modify entries on existing stock rows.
+        // WorldAreas columns a modify changed, per stock row: an area cloned from that row carries them in its digest.
+        var modifiedAreaFields = new Dictionary<int, Dictionary<string, JsonElement>>();
+        var modifiedAreaArrayOps = new Dictionary<int, HashSet<string>>();
         foreach (DatPatchDocument mod in orderedMods)
         {
             foreach (string rawTableName in mod.Tables.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
@@ -544,14 +550,33 @@ public static class DatPatchMerger
 
                     state.Patcher.UpdateRow(targetRow, rowBytes);
                     state.ModifiedRows.Add(targetRow);
+                    if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Dictionary<string, JsonElement> fields = modifiedAreaFields.TryGetValue(targetRow, out var f)
+                            ? f
+                            : modifiedAreaFields[targetRow] = new(StringComparer.OrdinalIgnoreCase);
+                        foreach (var (name, value) in modEntry.Fields)
+                        {
+                            fields[name] = value;
+                        }
+
+                        HashSet<string> ops = modifiedAreaArrayOps.TryGetValue(targetRow, out var o)
+                            ? o
+                            : modifiedAreaArrayOps[targetRow] = new(StringComparer.OrdinalIgnoreCase);
+                        ops.UnionWith(modEntry.ArrayOps.Where(kv => kv.Value is { HasOperations: true }).Select(kv => kv.Key));
+                    }
                 }
             }
         }
 
         // 7. Pass 2c — Apply append entries in exact reserved order, deep-copying variable slices & auto-allocating hashes.
+        var areaRows = new List<AreaRow>();
         foreach (var (mod, state, entry, reservedRowIndex) in stagedAppends)
         {
             byte[] rowBytes;
+            bool isArea = state.Schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase);
+            string copyOf = string.Empty;
+            int? areaTemplateRow = null;
             if (entry.CloneFromRow.HasValue || !string.IsNullOrWhiteSpace(entry.CloneFromId))
             {
                 int templateRow = ResolveExistingStockRow(
@@ -564,6 +589,11 @@ public static class DatPatchMerger
                     tableStates,
                     auxReadTables);
                 rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
+                if (isArea)
+                {
+                    copyOf = ReadPrimaryStringOrFallback(state, rowBytes, string.Empty);
+                    areaTemplateRow = templateRow;
+                }
             }
             else
             {
@@ -678,6 +708,16 @@ public static class DatPatchMerger
                 Hash16 = computedHash16,
                 StockId = null,
             };
+
+            if (isArea)
+            {
+                areaRows.Add(new AreaRow(
+                    actualRowIndex,
+                    ReadPrimaryStringOrFallback(state, rowBytes, string.Empty),
+                    computedHash16 ?? 0,
+                    copyOf,
+                    AreaOverrideTexts(state, rowBytes, entry.Fields, entry.ArrayOps, areaTemplateRow, modifiedAreaFields, modifiedAreaArrayOps)));
+            }
         }
 
         // 8. Finalize, round-trip verify, and run schema-wide zero-aliasing verification on every merged table.
@@ -741,6 +781,7 @@ public static class DatPatchMerger
             Mods = orderedMods.Select(m => m.ModId).ToList(),
             Tables = rowMapTables,
             GeneratedOverlays = overlayEntries,
+            AreaRowsDigest = AreaRowsDigest.Compute(areaRows),
         };
         string rowMapJson = rowMap.ToJson();
 
@@ -1247,6 +1288,87 @@ public static class DatPatchMerger
         {
             Dat64TablePatcher.WriteBool(rowBytes, col.Offset, value);
         }
+    }
+
+    /// <summary>
+    /// The overrides of an appended WorldAreas row for <see cref="AreaRowsDigest"/>: each field other than Id, Name and
+    /// HASH16 with the value written to the row, so <c>0</c> and <c>false</c>, <c>"0x44"</c> and <c>68</c>, or
+    /// <c>1.10000002</c> and <c>1.1</c> give the same text. Columns a server cannot declare (arrays, intervals, row
+    /// references) keep their JSON text. A column that a <c>modify</c> changed on the stock row the area was cloned from
+    /// counts too (the clone holds the modified value, the server's copy the game's). A column changed by array
+    /// operations, on that stock row or on the appended row itself, gets the text <c>&lt;arrayops&gt;</c>, which no
+    /// server value has.
+    /// </summary>
+    private static Dictionary<string, string> AreaOverrideTexts(
+        TableMergeState state,
+        byte[] rowBytes,
+        IReadOnlyDictionary<string, JsonElement> appendFields,
+        IReadOnlyDictionary<string, DatArrayOperation> appendArrayOps,
+        int? templateRow,
+        Dictionary<int, Dictionary<string, JsonElement>> modifiedTemplateFields,
+        Dictionary<int, HashSet<string>> modifiedTemplateArrayOps)
+    {
+        var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (templateRow is int t && modifiedTemplateFields.TryGetValue(t, out var modified))
+        {
+            foreach (var (name, value) in modified)
+            {
+                fields[name] = value;
+            }
+        }
+
+        foreach (var (name, value) in appendFields)
+        {
+            fields[name] = value;
+        }
+
+        var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void MarkArrayOps(IEnumerable<string> names)
+        {
+            foreach (string name in names)
+            {
+                if (state.Schema.TryResolveColumn(name, out Dat64ColumnSchema? c) && c is not null && AreaRowsDigest.IsOverride(c.Name))
+                {
+                    texts[c.Name] = "<arrayops>";
+                }
+            }
+        }
+
+        if (templateRow is int u && modifiedTemplateArrayOps.TryGetValue(u, out var arrayOps))
+        {
+            MarkArrayOps(arrayOps);
+        }
+
+        foreach (var (name, value) in fields)
+        {
+            // Resolve first: a field may name its column by offset ("@42" is HASH16).
+            if (!state.Schema.TryResolveColumn(name, out Dat64ColumnSchema? col) || col is null || !AreaRowsDigest.IsOverride(col.Name))
+            {
+                continue;
+            }
+
+            ReadOnlySpan<byte> cell = rowBytes.AsSpan(col.Offset);
+            texts[col.Name] = col.IsArray || col.IsOpaqueArray || col.IsInterval ? value.GetRawText() : col.Type switch
+            {
+                Dat64ColumnType.Bool => AreaRowsDigest.Text(cell[0] != 0),
+                Dat64ColumnType.I8 => AreaRowsDigest.Text((long)(sbyte)cell[0]),
+                Dat64ColumnType.U8 => AreaRowsDigest.Text((ulong)cell[0]),
+                Dat64ColumnType.I16 => AreaRowsDigest.Text((long)System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(cell)),
+                Dat64ColumnType.U16 => AreaRowsDigest.Text((ulong)System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(cell)),
+                Dat64ColumnType.I32 => AreaRowsDigest.Text((long)System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(cell)),
+                Dat64ColumnType.U32 => AreaRowsDigest.Text((ulong)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(cell)),
+                Dat64ColumnType.I64 => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(cell)),
+                Dat64ColumnType.U64 => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(cell)),
+                Dat64ColumnType.F32 => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(cell)),
+                Dat64ColumnType.F64 => AreaRowsDigest.Text(System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(cell)),
+                Dat64ColumnType.String => AreaRowsDigest.Text(value.ValueKind == JsonValueKind.Null ? string.Empty : value.GetString()!),
+                _ => value.GetRawText(),
+            };
+        }
+
+        // The append's own array operations run after its fields.
+        MarkArrayOps(appendArrayOps.Where(kv => kv.Value is { HasOperations: true }).Select(kv => kv.Key));
+        return texts;
     }
 
     private static HashSet<int> ApplyFields(

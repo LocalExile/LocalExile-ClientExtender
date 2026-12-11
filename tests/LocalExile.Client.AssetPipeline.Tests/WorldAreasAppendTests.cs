@@ -62,6 +62,172 @@ public sealed class WorldAreasAppendTests
     }
 
     [Fact]
+    public void Merge_AreaRowsDigestCoversRowIdHashCopyOfAndSortedOverrides()
+    {
+        DatPatchMergeResult result = DatPatchMerger.Merge(BuildStock(), [Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "lece-beach",
+          "tables": {
+            "WorldAreas": { "append": [ { "key": "lece_beach", "cloneFromId": "MapWorldsBeach",
+              "fields": { "Id": "MapLeceBeach", "Name": "Lece Beach", "HASH16": 4660, "IsTown": false, "AreaLevel": 68 } } ] }
+          }
+        }
+        """)], Schema);
+
+        // The same text the server builds from mod.json "areas" (its digest test uses this vector too).
+        const string expected = "1\tMapLeceBeach\t4660\tmapworldsbeach\tarealevel=68;istown=false\n";
+        Assert.Equal(Sha256Hex(expected), result.RowMap.AreaRowsDigest);
+        Assert.Contains("\"areaRowsDigest\"", result.RowMapJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Merge_AreaRowsDigestIgnoresOtherTablesAndIsNullWithoutAreaAppends()
+    {
+        string Digest(string mapsBase, bool withArea, out string whole)
+        {
+            string area = withArea
+                ? """ "WorldAreas": { "append": [ { "key": "lece_beach", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "MapLeceBeach", "HASH16": 4660 } } ] },"""
+                : string.Empty;
+            DatPatchMergeResult r = DatPatchMerger.Merge(StockWithMapsAndNodes(), [Parse($$"""
+            { "schemaVersion": 1, "modId": "m", "tables": { {{area}}
+              "Maps": { "append": [ { "key": "map", "cloneFromRow": 0, "fields": { "BaseItemTypesKey": {{mapsBase}} } } ] } } }
+            """)], Schema);
+            whole = r.RowMap.Digest;
+            return r.RowMap.AreaRowsDigest!;
+        }
+
+        string a = Digest("9", withArea: true, out string wholeA);
+        string b = Digest("10", withArea: true, out string wholeB);
+        Assert.NotEqual(wholeA, wholeB);
+        Assert.Equal(a, b);
+        Assert.Null(Digest("9", withArea: false, out _));
+    }
+
+    [Theory]
+    [InlineData("""{ "Id": "MapLeceBeach", "HASH16": 4661 }""")]
+    [InlineData("""{ "Id": "MapLeceBeach2", "HASH16": 4660 }""")]
+    [InlineData("""{ "Id": "MapLeceBeach", "HASH16": 4660, "AreaLevel": 67 }""")]
+    public void Merge_AreaRowsDigestChangesWithTheAreaRow(string fields)
+    {
+        string Digest(string f) => DatPatchMerger.Merge(BuildStock(), [Parse($$"""
+            { "schemaVersion": 1, "modId": "m", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromId": "MapWorldsBeach", "fields": {{f}} } ] } } }
+            """)], Schema).RowMap.AreaRowsDigest!;
+
+        Assert.NotEqual(Digest("""{ "Id": "MapLeceBeach", "HASH16": 4660 }"""), Digest(fields));
+    }
+
+    [Fact]
+    public void Merge_AreaRowsDigestUsesTheStoredValuesAndTheStockIdOfTheCopy()
+    {
+        // The same row however the patch spells it: copyOf in another case, a bool as 0, an integer as a hex string.
+        string Digest(string cloneFromId, string fields) => (DatPatchMerger.Merge(BuildStock(), [Parse($$"""
+            { "schemaVersion": 1, "modId": "m", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromId": "{{cloneFromId}}", "fields": { "Id": "MapLeceBeach", "HASH16": 4660, {{fields}} } } ] } } }
+            """)], Schema).RowMap.AreaRowsDigest!);
+
+        string expected = Sha256Hex("1\tMapLeceBeach\t4660\tmapworldsbeach\tarealevel=68;istown=false\n");
+        Assert.Equal(expected, Digest("MapWorldsBeach", """ "IsTown": false, "AreaLevel": 68 """));
+        Assert.Equal(expected, Digest("mapworldsbeach", """ "IsTown": 0, "AreaLevel": "0x44" """));
+        Assert.Equal("1.1", AreaRowsDigest.Text(1.10000002f));
+    }
+
+    [Fact]
+    public void Merge_AreaRowsDigestCarriesAModifyOfTheCopiedStockRow()
+    {
+        // One mod raises the stock area's level, another copies it: the copy holds level 70, which a server copying the
+        // game's row does not, so the digest must show it. The append's own value wins on the same column.
+        string Digest(string appendFields) => DatPatchMerger.Merge(BuildStock(),
+        [
+            Parse("""
+            { "schemaVersion": 1, "modId": "first", "tables": { "WorldAreas": {
+              "modify": [ { "id": "MapWorldsBeach", "fields": { "AreaLevel": 70, "Act": 2 } } ] } } }
+            """),
+            Parse($$"""
+            { "schemaVersion": 1, "modId": "second", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "MapLeceBeach", "HASH16": 4660{{appendFields}} } } ] } } }
+            """),
+        ], Schema).RowMap.AreaRowsDigest!;
+
+        Assert.Equal(Sha256Hex("1\tMapLeceBeach\t4660\tmapworldsbeach\tact=2;arealevel=70\n"), Digest(string.Empty));
+        Assert.Equal(Sha256Hex("1\tMapLeceBeach\t4660\tmapworldsbeach\tact=2;arealevel=68\n"), Digest(""", "AreaLevel": 68"""));
+        // HASH16 named by its offset is still HASH16, not an override.
+        Assert.Equal(Digest(string.Empty), Digest(""", "@42": 4660"""));
+    }
+
+    [Theory]
+    [InlineData("modify")]
+    [InlineData("append")]
+    public void Merge_AreaRowsDigestMarksAnArrayChangedByArrayOps(string where)
+    {
+        // A server copies the game's arrays, so a row whose array was changed by arrayOps (on the copied stock row or on
+        // the appended row itself) must not give the digest of a plain copy.
+        const string Op = """ "arrayOps": { "LoadingScreens": { "appendItems": [ "Art/Textures/Interface/Loadingimages/Lece.dds" ] } } """;
+        string modify = where == "modify" ? $$"""{ "id": "MapWorldsBeach", {{Op}} }""" : """{ "id": "MapWorldsBeach", "fields": { "Act": 1 } }""";
+        string append = where == "append" ? "," + Op : string.Empty;
+        DatPatchMergeResult result = DatPatchMerger.Merge(BuildStock(),
+        [
+            Parse($$"""
+            { "schemaVersion": 1, "modId": "first", "tables": { "WorldAreas": { "modify": [ {{modify}} ] } } }
+            """),
+            Parse($$"""
+            { "schemaVersion": 1, "modId": "second", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "MapLeceBeach", "HASH16": 4660 }{{append}} } ] } } }
+            """),
+        ], Schema);
+
+        string act = where == "append" ? "act=1;" : string.Empty;
+        Assert.Equal(Sha256Hex($"1\tMapLeceBeach\t4660\tmapworldsbeach\t{act}loadingscreens=<arrayops>\n"), result.RowMap.AreaRowsDigest);
+    }
+
+    [Fact]
+    public void Merge_AreaRowsDigestHasOneLinePerModRowInRowOrder()
+    {
+        DatPatchMergeResult result = DatPatchMerger.Merge(BuildStock(),
+        [
+            Parse("""
+            { "schemaVersion": 1, "modId": "first", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromRow": 0, "fields": { "Id": "FirstArea", "HASH16": 4660 } } ] } } }
+            """),
+            Parse("""
+            { "schemaVersion": 1, "modId": "second", "tables": { "WorldAreas": { "append": [
+              { "key": "b", "cloneFromId": "MapWorldsBeach", "fields": { "Id": "SecondArea", "HASH16": 4661, "Act": 3 } } ] } } }
+            """),
+        ], Schema);
+
+        Assert.Equal(Sha256Hex("1\tFirstArea\t4660\tmapworldsbeach\t\n2\tSecondArea\t4661\tmapworldsbeach\tact=3\n"), result.RowMap.AreaRowsDigest);
+    }
+
+    [Fact]
+    public void AreaRowsDigest_CanonicalTextMatchesTheServerVector()
+    {
+        // Shared with the server's ModAreaDigest test: keep both byte for byte the same.
+        var overrides = new Dictionary<string, string>
+        {
+            ["AreaLevel"] = AreaRowsDigest.Text(68L),
+            ["Act"] = AreaRowsDigest.Text(10L),
+            ["Tag"] = AreaRowsDigest.Text("a\"b"),
+            ["IsTown"] = AreaRowsDigest.Text(true),
+        };
+        AreaRow[] rows =
+        [
+            new(5001, "ModB", 2, "1_1_town", new Dictionary<string, string>()),
+            new(5000, "ModA", 65535, "MapWorldsBeach", overrides),
+        ];
+
+        Assert.Equal(
+            "5000\tModA\t65535\tmapworldsbeach\tact=10;arealevel=68;istown=true;tag=\"a\\u0022b\"\n5001\tModB\t2\t1_1_town\t\n",
+            AreaRowsDigest.CanonicalText(rows));
+        Assert.Equal(Sha256Hex(AreaRowsDigest.CanonicalText(rows)), AreaRowsDigest.Compute(rows));
+        Assert.Equal("a3747b68463536460494aecae0049b2530a4c061af8f594f7e0bee8f08d0a02b", AreaRowsDigest.Compute(rows));
+        Assert.Null(AreaRowsDigest.Compute([]));
+    }
+
+    private static string Sha256Hex(string text) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    [Fact]
     public void VerifyNoPointerArrayAliasing_RejectsAnAppendedRowSharingAStringOrI32Array()
     {
         // Regression: a WorldAreas row appended with its template's LoadingScreens data (shared string[]) crashed the

@@ -63,6 +63,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             var rowMap = new ContentRowMap
             {
                 Digest = SampleDigestA,
+                AreaRowsDigest = SampleDigestB,
                 Mods = ["mod-alpha", "mod-beta"],
                 Tables = new Dictionary<string, ContentTableMap>
                 {
@@ -111,6 +112,11 @@ public sealed class Phase3ContentAndRowMap100Tests
             Assert.Equal(SampleDigestA, runtime.Content.ContentRowMapDigest);
             Assert.NotNull(runtime.Content.RowMap);
 
+            // The area digest is read back from content-row-map.json and sent in the handshake.
+            ClientHandshake handshake = runtime.SendHandshake();
+            Assert.Equal(SampleDigestA, handshake.ContentRowMapDigest);
+            Assert.Equal(SampleDigestB, handshake.AreaRowsDigest);
+
             // Overlay bytes are live immediately via FileOverlayService and native known paths.
             Assert.Equal(fakeBitDat, runtime.FileOverlayService.ReadAllBytes("Data/BaseItemTypes.datc64"));
             Assert.Equal(fakeStatDesc, runtime.FileOverlayService.ReadAllBytes("Metadata/StatDescriptions/alpha_custom_stats.txt"));
@@ -141,6 +147,75 @@ public sealed class Phase3ContentAndRowMap100Tests
             var unloadResult = await runtime.Loader.UnloadModAsync("probe-mod");
             Assert.True(unloadResult.WasLoaded);
             Assert.False(runtime.Content.TryGetDeclaredDatRow("BaseItemTypes", "live_runtime_row", out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("match")]
+    [InlineData("differ")]
+    [InlineData("stale")]
+    public void ServerHandshake_LogsWhetherTheModAreaRowsMatch(string kind)
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"nativemods-area-digest-{Guid.NewGuid():N}");
+        string mergedCache = Path.Combine(tempRoot, "Client", "Mods", ".merged-cache");
+        Directory.CreateDirectory(Path.Combine(mergedCache, "Data"));
+        try
+        {
+            File.WriteAllBytes(Path.Combine(mergedCache, "Data", "WorldAreas.datc64"), [0x01, 0x00, 0x00, 0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB]);
+            // "stale": written by an LECE without areaRowsDigest, yet it lists an appended area row (no StockId).
+            var rowMap = new ContentRowMap
+            {
+                Digest = SampleDigestA,
+                AreaRowsDigest = kind == "stale" ? null : SampleDigestB,
+                Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap>
+                {
+                    ["WorldAreas"] = new ContentTableMap
+                    {
+                        StockRowCount = 1,
+                        MergedRowCount = 2,
+                        TableSha256 = "1111111111111111111111111111111111111111111111111111111111111111",
+                        Entries = new Dictionary<string, ContentRowEntry>
+                        {
+                            ["lece_beach"] = new ContentRowEntry { ModId = "mod-areas", RowIndex = 1, Hash16 = 4660 },
+                        },
+                    },
+                },
+            };
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), rowMap.ToJson(), new UTF8Encoding(false));
+
+            var logs = new List<(string Level, string Message)>();
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                ModsRootDirectory = Path.Combine(tempRoot, "Client", "Mods"),
+                LogSink = (level, _, message) => logs.Add((level, message)),
+            });
+
+            var serverHs = new ServerHandshake(
+                ServerVersion: "1.6.11",
+                BridgeVersion: "1.6.11",
+                ProtocolVersion: 1,
+                HostRulesetId: IRulesetRegistry.DefaultHostChannelRulesetId,
+                PreferredTransport: NetTransportKind.HostRuleset,
+                RequiredMods: [],
+                ServerCapabilities: [],
+                ExpectedAreaRowsDigest: kind == "match" ? SampleDigestB : SampleDigestA);
+            ModEnvelope env = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, serverHs);
+            bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
+
+            (string level, string line) = Assert.Single(logs, l => l.Message.StartsWith("Mod area rows", StringComparison.Ordinal));
+            Assert.Equal(kind == "match" ? "INFO" : "WARN", level);
+            Assert.StartsWith(kind == "match" ? "Mod area rows match the server's" : "Mod area rows differ from the server's", line);
+            Assert.Equal(kind == "stale", line.Contains("rebuild it", StringComparison.Ordinal));
+            Assert.Equal(kind == "stale", line.Contains("client none", StringComparison.Ordinal));
         }
         finally
         {

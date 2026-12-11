@@ -4235,6 +4235,7 @@ public sealed record ContentRowMap
 |---|---|
 | `public int SchemaVersion { get; init; }` | Schema version of this row map (currently `1`). |
 | `public required string Digest { get; init; }` | Deterministic lowercase hex SHA-256 handshake digest covering all merged tables and overlays. |
+| `public string? AreaRowsDigest { get; init; }` | SHA-256 over the appended `WorldAreas` rows only (row index, Id, HASH16, copied stock area, sorted overrides), or `null` when no mod appends an area. Lets a server refuse its mod areas to a client whose areas differ without refusing it over unrelated mod content. |
 | `public IReadOnlyList<string> Mods { get; init; }` | Deterministically ordered list of mod identifiers included in this merged cache. |
 | `public IReadOnlyDictionary<string, ContentTableMap> Tables { get; init; }` | Merged table summaries keyed by canonical `.datc64` table name. |
 | `public IReadOnlyList<ContentGeneratedOverlay> GeneratedOverlays { get; init; }` | Generated Route A text overlays included in this merged cache. |
@@ -4390,7 +4391,7 @@ public sealed record InstalledClientModInfo(string Id, string Version, string? P
 Handshake sent from the client host to the LocalExile server upon entering an area or connecting.
 
 ```csharp
-public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, ClientBuildId Build, string BuildVersion, int ProtocolVersion, IReadOnlyList<InstalledClientModInfo> InstalledMods, IReadOnlyList<string> Capabilities, string? ContentRowMapDigest = null)
+public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, ClientBuildId Build, string BuildVersion, int ProtocolVersion, IReadOnlyList<InstalledClientModInfo> InstalledMods, IReadOnlyList<string> Capabilities, string? ContentRowMapDigest = null, string? AreaRowsDigest = null)
 ```
 
 **Parameters / Properties:**
@@ -4405,6 +4406,7 @@ public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, 
 | `IReadOnlyList<InstalledClientModInfo> InstalledMods` | — |
 | `IReadOnlyList<string> Capabilities` | — |
 | `string? ContentRowMapDigest = null` | — |
+| `string? AreaRowsDigest = null` | — |
 
 ---
 
@@ -4415,7 +4417,7 @@ public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, 
 Handshake response sent from the LocalExile server bridge to the client host.
 
 ```csharp
-public sealed record ServerHandshake(string ServerVersion, string BridgeVersion, int ProtocolVersion, byte HostRulesetId, NetTransportKind PreferredTransport, IReadOnlyList<string> RequiredMods, IReadOnlyList<string> ServerCapabilities, string? ExpectedContentRowMapDigest = null)
+public sealed record ServerHandshake(string ServerVersion, string BridgeVersion, int ProtocolVersion, byte HostRulesetId, NetTransportKind PreferredTransport, IReadOnlyList<string> RequiredMods, IReadOnlyList<string> ServerCapabilities, string? ExpectedContentRowMapDigest = null, string? ExpectedAreaRowsDigest = null)
 ```
 
 **Parameters / Properties:**
@@ -4430,6 +4432,7 @@ public sealed record ServerHandshake(string ServerVersion, string BridgeVersion,
 | `IReadOnlyList<string> RequiredMods` | — |
 | `IReadOnlyList<string> ServerCapabilities` | — |
 | `string? ExpectedContentRowMapDigest = null` | — |
+| `string? ExpectedAreaRowsDigest = null` | — |
 
 ---
 
