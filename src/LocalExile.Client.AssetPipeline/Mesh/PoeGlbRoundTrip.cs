@@ -151,6 +151,7 @@ public static class PoeGlbRoundTrip
         float posErr = 0f, uvErr = 0f, nrmErr = 0f, wErr = 0f, bindErr = 0f, keyErr = 0f, rotErr = 0f;
         float restErr = RestPoseError(scene);
         CompareMesh(stock, stockSkel, back, backSkel, problems, warnings, ref posErr, ref uvErr, ref nrmErr, ref wErr);
+        CompareAttachments(stock.Attachments, back.Attachments, problems, warnings, ref posErr);
         if (stockSkel is not null)
         {
             CompareSkeleton(stockSkel, backSkel!, problems, warnings, ref bindErr, ref keyErr, ref rotErr);
@@ -207,6 +208,57 @@ public static class PoeGlbRoundTrip
             rotErr,
             restErr,
             string.Join("; ", warnings));
+    }
+
+    /// <summary>
+    /// Attachment points must come back with the same names, order and points (folded into the position error).
+    /// Names export-glb cannot carry (a repeated name; a name with other characters) are warnings.
+    /// </summary>
+    internal static void CompareAttachments(
+        IReadOnlyList<PoeFmtAttachment> stock,
+        IReadOnlyList<PoeFmtAttachment> back,
+        List<string> problems,
+        List<string> warnings,
+        ref float posErr)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var expected = new List<PoeFmtAttachment>();
+        foreach (PoeFmtAttachment att in stock)
+        {
+            if (!GlbToFmtConverter.IsValidAttachmentName(att.Name) || !seen.Add(att.Name))
+            {
+                warnings.Add($"attachment '{att.Name}' not carried by glTF (repeated name or unsupported characters)");
+                continue;
+            }
+
+            if (att.Flags != GlbToFmtConverter.AttachmentFlags)
+            {
+                warnings.Add($"attachment '{att.Name}' flags {att.Flags} come back as {GlbToFmtConverter.AttachmentFlags}");
+            }
+
+            expected.Add(att);
+        }
+
+        if (expected.Count != back.Count)
+        {
+            problems.Add($"attachment count {expected.Count} -> {back.Count}");
+            return;
+        }
+
+        for (int i = 0; i < expected.Count; i++)
+        {
+            if (!string.Equals(expected[i].Name, back[i].Name, StringComparison.Ordinal) || expected[i].Points.Count != back[i].Points.Count)
+            {
+                problems.Add($"attachment {i} '{expected[i].Name}' ({expected[i].Points.Count} pt) came back as '{back[i].Name}' ({back[i].Points.Count} pt)");
+                continue;
+            }
+
+            for (int p = 0; p < expected[i].Points.Count; p++)
+            {
+                Vector3 a = expected[i].Points[p];
+                posErr = MathF.Max(posErr, Vector3.Distance(a, back[i].Points[p]) / MathF.Max(1f, a.Length()));
+            }
+        }
     }
 
     internal static bool ExceedsTolerance(float err, float tolerance) => !float.IsFinite(err) || err > tolerance;

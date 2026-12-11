@@ -2246,6 +2246,12 @@ public sealed record PoeFmtAssetBundle(IReadOnlyDictionary<string, byte[]> Files
 | `string? AoVirtualPath` | — |
 | `IReadOnlyList<PoeMaterialTextureBinding>? MaterialBindings = null` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<PoeFmtAttachment> Attachments { get; init; }` | Attachment points written to the .fmt (from `attach:<name>:<point>` glTF nodes). |
+
 ---
 
 ### `GlbToFmtConverter`
@@ -2258,11 +2264,19 @@ Converts a parsed glTF 2.0 `.glb` static mesh scene into a native Path of Exile 
 public static class GlbToFmtConverter
 ```
 
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string AttachmentNodePrefix = "attach:"` | Empty glTF nodes named `attach:<name>:<point>` become the .fmt's named attachment points (what an `.ao` binds effects to, e.g. `continuous_effect = "fire1 Metadata/Effects/....pet"`). Points of one name are ordered by `<point>`, which must run 0, 1, 2, ... |
+| `public const byte AttachmentFlags = 1` | Flags written for every attachment; all 4029 attachments in the stock 3.29.3d .fmt files use 1. |
+
 **Methods:**
 
 | Method | Summary |
 |---|---|
 | `public static PoeFmtAssetBundle Convert(GlbScene scene, PoeFmtMeshOptions? options = null)` | — |
+| `public static bool IsValidAttachmentName(string name)` | Attachment names the glTF node convention can carry: letters, digits and `_` (all stock names are). |
 | `public static byte[] BuildFixedMeshAo(string fmtVirtualPath)` | Builds a BOM UTF-16LE CRLF `.ao` wrapper referencing a static `.fmt` mesh, matching stock 3.29.3d `Metadata/FmtParent` doodads. |
 
 ---
@@ -3250,6 +3264,12 @@ public sealed record PoeGlbMeshInput(IReadOnlyList<Vector3> Positions, IReadOnly
 | `IReadOnlyList<PoeGlbShape> Shapes` | — |
 | `IReadOnlyList<(byte B0, byte B1, byte B2, byte B3)>? Bones = null` | — |
 | `IReadOnlyList<(byte W0, byte W1, byte W2, byte W3)>? Weights = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<PoeFmtAttachment> Attachments { get; init; }` | Named attachment points of a static `.fmt` (in PoE axes), exported as empty nodes named `attach:<name>:<point>`; see `AttachmentNodePrefix`. |
 
 **Methods:**
 

@@ -66,6 +66,10 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb --in /path/to/model.glb --out dist/my-assets
 
 # 1b. glTF 2.0 .glb -> native 3.29.3d static mesh .fmt (v9 DOLm lver=4, 24B verts) + .fmt.header + .mat + optional .ao/.aoc
+#     Empties named attach:<name>:<point> (name: letters, digits, _; point 0, 1, 2, ... per name) become the .fmt's
+#     attachment points at their world position, e.g. attach:emit_01:0 for the .ao line
+#     continuous_effect = "emit_01 Metadata/Effects/Environment/hideout/BeaconOfSalvation/fx/HangingqwBrazier/fire_01.pet"
+#     (stock: Metadata/Terrain/Hideouts/BeaconOfSalvation/Objects/HangingqwBrazier.ao).
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb-fmt --in /path/to/prop.glb --out dist/my-assets --name MyProp \
   --art-base Art/Models/Mods/MyMod --meta-base Metadata/MiscellaneousObjects/Mods/MyMod --span 84 --center
@@ -114,7 +118,9 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     v8+ .ast tracks need an Oodle decoder: --ooz points at LocalExile's Tools/ooz/ooz_worker.mjs (it fails loudly without).
 #     Units stay PoE units (stock human NPCs are 160-190 units tall, so about 1 cm each): Blender imports them as metres,
 #     a person shows up ~170 m tall; scale the view, not the model. To bring an edit back unchanged in size and position,
-#     re-import with convert-glb-smd/-fmt WITHOUT --span or --center. Not carried back by the converters today: material paths (glTF extras poe_material; write the .sm/.mat by
+#     re-import with convert-glb-smd/-fmt WITHOUT --span or --center. .fmt attachment points (the named points an .ao
+#     binds effects to) come out as empties named attach:<name>:<point> and go back in through convert-glb-fmt.
+#     Not carried back by the converters today: material paths (glTF extras poe_material; write the .sm/.mat by
 #     hand), clip fps/playback/events (extras poe_fps/poe_playback; convert-glb-smd uses --fps, and --clips for playback and events), shape names lose their "Shape"
 #     suffix in glTF (re-import adds it back), tangents, other LODs, .ast lights, bone flags, and second clip names.
 #     Both .smd versions the stock files use are read: v3 and the older v1 (many stock monsters, one LOD); v2 is not.
