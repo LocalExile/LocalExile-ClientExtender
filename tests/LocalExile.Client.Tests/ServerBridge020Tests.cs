@@ -1976,41 +1976,54 @@ public sealed class ServerBridge020Tests
 
     private sealed class RecordingBatchSink : IBatchingGatewayPacketSink
     {
+        private readonly Lock _gate = new();
         public List<(string ConnectionId, ushort Opcode, byte[] Payload)> Packets { get; } = [];
         public List<(string ConnectionId, string Text)> Chats { get; } = [];
         public List<IReadOnlyList<GatewayBatchItem>> Batches { get; } = [];
 
         public void Clear()
         {
-            Packets.Clear();
-            Chats.Clear();
-            Batches.Clear();
+            lock (_gate)
+            {
+                Packets.Clear();
+                Chats.Clear();
+                Batches.Clear();
+            }
         }
 
         public Task SendPacketAsync(string connectionId, ushort opcode, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
         {
-            Packets.Add((connectionId, opcode, payload.ToArray()));
+            lock (_gate)
+            {
+                Packets.Add((connectionId, opcode, payload.ToArray()));
+            }
             return Task.CompletedTask;
         }
 
         public Task SendChatReplyAsync(string connectionId, string text, CancellationToken cancellationToken = default)
         {
-            Chats.Add((connectionId, text));
+            lock (_gate)
+            {
+                Chats.Add((connectionId, text));
+            }
             return Task.CompletedTask;
         }
 
         public Task SendBatchAsync(string connectionId, IReadOnlyList<GatewayBatchItem> items, CancellationToken cancellationToken = default)
         {
-            Batches.Add(items);
-            foreach (GatewayBatchItem item in items)
+            lock (_gate)
             {
-                if (item.IsChatReply)
+                Batches.Add(items);
+                foreach (GatewayBatchItem item in items)
                 {
-                    Chats.Add((connectionId, item.ChatText ?? string.Empty));
-                }
-                else
-                {
-                    Packets.Add((connectionId, item.Opcode, item.Payload.ToArray()));
+                    if (item.IsChatReply)
+                    {
+                        Chats.Add((connectionId, item.ChatText ?? string.Empty));
+                    }
+                    else
+                    {
+                        Packets.Add((connectionId, item.Opcode, item.Payload.ToArray()));
+                    }
                 }
             }
 
