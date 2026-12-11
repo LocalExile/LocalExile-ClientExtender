@@ -69,6 +69,7 @@ public static class GlbToPoeMeshConverter
         var materialBindings = new List<PoeMaterialTextureBinding>();
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
+        // Kept as "_flat_normal": shipped pet packs name this file (the fmt/smd converters moved to "_flat-normal").
         string flatNormalPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_flat_normal.dds";
 
         for (int pIdx = 0; pIdx < scene.Primitives.Count; pIdx++)

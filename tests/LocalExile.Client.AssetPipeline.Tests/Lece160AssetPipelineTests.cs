@@ -922,14 +922,21 @@ public sealed class Lece160AssetPipelineTests
 
     public static TheoryData<int, string?, byte[]?, string> BadImageCases()
     {
-        byte[] wide = PureImageCodec.EncodePng(RgbaImage.CreateSolid(GlbTextureWriter.MaxImageDimension, 1, 1, 2, 3, 255));
         byte[] huge = PureImageCodec.EncodePng(RgbaImage.CreateSolid(GlbTextureWriter.MaxImageDimension + 1, 1, 1, 2, 3, 255));
+        // A 2x2 PNG whose IHDR claims 60000x60000: refused from the header, before any pixel buffer is allocated.
+        byte[] liar = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 1, 2, 3, 255));
+        BinaryPrimitives.WriteInt32BigEndian(liar.AsSpan(16, 4), 60000);
+        BinaryPrimitives.WriteInt32BigEndian(liar.AsSpan(20, 4), 60000);
+        byte[] png = PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 1, 2, 3, 255));
         return new TheoryData<int, string?, byte[]?, string>
         {
-            { 4, null, [0x00, 0x01, 0x02, 0x03], "could not be decoded" }, // garbage emissive, after the albedo converted
-            { 0, "image/ktx2", [0x4B, 0x54, 0x58, 0x20], "could not be decoded" }, // unknown MIME, not an image the decoder reads
+            { 4, null, [0x00, 0x01, 0x02, 0x03], "do not match" }, // garbage emissive, after the albedo converted
+            { 0, "image/ktx2", [0x4B, 0x54, 0x58, 0x20], "unsupported type" },
+            { 0, "image/svg+xml", "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"u8.ToArray(), "unsupported type" },
+            { 0, "image/jpeg", "push graphic-context\nviewbox 0 0 1 1\npop graphic-context\n"u8.ToArray(), "do not match" }, // MVG as JPEG
+            { 0, "image/webp", png, "do not match" },
             { 0, null, huge, "too large" },
-            { 1, null, wide, "different sizes" }, // normal Nx1 + occlusion 1xN (set below)
+            { 0, null, liar, "too large" },
         };
     }
 
@@ -946,10 +953,6 @@ public sealed class Lece160AssetPipelineTests
             var mimes = new string?[5];
             images[slot] = data;
             mimes[slot] = mime;
-            if (message == "different sizes")
-            {
-                images[3] = PureImageCodec.EncodePng(RgbaImage.CreateSolid(1, GlbTextureWriter.MaxImageDimension, 1, 2, 3, 255));
-            }
 
             string glbPath = Path.Combine(tempDir, "relic.glb");
             File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb("pbr_mat", images, mimes));
@@ -1029,6 +1032,138 @@ public sealed class Lece160AssetPipelineTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_TexturesFlag_WriteFailure_LeavesThePreviousOutput()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string glbPath = Path.Combine(tempDir, "relic.glb");
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb());
+            string outDir = Path.Combine(tempDir, "out");
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+
+            // Second run with other images, where one .dds path is now a folder: the write fails part-way.
+            string[] dds = Directory.GetFiles(outDir, "*.dds", SearchOption.AllDirectories);
+            string blocked = dds.OrderBy(p => p, StringComparer.Ordinal).Last();
+            File.Delete(blocked);
+            Directory.CreateDirectory(blocked);
+            Dictionary<string, byte[]> before = Directory.GetFiles(outDir, "*", SearchOption.AllDirectories).ToDictionary(p => p, File.ReadAllBytes);
+            byte[] red = PureImageCodec.EncodePng(RgbaImage.CreateSolid(4, 4, 255, 0, 0, 255));
+            File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb("pbr_mat", [red, red, red, red, red], null));
+            Console.SetError(new StringWriter());
+
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+
+            Dictionary<string, byte[]> after = Directory.GetFiles(outDir, "*", SearchOption.AllDirectories).ToDictionary(p => p, File.ReadAllBytes);
+            Assert.Equal(before.Keys.Order(), after.Keys.Order());
+            Assert.All(before, kv => Assert.Equal(kv.Value, after[kv.Key]));
+            Assert.Empty(Directory.GetDirectories(outDir, ".lece-staging-*"));
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ResolveVirtualPath_FilesystemRootAndCaseRules()
+    {
+        string root = Path.GetPathRoot(Path.GetTempPath())!;
+        Assert.Equal(Path.Combine(root, "Art", "x.dds"), Program.ResolveVirtualPath(root, "Art/x.dds"));
+
+        string outDir = Path.Combine(Path.GetTempPath(), "out");
+        Assert.Throws<InvalidDataException>(() => Program.ResolveVirtualPath(outDir, "../x.dds"));
+        Assert.Throws<InvalidDataException>(() => Program.ResolveVirtualPath(outDir, "../outer/x.dds"));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(Path.Combine(outDir, "x.dds"), Program.ResolveVirtualPath(outDir, "../OUT/x.dds"), ignoreCase: true);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => Program.ResolveVirtualPath(outDir, "../OUT/x.dds"));
+        }
+    }
+
+    [Fact]
+    public void PureImageCodec_PngWhoseDataInflatesPastItsSize_Throws()
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        void Chunk(string type, byte[] payload)
+        {
+            Span<byte> len = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
+            ms.Write(len);
+            ms.Write(Encoding.ASCII.GetBytes(type));
+            ms.Write(payload);
+            ms.Write(new byte[4]); // CRC is not checked
+        }
+
+        byte[] ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0), 16);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4), 16);
+        ihdr[8] = 8;
+        ihdr[9] = 6;
+        Chunk("IHDR", ihdr);
+        using (var z = new MemoryStream())
+        {
+            using (var zlib = new System.IO.Compression.ZLibStream(z, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            {
+                zlib.Write(new byte[16 << 20]); // 16 MB of zeros for a 16x16 image
+            }
+
+            Chunk("IDAT", z.ToArray());
+        }
+
+        Chunk("IEND", []);
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.Decode(ms.ToArray(), ".png"));
+        Assert.Contains("inflates past", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_AlphaModeDecidesTheAlbedoFormat()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_albedo.dds", "Art/m/flat-normal.dds", baseColor: 0) with { AlphaMode = "MASK" };
+
+        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds");
+
+        DdsOutput albedo = r.Files.Single(f => f.Key == "Art/m/a_albedo.dds").Value;
+        Assert.Equal(28u, DdsTextureConverter.Validate(albedo.DdsBytes, albedo.HeaderBytes).DxgiFormat);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_NonFiniteOrHugeFactors_PackLikeClampedOnes()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding sane = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/a_normal.dds", normalImage: 1, mrImage: 2);
+        PoeMaterialTextureBinding wild = sane with { NormalScale = float.PositiveInfinity, RoughnessFactor = 1e30f, OcclusionStrength = float.NaN };
+
+        byte[] Packed(PoeMaterialTextureBinding b) =>
+            GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds").Files.Single(f => f.Key == "Art/m/a_normal.dds").Value.DdsBytes;
+
+        Assert.Equal(Packed(sane), Packed(wild));
+    }
+
+    [Fact]
+    public void GlbTextureWriter_PixelBudget_IsEnforcedBeforeDecoding()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        PoeMaterialTextureBinding b = Binding("Art/m/a.mat", "Art/m/a_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0);
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(
+            () => GlbTextureWriter.BuildMaterialTextures(scene, [b], "Art/m/flat-normal.dds", maxTotalPixels: 3));
+        Assert.Contains("pixels in total", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

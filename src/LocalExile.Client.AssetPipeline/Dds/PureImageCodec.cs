@@ -267,12 +267,27 @@ public static class PureImageCodec
             throw new InvalidDataException("Indexed PNG (color type 3) missing PLTE chunk.");
         }
 
+        // Bound the inflate by what the IHDR can need (interlaced passes add at most one filter byte per row per pass),
+        // so a small zlib bomb cannot grow the buffer toward 2 GB.
+        long rowBytesMax = ((long)width * channels * bitDepth + 7) / 8;
+        long inflateLimit = (long)height * (rowBytesMax + 1) + 7L * (height + 7) + 64;
         byte[] rawInflated;
         idatStream.Position = 0;
         using (var zlib = new ZLibStream(idatStream, CompressionMode.Decompress))
         using (var outMs = new MemoryStream())
         {
-            zlib.CopyTo(outMs);
+            byte[] buffer = new byte[81920];
+            int read;
+            while ((read = zlib.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                if (outMs.Length + read > inflateLimit)
+                {
+                    throw new InvalidDataException($"PNG image data inflates past the {inflateLimit} bytes a {width}x{height} image needs.");
+                }
+
+                outMs.Write(buffer, 0, read);
+            }
+
             rawInflated = outMs.ToArray();
         }
 

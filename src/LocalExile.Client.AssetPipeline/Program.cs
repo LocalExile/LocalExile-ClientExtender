@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -1094,10 +1095,7 @@ public static class Program
             writes.Add((ResolveVirtualPath(outDir, vp + ".header"), dds.HeaderBytes));
         }
 
-        foreach (var (full, data) in writes)
-        {
-            WriteFile(full, data);
-        }
+        WriteAllOrNothing(outDir, writes);
 
         if (textures is null)
         {
@@ -1110,6 +1108,79 @@ public static class Program
         }
 
         Console.WriteLine($"Textures: {textures.Files.Count} .dds written, {textures.Missing.Count} missing.");
+    }
+
+    /// <summary>
+    /// Writes every file into a staging folder under <paramref name="outDir"/>, then moves them into place; a failure
+    /// at any point puts back the files that were there before, so the output is either the old set or the new one.
+    /// </summary>
+    internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes)
+    {
+        string stage = Path.Combine(Path.GetFullPath(outDir), $".lece-staging-{Guid.NewGuid():N}");
+        var done = new List<(string Full, string? Backup)>();
+        try
+        {
+            Directory.CreateDirectory(stage);
+            for (int i = 0; i < writes.Count; i++)
+            {
+                if (Directory.Exists(writes[i].Full))
+                {
+                    throw new IOException($"Cannot write '{writes[i].Full}': a folder has that name.");
+                }
+
+                File.WriteAllBytes(Path.Combine(stage, i.ToString(CultureInfo.InvariantCulture)), writes[i].Data);
+            }
+
+            for (int i = 0; i < writes.Count; i++)
+            {
+                string full = writes[i].Full;
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                string? backup = null;
+                if (File.Exists(full))
+                {
+                    backup = Path.Combine(stage, $"old-{i}");
+                    File.Move(full, backup);
+                }
+
+                done.Add((full, backup));
+                File.Move(Path.Combine(stage, i.ToString(CultureInfo.InvariantCulture)), full);
+            }
+        }
+        catch
+        {
+            for (int i = done.Count - 1; i >= 0; i--)
+            {
+                (string full, string? backup) = done[i];
+                try
+                {
+                    if (File.Exists(full) && (backup is null || File.Exists(backup)))
+                    {
+                        File.Delete(full);
+                    }
+
+                    if (backup is not null && File.Exists(backup))
+                    {
+                        File.Move(backup, full);
+                    }
+                }
+                catch (IOException)
+                {
+                    // Best effort: keep restoring the others; the original error is what gets reported.
+                }
+            }
+
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(stage, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
     }
 
     public static (byte[] Data, string FileExtension) ResolveGlbMaterialImage(
@@ -1150,11 +1221,13 @@ public static class Program
         return ms.ToArray();
     }
 
-    private static string ResolveVirtualPath(string rootDir, string virtualPath)
+    internal static string ResolveVirtualPath(string rootDir, string virtualPath)
     {
         string root = Path.GetFullPath(rootDir);
         string full = Path.GetFullPath(Path.Combine(root, virtualPath.Replace('/', Path.DirectorySeparatorChar)));
-        if (!full.StartsWith(Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        // GetRelativePath follows the platform's case rules and handles a drive/filesystem root as --out.
+        string rel = Path.GetRelativePath(root, full);
+        if (rel == "." || rel == ".." || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(rel))
         {
             throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}'.");
         }

@@ -81,9 +81,12 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     Without it only the .mat paths are written and the model renders black until you supply the .dds yourself.
 #     A texture whose image is not embedded (external uri) is reported as a WARNING and skipped; the exit code
 #     stays 0 because untextured materials also name an albedo, so check the "Textures: N written, M missing" line.
-#     Every texture is converted before any file is written: an undecodable image, one over 8192 px, or a material
-#     whose normal/roughness/occlusion maps differ in size and would pack above 4096x4096 pixels fails the run
-#     (exit 2) with nothing written. The shared flat normal is "<name>_flat-normal.dds".
+#     Only PNG, JPEG and WebP images are read, and their bytes must match the declared mimeType (JPEG/WebP need
+#     ImageMagick's magick on PATH; the coder is pinned, never guessed). Sizes come from the image header: one over
+#     8192 px, or more than 4 x 8192^2 pixels for the whole GLB, fails before decoding. Every texture is converted
+#     before any file is written, and files go through a staging folder: on any error (exit 2) the output folder keeps
+#     what it had. The shared flat normal is now "<name>_flat-normal.dds" (was "_flat_normal"); when rebuilding into
+#     an old output folder, delete the stale "<name>_flat_normal.dds(.header)".
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
