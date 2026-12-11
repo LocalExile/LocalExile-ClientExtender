@@ -348,6 +348,11 @@ public static class GlbToSmdConverter
             }
 
             AstBone stockBone = stock.Bones[s];
+            if (stockBone.ParentIndex < -1 || stockBone.ParentIndex >= stock.Bones.Count)
+            {
+                throw new InvalidDataException($"Stock bone '{stockBone.Name}' has invalid parent index {stockBone.ParentIndex}.");
+            }
+
             string? parent = bone.ParentIndex >= 0 ? bones[bone.ParentIndex].Name : null;
             string? stockParent = stockBone.ParentIndex >= 0 ? stockNames[stockBone.ParentIndex] : null;
             if (!string.Equals(parent, stockParent, StringComparison.Ordinal))
@@ -373,6 +378,7 @@ public static class GlbToSmdConverter
     {
         // The path is written into the .ao as it is, so only the game's own form is accepted (the CLI turns '\' into '/').
         if (path!.Contains(':', StringComparison.Ordinal) || path.Contains('\\', StringComparison.Ordinal) || path.StartsWith('/')
+            || path.Contains('"', StringComparison.Ordinal) || path.Any(char.IsControl)
             || path != path.Trim() || path.Split('/').Any(part => part is ".." or "." or "")
             || !path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
         {

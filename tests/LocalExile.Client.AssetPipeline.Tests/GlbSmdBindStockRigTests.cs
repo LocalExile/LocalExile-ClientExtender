@@ -179,6 +179,8 @@ public sealed class GlbSmdBindStockRigTests
     }
 
     [Theory]
+    [InlineData("Art/Models/Rig\"Bad.ast", StockAmd)]
+    [InlineData(StockAst, "Art/Models/Rig\nBad.amd")]
     [InlineData("C:/game/Art/Models/MONSTERS/Test/Rig.ast", StockAmd)]
     [InlineData("/Art/Models/MONSTERS/Test/Rig.ast", StockAmd)]
     [InlineData("Art/Models/MONSTERS/Test/Rig.smd", StockAmd)]
@@ -192,6 +194,15 @@ public sealed class GlbSmdBindStockRigTests
     {
         var ex = Assert.Throws<ArgumentException>(() => GlbToSmdConverter.Convert(ExportedQuad(), Options(Stock()) with { BindAstPath = ast, BindAmdPath = amd }));
         Assert.Contains("game path", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InvalidStockParentReportsTheBone()
+    {
+        AstBone[] bones = [.. Stock().Bones];
+        bones[2] = bones[2] with { ParentIndex = bones.Length };
+        var ex = Assert.Throws<InvalidDataException>(() => GlbToSmdConverter.Convert(ExportedQuad(), Options(Stock() with { Bones = bones })));
+        Assert.Contains("'tip' has invalid parent index", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
