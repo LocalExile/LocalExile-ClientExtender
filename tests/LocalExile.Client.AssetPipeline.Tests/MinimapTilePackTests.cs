@@ -78,6 +78,29 @@ public sealed class MinimapTilePackTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void ReadAndWrite_EnforceTheSamePageVersionAndRotationLimits()
+    {
+        byte[] noPages = new byte[16];
+        noPages[0] = 1;
+        Assert.Throws<InvalidDataException>(() => MinimapTilePack.Read(noPages));
+        Assert.Throws<InvalidOperationException>(() => new MinimapTilePack { Version = 2, Images = ["a.dds"] }.Write());
+        var pack = MinimapTilePack.Read(StockShapedFile());
+        pack.Entries[0] = pack.Entries[0] with { Rotation = 4 };
+        Assert.Throws<InvalidOperationException>(() => pack.Write());
+    }
+
+    [Fact]
+    public void Build_RejectsOutputCollisionsBetweenDifferentTileDirectories()
+    {
+        RgbaImage tile = Solid(40, 32, 1);
+        var error = Assert.Throws<ArgumentException>(() => MinimapAtlasBuilder.Build([
+            new("Metadata/Terrain/a/b/one.tdt", [tile]),
+            new("Metadata/Terrain/A_B/two.tdt", [tile]),
+        ]));
+        Assert.Contains("metadata_terrain_a_b.mtp", error.Message);
+    }
+
+    [Fact]
     public void PackAndPagePaths_FollowTheClientsNaming()
     {
         Assert.Equal("Minimap/metadata_terrain.mtp", MinimapTilePack.PackPathFor("Metadata/Terrain/Blank.tdt"));
@@ -227,6 +250,10 @@ public sealed class MinimapTilePackTests(ITestOutputHelper output)
         }
 
         string[] files = Directory.GetFiles(dir, "*.mtp");
+        // The archive's virtual paths are case-insensitive. Linux extractions can use lowercase names.
+        var pages = Directory.EnumerateFiles(dir)
+            .Select(file => "Minimap/" + Path.GetFileName(file))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         int entries = 0;
         foreach (string f in files)
         {
@@ -234,7 +261,7 @@ public sealed class MinimapTilePackTests(ITestOutputHelper output)
             MinimapTilePack pack = MinimapTilePack.Read(bytes);
             Assert.Equal(bytes, pack.Write());
             Assert.All(pack.Entries, e => Assert.Equal("Minimap/" + Path.GetFileName(f), MinimapTilePack.PackPathFor(e.TdtPath), ignoreCase: true));
-            Assert.All(pack.Images, i => Assert.True(File.Exists(Path.Combine(dir, i["Minimap/".Length..])), i));
+            Assert.All(pack.Images, i => Assert.True(pages.Contains(i), i));
             entries += pack.Entries.Count;
         }
 

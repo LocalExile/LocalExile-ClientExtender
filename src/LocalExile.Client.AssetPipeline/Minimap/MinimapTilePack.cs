@@ -83,6 +83,7 @@ public sealed class MinimapTilePack
         uint version = U32(data, ref o);
         if (version != 1) throw new InvalidDataException($".mtp version {version} is not supported (expected 1).");
         int imageCount = Count(U32(data, ref o), 4, data.Length - o);
+        if (imageCount is < 1 or > 256) throw new InvalidDataException($".mtp page count {imageCount} is outside 1..256.");
         var imageOffsets = new uint[imageCount];
         for (int i = 0; i < imageCount; i++) imageOffsets[i] = U32(data, ref o);
         int entryCount = Count(U32(data, ref o), EntryBytes, data.Length - o);
@@ -134,6 +135,7 @@ public sealed class MinimapTilePack
     /// </summary>
     public byte[] Write()
     {
+        if (Version != 1) throw new InvalidOperationException($".mtp version {Version} is not supported (expected 1).");
         if (Images.Count == 0) throw new InvalidOperationException("A minimap tile pack needs at least one page.");
         if (Images.Count > byte.MaxValue + 1) throw new InvalidOperationException($"{Images.Count} pages; at most 256 fit the page index.");
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -155,6 +157,7 @@ public sealed class MinimapTilePack
         Add(Images[0]);
         foreach (MinimapTileEntry e in Entries)
         {
+            if (e.Rotation > 3) throw new InvalidOperationException($"Entry for '{e.TdtPath}' has rotation {e.Rotation} (expected 0..3).");
             if (e.ImageIndex >= Images.Count)
             {
                 throw new InvalidOperationException($"Entry for '{e.TdtPath}' names page {e.ImageIndex}, but the pack has {Images.Count}.");

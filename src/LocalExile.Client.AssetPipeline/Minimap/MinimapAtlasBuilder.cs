@@ -54,7 +54,25 @@ public static class MinimapAtlasBuilder
             else byDir[k].Tiles.Add(t);
         }
 
-        return byDir.Select(d => BuildDirectory(d.Dir, d.Tiles)).ToList();
+        // Flattening directories and suffixing extra pages can map different directories to the same file.
+        // Check every output before returning anything to the CLI so no pack or page is silently overwritten.
+        var outputs = new List<MinimapPackOutput>(byDir.Count);
+        var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (dir, group) in byDir)
+        {
+            MinimapPackOutput pack = BuildDirectory(dir, group);
+            foreach (string path in pack.Pages.Select(p => p.Path).Prepend(pack.PackPath))
+            {
+                if (!owners.TryAdd(path, dir))
+                {
+                    throw new ArgumentException($"Tile directories '{owners[path]}' and '{dir}' both produce '{path}'.");
+                }
+            }
+
+            outputs.Add(pack);
+        }
+
+        return outputs;
     }
 
     private static int SizeOf(string tdt, RgbaImage image)
@@ -70,25 +88,26 @@ public static class MinimapAtlasBuilder
     private static MinimapPackOutput BuildDirectory(string dir, List<MinimapTileImages> tiles)
     {
         // one rectangle per distinct image (a single image serves all four rotations)
-        var images = new List<(RgbaImage Image, int Index)>();
+        var images = new List<RgbaImage>();
+        var distinct = new HashSet<RgbaImage>(ReferenceEqualityComparer.Instance);
         foreach (MinimapTileImages t in tiles)
         {
             foreach (RgbaImage image in t.Rotations)
             {
-                if (!images.Exists(i => ReferenceEquals(i.Image, image))) images.Add((image, images.Count));
+                if (distinct.Add(image)) images.Add(image);
             }
         }
 
-        int maxWidth = images.Max(i => i.Image.Width) + 2 * Pad;
+        int maxWidth = images.Max(i => i.Width) + 2 * Pad;
         if (maxWidth > MaxPageSide) throw new ArgumentException($"Directory '{dir}': an image is wider than a {MaxPageSide} px page.");
-        long area = images.Sum(i => (long)(i.Image.Width + 2 * Pad) * (i.Image.Height + 2 * Pad));
+        long area = images.Sum(i => (long)(i.Width + 2 * Pad) * (i.Height + 2 * Pad));
         int side = Math.Clamp(NextPow2(Math.Max(maxWidth, (int)Math.Ceiling(Math.Sqrt(area)))), 4, MaxPageSide);
 
         // shelf packing, tallest first; a shelf that would pass the page's bottom starts the next page
         var placed = new Dictionary<RgbaImage, (int Page, int Left, int Top)>(ReferenceEqualityComparer.Instance);
         var pageHeights = new List<int> { 0 };
         int x = 0, y = 0, shelf = 0;
-        foreach (var (image, _) in images.OrderByDescending(i => i.Image.Height).ThenBy(i => i.Index))
+        foreach (RgbaImage image in images.OrderByDescending(i => i.Height))
         {
             int w = image.Width + 2 * Pad, h = image.Height + 2 * Pad;
             if (x + w > side)
@@ -99,6 +118,7 @@ public static class MinimapAtlasBuilder
 
             if (y + h > MaxPageSide)
             {
+                if (pageHeights.Count > byte.MaxValue) throw new ArgumentException($"Directory '{dir}' needs more than 256 pages.");
                 pageHeights.Add(0);
                 x = y = shelf = 0;
             }
