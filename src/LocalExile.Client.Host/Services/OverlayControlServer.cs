@@ -45,6 +45,9 @@ public sealed class OverlayControlServer : IDisposable
     private readonly string? _screenshotDir;
     private readonly IDisposable _chatSubscription = NoopDisposable.Instance;
     private readonly Queue<ChatLogEntry> _chatLog = new();
+    private readonly ControlEventRecorder _events;
+
+    internal ControlEventRecorder EventRecorder => _events;
     private long _chatSeq;
     private int _activeWorkers;
     private int _disposed;
@@ -64,6 +67,7 @@ public sealed class OverlayControlServer : IDisposable
     {
         _runtime = runtime;
         _log = log;
+        _events = new ControlEventRecorder(runtime);
         bool usedExplicitToken = false;
         if (!string.IsNullOrWhiteSpace(explicitToken))
         {
@@ -350,6 +354,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/actions" => (200, "OK", BuildActionsJson()),
                 "/logs" => (200, "OK", BuildLogsJson(ParseIntQuery(query, "limit", 200))),
                 "/chat" => (200, "OK", BuildChatJson(ParseLongQuery(query, "after", 0), ParseIntQuery(query, "limit", 100))),
+                "/events" => (200, "OK", WriteJson(w => _events.WriteJson(w, ParseLongQuery(query, "after", 0), ParseIntQuery(query, "limit", 1000)))),
                 "/results" => await InvokeDelegatedAsync("results", null, ct).ConfigureAwait(false),
                 "/packets" => await InvokeDelegatedAsync("packets", null, ct).ConfigureAwait(false),
                 "/drift" => await InvokeDelegatedAsync("drift", null, ct).ConfigureAwait(false),
@@ -378,6 +383,7 @@ public sealed class OverlayControlServer : IDisposable
                 "/window" => HandleWindowPost(req.Body),
                 "/screenshot" => await HandleScreenshotPostAsync(req.Body, ct).ConfigureAwait(false),
                 "/wait" => await HandleWaitPostAsync(req.Body, ct).ConfigureAwait(false),
+                "/events" => HandleEventsPost(req.Body),
                 _ => (404, "Not Found", """{"error":"not_found"}"""),
             };
         }
@@ -1471,6 +1477,68 @@ public sealed class OverlayControlServer : IDisposable
         return (200, "OK", ok ? """{"ok":true}""" : """{"ok":false,"error":"window_unavailable"}""");
     }
 
+    private (int, string, string) HandleEventsPost(string body)
+    {
+        using JsonDocument doc = ParseJsonBody(body);
+        JsonElement r = doc.RootElement;
+        bool hasOff;
+        JsonElement oe;
+        try
+        {
+            hasOff = r.TryGetProperty("off", out oe);
+        }
+        catch (InvalidOperationException)
+        {
+            // Valid JSON whose property name cannot be read as UTF-16 (a lone surrogate escape) is still a bad body.
+            return (400, "Bad Request", """{"error":"invalid_json"}""");
+        }
+
+        if (hasOff)
+        {
+            // Only `true` is meaningful; anything else would otherwise fall through and re-arm (clearing the log).
+            if (oe.ValueKind != JsonValueKind.True)
+            {
+                return (400, "Bad Request", """{"error":"invalid_off"}""");
+            }
+
+            _events.Disarm();
+            return (200, "OK", """{"ok":true,"armed":false}""");
+        }
+
+        string? error;
+        ControlEventRecorder.Settings? settings;
+        try
+        {
+            error = ControlEventRecorder.TryParse(r, out settings);
+        }
+        catch (InvalidOperationException)
+        {
+            // Valid JSON whose string cannot be read as UTF-16 (a lone surrogate escape) is still a bad body.
+            error = "invalid_json";
+            settings = null;
+        }
+
+        if (error is not null)
+        {
+            return (400, "Bad Request", WriteJson(w => { w.WriteStartObject(); w.WriteString("error", error); w.WriteEndObject(); }));
+        }
+
+        if (_events.Arm(settings!) is not { } generation)
+        {
+            return (503, "Service Unavailable", """{"ok":false,"error":"shutting_down"}""");
+        }
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WriteBoolean("armed", true);
+            w.WriteNumber("generation", generation);
+            w.WriteNumber("frame", _runtime.FrameCount);
+            w.WriteEndObject();
+        }));
+    }
+
     private async Task<(int, string, string)> HandleScreenshotPostAsync(string body, CancellationToken ct)
     {
         using JsonDocument doc = ParseJsonBody(body);
@@ -2002,6 +2070,7 @@ public sealed class OverlayControlServer : IDisposable
 
         _runtime.Overlay.SetControlPort(0);
         try { _chatSubscription.Dispose(); } catch { }
+        try { _events.Dispose(); } catch { }
         _cts.Cancel();
         try { _listener.Stop(); } catch { }
         try { _acceptTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
