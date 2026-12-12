@@ -10,7 +10,8 @@ the water, rocks and plants keep their usual colours. The original bundles stay 
 Start with four of your own 1024 × 1024 sand images, one for each `.dds` filename below.
 Tint them blue and save them as PNG. Use the `convert-dds` command
 in [Content, Assets & Packaging](content-and-assets.md) with your input and output paths
-and `--format bc7` instead of `--format rgba8` for each image.
+and `--format bc7` instead of `--format rgba8` for each image. Keep the quotes around
+both paths and write to a new folder so you don't overwrite existing files.
 Keep the `.dds` and `.dds.header` from the same conversion together, even where the
 original filename includes `bc1` or `dxt5`. Keep those suffixes: they are part of the path
 the client requests.
@@ -19,17 +20,21 @@ Close the game. Temporarily disable other overlays (including `LECE_OVERLAY_DIR`
 or its `NATIVEMODS_OVERLAY_DIR` fallback) that supply any of the eight paths below.
 Even one overridden header can leave the client reading a mismatched pair.
 
-Now create this directory under your client folder (default layout):
+Choose the active mods directory **before creating any folders**. Use
+`LECE_MODS_DIR` if set, otherwise `NATIVEMODS_MODS_DIR` if set. Without an override,
+the default is `Mods/` beside `LocalExile.ClientHost.dll`. If you use the legacy
+`Mods/Client/` layout, use that directory. If there is no local `Mods/` and
+`../Mods/Client/` exists, use that parent location: creating a local `Mods/`
+would hide it. With mixed layouts, temporarily set `LECE_MODS_DIR` to the
+absolute path of the intended mods directory so removing a mod cannot switch roots.
+
+Create this directory **inside the chosen mods directory**:
 
 ```text
-Mods/BlueBeach/files/Art/Textures/Environment/beach/
+BlueBeach/files/Art/Textures/Environment/beach/
 ```
 
-If you set `LECE_MODS_DIR` (or `NATIVEMODS_MODS_DIR` when `LECE_MODS_DIR` is unset),
-put `BlueBeach/` under that directory instead. If you use the legacy `Mods/Client/`
-layout, use that active mods directory. With both layouts present, set `LECE_MODS_DIR`
-to the absolute path of the intended mods directory for this test: removing a mod
-can change which directory LECE discovers. Put these eight files directly in `beach/`:
+Put these eight files directly in `beach/`:
 
 ```text
 dunewang_colour.dds
