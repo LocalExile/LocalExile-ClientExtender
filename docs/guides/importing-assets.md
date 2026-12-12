@@ -18,22 +18,23 @@ original filename includes `bc1` or `dxt5`. Keep those suffixes: they are part o
 the client requests.
 
 Close the game. Check for the eight paths below in your other loose overlays,
-the merged cache (`.merged-cache/` or the root configured by
-`LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR`), and the root configured by
-`LECE_OVERLAY_DIR` / `NATIVEMODS_OVERLAY_DIR`. If you find a conflict, use a
+the merged cache (`.merged-cache/` under the native mods root, or the directory
+configured by `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR`), and every
+entry in the effective semicolon-separated `LECE_OVERLAY_DIR` /
+`NATIVEMODS_OVERLAY_DIR` list. Match paths regardless of case. If you find a conflict, use a
 separate local test setup. A manifest's `enabled` flag doesn't unmount loose
 files, and even a single overridden header can leave a mismatched pair.
 
 Choose the active mods directory **before creating any folders**. Use
-`LECE_MODS_DIR` if nonempty, otherwise `NATIVEMODS_MODS_DIR` if nonempty. Unset
-blank or stale overrides. Without an override,
+the existing `LECE_MODS_DIR` if nonempty, otherwise `NATIVEMODS_MODS_DIR` if
+nonempty. A nonempty override must name an existing directory using the
+client's path syntax. Without an override,
 the default is `Mods/` beside `LocalExile.ClientHost.dll`. With a local
 `Mods/Client/`, the native loader uses it only if `Mods/` contains neither a
 `.merged-cache/` directory nor a non-dot child directory with `mod.json`.
 If local `Mods/` is absent, the loader falls back to `../Mods/Client/` if it
-exists. Keep the root your launch already uses; if you need to pin it, set
-`LECE_MODS_DIR` to that same absolute path in the launch environment, in the
-client's path syntax (a Windows path for the Windows executable).
+exists. Keep your launch environment as-is for this example. If the root is
+unclear or an override is blank whitespace or stale, use a clean test setup.
 
 Choose an unused mod folder name. If `BlueBeach` already exists (even with different
 capitalisation), substitute another unused name without a leading dot throughout.

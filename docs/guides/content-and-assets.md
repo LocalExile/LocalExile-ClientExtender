@@ -12,12 +12,17 @@ NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.Cli
 - Hooked 3.29.3d functions: `files.exists_query` (`0x0e55340`), `files.size_query` (`0x0e557f0`), `files.read_variant_2` (`0x0e55aa0`), `files.read_whole_file` (`0x0e564d0`), and `files.read_variant_5` (`0x0e56af0`).
 - Buffers are allocated from PoE's own slab allocator (`0x2c8cf60`) with 16-byte header + atomic `g_allocatedBytes` (`0x45d36a8`) accounting, bypassing PoE's extension trap for `.ot`, `.ao`, `.dds.header`, `.smd`, `.ast`, and `.datc64`.
 
-### Overlay Precedence (Highest Wins)
+### Overlay Precedence
 
-1. Managed `IFileOverlayService`: `VirtualFile` (default priority `100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`).
-2. **`Client/Mods/.merged-cache/` (`t=0` Auto-Mount in `1.0.0`):** Both the native shim (`t=0` before CoreCLR boots) and `ClientHostRuntime` automatically mount `Client/Mods/.merged-cache/` (`Data/*.datc64` and generated `Metadata/StatDescriptions/*_custom_stats.txt`) before any client mod loads, parse `content-row-map.json` onto `context.Game.Content.RowMap` (excluding `content-row-map.json` itself from game file overlays), and advertise `ContentRowMapDigest` in `ClientHandshake`.
-3. `NATIVEMODS_OVERLAY_DIR` environment variable (semicolon-separated directories, e.g., `dist/maxwell-assets;dist/siphon-assets` — active from millisecond 0 before CoreCLR boots).
-4. Auto-discovered `<NATIVEMODS_MODS_DIR>/<mod>/{files,client}` (or `<ClientDir>\Mods\<mod>\{files,client}` directly beside `LocalExile.ClientHost.dll`, with legacy `Mods\Client` fallback).
+Managed `IFileOverlayService` priorities: `VirtualFile` (`100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`).
+
+For native startup disk overlays, later registrations win. From highest to lowest:
+
+1. `LECE_OVERLAY_DIR` / `NATIVEMODS_OVERLAY_DIR` (semicolon-separated; later entries win).
+2. The native mods root's `.merged-cache/`, or `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when configured.
+3. Auto-discovered `<mods-root>/<mod>/{files,client}`.
+
+The cache carries generated assets such as `Data/*.datc64` and custom stat descriptions. Separately, `ClientHostRuntime` reads `content-row-map.json` into `context.Game.Content.RowMap` and advertises `ContentRowMapDigest` in `ClientHandshake`.
 
 > **Diagnostic Env Vars:** Set `NATIVEMODS_TRACE_FILES=1` to trace `mods/` and `.dat` lookups in `nativemods-shim.log`, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
