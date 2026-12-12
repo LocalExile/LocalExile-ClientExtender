@@ -35,10 +35,15 @@ shorelinewang_colour_dxt5.dds.header
 ```
 
 The path below `files/` mirrors the game's asset path. This loose overlay needs no
-`mod.json` or server change. The `/goto` shortcuts below require the optional `gm-commands`
+`mod.json` or server change. Before launching, temporarily disable any other overlay
+(including `LECE_OVERLAY_DIR`) that supplies any of these eight paths. Even a single
+overridden header can leave the client reading a mismatched pair.
+
+The `/goto` shortcuts below require the optional `gm-commands`
 server mod. Without it, visit the Beach map and Act 9 Highgate through normal gameplay.
 
 1. Launch the client with LECE, log in and enter `/goto MapWorldsBeach 12345` in chat.
    Check both the dry sand and the strip along the water.
 2. Enter `/goto 2_9_town`. The town should look normal.
 3. To remove the overlay, close the game and move `BlueBeach` out of the active mods directory.
+   Restore any overrides you disabled before restarting.
