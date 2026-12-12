@@ -278,7 +278,8 @@ public static class GlbTextureWriter
         long imagePixels = (long)width * height;
         // The IDAT MemoryStream can briefly hold both its old and doubled buffers during growth.
         long compressedPeak = Math.Max(256, 3L * data.Length);
-        long peakPixels = (compressedPeak + Math.Max(2 * inflateLimit, inflateLimit + (4 * imagePixels)) + 3) / 4;
+        long rowBytes = ((long)width * channels * bitDepth + 7) / 8;
+        long peakPixels = (compressedPeak + Math.Max(2 * inflateLimit, inflateLimit + 4 * imagePixels + 2 * rowBytes) + 3) / 4;
         spend(peakPixels, $"GLB image #{idx} ({width}x{height})");
         try
         {

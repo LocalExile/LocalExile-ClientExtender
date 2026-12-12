@@ -116,36 +116,38 @@ public static class Program
             [bundle.FlatNormalTexturePath] = normalDds,
             [datSpec.IconDdsPath] = iconDds,
         };
-        foreach (string path in pairs.Keys)
-        {
-            ResolveVirtualPath(outDir, path);
-            ResolveVirtualPath(outDir, path + ".header");
-        }
-
-        foreach (var (virtualPath, data) in bundle.Files)
-        {
-            WriteVirtualFile(outDir, virtualPath, data);
-        }
-
-        foreach (var (path, pair) in pairs)
-        {
-            WriteVirtualPair(outDir, path, pair);
-        }
-
         // 3. Transcode looping audio (.opus -> 48kHz stereo Vorbis .ogg)
         const string audioVirtualPath = "Audio/Mods/Maxwell/stock_market.ogg";
-        OggVorbisInfo oggInfo = AudioTranscoder.TranscodeToOggVorbis(audioPath, ResolveVirtualPath(outDir, audioVirtualPath));
 
         // 4. Extract baseline stock .datc64 tables (read-only from Client/Bundles2/ or pre-extracted dat dir) and append Maxwell rows
         (byte[] stockMtxTypes, byte[] stockMtxGs, byte[] stockPet) = LoadStockDatTables(clientDir);
         PatchedPetMtxResult datResult = MaxwellDatPatcher.AppendPetMtx(stockMtxTypes, stockMtxGs, stockPet, datSpec);
 
-        WriteVirtualFile(outDir, "Data/MtxTypes.datc64", datResult.MtxTypesBytes);
-        WriteVirtualFile(outDir, "Data/MtxTypeGameSpecific.datc64", datResult.MtxTypeGameSpecificBytes);
-        WriteVirtualFile(outDir, "Data/Pet.datc64", datResult.PetBytes);
-
-        // 5. Full round-trip verification of the entire output tree
-        VerifyMaxwellDirectory(outDir, datSpec);
+        // 5. Verify the complete new overlay before replacing anything.
+        string stagedRoot = Directory.CreateTempSubdirectory("lece-maxwell-").FullName;
+        OggVorbisInfo oggInfo;
+        try
+        {
+            foreach (var (path, data) in bundle.Files)
+            {
+                WriteVirtualFile(stagedRoot, path, data);
+            }
+            foreach (var (path, pair) in pairs)
+            {
+                DdsTextureConverter.WritePair(ResolveVirtualPath(stagedRoot, path), pair);
+            }
+            oggInfo = AudioTranscoder.TranscodeToOggVorbis(audioPath, ResolveVirtualPath(stagedRoot, audioVirtualPath));
+            WriteVirtualFile(stagedRoot, "Data/MtxTypes.datc64", datResult.MtxTypesBytes);
+            WriteVirtualFile(stagedRoot, "Data/MtxTypeGameSpecific.datc64", datResult.MtxTypeGameSpecificBytes);
+            WriteVirtualFile(stagedRoot, "Data/Pet.datc64", datResult.PetBytes);
+            VerifyMaxwellDirectory(stagedRoot, datSpec);
+            WriteAllOrNothing(outDir, Directory.GetFiles(stagedRoot, "*", SearchOption.AllDirectories)
+                .Select(p => (ResolveVirtualPath(outDir, Path.GetRelativePath(stagedRoot, p)), File.ReadAllBytes(p))).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(stagedRoot, recursive: true);
+        }
 
         Console.WriteLine($"Built & verified Maxwell 3.29.3d asset overlay at '{outDir}':");
         Console.WriteLine($"  Mesh: {bundle.VertexCount} verts, {bundle.TriangleCount} tris, shapes=[{string.Join(", ", bundle.ShapeNames)}]");
@@ -203,8 +205,15 @@ public static class Program
         VerifyUtf16TextFile(ResolveVirtualPath(rootDir, "Art/Models/Mods/Maxwell/maxwell.sm"), expectBom: false, mustContain: "SkinnedMeshData \"Art/Models/Mods/Maxwell/maxwell.smd\"");
         VerifyUtf16TextFile(ResolveVirtualPath(rootDir, "Art/Models/Mods/Maxwell/maxwell.amd"), expectBom: false, mustContain: "\"idle\"");
 
-        foreach (string matFile in Directory.GetFiles(ResolveVirtualPath(rootDir, "Art/Models/Mods/Maxwell/textures"), "*.mat"))
+        var matNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string matFile in Directory.EnumerateFiles(ResolveVirtualPath(rootDir, "Art/Models/Mods/Maxwell/textures"))
+            .Where(path => Path.GetExtension(path).Equals(".mat", StringComparison.OrdinalIgnoreCase)))
         {
+            if (!matNames.Add(Path.GetFileName(matFile)))
+            {
+                throw new InvalidDataException($"Ambiguous material file name '{matFile}'.");
+            }
+
             byte[] matBytes = File.ReadAllBytes(ResolveVirtualPath(rootDir, Path.GetRelativePath(rootDir, matFile)));
             if (matBytes.Length >= 2 && matBytes[0] == 0xFF && matBytes[1] == 0xFE)
             {
@@ -212,26 +221,33 @@ public static class Program
             }
 
             string matText = Encoding.Unicode.GetString(matBytes);
-            using JsonDocument doc = JsonDocument.Parse(matText);
-            if (doc.RootElement.GetProperty("version").GetInt32() != 4)
+            try
             {
-                throw new InvalidDataException($"Unexpected .mat version in '{matFile}'.");
+                using JsonDocument doc = JsonDocument.Parse(matText, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                if (doc.RootElement.GetProperty("version").GetInt32() != 4)
+                {
+                    throw new InvalidDataException($"Unexpected .mat version in '{matFile}'.");
+                }
+
+                foreach (JsonElement texEl in doc.RootElement.GetProperty("textures").EnumerateArray())
+                {
+                    string fmt = texEl.GetProperty("format").GetString() ?? string.Empty;
+                    if (fmt is not ("DXT1" or "BC1" or "DXT5" or "BC3" or "BC4" or "BC5" or "BC7" or "Uncompressed"))
+                    {
+                        throw new InvalidDataException($"Invalid PoE 3.29 .mat texture format '{fmt}' in '{matFile}'.");
+                    }
+
+                    string filename = texEl.GetProperty("filename").GetString() ?? string.Empty;
+                    string fullTexPath = ResolveVirtualPath(rootDir, filename);
+                    if (!File.Exists(fullTexPath) || !File.Exists(ResolveVirtualPath(rootDir, filename + ".header")))
+                    {
+                        throw new FileNotFoundException($"Material '{matFile}' references missing texture '{filename}' (or its .header).", fullTexPath);
+                    }
+                }
             }
-
-            foreach (JsonElement texEl in doc.RootElement.GetProperty("textures").EnumerateArray())
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
             {
-                string fmt = texEl.GetProperty("format").GetString() ?? string.Empty;
-                if (fmt is not ("DXT1" or "BC1" or "DXT5" or "BC3" or "BC4" or "BC5" or "BC7" or "Uncompressed"))
-                {
-                    throw new InvalidDataException($"Invalid PoE 3.29 .mat texture format '{fmt}' in '{matFile}'.");
-                }
-
-                string filename = texEl.GetProperty("filename").GetString() ?? string.Empty;
-                string fullTexPath = ResolveVirtualPath(rootDir, filename);
-                if (!File.Exists(fullTexPath) || !File.Exists(ResolveVirtualPath(rootDir, filename + ".header")))
-                {
-                    throw new FileNotFoundException($"Material '{matFile}' references missing texture '{filename}' (or its .header).", fullTexPath);
-                }
+                throw new InvalidDataException($"Invalid material JSON in '{matFile}': {ex.Message}", ex);
             }
         }
 
@@ -570,11 +586,14 @@ public static class Program
 
     internal static void WriteVirtualPair(string root, string path, DdsOutput pair)
     {
-        ResolveVirtualPath(root, path + ".header");
-        DdsTextureConverter.WritePair(ResolveVirtualPath(root, path), pair);
+        WriteAllOrNothing(root,
+        [
+            (ResolveVirtualPath(root, path), pair.DdsBytes),
+            (ResolveVirtualPath(root, path + ".header"), pair.HeaderBytes),
+        ]);
     }
 
-    private static IEnumerable<string> EnumerateOverlayDds(string root)
+    internal static IEnumerable<string> EnumerateOverlayDds(string root)
     {
         var pending = new Stack<string>();
         pending.Push(root);
@@ -582,6 +601,11 @@ public static class Program
         {
             foreach (string entry in Directory.EnumerateFileSystemEntries(dir))
             {
+                if (!OperatingSystem.IsWindows() && Path.GetFileName(entry).Contains('\\'))
+                {
+                    throw new InvalidDataException("Overlay file names cannot contain literal backslashes.");
+                }
+
                 string path = ResolveVirtualPath(root, Path.GetRelativePath(root, entry));
                 if (Directory.Exists(path))
                 {
@@ -1185,7 +1209,7 @@ public static class Program
                 string now = flatNormalPath is null
                     ? "no new .mat names a flat normal"
                     : $"the new .mat files name '{Path.GetFileName(flatNormalPath)}'";
-                Console.Error.WriteLine($"WARNING: The name '{old}' is from an older conversion; {now}. Check existing materials before moving any pair.");
+                Report(Console.Error, $"WARNING: The name '{old}' is from an older conversion; {now}. Check existing materials before moving any pair.");
             }
         }
 
@@ -1193,7 +1217,7 @@ public static class Program
         if (textures is null && flatNormalPath is not null &&
             (!File.Exists(ResolveVirtualPath(outDir, flatNormalPath)) || !File.Exists(ResolveVirtualPath(outDir, flatNormalPath + ".header"))))
         {
-            Console.Error.WriteLine(
+            Report(Console.Error,
                 $"NOTE: the .mat files name the shared flat normal '{flatNormalPath}'; add it to the mod with its .header (or run with --textures).");
         }
 
@@ -1464,7 +1488,7 @@ public static class Program
         int? mappedIdx = materialSlot < bundle.TextureBaseColorImageIndices.Count
             ? bundle.TextureBaseColorImageIndices[materialSlot]
             : null;
-        int imgIdx = mappedIdx ?? materialSlot;
+        int imgIdx = mappedIdx ?? -1;
 
         if ((uint)imgIdx < (uint)scene.Images.Count && scene.Images[imgIdx].Data.Length > 0)
         {
@@ -1575,11 +1599,20 @@ public static class Program
                         throw new ArgumentException("--textures takes no value; omit the flag to leave textures alone.");
                     }
 
-                    dict[args[i]] = args[i + 1];
+                    if (!dict.TryAdd(args[i], args[i + 1]))
+                    {
+                        throw new ArgumentException($"Duplicate option '{args[i]}'.");
+                    }
                     i++;
                 }
                 else
                 {
+                    if (args[i].Equals("--in", StringComparison.OrdinalIgnoreCase) ||
+                        args[i].Equals("--out", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new ArgumentException($"Missing value for '{args[i]}'.");
+                    }
+
                     dict[args[i]] = "true";
                 }
             }

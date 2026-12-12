@@ -76,7 +76,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 
 #     --textures (convert-glb-fmt and convert-glb-smd) also writes every .dds the .mat files name, from the GLB's
 #     embedded images (GlbTextureWriter): albedo BC1 (RGBA8 for alpha MASK/BLEND materials), NormalGlossAO packed
-#     from normal + metallic-roughness (G = roughness x roughnessFactor) + occlusion (x strength), or a shared flat
+#     from normal + metallic-roughness (G = roughness x roughnessFactor) + occlusion (1 + strength x (sample - 1)), or a shared flat
 #     normal when the material has none of those maps; metallic-roughness RGBA8, occlusion BC4, emissive BC1.
 #     Without it only the .mat paths are written and the model renders black until you supply the .dds yourself.
 #     Only PNGs in BIN buffer views are decoded (in process). File and data URIs, JPEG and WebP are skipped
@@ -92,7 +92,8 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     Only convert-glb-fmt and convert-glb-smd lock the output folder (a per-user lece-staging-<hash>.lock in
 #     the temp folder). Use one output path; don't concurrently edit it or use nested folders, drive aliases,
 #     short names, different users or separate temp directories to write to the same tree. Maps packed
-#     into one normal must have about the same shape (not 8192x1 with 1x8192). Every output path must stay under --out ("resolves outside" otherwise;
+#     into one normal must have about the same shape (not 8192x1 with 1x8192). Virtual output paths cannot contain
+#     traversal segments, and every resolved destination must stay under --out (the CLI rejects links below it;
 #     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
 #     "<name>_flat-normal.dds" (was "_flat_normal"), with or without --textures; a "_flat_normal.dds" left in the
 #     output folder gets a WARNING if unused by this bundle. Check retained materials too before moving files.

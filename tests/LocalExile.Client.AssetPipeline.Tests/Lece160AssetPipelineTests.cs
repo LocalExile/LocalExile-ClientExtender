@@ -14,6 +14,9 @@ using Xunit;
 
 namespace LocalExile.Client.AssetPipeline.Tests;
 
+[CollectionDefinition("Console.Error", DisableParallelization = true)]
+public sealed class ConsoleWriterCollection { }
+
 [Collection("Console.Error")]
 public sealed class Lece160AssetPipelineTests
 {
@@ -1003,19 +1006,22 @@ public sealed class Lece160AssetPipelineTests
         }
     }
 
-    [Fact]
-    public void ConvertGlbSmd_TexturesFlag_WritesTheFlatNormalForAnImageLessMaterial()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConvertGlbSmd_TexturesFlag_WritesTheTexturesNamedByMaterials(bool withTexture)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
-            byte[] glb = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false);
+            byte[] glb = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false, withTexture);
             string glbPath = Path.Combine(tempDir, "rig.glb");
             File.WriteAllBytes(glbPath, glb);
             string outDir = Path.Combine(tempDir, "out");
 
             Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--meta-base", "Metadata/Models/Mods/rig/"]));
+            Assert.Empty(Directory.GetFiles(outDir, "*.dds", SearchOption.AllDirectories));
             Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--textures", "--art-base", "Art/Models/Mods/rig/"]));
 
             PoeSmdAssetBundle bundle = GlbToSmdConverter.Convert(GlbParser.Parse(glb), new PoeSmdMeshOptions
@@ -1027,7 +1033,16 @@ public sealed class Lece160AssetPipelineTests
             });
             string flat = Path.Combine(outDir, bundle.FlatNormalTexturePath.Replace('/', Path.DirectorySeparatorChar));
             Assert.Equal(28u, DdsTextureConverter.Validate(File.ReadAllBytes(flat), File.ReadAllBytes(flat + ".header")).DxgiFormat);
-            Assert.Single(Directory.GetFiles(outDir, "*.dds", SearchOption.AllDirectories));
+            Assert.Equal(withTexture ? 2 : 1, Directory.GetFiles(outDir, "*.dds", SearchOption.AllDirectories).Length);
+            if (withTexture)
+            {
+                string mat = Assert.Single(Directory.GetFiles(outDir, "*.mat", SearchOption.AllDirectories));
+                using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(mat, Encoding.Unicode));
+                string name = doc.RootElement.GetProperty("textures").EnumerateArray()
+                    .Select(t => t.GetProperty("filename").GetString()!).Single(n => n.EndsWith("_dxt1.dds", StringComparison.Ordinal));
+                string full = Path.Combine(outDir, name);
+                Assert.Equal(71u, DdsTextureConverter.Validate(File.ReadAllBytes(full), File.ReadAllBytes(full + ".header")).DxgiFormat);
+            }
         }
         finally
         {
@@ -1619,13 +1634,13 @@ public sealed class Lece160AssetPipelineTests
     public void GlbTextureWriter_LargeChunksAreBounded(string type)
     {
         byte[] png = PureImageCodec.EncodePng(RgbaImage.CreateSolid(1, 1, 0, 0, 0, 255));
-        byte[] chunk = new byte[1024 * 1024 + 12];
-        BinaryPrimitives.WriteInt32BigEndian(chunk, chunk.Length - 12);
-        Encoding.ASCII.GetBytes(type, chunk.AsSpan(4));
-        byte[] data = [.. png[..33], .. chunk, .. png[33..]];
+        using var chunk = new MemoryStream();
+        int length = type switch { "PLTE" => 771, "tRNS" => 257, _ => 1024 * 1024 };
+        PureImageCodec.WritePngChunk(chunk, Encoding.ASCII.GetBytes(type), new byte[length]);
+        byte[] data = [.. png[..33], .. chunk.ToArray(), .. png[33..]];
         if (type != "IDAT")
         {
-            Assert.Contains(type, Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(data)).Message);
+            Assert.Contains($"Invalid or duplicate PNG {type} chunk", Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(data)).Message);
             return;
         }
 
@@ -2015,6 +2030,53 @@ public sealed class Lece160AssetPipelineTests
         Assert.Throws<InvalidDataException>(() => GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions { TargetLongestHorizontalSpan = 300 }));
     }
 
+    [Theory]
+    [InlineData(3, 1)]
+    [InlineData(1, 3)]
+    public void PackedMip_CoversOddEdges(int width, int height)
+    {
+        var image = RgbaImage.CreateSolid(width, height, 128, 128, 255, 0);
+        image.Pixels[^1] = 255;
+        var dds = DdsTextureConverter.ConvertFromRgba(image, PoeDdsFormat.Rgba8, true, weightByAlpha: false);
+        Assert.Equal(85, dds.DdsBytes[^1]);
+    }
+
+    [Fact]
+    public void OverlayDds_RejectsUnixNamesThatWouldBecomeTraversal()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string art = Directory.CreateDirectory(Path.Combine(root.FullName, "Art")).FullName;
+            File.WriteAllBytes(Path.Combine(art, @"..\Art"), []);
+            Assert.Throws<InvalidDataException>(() => Program.EnumerateOverlayDds(root.FullName).ToArray());
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void VirtualPair_HeaderDirectoryDoesNotReplaceExistingDds()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string dds = Path.Combine(root.FullName, "model.dds");
+            File.WriteAllBytes(dds, [42]);
+            Directory.CreateDirectory(dds + ".header");
+            var pair = DdsTextureConverter.ConvertFromRgba(RgbaImage.CreateSolid(1, 1, 0, 0, 0, 255), PoeDdsFormat.Rgba8);
+            Assert.ThrowsAny<IOException>(() => Program.WriteVirtualPair(root.FullName, "model.dds", pair));
+            Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(dds));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
     private sealed class ClosedPipe : StringWriter
     {
         public override void WriteLine(string? value) => throw new IOException("closed pipe");
@@ -2049,11 +2111,12 @@ public sealed class Lece160AssetPipelineTests
     [Fact]
     public void GlbParser_OmittedMaterialUsesDefaultAndBadReferencesFail()
     {
-        byte[] glb = BuildSyntheticPbrGlb();
-        int i = glb.AsSpan().IndexOf("\"material\": 0"u8);
+        byte[] glb = BuildSyntheticPbrGlb("Default", null, null, plainSecondMaterial: true);
+        int i = glb.AsSpan().LastIndexOf("\"material\": 1"u8);
         glb[i + 1] = (byte)'x';
         GlbScene scene = GlbParser.Parse(glb);
-        Assert.Null(scene.Materials[scene.Primitives[0].MaterialIndex].BaseColorImageIndex);
+        Assert.Null(scene.Materials[scene.Primitives[1].MaterialIndex].BaseColorImageIndex);
+        Assert.Equal(2, GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions()).MaterialBindings!.Count);
         glb[i + 1] = (byte)'m';
         glb[i + 12] = (byte)'9';
         Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb));
@@ -2062,6 +2125,29 @@ public sealed class Lece160AssetPipelineTests
         glb[i + 9] = (byte)'-';
         glb[i + 10] = (byte)'1';
         Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb));
+    }
+
+    [Theory]
+    [InlineData("\"byteLength\": 36", "\"byteLength\": 32")]
+    [InlineData("\"count\": 3, \"type\": \"VEC3\"", "\"count\": 2, \"type\": \"VEC3\"")]
+    public void GlbParser_InvalidRiggedGeometryFailsBeforeConversion(string before, string after)
+    {
+        byte[] glb = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(false);
+        int i = glb.AsSpan().IndexOf(Encoding.ASCII.GetBytes(before));
+        Assert.True(i > 0);
+        Encoding.ASCII.GetBytes(after, glb.AsSpan(i));
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb));
+    }
+
+    [Fact]
+    public void GlbParser_ExtensionOnlyWebpReportsSkippedImage()
+    {
+        var scene = GlbParser.Parse(BuildSyntheticPbrGlb("webp", null,
+            ["image/png", "image/webp", "image/png", "image/png", "image/png"], webpNormal: true));
+        var bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions());
+        var output = GlbTextureWriter.BuildMaterialTextures(scene, bundle.MaterialBindings!, bundle.FlatNormalTexturePath);
+        Assert.Contains("image/webp", Assert.Single(output.Warnings));
+        Assert.Empty(output.Missing);
     }
 
     [Fact]
@@ -2647,7 +2733,8 @@ public sealed class Lece160AssetPipelineTests
     /// <param name="plainSecondMaterial">Adds a second primitive whose material has no images (so it uses the flat normal).</param>
     /// <param name="collidePlainFirst">Use a conflicting flat material before or after the textured one.</param>
     /// <param name="externalImages">Use an external buffer, a file URI and a data URI.</param>
-    private static byte[] BuildSyntheticPbrGlb(string materialName, byte[]?[]? images, string?[]? mimes, bool plainSecondMaterial = false, bool? collidePlainFirst = null, bool externalImages = false)
+    /// <param name="webpNormal">Declare the normal through EXT_texture_webp rather than a core source.</param>
+    private static byte[] BuildSyntheticPbrGlb(string materialName, byte[]?[]? images, string?[]? mimes, bool plainSecondMaterial = false, bool? collidePlainFirst = null, bool externalImages = false, bool webpNormal = false)
     {
         string plainMaterial = plainSecondMaterial ? ", { \"name\": \"" + (collidePlainFirst.HasValue ? "flat" : "plain") + "\" }" : "";
         string plainPrimitive = plainSecondMaterial ? ", { \"attributes\": { \"POSITION\": 0 }, \"indices\": 1, \"material\": " + (collidePlainFirst == true ? "0" : "1") + " }" : "";
@@ -2697,7 +2784,7 @@ public sealed class Lece160AssetPipelineTests
             { "bufferView": 6, "mimeType": "{{mime[4]}}" }
           ],
           "textures": [
-            { "source": 0 }, { "source": 1 }, { "source": 2 }, { "source": 3 }, { "source": 4 }
+            { "source": 0 }, {{(webpNormal ? """{ "extensions": { "EXT_texture_webp": { "source": 1 } } }""" : """{ "source": 1 }""")}}, { "source": 2 }, { "source": 3 }, { "source": 4 }
           ],
           "materials": [
             {

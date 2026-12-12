@@ -240,7 +240,9 @@ public static class GlbParser
                         }
                         else if (materials.Length == defaultIndex)
                         {
-                            materials = [.. materials, new GlbMaterial("default", "OPAQUE", false, null)];
+                            var names = materials.Select(m => PoeMeshHelpers.SanitizeIdentifier(m.Name, "")).ToHashSet(StringComparer.Ordinal);
+                            string name = PoeMeshHelpers.MakeUniqueShapeName("default", names);
+                            materials = [.. materials, new GlbMaterial(name, "OPAQUE", false, null)];
                         }
                         JsonElement attrs = primEl.GetProperty("attributes");
 
@@ -265,10 +267,19 @@ public static class GlbParser
                             }
                         }
 
+                        if (indices.Any(index => index >= positions.Length))
+                        {
+                            throw new InvalidDataException("GLB primitive index is outside its vertex array.");
+                        }
+
                         Vector3[] normals;
                         if (attrs.TryGetProperty("NORMAL", out JsonElement normAccEl))
                         {
                             Vector3[] rawNorm = ReadVec3Accessor(accessors[normAccEl.GetInt32()], bufferViews, binChunk);
+                            if (rawNorm.Length != positions.Length)
+                            {
+                                throw new InvalidDataException("GLB primitive normal count differs from its vertex count.");
+                            }
                             normals = new Vector3[rawNorm.Length];
                             for (int i = 0; i < rawNorm.Length; i++)
                             {
@@ -285,6 +296,10 @@ public static class GlbParser
                         if (attrs.TryGetProperty("TEXCOORD_0", out JsonElement uvAccEl))
                         {
                             uvs = ReadVec2Accessor(accessors[uvAccEl.GetInt32()], bufferViews, binChunk);
+                            if (uvs.Length != positions.Length)
+                            {
+                                throw new InvalidDataException("GLB primitive UV count differs from its vertex count.");
+                            }
                         }
                         else
                         {
@@ -458,7 +473,10 @@ public static class GlbParser
         var list = new List<int>();
         foreach (JsonElement tex in el.EnumerateArray())
         {
-            if (!tex.TryGetProperty("source", out JsonElement source))
+            if (!tex.TryGetProperty("source", out JsonElement source) &&
+                !(tex.TryGetProperty("extensions", out JsonElement extensions) &&
+                  extensions.TryGetProperty("EXT_texture_webp", out JsonElement webp) &&
+                  webp.TryGetProperty("source", out source)))
             {
                 list.Add(-1);
                 continue;
@@ -886,9 +904,14 @@ public static class GlbParser
 
     private static Vector3[] ReadVec3Accessor(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
+        if (acc.ComponentType != 5126 || acc.Type != "VEC3")
+        {
+            throw new InvalidDataException("GLB position and normal accessors must be FLOAT VEC3.");
+        }
+
         BufferViewInfo bv = bvs[acc.BufferView];
         int stride = bv.ByteStride > 0 ? bv.ByteStride : 12;
-        int start = bv.ByteOffset + acc.ByteOffset;
+        int start = AccessorStart(acc, bv, stride, 12);
         Vector3[] result = new Vector3[acc.Count];
         for (int i = 0; i < acc.Count; i++)
         {
@@ -913,7 +936,7 @@ public static class GlbParser
             _ => throw new InvalidDataException($"Unsupported TEXCOORD_0 componentType {acc.ComponentType}."),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
-        int start = bv.ByteOffset + acc.ByteOffset;
+        int start = AccessorStart(acc, bv, stride, elemSize);
         Vector2[] result = new Vector2[acc.Count];
 
         for (int i = 0; i < acc.Count; i++)
@@ -1082,6 +1105,17 @@ public static class GlbParser
         return result;
     }
 
+    private static int AccessorStart(AccessorInfo acc, BufferViewInfo bv, int stride, int size)
+    {
+        long end = acc.ByteOffset + ((long)acc.Count - 1) * stride + size;
+        if (acc.Count <= 0 || acc.ByteOffset < 0 || stride < size || end > bv.ByteLength)
+        {
+            throw new InvalidDataException("GLB accessor extends past its buffer view or has invalid count or stride.");
+        }
+
+        return checked(bv.ByteOffset + acc.ByteOffset);
+    }
+
     private static uint[] ReadScalarIndices(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
         BufferViewInfo bv = bvs[acc.BufferView];
@@ -1093,7 +1127,7 @@ public static class GlbParser
             _ => throw new InvalidDataException($"Unsupported index componentType {acc.ComponentType}."),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
-        int start = bv.ByteOffset + acc.ByteOffset;
+        int start = AccessorStart(acc, bv, stride, elemSize);
         uint[] result = new uint[acc.Count];
 
         for (int i = 0; i < acc.Count; i++)
