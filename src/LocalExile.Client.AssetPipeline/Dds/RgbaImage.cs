@@ -116,20 +116,24 @@ public sealed class RgbaImage
     /// <summary>
     /// Generates a full box-filtered mipmap chain from mip 0 down to 1x1.
     /// </summary>
-    public IReadOnlyList<RgbaImage> GenerateMipChain()
+    public IReadOnlyList<RgbaImage> GenerateMipChain() => GenerateMipChain(weightByAlpha: true);
+
+    internal IReadOnlyList<RgbaImage> GenerateMipChain(bool weightByAlpha)
     {
         var mips = new List<RgbaImage> { this };
         RgbaImage current = this;
         while (current.Width > 1 || current.Height > 1)
         {
-            current = current.DownsampleHalf();
+            current = current.DownsampleHalf(weightByAlpha);
             mips.Add(current);
         }
 
         return mips;
     }
 
-    public RgbaImage DownsampleHalf()
+    public RgbaImage DownsampleHalf() => DownsampleHalf(weightByAlpha: true);
+
+    private RgbaImage DownsampleHalf(bool weightByAlpha)
     {
         int nextW = Math.Max(1, Width >> 1);
         int nextH = Math.Max(1, Height >> 1);
@@ -156,14 +160,14 @@ public sealed class RgbaImage
                 int sumA = a00 + a10 + a01 + a11;
 
                 int di = ((y * nextW) + x) * 4;
-                if (sumA == 0)
+                if (weightByAlpha && sumA == 0)
                 {
                     dst[di] = 0;
                     dst[di + 1] = 0;
                     dst[di + 2] = 0;
                     dst[di + 3] = 0;
                 }
-                else if (a00 == 255 && a10 == 255 && a01 == 255 && a11 == 255)
+                else if (!weightByAlpha || sumA == 4 * 255)
                 {
                     for (int c = 0; c < 3; c++)
                     {
@@ -171,7 +175,7 @@ public sealed class RgbaImage
                         dst[di + c] = (byte)((sum + 2) >> 2);
                     }
 
-                    dst[di + 3] = 255;
+                    dst[di + 3] = (byte)((sumA + 2) >> 2);
                 }
                 else
                 {

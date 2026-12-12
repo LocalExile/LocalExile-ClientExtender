@@ -27,8 +27,7 @@ public static class GlbTextureWriter
 
     /// <summary>Default budget for <see cref="BuildMaterialTextures"/>: the pixels of every decoded image, resized and
     /// packed map and converted texture of one call together (about 4 bytes of memory each; a converted texture is
-    /// charged 8/3 per pixel for its mip chain and encoded output). Leaves room to decode one
-    /// <see cref="MaxImageDimension"/>-square 16-bit RGBA PNG.</summary>
+    /// charged for its mip chain, compression scratch space and encoded output).</summary>
     public static readonly long DefaultMaxTotalPixels = 5L * 8192 * 8192;
 
     /// <param name="scene">The parsed GLB the bundle was converted from.</param>
@@ -48,6 +47,7 @@ public static class GlbTextureWriter
         ArgumentNullException.ThrowIfNull(scene);
         ArgumentNullException.ThrowIfNull(bindings);
         ArgumentException.ThrowIfNullOrEmpty(flatNormalPath);
+        flatNormalPath = VirtualPath(flatNormalPath);
         ArgumentOutOfRangeException.ThrowIfNegative(maxTotalPixels);
         if (maxTotalPixels == 0)
         {
@@ -59,6 +59,7 @@ public static class GlbTextureWriter
         var missingSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<string>();
         var built = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var formats = new Dictionary<string, (PoeDdsFormat Format, bool Opacity)>(StringComparer.OrdinalIgnoreCase);
         var doneMats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var decoded = new Dictionary<int, RgbaImage?>();
         long pixels = 0;
@@ -78,8 +79,14 @@ public static class GlbTextureWriter
             : decoded.TryGetValue(idx, out RgbaImage? hit) ? hit
             : decoded[idx] = Decode(scene, idx, Spend, warnings);
 
-        void Add(string path, Func<RgbaImage?> build, PoeDdsFormat format)
+        void Add(string path, Func<RgbaImage?> build, PoeDdsFormat format, bool weightByAlpha = false)
         {
+            path = VirtualPath(path);
+            if (!formats.TryAdd(path, (format, weightByAlpha)) && formats[path] != (format, weightByAlpha))
+            {
+                throw new InvalidDataException($"Conflicting texture formats for '{path}'.");
+            }
+
             if (built.Contains(path))
             {
                 return;
@@ -97,9 +104,21 @@ public static class GlbTextureWriter
                 return;
             }
 
-            // The mip chain (x4/3) and the encoded output (up to another x4/3) live alongside the image.
-            Spend((long)image.Width * image.Height * 8 / 3, $"Converting '{path}' ({image.Width}x{image.Height})");
-            files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format)));
+            // Count thin chains and partial blocks too. RGBA writes the mip itself; BC encodes a block buffer.
+            long cost = 2048; // DDS headers and the embedded <=20px RGBA tail.
+            int w = image.Width, h = image.Height;
+            while (true)
+            {
+                int encoded = DdsTextureConverter.EncodedBytes(w, h, format);
+                cost += (long)w * h + (format == PoeDdsFormat.Rgba8 ? encoded / 4 : encoded / 2);
+                if (w == 1 && h == 1) break;
+                w = Math.Max(1, w >> 1);
+                h = Math.Max(1, h >> 1);
+            }
+
+            Spend(cost, $"Converting '{path}' ({image.Width}x{image.Height})");
+            // Only MASK/BLEND albedo uses alpha as opacity. Packed normals store roughness there.
+            files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format, generateMipmaps: true, weightByAlpha)));
             built.Add(path);
         }
 
@@ -110,17 +129,17 @@ public static class GlbTextureWriter
             ArgumentException.ThrowIfNullOrEmpty(b.AlbedoPath, nameof(bindings));
             ArgumentException.ThrowIfNullOrEmpty(b.NormalPath, nameof(bindings));
             // The converter writes one .mat per path (first material wins); only that material's textures are named.
-            if (!doneMats.Add(b.MaterialPath))
+            if (!doneMats.Add(VirtualPath(b.MaterialPath)))
             {
                 continue;
             }
 
             bool alpha = string.Equals(b.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(b.AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase);
-            Add(b.AlbedoPath, () => Image(b.BaseColorImageIndex), alpha ? PoeDdsFormat.Rgba8 : PoeDdsFormat.Bc1);
+            Add(b.AlbedoPath, () => Image(b.BaseColorImageIndex), alpha ? PoeDdsFormat.Rgba8 : PoeDdsFormat.Bc1, alpha);
 
             bool hasNormalInputs = b.NormalImageIndex.HasValue || b.MetallicRoughnessImageIndex.HasValue || b.OcclusionImageIndex.HasValue;
-            bool isFlat = string.Equals(b.NormalPath, flatNormalPath, StringComparison.OrdinalIgnoreCase);
+            bool isFlat = string.Equals(VirtualPath(b.NormalPath), flatNormalPath, StringComparison.OrdinalIgnoreCase);
             if (isFlat && hasNormalInputs)
             {
                 throw new InvalidDataException(
@@ -157,6 +176,16 @@ public static class GlbTextureWriter
         return new GlbTextureSet(files, missing, warnings);
     }
 
+    internal static string VirtualPath(string path)
+    {
+        if (path.Any(char.IsControl) || path != path.Trim())
+        {
+            throw new InvalidDataException("Invalid whitespace or control characters in GLB output path.");
+        }
+
+        return Text.TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(path);
+    }
+
     private static RgbaImage? Pack(PoeMaterialTextureBinding b, RgbaImage? n, RgbaImage? mr, RgbaImage? ao, Action<long, string> spend)
     {
         if (n is null && mr is null && ao is null)
@@ -190,6 +219,7 @@ public static class GlbTextureWriter
     {
         if ((uint)idx >= (uint)scene.Images.Count || scene.Images[idx] is not { Data.Length: > 0 })
         {
+            warnings.Add($"GLB image #{idx} is unavailable; embed it as a PNG to include it in the textures.");
             return null;
         }
 
@@ -227,7 +257,9 @@ public static class GlbTextureWriter
         int channels = data[25] switch { 0 => 1, 2 => 3, 3 => 1, 4 => 2, _ => 4 };
         long inflateLimit = PureImageCodec.PngInflateLimit(width, height, channels, bitDepth);
         long imagePixels = (long)width * height;
-        long peakPixels = Math.Max(imagePixels, (Math.Max(2 * inflateLimit, inflateLimit + (4 * imagePixels)) + 3) / 4);
+        // The IDAT MemoryStream can briefly hold both its old and doubled buffers during growth.
+        long compressedPeak = Math.Max(256, 3L * data.Length);
+        long peakPixels = (compressedPeak + Math.Max(2 * inflateLimit, inflateLimit + (4 * imagePixels)) + 3) / 4;
         spend(peakPixels, $"GLB image #{idx} ({width}x{height})");
         try
         {

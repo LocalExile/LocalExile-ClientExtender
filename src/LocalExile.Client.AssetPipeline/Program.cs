@@ -84,6 +84,7 @@ public static class Program
 
         GlbScene scene = GlbParser.Parse(glbBytes);
         PoePetAssetBundle bundle = GlbToPoeMeshConverter.Convert(scene, new PoePetMeshOptions());
+        ValidateMaxwellTextures(bundle);
 
         foreach (var (virtualPath, data) in bundle.Files)
         {
@@ -559,17 +560,39 @@ public static class Program
         return 0;
     }
 
+    internal static void ValidateMaxwellTextures(PoePetAssetBundle bundle)
+    {
+        if (bundle.MaterialBindings?.Any(b => !string.Equals(b.NormalPath, bundle.FlatNormalTexturePath, StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            throw new InvalidDataException("build-maxwell only supplies a shared flat normal; remove normal, roughness and occlusion maps first.");
+        }
+    }
+
+    private static float? ReadSpan(Dictionary<string, string> opts)
+    {
+        if (!opts.TryGetValue("--span", out string? text))
+        {
+            return null;
+        }
+
+        if (!float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value)
+            || !float.IsFinite(value) || value <= 0)
+        {
+            throw new InvalidDataException("--span must be a positive finite number.");
+        }
+
+        return value;
+    }
+
     private static int RunConvertGlbFmt(Dictionary<string, string> opts)
     {
         string input = RequireOption(opts, "--in");
         string outDir = RequireOption(opts, "--out");
         string modelName = opts.GetValueOrDefault("--name", Path.GetFileNameWithoutExtension(input));
-        string artBase = opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}");
-        string metaBase = opts.GetValueOrDefault("--meta-base", $"Metadata/Props/Mods/{modelName}");
+        string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}"));
+        string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Props/Mods/{modelName}"));
         string objectName = opts.GetValueOrDefault("--object-name", modelName);
-        float? span = opts.TryGetValue("--span", out string? spanStr)
-            ? float.Parse(spanStr, System.Globalization.CultureInfo.InvariantCulture)
-            : null;
+        float? span = ReadSpan(opts);
         bool emitAo = !opts.ContainsKey("--no-ao");
         bool centerBase = opts.ContainsKey("--center") || span.HasValue;
 
@@ -599,15 +622,15 @@ public static class Program
         string input = RequireOption(opts, "--in");
         string outDir = RequireOption(opts, "--out");
         string modelName = opts.GetValueOrDefault("--name", Path.GetFileNameWithoutExtension(input));
-        string artBase = opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}");
-        string metaBase = opts.GetValueOrDefault("--meta-base", $"Metadata/Models/Mods/{modelName}");
+        string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}"));
+        string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Models/Mods/{modelName}"));
         string objectName = opts.GetValueOrDefault("--object-name", modelName);
-        byte fps = opts.TryGetValue("--fps", out string? fpsStr)
-            ? byte.Parse(fpsStr, System.Globalization.CultureInfo.InvariantCulture)
-            : (byte)30;
-        float? span = opts.TryGetValue("--span", out string? spanStr)
-            ? float.Parse(spanStr, System.Globalization.CultureInfo.InvariantCulture)
-            : null;
+        if (!byte.TryParse(opts.GetValueOrDefault("--fps", "30"), System.Globalization.CultureInfo.InvariantCulture, out byte fps) || fps == 0)
+        {
+            throw new InvalidDataException("--fps must be between 1 and 255.");
+        }
+
+        float? span = ReadSpan(opts);
         bool emitAo = !opts.ContainsKey("--no-ao");
         bool centerBase = opts.ContainsKey("--center") || span.HasValue;
         AstSkeleton? bindTo = null;
@@ -1095,7 +1118,8 @@ public static class Program
         bindings ??= [];
         // Every texture a .mat of this bundle names; the shared flat normal only counts when a material uses it.
         var named = new HashSet<string>(
-            bindings.SelectMany(b => new[] { b.AlbedoPath, b.NormalPath, b.MetallicRoughnessPath, b.OcclusionPath, b.EmissivePath })
+            bindings.DistinctBy(b => b.MaterialPath, StringComparer.OrdinalIgnoreCase)
+                .SelectMany(b => new[] { b.AlbedoPath, b.NormalPath, b.MetallicRoughnessPath, b.OcclusionPath, b.EmissivePath })
                 .OfType<string>(),
             StringComparer.OrdinalIgnoreCase);
         string? flatNormalPath = named.Contains(bundleFlatNormalPath) ? bundleFlatNormalPath : null;
@@ -1125,10 +1149,11 @@ public static class Program
         }
 
         // Without --textures nothing writes the shared flat normal; say which file the .mat files expect.
-        if (textures is null && flatNormalPath is not null && !File.Exists(ResolveVirtualPath(outDir, flatNormalPath)))
+        if (textures is null && flatNormalPath is not null &&
+            (!File.Exists(ResolveVirtualPath(outDir, flatNormalPath)) || !File.Exists(ResolveVirtualPath(outDir, flatNormalPath + ".header"))))
         {
             Console.Error.WriteLine(
-                $"NOTE: the .mat files name the shared flat normal '{flatNormalPath}'; add it to the mod (or run with --textures).");
+                $"NOTE: the .mat files name the shared flat normal '{flatNormalPath}'; add it to the mod with its .header (or run with --textures).");
         }
 
         WriteAllOrNothing(outDir, writes);
@@ -1176,9 +1201,9 @@ public static class Program
         using (held)
         {
             var createdRoot = new List<string>();
-            CreateDirectoryTracked(root, createdRoot);
             try
             {
+                CreateDirectoryTracked(root, createdRoot);
                 WriteAllOrNothingLocked(root, writes);
             }
             catch
@@ -1344,8 +1369,11 @@ public static class Program
             missing.Push(d);
         }
 
-        Directory.CreateDirectory(dir);
-        created.AddRange(missing);
+        foreach (string path in missing)
+        {
+            Directory.CreateDirectory(path);
+            created.Add(path);
+        }
     }
 
     /// <summary>Deletes the staging folder; backups of read-only files keep that attribute, so it is cleared first.</summary>
@@ -1421,6 +1449,12 @@ public static class Program
         if (virtualPath.Any(char.IsControl))
         {
             throw new InvalidDataException("Output paths cannot contain control characters.");
+        }
+
+        virtualPath = virtualPath.Replace('\\', '/');
+        if (virtualPath.StartsWith('/') || virtualPath.Contains(':'))
+        {
+            throw new InvalidDataException("Output paths must be relative.");
         }
 
         string root = Path.GetFullPath(rootDir);

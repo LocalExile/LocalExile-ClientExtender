@@ -112,6 +112,18 @@ public static class GlbParser
 
     public static GlbScene Parse(ReadOnlySpan<byte> glbBytes)
     {
+        try
+        {
+            return ParseCore(glbBytes);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or OverflowException or IndexOutOfRangeException or KeyNotFoundException or DecoderFallbackException)
+        {
+            throw new InvalidDataException($"Invalid GLB: {ex.Message}", ex);
+        }
+    }
+
+    private static GlbScene ParseCore(ReadOnlySpan<byte> glbBytes)
+    {
         if (glbBytes.Length < 20)
         {
             throw new InvalidDataException($"GLB file too short ({glbBytes.Length} bytes).");
@@ -139,12 +151,12 @@ public static class GlbParser
         ReadOnlySpan<byte> jsonChunk = default;
         ReadOnlySpan<byte> binChunk = default;
         int pos = 12;
-        while (pos + 8 <= declaredLength)
+        while (declaredLength - pos >= 8)
         {
             int chunkLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(glbBytes.Slice(pos, 4)));
             uint chunkType = BinaryPrimitives.ReadUInt32LittleEndian(glbBytes.Slice(pos + 4, 4));
             pos += 8;
-            if (pos + chunkLen > declaredLength)
+            if (chunkLen > declaredLength - pos)
             {
                 throw new InvalidDataException($"GLB chunk (0x{chunkType:X8}, {chunkLen} bytes) exceeds file bounds.");
             }
@@ -166,13 +178,18 @@ public static class GlbParser
             throw new InvalidDataException("GLB is missing the required JSON chunk.");
         }
 
-        using JsonDocument doc = JsonDocument.Parse(Encoding.UTF8.GetString(jsonChunk));
+        using JsonDocument doc = JsonDocument.Parse(new UTF8Encoding(false, true).GetString(jsonChunk),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
         JsonElement root = doc.RootElement;
 
         var bufferViews = ParseBufferViews(root);
         var accessors = ParseAccessors(root);
         var images = ParseImages(root, bufferViews, binChunk);
         var textureSources = ParseTextureSources(root);
+        if (textureSources.Any(source => source < -1 || source >= images.Length))
+        {
+            throw new InvalidDataException("GLB texture references an invalid image.");
+        }
         var materials = ParseMaterials(root, textureSources);
         var nodes = ParseNodes(root);
         var skins = ParseSkins(root, accessors, bufferViews, binChunk);
@@ -352,13 +369,37 @@ public static class GlbParser
         }
 
         var list = new List<GlbImage>();
+        var views = new Dictionary<(int Offset, int Length), byte[]>();
+        long remaining = 512L * 1024 * 1024;
         foreach (JsonElement img in el.EnumerateArray())
         {
             string mime = img.TryGetProperty("mimeType", out JsonElement m) ? m.GetString() ?? "application/octet-stream" : "application/octet-stream";
             if (img.TryGetProperty("bufferView", out JsonElement bvEl))
             {
-                BufferViewInfo bv = bufferViews[bvEl.GetInt32()];
-                byte[] data = binChunk.Slice(bv.ByteOffset, bv.ByteLength).ToArray();
+                int index = bvEl.GetInt32();
+                if ((uint)index >= (uint)bufferViews.Length)
+                {
+                    throw new InvalidDataException($"GLB image #{list.Count} has invalid bufferView {index}.");
+                }
+
+                BufferViewInfo bv = bufferViews[index];
+                var key = (bv.ByteOffset, bv.ByteLength);
+                if (!views.TryGetValue(key, out byte[]? data))
+                {
+                    if ((uint)bv.ByteOffset > binChunk.Length || (uint)bv.ByteLength > binChunk.Length - bv.ByteOffset)
+                    {
+                        throw new InvalidDataException($"GLB image #{list.Count} exceeds the binary chunk.");
+                    }
+
+                    remaining -= bv.ByteLength;
+                    if (remaining < 0)
+                    {
+                        throw new InvalidDataException("GLB embedded images exceed 512 MiB.");
+                    }
+
+                    data = binChunk.Slice(bv.ByteOffset, bv.ByteLength).ToArray();
+                    views.Add(key, data);
+                }
                 list.Add(new GlbImage(mime, data));
             }
             else
@@ -502,6 +543,11 @@ public static class GlbParser
             if ((uint)texIdx < (uint)textureSources.Length && textureSources[texIdx] >= 0)
             {
                 return textureSources[texIdx];
+            }
+
+            if ((uint)texIdx >= (uint)textureSources.Length)
+            {
+                throw new InvalidDataException($"GLB {propertyName} references invalid texture {texIdx}.");
             }
         }
 

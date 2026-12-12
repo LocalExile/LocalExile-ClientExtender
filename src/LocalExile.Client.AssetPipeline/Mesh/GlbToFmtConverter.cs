@@ -448,6 +448,11 @@ public static class GlbToFmtConverter
             }
         }
 
+        if (!float.IsFinite(scale) || scale <= 0 || !float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(center.Z))
+        {
+            throw new InvalidDataException("Invalid GLB scale or center.");
+        }
+
         return (center, scale);
     }
 }

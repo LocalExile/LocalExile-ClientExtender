@@ -2129,7 +2129,7 @@ public static class GlbTextureWriter
 | Member | Summary |
 |---|---|
 | `public static readonly int MaxImageDimension = 8192` | Largest width or height accepted for an embedded image. |
-| `public static readonly long DefaultMaxTotalPixels = 5L * 8192 * 8192` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each; a converted texture is charged 8/3 per pixel for its mip chain and encoded output). Leaves room to decode one `MaxImageDimension`-square 16-bit RGBA PNG. |
+| `public static readonly long DefaultMaxTotalPixels = 5L * 8192 * 8192` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each; a converted texture is charged for its mip chain, compression scratch space and encoded output). |
 
 **Methods:**
 

@@ -189,7 +189,8 @@ public static class PureImageCodec
         using var idatStream = new MemoryStream();
 
         int pos = 8;
-        while (pos + 12 <= data.Length)
+        bool ended = false;
+        while (data.Length - pos >= 12)
         {
             uint declaredLen = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(pos, 4));
             ReadOnlySpan<byte> chunkType = data.Slice(pos + 4, 4);
@@ -239,10 +240,20 @@ public static class PureImageCodec
             }
             else if (chunkType.SequenceEqual("PLTE"u8))
             {
+                if (palette is not null || chunkLen is 0 or > 768 || chunkLen % 3 != 0)
+                {
+                    throw new InvalidDataException("Invalid or duplicate PNG PLTE chunk.");
+                }
+
                 palette = payload.ToArray();
             }
             else if (chunkType.SequenceEqual("tRNS"u8))
             {
+                if (trns is not null || chunkLen > 256)
+                {
+                    throw new InvalidDataException("Invalid or duplicate PNG tRNS chunk.");
+                }
+
                 trns = payload.ToArray();
             }
             else if (chunkType.SequenceEqual("IDAT"u8))
@@ -251,6 +262,7 @@ public static class PureImageCodec
             }
             else if (chunkType.SequenceEqual("IEND"u8))
             {
+                ended = chunkLen == 0 && pos == data.Length;
                 break;
             }
         }
@@ -290,7 +302,6 @@ public static class PureImageCodec
             throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
         }
 
-        long rowBytesMax = ((long)width * channels * bitDepth + 7) / 8;
         long inflateLimit = PngInflateLimit(width, height, channels, bitDepth);
         if (inflateLimit > Array.MaxLength)
         {
@@ -332,7 +343,20 @@ public static class PureImageCodec
         }
 
         // Every row needs its filter byte and its pixels; anything shorter is truncated data.
-        long rowsNeeded = interlace == 0 ? (long)height * (rowBytesMax + 1) : 0;
+        ReadOnlySpan<(int X, int Y, int Dx, int Dy)> passes = interlace == 0
+            ? [(0, 0, 1, 1)]
+            : [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+        long rowsNeeded = 0;
+        foreach (var (x, y, dx, dy) in passes)
+        {
+            int passW = (width - x + dx - 1) / dx;
+            int passH = (height - y + dy - 1) / dy;
+            if (passW > 0 && passH > 0)
+            {
+                rowsNeeded += passH * (1 + ((long)passW * channels * bitDepth + 7) / 8);
+            }
+        }
+
         if (inflated < rowsNeeded)
         {
             throw new InvalidDataException($"PNG image data is truncated ({inflated} of {rowsNeeded} bytes for {width}x{height}).");
@@ -340,48 +364,24 @@ public static class PureImageCodec
 
         // Read in place (no trimmed copy), so the inflated rows and the RGBA output are the only big buffers.
         ReadOnlySpan<byte> raw = rawInflated.AsSpan(0, inflated);
+        if (!ended || inflated != rowsNeeded)
+        {
+            throw new InvalidDataException("PNG has no terminal IEND or has extra image data.");
+        }
+
         byte[] rgba = new byte[width * height * 4];
 
         int bytesPerPixel = Math.Max(1, (channels * bitDepth + 7) / 8);
 
-        if (interlace == 0)
+        int rawOffset = 0;
+        foreach (var (x, y, dx, dy) in passes)
         {
-            DecodePngPass(raw, 0, width, height, 0, 0, 1, 1, width, colorType, bitDepth, channels, bytesPerPixel, palette, trns, rgba);
-        }
-        else
-        {
-            ReadOnlySpan<int> startX = [0, 4, 0, 2, 0, 1, 0];
-            ReadOnlySpan<int> startY = [0, 0, 4, 0, 2, 0, 1];
-            ReadOnlySpan<int> stepX = [8, 8, 4, 4, 2, 2, 1];
-            ReadOnlySpan<int> stepY = [8, 8, 8, 4, 4, 2, 2];
-
-            int rawOffset = 0;
-            for (int pass = 0; pass < 7; pass++)
+            int passW = (width - x + dx - 1) / dx;
+            int passH = (height - y + dy - 1) / dy;
+            if (passW > 0 && passH > 0)
             {
-                int passW = (width - startX[pass] + stepX[pass] - 1) / stepX[pass];
-                int passH = (height - startY[pass] + stepY[pass] - 1) / stepY[pass];
-                if (passW <= 0 || passH <= 0)
-                {
-                    continue;
-                }
-
-                rawOffset = DecodePngPass(
-                    raw,
-                    rawOffset,
-                    passW,
-                    passH,
-                    startX[pass],
-                    startY[pass],
-                    stepX[pass],
-                    stepY[pass],
-                    width,
-                    colorType,
-                    bitDepth,
-                    channels,
-                    bytesPerPixel,
-                    palette,
-                    trns,
-                    rgba);
+                rawOffset = DecodePngPass(raw, rawOffset, passW, passH, x, y, dx, dy, width,
+                    colorType, bitDepth, channels, bytesPerPixel, palette, trns, rgba);
             }
         }
 

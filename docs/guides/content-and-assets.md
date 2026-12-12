@@ -94,8 +94,9 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     into one normal must have about the same shape (not 8192x1 with 1x8192). Every output path must stay under --out ("resolves outside" otherwise;
 #     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
 #     "<name>_flat-normal.dds" (was "_flat_normal"), with or without --textures; a "_flat_normal.dds" left in the
-#     output folder gets a WARNING (whether or not a material still uses a flat normal): rename it to the new name
-#     (or let --textures write it) and delete the old .header; if no material uses it, delete it.
+#     output folder gets a WARNING if unused. If a .mat expects the shared flat normal, rename both the .dds
+#     and its .dds.header to match, or regenerate both with --textures before removing the obsolete pair.
+#     If no .mat expects a flat normal, remove the unused pair.
 #     (A material named "flat" with its own maps keeps "<name>_flat_normal.dds" as its own normal; no warning then.)
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
