@@ -18,6 +18,7 @@ Start at the [**Documentation Home**](README.md), or jump directly to the sectio
 | Platform DX (Settings, IPC, Hot-Reload, Runtime `.datc64`) & Deep Game-State (Inventory, Buffs, Player/Actor, Terrain, Passives, Packet Observer) (`1.6.0`) | [**Platform DX & Deep Game-State**](guides/platform-dx-and-gamestate.md) |
 | §3.4 Typed Server ↔ Client Networking, §3.5 GEAL/Rulesets/Opcodes, §3.7 `Raw` Memory & Tier 1 ServerBridge | [**ServerBridge, Networking & Extender Registries**](guides/server-bridge.md) |
 | §3.2 File Overlays, §3.3 Looping `.ogg` Audio & §3.6 Brand-New `.datc64`/3D/Pet MTX/Currency Content | [**Brand-New Content, Assets, Overlays, Audio & Packaging**](guides/content-and-assets.md) |
+| §3.2 Loose texture overlay example | [**Importing Assets**](guides/importing-assets.md) |
 | §4 Testing, Cross-Compilation & Live 3.29.3d Proton Verification | [**Testing, Cross-Compilation & Live Proton Verification**](guides/testing-and-proton.md) |
 | Complete End-to-End Dual-Side Tutorial (`DualMod.HarvestGarden`) | [**Harvest Garden Walkthrough**](guides/harvest-garden-walkthrough.md) |
 

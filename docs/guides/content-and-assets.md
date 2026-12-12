@@ -58,6 +58,8 @@ context.TrackDisposable(files.RegisterTextPatch("Metadata/UI/InGameState/Charact
 
 ## 2. 3D Meshes (`.fmt` Static, Multi-Bone `.ast`, Rigged `.smd`), `.dds` Textures & FMOD `.ogg` Audio
 
+For a loose texture overlay you can check in game, see [Importing Assets](importing-assets.md).
+
 ### CLI Commands (`LocalExile.Client.AssetPipeline`)
 
 ```bash
