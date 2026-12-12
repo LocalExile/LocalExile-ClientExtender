@@ -72,6 +72,7 @@ public static class GlbToPoeMeshConverter
         // Kept as "_flat_normal": shipped pet packs name this file (the fmt/smd converters moved to "_flat-normal").
         string flatNormalPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_flat_normal.dds";
 
+        var materialOwners = new Dictionary<string, GlbMaterial>(StringComparer.OrdinalIgnoreCase);
         for (int pIdx = 0; pIdx < scene.Primitives.Count; pIdx++)
         {
             GlbPrimitive prim = scene.Primitives[pIdx];
@@ -90,6 +91,10 @@ public static class GlbToPoeMeshConverter
             for (int i = 0; i < prim.Positions.Length; i++)
             {
                 Vector3 shifted = (prim.Positions[i] - gltfCenter) * scale;
+                if (!float.IsFinite(shifted.X) || !float.IsFinite(shifted.Y) || !float.IsFinite(shifted.Z))
+                {
+                    throw new InvalidDataException($"Non-finite transformed vertex {i} of primitive {pIdx}.");
+                }
                 poePositions[i] = GltfToPoeAxes(shifted);
                 Vector3 n = GltfToPoeAxes(prim.Normals[i]);
                 poeNormals[i] = n.LengthSquared() > 1e-12f ? Vector3.Normalize(n) : new Vector3(0f, 0f, -1f);
@@ -150,6 +155,11 @@ public static class GlbToPoeMeshConverter
             string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
             string albedoPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}.mat";
+            if (!materialOwners.TryAdd(matPath, mat) && materialOwners[matPath] != mat)
+            {
+                throw new InvalidDataException($"Different materials resolve to '{matPath}'; give them distinct names.");
+            }
+
             bool ownNormal = mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue;
             string normalPath = ownNormal
                 ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_normal.dds"

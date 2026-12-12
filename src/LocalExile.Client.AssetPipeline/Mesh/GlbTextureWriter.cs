@@ -16,9 +16,9 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>
 /// <see cref="RgbaImage.PackNormalRoughnessAo"/>, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4)
 /// and emissive (BC1). Formats match the ones the <c>.mat</c> declares (<see cref="PoePbrMaterialSpec"/> defaults).
 /// Nothing is written to disk, so a caller can convert everything before writing anything.
-/// Only PNG images are decoded (in process, no external tool): the bytes must be a PNG, and the size is read from the
-/// header before anything is decoded. Images of any other type are reported in <see cref="GlbTextureSet.Warnings"/>
-/// and their textures in <see cref="GlbTextureSet.Missing"/>.
+/// The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process
+/// after checking the PNG header. See <see cref="GlbTextureSet.Warnings"/> for skipped images, including
+/// partial packs that use default channels. Only unwritten paths appear in <see cref="GlbTextureSet.Missing"/>.
 /// </summary>
 public static class GlbTextureWriter
 {
@@ -60,8 +60,10 @@ public static class GlbTextureWriter
         var warnings = new List<string>();
         var built = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var formats = new Dictionary<string, (PoeDdsFormat Format, bool Opacity)>(StringComparer.OrdinalIgnoreCase);
-        var doneMats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sources = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        var doneMats = new Dictionary<string, PoeMaterialTextureBinding>(StringComparer.OrdinalIgnoreCase);
         var decoded = new Dictionary<int, RgbaImage?>();
+        var byData = new Dictionary<byte[], RgbaImage>();
         long pixels = 0;
 
         void Spend(long count, string what)
@@ -77,14 +79,19 @@ public static class GlbTextureWriter
         RgbaImage? Image(int? index) =>
             index is not int idx ? null
             : decoded.TryGetValue(idx, out RgbaImage? hit) ? hit
-            : decoded[idx] = Decode(scene, idx, Spend, warnings);
+            : decoded[idx] = Decode(scene, idx, Spend, warnings, byData);
 
-        void Add(string path, Func<RgbaImage?> build, PoeDdsFormat format, bool weightByAlpha = false)
+        void Add(string path, object? source, Func<RgbaImage?> build, PoeDdsFormat format, bool weightByAlpha = false)
         {
             path = VirtualPath(path);
             if (!formats.TryAdd(path, (format, weightByAlpha)) && formats[path] != (format, weightByAlpha))
             {
                 throw new InvalidDataException($"Conflicting texture formats for '{path}'.");
+            }
+
+            if (built.Contains(path) && source is not null && !sources[path].Equals(source) && build() is not null)
+            {
+                throw new InvalidDataException($"Conflicting texture sources for '{path}'.");
             }
 
             if (built.Contains(path))
@@ -119,6 +126,7 @@ public static class GlbTextureWriter
             Spend(cost, $"Converting '{path}' ({image.Width}x{image.Height})");
             // Only MASK/BLEND albedo uses alpha as opacity. Packed normals store roughness there.
             files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format, generateMipmaps: true, weightByAlpha)));
+            sources.Add(path, source!);
             built.Add(path);
         }
 
@@ -128,15 +136,20 @@ public static class GlbTextureWriter
             ArgumentException.ThrowIfNullOrEmpty(b.MaterialPath, nameof(bindings));
             ArgumentException.ThrowIfNullOrEmpty(b.AlbedoPath, nameof(bindings));
             ArgumentException.ThrowIfNullOrEmpty(b.NormalPath, nameof(bindings));
-            // The converter writes one .mat per path (first material wins); only that material's textures are named.
-            if (!doneMats.Add(VirtualPath(b.MaterialPath)))
+            string mat = VirtualPath(b.MaterialPath);
+            if (!doneMats.TryAdd(mat, b))
             {
+                if (doneMats[mat] != b)
+                {
+                    throw new InvalidDataException($"Conflicting material bindings for '{mat}'.");
+                }
+
                 continue;
             }
 
             bool alpha = string.Equals(b.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(b.AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase);
-            Add(b.AlbedoPath, () => Image(b.BaseColorImageIndex), alpha ? PoeDdsFormat.Rgba8 : PoeDdsFormat.Bc1, alpha);
+            Add(b.AlbedoPath, b.BaseColorImageIndex, () => Image(b.BaseColorImageIndex), alpha ? PoeDdsFormat.Rgba8 : PoeDdsFormat.Bc1, alpha);
 
             bool hasNormalInputs = b.NormalImageIndex.HasValue || b.MetallicRoughnessImageIndex.HasValue || b.OcclusionImageIndex.HasValue;
             bool isFlat = string.Equals(VirtualPath(b.NormalPath), flatNormalPath, StringComparison.OrdinalIgnoreCase);
@@ -148,26 +161,27 @@ public static class GlbTextureWriter
 
             if (isFlat)
             {
-                Add(b.NormalPath, () => RgbaImage.CreateFlatNormalGlossAo(64, 64), PoeDdsFormat.Rgba8);
+                Add(b.NormalPath, "flat", () => RgbaImage.CreateFlatNormalGlossAo(64, 64), PoeDdsFormat.Rgba8);
             }
             else
             {
-                Add(b.NormalPath, () => Pack(b, Image(b.NormalImageIndex), Image(b.MetallicRoughnessImageIndex), Image(b.OcclusionImageIndex), Spend), PoeDdsFormat.Rgba8);
+                Add(b.NormalPath, (b.NormalImageIndex, b.MetallicRoughnessImageIndex, b.OcclusionImageIndex,
+                    b.NormalScale, b.RoughnessFactor, b.OcclusionStrength), () => Pack(b, Image(b.NormalImageIndex), Image(b.MetallicRoughnessImageIndex), Image(b.OcclusionImageIndex), Spend), PoeDdsFormat.Rgba8);
             }
 
             if (b.MetallicRoughnessPath is { } mrPath)
             {
-                Add(mrPath, () => Image(b.MetallicRoughnessImageIndex), PoeDdsFormat.Rgba8);
+                Add(mrPath, b.MetallicRoughnessImageIndex, () => Image(b.MetallicRoughnessImageIndex), PoeDdsFormat.Rgba8);
             }
 
             if (b.OcclusionPath is { } occPath)
             {
-                Add(occPath, () => Image(b.OcclusionImageIndex), PoeDdsFormat.Bc4);
+                Add(occPath, b.OcclusionImageIndex, () => Image(b.OcclusionImageIndex), PoeDdsFormat.Bc4);
             }
 
             if (b.EmissivePath is { } emPath)
             {
-                Add(emPath, () => Image(b.EmissiveImageIndex), PoeDdsFormat.Bc1);
+                Add(emPath, b.EmissiveImageIndex, () => Image(b.EmissiveImageIndex), PoeDdsFormat.Bc1);
             }
         }
 
@@ -215,11 +229,11 @@ public static class GlbTextureWriter
     private static float Finite(float value, float min, float max, float fallback) =>
         float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
-    private static RgbaImage? Decode(GlbScene scene, int idx, Action<long, string> spend, List<string> warnings)
+    private static RgbaImage? Decode(GlbScene scene, int idx, Action<long, string> spend, List<string> warnings, Dictionary<byte[], RgbaImage> byData)
     {
         if ((uint)idx >= (uint)scene.Images.Count || scene.Images[idx] is not { Data.Length: > 0 })
         {
-            warnings.Add($"GLB image #{idx} is unavailable; embed it as a PNG to include it in the textures.");
+            warnings.Add($"GLB image #{idx} is unavailable; embed it as a PNG in a BIN bufferView, not a file or data URI.");
             return null;
         }
 
@@ -230,6 +244,11 @@ public static class GlbTextureWriter
         {
             warnings.Add($"GLB image #{idx} is '{mime}'; --textures reads PNG only, so convert it to PNG to get its textures.");
             return null;
+        }
+
+        if (byData.TryGetValue(data, out RgbaImage? shared))
+        {
+            return shared;
         }
 
         if (!data.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
@@ -267,7 +286,7 @@ public static class GlbTextureWriter
             // is the size decoded.
             RgbaImage image = PureImageCodec.Decode(data, ".png");
             spend(imagePixels - peakPixels, $"GLB image #{idx} ({width}x{height})");
-            return image;
+            return byData[data] = image;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

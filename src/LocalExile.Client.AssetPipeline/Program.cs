@@ -49,7 +49,7 @@ public static class Program
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
-            Console.Error.WriteLine($"ERROR: {ex.Message}");
+            Report(Console.Error, $"ERROR: {ex.Message}");
             return 2;
         }
     }
@@ -86,11 +86,6 @@ public static class Program
         PoePetAssetBundle bundle = GlbToPoeMeshConverter.Convert(scene, new PoePetMeshOptions());
         ValidateMaxwellTextures(bundle);
 
-        foreach (var (virtualPath, data) in bundle.Files)
-        {
-            WriteVirtualFile(outDir, virtualPath, data);
-        }
-
         // 2. Convert textures to PoE 3.29 .dds + .dds.header
         // CRITICAL: Always prefer the GLB's own embedded images for 3D mesh albedo textures!
         // Sketchfab zip archives often include separate loose textures/gltf_embedded_* files that are
@@ -113,16 +108,29 @@ public static class Program
         DdsOutput normalDds = DdsTextureConverter.ConvertFromRgba(flatNormalImg, PoeDdsFormat.Rgba8);
         DdsOutput iconDds = DdsTextureConverter.ConvertFromRgba(iconImg, PoeDdsFormat.Rgba8);
 
-        DdsTextureConverter.WritePair(ResolveVirtualPath(outDir, bundle.TextureAlbedoPaths[0]), bodyDds);
-        if (bundle.TextureAlbedoPaths.Count > 1)
+        var datSpec = new PetMtxPatchSpec();
+        var pairs = new Dictionary<string, DdsOutput>(StringComparer.OrdinalIgnoreCase)
         {
-            DdsTextureConverter.WritePair(ResolveVirtualPath(outDir, bundle.TextureAlbedoPaths[1]), whiskersDds);
+            [bundle.TextureAlbedoPaths[0]] = bodyDds,
+            [bundle.TextureAlbedoPaths[1]] = whiskersDds,
+            [bundle.FlatNormalTexturePath] = normalDds,
+            [datSpec.IconDdsPath] = iconDds,
+        };
+        foreach (string path in pairs.Keys)
+        {
+            ResolveVirtualPath(outDir, path);
+            ResolveVirtualPath(outDir, path + ".header");
         }
 
-        DdsTextureConverter.WritePair(ResolveVirtualPath(outDir, bundle.FlatNormalTexturePath), normalDds);
+        foreach (var (virtualPath, data) in bundle.Files)
+        {
+            WriteVirtualFile(outDir, virtualPath, data);
+        }
 
-        var datSpec = new PetMtxPatchSpec();
-        DdsTextureConverter.WritePair(ResolveVirtualPath(outDir, datSpec.IconDdsPath), iconDds);
+        foreach (var (path, pair) in pairs)
+        {
+            WriteVirtualPair(outDir, path, pair);
+        }
 
         // 3. Transcode looping audio (.opus -> 48kHz stereo Vorbis .ogg)
         const string audioVirtualPath = "Audio/Mods/Maxwell/stock_market.ogg";
@@ -197,7 +205,7 @@ public static class Program
 
         foreach (string matFile in Directory.GetFiles(ResolveVirtualPath(rootDir, "Art/Models/Mods/Maxwell/textures"), "*.mat"))
         {
-            byte[] matBytes = File.ReadAllBytes(matFile);
+            byte[] matBytes = File.ReadAllBytes(ResolveVirtualPath(rootDir, Path.GetRelativePath(rootDir, matFile)));
             if (matBytes.Length >= 2 && matBytes[0] == 0xFF && matBytes[1] == 0xFE)
             {
                 throw new InvalidDataException($"Unexpected UTF-16LE BOM in '{matFile}'.");
@@ -220,7 +228,7 @@ public static class Program
 
                 string filename = texEl.GetProperty("filename").GetString() ?? string.Empty;
                 string fullTexPath = ResolveVirtualPath(rootDir, filename);
-                if (!File.Exists(fullTexPath) || !File.Exists(fullTexPath + ".header"))
+                if (!File.Exists(fullTexPath) || !File.Exists(ResolveVirtualPath(rootDir, filename + ".header")))
                 {
                     throw new FileNotFoundException($"Material '{matFile}' references missing texture '{filename}' (or its .header).", fullTexPath);
                 }
@@ -228,9 +236,9 @@ public static class Program
         }
 
         // 4. Verify all .dds + .dds.header pairs
-        foreach (string ddsPath in Directory.GetFiles(rootDir, "*.dds", SearchOption.AllDirectories))
+        foreach (string ddsPath in EnumerateOverlayDds(rootDir))
         {
-            string hdrPath = ddsPath + ".header";
+            string hdrPath = ResolveVirtualPath(rootDir, Path.GetRelativePath(rootDir, ddsPath) + ".header");
             if (!File.Exists(hdrPath))
             {
                 throw new FileNotFoundException($"Missing streaming header '{hdrPath}'.", hdrPath);
@@ -363,7 +371,7 @@ public static class Program
                     format: PoeDdsFormat.Rgba8,
                     removeBlackBackground: true);
                 DdsTextureConverter.Validate(iconDds.DdsBytes, iconDds.HeaderBytes);
-                DdsTextureConverter.WritePair(ResolveVirtualPath(outDir, entry.Spec.IconDdsPath), iconDds);
+                WriteVirtualPair(outDir, entry.Spec.IconDdsPath, iconDds);
             }
         }
 
@@ -426,7 +434,7 @@ public static class Program
             if (requireIcons)
             {
                 string ddsFullPath = ResolveVirtualPath(rootDir, spec.IconDdsPath);
-                string hdrFullPath = ddsFullPath + ".header";
+                string hdrFullPath = ResolveVirtualPath(rootDir, spec.IconDdsPath + ".header");
                 if (!File.Exists(ddsFullPath) || !File.Exists(hdrFullPath))
                 {
                     throw new FileNotFoundException($"Missing currency icon DDS or .header for '{spec.BaseItemTypeId}' at '{ddsFullPath}'.", ddsFullPath);
@@ -536,7 +544,7 @@ public static class Program
             WriteVirtualFile(outDir, pack.PackPath, pack.PackBytes);
             foreach (var (path, image) in pack.Pages)
             {
-                DdsTextureConverter.WritePair(ResolveVirtualPath(outDir, path), DdsTextureConverter.ConvertFromRgba(image, PoeDdsFormat.Bc3Srgb, generateMipmaps: false));
+                WriteVirtualPair(outDir, path, DdsTextureConverter.ConvertFromRgba(image, PoeDdsFormat.Bc3Srgb, generateMipmaps: false));
             }
 
             Console.WriteLine($"Wrote {pack.PackPath} ({pack.Pages.Count} page(s): {string.Join(", ", pack.Pages.Select(pg => $"{pg.Path} {pg.Image.Width}x{pg.Image.Height}"))}).");
@@ -560,11 +568,42 @@ public static class Program
         return 0;
     }
 
+    internal static void WriteVirtualPair(string root, string path, DdsOutput pair)
+    {
+        ResolveVirtualPath(root, path + ".header");
+        DdsTextureConverter.WritePair(ResolveVirtualPath(root, path), pair);
+    }
+
+    private static IEnumerable<string> EnumerateOverlayDds(string root)
+    {
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.TryPop(out string? dir))
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries(dir))
+            {
+                string path = ResolveVirtualPath(root, Path.GetRelativePath(root, entry));
+                if (Directory.Exists(path))
+                {
+                    pending.Push(path);
+                }
+                else if (path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return path;
+                }
+            }
+        }
+    }
+
     internal static void ValidateMaxwellTextures(PoePetAssetBundle bundle)
     {
-        if (bundle.MaterialBindings?.Any(b => !string.Equals(b.NormalPath, bundle.FlatNormalTexturePath, StringComparison.OrdinalIgnoreCase)) == true)
+        if (bundle.MaterialBindings is not { Count: 2 } bindings ||
+            bindings.Any(b => b.EmissivePath is not null || !string.Equals(b.NormalPath, bundle.FlatNormalTexturePath, StringComparison.OrdinalIgnoreCase)) ||
+            !string.Equals(bindings[0].AlphaMode, "OPAQUE", StringComparison.OrdinalIgnoreCase) ||
+            !(string.Equals(bindings[1].AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(bindings[1].AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidDataException("build-maxwell only supplies a shared flat normal; remove normal, roughness and occlusion maps first.");
+            throw new InvalidDataException("build-maxwell requires an opaque body and alpha whiskers, with only albedo maps and a shared flat normal.");
         }
     }
 
@@ -589,8 +628,8 @@ public static class Program
         string input = RequireOption(opts, "--in");
         string outDir = RequireOption(opts, "--out");
         string modelName = opts.GetValueOrDefault("--name", Path.GetFileNameWithoutExtension(input));
-        string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}"));
-        string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Props/Mods/{modelName}"));
+        string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}").TrimEnd('/', '\\'));
+        string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Props/Mods/{modelName}").TrimEnd('/', '\\'));
         string objectName = opts.GetValueOrDefault("--object-name", modelName);
         float? span = ReadSpan(opts);
         bool emitAo = !opts.ContainsKey("--no-ao");
@@ -610,7 +649,7 @@ public static class Program
 
         WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
 
-        Console.WriteLine(
+        Report(Console.Out,
             $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
             $"{bundle.FmtVirtualPath} ({bundle.VertexCount} verts, {bundle.TriangleCount} tris, {bundle.Shapes.Count} shape(s)" +
             (bundle.Attachments.Count > 0 ? $", attachments [{string.Join(", ", bundle.Attachments.Select(a => $"{a.Name} ({a.Points.Count} pt)"))}]" : string.Empty) + ").");
@@ -622,8 +661,8 @@ public static class Program
         string input = RequireOption(opts, "--in");
         string outDir = RequireOption(opts, "--out");
         string modelName = opts.GetValueOrDefault("--name", Path.GetFileNameWithoutExtension(input));
-        string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}"));
-        string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Models/Mods/{modelName}"));
+        string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}").TrimEnd('/', '\\'));
+        string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Models/Mods/{modelName}").TrimEnd('/', '\\'));
         string objectName = opts.GetValueOrDefault("--object-name", modelName);
         if (!byte.TryParse(opts.GetValueOrDefault("--fps", "30"), System.Globalization.CultureInfo.InvariantCulture, out byte fps) || fps == 0)
         {
@@ -679,7 +718,7 @@ public static class Program
 
         WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
 
-        Console.WriteLine(
+        Report(Console.Out,
             $"Converted '{input}' -> {bundle.Files.Count} skinned mesh file(s) in '{outDir}': " +
             $"{bundle.SmdVirtualPath} ({bundle.VertexCount} verts, {bundle.TriangleCount} tris, {bundle.BoneCount} bone(s), {bundle.AnimationNames.Count} clip(s)).");
         return 0;
@@ -1132,19 +1171,21 @@ public static class Program
             writes.Add((ResolveVirtualPath(outDir, vp + ".header"), dds.HeaderBytes));
         }
 
-        // Older builds named the shared flat normal "_flat_normal.dds"; the .mat files now name "_flat-normal.dds"
+        // Older builds named the shared flat normal "_flat_normal.dds"; the new .mat files name "_flat-normal.dds"
         // (with or without --textures), so a hand-made or older file under the old name is no longer used.
         if (bundleFlatNormalPath.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase))
         {
             string oldVirtual = bundleFlatNormalPath[..^"_flat-normal.dds".Length] + "_flat_normal.dds";
             string old = ResolveVirtualPath(outDir, oldVirtual);
             // A material named "flat" with its own normal gets exactly that name; it is live, not stale.
-            if (!named.Contains(oldVirtual) && File.Exists(old))
+            string folder = Path.GetDirectoryName(old)!;
+            if (!named.Contains(oldVirtual) && Directory.Exists(folder) &&
+                Directory.EnumerateFiles(folder).Any(f => string.Equals(Path.GetFileName(f), Path.GetFileName(old), StringComparison.OrdinalIgnoreCase)))
             {
                 string now = flatNormalPath is null
-                    ? "no .mat names a flat normal now"
-                    : $"the .mat files now name '{Path.GetFileName(flatNormalPath)}'";
-                Console.Error.WriteLine($"WARNING: '{old}' is from an older conversion; {now}. Rename or delete it (and its .header).");
+                    ? "no new .mat names a flat normal"
+                    : $"the new .mat files name '{Path.GetFileName(flatNormalPath)}'";
+                Console.Error.WriteLine($"WARNING: The name '{old}' is from an older conversion; {now}. Check existing materials before moving any pair.");
             }
         }
 
@@ -1164,15 +1205,15 @@ public static class Program
 
         foreach (string warning in textures.Warnings)
         {
-            Console.Error.WriteLine($"WARNING: {warning}");
+            Report(Console.Error, $"WARNING: {warning}");
         }
 
         foreach (string path in textures.Missing)
         {
-            Console.Error.WriteLine($"WARNING: no usable embedded image for '{path}' (named by a .mat); not written.");
+            Report(Console.Error, $"WARNING: no usable embedded image for '{path}' (named by a .mat); not written.");
         }
 
-        Console.WriteLine($"Textures: {textures.Files.Count} .dds written, {textures.Missing.Count} missing.");
+        Report(Console.Out, $"Textures: {textures.Files.Count} .dds written, {textures.Missing.Count} missing.");
     }
 
     /// <summary>
@@ -1198,18 +1239,27 @@ public static class Program
             throw new IOException($"Another conversion is writing into '{root}' (it holds '{lockPath}'); wait for it to finish.", ex);
         }
 
-        using (held)
+        var warnings = new List<string>();
+        try
         {
+            using var outputLock = held;
             var createdRoot = new List<string>();
             try
             {
                 CreateDirectoryTracked(root, createdRoot);
-                WriteAllOrNothingLocked(root, writes);
+                WriteAllOrNothingLocked(root, writes, warnings);
             }
             catch
             {
                 RemoveEmptyDirectories(createdRoot);
                 throw;
+            }
+        }
+        finally
+        {
+            foreach (string warning in warnings)
+            {
+                Report(Console.Error, warning);
             }
         }
     }
@@ -1247,12 +1297,12 @@ public static class Program
         return Path.Combine(Path.GetTempPath(), $"lece-staging-{Convert.ToHexString(hash, 0, 8)}.lock");
     }
 
-    private static void WriteAllOrNothingLocked(string root, IReadOnlyList<(string Full, byte[] Data)> writes)
+    private static void WriteAllOrNothingLocked(string root, IReadOnlyList<(string Full, byte[] Data)> writes, List<string> warnings)
     {
         // The lock is held, so no running conversion owns these.
         foreach (string stale in Directory.GetDirectories(root, ".lece-staging-*"))
         {
-            Console.Error.WriteLine($"WARNING: '{stale}' was left by an interrupted run and may hold previous files ({StageManifestName} there says where each old-<n> file came from); check it, then delete it.");
+            warnings.Add($"WARNING: '{stale}' was left by an interrupted run and may hold previous files ({StageManifestName} there says where each old-<n> file came from); check it, then delete it.");
         }
 
         string stage = Path.Combine(root, $".lece-staging-{Guid.NewGuid():N}");
@@ -1282,6 +1332,12 @@ public static class Program
                 string? backup = null;
                 if (File.Exists(full))
                 {
+                    // Changing attributes on the backup would also change other hard links.
+                    if (OperatingSystem.IsWindows() && File.GetAttributes(full).HasFlag(FileAttributes.ReadOnly))
+                    {
+                        throw new IOException($"Cannot replace read-only file '{full}'.");
+                    }
+
                     backup = Path.Combine(stage, $"old-{i.ToString(CultureInfo.InvariantCulture)}");
                     File.Move(full, backup);
                 }
@@ -1327,18 +1383,18 @@ public static class Program
 
             if (restored)
             {
-                RemoveStage(stage);
+                RemoveStage(stage, warnings);
             }
             else
             {
-                Console.Error.WriteLine($"WARNING: some previous files could not be put back; they are in '{stage}' ({StageManifestName} says where each old-<n> file came from).");
+                warnings.Add($"WARNING: some previous files could not be put back; they are in '{stage}' ({StageManifestName} says where each old-<n> file came from).");
             }
 
             RemoveEmptyDirectories(createdDirs);
             throw;
         }
 
-        RemoveStage(stage);
+        RemoveStage(stage, warnings);
     }
 
     /// <summary>Removes the folders a run created (innermost last in the list) that are still empty.</summary>
@@ -1376,8 +1432,8 @@ public static class Program
         }
     }
 
-    /// <summary>Deletes the staging folder; backups of read-only files keep that attribute, so it is cleared first.</summary>
-    private static void RemoveStage(string stage)
+    /// <summary>Deletes the staging folder without changing permissions on backup files.</summary>
+    private static void RemoveStage(string stage, List<string> warnings)
     {
         try
         {
@@ -1386,16 +1442,11 @@ public static class Program
                 return;
             }
 
-            foreach (string f in Directory.GetFiles(stage))
-            {
-                File.SetAttributes(f, FileAttributes.Normal);
-            }
-
             Directory.Delete(stage, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"WARNING: could not delete the staging folder '{stage}': {ex.Message}");
+            warnings.Add($"WARNING: could not delete the staging folder '{stage}': {ex.Message}");
         }
     }
 
@@ -1498,6 +1549,18 @@ public static class Program
         File.WriteAllBytes(full, data);
     }
 
+    private static void Report(TextWriter writer, string message)
+    {
+        try
+        {
+            writer.WriteLine(message);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // A closed pipe must not change the result of a completed conversion or interrupt rollback.
+        }
+    }
+
     private static Dictionary<string, string> ParseOptions(string[] args)
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1507,6 +1570,11 @@ public static class Program
             {
                 if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                 {
+                    if (args[i].Equals("--textures", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new ArgumentException("--textures takes no value; omit the flag to leave textures alone.");
+                    }
+
                     dict[args[i]] = args[i + 1];
                     i++;
                 }

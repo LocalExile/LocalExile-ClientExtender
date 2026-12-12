@@ -816,10 +816,10 @@ public sealed class Lece160AssetPipelineTests
             string plainOut = Path.Combine(tempDir, "plain");
             string texOut = Path.Combine(tempDir, "tex");
 
-            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", plainOut, "--name", "relic"]));
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", plainOut, "--name", "relic", "--art-base", "Art/Models/Mods/relic/"]));
             Assert.Empty(Directory.GetFiles(plainOut, "*.dds", SearchOption.AllDirectories));
 
-            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", texOut, "--name", "relic", "--textures"]));
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", texOut, "--name", "relic", "--textures", "--meta-base", "Metadata/Props/Mods/relic/"]));
             PoeFmtAssetBundle bundle = GlbToFmtConverter.Convert(GlbParser.Parse(BuildSyntheticPbrGlb()), new PoeFmtMeshOptions
             {
                 ArtBasePath = "Art/Models/Mods/relic",
@@ -829,6 +829,11 @@ public sealed class Lece160AssetPipelineTests
             });
             PoeMaterialTextureBinding b = Assert.Single(bundle.MaterialBindings!);
             string[] named = [b.AlbedoPath, b.NormalPath, b.MetallicRoughnessPath!, b.OcclusionPath!, b.EmissivePath!];
+            string mat = Assert.Single(Directory.GetFiles(texOut, "*.mat", SearchOption.AllDirectories));
+            using JsonDocument material = JsonDocument.Parse(File.ReadAllText(mat, Encoding.Unicode));
+            var actual = material.RootElement.GetProperty("textures").EnumerateArray()
+                .Select(t => t.GetProperty("filename").GetString()).Order(StringComparer.Ordinal);
+            Assert.Equal(named.Order(StringComparer.Ordinal), actual);
             Assert.EndsWith("_rgba.dds", b.AlbedoPath, StringComparison.Ordinal); // MASK material keeps alpha
             uint[] dxgi = [28, 28, 28, 80, 71]; // RGBA8 albedo (alpha), RGBA8 packed normal, RGBA8 MR, BC4 AO, BC1 emissive
             for (int i = 0; i < named.Length; i++)
@@ -882,17 +887,15 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Fact]
-    public void GlbTextureWriter_SecondMaterialWithSameMatPath_IsSkipped()
+    public void GlbTextureWriter_ConflictingMaterialAndTextureAliases_Throw()
     {
-        // Two GLB materials that sanitize to one name share one .mat (first wins); the second's textures are named by no .mat.
         GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
         PoeMaterialTextureBinding first = Binding("Art/m/body.mat", "Art/m/body_dxt1.dds", "Art/m/flat-normal.dds", baseColor: 0);
         PoeMaterialTextureBinding second = Binding("Art/m/body.mat", "Art/m/body_rgba.dds", "Art/m/body_normal.dds", baseColor: 0, normalImage: 1, mr: "Art/m/body_mr.dds", mrImage: 2);
 
-        GlbTextureSet r = GlbTextureWriter.BuildMaterialTextures(scene, [first, second], "Art/m/flat-normal.dds");
-
-        Assert.Equal(["Art/m/body_dxt1.dds", "Art/m/flat-normal.dds"], r.Files.Select(f => f.Key));
-        Assert.Empty(r.Missing);
+        Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [first, second], "Art/m/flat-normal.dds"));
+        var alias = first with { MaterialPath = "other.mat", AlbedoPath = @"art\m\BODY_dxt1.dds", BaseColorImageIndex = 1 };
+        Assert.Throws<InvalidDataException>(() => GlbTextureWriter.BuildMaterialTextures(scene, [first, alias], "Art/m/flat-normal.dds"));
     }
 
     [Fact]
@@ -1012,7 +1015,8 @@ public sealed class Lece160AssetPipelineTests
             File.WriteAllBytes(glbPath, glb);
             string outDir = Path.Combine(tempDir, "out");
 
-            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--textures"]));
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--meta-base", "Metadata/Models/Mods/rig/"]));
+            Assert.Equal(0, Program.Main(["convert-glb-smd", "--in", glbPath, "--out", outDir, "--name", "rig", "--textures", "--art-base", "Art/Models/Mods/rig/"]));
 
             PoeSmdAssetBundle bundle = GlbToSmdConverter.Convert(GlbParser.Parse(glb), new PoeSmdMeshOptions
             {
@@ -1110,6 +1114,13 @@ public sealed class Lece160AssetPipelineTests
             Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", output, "--textures"]));
             Assert.Empty(Directory.GetFileSystemEntries(target));
             Assert.False(Directory.Exists(Path.Combine(output, "Metadata")));
+            string outside = Path.Combine(target, "other.header");
+            File.WriteAllBytes(outside, [42]);
+            File.CreateSymbolicLink(Path.Combine(output, "model.dds.header"), outside);
+            var pair = DdsTextureConverter.ConvertFromRgba(RgbaImage.CreateSolid(1, 1, 0, 0, 0, 255), PoeDdsFormat.Rgba8);
+            Assert.Throws<InvalidDataException>(() => Program.WriteVirtualPair(output, "model.dds", pair));
+            Assert.False(File.Exists(Path.Combine(output, "model.dds")));
+            Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(outside));
         }
         finally
         {
@@ -1145,15 +1156,7 @@ public sealed class Lece160AssetPipelineTests
     {
         using var ms = new MemoryStream();
         ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-        void Chunk(string type, byte[] payload)
-        {
-            Span<byte> len = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
-            ms.Write(len);
-            ms.Write(Encoding.ASCII.GetBytes(type));
-            ms.Write(payload);
-            ms.Write(new byte[4]); // CRC is not checked
-        }
+        void Chunk(string type, byte[] payload) => PureImageCodec.WritePngChunk(ms, Encoding.ASCII.GetBytes(type), payload);
 
         byte[] ihdr = new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0), 16);
@@ -1220,15 +1223,7 @@ public sealed class Lece160AssetPipelineTests
     {
         using var ms = new MemoryStream();
         ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-        void Chunk(string type, byte[] payload)
-        {
-            byte[] len = new byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
-            ms.Write(len);
-            ms.Write(Encoding.ASCII.GetBytes(type));
-            ms.Write(payload);
-            ms.Write(new byte[4]); // CRC is not checked
-        }
+        void Chunk(string type, byte[] payload) => PureImageCodec.WritePngChunk(ms, Encoding.ASCII.GetBytes(type), payload);
 
         byte[] Ihdr(int size)
         {
@@ -1336,7 +1331,7 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Fact]
-    public void ConvertGlbFmt_TexturesFlag_ReadOnlyExistingFile_IsReplacedAndNoStagingIsLeft()
+    public void ConvertGlbFmt_TexturesFlag_ReadOnlyExistingFile_PreservesPermissionsAndLeavesNoStage()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"localexile-glb-textures-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -1352,9 +1347,19 @@ public sealed class Lece160AssetPipelineTests
             byte[] red = PureImageCodec.EncodePng(RgbaImage.CreateSolid(4, 4, 255, 0, 0, 255));
             File.WriteAllBytes(glbPath, BuildSyntheticPbrGlb("pbr_mat", [red, red, red, red, red], null));
 
-            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
+            int result = Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Equal(2, result);
+                Assert.Equal(old, File.ReadAllBytes(target));
+                Assert.True(File.GetAttributes(target).HasFlag(FileAttributes.ReadOnly));
+            }
+            else
+            {
+                Assert.Equal(0, result);
+                Assert.NotEqual(old, File.ReadAllBytes(target));
+            }
 
-            Assert.NotEqual(old, File.ReadAllBytes(target));
             Assert.Empty(Directory.GetDirectories(outDir, ".lece-staging-*"));
         }
         finally
@@ -1570,6 +1575,8 @@ public sealed class Lece160AssetPipelineTests
         byte[] png = PureImageCodec.EncodePng(RgbaImage.CreateSolid(1, 1, 1, 2, 3, 255));
         png[24] = bitDepth;
         png[25] = colorType;
+        using var stream = new MemoryStream(png) { Position = 8 };
+        PureImageCodec.WritePngChunk(stream, "IHDR"u8, png.AsSpan(16, 13));
 
         var ex = Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(png));
 
@@ -1584,15 +1591,7 @@ public sealed class Lece160AssetPipelineTests
         // 20000x20000 RGBA promises 1.6 GB of pixels; the IDAT holds an empty zlib stream.
         var png = new MemoryStream();
         png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-        void Chunk(string type, byte[] payload)
-        {
-            byte[] len = new byte[4];
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
-            png.Write(len);
-            png.Write(Encoding.ASCII.GetBytes(type));
-            png.Write(payload);
-            png.Write(new byte[4]);
-        }
+        void Chunk(string type, byte[] payload) => PureImageCodec.WritePngChunk(png, Encoding.ASCII.GetBytes(type), payload);
 
         byte[] ihdr = new byte[13];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(ihdr, 20000);
@@ -1714,12 +1713,7 @@ public sealed class Lece160AssetPipelineTests
         png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
         foreach ((string type, byte[] payload) in new[] { ("IHDR", ihdr), ("IDAT", new byte[] { 0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01 }), ("IEND", []) })
         {
-            byte[] len = new byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
-            png.Write(len);
-            png.Write(Encoding.ASCII.GetBytes(type));
-            png.Write(payload);
-            png.Write(new byte[4]);
+            PureImageCodec.WritePngChunk(png, Encoding.ASCII.GetBytes(type), payload);
         }
 
         GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb()) with { Images = [new GlbImage("image/png", png.ToArray())] };
@@ -1767,27 +1761,11 @@ public sealed class Lece160AssetPipelineTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ConvertGlbFmt_CollidingFlatNamesOnlyReportFirstMaterial(bool plainFirst)
+    public void ConvertGlbFmt_CollidingFlatNamesFailInBothOrders(bool plainFirst)
     {
-        var root = Directory.CreateTempSubdirectory();
-        string glb = Path.Combine(root.FullName, "relic.glb");
-        File.WriteAllBytes(glb, BuildSyntheticPbrGlb("Flat", null, null, plainSecondMaterial: true, collidePlainFirst: plainFirst));
-        string textures = Directory.CreateDirectory(Path.Combine(root.FullName, "Art/Models/Mods/relic/textures")).FullName;
-        File.WriteAllBytes(Path.Combine(textures, "relic_flat_normal.dds"), [1]);
-        TextWriter previous = Console.Error;
-        using var err = new StringWriter();
-        try
-        {
-            Console.SetError(err);
-            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glb, "--out", root.FullName, "--name", "relic"]));
-            Assert.Equal(plainFirst, err.ToString().Contains("older conversion", StringComparison.Ordinal));
-            Assert.Equal(plainFirst, err.ToString().Contains("add it to the mod", StringComparison.Ordinal));
-        }
-        finally
-        {
-            Console.SetError(previous);
-            root.Delete(true);
-        }
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("Flat", null, null, plainSecondMaterial: true, collidePlainFirst: plainFirst));
+        Assert.Contains("Different materials", Assert.Throws<InvalidDataException>(() =>
+            GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions())).Message);
     }
 
     [Fact]
@@ -1923,7 +1901,7 @@ public sealed class Lece160AssetPipelineTests
 
             Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", glbPath, "--out", outDir, "--name", "relic", "--textures"]));
 
-            Assert.Contains("relic_flat_normal.dds' is from an older conversion; no .mat names a flat normal now", err.ToString(), StringComparison.Ordinal);
+            Assert.Contains("relic_flat_normal.dds' is from an older conversion; no new .mat names a flat normal", err.ToString(), StringComparison.Ordinal);
         }
         finally
         {
@@ -1992,15 +1970,7 @@ public sealed class Lece160AssetPipelineTests
         byte[] data = scan.ToArray();
         var ms = new MemoryStream();
         ms.Write([137, 80, 78, 71, 13, 10, 26, 10]);
-        void Chunk(string type, byte[] payload)
-        {
-            byte[] len = new byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
-            ms.Write(len);
-            ms.Write(Encoding.ASCII.GetBytes(type));
-            ms.Write(payload);
-            ms.Write(new byte[4]); // CRC is not checked
-        }
+        void Chunk(string type, byte[] payload) => PureImageCodec.WritePngChunk(ms, Encoding.ASCII.GetBytes(type), payload);
 
         byte[] ihdr = new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0), w);
@@ -2024,6 +1994,77 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Fact]
+    public void GlbParser_ExternalImageDoesNotAliasBinRange()
+    {
+        var scene = GlbParser.Parse(BuildSyntheticPbrGlb("mixed", null, null, externalImages: true));
+        Assert.NotEmpty(scene.Images[0].Data);
+        Assert.Empty(scene.Images[1].Data);
+        Assert.Empty(scene.Images[2].Data);
+        Assert.Empty(scene.Images[3].Data);
+        var b = Binding("a.mat", "a.dds", "n.dds", baseColor: 0, normalImage: 1);
+        var textures = GlbTextureWriter.BuildMaterialTextures(scene, [b], "flat.dds");
+        Assert.Contains("BIN bufferView", Assert.Single(textures.Warnings));
+        Assert.Equal("n.dds", Assert.Single(textures.Missing));
+    }
+
+    [Fact]
+    public void GlbToFmt_FiniteSpanCannotOverflowVerticalPosition()
+    {
+        var scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        scene.Primitives[0].Positions[0] = new(0, float.MaxValue, 0);
+        Assert.Throws<InvalidDataException>(() => GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions { TargetLongestHorizontalSpan = 300 }));
+    }
+
+    private sealed class ClosedPipe : StringWriter
+    {
+        public override void WriteLine(string? value) => throw new IOException("closed pipe");
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_ClosedPipesDoNotChangeCommitOrLeaveALock()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        TextWriter stdout = Console.Out;
+        TextWriter stderr = Console.Error;
+        using var pipe = new ClosedPipe();
+        try
+        {
+            string input = Path.Combine(root.FullName, "relic.glb");
+            File.WriteAllBytes(input, BuildSyntheticPbrGlb());
+            Directory.CreateDirectory(Path.Combine(root.FullName, ".lece-staging-stale"));
+            Console.SetOut(pipe);
+            Console.SetError(pipe);
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", input, "--out", root.FullName, "--textures"]));
+            Assert.NotEmpty(Directory.GetFiles(root.FullName, "*.dds", SearchOption.AllDirectories));
+            using var held = File.Open(Program.StageLockPath(root.FullName), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void GlbParser_OmittedMaterialUsesDefaultAndBadReferencesFail()
+    {
+        byte[] glb = BuildSyntheticPbrGlb();
+        int i = glb.AsSpan().IndexOf("\"material\": 0"u8);
+        glb[i + 1] = (byte)'x';
+        GlbScene scene = GlbParser.Parse(glb);
+        Assert.Null(scene.Materials[scene.Primitives[0].MaterialIndex].BaseColorImageIndex);
+        glb[i + 1] = (byte)'m';
+        glb[i + 12] = (byte)'9';
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb));
+        glb = BuildSyntheticPbrGlb();
+        i = glb.AsSpan().IndexOf("\"source\": 0"u8);
+        glb[i + 9] = (byte)'-';
+        glb[i + 10] = (byte)'1';
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb));
+    }
+
+    [Fact]
     public void GlbParser_SharedViewsReuseImageBytesAndInvalidViewsFail()
     {
         byte[] glb = BuildSyntheticPbrGlb();
@@ -2040,6 +2081,7 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Theory]
+    [InlineData("convert-glb-fmt", "--textures", "false")]
     [InlineData("convert-glb-fmt", "--span", "NaN")]
     [InlineData("convert-glb-fmt", "--span", "0")]
     [InlineData("convert-glb-smd", "--span", "garbage")]
@@ -2097,12 +2139,7 @@ public sealed class Lece160AssetPipelineTests
         png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
         foreach ((string type, byte[] payload) in new[] { ("IHDR", ihdr), ("IDAT", new byte[] { 0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01 }), ("IEND", []) })
         {
-            byte[] len = new byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(len, payload.Length);
-            png.Write(len);
-            png.Write(Encoding.ASCII.GetBytes(type));
-            png.Write(payload);
-            png.Write(new byte[4]);
+            PureImageCodec.WritePngChunk(png, Encoding.ASCII.GetBytes(type), payload);
         }
 
         return png.ToArray();
@@ -2501,19 +2538,20 @@ public sealed class Lece160AssetPipelineTests
         return new RgbaImage(width, height, pixels);
     }
 
-    private static byte[] BuildSyntheticIndexedPng()
+    [Fact]
+    public void PureImageCodec_InvalidPaletteDataFails()
+    {
+        byte[] png = BuildSyntheticIndexedPng();
+        png[41] ^= 1;
+        Assert.Contains("CRC", Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(png)).Message);
+        Assert.Contains("palette index", Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodePng(BuildSyntheticIndexedPng(2))).Message);
+    }
+
+    private static byte[] BuildSyntheticIndexedPng(byte second = 1)
     {
         using var ms = new MemoryStream();
         ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-        void Chunk(string type, byte[] data)
-        {
-            Span<byte> len = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(len, data.Length);
-            ms.Write(len);
-            ms.Write(Encoding.ASCII.GetBytes(type));
-            ms.Write(data);
-            ms.Write([0, 0, 0, 0]); // CRC ignored by decoder
-        }
+        void Chunk(string type, byte[] data) => PureImageCodec.WritePngChunk(ms, Encoding.ASCII.GetBytes(type), data);
 
         byte[] ihdr = new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), 2);
@@ -2528,7 +2566,7 @@ public sealed class Lece160AssetPipelineTests
         using (var zlib = new ZLibStream(zMs, CompressionLevel.Fastest, leaveOpen: true))
         {
             // Filter 4 (Paeth): row pixels [0, 1] -> raw bytes [0, 1] since Paeth(0,0,0)=0, Paeth(0,0,0)=0
-            zlib.Write([4, 0, 1]);
+            zlib.Write([4, 0, second]);
         }
 
         Chunk("IDAT", zMs.ToArray());
@@ -2608,7 +2646,8 @@ public sealed class Lece160AssetPipelineTests
     /// <param name="mimes">Per image slot MIME type, or null for image/png.</param>
     /// <param name="plainSecondMaterial">Adds a second primitive whose material has no images (so it uses the flat normal).</param>
     /// <param name="collidePlainFirst">Use a conflicting flat material before or after the textured one.</param>
-    private static byte[] BuildSyntheticPbrGlb(string materialName, byte[]?[]? images, string?[]? mimes, bool plainSecondMaterial = false, bool? collidePlainFirst = null)
+    /// <param name="externalImages">Use an external buffer, a file URI and a data URI.</param>
+    private static byte[] BuildSyntheticPbrGlb(string materialName, byte[]?[]? images, string?[]? mimes, bool plainSecondMaterial = false, bool? collidePlainFirst = null, bool externalImages = false)
     {
         string plainMaterial = plainSecondMaterial ? ", { \"name\": \"" + (collidePlainFirst.HasValue ? "flat" : "plain") + "\" }" : "";
         string plainPrimitive = plainSecondMaterial ? ", { \"attributes\": { \"POSITION\": 0 }, \"indices\": 1, \"material\": " + (collidePlainFirst == true ? "0" : "1") + " }" : "";
@@ -2683,6 +2722,17 @@ public sealed class Lece160AssetPipelineTests
           "nodes": [ { "name": "root", "mesh": 0 } ]
         }
         """;
+
+        if (externalImages)
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+            root["buffers"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject { ["byteLength"] = binBytes.Length, ["uri"] = "external.bin" });
+            root["bufferViews"]![3]!["buffer"] = 1;
+            root["bufferViews"]![3]!["byteOffset"] = imgOffsets[0];
+            root["images"]![2] = new System.Text.Json.Nodes.JsonObject { ["uri"] = "file.png" };
+            root["images"]![3] = new System.Text.Json.Nodes.JsonObject { ["uri"] = "data:image/png;base64," + Convert.ToBase64String(defaultPng) };
+            json = root.ToJsonString();
+        }
 
         byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
         int jsonPad = (4 - (jsonBytes.Length & 3)) & 3;

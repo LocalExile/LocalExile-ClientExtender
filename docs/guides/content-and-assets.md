@@ -79,24 +79,25 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     from normal + metallic-roughness (G = roughness x roughnessFactor) + occlusion (x strength), or a shared flat
 #     normal when the material has none of those maps; metallic-roughness RGBA8, occlusion BC4, emissive BC1.
 #     Without it only the .mat paths are written and the model renders black until you supply the .dds yourself.
-#     A texture whose image is not embedded (external uri) is reported as a WARNING and skipped; the exit code
-#     stays 0 because untextured materials also name an albedo, so check the "Textures: N .dds written, M missing." line.
-#     Only PNG images are decoded (in process, no external tool); a JPEG/WebP/other image gets a WARNING and its
-#     textures count as missing, so convert those images to PNG first. A PNG whose bytes are not a PNG, or whose
+#     Only PNGs in BIN buffer views are decoded (in process). File and data URIs, JPEG and WebP are skipped
+#     with a WARNING. Check warnings even with exit code 0 and "0 missing": missing counts only unwritten
+#     paths, and a packed map may use defaults for skipped channels. Untextured materials also name an albedo.
+#     A PNG whose bytes are not a PNG, or whose
 #     header says over 8192 px, fails before decoding; so does a GLB whose images, resized maps and converted
 #     textures (plus the decoder's buffers while a PNG decodes) together pass 5 x 8192^2 pixels. Every texture is
-#     converted before any file is written, and files go through a staging folder: on any error (exit 2) the output
-#     folder keeps what it had (a staging folder left by a killed run is reported, not deleted; its manifest.txt says
-#     which path each old-<n> file came from). Paths containing control characters or links below --out are rejected.
+#     converted before any file is written. On error (exit 2) the converter attempts to restore replaced files.
+#     If interrupted or rollback fails, check the staging folder: use manifest.txt to restore each old-<n> to
+#     its original path before retrying. Windows read-only targets, links below --out, paths with control
+#     characters and conflicting material names are rejected. Omit --textures to skip DDS writes.
 #     Only convert-glb-fmt and convert-glb-smd lock the output folder (a per-user lece-staging-<hash>.lock in
 #     the temp folder). Use one output path; don't concurrently edit it or use nested folders, drive aliases,
 #     short names, different users or separate temp directories to write to the same tree. Maps packed
 #     into one normal must have about the same shape (not 8192x1 with 1x8192). Every output path must stay under --out ("resolves outside" otherwise;
 #     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
 #     "<name>_flat-normal.dds" (was "_flat_normal"), with or without --textures; a "_flat_normal.dds" left in the
-#     output folder gets a WARNING if unused. If a .mat expects the shared flat normal, rename both the .dds
-#     and its .dds.header to match, or regenerate both with --textures before removing the obsolete pair.
-#     If no .mat expects a flat normal, remove the unused pair.
+#     output folder gets a WARNING if unused by this bundle. Check retained materials too before moving files.
+#     If a .mat expects the shared flat normal, copy both the .dds and its .dds.header to the new names,
+#     or regenerate both with --textures.
 #     (A material named "flat" with its own maps keeps "<name>_flat_normal.dds" as its own normal; no warning then.)
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao

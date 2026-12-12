@@ -116,7 +116,7 @@ public static class GlbParser
         {
             return ParseCore(glbBytes);
         }
-        catch (Exception ex) when (ex is JsonException or FormatException or OverflowException or IndexOutOfRangeException or KeyNotFoundException or DecoderFallbackException)
+        catch (Exception ex) when (ex is JsonException or FormatException or OverflowException or IndexOutOfRangeException or KeyNotFoundException or DecoderFallbackException or InvalidOperationException)
         {
             throw new InvalidDataException($"Invalid GLB: {ex.Message}", ex);
         }
@@ -184,6 +184,10 @@ public static class GlbParser
 
         var bufferViews = ParseBufferViews(root);
         var accessors = ParseAccessors(root);
+        if (accessors.Any(a => (uint)a.BufferView >= bufferViews.Length || !bufferViews[a.BufferView].InBin))
+        {
+            throw new InvalidDataException("GLB accessors must reference a BIN buffer view.");
+        }
         var images = ParseImages(root, bufferViews, binChunk);
         var textureSources = ParseTextureSources(root);
         if (textureSources.Any(source => source < -1 || source >= images.Length))
@@ -191,6 +195,8 @@ public static class GlbParser
             throw new InvalidDataException("GLB texture references an invalid image.");
         }
         var materials = ParseMaterials(root, textureSources);
+        int declaredMaterials = root.TryGetProperty("materials", out JsonElement mats) ? mats.GetArrayLength() : 0;
+        int defaultIndex = declaredMaterials;
         var nodes = ParseNodes(root);
         var skins = ParseSkins(root, accessors, bufferViews, binChunk);
         var animations = ParseAnimations(root, accessors, bufferViews, binChunk);
@@ -223,7 +229,19 @@ public static class GlbParser
                     foreach (JsonElement primEl in meshEl.GetProperty("primitives").EnumerateArray())
                     {
                         string primName = primIdx == 0 ? meshName : $"{meshName}_{primIdx}";
-                        int matIdx = primEl.TryGetProperty("material", out JsonElement mEl) ? mEl.GetInt32() : 0;
+                        int matIdx = defaultIndex;
+                        if (primEl.TryGetProperty("material", out JsonElement mEl))
+                        {
+                            matIdx = mEl.GetInt32();
+                            if ((uint)matIdx >= (uint)declaredMaterials)
+                            {
+                                throw new InvalidDataException($"Invalid GLB material {matIdx}.");
+                            }
+                        }
+                        else if (materials.Length == defaultIndex)
+                        {
+                            materials = [.. materials, new GlbMaterial("default", "OPAQUE", false, null)];
+                        }
                         JsonElement attrs = primEl.GetProperty("attributes");
 
                         Vector3[] rawPos = ReadVec3Accessor(accessors[attrs.GetProperty("POSITION").GetInt32()], bufferViews, binChunk);
@@ -317,7 +335,7 @@ public static class GlbParser
         return new GlbScene(primitives, materials, images, nodes, skins, animations);
     }
 
-    private sealed record BufferViewInfo(int ByteOffset, int ByteLength, int ByteStride);
+    private sealed record BufferViewInfo(int ByteOffset, int ByteLength, int ByteStride, bool InBin);
     private sealed record AccessorInfo(int BufferView, int ByteOffset, int ComponentType, int Count, string Type, bool Normalized);
 
     private static BufferViewInfo[] ParseBufferViews(JsonElement root)
@@ -328,12 +346,15 @@ public static class GlbParser
         }
 
         var list = new List<BufferViewInfo>();
+        bool embedded = !root.TryGetProperty("buffers", out JsonElement buffers) ||
+            (buffers.GetArrayLength() > 0 && !buffers[0].TryGetProperty("uri", out _));
         foreach (JsonElement bv in el.EnumerateArray())
         {
             int byteOffset = bv.TryGetProperty("byteOffset", out JsonElement bo) ? bo.GetInt32() : 0;
             int byteLength = bv.GetProperty("byteLength").GetInt32();
             int byteStride = bv.TryGetProperty("byteStride", out JsonElement bs) ? bs.GetInt32() : 0;
-            list.Add(new BufferViewInfo(byteOffset, byteLength, byteStride));
+            int buffer = bv.TryGetProperty("buffer", out JsonElement b) ? b.GetInt32() : 0;
+            list.Add(new BufferViewInfo(byteOffset, byteLength, byteStride, embedded && buffer == 0));
         }
 
         return [.. list];
@@ -374,6 +395,11 @@ public static class GlbParser
         foreach (JsonElement img in el.EnumerateArray())
         {
             string mime = img.TryGetProperty("mimeType", out JsonElement m) ? m.GetString() ?? "application/octet-stream" : "application/octet-stream";
+            if (img.TryGetProperty("uri", out JsonElement uri))
+            {
+                _ = uri.GetString();
+            }
+
             if (img.TryGetProperty("bufferView", out JsonElement bvEl))
             {
                 int index = bvEl.GetInt32();
@@ -383,6 +409,17 @@ public static class GlbParser
                 }
 
                 BufferViewInfo bv = bufferViews[index];
+                if (bv.ByteLength <= 0)
+                {
+                    throw new InvalidDataException($"GLB image #{list.Count} has an empty bufferView.");
+                }
+
+                if (!bv.InBin)
+                {
+                    list.Add(new GlbImage(mime, []));
+                    continue;
+                }
+
                 var key = (bv.ByteOffset, bv.ByteLength);
                 if (!views.TryGetValue(key, out byte[]? data))
                 {
@@ -421,7 +458,14 @@ public static class GlbParser
         var list = new List<int>();
         foreach (JsonElement tex in el.EnumerateArray())
         {
-            list.Add(tex.TryGetProperty("source", out JsonElement s) ? s.GetInt32() : -1);
+            if (!tex.TryGetProperty("source", out JsonElement source))
+            {
+                list.Add(-1);
+                continue;
+            }
+
+            int index = source.GetInt32();
+            list.Add(index >= 0 ? index : throw new InvalidDataException($"Invalid GLB texture source {index}."));
         }
 
         return [.. list];
@@ -534,12 +578,9 @@ public static class GlbParser
 
     private static int? ResolveTextureImageIndex(JsonElement parent, string propertyName, int[] textureSources)
     {
-        if (parent.TryGetProperty(propertyName, out JsonElement texInfo) &&
-            texInfo.ValueKind == JsonValueKind.Object &&
-            texInfo.TryGetProperty("index", out JsonElement ti) &&
-            ti.ValueKind == JsonValueKind.Number)
+        if (parent.TryGetProperty(propertyName, out JsonElement texInfo))
         {
-            int texIdx = ti.GetInt32();
+            int texIdx = texInfo.GetProperty("index").GetInt32();
             if ((uint)texIdx < (uint)textureSources.Length && textureSources[texIdx] >= 0)
             {
                 return textureSources[texIdx];

@@ -205,7 +205,12 @@ public static class PureImageCodec
             int chunkLen = (int)declaredLen;
 
             ReadOnlySpan<byte> payload = data.Slice(pos, chunkLen);
-            pos += chunkLen + 4; // skip payload + CRC
+            pos += chunkLen + 4;
+            uint crc = ~UpdateCrc32(UpdateCrc32(uint.MaxValue, chunkType), payload);
+            if (BinaryPrimitives.ReadUInt32BigEndian(data[(pos - 4)..]) != crc)
+            {
+                throw new InvalidDataException($"PNG {System.Text.Encoding.ASCII.GetString(chunkType)} CRC mismatch.");
+            }
 
             if (chunkType.SequenceEqual("IHDR"u8))
             {
@@ -579,7 +584,7 @@ public static class PureImageCodec
                     }
                     else
                     {
-                        dst[0] = dst[1] = dst[2] = 0;
+                        throw new InvalidDataException($"PNG palette index {idx} is out of range.");
                     }
 
                     dst[3] = trns is not null && idx < trns.Length ? trns[idx] : (byte)255;
@@ -654,7 +659,7 @@ public static class PureImageCodec
         _ => 0,
     };
 
-    private static void WritePngChunk(Stream output, ReadOnlySpan<byte> type4, ReadOnlySpan<byte> data)
+    internal static void WritePngChunk(Stream output, ReadOnlySpan<byte> type4, ReadOnlySpan<byte> data)
     {
         Span<byte> lenBuf = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(lenBuf, data.Length);
