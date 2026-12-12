@@ -163,7 +163,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 # 2. PNG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (examples: bc1 | bc3 | bc7 | rgba8)
 #    JPEG input requires ImageMagick's magick command on PATH.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
-  convert-dds --in "/path/to/icon.png" --out "dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds" --format rgba8
+  convert-dds --in '/path/to/icon.png' --out '/path/to/dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds' --format rgba8
 
 # 3. .opus/.mp3/.wav -> 48 kHz stereo Vorbis .ogg (validated OggS + \x01vorbis header)
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
