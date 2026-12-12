@@ -11,7 +11,8 @@ Start with four of your own 1024 × 1024 sand images, one for each `.dds` filena
 Tint them blue and save them as PNG. Use the `convert-dds` command
 in [Content, Assets & Packaging](content-and-assets.md) with your input and output paths
 and `--format bc7` instead of `--format rgba8` for each image. Keep the quotes around
-both paths and write to a new folder so you don't overwrite existing files.
+both paths, use absolute paths so no argument starts with `--`, and write to a new,
+empty output folder so you don't overwrite existing files.
 Keep the `.dds` and `.dds.header` from the same conversion together, even where the
 original filename includes `bc1` or `dxt5`. Keep those suffixes: they are part of the path
 the client requests.
@@ -28,6 +29,8 @@ the default is `Mods/` beside `LocalExile.ClientHost.dll`. If you use the legacy
 would hide it. With mixed layouts, temporarily set `LECE_MODS_DIR` to the
 absolute path of the intended mods directory so removing a mod cannot switch roots.
 
+Choose an unused mod folder name. If `BlueBeach` already exists (even with different
+capitalisation), substitute another unused name without a leading dot throughout.
 Create this directory **inside the chosen mods directory**:
 
 ```text
@@ -56,5 +59,5 @@ server mod. Without it, visit the Beach map and Act 9 Highgate through normal ga
 1. Launch the client with LECE, log in and enter `/goto MapWorldsBeach 12345` in chat.
    Check both the dry sand and the strip along the water.
 2. Enter `/goto 2_9_town`. The town should look normal.
-3. To remove the overlay, close the game and move `BlueBeach` out of the active mods directory.
+3. Close the game and move only the mod folder you created out of the active mods directory.
    Restore the previous directory settings and any disabled overlays before restarting.
