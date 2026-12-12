@@ -7,7 +7,7 @@
 This example uses loose textures with LECE 1.6.11. The sand and shoreline turn blue while
 the water, rocks and plants keep their usual colours. The original bundles stay in place.
 
-Tint the four replacement images blue before converting them. Use the `convert-dds` command
+Tint the four replacement images blue and save them as PNG. Use the `convert-dds` command
 in [Content, Assets & Packaging](content-and-assets.md) with your input and output paths
 and `--format bc7` instead of `--format rgba8` for each image.
 Keep the `.dds` and `.dds.header` from the same conversion together, even where the
@@ -20,8 +20,9 @@ With the game closed, create this directory under your client folder (default la
 Mods/BlueBeach/files/Art/Textures/Environment/beach/
 ```
 
-If LECE uses `LECE_MODS_DIR` or the legacy `Mods/Client/` directory, put `BlueBeach/`
-under that active mods directory instead. Put these eight files directly in `beach/`:
+If you set `LECE_MODS_DIR` (or `NATIVEMODS_MODS_DIR` when `LECE_MODS_DIR` is unset),
+put `BlueBeach/` under that directory instead. If you use the legacy `Mods/Client/`
+layout, use that active mods directory. Put these eight files directly in `beach/`:
 
 ```text
 dunewang_colour.dds
@@ -36,7 +37,8 @@ shorelinewang_colour_dxt5.dds.header
 
 The path below `files/` mirrors the game's asset path. This loose overlay needs no
 `mod.json` or server change. Before launching, temporarily disable any other overlay
-(including `LECE_OVERLAY_DIR`) that supplies any of these eight paths. Even a single
+(including `LECE_OVERLAY_DIR` or its `NATIVEMODS_OVERLAY_DIR` fallback) that supplies
+any of these eight paths. Even a single
 overridden header can leave the client reading a mismatched pair.
 
 The `/goto` shortcuts below require the optional `gm-commands`
