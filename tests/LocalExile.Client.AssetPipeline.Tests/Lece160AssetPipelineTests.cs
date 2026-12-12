@@ -14,6 +14,7 @@ using Xunit;
 
 namespace LocalExile.Client.AssetPipeline.Tests;
 
+[Collection("Console.Error")]
 public sealed class Lece160AssetPipelineTests
 {
     #region Dat64 Silent Data-Loss Fixes, $lookup, ArrayOps & Multi-Stat StatDescriptions
@@ -1073,6 +1074,53 @@ public sealed class Lece160AssetPipelineTests
         }
     }
 
+    [Theory]
+    [InlineData("Art/a\nb.dds")]
+    [InlineData("Art/a\rb.dds")]
+    [InlineData("Art/a\tb.dds")]
+    public void ResolveVirtualPath_RejectsManifestDelimiters(string path)
+    {
+        Assert.Throws<InvalidDataException>(() => Program.ResolveVirtualPath(Path.GetTempPath(), path));
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_LinkBelowOutputCannotRedirectWrites_AndRootAliasSharesLock()
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        string target = Directory.CreateDirectory(Path.Combine(temp, "target")).FullName;
+        string output = Directory.CreateDirectory(Path.Combine(temp, "out")).FullName;
+        string link = Path.Combine(output, "Art");
+        try
+        {
+            try
+            {
+                Directory.CreateSymbolicLink(link, target);
+            }
+            catch (IOException ex) when (OperatingSystem.IsWindows() && ex.HResult == unchecked((int)0x80070522))
+            {
+                return; // Windows without developer mode or the symlink privilege.
+            }
+
+            Assert.Equal(Program.StageLockPath(target), Program.StageLockPath(link));
+            Assert.Equal(Program.StageLockPath(Path.Combine(target, "new")), Program.StageLockPath(Path.Combine(link, "new")));
+            var error = Assert.Throws<InvalidDataException>(() => Program.ResolveVirtualPath(output, "Art/model.dds"));
+            Assert.Contains("resolves outside", error.Message, StringComparison.Ordinal);
+            string input = Path.Combine(temp, "model.glb");
+            File.WriteAllBytes(input, BuildSyntheticPbrGlb());
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", output, "--textures"]));
+            Assert.Empty(Directory.GetFileSystemEntries(target));
+            Assert.False(Directory.Exists(Path.Combine(output, "Metadata")));
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+            {
+                Directory.Delete(link);
+            }
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
     [Fact]
     public void ResolveVirtualPath_FilesystemRootAndCaseRules()
     {
@@ -1420,6 +1468,24 @@ public sealed class Lece160AssetPipelineTests
         finally
         {
             Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WriteAllOrNothing_InaccessibleLockIsNotReportedAsContention()
+    {
+        string output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string path = Program.StageLockPath(output);
+        Directory.CreateDirectory(path);
+        try
+        {
+            var error = Assert.Throws<UnauthorizedAccessException>(() => Program.WriteAllOrNothing(output, []));
+            Assert.Contains(path, error.Message, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(output));
+        }
+        finally
+        {
+            Directory.Delete(path);
         }
     }
 

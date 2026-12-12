@@ -1650,9 +1650,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Optional directory to search for compiled LocalExile.Client.*.xml documentation files.",
     )
     args = parser.parse_args(argv)
-    if args.selftest:
+    if args.selftest or args.check:
         _selftest()
         print("selftest OK")
+    if args.selftest and not args.check:
         return 0
 
     expected = generate_all(xml_dir=args.xml_dir)

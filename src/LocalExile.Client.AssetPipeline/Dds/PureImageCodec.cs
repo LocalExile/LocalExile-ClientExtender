@@ -420,13 +420,13 @@ public static class PureImageCodec
         byte[]? trns,
         byte[] rgba)
     {
-        int stride = (passW * channels * bitDepth + 7) / 8;
+        int stride = (int)(((long)passW * channels * bitDepth + 7) / 8);
         byte[] prev = new byte[stride];
         byte[] curr = new byte[stride];
 
         for (int y = 0; y < passH; y++)
         {
-            if (offset + 1 + stride > raw.Length)
+            if (stride >= raw.Length - offset)
             {
                 throw new InvalidDataException($"Truncated PNG scanline data at row {y}.");
             }

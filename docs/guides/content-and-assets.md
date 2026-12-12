@@ -87,9 +87,10 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     textures (plus the decoder's buffers while a PNG decodes) together pass 5 x 8192^2 pixels. Every texture is
 #     converted before any file is written, and files go through a staging folder: on any error (exit 2) the output
 #     folder keeps what it had (a staging folder left by a killed run is reported, not deleted; its manifest.txt says
-#     which path each old-<n> file came from). Existing outputs are replaced, not written through (a symbolic link
-#     becomes a regular file). A run locks the output folder (through a lece-staging-<hash>.lock file in the temp
-#     folder, never in --out), so a second run into the same folder fails until the first ends. Maps packed
+#     which path each old-<n> file came from). Paths containing control characters or links below --out are rejected.
+#     Only convert-glb-fmt and convert-glb-smd lock the output folder (a per-user lece-staging-<hash>.lock in
+#     the temp folder). Use one output path; don't concurrently edit it or use nested folders, drive aliases,
+#     short names, different users or separate temp directories to write to the same tree. Maps packed
 #     into one normal must have about the same shape (not 8192x1 with 1x8192). Every output path must stay under --out ("resolves outside" otherwise;
 #     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
 #     "<name>_flat-normal.dds" (was "_flat_normal"), with or without --textures; a "_flat_normal.dds" left in the

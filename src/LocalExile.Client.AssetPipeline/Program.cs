@@ -1108,8 +1108,6 @@ public static class Program
             writes.Add((ResolveVirtualPath(outDir, vp + ".header"), dds.HeaderBytes));
         }
 
-        WriteAllOrNothing(outDir, writes);
-
         // Older builds named the shared flat normal "_flat_normal.dds"; the .mat files now name "_flat-normal.dds"
         // (with or without --textures), so a hand-made or older file under the old name is no longer used.
         if (bundleFlatNormalPath.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase))
@@ -1126,15 +1124,16 @@ public static class Program
             }
         }
 
+        // Without --textures nothing writes the shared flat normal; say which file the .mat files expect.
+        if (textures is null && flatNormalPath is not null && !File.Exists(ResolveVirtualPath(outDir, flatNormalPath)))
+        {
+            Console.Error.WriteLine(
+                $"NOTE: the .mat files name the shared flat normal '{flatNormalPath}'; add it to the mod (or run with --textures).");
+        }
+
+        WriteAllOrNothing(outDir, writes);
         if (textures is null)
         {
-            // Without --textures nothing writes the shared flat normal; say which file the .mat files expect.
-            if (flatNormalPath is not null && !File.Exists(ResolveVirtualPath(outDir, flatNormalPath)))
-            {
-                Console.Error.WriteLine(
-                    $"NOTE: the .mat files name the shared flat normal '{flatNormalPath}'; add it to the mod (or run with --textures).");
-            }
-
             return;
         }
 
@@ -1157,8 +1156,7 @@ public static class Program
     /// either the old set or the new one. A staging folder left by a killed run is reported, not deleted: it may hold
     /// the previous files.
     /// </summary>
-    /// <remarks>An existing file is replaced, not written through: a symbolic link becomes a regular file, and a
-    /// read-only file is replaced. Holds the lock file <see cref="StageLockPath"/> names while it runs, so a second
+    /// <remarks>An existing file is replaced, not written through. Holds the lock file <see cref="StageLockPath"/> names while it runs, so a second
     /// conversion into the same folder fails instead of mixing its files with this one's.</remarks>
     internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes)
     {
@@ -1169,7 +1167,8 @@ public static class Program
         {
             held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        // ERROR_SHARING_VIOLATION on Windows, EWOULDBLOCK on Unix. Preserve other errors and their paths.
+        catch (IOException ex) when (ex.HResult == (OperatingSystem.IsWindows() ? unchecked((int)0x80070020) : OperatingSystem.IsMacOS() ? 35 : 11))
         {
             throw new IOException($"Another conversion is writing into '{root}' (it holds '{lockPath}'); wait for it to finish.", ex);
         }
@@ -1197,13 +1196,29 @@ public static class Program
     /// </summary>
     internal static string StageLockPath(string root)
     {
-        string key = Path.TrimEndingDirectorySeparator(root);
+        var directory = new DirectoryInfo(root);
+        string key = Path.GetPathRoot(directory.FullName)!;
+        var parts = new Stack<string>();
+        for (; directory.Parent is not null; directory = directory.Parent)
+        {
+            parts.Push(directory.Name);
+        }
+
+        foreach (string part in parts)
+        {
+            key = Path.Combine(key, part);
+            if (Directory.Exists(key))
+            {
+                key = Directory.ResolveLinkTarget(key, returnFinalTarget: true)?.FullName ?? key;
+            }
+        }
+
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
         {
             key = key.ToUpperInvariant();
         }
 
-        byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key));
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.UserName + "\0" + key));
         return Path.Combine(Path.GetTempPath(), $"lece-staging-{Convert.ToHexString(hash, 0, 8)}.lock");
     }
 
@@ -1403,6 +1418,11 @@ public static class Program
 
     internal static string ResolveVirtualPath(string rootDir, string virtualPath)
     {
+        if (virtualPath.Any(char.IsControl))
+        {
+            throw new InvalidDataException("Output paths cannot contain control characters.");
+        }
+
         string root = Path.GetFullPath(rootDir);
         string full = Path.GetFullPath(Path.Combine(root, virtualPath.Replace('/', Path.DirectorySeparatorChar)));
         // GetRelativePath follows the platform's case rules and handles a drive/filesystem root as --out.
@@ -1410,6 +1430,23 @@ public static class Program
         if (rel == "." || rel == ".." || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(rel))
         {
             throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}'.");
+        }
+
+        string current = root;
+        foreach (string part in rel.Split(Path.DirectorySeparatorChar))
+        {
+            current = Path.Combine(current, part);
+            try
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}' through a link.");
+                }
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                break;
+            }
         }
 
         return full;
