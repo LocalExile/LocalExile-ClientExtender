@@ -2470,7 +2470,14 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     {
         lock (_gate)
         {
-            return _simulatedSlotParentHandles.TryGetValue(slot, out nint handle) ? handle : nint.Zero;
+            if (_simulatedSlotParentHandles.TryGetValue(slot, out nint handle))
+            {
+                return handle;
+            }
+
+            return slot == ScreenSlot.MercenaryEncounterActions && _simulatedActivePanels.HasFlag(GamePanel.MercenaryEncounter)
+                ? _simulatedPanelHandles.GetValueOrDefault(GamePanel.MercenaryEncounter)
+                : nint.Zero;
         }
     }
 

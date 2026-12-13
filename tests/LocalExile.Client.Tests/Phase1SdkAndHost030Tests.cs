@@ -887,6 +887,7 @@ public sealed class Phase1SdkAndHost030Tests
         "Orb of Alchemy\0"u8.CopyTo(new Span<byte>(s->HoveredItem.BaseName, 128));
         s->CursorItem.Present = 1;
         s->CursorItem.ItemEntity = (void*)0xE100;
+        s->CursorItem.ItemId = 101u;
         s->CursorItem.StackSize = 5;
         s->CursorItem.MaxStackSize = 20;
         "Orb of Scouring\0"u8.CopyTo(new Span<byte>(s->CursorItem.BaseName, 128));
@@ -903,6 +904,64 @@ public sealed class Phase1SdkAndHost030Tests
         s_createdCb = onCreated;
         s_preGameUd = ud;
         return NmStatus.Ok;
+    }
+
+    private static StashMode s_mode;
+    private static uint s_flags;
+    private static int s_screenReads;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockScreensEx(NmScreensState* state, NmScreensExtra* extra)
+    {
+        ++s_screenReads;
+        state->VisiblePanels = (uint)NmPanelFlags.MercenaryEncounter;
+        state->StashMode = (uint)s_mode;
+        state->ActiveStashTabIndex = 7;
+        state->ActiveStashTabType = (uint)StashTabType.Map;
+        state->ActiveMapTier = 14;
+        extra->ActiveStashTabFlags = s_flags;
+        extra->MercenaryEncounter = (void*)0xA100;
+        return NmStatus.Ok;
+    }
+
+    [Theory]
+    [InlineData(StashMode.Personal, 0x20u, false)]
+    [InlineData(StashMode.Guild, 0x28u, true)]
+    [InlineData(StashMode.Trade, 0x08u, true)]
+    public unsafe void ExtendedSnapshot_SharesActiveTabMetadataAndEncounterAcrossQueries(StashMode mode, uint flags, bool removeOnly)
+    {
+        Assert.Equal(16, sizeof(NmScreensExtra));
+        Assert.Equal(8, Marshal.OffsetOf<NmScreensExtra>(nameof(NmScreensExtra.MercenaryEncounter)));
+        s_mode = mode;
+        s_flags = flags;
+        s_screenReads = 0;
+        NmAbiTable table = new()
+        {
+            StructSize = (uint)sizeof(NmAbiTable),
+            AbiVersion = NativeShimConstants.AbiVersion,
+            GetHostInfo = &Mock030GetHostInfo,
+            ScreensGetState = &Mock030ScreensGetState,
+        };
+        using var bridge = new NativeShimBridge((nint)(&table)) { ScreensGetStateExExport = &MockScreensEx };
+        using (bridge.BeginScreensSnapshot())
+        {
+            Assert.Equal(GamePanel.MercenaryEncounter, bridge.GetActivePanels());
+            Assert.Equal((nint)0xA100, bridge.GetPanelControlHandle(GamePanel.MercenaryEncounter));
+            Assert.Equal((nint)0xA100, bridge.GetSlotParentHandle(ScreenSlot.MercenaryEncounterActions));
+            StashTabInfo tab = Assert.IsType<StashTabInfo>(bridge.GetActiveStashTab());
+            Assert.Equal(7, tab.Index);
+            Assert.Equal(14, tab.MapTier);
+            Assert.Equal(mode, tab.Mode);
+            Assert.Equal(mode == StashMode.Guild, tab.IsGuild);
+            Assert.Equal(flags, tab.Flags);
+            Assert.Equal(removeOnly, tab.IsRemoveOnly);
+            Assert.Equal(1, s_screenReads);
+        }
+
+        // A 0.9.0 shim without the optional export must neither overrun nor leak the previous frame.
+        bridge.ScreensGetStateExExport = null;
+        Assert.Equal(nint.Zero, bridge.GetSlotParentHandle(ScreenSlot.MercenaryEncounterActions));
+        Assert.Equal(0u, bridge.GetActiveStashTab()!.Flags);
     }
 
     [Fact]
@@ -972,7 +1031,10 @@ public sealed class Phase1SdkAndHost030Tests
         CursorItemInfo? cursor = bridge.GetCursorItem();
         Assert.NotNull(cursor);
         Assert.Equal(CursorMode.UsingItem, cursor!.Mode);
+        Assert.Equal(101u, cursor.ItemId);
+        Assert.Equal(1u, cursor.SourceInventoryId);
         Assert.Equal(2, cursor.SourceGridX);
+        Assert.Equal(3, cursor.SourceGridY);
 
         // Callbacks: LeagueOverlayFilled, Input suppression, PreGame S78 override & Created
         int filledCards = 0;

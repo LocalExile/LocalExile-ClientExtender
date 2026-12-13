@@ -152,6 +152,7 @@ public enum NmPanelFlags : uint
     RightSide = 1u << 15,
     LeftSide = 1u << 16,
     EscapeMenu = 1u << 17,
+    MercenaryEncounter = 1u << 18,
 }
 
 /// <summary>Matches <c>nm_screen_event_kind_t</c> in <c>nativemods_abi.h</c>.</summary>
@@ -446,6 +447,15 @@ public unsafe struct NmScreensState
             return Marshal.PtrToStringUTF8((nint)p, 128).TrimEnd('\0');
         }
     }
+}
+
+/// <summary>Matches <c>nm_screens_extra_t</c> on shims with the optional extended screen export.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmScreensExtra
+{
+    public uint StructSize;
+    public uint ActiveStashTabFlags;
+    public void* MercenaryEncounter;
 }
 
 /// <summary>Matches <c>nm_input_event_t</c> (40 bytes on x64) in <c>nativemods_abi.h</c>.</summary>

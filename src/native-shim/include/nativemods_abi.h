@@ -285,7 +285,8 @@ typedef enum nm_panel_flags_t {
     NM_PANEL_MINIMAP      = 1u << 14,
     NM_PANEL_RIGHT_SIDE   = 1u << 15,
     NM_PANEL_LEFT_SIDE    = 1u << 16,
-    NM_PANEL_ESCAPE_MENU  = 1u << 17
+    NM_PANEL_ESCAPE_MENU  = 1u << 17,
+    NM_PANEL_MERCENARY_ENCOUNTER = 1u << 18
 } nm_panel_flags_t;
 
 typedef enum nm_screen_event_kind_t {
@@ -326,6 +327,13 @@ typedef struct nm_screens_state_t {
     uint32_t selected_league_index;      /* CreateCharacterState+0x2c0 (0xFFFFFFFF if none) */
     char     active_stash_tab_name[128]; /* UTF-8 NUL-terminated */
 } nm_screens_state_t;
+
+/* Additional results from nm_screens_get_state_ex. The ABI table entry still writes only 280 bytes. */
+typedef struct nm_screens_extra_t {
+    uint32_t struct_size;
+    uint32_t active_stash_tab_flags; /* StashTabInfo+0x3d (byte) */
+    void*    mercenary_encounter;    /* EncounterMercenaryLoadout* (InGameUI+0xa10) */
+} nm_screens_extra_t;
 
 typedef enum nm_input_kind_t {
     NM_INPUT_KEY_DOWN    = 1,
@@ -2440,6 +2448,8 @@ NM_API nm_status_t NM_CALL nm_ui_set_anchor(
     uint32_t y_anchor,
     float    y_offset);
 NM_API nm_status_t NM_CALL nm_screens_get_state(nm_screens_state_t* out_state);
+/* Optional export only. Both outputs describe the same frame. */
+NM_API nm_status_t NM_CALL nm_screens_get_state_ex(nm_screens_state_t* out_state, nm_screens_extra_t* extra);
 NM_API nm_status_t NM_CALL nm_screens_set_callback(
     nm_screen_event_callback_t cb,
     void*                      user_data);

@@ -57,6 +57,9 @@ public:
     nm_status_t ui_inventory_set_cosmetics(int32_t cosmetics_tab) const;
 
     // --- Inventory, Stash & Item Extra ---
+    // Resolve an inventory-local item ID using snapshot.inventory_id and grid_x/y inside the hover guard.
+    static void* resolve_use_source_unguarded(nm_build_id_t bid, uint64_t base, void* instance_client, nm_item_snapshot_t& snapshot);
+    static void* find_source_cell(const void* inventory, size_t map_offset, nm_item_snapshot_t& snapshot) noexcept;
     nm_status_t inv_get_info(uint32_t inv_id, nm_inventory_info_t* out_info) const;
     nm_status_t inv_list_items(
         uint32_t            inv_id,

@@ -1,5 +1,6 @@
 #include "readable_cache.hpp"
 #include "phase1_services.hpp"
+#include "phase6_services.hpp"
 
 #include "address_table.hpp"
 #include "exception_wall.hpp"
@@ -1612,8 +1613,12 @@ nm_status_t Phase1Services::ui_set_anchor(
 
 // --- Screens & Tabs (0.3.0) ---
 
-nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state) const {
+nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state, nm_screens_extra_t* extra) const {
     if (!out_state) return NM_ERR_INVALID_ARG;
+    if (extra) {
+        *extra = {};
+        extra->struct_size = sizeof(*extra);
+    }
     std::memset(out_state, 0, sizeof(*out_state));
     out_state->struct_size = sizeof(*out_state);
     out_state->screen = NM_SCREEN_UNKNOWN;
@@ -1630,7 +1635,8 @@ nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state) con
         nm_build_id_t       bid;
         uint64_t            base;
         nm_screens_state_t* out;
-    } ctx{build_id_, image_base_, out_state};
+        nm_screens_extra_t* extra;
+    } ctx{build_id_, image_base_, out_state, extra};
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<Ctx*>(raw);
@@ -1692,6 +1698,13 @@ nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state) con
                     out->visible_panels |= NM_PANEL_COSMETICS;
                 }
             }
+        }
+
+        void* encounter = nullptr;
+        if (c->extra && read_val(hud, off_or(bid, "ui.ingame_ui.mercenary_encounter", 0xA10u), encounter) &&
+            encounter && control_is_visible_unguarded(bid, base, encounter)) {
+            out->visible_panels |= NM_PANEL_MERCENARY_ENCOUNTER;
+            c->extra->mercenary_encounter = encounter;
         }
 
         void* passive = nullptr;
@@ -1780,7 +1793,7 @@ nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state) con
             void* stash_ctrl = nullptr;
             if (read_val(active_stash, off_or(bid, "ui.stash_panel.stash_control", 0x3A8u), stash_ctrl) && stash_ctrl) {
                 uint8_t mode_byte = 0;
-                if (read_val(stash_ctrl, off_or(bid, "ui.stash_control.mode", 0x580u), mode_byte)) {
+                if (read_val(stash_ctrl, off_or(bid, "ui.stash_control.mode", 0x580u), mode_byte) && mode_byte <= 2u) {
                     out->stash_mode = mode_byte;
                 }
                 void* tab_cont = nullptr;
@@ -1873,6 +1886,10 @@ nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state) con
                                             const uint8_t* info = tbegin + tidx * kTabStride;
                                             (void)read_val(info, off_or(bid, "ui.stash_tab_info.tab_id", 0x28u), out->active_stash_tab_id);
                                             (void)read_val(info, off_or(bid, "ui.stash_tab_info.stash_type", 0x34u), out->active_stash_tab_type);
+                                            uint8_t flags = 0;
+                                            if (c->extra && read_val(info, off_or(bid, "ui.stash_tab_info.flags", 0x3Du), flags)) {
+                                                c->extra->active_stash_tab_flags = flags;
+                                            }
                                             const std::string tname = read_msvc_ws_utf8(
                                                 info + off_or(bid, "ui.stash_tab_info.name", 0x08u));
                                             copy_utf8_to_fixed(out->active_stash_tab_name, sizeof(out->active_stash_tab_name), tname);
@@ -2067,15 +2084,20 @@ nm_status_t Phase1Services::hover_get_state(nm_hover_state_t* out_state) const {
                             if (read_val(cursor, off_or(bid, "items.cursor.use_cell_y", 0x534u), uy)) {
                                 out->use_cell_y = static_cast<int32_t>(uy);
                             }
-                            if (cur_view) {
-                                void* item_ent = nullptr;
-                                if (read_val(cur_view, off_or(bid, "items.item_view.entity", 0x420u), item_ent) && item_ent) {
-                                    out->cursor_item.inventory_id = out->use_source_inv_id;
-                                    out->cursor_item.grid_x = out->use_cell_x;
-                                    out->cursor_item.grid_y = out->use_cell_y;
-                                    populate_item_snapshot_unguarded(bid, base, item_ent, out->cursor_item);
-                                }
+                            // The cursor view can be missing, or still show the previous stack. Resolve the
+                            // inventory-local ID and entity together from the source cell, never the hovered target.
+                            auto& item = out->cursor_item;
+                            item.inventory_id = out->use_source_inv_id;
+                            item.grid_x = out->use_cell_x;
+                            item.grid_y = out->use_cell_y;
+                            void* instance_client = nullptr;
+                            (void)read_val(cursor, off_or(bid, "items.cursor.instance_client", 0x4E8u), instance_client);
+                            void* item_ent = Phase6Services::resolve_use_source_unguarded(bid, base, instance_client, item);
+                            if (!item_ent && cur_view) {
+                                // Preserve visual metadata even when the source inventory is unavailable.
+                                (void)read_val(cur_view, off_or(bid, "items.item_view.entity", 0x420u), item_ent);
                             }
+                            if (item_ent) populate_item_snapshot_unguarded(bid, base, item_ent, item);
                         }
                     }
                 }

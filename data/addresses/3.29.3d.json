@@ -7783,6 +7783,15 @@
       "source": "Phase 1 RE #11/#12"
     },
     {
+      "name": "ui.ingame_ui.mercenary_encounter",
+      "struct": "InGameUI",
+      "offset": "0xa10",
+      "type": "EncounterMercenaryLoadout*",
+      "status": "static_verified",
+      "notes": "Encounter mercenary loadout (window 0x61). The hired mercenary panel is separate at +0xa18.",
+      "source": "LocalExile mercenary-luminary-spec, HUD handler 0x140dddb20"
+    },
+    {
       "name": "ui.console_hud.cursor",
       "struct": "ConsoleInGameUI",
       "offset": "0x7e8",

@@ -100,13 +100,26 @@ public interface IUiControl
             SetPosition(x, y);
             UpdateLayout();
             UiRect fallback = Rect;
-            return fallback != default && Math.Abs(fallback.X - x) < 0.5f && Math.Abs(fallback.Y - y) < 0.5f;
+            return fallback != default && Math.Abs(fallback.X - x) <= 1.0f && Math.Abs(fallback.Y - y) <= 1.0f;
         }
 
-        SetPosition(x - origin.X, y - origin.Y);
+        float dx = x - origin.X;
+        float dy = y - origin.Y;
+        SetPosition(dx, dy);
         UpdateLayout();
         UiRect placed = Rect;
-        return Math.Abs(placed.X - x) < 0.5f && Math.Abs(placed.Y - y) < 0.5f;
+        if (Math.Abs(placed.X - x) >= 0.5f || Math.Abs(placed.Y - y) >= 0.5f)
+        {
+            // PoE's Control::SetPosition floors relative offsets to integer virtual units (floorf).
+            // Nudge once toward the nearest achievable integer VU so fractional targets like 988.89 land at 989.
+            float targetX = MathF.Round(x);
+            float targetY = MathF.Round(y);
+            SetPosition(dx + (targetX - placed.X), dy + (targetY - placed.Y));
+            UpdateLayout();
+            placed = Rect;
+        }
+
+        return Math.Abs(placed.X - x) <= 1.0f && Math.Abs(placed.Y - y) <= 1.0f;
     }
 
     /// <summary>Updates the control's dimensions.</summary>

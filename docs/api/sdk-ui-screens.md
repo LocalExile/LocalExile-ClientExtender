@@ -308,6 +308,7 @@ public enum GamePanel
 | `ChatBox = 1 << 25` | In-game chat box panel (`InGameUI+0x540`) (SDK 1.6.0+). |
 | `MapReceptacle = 1 << 26` | World map receptacle panel (`InGameUI+0x7d8`) (SDK 1.6.0+). |
 | `DynamicCraftingBench = 1 << 27` | Dynamic / league crafting bench panel (`InGameUI+0xa88`) (SDK 1.6.0+). |
+| `MercenaryEncounter = 1 << 28` | Encounter mercenary loadout (`InGameUI+0xa10`), separate from the hired mercenary loadout. |
 
 ---
 
@@ -403,6 +404,7 @@ public enum ScreenSlot
 | `HudTopRight = 6` | Top-right HUD overlay anchor (shifts left when right side panel or minimap is visible). |
 | `LeagueCardModes = 7` | Mode checkbox stack inside each `0xdc35` `LeagueCard` on `LeagueOverlay`, re-injected on every `LeagueOverlay::Fill`. |
 | `CreateCharacterBar = 8` | Bottom bar on `CreateCharacterState` for character creation toggles/badges when `LeagueOverlay` is closed or skipped. |
+| `MercenaryEncounterActions = 9` | Action buttons along the lower edge of the open `MercenaryEncounter`. |
 
 ---
 
@@ -568,7 +570,7 @@ public interface ISlotAttachment: IDisposable
 | `int Order { get; }` | Ordering priority inside the slot. |
 | `bool IsAttached { get; }` | Whether the attachment is currently mounted to a live parent control. |
 | `IUiControl? Control { get; }` | The mounted managed/native control handle, or `null` while its target screen is not active. |
-| `UiRect ComputedRect { get; }` | The computed layout rectangle assigned by the slot auto-flow engine. |
+| `UiRect ComputedRect { get; }` | The layout rectangle in parent-local units for panel slots, or on the reference HUD for HUD slots. |
 
 **Events:**
 

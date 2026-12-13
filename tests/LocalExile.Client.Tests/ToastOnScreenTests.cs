@@ -45,11 +45,11 @@ public sealed class ToastOnScreenTests
 
         Assert.NotNull(overlay.Require<IButton>("toast_0.dismiss_btn"));
 
-        // Offsets from the centre of the overlay, which is 464 high for the default 5 cards: card 0 at its top,
-        // card 1 one 94 px stride below.
-        Assert.Equal("360, 464", ((UiControlNode)overlay).GetProperty("size"));
-        Assert.Equal("0, -188", ((UiControlNode)overlay.Find("toast_0")!).GetProperty("location"));
-        Assert.Equal("0, -94", ((UiControlNode)overlay.Find("toast_1")!).GetProperty("location"));
+        // Offsets from the centre of the overlay, which is 584 high for the default 5 cards: card 0 at its top,
+        // card 1 one 118 px stride below.
+        Assert.Equal("360, 584", ((UiControlNode)overlay).GetProperty("size"));
+        Assert.Equal("0, -236", ((UiControlNode)overlay.Find("toast_0")!).GetProperty("location"));
+        Assert.Equal("0, -118", ((UiControlNode)overlay.Find("toast_1")!).GetProperty("location"));
     }
 
     [Theory]
@@ -125,7 +125,7 @@ public sealed class ToastOnScreenTests
     }
 
     [Fact]
-    public void Raw_attachments_and_panel_slots_keep_their_xy_while_the_hud_slot_gets_the_offset()
+    public void Raw_attachments_keep_their_xy_while_panel_and_hud_slots_are_measured()
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
         using var host = new ClientHostRuntime(bridge);
@@ -145,6 +145,7 @@ public sealed class ToastOnScreenTests
         var rawNode = (UiControlNode)raw.Control!;
         Assert.Equal("15, 25", rawNode.GetProperty("location"));
         Assert.Equal(0, bridge.GetSimulatedNativeUiControlByHandle(rawNode.NativeControlHandle)!.LayoutUpdateCount);
+        Assert.True(bridge.GetSimulatedNativeUiControlByHandle(panel.Control!.NativeHandle)!.LayoutUpdateCount > 0);
         Assert.Equal(
             $"{panel.ComputedRect.X:0.###}, {panel.ComputedRect.Y:0.###}",
             ((UiControlNode)panel.Control!).GetProperty("location"));
