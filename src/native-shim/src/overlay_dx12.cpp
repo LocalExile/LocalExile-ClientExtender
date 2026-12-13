@@ -112,7 +112,10 @@ struct SrvPool {
 };
 
 struct Dx12State {
+    // Acquire mutex before queue_mutex when both are needed. Never hold either across DXGI creation.
     std::mutex mutex;
+    HWND replacing_hwnd = nullptr;
+    unsigned replacements_in_flight = 0;
     HookEngine* hooks = nullptr;
     bool hooks_installed = false;
     bool initialized = false;
@@ -139,10 +142,12 @@ struct Dx12State {
 
     // Observed DIRECT command queues keyed by canonical COM IUnknown identity (strong AddRef'd refs).
     std::mutex queue_mutex;
+    uintptr_t retiring_device_id = 0;
     std::unordered_map<uintptr_t, ID3D12CommandQueue*> direct_queues;
     std::unordered_map<uintptr_t, ID3D12CommandQueue*> swapchain_queues;
 
     IDXGISwapChain3*            swapchain = nullptr; // non-owning (game owns it)
+    uintptr_t                   swapchain_id = 0;  // Never query the borrowed pointer during teardown.
     ID3D12Device*               device = nullptr;    // AddRef'd
     ID3D12CommandQueue*         queue = nullptr;     // AddRef'd
     HWND                        hwnd = nullptr;
@@ -176,6 +181,18 @@ std::atomic<bool> g_dx12_stopping{false};
 std::atomic<int>  g_dx12_inflight{0};
 thread_local bool g_in_overlay_exec = false;
 thread_local bool g_in_overlay_present = false;
+
+// COM calls (including Release) can re-enter a detour while this thread owns an overlay lock.
+struct OverlayExecScope {
+    bool previous = g_in_overlay_exec;
+    OverlayExecScope() noexcept { g_in_overlay_exec = true; }
+    ~OverlayExecScope() noexcept { g_in_overlay_exec = previous; }
+};
+
+struct RenderLock {
+    OverlayExecScope scope;
+    std::lock_guard<std::mutex> lock{g_dx12.mutex};
+};
 
 struct InflightGuard {
     InflightGuard() noexcept { g_dx12_inflight.fetch_add(1, std::memory_order_acq_rel); }
@@ -218,15 +235,15 @@ uintptr_t queue_device_identity(ID3D12CommandQueue* q) noexcept {
     return 0;
 }
 
-void purge_queues_for_device(uintptr_t dev_id) noexcept {
-    if (dev_id == 0) return;
+void purge_queues_for_device(uintptr_t dev_id, uintptr_t sc_id) noexcept {
     std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
+    if (g_dx12.replacing_hwnd) g_dx12.retiring_device_id = dev_id;
     if (auto dit = g_dx12.direct_queues.find(dev_id); dit != g_dx12.direct_queues.end()) {
         if (dit->second) dit->second->Release();
         g_dx12.direct_queues.erase(dit);
     }
     for (auto it = g_dx12.swapchain_queues.begin(); it != g_dx12.swapchain_queues.end(); ) {
-        if (!it->second || queue_device_identity(it->second) == dev_id) {
+        if (it->first == sc_id || !it->second || (dev_id && queue_device_identity(it->second) == dev_id)) {
             if (it->second) it->second->Release();
             it = g_dx12.swapchain_queues.erase(it);
         } else {
@@ -246,7 +263,7 @@ uintptr_t com_identity(IUnknown* obj) noexcept {
     return reinterpret_cast<uintptr_t>(obj);
 }
 
-void record_direct_queue(ID3D12CommandQueue* queue) noexcept {
+void record_direct_queue(ID3D12CommandQueue* queue, uintptr_t sc_id = 0) noexcept {
     if (!queue || g_dx12_stopping.load(std::memory_order_acquire)) return;
     const D3D12_COMMAND_QUEUE_DESC desc = queue->GetDesc();
     if (desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
@@ -255,7 +272,12 @@ void record_direct_queue(ID3D12CommandQueue* queue) noexcept {
         const uintptr_t dev_id = com_identity(dev);
         {
             std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
-            store_queue_ref(g_dx12.direct_queues, dev_id, queue);
+            // Ignore late ExecuteCommandLists from the retiring device. An explicit queue from
+            // a successful factory call is authoritative even when the device is reused.
+            if (sc_id || dev_id != g_dx12.retiring_device_id) {
+                store_queue_ref(g_dx12.direct_queues, dev_id, queue);
+                if (sc_id) store_queue_ref(g_dx12.swapchain_queues, sc_id, queue);
+            }
         }
         dev->Release();
     }
@@ -384,8 +406,10 @@ void create_backbuffers_locked() {
     }
 }
 
-void teardown_device_locked(bool device_lost) {
-    if (!device_lost) {
+enum class Teardown { Reset, DeviceLost, ReplaceWindowSwapchain };
+
+void teardown_device_locked(Teardown reason = Teardown::Reset) {
+    if (reason != Teardown::DeviceLost && g_dx12.device && SUCCEEDED(g_dx12.device->GetDeviceRemovedReason())) {
         wait_for_gpu_idle();
     }
     drain_pending_releases_locked(true);
@@ -416,13 +440,14 @@ void teardown_device_locked(bool device_lost) {
     }
     g_dx12.fence_value = 0;
     g_dx12.upload_fence_value = 0;
-    const uintptr_t old_dev_id = (device_lost && g_dx12.device) ? com_identity(g_dx12.device) : 0;
+    // A resize may reuse the captured queues. A renderer restart must drop their strong refs too.
+    if (reason != Teardown::Reset) {
+        purge_queues_for_device(com_identity(g_dx12.device), g_dx12.swapchain_id);
+    }
     safe_release(g_dx12.queue);
     safe_release(g_dx12.device);
-    if (old_dev_id != 0) {
-        purge_queues_for_device(old_dev_id);
-    }
     g_dx12.swapchain = nullptr;
+    g_dx12.swapchain_id = 0;
     g_dx12.hwnd = nullptr;
     g_dx12.width = 0;
     g_dx12.height = 0;
@@ -569,9 +594,7 @@ void process_pending_textures_locked() {
         g_dx12.cmd_list->Close();
 
         ID3D12CommandList* lists[] = {g_dx12.cmd_list};
-        g_in_overlay_exec = true;
         g_dx12.queue->ExecuteCommandLists(1, lists);
-        g_in_overlay_exec = false;
 
         UINT64 up_fv = 0;
         const bool completed = wait_for_gpu_idle(&up_fv);
@@ -676,9 +699,7 @@ void capture_backbuffer_locked(ID3D12Resource* backbuffer, uint64_t request_id) 
     g_dx12.cmd_list->Close();
 
     ID3D12CommandList* lists[] = {g_dx12.cmd_list};
-    g_in_overlay_exec = true;
     g_dx12.queue->ExecuteCommandLists(1, lists);
-    g_in_overlay_exec = false;
 
     UINT64 rb_fv = 0;
     const bool completed = wait_for_gpu_idle(&rb_fv);
@@ -822,11 +843,12 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
             return true;
         }
         const bool lost = (g_dx12.device != dev);
-        teardown_device_locked(lost);
+        teardown_device_locked(lost ? Teardown::DeviceLost : Teardown::Reset);
     }
 
     // Transfers chosen_queue's AddRef taken under queue_mutex above.
     g_dx12.swapchain = sc3;
+    g_dx12.swapchain_id = sc_id;
     g_dx12.device = dev;
     g_dx12.queue = chosen_queue;
     g_dx12.hwnd = hwnd;
@@ -840,7 +862,7 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
     rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtv_desc.NumDescriptors = g_dx12.buffer_count;
     if (FAILED(dev->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(&g_dx12.rtv_heap)))) {
-        teardown_device_locked(false);
+        teardown_device_locked();
         return false;
     }
 
@@ -849,7 +871,7 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
     srv_desc.NumDescriptors = kSrvHeapCapacity;
     srv_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(dev->CreateDescriptorHeap(&srv_desc, IID_PPV_ARGS(&g_dx12.srv_heap)))) {
-        teardown_device_locked(false);
+        teardown_device_locked();
         return false;
     }
     g_dx12.srv_pool.init(dev, g_dx12.srv_heap, kSrvHeapCapacity);
@@ -857,22 +879,22 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
     g_dx12.frames.resize(g_dx12.buffer_count);
     for (UINT i = 0; i < g_dx12.buffer_count; ++i) {
         if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_dx12.frames[i].allocator)))) {
-            teardown_device_locked(false);
+            teardown_device_locked();
             return false;
         }
     }
     if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_dx12.upload_alloc)))) {
-        teardown_device_locked(false);
+        teardown_device_locked();
         return false;
     }
     if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_dx12.frames[0].allocator, nullptr, IID_PPV_ARGS(&g_dx12.cmd_list)))) {
-        teardown_device_locked(false);
+        teardown_device_locked();
         return false;
     }
     g_dx12.cmd_list->Close();
 
     if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_dx12.fence)))) {
-        teardown_device_locked(false);
+        teardown_device_locked();
         return false;
     }
     g_dx12.fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -896,7 +918,7 @@ bool try_init_for_swapchain_locked(IDXGISwapChain* sc_raw) {
         logger_logf("ERROR", "[OVERLAY] ImGui_ImplDX12_Init failed (format=%u, buffers=%u)",
                     static_cast<unsigned>(desc.Format), static_cast<unsigned>(g_dx12.buffer_count));
         g_dx12.failed = true;
-        teardown_device_locked(false);
+        teardown_device_locked();
         rt.set_backend_info(NM_OVERLAY_BACKEND_DX12, 0, false, true);
         return false;
     }
@@ -928,8 +950,8 @@ void render_on_present(IDXGISwapChain* sc, UINT flags) {
     auto& rt = OverlayRuntime::instance();
     if (!rt.is_enabled()) return;
 
-    std::lock_guard<std::mutex> lock(g_dx12.mutex);
-    if (g_dx12_stopping.load(std::memory_order_acquire)) return;
+    RenderLock lock;
+    if (g_dx12_stopping.load(std::memory_order_acquire) || g_dx12.replacements_in_flight) return;
     if (!g_dx12.failed && try_init_for_swapchain_locked(sc)) {
         drain_pending_releases_locked(false);
         const UINT bb_idx = g_dx12.swapchain->GetCurrentBackBufferIndex();
@@ -982,9 +1004,7 @@ void render_on_present(IDXGISwapChain* sc, UINT flags) {
                         ID3D12DescriptorHeap* heaps[] = {g_dx12.srv_heap};
                         g_dx12.cmd_list->SetDescriptorHeaps(1, heaps);
 
-                        g_in_overlay_exec = true;
                         ImGui_ImplDX12_RenderDrawData(draw_data, g_dx12.cmd_list);
-                        g_in_overlay_exec = false;
 
                         b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
                         b.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
@@ -992,9 +1012,7 @@ void render_on_present(IDXGISwapChain* sc, UINT flags) {
                         g_dx12.cmd_list->Close();
 
                         ID3D12CommandList* lists[] = {g_dx12.cmd_list};
-                        g_in_overlay_exec = true;
                         g_dx12.queue->ExecuteCommandLists(1, lists);
-                        g_in_overlay_exec = false;
 
                         const UINT64 fv = ++g_dx12.fence_value;
                         if (SUCCEEDED(g_dx12.queue->Signal(g_dx12.fence, fv))) {
@@ -1014,7 +1032,7 @@ void render_on_present(IDXGISwapChain* sc, UINT flags) {
 struct PresentReentryGuard {
     bool entered = false;
     PresentReentryGuard() noexcept {
-        if (!g_in_overlay_present) {
+        if (!g_in_overlay_present && !g_in_overlay_exec) {
             g_in_overlay_present = true;
             entered = true;
         }
@@ -1031,10 +1049,10 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* sc, UINT sync, UINT flags
         render_on_present(sc, flags);
     }
     const HRESULT hr = g_dx12.orig_present.load()(sc, sync, flags);
-    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+    if (guard.entered && (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)) {
+        RenderLock lock;
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
-            teardown_device_locked(true);
+            teardown_device_locked(Teardown::DeviceLost);
         }
     }
     return hr;
@@ -1047,10 +1065,10 @@ HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1* sc, UINT sync, UINT fla
         render_on_present(sc, flags);
     }
     const HRESULT hr = g_dx12.orig_present1.load()(sc, sync, flags, params);
-    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+    if (guard.entered && (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)) {
+        RenderLock lock;
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
-            teardown_device_locked(true);
+            teardown_device_locked(Teardown::DeviceLost);
         }
     }
     return hr;
@@ -1058,8 +1076,9 @@ HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1* sc, UINT sync, UINT fla
 
 HRESULT STDMETHODCALLTYPE hook_resize_buffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
     InflightGuard inflight;
+    if (g_in_overlay_exec) return g_dx12.orig_resize.load()(sc, count, w, h, fmt, flags);
     {
-        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        RenderLock lock;
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
             wait_for_gpu_idle();
             release_backbuffers_locked();
@@ -1067,12 +1086,12 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers(IDXGISwapChain* sc, UINT count, UI
     }
     const HRESULT hr = g_dx12.orig_resize.load()(sc, count, w, h, fmt, flags);
     if (SUCCEEDED(hr)) {
-        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        RenderLock lock;
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
             DXGI_SWAP_CHAIN_DESC1 desc{};
             if (SUCCEEDED(g_dx12.swapchain->GetDesc1(&desc)) &&
                 (desc.BufferCount != g_dx12.buffer_count || desc.Format != g_dx12.format)) {
-                teardown_device_locked(false);
+                teardown_device_locked();
             } else {
                 create_backbuffers_locked();
             }
@@ -1085,8 +1104,9 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
     IDXGISwapChain3* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags,
     const UINT* node_mask, IUnknown* const* present_queues) {
     InflightGuard inflight;
+    if (g_in_overlay_exec) return g_dx12.orig_resize1.load()(sc, count, w, h, fmt, flags, node_mask, present_queues);
     {
-        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        RenderLock lock;
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
             wait_for_gpu_idle();
             release_backbuffers_locked();
@@ -1094,11 +1114,11 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
     }
     const HRESULT hr = g_dx12.orig_resize1.load()(sc, count, w, h, fmt, flags, node_mask, present_queues);
     if (SUCCEEDED(hr)) {
-        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        RenderLock lock;
         DXGI_SWAP_CHAIN_DESC1 desc{};
         const bool have_desc = sc && SUCCEEDED(sc->GetDesc1(&desc));
         bool queue_changed = false;
-        if (present_queues != nullptr && have_desc) {
+        if (present_queues != nullptr && have_desc && !g_dx12.replacements_in_flight) {
             const UINT n = (count > 0) ? count : desc.BufferCount;
             const uintptr_t sc_id = com_identity(sc);
             ID3D12CommandQueue* first_q = nullptr;
@@ -1133,7 +1153,7 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
         }
         if (g_dx12.initialized && g_dx12.swapchain == sc) {
             if (queue_changed || (have_desc && (desc.BufferCount != g_dx12.buffer_count || desc.Format != g_dx12.format))) {
-                teardown_device_locked(false);
+                teardown_device_locked();
             } else {
                 create_backbuffers_locked();
             }
@@ -1145,6 +1165,7 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
 void STDMETHODCALLTYPE hook_execute_command_lists(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
     InflightGuard inflight;
     if (!g_in_overlay_exec && queue != nullptr) {
+        OverlayExecScope scope;
         record_direct_queue(queue);
     }
     g_dx12.orig_exec.load()(queue, count, lists);
@@ -1153,6 +1174,7 @@ void STDMETHODCALLTYPE hook_execute_command_lists(ID3D12CommandQueue* queue, UIN
 void STDMETHODCALLTYPE hook_execute_command_lists_alt(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
     InflightGuard inflight;
     if (!g_in_overlay_exec && queue != nullptr) {
+        OverlayExecScope scope;
         record_direct_queue(queue);
     }
     g_dx12.orig_exec_alt.load()(queue, count, lists);
@@ -1167,17 +1189,40 @@ HRESULT STDMETHODCALLTYPE hook_create_swapchain_for_hwnd(
     IDXGIOutput* restrict_out,
     IDXGISwapChain1** out_sc) {
     InflightGuard inflight;
-    const HRESULT hr = g_dx12.orig_create_sc_hwnd.load()(factory, device_or_queue, hwnd, desc, fs_desc, restrict_out, out_sc);
+    const auto create = g_dx12.orig_create_sc_hwnd.load();
+    if (g_in_overlay_exec || !hwnd || g_dx12_stopping.load(std::memory_order_acquire)) {
+        return create(factory, device_or_queue, hwnd, desc, fs_desc, restrict_out, out_sc);
+    }
+
+    OverlayExecScope scope;
+    bool replacing = false;
+    {
+        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        // DXGI permits only one flip-model swapchain per HWND. Waiting until the next Present
+        // leaves the old buffers alive during creation. Do not let a racing Present reacquire them.
+        if (g_dx12.hwnd == hwnd && (g_dx12.swapchain || g_dx12.device)) {
+            g_dx12.replacing_hwnd = hwnd;
+            teardown_device_locked(Teardown::ReplaceWindowSwapchain);
+            OverlayRuntime::instance().set_backend_info(NM_OVERLAY_BACKEND_DX12, 0, false, false);
+        }
+        replacing = g_dx12.replacing_hwnd == hwnd;
+        if (replacing) ++g_dx12.replacements_in_flight;
+    }
+
+    const HRESULT hr = create(factory, device_or_queue, hwnd, desc, fs_desc, restrict_out, out_sc);
     if (SUCCEEDED(hr) && device_or_queue && out_sc && *out_sc && !g_dx12_stopping.load(std::memory_order_acquire)) {
         ID3D12CommandQueue* q = nullptr;
         if (SUCCEEDED(device_or_queue->QueryInterface(IID_PPV_ARGS(&q))) && q) {
-            record_direct_queue(q);
-            const uintptr_t sc_id = com_identity(*out_sc);
-            {
-                std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
-                store_queue_ref(g_dx12.swapchain_queues, sc_id, q);
-            }
+            record_direct_queue(q, com_identity(*out_sc));
             q->Release();
+        }
+    }
+    if (replacing) {
+        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        if (--g_dx12.replacements_in_flight == 0) {
+            g_dx12.replacing_hwnd = nullptr;
+            std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
+            g_dx12.retiring_device_id = 0;
         }
     }
     return hr;
@@ -1233,7 +1278,7 @@ bool install_com_hook(
 
 bool dx12_try_install_hooks(HookEngine* hooks) {
     if (!hooks) return false;
-    std::lock_guard<std::mutex> lock(g_dx12.mutex);
+    RenderLock lock;
     if (g_dx12.hooks_installed) return true;
     if (OverlayRuntime::instance().should_stop_hook_thread()) return false;
     g_dx12_stopping.store(false, std::memory_order_release);
@@ -1326,14 +1371,14 @@ void dx12_shutdown(HookEngine* hooks) {
     g_dx12_stopping.store(true, std::memory_order_release);
     // Remove hooks first while letting in-flight detours finish before releasing resources.
     {
-        std::lock_guard<std::mutex> lock(g_dx12.mutex);
+        RenderLock lock;
         remove_all_hooks_locked(hooks);
     }
     for (int i = 0; i < 200 && g_dx12_inflight.load(std::memory_order_acquire) > 0; ++i) {
         Sleep(1);
     }
-    std::lock_guard<std::mutex> lock(g_dx12.mutex);
-    teardown_device_locked(false);
+    RenderLock lock;
+    teardown_device_locked();
     g_dx12.hooks = nullptr;
     g_dx12.hooks_installed = false;
     g_dx12.failed = false;
