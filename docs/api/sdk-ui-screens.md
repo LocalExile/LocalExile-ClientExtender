@@ -405,6 +405,16 @@ public enum ScreenSlot
 | `LeagueCardModes = 7` | Mode checkbox stack inside each `0xdc35` `LeagueCard` on `LeagueOverlay`, re-injected on every `LeagueOverlay::Fill`. |
 | `CreateCharacterBar = 8` | Bottom bar on `CreateCharacterState` for character creation toggles/badges when `LeagueOverlay` is closed or skipped. |
 | `MercenaryEncounterActions = 9` | Action buttons along the lower edge of the open `MercenaryEncounter`. |
+| `HudIconBar = 10` | Shared compact icon toolbar anchored beside the top-right corner minimap (SDK 1.7.0+). Flows icons into right-aligned rows above the combat quest tracker, shifts left of the shifted minimap when Inventory alone is open, coordinates clearance with `HudTopRight` toasts, and auto-hides when competing panels or `SuppressHudIconBar` tokens are active. |
+| `StashExteriorRail = 11` | Shared vertical exterior icon rail docked to the right edge of open `Stash` (SDK 1.7.0+). Automatically detects and clears PoE's expanded stash tab-list drawer and wraps visible buttons from all mods inside a unified rail backdrop. |
+| `InventoryExteriorRail = 12` | Shared vertical exterior icon rail docked to the left edge of open `Inventory` while the Inventory tab is active (auto-hides on `Cosmetics` and clears the shifted minimap) (SDK 1.7.0+). |
+| `CosmeticsExteriorRail = 13` | Shared vertical exterior icon rail docked to the left edge of open `Inventory` while the `Cosmetics` tab is active (SDK 1.7.0+). |
+| `CharacterSheetExteriorRail = 14` | Shared vertical exterior icon rail docked to the right edge of open `CharacterSheet` (SDK 1.7.0+). |
+| `VendorExteriorRail = 15` | Shared vertical exterior icon rail docked to the right edge of open `Vendor` / `VendorBuy` / `VendorSell` (SDK 1.7.0+). |
+| `MapDeviceExteriorRail = 16` | Shared vertical exterior icon rail docked to the right edge of open `MapDevice` / `MapReceptacle` (SDK 1.7.0+). |
+| `CraftingBenchExteriorRail = 17` | Shared vertical exterior icon rail docked to the right edge of open `CraftingBench` / `DynamicCraftingBench` (SDK 1.7.0+). |
+| `AtlasTreeHeader = 18` | Header toolbar attached to the Atlas passive skill tree (`AtlasPassiveTree`) (SDK 1.7.0+). |
+| `LeftPanelExteriorRail = 19` | Shared vertical exterior icon rail docked to the right edge of an active generic `LeftSide` panel (such as the campaign World Map / Waypoint screen or Social panel) when no dedicated left-panel exterior rail owns that panel (SDK 1.7.0+). |
 
 ---
 
@@ -570,7 +580,8 @@ public interface ISlotAttachment: IDisposable
 | `int Order { get; }` | Ordering priority inside the slot. |
 | `bool IsAttached { get; }` | Whether the attachment is currently mounted to a live parent control. |
 | `IUiControl? Control { get; }` | The mounted managed/native control handle, or `null` while its target screen is not active. |
-| `UiRect ComputedRect { get; }` | The layout rectangle in parent-local units for panel slots, or on the reference HUD for HUD slots. |
+| `UiRect ComputedRect { get; }` | The layout rectangle in parent-local units for panel slots, or screen virtual units for HUD and exterior rail slots. |
+| `bool Visible { get; set; }` | Gets or sets whether this attachment participates in its slot's layout (SDK 1.7.0+). Setting `false` hides the mounted control and reflows remaining visible siblings without leaving a gap. |
 
 **Events:**
 
@@ -676,6 +687,10 @@ public interface IScreensService
 | `IUiControl? GetPanelControl(GamePanel panel)` | Returns the live wrapped `IUiControl` for a currently open panel, or `null`. |
 | `ISlotAttachment RegisterSlot(ScreenSlot slot, string id, string virtualUiPath, SlotAttachmentOptions? options = null)` | Registers a `.ui` layout into a managed conflict-free auto-flow `ScreenSlot`. Automatically mounts when the target screen opens and re-attaches after zone transitions. |
 | `ISlotAttachment RegisterSlotButton(ScreenSlot slot, string id, string text, Action onClick, SlotAttachmentOptions? options = null)` | Registers a convenience push button into a managed conflict-free auto-flow `ScreenSlot`. |
+| `ISlotAttachment RegisterSlotIconButton(ScreenSlot slot, string id, string normalSprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null, SlotAttachmentOptions? options = null, Func<TooltipContent?>? tooltip = null)` | Registers a painterly stretched-sprite icon button into a managed `ScreenSlot` (such as `HudIconBar` or any `*ExteriorRail`) (SDK 1.7.0+). Automatically scales to the rail's viewport-aware square icon size, wires click handling and dynamic hover tooltips, and reflows seamlessly alongside buttons from other mods. |
+| `IDisposable SuppressHudIconBar(string reason)` | Temporarily hides `HudIconBar` while a mod's own competing full-height or side panel is open (SDK 1.7.0+). Dispose the returned handle when the panel closes; handles are also released automatically on mod unload. |
+| `bool TryGetSlotBounds(ScreenSlot slot, out UiRect bounds)` | Returns the live screen-space virtual-UI bounding box of all currently visible items (including any shared rail backdrop) in `slot`, or `false` when the slot has no visible mounted controls (SDK 1.7.0+). |
+| `bool TryGetPanelExteriorBounds(GamePanel panel, out UiRect bounds)` | Returns the live screen-space virtual-UI outer bounding box of an open `panel`, expanding `Stash` to include PoE's expanded tab-list drawer when open (SDK 1.7.0+). |
 | `ILeagueModeRegistration RegisterLeagueCardMode(LeagueModeCheckboxOptions options, Action<string, bool>? onChanged = null)` | Registers a mode checkbox into `LeagueCardModes` that is automatically re-injected into every `0xdc35` card's mode `StackLayout` on `LeagueOverlay::Fill`, equalizing widths with HC/SSF/Ruthless and compacting height/spacing within the `500×905` card budget. |
 | `ISlotAttachment AttachToControl(nint parentHandle, string virtualUiPath, string? id = null, float x = 0f, float y = 0f)` | Low-level escape hatch attaching a `.ui` layout directly under an arbitrary native `UI::Control*` handle. |
 | `IReadOnlyList<ISlotAttachment> GetSlotAttachments(ScreenSlot slot)` | Returns all registered attachments currently ordered in `slot`. |

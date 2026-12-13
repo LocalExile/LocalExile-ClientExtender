@@ -248,6 +248,66 @@ public enum ScreenSlot
 
     /// <summary>Action buttons along the lower edge of the open <see cref="GamePanel.MercenaryEncounter"/>.</summary>
     MercenaryEncounterActions = 9,
+
+    /// <summary>
+    /// Shared compact icon toolbar anchored beside the top-right corner minimap (SDK 1.7.0+).
+    /// Flows icons into right-aligned rows above the combat quest tracker, shifts left of the shifted minimap
+    /// when Inventory alone is open, coordinates clearance with <see cref="HudTopRight"/> toasts, and auto-hides
+    /// when competing panels or <see cref="IScreensService.SuppressHudIconBar"/> tokens are active.
+    /// </summary>
+    HudIconBar = 10,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the right edge of open <see cref="GamePanel.Stash"/> (SDK 1.7.0+).
+    /// Automatically detects and clears PoE's expanded stash tab-list drawer and wraps visible buttons from all mods
+    /// inside a unified rail backdrop.
+    /// </summary>
+    StashExteriorRail = 11,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the left edge of open <see cref="GamePanel.Inventory"/>
+    /// while the Inventory tab is active (auto-hides on <see cref="GamePanel.Cosmetics"/> and clears the shifted minimap) (SDK 1.7.0+).
+    /// </summary>
+    InventoryExteriorRail = 12,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the left edge of open <see cref="GamePanel.Inventory"/>
+    /// while the <see cref="GamePanel.Cosmetics"/> tab is active (SDK 1.7.0+).
+    /// </summary>
+    CosmeticsExteriorRail = 13,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the right edge of open <see cref="GamePanel.CharacterSheet"/> (SDK 1.7.0+).
+    /// </summary>
+    CharacterSheetExteriorRail = 14,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the right edge of open <see cref="GamePanel.Vendor"/> /
+    /// <see cref="GamePanel.VendorBuy"/> / <see cref="GamePanel.VendorSell"/> (SDK 1.7.0+).
+    /// </summary>
+    VendorExteriorRail = 15,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the right edge of open <see cref="GamePanel.MapDevice"/> /
+    /// <see cref="GamePanel.MapReceptacle"/> (SDK 1.7.0+).
+    /// </summary>
+    MapDeviceExteriorRail = 16,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the right edge of open <see cref="GamePanel.CraftingBench"/> /
+    /// <see cref="GamePanel.DynamicCraftingBench"/> (SDK 1.7.0+).
+    /// </summary>
+    CraftingBenchExteriorRail = 17,
+
+    /// <summary>Header toolbar attached to the Atlas passive skill tree (<see cref="GamePanel.AtlasPassiveTree"/>) (SDK 1.7.0+).</summary>
+    AtlasTreeHeader = 18,
+
+    /// <summary>
+    /// Shared vertical exterior icon rail docked to the right edge of an active generic <see cref="GamePanel.LeftSide"/>
+    /// panel (such as the campaign World Map / Waypoint screen or Social panel) when no dedicated left-panel exterior
+    /// rail owns that panel (SDK 1.7.0+).
+    /// </summary>
+    LeftPanelExteriorRail = 19,
 }
 
 /// <summary>
@@ -343,8 +403,14 @@ public interface ISlotAttachment : IDisposable
     /// <summary>The mounted managed/native control handle, or <c>null</c> while its target screen is not active.</summary>
     IUiControl? Control { get; }
 
-    /// <summary>The layout rectangle in parent-local units for panel slots, or on the reference HUD for HUD slots.</summary>
+    /// <summary>The layout rectangle in parent-local units for panel slots, or screen virtual units for HUD and exterior rail slots.</summary>
     UiRect ComputedRect { get; }
+
+    /// <summary>
+    /// Gets or sets whether this attachment participates in its slot's layout (SDK 1.7.0+).
+    /// Setting <c>false</c> hides the mounted control and reflows remaining visible siblings without leaving a gap.
+    /// </summary>
+    bool Visible { get => true; set { } }
 
     /// <summary>Raised on the game thread whenever this attachment is mounted (or re-mounted after a zone change) (SDK 1.6.0+).</summary>
     event Action<IUiControl>? Mounted { add { } remove { } }
@@ -445,6 +511,58 @@ public interface IScreensService
     ISlotAttachment RegisterSlotButton(ScreenSlot slot, string id, string text, Action onClick, SlotAttachmentOptions? options = null);
 
     /// <summary>
+    /// Registers a painterly stretched-sprite icon button into a managed <see cref="ScreenSlot"/>
+    /// (such as <see cref="ScreenSlot.HudIconBar"/> or any <c>*ExteriorRail</c>) (SDK 1.7.0+).
+    /// Automatically scales to the rail's viewport-aware square icon size, wires click handling and dynamic hover tooltips,
+    /// and reflows seamlessly alongside buttons from other mods.
+    /// </summary>
+    /// <param name="slot">Target screen slot.</param>
+    /// <param name="id">Unique button identifier within <paramref name="slot"/>.</param>
+    /// <param name="normalSprite">Normal state sprite name (declared in <c>nativeClient.spritePatches</c> or stock UI images).</param>
+    /// <param name="onClick">Game-thread callback invoked when clicked.</param>
+    /// <param name="hoverSprite">Optional hover state sprite name (defaults to <paramref name="normalSprite"/>).</param>
+    /// <param name="pressedSprite">Optional pressed state sprite name (defaults to <paramref name="hoverSprite"/> or <paramref name="normalSprite"/>).</param>
+    /// <param name="options">Optional ordering, sizing, spacing, and static tooltip overrides.</param>
+    /// <param name="tooltip">Optional dynamic hover tooltip callback (takes precedence over <see cref="SlotAttachmentOptions.Tooltip"/>).</param>
+    ISlotAttachment RegisterSlotIconButton(
+        ScreenSlot slot,
+        string id,
+        string normalSprite,
+        Action onClick,
+        string? hoverSprite = null,
+        string? pressedSprite = null,
+        SlotAttachmentOptions? options = null,
+        Func<TooltipContent?>? tooltip = null) =>
+        throw new NotSupportedException("Slot icon buttons are not supported by this host.");
+
+    /// <summary>
+    /// Temporarily hides <see cref="ScreenSlot.HudIconBar"/> while a mod's own competing full-height or side panel is open (SDK 1.7.0+).
+    /// Dispose the returned handle when the panel closes; handles are also released automatically on mod unload.
+    /// </summary>
+    /// <param name="reason">Diagnostic identifier naming the panel suppressing the icon bar.</param>
+    IDisposable SuppressHudIconBar(string reason) => NoOpDisposable.Instance;
+
+    /// <summary>
+    /// Returns the live screen-space virtual-UI bounding box of all currently visible items (including any shared rail backdrop)
+    /// in <paramref name="slot"/>, or <c>false</c> when the slot has no visible mounted controls (SDK 1.7.0+).
+    /// </summary>
+    bool TryGetSlotBounds(ScreenSlot slot, out UiRect bounds)
+    {
+        bounds = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the live screen-space virtual-UI outer bounding box of an open <paramref name="panel"/>,
+    /// expanding <see cref="GamePanel.Stash"/> to include PoE's expanded tab-list drawer when open (SDK 1.7.0+).
+    /// </summary>
+    bool TryGetPanelExteriorBounds(GamePanel panel, out UiRect bounds)
+    {
+        bounds = default;
+        return false;
+    }
+
+    /// <summary>
     /// Registers a mode checkbox into <see cref="ScreenSlot.LeagueCardModes"/> that is automatically re-injected
     /// into every <c>0xdc35</c> card's mode <c>StackLayout</c> on <c>LeagueOverlay::Fill</c>, equalizing widths
     /// with HC/SSF/Ruthless and compacting height/spacing within the <c>500×905</c> card budget.
@@ -528,4 +646,10 @@ public interface IHudMenuEntry : IDisposable
 
     /// <summary>Gets or sets the row caption. A change shows on the next frame if the row is in the current menu, otherwise with the next HUD build.</summary>
     string Label { get; set; }
+}
+
+file sealed class NoOpDisposable : IDisposable
+{
+    public static readonly NoOpDisposable Instance = new();
+    public void Dispose() { }
 }
