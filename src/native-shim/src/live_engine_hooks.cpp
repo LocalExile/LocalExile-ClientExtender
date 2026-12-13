@@ -36,9 +36,10 @@ namespace {
 // Encodes UTF-8 string into PoE 3.29 C->S 0x0015 chat wire format (spikes/agent.js#L234-L239).
 std::vector<uint8_t> encode_poe_chat_wire(const char* text_utf8) {
     std::vector<uint32_t> codepoints;
+    size_t encoded_size = 0;
     if (text_utf8) {
         const auto* p = reinterpret_cast<const uint8_t*>(text_utf8);
-        while (*p != 0) {
+        while (*p != 0 && codepoints.size() < UINT16_MAX) {
             uint32_t cp = 0;
             if ((*p & 0x80u) == 0) {
                 cp = *p++;
@@ -55,63 +56,59 @@ std::vector<uint8_t> encode_poe_chat_wire(const char* text_utf8) {
                 cp = *p++;
             }
             codepoints.push_back(cp);
+            encoded_size += cp < 0x80u ? 1 : 3;
         }
     }
 
-    const uint16_t char_count = static_cast<uint16_t>(std::min<size_t>(codepoints.size(), 0xFFFFu));
-    std::vector<uint8_t> out;
-    out.reserve(5 + char_count * 2);
-    out.push_back(0x00u);
-    out.push_back(0x15u);
-    out.push_back(static_cast<uint8_t>((char_count >> 8) & 0xFFu));
-    out.push_back(static_cast<uint8_t>(char_count & 0xFFu));
-    for (size_t i = 0; i < char_count; ++i) {
-        const uint32_t cp = codepoints[i];
+    const auto char_count = static_cast<uint16_t>(codepoints.size());
+    std::vector<uint8_t> out(4 + encoded_size + 1);
+    out[0] = 0x00u;
+    out[1] = 0x15u;
+    out[2] = static_cast<uint8_t>(char_count >> 8);
+    out[3] = static_cast<uint8_t>(char_count);
+    size_t pos = 4;
+    for (const uint32_t cp : codepoints) {
         if (cp < 0x80u) {
-            out.push_back(static_cast<uint8_t>(cp));
+            out[pos++] = static_cast<uint8_t>(cp);
         } else {
-            out.push_back(0x80u);
-            out.push_back(static_cast<uint8_t>(cp & 0xFFu));
-            out.push_back(static_cast<uint8_t>((cp >> 8) & 0xFFu));
+            out[pos++] = 0x80u;
+            out[pos++] = static_cast<uint8_t>(cp);
+            out[pos++] = static_cast<uint8_t>(cp >> 8);
         }
     }
-    out.push_back(0x00u);
+    out[pos] = 0x00u;
     return out;
 }
 
 // Encodes C->S 0x02CA ruleset packet matching Game.exe 0x141fa7c10 + CompactIntWriter 0x14089f790.
 std::vector<uint8_t> encode_poe_ruleset_wire(uint32_t ruleset_id, const uint8_t* payload, uint32_t length) {
-    std::vector<uint8_t> out;
-    out.reserve(6 + length);
-    // u16 BE opcode 0x02CA
-    out.push_back(0x02u);
-    out.push_back(0xCAu);
-    // u8 ruleset_id
-    out.push_back(static_cast<uint8_t>(ruleset_id & 0xFFu));
-    // Compact-int length (exact encoding from 0x14089f790)
-    if (length <= 0x7Fu) {
-        out.push_back(static_cast<uint8_t>(length));
-    } else if (length <= 0x3FFFu) {
-        out.push_back(static_cast<uint8_t>(0x80u | ((length >> 8) & 0x3Fu)));
-        out.push_back(static_cast<uint8_t>(length & 0xFFu));
-    } else {
-        out.push_back(static_cast<uint8_t>(0xC0u | ((length >> 16) & 0x1Fu)));
-        out.push_back(static_cast<uint8_t>((length >> 8) & 0xFFu));
-        out.push_back(static_cast<uint8_t>(length & 0xFFu));
+    // Two opcode bytes, a ruleset id and a one-, two- or three-byte compact length.
+    const size_t header_size = length <= 0x7Fu ? 4 : length <= 0x3FFFu ? 5 : 6;
+    const size_t payload_size = payload ? length : 0;
+    std::vector<uint8_t> out(header_size + payload_size);
+    out[0] = 0x02u;
+    out[1] = 0xCAu;
+    out[2] = static_cast<uint8_t>(ruleset_id);
+    if (header_size == 5) {
+        out[3] = static_cast<uint8_t>(0x80u | (length >> 8));
+    } else if (header_size == 6) {
+        out[3] = static_cast<uint8_t>(0xC0u | ((length >> 16) & 0x1Fu));
+        out[4] = static_cast<uint8_t>(length >> 8);
     }
-    if (length > 0 && payload != nullptr) {
-        out.insert(out.end(), payload, payload + length);
+    out[header_size - 1] = static_cast<uint8_t>(length);
+    if (payload_size != 0) {
+        std::memcpy(out.data() + header_size, payload, payload_size);
     }
     return out;
 }
 
 std::vector<uint8_t> encode_poe_raw_wire(uint16_t opcode, const uint8_t* payload, uint32_t length) {
-    std::vector<uint8_t> out;
-    out.reserve(2 + length);
-    out.push_back(static_cast<uint8_t>((opcode >> 8) & 0xFFu));
-    out.push_back(static_cast<uint8_t>(opcode & 0xFFu));
-    if (length > 0 && payload != nullptr) {
-        out.insert(out.end(), payload, payload + length);
+    const size_t payload_size = payload ? length : 0;
+    std::vector<uint8_t> out(2 + payload_size);
+    out[0] = static_cast<uint8_t>(opcode >> 8);
+    out[1] = static_cast<uint8_t>(opcode);
+    if (payload_size != 0) {
+        std::memcpy(out.data() + 2, payload, payload_size);
     }
     return out;
 }

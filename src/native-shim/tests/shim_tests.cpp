@@ -1168,20 +1168,32 @@ int test_disk_overlays_audio_and_wire_encoders() {
     CHECK(chat_wire[2] == 0x00 && chat_wire[3] == 0x08);
     CHECK(chat_wire[4] == '/' && chat_wire[12] == 0x00);
 
+    const auto mixed_chat = nativemods::LiveEngineHooks::encode_c2s_chat_packet("A\xE2\x82\xAC");
+    CHECK(mixed_chat == std::vector<uint8_t>({0x00, 0x15, 0x00, 0x02, 'A', 0x80, 0xAC, 0x20, 0x00}));
+
     const std::vector<uint8_t> small_payload = {0x01, 0x02, 0x03};
+    const auto raw = nativemods::LiveEngineHooks::encode_c2s_raw_packet(0x02FD, small_payload.data(), 3);
+    CHECK(raw == std::vector<uint8_t>({0x02, 0xFD, 0x01, 0x02, 0x03}));
+    CHECK(nativemods::LiveEngineHooks::encode_c2s_raw_packet(0x02FD, nullptr, 0) ==
+          std::vector<uint8_t>({0x02, 0xFD}));
+    CHECK(nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0x9E, nullptr, 0) ==
+          std::vector<uint8_t>({0x02, 0xCA, 0x9E, 0x00}));
     const auto rs_small = nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0x9E, small_payload.data(), 3);
     CHECK(rs_small.size() == 7);
+    CHECK(std::memcmp(rs_small.data() + 4, small_payload.data(), small_payload.size()) == 0);
     CHECK(rs_small[0] == 0x02 && rs_small[1] == 0xCA && rs_small[2] == 0x9E && rs_small[3] == 0x03);
 
     const std::vector<uint8_t> med_payload(200, 0xAA);
     const auto rs_med = nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0xA2, med_payload.data(), 200);
     CHECK(rs_med.size() == 5 + 200);
+    CHECK(std::memcmp(rs_med.data() + 5, med_payload.data(), med_payload.size()) == 0);
     CHECK(rs_med[0] == 0x02 && rs_med[1] == 0xCA && rs_med[2] == 0xA2);
     CHECK(rs_med[3] == 0x80 && rs_med[4] == 200);
 
     const std::vector<uint8_t> big_payload(0x4005, 0x55);
     const auto rs_big = nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0xA2, big_payload.data(), 0x4005);
     CHECK(rs_big.size() == 6 + 0x4005);
+    CHECK(std::memcmp(rs_big.data() + 6, big_payload.data(), big_payload.size()) == 0);
     CHECK(rs_big[3] == 0xC0 && rs_big[4] == 0x40 && rs_big[5] == 0x05);
 
     CHECK(nm_shutdown() == NM_OK);
