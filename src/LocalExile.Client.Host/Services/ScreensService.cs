@@ -135,7 +135,8 @@ public static class SlotFlowLayoutEngine
             DefaultItemHeight: 56f,
             IsVertical: true,
             RightToLeft: true),
-        ScreenSlot.CreateCharacterBar => new SlotLayoutSpec(OriginX: 24f, OriginY: 12f, MaxSpan: 720f, DefaultItemWidth: 150f, DefaultItemHeight: 36f, IsVertical: false),
+        ScreenSlot.CreateCharacterBar => new SlotLayoutSpec(OriginX: 24f, OriginY: 1552f, MaxSpan: 720f, DefaultItemWidth: 150f, DefaultItemHeight: 36f, IsVertical: false),
+        ScreenSlot.MercenaryEncounterActions => new SlotLayoutSpec(OriginX: 24f, OriginY: 1552f, MaxSpan: 720f, DefaultItemWidth: 150f, DefaultItemHeight: 36f, IsVertical: false),
         _ => new SlotLayoutSpec(OriginX: 0f, OriginY: 0f, MaxSpan: 426f, DefaultItemWidth: 220f, DefaultItemHeight: 48f, IsVertical: true),
     };
 
@@ -154,6 +155,45 @@ public static class SlotFlowLayoutEngine
     {
         float liveWidth = 2f * (centred.X + (centred.Width / 2f));
         return (rect.X + (liveWidth - HudLayoutWidth) - centred.X, rect.Y - centred.Y);
+    }
+
+    internal static UiRect[] ComputePanelRects(ScreenSlot slot, SlotLayoutSpec spec, UiRect parent, ReadOnlySpan<SlotFlowItem> items)
+    {
+        if (slot == ScreenSlot.HudTopRight || parent.Width <= 0f || parent.Height <= 0f)
+        {
+            return ComputeRects(spec, items);
+        }
+
+        // Keep the stock toolbar's horizontal budget, but wrap earlier on a narrower parent.
+        float widest = 0f;
+        foreach (SlotFlowItem item in items)
+        {
+            widest = Math.Max(widest, item.Width > 0f ? item.Width : spec.DefaultItemWidth);
+        }
+
+        float left = Math.Clamp(spec.OriginX, 0f, Math.Max(0f, parent.Width - widest - 24f));
+        float span = Math.Min(spec.MaxSpan, Math.Max(1f, parent.Width - left - 24f));
+        UiRect[] rects = ComputeRects(spec with { OriginX = left, OriginY = 0f, MaxSpan = span }, items);
+        float height = 0f;
+        foreach (UiRect rect in rects)
+        {
+            height = Math.Max(height, rect.Y + rect.Height);
+        }
+
+        // Move the whole strip, including wrapped rows. Inventory rows grow up from the grid's top edge.
+        float bottom = parent.Height - height - 12f;
+        float top = slot switch
+        {
+            ScreenSlot.CreateCharacterBar or ScreenSlot.MercenaryEncounterActions or ScreenSlot.StashFooter => bottom,
+            ScreenSlot.InventoryToolbar => Math.Min(bottom, spec.OriginY + spec.DefaultItemHeight - height),
+            _ => Math.Min(spec.OriginY, bottom),
+        };
+        for (int i = 0; i < rects.Length; ++i)
+        {
+            rects[i] = rects[i] with { Y = rects[i].Y + Math.Max(0f, top) };
+        }
+
+        return rects;
     }
 
     /// <summary>Computes non-overlapping rectangles for all ordered items in a slot, wrapping cleanly whenever <see cref="SlotLayoutSpec.MaxSpan"/> is exceeded.</summary>
@@ -272,6 +312,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         public IUiControl? Control { get; internal set; }
         public UiRect ComputedRect { get; internal set; }
         internal nint MountedParentHandle { get; set; }
+        internal UiRect ParentRect { get; set; }
         internal nint MountedInGameUiHandle { get; set; }
         internal string? MountedWindowId { get; set; }
         internal IDisposable? TooltipBinding { get; set; }
@@ -406,6 +447,7 @@ public sealed class ScreensService : IScreensService, IDisposable
 
             _disposed = true;
             ClearLiveBindings();
+            CheckedChanged = null;
             _owner.UnregisterLeagueMode(this);
         }
     }
@@ -434,6 +476,17 @@ public sealed class ScreensService : IScreensService, IDisposable
     private bool _lastRightPanelOpen;
     private IReadOnlyList<LeagueCardInfo> _activeLeagueCards = [];
     private readonly Dictionary<int, LeagueCardLayoutSolver.LeagueCardLayoutResult> _lastLeagueCardLayouts = [];
+    private readonly List<MountedLeagueCard> _mountedLeagueCards = [];
+
+    private sealed class MountedLeagueCard(LeagueCardInfo card, UiRect stackRect)
+    {
+        public LeagueCardInfo Card { get; } = card;
+        public UiRect StackRect { get; } = stackRect;
+        public Dictionary<nint, UiRect> Stock { get; } = [];
+        public List<(ManagedLeagueModeRegistration Mode, nint Handle, float Width)> Injected { get; } = [];
+        public bool MovedStack { get; set; }
+    }
+
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="ScreensService"/>.</summary>
@@ -623,7 +676,9 @@ public sealed class ScreensService : IScreensService, IDisposable
         // If LeagueOverlay is currently open with active cards, inject immediately.
         if (_activeLeagueCards.Count > 0 && _lastOverlayHandle != nint.Zero)
         {
-            InjectLeagueCardModes(_activeLeagueCards);
+            // Native checkboxes append in order. Remove the previous batch before inserting the new sorted set.
+            ClearLeagueCardModes(cardsRebuilt: false);
+            InjectLeagueCardModes(_activeLeagueCards.Where(card => _bridge.IsLeagueCardLive(_lastOverlayHandle, card)));
         }
 
         return reg;
@@ -697,30 +752,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         SyncInGameUiHandle();
         RaisePendingHudChanges();
 
-        PreGameScreen nextScreen = _bridge.GetPreGameScreen();
-        if (nextScreen != _currentPreGameScreen)
-        {
-            PreGameScreen prev = _currentPreGameScreen;
-            _currentPreGameScreen = nextScreen;
-
-            if (nextScreen != PreGameScreen.LeagueOverlay)
-            {
-                _activeLeagueCards = [];
-                _lastOverlayHandle = nint.Zero;
-            }
-
-            if (prev == PreGameScreen.CreateCharacter && nextScreen != PreGameScreen.CreateCharacter)
-            {
-                DetachSlot(ScreenSlot.CreateCharacterBar);
-            }
-
-            PreGameScreenChanged?.Invoke(new PreGameScreenChangedEventArgs(prev, nextScreen));
-
-            if (nextScreen == PreGameScreen.CreateCharacter)
-            {
-                SyncSlotAttachments(ScreenSlot.CreateCharacterBar);
-            }
-        }
+        ChangePreGameScreen(_bridge.GetPreGameScreen());
 
         GamePanel nextPanels = _bridge.GetActivePanels();
         if (nextPanels != _activePanels)
@@ -757,12 +789,37 @@ public sealed class ScreensService : IScreensService, IDisposable
         SyncSlotAttachments(ScreenSlot.MapTabBar);
         SyncSlotAttachments(ScreenSlot.BlightTabBar);
         SyncSlotAttachments(ScreenSlot.PassiveTreeHeader);
+        SyncSlotAttachments(ScreenSlot.MercenaryEncounterActions);
         if (_currentPreGameScreen == PreGameScreen.CreateCharacter)
         {
             SyncSlotAttachments(ScreenSlot.CreateCharacterBar);
         }
 
         _hudMenu.Tick();
+    }
+
+    private void ChangePreGameScreen(PreGameScreen next)
+    {
+        PreGameScreen prev = _currentPreGameScreen;
+        if (next == prev)
+        {
+            return;
+        }
+
+        _currentPreGameScreen = next;
+        if (prev == PreGameScreen.LeagueOverlay)
+        {
+            ClearLeagueCardModes(cardsRebuilt: false);
+            _activeLeagueCards = [];
+            _lastOverlayHandle = nint.Zero;
+        }
+
+        if (prev == PreGameScreen.CreateCharacter)
+        {
+            DetachCreateCharacterBar();
+        }
+
+        PreGameScreenChanged?.Invoke(new PreGameScreenChangedEventArgs(prev, next));
     }
 
     private void HandleLeagueOverlayFilled(nint overlayHandle, IReadOnlyList<LeagueCardInfo> cards)
@@ -772,27 +829,27 @@ public sealed class ScreensService : IScreensService, IDisposable
             return;
         }
 
+        // Fill destroys the old cards before this callback. Even a recycled address may now be stock UI.
+        ClearLeagueCardModes(cardsRebuilt: true);
         _lastOverlayHandle = overlayHandle;
-        _activeLeagueCards = cards ?? [];
+        _activeLeagueCards = cards;
+        SyncInGameUiHandle();
+        ChangePreGameScreen(PreGameScreen.LeagueOverlay);
 
-        if (_currentPreGameScreen != PreGameScreen.LeagueOverlay)
+        // A screen-change handler can itself register a mode and populate these cards.
+        if (_mountedLeagueCards.Count == 0)
         {
-            PreGameScreen prev = _currentPreGameScreen;
-            _currentPreGameScreen = PreGameScreen.LeagueOverlay;
-            SyncInGameUiHandle();
-            PreGameScreenChanged?.Invoke(new PreGameScreenChangedEventArgs(prev, PreGameScreen.LeagueOverlay));
+            InjectLeagueCardModes(_activeLeagueCards);
         }
-
-        InjectLeagueCardModes(_activeLeagueCards);
         LeagueOverlayFilled?.Invoke(new LeagueOverlayFilledEventArgs(overlayHandle, _activeLeagueCards));
     }
 
-    private void InjectLeagueCardModes(IReadOnlyList<LeagueCardInfo> cards)
+    private void ClearLeagueCardModes(bool cardsRebuilt)
     {
         ManagedLeagueModeRegistration[] registrations;
         lock (_gate)
         {
-            registrations = [.. _leagueModes.OrderBy(m => m.Options.Order).ThenBy(m => m.Sequence).ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase)];
+            registrations = [.. _leagueModes];
             _lastLeagueCardLayouts.Clear();
         }
 
@@ -801,105 +858,169 @@ public sealed class ScreensService : IScreensService, IDisposable
             reg.ClearLiveBindings();
         }
 
-        foreach (LeagueCardInfo card in cards)
+        if (!cardsRebuilt)
         {
-            if (card.ModeStackHandle == nint.Zero)
+            foreach (MountedLeagueCard mount in _mountedLeagueCards)
             {
-                continue;
-            }
-
-            List<ManagedLeagueModeRegistration> matching = [.. registrations.Where(r => r.AppliesToLeague(card.LeagueId))];
-            if (matching.Count == 0)
-            {
-                continue;
-            }
-
-            IReadOnlyList<nint> existingChildren = _bridge.GetNativeUiChildren(card.ModeStackHandle);
-            List<nint> allCheckBoxHandles = [.. existingChildren];
-            List<float> naturalWidths = [];
-            if (card.MaxStockCheckboxWidth > 0f && card.StockCheckboxCount > 0)
-            {
-                naturalWidths.Add(card.MaxStockCheckboxWidth);
-            }
-
-            foreach (nint stockHandle in existingChildren)
-            {
-                if (_bridge.TryGetNativeUiRect(stockHandle, out UiRect stockRect) && stockRect.Width > 0f)
-                {
-                    naturalWidths.Add(stockRect.Width);
-                }
-            }
-
-            foreach (ManagedLeagueModeRegistration reg in matching)
-            {
-                bool initialChecked = reg.GetChecked(card.LeagueId);
-                nint cbHandle = _bridge.CreateNativeUiCheckBoxChild(card.ModeStackHandle, reg.Caption, initialChecked);
-                if (cbHandle != nint.Zero)
-                {
-                    _bridge.SetNativeUiAnchor(cbHandle, xAnchor: 3, xOffset: 0f, yAnchor: 0xFF, yOffset: 0f);
-                    _bridge.SetNativeUiAutoWidth(cbHandle, true);
-                    _bridge.UpdateNativeUiLayout(cbHandle);
-
-                    float measuredW = reg.Options.NaturalWidth;
-                    if (_bridge.TryGetNativeUiRect(cbHandle, out UiRect cbRect) && cbRect.Width > 0f)
-                    {
-                        measuredW = cbRect.Width;
-                    }
-
-                    naturalWidths.Add(measuredW);
-                    allCheckBoxHandles.Add(cbHandle);
-
-                    var cbNode = new UiCheckBoxNode($"league_mode_{SanitizeControlId(reg.Id)}_{card.CardIndex}", null)
-                    {
-                        NativeBridge = _bridge,
-                        NativeControlHandle = cbHandle,
-                    };
-                    cbNode.SetBaseTextSilent(reg.Caption);
-                    cbNode.SetProperty("checked", initialChecked ? "true" : "false");
-                    IDisposable nativeSub = _bridge.SubscribeNativeUiCheckBoxChanged(cbHandle, cbNode.OnNativeCheckedChanged);
-                    reg.BindLiveCheckBox(card.LeagueId, cbNode, nativeSub);
-                }
-                else
-                {
-                    naturalWidths.Add(reg.Options.NaturalWidth);
-                }
-            }
-
-            LeagueCardLayoutSolver.LeagueCardLayoutResult layout = LeagueCardLayoutSolver.Solve(
-                card.DescBottomY,
-                card.ModeStackY,
-                card.StockCheckboxCount,
-                matching.Count,
-                naturalWidths.ToArray());
-
-            lock (_gate)
-            {
-                _lastLeagueCardLayouts[card.CardIndex] = layout;
-            }
-
-            foreach (nint cbHandle in allCheckBoxHandles)
-            {
-                _bridge.SetNativeUiAutoWidth(cbHandle, false);
-                _bridge.SetNativeUiWidth(cbHandle, layout.EqualizedWidth);
-                _bridge.SetNativeUiHeight(cbHandle, layout.CheckboxHeight);
-            }
-
-            _bridge.UpdateNativeUiLayout(card.ModeStackHandle);
-            if (layout.GapCompacted)
-            {
-                // The game places a control by the distance between its centre and its parent's.
-                float stackHeight = layout.TotalCheckboxes * layout.CheckboxHeight;
-                _bridge.SetNativeUiPosition(
-                    card.ModeStackHandle,
-                    0f,
-                    layout.ModeStackY + ((stackHeight - LeagueCardLayoutSolver.CardHeight) / 2f));
-            }
-
-            if (card.CardHandle != nint.Zero)
-            {
-                _bridge.UpdateNativeUiLayout(card.CardHandle);
+                RemoveLeagueControls(mount, null);
             }
         }
+        _mountedLeagueCards.Clear();
+    }
+
+    private void RemoveLeagueControls(MountedLeagueCard mount, ManagedLeagueModeRegistration? mode)
+    {
+        LeagueCardInfo card = mount.Card;
+        if (!_bridge.IsLeagueCardLive(_lastOverlayHandle, card))
+        {
+            mount.Injected.Clear();
+            lock (_gate)
+            {
+                _lastLeagueCardLayouts.Remove(card.CardIndex);
+            }
+            return;
+        }
+
+        IReadOnlyList<nint> children = _bridge.GetNativeUiChildren(card.ModeStackHandle);
+        foreach (nint handle in mount.Stock.Keys)
+        {
+            if (!children.Contains(handle))
+            {
+                mount.Stock.Remove(handle);
+            }
+        }
+        foreach (var box in mount.Injected)
+        {
+            if ((mode is null || box.Mode == mode) && children.Contains(box.Handle))
+            {
+                _bridge.DestroyNativeUiControl(box.Handle);
+            }
+        }
+        mount.Injected.RemoveAll(box => mode is null || box.Mode == mode || !children.Contains(box.Handle));
+
+        if (mount.Injected.Count > 0)
+        {
+            LayoutLeagueCard(mount);
+            return;
+        }
+
+        // The stock card has already equalized its fixed-width controls. Restore each original size
+        // before asking the layout to measure the shorter stack again.
+        foreach ((nint handle, UiRect rect) in mount.Stock)
+        {
+            _bridge.SetNativeUiWidth(handle, rect.Width);
+            _bridge.SetNativeUiHeight(handle, rect.Height);
+        }
+
+        _bridge.UpdateNativeUiLayout(card.ModeStackHandle);
+        if (mount.MovedStack)
+        {
+            _ui.WrapControl(card.ModeStackHandle)?.MoveTo(mount.StackRect.X, mount.StackRect.Y);
+        }
+        _bridge.UpdateNativeUiLayout(card.CardHandle);
+        lock (_gate)
+        {
+            _lastLeagueCardLayouts.Remove(card.CardIndex);
+        }
+    }
+
+    private void InjectLeagueCardModes(IEnumerable<LeagueCardInfo> cards)
+    {
+        ManagedLeagueModeRegistration[] registrations;
+        lock (_gate)
+        {
+            registrations = [.. _leagueModes.OrderBy(m => m.Options.Order).ThenBy(m => m.Sequence)];
+        }
+
+        foreach (LeagueCardInfo card in cards)
+        {
+            if (card.ModeStackHandle == nint.Zero || registrations.Length == 0)
+            {
+                continue;
+            }
+
+            _bridge.TryGetNativeUiRect(card.ModeStackHandle, out UiRect stackRect);
+            var mount = new MountedLeagueCard(card, stackRect);
+            foreach (nint handle in _bridge.GetNativeUiChildren(card.ModeStackHandle))
+            {
+                // Leave unmeasurable stock controls alone. There would be no way to restore their size.
+                if (_bridge.TryGetNativeUiRect(handle, out UiRect rect) && rect.Width > 0f && rect.Height > 0f)
+                {
+                    mount.Stock.Add(handle, rect);
+                }
+            }
+
+            foreach (ManagedLeagueModeRegistration reg in registrations)
+            {
+                if (!reg.AppliesToLeague(card.LeagueId))
+                {
+                    continue;
+                }
+
+                bool initialChecked = reg.GetChecked(card.LeagueId);
+                nint cbHandle = _bridge.CreateNativeUiCheckBoxChild(card.ModeStackHandle, reg.Caption, initialChecked);
+                if (cbHandle == nint.Zero)
+                {
+                    continue;
+                }
+
+                _bridge.SetNativeUiAnchor(cbHandle, xAnchor: 3, xOffset: 0f, yAnchor: 0xFF, yOffset: 0f);
+                _bridge.SetNativeUiAutoWidth(cbHandle, true);
+                _bridge.UpdateNativeUiLayout(cbHandle);
+                float width = _bridge.TryGetNativeUiRect(cbHandle, out UiRect cbRect) && cbRect.Width > 0f
+                    ? cbRect.Width : reg.Options.NaturalWidth;
+                mount.Injected.Add((reg, cbHandle, width));
+
+                var cbNode = new UiCheckBoxNode($"league_mode_{SanitizeControlId(reg.Id)}_{card.CardIndex}", null)
+                {
+                    // Seed the managed event baseline before attaching to the already initialized native control.
+                    IsChecked = initialChecked,
+                    NativeBridge = _bridge,
+                    NativeControlHandle = cbHandle,
+                };
+                cbNode.SetBaseTextSilent(reg.Caption);
+                IDisposable nativeSub = _bridge.SubscribeNativeUiCheckBoxChanged(cbHandle, cbNode.OnNativeCheckedChanged);
+                reg.BindLiveCheckBox(card.LeagueId, cbNode, nativeSub);
+            }
+
+            if (mount.Injected.Count > 0)
+            {
+                _mountedLeagueCards.Add(mount);
+                LayoutLeagueCard(mount);
+            }
+        }
+    }
+
+    private void LayoutLeagueCard(MountedLeagueCard mount)
+    {
+        LeagueCardInfo card = mount.Card;
+        float[] widths = [card.StockCheckboxCount > 0 ? card.MaxStockCheckboxWidth : 0f,
+            .. mount.Stock.Values.Select(r => r.Width), .. mount.Injected.Select(b => b.Width)];
+        LeagueCardLayoutSolver.LeagueCardLayoutResult layout = LeagueCardLayoutSolver.Solve(
+            card.DescBottomY, card.ModeStackY, card.StockCheckboxCount, mount.Injected.Count, widths);
+
+        lock (_gate)
+        {
+            _lastLeagueCardLayouts[card.CardIndex] = layout;
+        }
+
+        foreach (nint handle in mount.Stock.Keys.Concat(mount.Injected.Select(b => b.Handle)))
+        {
+            _bridge.SetNativeUiAutoWidth(handle, false);
+            _bridge.SetNativeUiWidth(handle, layout.EqualizedWidth);
+            _bridge.SetNativeUiHeight(handle, layout.CheckboxHeight);
+        }
+
+        _bridge.UpdateNativeUiLayout(card.ModeStackHandle);
+        if (layout.GapCompacted || mount.MovedStack)
+        {
+            // The game positions a stack by the distance between its centre and its parent's.
+            float stackHeight = layout.TotalCheckboxes * layout.CheckboxHeight;
+            _bridge.SetNativeUiPosition(card.ModeStackHandle, 0f,
+                layout.ModeStackY + ((stackHeight - LeagueCardLayoutSolver.CardHeight) / 2f));
+            mount.MovedStack = true;
+        }
+        _bridge.UpdateNativeUiLayout(card.CardHandle);
     }
 
     private void SyncSlotAttachments(ScreenSlot slot, bool forceRelayout = false)
@@ -970,7 +1091,10 @@ public sealed class ScreensService : IScreensService, IDisposable
                 items[i].Options.Spacing);
         }
 
-        UiRect[] rects = SlotFlowLayoutEngine.ComputeRects(spec, flowItems);
+        // One live measurement per occupied slot per tick. The game can resize or move a panel
+        // without changing its handle or raising an event.
+        _bridge.TryGetNativeUiRect(targetParent, out UiRect parentRect);
+        UiRect[] rects = SlotFlowLayoutEngine.ComputePanelRects(slot, spec, parentRect, flowItems);
         for (int i = 0; i < items.Length; i++)
         {
             ManagedSlotAttachment item = items[i];
@@ -983,9 +1107,9 @@ public sealed class ScreensService : IScreensService, IDisposable
                     UnmountAttachment(item, destroyNative: true);
                 }
 
-                MountAttachment(item, targetParent, rect);
+                MountAttachment(item, targetParent, rect, parentRect);
             }
-            else if (forceRelayout || item.ComputedRect != rect)
+            else if (forceRelayout || item.ComputedRect != rect || item.ParentRect != parentRect)
             {
                 item.ComputedRect = rect;
                 if (item.Control is not null)
@@ -995,7 +1119,7 @@ public sealed class ScreensService : IScreensService, IDisposable
                         item.Control.SetSize(rect.Width, rect.Height);
                     }
 
-                    Place(item.Control, item, rect);
+                    Place(item.Control, item, rect, parentRect);
                 }
             }
         }
@@ -1003,6 +1127,11 @@ public sealed class ScreensService : IScreensService, IDisposable
 
     private nint ResolveSlotParentHandle(ScreenSlot slot)
     {
+        if (slot == ScreenSlot.CreateCharacterBar && _currentPreGameScreen != PreGameScreen.CreateCharacter)
+        {
+            return nint.Zero;
+        }
+
         nint direct = _bridge.GetSlotParentHandle(slot);
         if (direct != nint.Zero)
         {
@@ -1017,12 +1146,13 @@ public sealed class ScreensService : IScreensService, IDisposable
             ScreenSlot.BlightTabBar => IsPanelOpen(GamePanel.BlightStash) ? _bridge.GetPanelControlHandle(GamePanel.BlightStash) : nint.Zero,
             ScreenSlot.PassiveTreeHeader => IsPanelOpen(GamePanel.PassiveTree) ? _bridge.GetPanelControlHandle(GamePanel.PassiveTree) : nint.Zero,
             ScreenSlot.HudTopRight => _bridge.GetInGameUiHandle() is var hud && hud != nint.Zero ? hud : (IsPanelOpen(GamePanel.Hud) ? _bridge.GetPanelControlHandle(GamePanel.Hud) : nint.Zero),
-            ScreenSlot.CreateCharacterBar => _currentPreGameScreen == PreGameScreen.CreateCharacter ? _bridge.GetNativeUiRoot() : nint.Zero,
+            ScreenSlot.CreateCharacterBar => _bridge.GetNativeUiRoot(),
+            ScreenSlot.MercenaryEncounterActions => IsPanelOpen(GamePanel.MercenaryEncounter) ? _bridge.GetPanelControlHandle(GamePanel.MercenaryEncounter) : nint.Zero,
             _ => nint.Zero,
         };
     }
 
-    private void MountAttachment(ManagedSlotAttachment attachment, nint parentHandle, UiRect rect)
+    private void MountAttachment(ManagedSlotAttachment attachment, nint parentHandle, UiRect rect, UiRect parentRect = default)
     {
         IUiControl? parent = _ui.WrapControl(parentHandle);
         if (parent is null)
@@ -1037,7 +1167,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             win.SetSize(rect.Width, rect.Height);
         }
 
-        Place(win, attachment, rect);
+        Place(win, attachment, rect, parentRect);
 
         IButton? button = attachment.ButtonClickCallback is not null ? win.Find<IButton>("btn") : null;
         if (attachment.ButtonClickCallback is not null && button is not null)
@@ -1063,34 +1193,46 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.RaiseMounted(win);
     }
 
-    private void Place(IUiControl control, ManagedSlotAttachment attachment, UiRect rect)
+    private void Place(IUiControl control, ManagedSlotAttachment attachment, UiRect rect, UiRect parent)
     {
-        // shortcut: only the HUD slot is measured; the panel slots keep their old placement until checked in game.
-        // The offset is measured on mount and on minimap/panel toggles only; a window resize or UI-scale change keeps
-        // the old offset until the next zone change, because the host has no resize event.
-        // Raw AttachToControl attachments also use HudTopRight but keep the caller's x, y.
-        if (attachment.Slot == ScreenSlot.HudTopRight && !attachment.IsRawAttachment
-            && control is UiControlNode { NativeControlHandle: not 0 } node)
+        attachment.ParentRect = parent;
+        if (attachment.IsRawAttachment)
         {
+            control.SetPosition(rect.X, rect.Y);
+            return;
+        }
+
+        if (attachment.Slot == ScreenSlot.HudTopRight && parent.Width <= 0f)
+        {
+            // Some HUD roots report no size. Recover the live right edge from the frame's neutral position.
             control.SetPosition(0f, 0f);
-            _bridge.UpdateNativeUiLayout(node.NativeControlHandle);
-            if (_bridge.TryGetNativeUiRect(node.NativeControlHandle, out UiRect centred) && centred.Width > 0f)
+            control.UpdateLayout();
+            UiRect centred = control.Rect;
+            if (centred.Width > 0f)
             {
                 (float x, float y) = SlotFlowLayoutEngine.HudOffset(rect, centred);
                 control.SetPosition(x, y);
+                control.UpdateLayout();
                 attachment.MeasureFailed = false;
                 return;
             }
-
-            // Logged once per failure streak, not on every relayout.
-            if (!attachment.MeasureFailed)
+        }
+        else
+        {
+            // MoveTo measures the frame at offset zero after sizing. Both measured rects are in screen space.
+            float shift = attachment.Slot == ScreenSlot.HudTopRight ? parent.Width - SlotFlowLayoutEngine.HudLayoutWidth : 0f;
+            if (control.MoveTo(parent.X + rect.X + shift, parent.Y + rect.Y))
             {
-                attachment.MeasureFailed = true;
-                _log?.Invoke("WARN", "screens", $"Could not measure HUD attachment '{attachment.Id}'; placing it at ({rect.X}, {rect.Y}), which may be off-screen.");
+                attachment.MeasureFailed = false;
+                return;
             }
         }
 
-        control.SetPosition(rect.X, rect.Y);
+        if (!attachment.MeasureFailed)
+        {
+            attachment.MeasureFailed = true;
+            _log?.Invoke("WARN", "screens", $"Could not position {attachment.Slot} attachment '{attachment.Id}' at ({rect.X}, {rect.Y}).");
+        }
     }
 
     private static void UnmountAttachment(ManagedSlotAttachment attachment, bool destroyNative)
@@ -1264,20 +1406,25 @@ public sealed class ScreensService : IScreensService, IDisposable
         SyncSlotAttachments(managed.Slot, forceRelayout: sizeChanged);
     }
 
-    private void DetachSlot(ScreenSlot slot)
+    private void DetachCreateCharacterBar()
     {
         ManagedSlotAttachment[] items;
         lock (_gate)
         {
-            items = [.. _slotAttachments.Where(a => !a.IsRawAttachment && a.Slot == slot)];
+            items = [.. _slotAttachments.Where(a => a.Slot == ScreenSlot.CreateCharacterBar && a.IsAttached)];
         }
 
         foreach (ManagedSlotAttachment item in items)
         {
-            if (item.IsAttached)
+            // An overlay can cover a still-live frame. A full state transition can free the entire tree.
+            nint frame = _currentPreGameScreen == PreGameScreen.LeagueOverlay ? _bridge.GetCreateCharacterFrame() : nint.Zero;
+            if (frame == nint.Zero && _currentPreGameScreen == PreGameScreen.LeagueOverlay)
             {
-                UnmountAttachment(item, destroyNative: false);
+                frame = _bridge.GetNativeUiRoot();
             }
+            bool live = frame != nint.Zero && frame == item.MountedParentHandle && item.Control is not null &&
+                _bridge.GetNativeUiChildren(frame).Contains(item.Control.NativeHandle);
+            UnmountAttachment(item, destroyNative: live);
         }
     }
 
@@ -1346,8 +1493,20 @@ public sealed class ScreensService : IScreensService, IDisposable
     {
         lock (_gate)
         {
-            _leagueModes.Remove(registration);
+            if (!_leagueModes.Remove(registration))
+            {
+                return;
+            }
         }
+
+        foreach (MountedLeagueCard mount in _mountedLeagueCards)
+        {
+            if (mount.Injected.Exists(box => box.Mode == registration))
+            {
+                RemoveLeagueControls(mount, registration);
+            }
+        }
+        _mountedLeagueCards.RemoveAll(m => m.Injected.Count == 0);
     }
 
     private static List<GamePanel> EnumerateIndividualPanels(GamePanel mask)
@@ -1382,6 +1541,7 @@ public sealed class ScreensService : IScreensService, IDisposable
             GamePanel.ChatBox,
             GamePanel.MapReceptacle,
             GamePanel.DynamicCraftingBench,
+            GamePanel.MercenaryEncounter,
         ];
 
         List<GamePanel> list = [];
@@ -1436,13 +1596,12 @@ public sealed class ScreensService : IScreensService, IDisposable
         _leagueFillSub.Dispose();
         _hudMenu.Dispose();
 
+        ClearLeagueCardModes(cardsRebuilt: false);
         ManagedSlotAttachment[] attachments;
-        ManagedLeagueModeRegistration[] modes;
         lock (_gate)
         {
             attachments = [.. _slotAttachments];
             _slotAttachments.Clear();
-            modes = [.. _leagueModes];
             _leagueModes.Clear();
         }
 
@@ -1454,11 +1613,6 @@ public sealed class ScreensService : IScreensService, IDisposable
             }
 
             a.GeneratedOverlay?.Dispose();
-        }
-
-        foreach (ManagedLeagueModeRegistration m in modes)
-        {
-            m.ClearLiveBindings();
         }
     }
 }

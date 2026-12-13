@@ -1827,6 +1827,67 @@ nm_status_t Phase6Services::inv_get_info(uint32_t inv_id, nm_inventory_info_t* o
 #endif
 }
 
+// Inventory+0x188 is a map keyed by item ID, not by cell. Share the bounded in-order walk
+// between enumeration and use-mode lookup. A visitor can stop before reading unrelated items.
+template <typename Visitor>
+static void visit_inventory_slots(const void* inventory, size_t map_off, Visitor visit) {
+    void* head = nullptr;
+    uint64_t count = 0;
+    if (!read_mem_p6(inventory, map_off, head) || !head ||
+        !read_mem_p6(inventory, map_off + 0x08u, count) || count == 0 || count > 4096u) return;
+    void* cur = nullptr;
+    if (!read_mem_p6(head, 0x08u, cur)) return;
+    void* stack[64];
+    size_t top = 0;
+    for (uint64_t visited = 0; visited < count; ++visited) {
+        while (cur && cur != head) {
+            uint8_t is_nil = 1;
+            if (!read_mem_p6(cur, 0x19u, is_nil) || is_nil) break;
+            if (top == 64u) return;
+            stack[top++] = cur;
+            if (!read_mem_p6(cur, 0x00u, cur)) return;
+        }
+        if (top == 0) return;
+        void* node = stack[--top];
+        uint32_t id = 0;
+        void* slot = nullptr;
+        void* entity = nullptr;
+        if (read_mem_p6(node, 0x20u, id) && read_mem_p6(node, 0x28u, slot) &&
+            read_mem_p6(slot, 0x00u, entity) && entity) {
+            int32_t x = -1;
+            int32_t y = -1;
+            (void)read_mem_p6(slot, 0x08u, x);
+            (void)read_mem_p6(slot, 0x0Cu, y);
+            if (!visit(id, entity, x, y)) return;
+        }
+        if (!read_mem_p6(node, 0x10u, cur)) return;
+    }
+}
+
+void* Phase6Services::find_source_cell(const void* inventory, size_t map_offset, nm_item_snapshot_t& item) noexcept {
+    item.item_id = 0;
+    if (item.grid_x < 0 || item.grid_y < 0) return nullptr;
+    void* source = nullptr;
+    visit_inventory_slots(inventory, map_offset, [&](uint32_t id, void* entity, int32_t x, int32_t y) {
+        if (x != item.grid_x || y != item.grid_y || !ptr_readable_p6(entity, 0x10u)) return true;
+        source = entity;
+        item.item_id = id;
+        return false;
+    });
+    return source;
+}
+
+#if defined(_WIN32)
+void* Phase6Services::resolve_use_source_unguarded(nm_build_id_t bid, uint64_t base, void* instance_client, nm_item_snapshot_t& item) {
+    if (!item.inventory_id || item.grid_x < 0 || item.grid_y < 0) return nullptr;
+    SharedPtrRaw inventory{};
+    if (!lookup_inventory_p6(bid, base, instance_client, item.inventory_id, inventory)) return nullptr;
+    void* entity = find_source_cell(inventory.ptr, off_or_p6(bid, "items.inventory.slot_map", 0x188u), item);
+    release_shared_ptr_p6(inventory);
+    return entity;
+}
+#endif
+
 nm_status_t Phase6Services::inv_list_items(
     uint32_t            inv_id,
     nm_item_snapshot_t* out_buf,
@@ -1859,55 +1920,19 @@ nm_status_t Phase6Services::inv_list_items(
         }
 
         const size_t map_off = off_or_p6(c->bid, "items.inventory.slot_map", 0x188u);
-        void* head = nullptr;
-        uint64_t map_size = 0;
-        if (read_mem_p6(sp.ptr, map_off, head) && read_mem_p6(sp.ptr, map_off + 0x08u, map_size) &&
-            head && map_size > 0 && map_size <= 4096u) {
-            void* root = nullptr;
-            if (read_mem_p6(head, 0x08u, root) && root && root != head) {
-                // Iterative in-order RB-tree traversal (fixed stack -> SEH safe).
-                void* stack[64];
-                size_t top = 0;
-                void* cur = root;
-                size_t visited = 0;
-                while ((cur != nullptr && cur != head) || top > 0) {
-                    while (cur != nullptr && cur != head && top < 64u) {
-                        uint8_t is_nil = 1;
-                        if (!read_mem_p6(cur, 0x19u, is_nil) || is_nil != 0) break;
-                        stack[top++] = cur;
-                        void* left = nullptr;
-                        if (!read_mem_p6(cur, 0x00u, left)) break;
-                        cur = left;
-                    }
-                    if (top == 0 || ++visited > 4096u) break;
-                    void* node = stack[--top];
-                    uint32_t key_item_id = 0;
-                    void* slot = nullptr;
-                    if (read_mem_p6(node, 0x20u, key_item_id) && read_mem_p6(node, 0x28u, slot) && slot) {
-                        void* item_ent = nullptr;
-                        int32_t gx = -1;
-                        int32_t gy = -1;
-                        if (read_mem_p6(slot, 0x00u, item_ent) && item_ent) {
-                            (void)read_mem_p6(slot, 0x08u, gx);
-                            (void)read_mem_p6(slot, 0x0Cu, gy);
-                            if (c->count < c->cap) {
-                                nm_item_snapshot_t& dst = c->out_buf[c->count];
-                                std::memset(&dst, 0, sizeof(dst));
-                                dst.inventory_id = c->inv_id;
-                                dst.item_id = key_item_id;
-                                dst.grid_x = gx;
-                                dst.grid_y = gy;
-                                Phase1Services::populate_item_snapshot_unguarded(c->bid, c->base, item_ent, dst);
-                                ++c->count;
-                            }
-                            ++c->total;
-                        }
-                    }
-                    void* right = nullptr;
-                    cur = read_mem_p6(node, 0x10u, right) ? right : nullptr;
-                }
+        visit_inventory_slots(sp.ptr, map_off, [c](uint32_t id, void* entity, int32_t x, int32_t y) {
+            if (c->count < c->cap) {
+                nm_item_snapshot_t& dst = c->out_buf[c->count++];
+                dst = {};
+                dst.inventory_id = c->inv_id;
+                dst.item_id = id;
+                dst.grid_x = x;
+                dst.grid_y = y;
+                Phase1Services::populate_item_snapshot_unguarded(c->bid, c->base, entity, dst);
             }
-        }
+            ++c->total;
+            return true;
+        });
         release_shared_ptr_p6(sp);
         return 0;
     };

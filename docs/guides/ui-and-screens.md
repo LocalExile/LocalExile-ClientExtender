@@ -307,7 +307,7 @@ context.Game.Ui.SetCompactSocketsEnabled(true);
 
 ## 4. Stock Screens & Conflict-Free `ScreenSlot`s (`IScreensService`)
 
-Multiple mods can attach buttons, panels, and toggles to the same stock PoE screen without overlapping coordinates by using the **9 managed auto-flow `ScreenSlot`s** on `context.Game.Screens`:
+Multiple mods can attach buttons, panels, and toggles to the same stock PoE screen without overlapping coordinates by using the **10 managed auto-flow `ScreenSlot`s** on `context.Game.Screens`:
 
 | `ScreenSlot` | Target Stock Screen / Anchor | Behavior |
 |---|---|---|
@@ -320,6 +320,11 @@ Multiple mods can attach buttons, panels, and toggles to the same stock PoE scre
 | `HudTopRight` | Top-right HUD overlay anchor | Auto-shifts left when right side panel or minimap is visible, placed via centre-offset `SlotFlowLayoutEngine.HudOffset` (`1.6.0`, `PR #15`) so 16:9 HUD widgets stay on-screen; also anchors `IToastService` |
 | `LeagueCardModes` | Mode checkbox `StackLayout` inside each `0xdc35` `LeagueCard` on `LeagueOverlay` | Auto-reinjected on every `LeagueOverlay::Fill`, equalizing widths with HC/SSF/Ruthless inside the `500×905` card budget |
 | `CreateCharacterBar` | Bottom bar on `CreateCharacterState` | Visible when `LeagueOverlay` is closed or skipped |
+| `MercenaryEncounterActions` | Lower edge of `EncounterMercenaryLoadout` | Visible while `GamePanel.MercenaryEncounter` is open. The hired mercenary loadout is a separate panel. |
+
+Panel slots use the parent's top-left corner in virtual UI units and follow changes to its rectangle. Use `ISlotAttachment.ComputedRect` for the panel-local layout and `Control.Rect` for the live screen rectangle. Raw `AttachToControl` coordinates remain native layout offsets.
+
+`ActiveStashTab.Mode` distinguishes personal, guild and trade (merchant) tabs. `Flags` holds the raw byte, including the remove-only bit exposed by `IsRemoveOnly`. These flags and the encounter slot need the updated native shim.
 
 ### Attaching Slot Buttons & Observing Panel / Stash Tab State
 
@@ -356,7 +361,7 @@ context.Game.Screens.ActiveStashTabChanged += ev =>
 };
 ```
 
-> **Lifecycle Safety:** `ScreensService.SyncInGameUiHandle()` runs ahead of `PreGameScreenChanged`, `SyncSlotAttachments`, `AttachToControl`, and `Tick()` so pre-`Tick()` callbacks (e.g., `ItemFilterLoaded`) never double-mount onto a live `InGameUI` or double-free stale controls across zone transitions (`InGameState::Leave` / `CreateCharacterState::Leave`, `destroyNative: false`), while same-zone panel closes or parent switches destroy old native controls cleanly (`destroyNative: true`). For raw custom parenting outside the 9 slots, `AttachToControl` provides a managed escape hatch.
+> **Lifecycle Safety:** `ScreensService.SyncInGameUiHandle()` runs ahead of `PreGameScreenChanged`, `SyncSlotAttachments`, `AttachToControl`, and `Tick()` so pre-`Tick()` callbacks (e.g., `ItemFilterLoaded`) never double-mount onto a live `InGameUI` or double-free stale controls across zone transitions (`InGameState::Leave` / `CreateCharacterState::Leave`, `destroyNative: false`), while same-zone panel closes or parent switches destroy old native controls cleanly (`destroyNative: true`). For raw custom parenting outside the managed slots, `AttachToControl` provides a managed escape hatch.
 
 ### Adding a Row to the HUD Menu (`RegisterHudMenuEntry`)
 

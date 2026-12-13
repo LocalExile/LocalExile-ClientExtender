@@ -335,6 +335,14 @@ public interface INativeBridge : IDisposable
     /// <summary>Returns the preferred native parent control handle for a managed <see cref="ScreenSlot"/> (or <see cref="nint.Zero"/> if inactive).</summary>
     nint GetSlotParentHandle(ScreenSlot slot) => nint.Zero;
 
+    /// <summary>Character creation parent, including while its league overlay covers it.</summary>
+    nint GetCreateCharacterFrame() => GetSlotParentHandle(ScreenSlot.CreateCharacterBar);
+
+    /// <summary>Checks a previously filled card against the current overlay before mutating its stack.</summary>
+    bool IsLeagueCardLive(nint overlay, LeagueCardInfo card) =>
+        GetPreGameScreen() is PreGameScreen.LeagueOverlay or PreGameScreen.CreateCharacter
+        && GetNativeUiChildren(card.CardHandle).Contains(card.ModeStackHandle);
+
     /// <summary>Returns metadata for the currently selected stash tab, or <c>null</c>.</summary>
     StashTabInfo? GetActiveStashTab() => null;
 
@@ -2835,6 +2843,13 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private bool _screensSnapshotRead;
     private bool _screensSnapshotOk;
     private NmScreensState _screensSnapshot;
+    private NmScreensExtra _screensExtra;
+    private static readonly delegate* unmanaged[Cdecl]<NmScreensState*, NmScreensExtra*, NmStatus> s_screensGetStateEx =
+        (delegate* unmanaged[Cdecl]<NmScreensState*, NmScreensExtra*, NmStatus>)ResolveClientHostExport("nm_screens_get_state_ex");
+
+    // Optional export keeps the ABI table and the original snapshot size compatible with older hosts and shims.
+    internal delegate* unmanaged[Cdecl]<NmScreensState*, NmScreensExtra*, NmStatus> ScreensGetStateExExport { get; set; } = s_screensGetStateEx;
+
     private ScreensSnapshotScope? _screensSnapshotScope;
 
     /// <inheritdoc/>
@@ -2859,30 +2874,29 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
     }
 
-    private bool TryGetNativeScreensState(out NmScreensState state)
+    private bool TryGetNativeScreensState(out NmScreensState state) => TryGetNativeScreensState(out state, out _);
+
+    private bool TryGetNativeScreensState(out NmScreensState state, out NmScreensExtra extra)
     {
         if (_screensSnapshotActive && _screensSnapshotRead)
         {
             state = _screensSnapshot;
+            extra = _screensExtra;
             return _screensSnapshotOk;
         }
 
-        state = default;
-        bool ok = false;
-        if (_table->ScreensGetState is not null)
-        {
-            NmScreensState local = default;
-            local.StructSize = (uint)sizeof(NmScreensState);
-            if (_table->ScreensGetState(&local) == NmStatus.Ok)
-            {
-                state = local;
-                ok = true;
-            }
-        }
+        NmScreensState local = new() { StructSize = (uint)sizeof(NmScreensState) };
+        NmScreensExtra additional = new() { StructSize = (uint)sizeof(NmScreensExtra) };
+        bool ok = ScreensGetStateExExport is not null
+            ? ScreensGetStateExExport(&local, &additional) == NmStatus.Ok
+            : _table->ScreensGetState is not null && _table->ScreensGetState(&local) == NmStatus.Ok;
+        state = ok ? local : default;
+        extra = ok ? additional : default;
 
         if (_screensSnapshotActive)
         {
             _screensSnapshot = state;
+            _screensExtra = extra;
             _screensSnapshotOk = ok;
             _screensSnapshotRead = true;
         }
@@ -2975,13 +2989,14 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         if (flags.HasFlag(NmPanelFlags.LeftSide)) result |= GamePanel.LeftSide;
         if (flags.HasFlag(NmPanelFlags.RightSide)) result |= GamePanel.RightSide;
         if (flags.HasFlag(NmPanelFlags.EscapeMenu)) result |= GamePanel.EscapeMenu;
+        if (flags.HasFlag(NmPanelFlags.MercenaryEncounter)) result |= GamePanel.MercenaryEncounter;
         return result;
     }
 
     /// <inheritdoc/>
     public nint GetPanelControlHandle(GamePanel panel)
     {
-        if (TryGetNativeScreensState(out NmScreensState state))
+        if (TryGetNativeScreensState(out NmScreensState state, out NmScreensExtra extra))
         {
             nint direct = panel switch
             {
@@ -2992,6 +3007,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 GamePanel.BlightStash => (nint)state.BlightStashPage,
                 GamePanel.PassiveTree => (nint)state.PassivePanel,
                 GamePanel.Vendor => (nint)state.VendorPanel,
+                GamePanel.MercenaryEncounter => (nint)extra.MercenaryEncounter,
                 _ => nint.Zero,
             };
             if (direct != nint.Zero)
@@ -3057,7 +3073,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public nint GetSlotParentHandle(ScreenSlot slot)
     {
-        if (!TryGetNativeScreensState(out NmScreensState state))
+        if (!TryGetNativeScreensState(out NmScreensState state, out NmScreensExtra extra))
         {
             return nint.Zero;
         }
@@ -3078,6 +3094,8 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 ? (state.PassiveTitleBar is not null ? (nint)state.PassiveTitleBar : (nint)state.PassivePanel)
                 : nint.Zero,
             ScreenSlot.HudTopRight => (nint)state.HudRoot,
+            ScreenSlot.MercenaryEncounterActions => flags.HasFlag(NmPanelFlags.MercenaryEncounter)
+                ? (nint)extra.MercenaryEncounter : nint.Zero,
             ScreenSlot.CreateCharacterBar => (NmPreGameScreen)state.Screen == NmPreGameScreen.CreateCharacter
                 ? (nint)state.CreateCharFrame
                 : nint.Zero,
@@ -3086,9 +3104,19 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public nint GetCreateCharacterFrame() =>
+        TryGetNativeScreensState(out NmScreensState state) ? (nint)state.CreateCharFrame : nint.Zero;
+
+    /// <inheritdoc/>
+    public bool IsLeagueCardLive(nint overlay, LeagueCardInfo card) =>
+        TryGetNativeScreensState(out NmScreensState state) && (nint)state.LeagueOverlay == overlay &&
+        state.LeagueCardsFlow is not null && GetNativeUiChildren((nint)state.LeagueCardsFlow).Contains(card.CardHandle) &&
+        GetNativeUiChildren(card.CardHandle).Contains(card.ModeStackHandle);
+
+    /// <inheritdoc/>
     public StashTabInfo? GetActiveStashTab()
     {
-        if (!TryGetNativeScreensState(out NmScreensState state) || state.ActiveStashTabIndex < 0)
+        if (!TryGetNativeScreensState(out NmScreensState state, out NmScreensExtra extra) || state.ActiveStashTabIndex < 0)
         {
             return null;
         }
@@ -3097,13 +3125,19 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             ? (StashTabType)(int)state.ActiveStashTabType
             : StashTabType.Unknown;
         int? mapTier = type == StashTabType.Map && state.ActiveMapTier >= 0 ? state.ActiveMapTier : null;
+        StashMode mode = (StashMode)state.StashMode;
         return new StashTabInfo(
             Index: state.ActiveStashTabIndex,
             Id: state.ActiveStashTabId,
             Type: type,
             Name: state.GetActiveStashTabName(),
             MapTier: mapTier,
-            IsGuild: state.StashMode == 1u);
+            IsGuild: mode == StashMode.Guild,
+            IsRemoveOnly: (extra.ActiveStashTabFlags & 0x08u) != 0)
+        {
+            Flags = extra.ActiveStashTabFlags,
+            Mode = mode,
+        };
     }
 
     /// <inheritdoc/>

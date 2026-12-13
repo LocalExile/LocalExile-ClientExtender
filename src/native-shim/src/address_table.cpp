@@ -1617,7 +1617,7 @@ constexpr std::array<EmbeddedSymbol, 528> kSymbols3293c328126 = {{
     {"items.config_store_set_string",      "items",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x192a340ull,  "488bc448895808488968104889701848"},
 }};
 
-constexpr std::array<EmbeddedOffset, 554> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 555> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -1718,6 +1718,7 @@ constexpr std::array<EmbeddedOffset, 554> kOffsets3293d = {{
     {"ui.ingame_ui.vendor_buy",            0x7b8u},
     {"ui.ingame_ui.player_trade",          0x7c0u},
     {"ui.ingame_ui.vendor_sell",           0x7c8u},
+    {"ui.ingame_ui.mercenary_encounter",   0xa10u},
     {"ui.console_hud.cursor",              0x7e8u},
     {"ui.inventory_panel.inventory_tab_container", 0x518u},
     {"ui.inventory_panel.cosmetics_tab_container", 0x520u},
@@ -2174,7 +2175,7 @@ constexpr std::array<EmbeddedOffset, 554> kOffsets3293d = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 554> kOffsets3293c327984 = {{
+constexpr std::array<EmbeddedOffset, 555> kOffsets3293c327984 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2275,6 +2276,7 @@ constexpr std::array<EmbeddedOffset, 554> kOffsets3293c327984 = {{
     {"ui.ingame_ui.vendor_buy",            0x7b8u},
     {"ui.ingame_ui.player_trade",          0x7c0u},
     {"ui.ingame_ui.vendor_sell",           0x7c8u},
+    {"ui.ingame_ui.mercenary_encounter",   0xa10u},
     {"ui.console_hud.cursor",              0x7e8u},
     {"ui.inventory_panel.inventory_tab_container", 0x518u},
     {"ui.inventory_panel.cosmetics_tab_container", 0x520u},
@@ -2731,7 +2733,7 @@ constexpr std::array<EmbeddedOffset, 554> kOffsets3293c327984 = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 554> kOffsets3293c328126 = {{
+constexpr std::array<EmbeddedOffset, 555> kOffsets3293c328126 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2832,6 +2834,7 @@ constexpr std::array<EmbeddedOffset, 554> kOffsets3293c328126 = {{
     {"ui.ingame_ui.vendor_buy",            0x7b8u},
     {"ui.ingame_ui.player_trade",          0x7c0u},
     {"ui.ingame_ui.vendor_sell",           0x7c8u},
+    {"ui.ingame_ui.mercenary_encounter",   0xa10u},
     {"ui.console_hud.cursor",              0x7e8u},
     {"ui.inventory_panel.inventory_tab_container", 0x518u},
     {"ui.inventory_panel.cosmetics_tab_container", 0x520u},

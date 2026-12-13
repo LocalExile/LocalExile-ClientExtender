@@ -75,7 +75,7 @@ Since LECE **`1.4.0`** (PR #7), every keybind registered through `context.Game.I
 
 - **`HoveredControl`** (`IUiControl?`): Currently hovered native UI control.
 - **`HoveredItem`** (`HoveredItemInfo?`): Live snapshot containing native entity/control handles, server `InventoryId` & `ItemId`, grid coordinates `(GridX, GridY)` and dimensions `(Width, Height)`, `MetadataPath`, `BaseName`, `StackSize`, `MaxStackSize`, `Rarity`, `IsIdentified`, `IsCorrupted`, `ItemLevel`, and `ItemClass`.
-- **`CursorItem`** (`CursorItemInfo?`): Live cursor state (`CursorMode.Empty`, `HoldingItem`, `UsingItem`), source inventory/grid, and `ShiftKeep`.
+- **`CursorItem`** (`CursorItemInfo?`): Live cursor state (`CursorMode.Empty`, `HoldingItem`, `UsingItem`), source inventory/grid, and `ShiftKeep`. In use mode, `ItemId` identifies the item in the source cell and is zero if that cell cannot be resolved.
 - **On-demand refresh & reactive events:** Call `RefreshHoveredItem()` / `RefreshCursorItem()` right inside a click/keybind callback for zero-latency reads, or subscribe to `HoverChanged`.
 
 ```csharp

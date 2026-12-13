@@ -91,6 +91,7 @@ EXPORTS
     nm_ui_layout_update
     nm_ui_set_anchor
     nm_screens_get_state
+    nm_screens_get_state_ex
     nm_screens_set_callback
     nm_input_set_callback
     nm_input_is_text_focused

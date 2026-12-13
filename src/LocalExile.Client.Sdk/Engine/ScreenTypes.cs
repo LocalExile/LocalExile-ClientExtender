@@ -116,6 +116,9 @@ public enum GamePanel
 
     /// <summary>Dynamic / league crafting bench panel (<c>InGameUI+0xa88</c>) (SDK 1.6.0+).</summary>
     DynamicCraftingBench = 1 << 27,
+
+    /// <summary>Encounter mercenary loadout (<c>InGameUI+0xa10</c>), separate from the hired mercenary loadout.</summary>
+    MercenaryEncounter = 1 << 28,
 }
 
 /// <summary>
@@ -242,6 +245,9 @@ public enum ScreenSlot
 
     /// <summary>Bottom bar on <c>CreateCharacterState</c> for character creation toggles/badges when <c>LeagueOverlay</c> is closed or skipped.</summary>
     CreateCharacterBar = 8,
+
+    /// <summary>Action buttons along the lower edge of the open <see cref="GamePanel.MercenaryEncounter"/>.</summary>
+    MercenaryEncounterActions = 9,
 }
 
 /// <summary>
@@ -337,7 +343,7 @@ public interface ISlotAttachment : IDisposable
     /// <summary>The mounted managed/native control handle, or <c>null</c> while its target screen is not active.</summary>
     IUiControl? Control { get; }
 
-    /// <summary>The computed layout rectangle assigned by the slot auto-flow engine.</summary>
+    /// <summary>The layout rectangle in parent-local units for panel slots, or on the reference HUD for HUD slots.</summary>
     UiRect ComputedRect { get; }
 
     /// <summary>Raised on the game thread whenever this attachment is mounted (or re-mounted after a zone change) (SDK 1.6.0+).</summary>

@@ -129,7 +129,7 @@ public sealed record CursorItemInfo(CursorMode Mode, nint EntityHandle, uint Ite
 |---|---|
 | `CursorMode Mode` | Active cursor mode (`HoldingItem` or `UsingItem`). |
 | `nint EntityHandle` | Native `ItemEntity*` pointer (may be `Zero` if unavailable). |
-| `uint ItemId` | Item identifier in the cursor or source inventory. |
+| `uint ItemId` | Inventory-local item identifier. In use mode this comes from the source cell, or is zero if the source cannot be read. |
 | `uint SourceInventoryId` | Source inventory identifier for held or currency-use items. |
 | `int SourceGridX` | Source X grid cell when in `UsingItem` mode. |
 | `int SourceGridY` | Source Y grid cell when in `UsingItem` mode. |

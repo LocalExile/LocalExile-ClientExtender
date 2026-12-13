@@ -44,7 +44,7 @@ public:
     nm_status_t ui_set_anchor(void* control, uint32_t x_anchor, float x_offset, uint32_t y_anchor, float y_offset) const;
 
     // Screens & Tabs (0.3.0)
-    nm_status_t screens_get_state(nm_screens_state_t* out_state) const;
+    nm_status_t screens_get_state(nm_screens_state_t* out_state, nm_screens_extra_t* extra = nullptr) const;
     nm_status_t screens_set_callback(nm_screen_event_callback_t cb, void* user_data);
 
     // Input interception & text focus (0.3.0)

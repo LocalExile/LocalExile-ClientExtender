@@ -80,7 +80,7 @@ public sealed record HoveredItemInfo(
 /// </summary>
 /// <param name="Mode">Active cursor mode (<see cref="CursorMode.HoldingItem"/> or <see cref="CursorMode.UsingItem"/>).</param>
 /// <param name="EntityHandle">Native <c>ItemEntity*</c> pointer (may be <see cref="nint.Zero"/> if unavailable).</param>
-/// <param name="ItemId">Item identifier in the cursor or source inventory.</param>
+/// <param name="ItemId">Inventory-local item identifier. In use mode this comes from the source cell, or is zero if the source cannot be read.</param>
 /// <param name="SourceInventoryId">Source inventory identifier for held or currency-use items.</param>
 /// <param name="SourceGridX">Source X grid cell when in <see cref="CursorMode.UsingItem"/> mode.</param>
 /// <param name="SourceGridY">Source Y grid cell when in <see cref="CursorMode.UsingItem"/> mode.</param>

@@ -125,7 +125,7 @@ public sealed class ToastOnScreenTests
     }
 
     [Fact]
-    public void Raw_attachments_and_panel_slots_keep_their_xy_while_the_hud_slot_gets_the_offset()
+    public void Raw_attachments_keep_their_xy_while_panel_and_hud_slots_are_measured()
     {
         using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
         using var host = new ClientHostRuntime(bridge);
@@ -145,6 +145,7 @@ public sealed class ToastOnScreenTests
         var rawNode = (UiControlNode)raw.Control!;
         Assert.Equal("15, 25", rawNode.GetProperty("location"));
         Assert.Equal(0, bridge.GetSimulatedNativeUiControlByHandle(rawNode.NativeControlHandle)!.LayoutUpdateCount);
+        Assert.True(bridge.GetSimulatedNativeUiControlByHandle(panel.Control!.NativeHandle)!.LayoutUpdateCount > 0);
         Assert.Equal(
             $"{panel.ComputedRect.X:0.###}, {panel.ComputedRect.Y:0.###}",
             ((UiControlNode)panel.Control!).GetProperty("location"));

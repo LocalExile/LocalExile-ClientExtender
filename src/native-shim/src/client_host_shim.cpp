@@ -1289,6 +1289,12 @@ NM_API nm_status_t NM_CALL nm_screens_get_state(nm_screens_state_t* out_state) {
     return state().phase1.screens_get_state(out_state);
 }
 
+NM_API nm_status_t NM_CALL nm_screens_get_state_ex(nm_screens_state_t* out_state, nm_screens_extra_t* extra) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!extra) return NM_ERR_INVALID_ARG;
+    return state().phase1.screens_get_state(out_state, extra);
+}
+
 NM_API nm_status_t NM_CALL nm_screens_set_callback(nm_screen_event_callback_t cb, void* user_data) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase1.screens_set_callback(cb, user_data);

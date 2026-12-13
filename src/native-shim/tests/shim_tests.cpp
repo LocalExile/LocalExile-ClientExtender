@@ -84,6 +84,10 @@ int test_abi_table_and_build_recognition() {
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
     CHECK(sizeof(nm_abi_table_t) == 1800u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
+    CHECK(sizeof(nm_screens_extra_t) == 16u);
+    CHECK(offsetof(nm_screens_extra_t, active_stash_tab_flags) == 4u);
+    CHECK(offsetof(nm_screens_extra_t, mercenary_encounter) == 8u);
+    CHECK(NM_PANEL_MERCENARY_ENCOUNTER == (1u << 18));
     CHECK(sizeof(nm_input_event_t) == 40u);
     CHECK(sizeof(nm_item_snapshot_t) == 448u);
     CHECK(sizeof(nm_hover_state_t) == 952u);
@@ -2475,6 +2479,17 @@ int test_phase1_input_screens_hover_and_pregame_callbacks() {
     CHECK(nm_screens_get_state(&sstate) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(sstate.struct_size == sizeof(nm_screens_state_t));
     CHECK(sstate.screen == NM_SCREEN_UNKNOWN && sstate.active_stash_tab_index == -1 && sstate.stash_mode == 0xFFFFFFFFu);
+    nm_screens_extra_t extra{0u, 0xffu, fake_overlay};
+    CHECK(nm_screens_get_state_ex(nullptr, &extra) == NM_ERR_INVALID_ARG);
+    CHECK(nm_screens_get_state_ex(&sstate, nullptr) == NM_ERR_INVALID_ARG);
+    CHECK(nm_screens_get_state_ex(&sstate, &extra) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(extra.struct_size == sizeof(extra) && !extra.mercenary_encounter && !extra.active_stash_tab_flags);
+    for (const auto build : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126, NM_BUILD_3_29_3D_328228}) {
+        const auto* panel = nativemods::find_offset(build, "ui.ingame_ui.mercenary_encounter");
+        const auto* flags = nativemods::find_offset(build, "ui.stash_tab_info.flags");
+        CHECK(panel && panel->offset == 0xa10u);
+        CHECK(flags && flags->offset == 0x3du);
+    }
 
     nm_hover_state_t hstate{};
     CHECK(nm_hover_get_state(nullptr) == NM_ERR_INVALID_ARG);
@@ -5327,7 +5342,7 @@ int test_phase5_prologues_and_address_table() {
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 554u);
+    CHECK(off_count == 555u);
 
     // Verify all 16 new Phase 5 offsets resolve to exact verified values.
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.stack.size")->offset == 0x18u);
@@ -5935,8 +5950,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
     {
         uint32_t off_count_3d = 0u, off_count_3c = 0u;
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 554u);
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 554u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 555u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 555u);
         struct ExpectedOff {
             const char* name;
             size_t      offset;
@@ -6696,6 +6711,44 @@ int test_abi_090_stage1_services() {
         CHECK(Phase6Services::classify_vtable_rva(NM_BUILD_3_29_3D_328228, 0ull) == NM_UI_CTRL_UNKNOWN);
     }
 
+    // A use-mode cursor points at a source cell. The map key is its item ID, even without a cursor view.
+    {
+        struct Slot { void* entity; int32_t x, y; };
+        struct Node {
+            Node* left;
+            Node* parent;
+            Node* right;
+            uint8_t color, nil;
+            uint8_t padding[6];
+            uint32_t id;
+            Slot* slot;
+        };
+        static_assert(offsetof(Node, id) == 0x20 && offsetof(Node, slot) == 0x28);
+        uint8_t entities[2][16]{};
+        Slot slots[] = {{entities[0], 1, 2}, {entities[1], 3, 4}};
+        Node head{};
+        Node root{&head, &head, &head, 0, 0, {}, 11u, &slots[0]};
+        Node right{&head, &root, &head, 0, 0, {}, 42u, &slots[1]};
+        head.parent = &root;
+        root.right = &right;
+        struct Inventory { Node* sentinel; uint64_t size; } inv{&head, 2u};
+
+        nm_item_snapshot_t item{};
+        item.inventory_id = 7u;
+        item.grid_x = 3;
+        item.grid_y = 4;
+        CHECK(Phase6Services::find_source_cell(&inv, 0u, item) == entities[1]);
+        CHECK(item.item_id == 42u && item.inventory_id == 7u && item.grid_x == 3 && item.grid_y == 4);
+        item.grid_y = 2;
+        CHECK(!Phase6Services::find_source_cell(&inv, 0u, item) && item.item_id == 0u);
+        item.grid_x = 1;
+        CHECK(Phase6Services::find_source_cell(&inv, 0u, item) == entities[0] && item.item_id == 11u);
+        slots[0].entity = nullptr;
+        CHECK(!Phase6Services::find_source_cell(&inv, 0u, item) && item.item_id == 0u);
+        inv.size = 4097u;
+        CHECK(!Phase6Services::find_source_cell(&inv, 0u, item));
+    }
+
     // 6. StashTabInfo parser (0x68-byte records: UTF-16LE name +0x08, tab_id +0x28, colour +0x2c, stash_type +0x34, parent_folder_index +0x3a, flags +0x3d)
     {
         struct alignas(8) RawTabRec {
@@ -6722,6 +6775,7 @@ int test_abi_090_stage1_services() {
         };
         init_rec(recs[0], "Curr", 101u, 0x00FFAA22u, 3u, 0xFFFFu, 0x08u);
         init_rec(recs[1], "Maps", 102u, 0x003388CCu, 5u, 0x0000u, 0x20u);
+        recs[0].bytes[0x3e] = 0xffu; // flags is one byte, even though the ABI field is uint32_t
 
         nm_stash_tab_info_t out[2] = {};
         uint32_t cnt = 0, total = 0;
@@ -6733,6 +6787,13 @@ int test_abi_090_stage1_services() {
         CHECK(std::strcmp(out[0].name, "Curr") == 0);
         CHECK(out[0].tab_index == 0u && out[0].tab_id == 101u && out[0].stash_type == 3u && out[0].colour == 0x00FFAA22u);
         CHECK(out[0].flags == 0x08u && out[0].parent_folder_index == -1);
+
+        CHECK(Phase6Services::parse_stash_tab_info_buffer(
+                  reinterpret_cast<const uint8_t*>(recs),
+                  reinterpret_cast<const uint8_t*>(recs + 2),
+                  2u /* merchant */, out, 2u, &cnt, &total) == NM_OK);
+        CHECK(out[0].stash_mode == 2u && out[0].flags == 0x08u);
+        CHECK(out[1].stash_mode == 2u && out[1].flags == 0x20u);
 
         CHECK(Phase6Services::parse_stash_tab_info_buffer(
                   reinterpret_cast<const uint8_t*>(recs),
