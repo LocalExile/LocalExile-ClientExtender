@@ -307,7 +307,7 @@ context.Game.Ui.SetCompactSocketsEnabled(true);
 
 ## 4. Stock Screens & Conflict-Free `ScreenSlot`s (`IScreensService`)
 
-Multiple mods can attach buttons, panels, and toggles to the same stock PoE screen without overlapping coordinates by using the **10 managed auto-flow `ScreenSlot`s** on `context.Game.Screens`:
+Multiple mods can attach buttons, icon buttons, panels, and toggles to the same stock PoE screen without overlapping coordinates by using the **20 managed auto-flow `ScreenSlot`s** on `context.Game.Screens`:
 
 | `ScreenSlot` | Target Stock Screen / Anchor | Behavior |
 |---|---|---|
@@ -317,12 +317,24 @@ Multiple mods can attach buttons, panels, and toggles to the same stock PoE scre
 | `MapTabBar` | Active `MapStashPage` toolbar | Visible when a Map stash tab is selected |
 | `BlightTabBar` | Active `BlightStashPage` toolbar | Visible when a Blight stash tab is selected |
 | `PassiveTreeHeader` | `PassiveShellPC` header toolbar | Visible while passive tree is open |
-| `HudTopRight` | Top-right HUD overlay anchor | Auto-shifts left when right side panel or minimap is visible, placed via centre-offset `SlotFlowLayoutEngine.HudOffset` (`1.6.0`, `PR #15`) so 16:9 HUD widgets stay on-screen; also anchors `IToastService` |
+| `AtlasTreeHeader` | `AtlasPassiveTree` header toolbar | Visible while the Atlas passive tree is open |
+| `HudTopRight` | Top-right HUD overlay anchor | Auto-shifts left when right side panel, minimap, or `HudIconBar` is visible, placed via centre-offset `SlotFlowLayoutEngine.HudOffset` (`1.6.0`, `PR #15`) so 16:9 HUD widgets stay on-screen; also anchors `IToastService` |
+| `HudIconBar` | Shared top-right HUD icon bar beside the minimap | Multi-mod auto-flow icon strip (5 icons/row right-aligned left of minimap, wrapping to row 2, reflowing to 2 columns left of Inventory + shifted minimap, auto-hiding on competing panels or `SuppressHudIconBar`, and automatically pushing `HudTopRight` toasts left) |
+| `StashExteriorRail` | Shared vertical exterior icon rail outside `Stash` right edge | Multi-mod stacked rail with shared framed backdrop; detects expanded stash tab drawers, updates `TryGetPanelExteriorBounds(GamePanel.Stash, ...)`, and reflows with zero gaps when items toggle `Visible` |
+| `InventoryExteriorRail` | Shared vertical exterior rail outside `Inventory` left edge | Visible when Inventory is open (auto-hides on Cosmetics tab) |
+| `CosmeticsExteriorRail` | Shared vertical exterior rail outside `Cosmetics` (`K`) left edge | Visible when Inventory is on the Cosmetics tab |
+| `CharacterSheetExteriorRail` | Shared vertical exterior rail outside `CharacterSheet` (`C`) right edge | Visible while Character Sheet is open |
+| `VendorExteriorRail` | Shared vertical exterior rail outside `Vendor` / `VendorBuy` / `VendorSell` right edge | Visible while an NPC vendor window is open |
+| `MapDeviceExteriorRail` | Shared vertical exterior rail outside `MapDevice` / `MapReceptacle` right edge | Visible while the Map Device is open |
+| `CraftingBenchExteriorRail` | Shared vertical exterior rail outside `CraftingBench` / `DynamicCraftingBench` right edge | Visible while the Crafting Bench is open |
+| `LeftPanelExteriorRail` | Shared vertical exterior rail outside generic `LeftSide` panels | Covers World Map (`U`), Social, Challenges, and other left-side panels; automatically yields when a dedicated left-panel rail owns that panel |
 | `LeagueCardModes` | Mode checkbox `StackLayout` inside each `0xdc35` `LeagueCard` on `LeagueOverlay` | Auto-reinjected on every `LeagueOverlay::Fill`, equalizing widths with HC/SSF/Ruthless inside the `500×905` card budget |
 | `CreateCharacterBar` | Bottom bar on `CreateCharacterState` | Visible when `LeagueOverlay` is closed or skipped |
 | `MercenaryEncounterActions` | Lower edge of `EncounterMercenaryLoadout` | Visible while `GamePanel.MercenaryEncounter` is open. The hired mercenary loadout is a separate panel. |
 
 Panel slots use the parent's top-left corner in virtual UI units and follow changes to its rectangle. Use `ISlotAttachment.ComputedRect` for the panel-local layout and `Control.Rect` for the live screen rectangle. Raw `AttachToControl` coordinates remain native layout offsets.
+
+For `HudIconBar` and the `*ExteriorRail` slots, prefer `RegisterSlotIconButton(...)` to register uniform painterly icon buttons (with dynamic hover tooltips and per-item `ISlotAttachment.Visible` toggling for contextual actions). Use `SuppressHudIconBar(reason)` while a custom full-screen or wide mod window is open, `TryGetSlotBounds(slot, out rect)` to inspect any occupied slot's live screen rectangle, and `TryGetPanelExteriorBounds(GamePanel.Stash, out rect)` to center dialogs cleanly against the live Stash right edge (including expanded tab drawers).
 
 `ActiveStashTab.Mode` distinguishes personal, guild and trade (merchant) tabs. `Flags` holds the raw byte, including the remove-only bit exposed by `IsRemoveOnly`. These flags and the encounter slot need the updated native shim.
 

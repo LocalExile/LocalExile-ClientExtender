@@ -3640,6 +3640,49 @@ internal sealed class ScopedGameServices : IGameServices
             return attachment;
         }
 
+        public ISlotAttachment RegisterSlotIconButton(
+            ScreenSlot slot,
+            string id,
+            string normalSprite,
+            Action onClick,
+            string? hoverSprite = null,
+            string? pressedSprite = null,
+            SlotAttachmentOptions? options = null,
+            Func<TooltipContent?>? tooltip = null)
+        {
+            ArgumentNullException.ThrowIfNull(onClick);
+            Func<TooltipContent?>? wrappedTip = tooltip is null
+                ? null
+                : () =>
+                {
+                    TooltipContent? result = null;
+                    loader.ExecuteFaultIsolated(modId, () => result = tooltip());
+                    return result;
+                };
+            ISlotAttachment attachment = inner.RegisterSlotIconButton(
+                slot,
+                id,
+                normalSprite,
+                () => loader.ExecuteFaultIsolated(modId, onClick),
+                hoverSprite,
+                pressedSprite,
+                options,
+                wrappedTip);
+            track(attachment);
+            return attachment;
+        }
+
+        public IDisposable SuppressHudIconBar(string reason)
+        {
+            IDisposable token = inner.SuppressHudIconBar(string.IsNullOrWhiteSpace(reason) ? modId : $"{modId}:{reason.Trim()}");
+            track(token);
+            return token;
+        }
+
+        public bool TryGetSlotBounds(ScreenSlot slot, out UiRect bounds) => inner.TryGetSlotBounds(slot, out bounds);
+
+        public bool TryGetPanelExteriorBounds(GamePanel panel, out UiRect bounds) => inner.TryGetPanelExteriorBounds(panel, out bounds);
+
         public IHudMenuEntry RegisterHudMenuEntry(string id, string label, string sprite, Action onClick, string? hoverSprite = null, string? pressedSprite = null)
         {
             ArgumentNullException.ThrowIfNull(onClick);

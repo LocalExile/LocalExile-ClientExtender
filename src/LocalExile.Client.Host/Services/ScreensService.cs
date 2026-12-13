@@ -127,6 +127,7 @@ public static class SlotFlowLayoutEngine
         ScreenSlot.MapTabBar => new SlotLayoutSpec(OriginX: 24f, OriginY: 890f, MaxSpan: 840f, DefaultItemWidth: 124f, DefaultItemHeight: 32f, IsVertical: false),
         ScreenSlot.BlightTabBar => new SlotLayoutSpec(OriginX: 24f, OriginY: 977f, MaxSpan: 840f, DefaultItemWidth: 130f, DefaultItemHeight: 32f, IsVertical: false),
         ScreenSlot.PassiveTreeHeader => new SlotLayoutSpec(OriginX: 340f, OriginY: 16f, MaxSpan: 960f, DefaultItemWidth: 130f, DefaultItemHeight: 34f, IsVertical: false),
+        ScreenSlot.AtlasTreeHeader => new SlotLayoutSpec(OriginX: 340f, OriginY: 16f, MaxSpan: 960f, DefaultItemWidth: 130f, DefaultItemHeight: 34f, IsVertical: false),
         ScreenSlot.HudTopRight => new SlotLayoutSpec(
             OriginX: 2544f - (rightSidePanelOpen ? 986f : (minimapVisible ? 420f : 0f)),
             OriginY: 16f,
@@ -135,6 +136,11 @@ public static class SlotFlowLayoutEngine
             DefaultItemHeight: 56f,
             IsVertical: true,
             RightToLeft: true),
+        ScreenSlot.HudIconBar => new SlotLayoutSpec(OriginX: 2124f, OriginY: 18f, MaxSpan: 560f, DefaultItemWidth: 68f, DefaultItemHeight: 68f, IsVertical: false, RightToLeft: true),
+        ScreenSlot.StashExteriorRail or ScreenSlot.InventoryExteriorRail or ScreenSlot.CosmeticsExteriorRail
+            or ScreenSlot.CharacterSheetExteriorRail or ScreenSlot.VendorExteriorRail or ScreenSlot.MapDeviceExteriorRail
+            or ScreenSlot.CraftingBenchExteriorRail or ScreenSlot.LeftPanelExteriorRail
+            => new SlotLayoutSpec(OriginX: 0f, OriginY: 200f, MaxSpan: 1100f, DefaultItemWidth: 68f, DefaultItemHeight: 68f, IsVertical: true),
         ScreenSlot.CreateCharacterBar => new SlotLayoutSpec(OriginX: 24f, OriginY: 1552f, MaxSpan: 720f, DefaultItemWidth: 150f, DefaultItemHeight: 36f, IsVertical: false),
         ScreenSlot.MercenaryEncounterActions => new SlotLayoutSpec(OriginX: 24f, OriginY: 1552f, MaxSpan: 720f, DefaultItemWidth: 150f, DefaultItemHeight: 36f, IsVertical: false),
         _ => new SlotLayoutSpec(OriginX: 0f, OriginY: 0f, MaxSpan: 426f, DefaultItemWidth: 220f, DefaultItemHeight: 48f, IsVertical: true),
@@ -264,6 +270,7 @@ public sealed class ScreensService : IScreensService, IDisposable
     {
         private readonly ScreensService _owner;
         private readonly Action _onDispose;
+        private bool _visible = true;
         private bool _disposed;
 
         public ManagedSlotAttachment(
@@ -278,7 +285,9 @@ public sealed class ScreensService : IScreensService, IDisposable
             float rawY,
             Action? buttonClickCallback,
             IDisposable? generatedOverlay,
-            Action onDispose)
+            Action onDispose,
+            bool isIconButton = false,
+            Func<TooltipContent?>? dynamicTooltip = null)
         {
             _owner = owner;
             Slot = slot;
@@ -292,6 +301,8 @@ public sealed class ScreensService : IScreensService, IDisposable
             ButtonClickCallback = buttonClickCallback;
             GeneratedOverlay = generatedOverlay;
             _onDispose = onDispose;
+            IsIconButton = isIconButton;
+            DynamicTooltip = dynamicTooltip;
         }
 
         public ScreenSlot Slot { get; }
@@ -304,6 +315,8 @@ public sealed class ScreensService : IScreensService, IDisposable
         public float RawY { get; }
         public Action? ButtonClickCallback { get; }
         public IDisposable? GeneratedOverlay { get; }
+        public bool IsIconButton { get; }
+        public Func<TooltipContent?>? DynamicTooltip { get; }
         public bool IsRawAttachment => RawParentHandle != nint.Zero;
         public bool MeasureFailed { get; set; }
         public bool AttachedInGame { get; internal set; }
@@ -311,6 +324,23 @@ public sealed class ScreensService : IScreensService, IDisposable
         public bool IsAttached { get; internal set; }
         public IUiControl? Control { get; internal set; }
         public UiRect ComputedRect { get; internal set; }
+        public bool Visible
+        {
+            get => _visible;
+            set
+            {
+                if (_visible == value)
+                {
+                    return;
+                }
+
+                _visible = value;
+                if (!_disposed)
+                {
+                    _owner.OnAttachmentVisibilityChanged(this);
+                }
+            }
+        }
         internal nint MountedParentHandle { get; set; }
         internal UiRect ParentRect { get; set; }
         internal nint MountedInGameUiHandle { get; set; }
@@ -477,6 +507,43 @@ public sealed class ScreensService : IScreensService, IDisposable
     private IReadOnlyList<LeagueCardInfo> _activeLeagueCards = [];
     private readonly Dictionary<int, LeagueCardLayoutSolver.LeagueCardLayoutResult> _lastLeagueCardLayouts = [];
     private readonly List<MountedLeagueCard> _mountedLeagueCards = [];
+    private readonly Dictionary<long, string> _hudIconBarSuppressions = [];
+    private readonly Dictionary<ScreenSlot, UiRect> _slotBounds = [];
+    private readonly Dictionary<GamePanel, UiRect> _panelExteriorBounds = [];
+    private readonly Dictionary<ScreenSlot, RailBackdrop> _railBackdrops = [];
+    private float _lastHudIconBarToastRefX = float.NaN;
+
+    private const GamePanel HudIconBarBlockingPanels =
+        GamePanel.LeftSide | GamePanel.Stash | GamePanel.GuildStash | GamePanel.TradeStash
+        | GamePanel.Vendor | GamePanel.VendorBuy | GamePanel.VendorSell | GamePanel.PlayerTrade
+        | GamePanel.CharacterSheet | GamePanel.NpcDialogue | GamePanel.PassiveTree
+        | GamePanel.AtlasPassiveTree | GamePanel.MapDevice | GamePanel.MapReceptacle
+        | GamePanel.CraftingBench | GamePanel.DeathScreen | GamePanel.EscapeMenu
+        | GamePanel.CurrencyExchange | GamePanel.TradeMarket
+        | GamePanel.DynamicCraftingBench | GamePanel.MercenaryEncounter;
+
+    private sealed class RailBackdrop(ScreenSlot slot, string virtualPath, IDisposable overlay)
+    {
+        public ScreenSlot Slot { get; } = slot;
+        public string VirtualPath { get; } = virtualPath;
+        public IDisposable Overlay { get; } = overlay;
+        public UiWindowNode? Window { get; set; }
+        public nint MountedHudHandle { get; set; }
+        public UiRect LastRect { get; set; }
+    }
+
+    private sealed class ActionDisposable(Action onDispose) : IDisposable
+    {
+        private Action? _onDispose = onDispose;
+        public void Dispose() => Interlocked.Exchange(ref _onDispose, null)?.Invoke();
+    }
+
+    private readonly record struct IconRailMetrics(float ViewWidth, float Scale, float Face, float Gap, float Inset, float Pad);
+
+    private static bool IsExteriorRailSlot(ScreenSlot slot) => slot is
+        ScreenSlot.StashExteriorRail or ScreenSlot.InventoryExteriorRail or ScreenSlot.CosmeticsExteriorRail
+        or ScreenSlot.CharacterSheetExteriorRail or ScreenSlot.VendorExteriorRail or ScreenSlot.MapDeviceExteriorRail
+        or ScreenSlot.CraftingBenchExteriorRail or ScreenSlot.LeftPanelExteriorRail;
 
     private sealed class MountedLeagueCard(LeagueCardInfo card, UiRect stackRect)
     {
@@ -650,6 +717,166 @@ public sealed class ScreensService : IScreensService, IDisposable
     }
 
     /// <inheritdoc/>
+    public ISlotAttachment RegisterSlotIconButton(
+        ScreenSlot slot,
+        string id,
+        string normalSprite,
+        Action onClick,
+        string? hoverSprite = null,
+        string? pressedSprite = null,
+        SlotAttachmentOptions? options = null,
+        Func<TooltipContent?>? tooltip = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(normalSprite);
+        ArgumentNullException.ThrowIfNull(onClick);
+
+        long seq = Interlocked.Increment(ref _nextSequence);
+        string safeId = SanitizeControlId(id);
+        SlotAttachmentOptions opts = options ?? new SlotAttachmentOptions();
+        SlotFlowLayoutEngine.SlotLayoutSpec spec = SlotFlowLayoutEngine.GetSpec(slot);
+        float w = opts.Width > 0f ? opts.Width : spec.DefaultItemWidth;
+        float h = opts.Height > 0f ? opts.Height : spec.DefaultItemHeight;
+
+        static string EscapeUiString(string s) => s.Replace('"', '\'').Replace('\n', ' ').Replace('\r', ' ');
+        string normal = EscapeUiString(normalSprite.Trim());
+        string hover = EscapeUiString(string.IsNullOrWhiteSpace(hoverSprite) ? normalSprite.Trim() : hoverSprite.Trim());
+        string pressed = EscapeUiString(string.IsNullOrWhiteSpace(pressedSprite) ? hover : pressedSprite.Trim());
+
+        string virtualPath = $"Metadata/UI/Mods/NativeMods/Slots/{slot}_{safeId}_{seq}.ui";
+        string uiSource = string.Create(
+            CultureInfo.InvariantCulture,
+            $"// NativeMods icon slot button\n<DEFINITIONS>\n\nbegin Frame\n\tid = slot_icon_{safeId}_{seq};\n\taspect_mode = scaley;\n\tsize = {w}, {h};\n\tauto_size = false, false;\n\tvisible = true;\n\tmouse_enabled = true;\n\tpropagate_properties = false;\n\n\tbegin Button\n\t\tid = btn;\n\t\tlocation = 0, 0;\n\t\tsize = {w}, {h};\n\t\tmouse_enabled = true;\n\t\tdraw_mode = DrawModeStretched;\n\t\tnormal_image = \"{normal}\";\n\t\thover_image = \"{hover}\";\n\t\tpressed_image = \"{pressed}\";\n\tend\nend\n");
+
+        IDisposable overlaySub = _files.RegisterVirtualTextFileForMod("nativemods.slots", virtualPath, uiSource, priority: 100);
+        ManagedSlotAttachment? attachment = null;
+        attachment = new ManagedSlotAttachment(
+            this,
+            slot,
+            id.Trim(),
+            virtualPath,
+            opts,
+            seq,
+            nint.Zero,
+            0f,
+            0f,
+            buttonClickCallback: onClick,
+            generatedOverlay: overlaySub,
+            onDispose: () => RemoveSlotAttachment(attachment!),
+            isIconButton: true,
+            dynamicTooltip: tooltip);
+
+        lock (_gate)
+        {
+            if (_slotAttachments.Any(a => !a.IsRawAttachment && a.Slot == slot && string.Equals(a.Id, attachment.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                overlaySub.Dispose();
+                throw new InvalidOperationException($"Slot attachment '{attachment.Id}' is already registered in slot '{slot}'.");
+            }
+
+            _slotAttachments.Add(attachment);
+        }
+
+        SyncSlotAttachments(slot);
+        return attachment;
+    }
+
+    /// <inheritdoc/>
+    public IDisposable SuppressHudIconBar(string reason)
+    {
+        long token = Interlocked.Increment(ref _nextSequence);
+        lock (_gate)
+        {
+            _hudIconBarSuppressions[token] = string.IsNullOrWhiteSpace(reason) ? "mod" : reason.Trim();
+        }
+
+        SyncSlotAttachments(ScreenSlot.HudIconBar, forceRelayout: true);
+        return new ActionDisposable(() =>
+        {
+            bool removed;
+            lock (_gate)
+            {
+                removed = _hudIconBarSuppressions.Remove(token);
+            }
+
+            if (removed && !_disposed)
+            {
+                SyncSlotAttachments(ScreenSlot.HudIconBar, forceRelayout: true);
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetSlotBounds(ScreenSlot slot, out UiRect bounds)
+    {
+        lock (_gate)
+        {
+            if (_slotBounds.TryGetValue(slot, out UiRect found) && found.Width > 0f && found.Height > 0f)
+            {
+                bounds = found;
+                return true;
+            }
+        }
+
+        bounds = default;
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetPanelExteriorBounds(GamePanel panel, out UiRect bounds)
+    {
+        if (panel == GamePanel.Stash && IsPanelOpen(GamePanel.Stash) &&
+            GetPanelControl(GamePanel.Stash) is { Visible: true, NativeHandle: not 0 } stashPanel &&
+            stashPanel.Rect is { Width: > 0, Height: > 0 } stashRect)
+        {
+            nint hudHandle = ResolveSlotParentHandle(ScreenSlot.HudTopRight);
+            IUiControl? hud = (hudHandle != nint.Zero ? _ui.WrapControl(hudHandle) : null)
+                ?? GetPanelControl(GamePanel.Hud);
+            if (hud is { NativeHandle: not 0 })
+            {
+                float right = MeasureStashExteriorRightEdge(stashPanel, hud, stashRect);
+                if (!float.IsNaN(right) && right >= stashRect.X + stashRect.Width)
+                {
+                    bounds = stashRect with { Width = right - stashRect.X };
+                    lock (_gate)
+                    {
+                        _panelExteriorBounds[GamePanel.Stash] = bounds;
+                    }
+                    return true;
+                }
+            }
+        }
+
+        if (IsPanelOpen(panel) && GetPanelControl(panel) is { Visible: true, Rect: { Width: > 0, Height: > 0 } rect })
+        {
+            bounds = rect;
+            return true;
+        }
+
+        lock (_gate)
+        {
+            if (_panelExteriorBounds.TryGetValue(panel, out UiRect cached) && cached.Width > 0f && cached.Height > 0f)
+            {
+                bounds = cached;
+                return true;
+            }
+        }
+
+        bounds = default;
+        return false;
+    }
+
+    private void OnAttachmentVisibilityChanged(ManagedSlotAttachment attachment)
+    {
+        if (_disposed || attachment.IsRawAttachment)
+        {
+            return;
+        }
+
+        SyncSlotAttachments(attachment.Slot, forceRelayout: true);
+    }
+
+    /// <inheritdoc/>
     public ILeagueModeRegistration RegisterLeagueCardMode(LeagueModeCheckboxOptions options, Action<string, bool>? onChanged = null)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -781,7 +1008,8 @@ public sealed class ScreensService : IScreensService, IDisposable
         _lastMinimapVisible = minimapVisible;
         _lastRightPanelOpen = rightPanelOpen;
 
-        // Sync all managed slots whose target parent handle is active or changed.
+        // Sync HudIconBar before HudTopRight so toasts always see the live icon bar clearance on the same tick.
+        SyncSlotAttachments(ScreenSlot.HudIconBar, forceRelayout: hudLayoutChanged);
         SyncSlotAttachments(ScreenSlot.HudTopRight, forceRelayout: hudLayoutChanged);
         SyncSlotAttachments(ScreenSlot.InventoryToolbar);
         SyncSlotAttachments(ScreenSlot.StashHeader);
@@ -789,7 +1017,16 @@ public sealed class ScreensService : IScreensService, IDisposable
         SyncSlotAttachments(ScreenSlot.MapTabBar);
         SyncSlotAttachments(ScreenSlot.BlightTabBar);
         SyncSlotAttachments(ScreenSlot.PassiveTreeHeader);
+        SyncSlotAttachments(ScreenSlot.AtlasTreeHeader);
         SyncSlotAttachments(ScreenSlot.MercenaryEncounterActions);
+        SyncSlotAttachments(ScreenSlot.StashExteriorRail);
+        SyncSlotAttachments(ScreenSlot.CharacterSheetExteriorRail);
+        SyncSlotAttachments(ScreenSlot.VendorExteriorRail);
+        SyncSlotAttachments(ScreenSlot.MapDeviceExteriorRail);
+        SyncSlotAttachments(ScreenSlot.CraftingBenchExteriorRail);
+        SyncSlotAttachments(ScreenSlot.LeftPanelExteriorRail);
+        SyncSlotAttachments(ScreenSlot.InventoryExteriorRail, forceRelayout: hudLayoutChanged);
+        SyncSlotAttachments(ScreenSlot.CosmeticsExteriorRail, forceRelayout: hudLayoutChanged);
         if (_currentPreGameScreen == PreGameScreen.CreateCharacter)
         {
             SyncSlotAttachments(ScreenSlot.CreateCharacterBar);
@@ -1046,18 +1283,55 @@ public sealed class ScreensService : IScreensService, IDisposable
 
             if (!any)
             {
-                return;
+                items = [];
             }
-
-            items = [.. _slotAttachments
-                .Where(a => !a.IsRawAttachment && a.Slot == slot)
-                .OrderBy(a => a.Order)
-                .ThenBy(a => a.Sequence)
-                .ThenBy(a => a.Id, StringComparer.OrdinalIgnoreCase)];
+            else
+            {
+                items = [.. _slotAttachments
+                    .Where(a => !a.IsRawAttachment && a.Slot == slot)
+                    .OrderBy(a => a.Order)
+                    .ThenBy(a => a.Sequence)
+                    .ThenBy(a => a.Id, StringComparer.OrdinalIgnoreCase)];
+            }
         }
 
         if (items.Length == 0)
         {
+            if (slot == ScreenSlot.HudIconBar)
+            {
+                bool hadBounds;
+                lock (_gate)
+                {
+                    hadBounds = _slotBounds.ContainsKey(ScreenSlot.HudIconBar) || !float.IsNaN(_lastHudIconBarToastRefX);
+                }
+
+                if (hadBounds)
+                {
+                    UpdateHudIconBarBoundsAndNotifyToasts(default, float.NaN);
+                }
+            }
+            else if (IsExteriorRailSlot(slot))
+            {
+                HideRailBackdrop(slot, destroyNative: false);
+                ClearSlotBounds(slot);
+            }
+            else
+            {
+                ClearSlotBounds(slot);
+            }
+
+            return;
+        }
+
+        if (slot == ScreenSlot.HudIconBar)
+        {
+            SyncHudIconBar(items, forceRelayout);
+            return;
+        }
+
+        if (IsExteriorRailSlot(slot))
+        {
+            SyncExteriorRail(slot, items, forceRelayout);
             return;
         }
 
@@ -1077,27 +1351,53 @@ public sealed class ScreensService : IScreensService, IDisposable
                 }
             }
 
+            ClearSlotBounds(slot);
             return;
         }
 
         SlotFlowLayoutEngine.SlotLayoutSpec spec = SlotFlowLayoutEngine.GetSpec(slot, _lastMinimapVisible, _lastRightPanelOpen);
-        var flowItems = new SlotFlowLayoutEngine.SlotFlowItem[items.Length];
-        for (int i = 0; i < items.Length; i++)
-        {
-            flowItems[i] = new SlotFlowLayoutEngine.SlotFlowItem(
-                items[i].Id,
-                items[i].Options.Width,
-                items[i].Options.Height,
-                items[i].Options.Spacing);
-        }
 
         // One live measurement per occupied slot per tick. The game can resize or move a panel
         // without changing its handle or raising an event.
         _bridge.TryGetNativeUiRect(targetParent, out UiRect parentRect);
-        UiRect[] rects = SlotFlowLayoutEngine.ComputePanelRects(slot, spec, parentRect, flowItems);
-        for (int i = 0; i < items.Length; i++)
+
+        // Keep HudTopRight (e.g. ToastOverlay) clear to the left of HudIconBar when the icon bar is visible.
+        if (slot == ScreenSlot.HudTopRight && TryGetSlotBounds(ScreenSlot.HudIconBar, out UiRect barBounds) &&
+            TryComputeIconMetrics(parentRect, out IconRailMetrics barMetrics))
         {
-            ManagedSlotAttachment item = items[i];
+            float hudWidth = parentRect.Width > 0f ? parentRect.Width : barMetrics.ViewWidth;
+            float barLeftRefX = barBounds.X - barMetrics.Inset - (hudWidth - SlotFlowLayoutEngine.HudLayoutWidth);
+            spec = spec with { OriginX = Math.Max(0f, Math.Min(spec.OriginX, barLeftRefX)) };
+        }
+
+        List<ManagedSlotAttachment> visibleItems = [];
+        foreach (ManagedSlotAttachment item in items)
+        {
+            if (item.Visible)
+            {
+                visibleItems.Add(item);
+            }
+            else if (item.Control is { Visible: true } hiddenCtrl)
+            {
+                hiddenCtrl.Visible = false;
+            }
+        }
+
+        var flowItems = new SlotFlowLayoutEngine.SlotFlowItem[visibleItems.Count];
+        for (int i = 0; i < visibleItems.Count; i++)
+        {
+            flowItems[i] = new SlotFlowLayoutEngine.SlotFlowItem(
+                visibleItems[i].Id,
+                visibleItems[i].Options.Width,
+                visibleItems[i].Options.Height,
+                visibleItems[i].Options.Spacing);
+        }
+
+        UiRect[] rects = SlotFlowLayoutEngine.ComputePanelRects(slot, spec, parentRect, flowItems);
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        for (int i = 0; i < visibleItems.Count; i++)
+        {
+            ManagedSlotAttachment item = visibleItems[i];
             UiRect rect = rects[i];
 
             if (!item.IsAttached || item.MountedParentHandle != targetParent)
@@ -1109,20 +1409,807 @@ public sealed class ScreensService : IScreensService, IDisposable
 
                 MountAttachment(item, targetParent, rect, parentRect);
             }
-            else if (forceRelayout || item.ComputedRect != rect || item.ParentRect != parentRect)
+            else
             {
-                item.ComputedRect = rect;
-                if (item.Control is not null)
+                if (item.Control is { Visible: false } ctrl)
                 {
-                    if (rect.Width > 0f && rect.Height > 0f)
-                    {
-                        item.Control.SetSize(rect.Width, rect.Height);
-                    }
+                    ctrl.Visible = true;
+                }
 
-                    Place(item.Control, item, rect, parentRect);
+                if (forceRelayout || item.ComputedRect != rect || item.ParentRect != parentRect)
+                {
+                    item.ComputedRect = rect;
+                    if (item.Control is not null)
+                    {
+                        if (rect.Width > 0f && rect.Height > 0f)
+                        {
+                            item.Control.SetSize(rect.Width, rect.Height);
+                            SyncIconChildSize(item, rect.Width, rect.Height);
+                        }
+
+                        Place(item.Control, item, rect, parentRect);
+                    }
+                }
+            }
+
+            minX = Math.Min(minX, rect.X);
+            minY = Math.Min(minY, rect.Y);
+            maxX = Math.Max(maxX, rect.X + rect.Width);
+            maxY = Math.Max(maxY, rect.Y + rect.Height);
+        }
+
+        if (visibleItems.Count > 0 && maxX > minX && maxY > minY)
+        {
+            SetSlotBounds(slot, new UiRect(minX, minY, maxX - minX, maxY - minY));
+        }
+        else
+        {
+            ClearSlotBounds(slot);
+        }
+    }
+
+    private void ClearSlotBounds(ScreenSlot slot)
+    {
+        lock (_gate)
+        {
+            _slotBounds.Remove(slot);
+        }
+    }
+
+    private void SetSlotBounds(ScreenSlot slot, UiRect bounds)
+    {
+        lock (_gate)
+        {
+            _slotBounds[slot] = bounds;
+        }
+    }
+
+    private static void SyncIconChildSize(IUiControl? root, bool isIconButton, float width, float height)
+    {
+        if (isIconButton && root?.Find<IButton>("btn") is { } button)
+        {
+            button.SetSize(width, height);
+        }
+    }
+
+    private static void SyncIconChildSize(ManagedSlotAttachment item, float width, float height) =>
+        SyncIconChildSize(item.Control, item.IsIconButton, width, height);
+
+    private bool TryComputeIconMetrics(UiRect hudRect, out IconRailMetrics metrics)
+    {
+        CameraState cam = _bridge.GetCameraState();
+        // Skip transient startup viewports (e.g. 1x1 before the first swapchain frame).
+        if ((cam.ViewportWidth > 0 && cam.ViewportWidth < 320) || (cam.ViewportHeight > 0 && cam.ViewportHeight < 200))
+        {
+            metrics = default;
+            return false;
+        }
+
+        float vh = cam.ViewportHeight >= 200 ? cam.ViewportHeight : CameraState.VirtualUiHeight;
+        float scale = CameraState.VirtualUiHeight / vh;
+        float viewWidth = cam.ViewportWidth >= 320
+            ? cam.ViewportWidth * scale
+            : (hudRect.Width > 0f ? hudRect.Width : SlotFlowLayoutEngine.HudLayoutWidth);
+        float facePx = Math.Clamp(MathF.Round(40f + (vh / 180f)), 44f, 48f);
+        float face = MathF.Round(facePx * scale);
+        float gap = MathF.Round(6f * scale);
+        float inset = MathF.Round(12f * scale);
+        float pad = MathF.Round(3f * scale);
+        metrics = new IconRailMetrics(viewWidth, scale, face, gap, inset, pad);
+        return viewWidth > 0f && face > 0f;
+    }
+
+    private bool TryGetVisiblePanelRect(GamePanel panel, out UiRect rect)
+    {
+        if (IsPanelOpen(panel) && GetPanelControl(panel) is { Visible: true, NativeHandle: not 0 } ctrl &&
+            ctrl.Rect is { Width: > 0f, Height: > 0f } r)
+        {
+            rect = r;
+            return true;
+        }
+
+        rect = default;
+        return false;
+    }
+
+    private void SyncHudIconBar(ManagedSlotAttachment[] items, bool forceRelayout)
+    {
+        SyncInGameUiHandle();
+        nint hudHandle = ResolveSlotParentHandle(ScreenSlot.HudTopRight);
+        if (hudHandle == nint.Zero)
+        {
+            foreach (ManagedSlotAttachment item in items)
+            {
+                if (item.IsAttached)
+                {
+                    UnmountAttachment(item, destroyNative: true);
+                }
+            }
+
+            UpdateHudIconBarBoundsAndNotifyToasts(default, float.NaN);
+            return;
+        }
+
+        _bridge.TryGetNativeUiRect(hudHandle, out UiRect hudRect);
+        if (!TryComputeIconMetrics(hudRect, out IconRailMetrics m))
+        {
+            return;
+        }
+
+        bool suppressed;
+        lock (_gate)
+        {
+            suppressed = _hudIconBarSuppressions.Count > 0;
+        }
+
+        if (suppressed || (_activePanels & HudIconBarBlockingPanels) != 0)
+        {
+            HideAttachments(items);
+            UpdateHudIconBarBoundsAndNotifyToasts(default, float.NaN);
+            return;
+        }
+
+        List<ManagedSlotAttachment> visibleItems = [];
+        foreach (ManagedSlotAttachment item in items)
+        {
+            if (item.Visible)
+            {
+                visibleItems.Add(item);
+            }
+            else if (item.Control is { Visible: true } hiddenCtrl)
+            {
+                hiddenCtrl.Visible = false;
+            }
+        }
+
+        if (visibleItems.Count == 0)
+        {
+            UpdateHudIconBarBoundsAndNotifyToasts(default, float.NaN);
+            return;
+        }
+
+        bool rightOpen = IsPanelOpen(GamePanel.Inventory) || IsPanelOpen(GamePanel.RightSide);
+        float rightEdge = m.ViewWidth;
+        if (rightOpen)
+        {
+            if (TryGetVisiblePanelRect(GamePanel.Inventory, out UiRect invRect) && invRect.X > 0f)
+            {
+                rightEdge = Math.Min(rightEdge, invRect.X);
+            }
+
+            if (TryGetVisiblePanelRect(GamePanel.RightSide, out UiRect rsRect) && rsRect.X > 0f)
+            {
+                rightEdge = Math.Min(rightEdge, rsRect.X);
+            }
+
+            if (rightEdge >= m.ViewWidth)
+            {
+                rightEdge = m.ViewWidth - 986f;
+            }
+        }
+
+        // Never use GamePanel.Minimap.Rect.X (it tracks the full gameplay viewport and shifts to Stash.Width).
+        float right = rightEdge - (_lastMinimapVisible ? 420f : 0f) - m.Inset;
+        float minRight = m.Inset + m.Face;
+        float maxRight = m.ViewWidth - m.Inset;
+        if (maxRight <= minRight || right < minRight)
+        {
+            HideAttachments(items);
+            UpdateHudIconBarBoundsAndNotifyToasts(default, float.NaN);
+            return;
+        }
+
+        right = Math.Clamp(right, minRight, maxRight);
+        int maxCols = rightOpen ? 2 : 5;
+        while (maxCols > 1 && right - ((maxCols * m.Face) + ((maxCols - 1) * m.Gap)) < m.Inset)
+        {
+            maxCols--;
+        }
+
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        float rowY = m.Inset;
+        int index = 0;
+        while (index < visibleItems.Count)
+        {
+            int countInRow = Math.Min(maxCols, visibleItems.Count - index);
+            float rowWidth = 0f;
+            float rowHeight = m.Face;
+            for (int col = 0; col < countInRow; col++)
+            {
+                ManagedSlotAttachment item = visibleItems[index + col];
+                float w = item.Options.Width > 0f ? MathF.Round(item.Options.Width) : m.Face;
+                float h = item.Options.Height > 0f ? MathF.Round(item.Options.Height) : m.Face;
+                rowWidth += w;
+                if (col + 1 < countInRow)
+                {
+                    rowWidth += m.Gap;
+                }
+
+                if (h > rowHeight)
+                {
+                    rowHeight = h;
+                }
+            }
+
+            float cursorX = MathF.Round(right - rowWidth);
+            for (int col = 0; col < countInRow; col++)
+            {
+                ManagedSlotAttachment item = visibleItems[index + col];
+                float itemW = item.Options.Width > 0f ? MathF.Round(item.Options.Width) : m.Face;
+                float itemH = item.Options.Height > 0f ? MathF.Round(item.Options.Height) : m.Face;
+                var rect = new UiRect(MathF.Round(cursorX), MathF.Round(rowY), itemW, itemH);
+
+                MountOrPlaceScreenSpaceItem(item, hudHandle, rect, hudRect, forceRelayout);
+
+                minX = Math.Min(minX, rect.X);
+                minY = Math.Min(minY, rect.Y);
+                maxX = Math.Max(maxX, rect.X + rect.Width);
+                maxY = Math.Max(maxY, rect.Y + rect.Height);
+                cursorX += itemW + m.Gap;
+            }
+
+            rowY += rowHeight + m.Gap;
+            index += countInRow;
+        }
+
+        var bounds = new UiRect(minX, minY, maxX - minX, maxY - minY);
+        float hudWidth = hudRect.Width > 0f ? hudRect.Width : m.ViewWidth;
+        float toastRefX = bounds.X - m.Inset - (hudWidth - SlotFlowLayoutEngine.HudLayoutWidth);
+        UpdateHudIconBarBoundsAndNotifyToasts(bounds, toastRefX);
+    }
+
+    private void UpdateHudIconBarBoundsAndNotifyToasts(UiRect bounds, float toastRefX)
+    {
+        if (bounds.Width > 0f && bounds.Height > 0f)
+        {
+            SetSlotBounds(ScreenSlot.HudIconBar, bounds);
+        }
+        else
+        {
+            ClearSlotBounds(ScreenSlot.HudIconBar);
+        }
+
+        bool changed = (float.IsNaN(toastRefX) != float.IsNaN(_lastHudIconBarToastRefX))
+            || (!float.IsNaN(toastRefX) && Math.Abs(toastRefX - _lastHudIconBarToastRefX) > 1f);
+        if (changed)
+        {
+            _lastHudIconBarToastRefX = toastRefX;
+            SyncSlotAttachments(ScreenSlot.HudTopRight, forceRelayout: true);
+        }
+    }
+
+    private bool TryResolveExteriorRailAnchor(ScreenSlot slot, out GamePanel anchorPanel, out IUiControl panelControl, out bool dockLeft)
+    {
+        dockLeft = false;
+        panelControl = null!;
+        anchorPanel = GamePanel.None;
+
+        if ((_activePanels & (GamePanel.EscapeMenu | GamePanel.DeathScreen)) != 0)
+        {
+            return false;
+        }
+
+        switch (slot)
+        {
+            case ScreenSlot.StashExteriorRail:
+                anchorPanel = GamePanel.Stash;
+                break;
+            case ScreenSlot.InventoryExteriorRail:
+                if (IsPanelOpen(GamePanel.Cosmetics)) return false;
+                anchorPanel = GamePanel.Inventory;
+                dockLeft = true;
+                break;
+            case ScreenSlot.CosmeticsExteriorRail:
+                if (!IsPanelOpen(GamePanel.Cosmetics)) return false;
+                anchorPanel = GamePanel.Inventory;
+                dockLeft = true;
+                break;
+            case ScreenSlot.CharacterSheetExteriorRail:
+                anchorPanel = GamePanel.CharacterSheet;
+                break;
+            case ScreenSlot.VendorExteriorRail:
+                anchorPanel = IsPanelOpen(GamePanel.Vendor) ? GamePanel.Vendor
+                    : IsPanelOpen(GamePanel.VendorBuy) ? GamePanel.VendorBuy
+                    : IsPanelOpen(GamePanel.VendorSell) ? GamePanel.VendorSell : GamePanel.None;
+                break;
+            case ScreenSlot.MapDeviceExteriorRail:
+                anchorPanel = IsPanelOpen(GamePanel.MapDevice) ? GamePanel.MapDevice
+                    : IsPanelOpen(GamePanel.MapReceptacle) ? GamePanel.MapReceptacle : GamePanel.None;
+                break;
+            case ScreenSlot.CraftingBenchExteriorRail:
+                anchorPanel = IsPanelOpen(GamePanel.CraftingBench) ? GamePanel.CraftingBench
+                    : IsPanelOpen(GamePanel.DynamicCraftingBench) ? GamePanel.DynamicCraftingBench : GamePanel.None;
+                break;
+            case ScreenSlot.LeftPanelExteriorRail:
+                if (!IsPanelOpen(GamePanel.LeftSide)) return false;
+                if (GetPanelControl(GamePanel.LeftSide) is not { Visible: true, NativeHandle: not 0 } leftCtrl) return false;
+                // Do not duplicate a dedicated left-panel rail on the exact same native panel.
+                foreach (GamePanel dedicated in new[]
+                {
+                    GamePanel.Stash, GamePanel.GuildStash, GamePanel.TradeStash,
+                    GamePanel.CharacterSheet, GamePanel.Vendor, GamePanel.VendorBuy, GamePanel.VendorSell,
+                    GamePanel.MapDevice, GamePanel.MapReceptacle, GamePanel.CraftingBench, GamePanel.DynamicCraftingBench,
+                })
+                {
+                    if (IsPanelOpen(dedicated) && GetPanelControl(dedicated)?.NativeHandle == leftCtrl.NativeHandle)
+                    {
+                        return false;
+                    }
+                }
+                anchorPanel = GamePanel.LeftSide;
+                panelControl = leftCtrl;
+                return true;
+            default:
+                return false;
+        }
+
+        if (anchorPanel == GamePanel.None || !IsPanelOpen(anchorPanel))
+        {
+            return false;
+        }
+
+        if (GetPanelControl(anchorPanel) is not { Visible: true, NativeHandle: not 0 } ctrl)
+        {
+            return false;
+        }
+
+        panelControl = ctrl;
+        return true;
+    }
+
+    private void SyncExteriorRail(ScreenSlot slot, ManagedSlotAttachment[] items, bool forceRelayout)
+    {
+        SyncInGameUiHandle();
+        nint hudHandle = ResolveSlotParentHandle(ScreenSlot.HudTopRight);
+        if (hudHandle == nint.Zero ||
+            !TryResolveExteriorRailAnchor(slot, out GamePanel anchorPanel, out IUiControl panelCtrl, out bool dockLeft))
+        {
+            HideRailBackdrop(slot, destroyNative: hudHandle != nint.Zero);
+            foreach (ManagedSlotAttachment item in items)
+            {
+                if (item.IsAttached)
+                {
+                    UnmountAttachment(item, destroyNative: hudHandle != nint.Zero);
+                }
+            }
+
+            ClearSlotBounds(slot);
+            return;
+        }
+
+        IUiControl? hudCtrl = _ui.WrapControl(hudHandle);
+        if (hudCtrl is null)
+        {
+            return;
+        }
+
+        _bridge.TryGetNativeUiRect(hudHandle, out UiRect hudRect);
+        if (!TryComputeIconMetrics(hudRect, out IconRailMetrics m))
+        {
+            return;
+        }
+
+        UiRect panelRect = panelCtrl.Rect;
+        if (!(panelRect.Width > 0f && panelRect.Height > 0f && panelRect.X >= -1f && panelRect.Y >= -1f))
+        {
+            HideAttachments(items);
+            HideRailBackdrop(slot, destroyNative: false);
+            ClearSlotBounds(slot);
+            return;
+        }
+
+        List<ManagedSlotAttachment> visibleItems = [];
+        foreach (ManagedSlotAttachment item in items)
+        {
+            if (item.Visible)
+            {
+                visibleItems.Add(item);
+            }
+            else if (item.Control is { Visible: true } hiddenCtrl)
+            {
+                hiddenCtrl.Visible = false;
+            }
+        }
+
+        if (visibleItems.Count == 0)
+        {
+            HideRailBackdrop(slot, destroyNative: false);
+            ClearSlotBounds(slot);
+            return;
+        }
+
+        float edgeX;
+        if (slot == ScreenSlot.StashExteriorRail)
+        {
+            edgeX = MeasureStashExteriorRightEdge(panelCtrl, hudCtrl, panelRect);
+            if (float.IsNaN(edgeX))
+            {
+                HideAttachments(items);
+                HideRailBackdrop(slot, destroyNative: false);
+                ClearSlotBounds(slot);
+                return;
+            }
+
+            lock (_gate)
+            {
+                _panelExteriorBounds[GamePanel.Stash] = panelRect with { Width = edgeX - panelRect.X };
+            }
+        }
+        else
+        {
+            edgeX = dockLeft ? panelRect.X : panelRect.X + panelRect.Width;
+        }
+
+        // Compute max item width and stacked vertical height.
+        float railContentW = m.Face;
+        float totalH = 0f;
+        for (int i = 0; i < visibleItems.Count; i++)
+        {
+            float w = visibleItems[i].Options.Width > 0f ? MathF.Round(visibleItems[i].Options.Width) : m.Face;
+            float h = visibleItems[i].Options.Height > 0f ? MathF.Round(visibleItems[i].Options.Height) : m.Face;
+            railContentW = Math.Max(railContentW, w);
+            totalH += h;
+            if (i + 1 < visibleItems.Count)
+            {
+                float itemGap = visibleItems[i].Options.Spacing > 0f
+                    ? Math.Max(m.Gap, MathF.Round(visibleItems[i].Options.Spacing))
+                    : m.Gap;
+                totalH += itemGap;
+            }
+        }
+
+        float railX = dockLeft
+            ? MathF.Round(edgeX - railContentW - m.Gap)
+            : MathF.Round(edgeX + m.Gap);
+        float railY = dockLeft
+            ? MathF.Round(panelRect.Y + (_lastMinimapVisible ? 440f : 200f))
+            : MathF.Round(panelRect.Y + 200f);
+
+        float rightLimit = m.ViewWidth;
+        float leftLimit = 0f;
+        if (!dockLeft && TryGetVisiblePanelRect(GamePanel.Inventory, out UiRect invRect))
+        {
+            rightLimit = Math.Min(rightLimit, invRect.X);
+        }
+
+        if (dockLeft)
+        {
+            if (TryGetSlotBounds(ScreenSlot.StashExteriorRail, out UiRect stashRail))
+            {
+                leftLimit = Math.Max(leftLimit, stashRail.X + stashRail.Width);
+            }
+            else if (TryGetVisiblePanelRect(GamePanel.Stash, out UiRect stRect))
+            {
+                leftLimit = Math.Max(leftLimit, stRect.X + stRect.Width);
+            }
+            else if (TryGetVisiblePanelRect(GamePanel.LeftSide, out UiRect lsRect))
+            {
+                leftLimit = Math.Max(leftLimit, lsRect.X + lsRect.Width);
+            }
+        }
+
+        bool fits = railX - m.Pad >= leftLimit
+            && railX + railContentW + m.Pad <= rightLimit
+            && railY + totalH + m.Pad <= 1360f;
+        if (!fits)
+        {
+            HideAttachments(items);
+            HideRailBackdrop(slot, destroyNative: false);
+            ClearSlotBounds(slot);
+            return;
+        }
+
+        var backdropRect = new UiRect(
+            MathF.Round(railX - m.Pad),
+            MathF.Round(railY - m.Pad),
+            MathF.Round(railContentW + (2f * m.Pad)),
+            MathF.Round(totalH + (2f * m.Pad)));
+
+        // Mount/place shared rail backdrop BEFORE buttons so it always stays behind every mod button in z-order.
+        EnsureRailBackdrop(slot, hudHandle, hudCtrl, backdropRect);
+
+        float cursorY = railY;
+        for (int i = 0; i < visibleItems.Count; i++)
+        {
+            ManagedSlotAttachment item = visibleItems[i];
+            float w = item.Options.Width > 0f ? MathF.Round(item.Options.Width) : m.Face;
+            float h = item.Options.Height > 0f ? MathF.Round(item.Options.Height) : m.Face;
+            float itemX = MathF.Round(railX + ((railContentW - w) * 0.5f));
+            var rect = new UiRect(itemX, MathF.Round(cursorY), w, h);
+
+            MountOrPlaceScreenSpaceItem(item, hudHandle, rect, hudRect, forceRelayout);
+
+            float itemGap = item.Options.Spacing > 0f
+                ? Math.Max(m.Gap, MathF.Round(item.Options.Spacing))
+                : m.Gap;
+            cursorY += h + itemGap;
+        }
+
+        SetSlotBounds(slot, backdropRect);
+    }
+
+    private void MountOrPlaceScreenSpaceItem(
+        ManagedSlotAttachment item,
+        nint hudHandle,
+        UiRect rect,
+        UiRect hudRect,
+        bool forceRelayout)
+    {
+        if (!item.IsAttached || item.MountedParentHandle != hudHandle)
+        {
+            if (item.IsAttached)
+            {
+                UnmountAttachment(item, destroyNative: true);
+            }
+
+            MountAttachment(item, hudHandle, rect, hudRect);
+            return;
+        }
+
+        if (item.Control is not { } ctrl)
+        {
+            return;
+        }
+
+        bool wasHidden = !ctrl.Visible;
+        if (wasHidden)
+        {
+            ctrl.Visible = true;
+        }
+
+        UiRect cur = ctrl.Rect;
+        bool drifted = cur.Width <= 0f || cur.Height <= 0f
+            || Math.Abs(cur.X - rect.X) > 1.5f || Math.Abs(cur.Y - rect.Y) > 1.5f
+            || Math.Abs(cur.Width - rect.Width) > 1.5f || Math.Abs(cur.Height - rect.Height) > 1.5f;
+        if (forceRelayout || wasHidden || item.ComputedRect != rect || drifted)
+        {
+            item.ComputedRect = rect;
+            if (rect.Width > 0f && rect.Height > 0f)
+            {
+                ctrl.SetSize(rect.Width, rect.Height);
+                SyncIconChildSize(item, rect.Width, rect.Height);
+            }
+
+            Place(ctrl, item, rect, hudRect);
+        }
+    }
+
+    private static void HideAttachments(ManagedSlotAttachment[] items)
+    {
+        foreach (ManagedSlotAttachment item in items)
+        {
+            if (item.Control is { Visible: true } ctrl)
+            {
+                ctrl.Visible = false;
+            }
+        }
+    }
+
+    private void EnsureRailBackdrop(ScreenSlot slot, nint hudHandle, IUiControl hudCtrl, UiRect rect)
+    {
+        if (!_railBackdrops.TryGetValue(slot, out RailBackdrop? backdrop))
+        {
+            string virtualPath = $"Metadata/UI/Mods/NativeMods/Slots/rail_backdrop_{slot}.ui";
+            string uiSource =
+                $"// NativeMods shared exterior rail backdrop\n<DEFINITIONS>\n\nbegin Frame\n\tid = __rail_backdrop_{slot};\n\taspect_mode = scaley;\n\tsize = 68, 68;\n\tauto_size = false, false;\n\tvisible = true;\n\tmouse_enabled = false;\n\tpropagate_properties = false;\n\tbackground_colour = argb( 246, 17, 15, 12 );\n\tpixel_border_colour = rgb( 129, 94, 55 );\nend\n";
+            IDisposable overlay = _files.RegisterVirtualTextFileForMod("nativemods.slots", virtualPath, uiSource, priority: 100);
+            backdrop = new RailBackdrop(slot, virtualPath, overlay);
+            _railBackdrops[slot] = backdrop;
+        }
+
+        if (backdrop.Window is not { IsOpen: true } || backdrop.MountedHudHandle != hudHandle)
+        {
+            if (backdrop.Window is { IsOpen: true } oldWin)
+            {
+                if (backdrop.MountedHudHandle == hudHandle)
+                {
+                    oldWin.Close();
+                }
+                else
+                {
+                    ForgetNativeWindow(oldWin);
+                }
+            }
+
+            string winId = $"__rail_backdrop_{slot}";
+            backdrop.Window = _ui.CreateWindowInto(hudCtrl, backdrop.VirtualPath, winId) as UiWindowNode;
+            backdrop.MountedHudHandle = hudHandle;
+            backdrop.LastRect = default;
+        }
+
+        if (backdrop.Window is not { IsOpen: true } win)
+        {
+            return;
+        }
+
+        bool wasHidden = !win.Visible;
+        if (wasHidden)
+        {
+            win.Visible = true;
+        }
+
+        UiRect cur = win.Rect;
+        bool drifted = cur.Width <= 0f || cur.Height <= 0f
+            || Math.Abs(cur.X - rect.X) > 1.5f || Math.Abs(cur.Y - rect.Y) > 1.5f
+            || Math.Abs(cur.Width - rect.Width) > 1.5f || Math.Abs(cur.Height - rect.Height) > 1.5f;
+        if (wasHidden || backdrop.LastRect != rect || drifted)
+        {
+            win.SetSize(rect.Width, rect.Height);
+            win.UpdateLayout();
+            ((IUiControl)win).MoveTo(rect.X, rect.Y);
+            backdrop.LastRect = rect;
+        }
+    }
+
+    private void HideRailBackdrop(ScreenSlot slot, bool destroyNative)
+    {
+        if (!_railBackdrops.TryGetValue(slot, out RailBackdrop? backdrop) || backdrop.Window is not { } win)
+        {
+            return;
+        }
+
+        if (destroyNative && win.IsOpen)
+        {
+            win.Visible = false;
+        }
+        else if (win.IsOpen)
+        {
+            win.Visible = false;
+        }
+    }
+
+    private HashSet<nint> BuildStashExteriorIgnoreSet(nint panelHandle)
+    {
+        var ignored = new HashSet<nint>();
+        lock (_gate)
+        {
+            foreach (ManagedSlotAttachment a in _slotAttachments)
+            {
+                if (a.Control is { NativeHandle: not 0 } c)
+                {
+                    ignored.Add(c.NativeHandle);
                 }
             }
         }
+
+        foreach (RailBackdrop b in _railBackdrops.Values)
+        {
+            if (b.Window is { NativeHandle: not 0 } w)
+            {
+                ignored.Add(w.NativeHandle);
+            }
+        }
+
+        foreach (GamePanel other in new[] { GamePanel.Inventory, GamePanel.RightSide, GamePanel.Minimap })
+        {
+            if (GetPanelControl(other) is { NativeHandle: not 0 } ctrl && ctrl.NativeHandle != panelHandle)
+            {
+                ignored.Add(ctrl.NativeHandle);
+            }
+        }
+
+        return ignored;
+    }
+
+    private static bool IsIgnoredExteriorControl(IUiControl control, HashSet<nint> ignored)
+    {
+        if (control.NativeHandle == 0 || ignored.Contains(control.NativeHandle))
+        {
+            return true;
+        }
+
+        string id = control.Id;
+        return id.Length > 0 && (
+            id.StartsWith("__slot_", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("__rail_backdrop_", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("slot_", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("stashqol_", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("loottools_", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("idols_", StringComparison.OrdinalIgnoreCase) ||
+            id.Contains("toast", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private float MeasureStashExteriorRightEdge(IUiControl panel, IUiControl hud, UiRect stash)
+    {
+        float edge = stash.X + stash.Width;
+        float right = edge;
+        IReadOnlyList<IUiControl> children = panel.GetChildren();
+
+        HashSet<nint> ignored = BuildStashExteriorIgnoreSet(panel.NativeHandle);
+        var visited = new HashSet<nint> { panel.NativeHandle };
+        int budget = 800;
+
+        void WalkInside(IUiControl child, int depth)
+        {
+            if (budget <= 0 || IsIgnoredExteriorControl(child, ignored) || !visited.Add(child.NativeHandle) || !child.Visible)
+            {
+                return;
+            }
+
+            budget--;
+            UiRect r = child.Rect;
+            float end = r.X + r.Width;
+            bool overlapsVertically = r.Height >= 150f && r.Y < stash.Y + stash.Height && r.Y + r.Height > stash.Y;
+            bool rightAttached = r.Width is >= 80f and <= 640f && r.X >= edge - 64f && r.X <= edge + 96f && end > edge + 24f && end <= edge + 640f;
+            bool extendedWrapper = r.X >= stash.X - 8f && r.Width <= stash.Width + 640f && r.Height <= stash.Height + 64f && end > edge + 24f && end <= edge + 640f;
+            if (overlapsVertically && (rightAttached || extendedWrapper))
+            {
+                right = Math.Max(right, end);
+            }
+
+            if (depth <= 0 || child.Tag == 0xc004u)
+            {
+                return;
+            }
+
+            string id = child.Id;
+            if (id.Contains("inventory", StringComparison.OrdinalIgnoreCase) || id.Contains("grid", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            foreach (IUiControl part in child.GetChildren())
+            {
+                WalkInside(part, depth - 1);
+            }
+        }
+
+        foreach (IUiControl child in children)
+        {
+            WalkInside(child, 8);
+        }
+
+        int extBudget = 600;
+        void WalkExternal(IUiControl node, int depth)
+        {
+            if (extBudget <= 0 || IsIgnoredExteriorControl(node, ignored) || !visited.Add(node.NativeHandle) || !node.Visible)
+            {
+                return;
+            }
+
+            extBudget--;
+            UiRect r = node.Rect;
+            float end = r.X + r.Width;
+            if (r.Width is >= 80f and <= 560f && r.Height >= 150f &&
+                r.Y >= stash.Y - 24f && r.Y < stash.Y + stash.Height &&
+                r.X >= edge - 48f && r.X <= edge + 64f &&
+                end > edge + 24f && end <= edge + 600f)
+            {
+                right = Math.Max(right, end);
+            }
+
+            if (depth <= 0 || node.Tag == 0xc004u)
+            {
+                return;
+            }
+
+            string id = node.Id;
+            if (id.Contains("inventory", StringComparison.OrdinalIgnoreCase) ||
+                id.Contains("grid", StringComparison.OrdinalIgnoreCase) ||
+                id.Contains("chat", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            foreach (IUiControl part in node.GetChildren())
+            {
+                WalkExternal(part, depth - 1);
+            }
+        }
+
+        var roots = new List<IUiControl>(3);
+        if (panel.Parent is { NativeHandle: not 0 } parent) roots.Add(parent);
+        if (hud.NativeHandle != 0 && roots.All(x => x.NativeHandle != hud.NativeHandle)) roots.Add(hud);
+        if (hud.Parent is { NativeHandle: not 0 } hudParent && roots.All(x => x.NativeHandle != hudParent.NativeHandle)) roots.Add(hudParent);
+        foreach (IUiControl root in roots)
+        {
+            foreach (IUiControl sibling in root.GetChildren())
+            {
+                WalkExternal(sibling, 4);
+            }
+        }
+
+        return right;
     }
 
     private nint ResolveSlotParentHandle(ScreenSlot slot)
@@ -1145,7 +2232,8 @@ public sealed class ScreensService : IScreensService, IDisposable
             ScreenSlot.MapTabBar => IsPanelOpen(GamePanel.MapStash) ? _bridge.GetPanelControlHandle(GamePanel.MapStash) : nint.Zero,
             ScreenSlot.BlightTabBar => IsPanelOpen(GamePanel.BlightStash) ? _bridge.GetPanelControlHandle(GamePanel.BlightStash) : nint.Zero,
             ScreenSlot.PassiveTreeHeader => IsPanelOpen(GamePanel.PassiveTree) ? _bridge.GetPanelControlHandle(GamePanel.PassiveTree) : nint.Zero,
-            ScreenSlot.HudTopRight => _bridge.GetInGameUiHandle() is var hud && hud != nint.Zero ? hud : (IsPanelOpen(GamePanel.Hud) ? _bridge.GetPanelControlHandle(GamePanel.Hud) : nint.Zero),
+            ScreenSlot.AtlasTreeHeader => IsPanelOpen(GamePanel.AtlasPassiveTree) ? _bridge.GetPanelControlHandle(GamePanel.AtlasPassiveTree) : nint.Zero,
+            ScreenSlot.HudTopRight or ScreenSlot.HudIconBar => _bridge.GetInGameUiHandle() is var hud && hud != nint.Zero ? hud : (IsPanelOpen(GamePanel.Hud) ? _bridge.GetPanelControlHandle(GamePanel.Hud) : nint.Zero),
             ScreenSlot.CreateCharacterBar => _bridge.GetNativeUiRoot(),
             ScreenSlot.MercenaryEncounterActions => IsPanelOpen(GamePanel.MercenaryEncounter) ? _bridge.GetPanelControlHandle(GamePanel.MercenaryEncounter) : nint.Zero,
             _ => nint.Zero,
@@ -1165,9 +2253,14 @@ public sealed class ScreensService : IScreensService, IDisposable
         if (rect.Width > 0f && rect.Height > 0f)
         {
             win.SetSize(rect.Width, rect.Height);
+            SyncIconChildSize(win, attachment.IsIconButton, rect.Width, rect.Height);
         }
 
         Place(win, attachment, rect, parentRect);
+        if (!attachment.Visible)
+        {
+            win.Visible = false;
+        }
 
         IButton? button = attachment.ButtonClickCallback is not null ? win.Find<IButton>("btn") : null;
         if (attachment.ButtonClickCallback is not null && button is not null)
@@ -1177,11 +2270,18 @@ public sealed class ScreensService : IScreensService, IDisposable
 
         attachment.TooltipBinding?.Dispose();
         attachment.TooltipBinding = null;
-        if (!string.IsNullOrWhiteSpace(attachment.Options.Tooltip) && _tooltips is not null)
+        if (_tooltips is not null)
         {
-            string tipText = attachment.Options.Tooltip.Trim();
             IUiControl tipTarget = (IUiControl?)button ?? win;
-            attachment.TooltipBinding = _tooltips.AttachTooltip(tipTarget, () => TooltipContent.FromLines(tipText, []));
+            if (attachment.DynamicTooltip is { } dynamicTooltip)
+            {
+                attachment.TooltipBinding = _tooltips.AttachTooltip(tipTarget, dynamicTooltip);
+            }
+            else if (!string.IsNullOrWhiteSpace(attachment.Options.Tooltip))
+            {
+                string tipText = attachment.Options.Tooltip.Trim();
+                attachment.TooltipBinding = _tooltips.AttachTooltip(tipTarget, () => TooltipContent.FromLines(tipText, []));
+            }
         }
 
         attachment.Control = win;
@@ -1202,7 +2302,15 @@ public sealed class ScreensService : IScreensService, IDisposable
             return;
         }
 
-        if (attachment.Slot == ScreenSlot.HudTopRight && parent.Width <= 0f)
+        if (attachment.Slot == ScreenSlot.HudIconBar || IsExteriorRailSlot(attachment.Slot))
+        {
+            if (control.MoveTo(rect.X, rect.Y))
+            {
+                attachment.MeasureFailed = false;
+                return;
+            }
+        }
+        else if (attachment.Slot == ScreenSlot.HudTopRight && parent.Width <= 0f)
         {
             // Some HUD roots report no size. Recover the live right edge from the frame's neutral position.
             control.SetPosition(0f, 0f);
@@ -1454,6 +2562,26 @@ public sealed class ScreensService : IScreensService, IDisposable
 
             UnmountAttachment(item, destroyNative: false);
         }
+
+        foreach (RailBackdrop backdrop in _railBackdrops.Values)
+        {
+            if (backdrop.Window is { } win &&
+                (currentInGameUi == nint.Zero || backdrop.MountedHudHandle != currentInGameUi))
+            {
+                ForgetNativeWindow(win);
+                backdrop.Window = null;
+                backdrop.MountedHudHandle = nint.Zero;
+                backdrop.LastRect = default;
+            }
+        }
+
+        lock (_gate)
+        {
+            _slotBounds.Clear();
+            _panelExteriorBounds.Clear();
+        }
+
+        _lastHudIconBarToastRefX = float.NaN;
     }
 
     private void RemoveSlotAttachment(ManagedSlotAttachment attachment)
@@ -1603,6 +2731,9 @@ public sealed class ScreensService : IScreensService, IDisposable
             attachments = [.. _slotAttachments];
             _slotAttachments.Clear();
             _leagueModes.Clear();
+            _hudIconBarSuppressions.Clear();
+            _slotBounds.Clear();
+            _panelExteriorBounds.Clear();
         }
 
         foreach (ManagedSlotAttachment a in attachments)
@@ -1614,5 +2745,25 @@ public sealed class ScreensService : IScreensService, IDisposable
 
             a.GeneratedOverlay?.Dispose();
         }
+
+        nint liveHud = _bridge.GetInGameUiHandle();
+        foreach (RailBackdrop backdrop in _railBackdrops.Values)
+        {
+            if (backdrop.Window is { IsOpen: true } win)
+            {
+                if (liveHud != nint.Zero && liveHud == backdrop.MountedHudHandle)
+                {
+                    win.Close();
+                }
+                else
+                {
+                    ForgetNativeWindow(win);
+                }
+            }
+
+            backdrop.Overlay.Dispose();
+        }
+
+        _railBackdrops.Clear();
     }
 }

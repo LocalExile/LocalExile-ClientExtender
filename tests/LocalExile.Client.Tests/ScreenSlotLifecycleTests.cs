@@ -222,4 +222,251 @@ public sealed class ScreenSlotLifecycleTests
         Assert.DoesNotContain(rebuilt, bridge.DestroyedNativeUiHandles);
         Assert.Equal(2, unmounted);
     }
+
+    private static CameraState Viewport1080p =>
+        CameraState.Invalid with { IsValid = true, ViewportWidth = 1920, ViewportHeight = 1080 };
+
+    [Fact]
+    public void HudIconBar_MultiModFlowWrapsShiftsForInventoryAndPushesToastsLeft()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true, SimulatedRectFollowsLayout = true };
+        using var host = new ClientHostRuntime(bridge);
+        bridge.SimulatedCameraState = Viewport1080p;
+        var hud = bridge.RegisterSimulatedStockControl("hud", rect: new UiRect(0f, 0f, 2844f, 1600f));
+        bridge.SimulatedInGameUiHandle = hud.Handle;
+        bridge.SimulatedMinimapVisible = true;
+        bridge.SimulatedPositionMapping = (child, dx, dy) =>
+            ((hud.Rect.Width - child.Width) / 2f + dx, (hud.Rect.Height - child.Height) / 2f + dy);
+        host.TickFrame();
+
+        int clicks = 0;
+        var buttons = new ISlotAttachment[6];
+        for (int i = 0; i < 5; i++)
+        {
+            int idx = i;
+            buttons[i] = host.Screens.RegisterSlotIconButton(
+                ScreenSlot.HudIconBar,
+                $"loottools.btn{idx}",
+                "Art/Textures/Test/Icon.dds",
+                () => clicks++,
+                options: new SlotAttachmentOptions(Order: (idx + 1) * 10),
+                tooltip: () => TooltipContent.FromLines($"Tool {idx}", []));
+        }
+
+        buttons[5] = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.HudIconBar,
+            "idols.board",
+            "Art/Textures/Test/Idols.dds",
+            () => clicks += 10,
+            options: new SlotAttachmentOptions(Order: 100),
+            tooltip: () => TooltipContent.FromLines("Idols", []));
+
+        using var toast = host.Screens.RegisterSlotButton(
+            ScreenSlot.HudTopRight,
+            "toast",
+            "Toast",
+            () => { },
+            new SlotAttachmentOptions(Width: 320f, Height: 56f));
+        host.TickFrame();
+
+        try
+        {
+            // 5 items on row 1, 6th wraps to row 2 aligned to the same right edge.
+            Assert.Equal(buttons[0].Control!.Rect.Y, buttons[4].Control!.Rect.Y);
+            Assert.True(buttons[5].Control!.Rect.Y > buttons[0].Control!.Rect.Y + buttons[0].Control!.Rect.Height);
+            Assert.Equal(
+                buttons[4].Control!.Rect.X + buttons[4].Control!.Rect.Width,
+                buttons[5].Control!.Rect.X + buttons[5].Control!.Rect.Width,
+                1);
+
+            Assert.True(host.Screens.TryGetSlotBounds(ScreenSlot.HudIconBar, out UiRect barBounds));
+            Assert.True(toast.Control!.Rect.X + toast.Control!.Rect.Width < barBounds.X);
+
+            // Clicking an icon button invokes its callback.
+            buttons[5].Control!.Require<IButton>("btn").Click();
+            Assert.Equal(10, clicks);
+
+            // Hiding an item removes it with zero gap.
+            float oldRow1Left = buttons[0].Control!.Rect.X;
+            buttons[2].Visible = false;
+            host.TickFrame();
+            Assert.False(buttons[2].Control!.Visible);
+            Assert.Equal(buttons[0].Control!.Rect.Y, buttons[5].Control!.Rect.Y);
+            Assert.Equal(oldRow1Left, buttons[0].Control!.Rect.X, 1);
+            buttons[2].Visible = true;
+            host.TickFrame();
+
+            // Opening Inventory shifts the icon bar left of Inventory + shifted minimap and wraps to 2 columns.
+            var inv = bridge.RegisterSimulatedStockControl("inventory", rect: new UiRect(1858f, 0f, 986f, 1344f));
+            bridge.SetSimulatedPanelHandle(GamePanel.Inventory, inv.Handle);
+            bridge.SimulatedActivePanels = GamePanel.Inventory;
+            host.TickFrame();
+
+            Assert.True(host.Screens.TryGetSlotBounds(ScreenSlot.HudIconBar, out UiRect invBarBounds));
+            Assert.True(invBarBounds.X + invBarBounds.Width <= inv.Rect.X - 420f);
+            Assert.Equal(buttons[0].Control!.Rect.Y, buttons[1].Control!.Rect.Y);
+            Assert.True(buttons[2].Control!.Rect.Y > buttons[0].Control!.Rect.Y);
+            Assert.True(toast.Control!.Rect.X + toast.Control!.Rect.Width < invBarBounds.X);
+
+            // SuppressHudIconBar hides the bar and lets HudTopRight reclaim space.
+            using (host.Screens.SuppressHudIconBar("idols_board"))
+            {
+                Assert.False(host.Screens.TryGetSlotBounds(ScreenSlot.HudIconBar, out _));
+                Assert.All(buttons, b => Assert.False(b.Control!.Visible));
+            }
+
+            Assert.True(host.Screens.TryGetSlotBounds(ScreenSlot.HudIconBar, out _));
+            Assert.True(buttons[0].Control!.Visible);
+
+            // Opening Stash hides HudIconBar cleanly.
+            var stash = bridge.RegisterSimulatedStockControl("stash", rect: new UiRect(0f, 0f, 970f, 1344f));
+            bridge.SetSimulatedPanelHandle(GamePanel.Stash, stash.Handle);
+            bridge.SimulatedActivePanels = GamePanel.Stash | GamePanel.Inventory;
+            host.TickFrame();
+            Assert.False(host.Screens.TryGetSlotBounds(ScreenSlot.HudIconBar, out _));
+            Assert.All(buttons, b => Assert.False(b.Control!.Visible));
+        }
+        finally
+        {
+            foreach (ISlotAttachment b in buttons)
+            {
+                b.Dispose();
+            }
+        }
+
+        // Disposing the last HudIconBar item clears bounds cleanly.
+        Assert.False(host.Screens.TryGetSlotBounds(ScreenSlot.HudIconBar, out _));
+    }
+
+    [Fact]
+    public void StashExteriorRail_StacksMultiModButtonsShiftsForDrawerAndSurvivesInGameUiRebuild()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true, SimulatedRectFollowsLayout = true };
+        using var host = new ClientHostRuntime(bridge);
+        bridge.SimulatedCameraState = Viewport1080p;
+        var hud = bridge.RegisterSimulatedStockControl("hud", rect: new UiRect(0f, 0f, 2844f, 1600f));
+        var stash = bridge.RegisterSimulatedStockControl("stash", hud.Handle, rect: new UiRect(0f, 0f, 970f, 1344f));
+        bridge.SimulatedInGameUiHandle = hud.Handle;
+        bridge.SetSimulatedPanelHandle(GamePanel.Stash, stash.Handle);
+        bridge.SimulatedActivePanels = GamePanel.Stash;
+        bridge.SimulatedPositionMapping = (child, dx, dy) =>
+            ((hud.Rect.Width - child.Width) / 2f + dx, (hud.Rect.Height - child.Height) / 2f + dy);
+        host.TickFrame();
+
+        using var deposit = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.StashExteriorRail, "stashqol.deposit", "Art/Textures/Test/Deposit.dds", () => { },
+            options: new SlotAttachmentOptions(Order: 10));
+        using var contextual = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.StashExteriorRail, "stashqol.maps", "Art/Textures/Test/Maps.dds", () => { },
+            options: new SlotAttachmentOptions(Order: 20));
+        using var secondMod = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.StashExteriorRail, "othermod.action", "Art/Textures/Test/Other.dds", () => { },
+            options: new SlotAttachmentOptions(Order: 30));
+        host.TickFrame();
+
+        Assert.True(deposit.IsAttached);
+        Assert.True(contextual.IsAttached);
+        Assert.True(secondMod.IsAttached);
+        Assert.True(deposit.Control!.Rect.X > stash.Rect.X + stash.Rect.Width);
+        Assert.True(contextual.Control!.Rect.Y > deposit.Control!.Rect.Y + deposit.Control!.Rect.Height);
+        Assert.True(secondMod.Control!.Rect.Y > contextual.Control!.Rect.Y + contextual.Control!.Rect.Height);
+
+        // Backdrop must be mounted before the buttons in HUD child order.
+        List<nint> hudChildren = [.. bridge.GetNativeUiChildren(hud.Handle)];
+        nint backdropHandle = hudChildren.Single(h =>
+            bridge.GetSimulatedNativeUiControlByHandle(h)?.Key.Contains("rail_backdrop_stashexteriorrail", StringComparison.OrdinalIgnoreCase) == true);
+        Assert.True(hudChildren.IndexOf(backdropHandle) < hudChildren.IndexOf(deposit.Control!.NativeHandle));
+
+        // Hiding middle contextual button collapses the gap cleanly.
+        float normalThirdY = secondMod.Control!.Rect.Y;
+        contextual.Visible = false;
+        host.TickFrame();
+        Assert.False(contextual.Control!.Visible);
+        Assert.True(secondMod.Control!.Rect.Y < normalThirdY);
+
+        // Expanding the stash tab drawer shifts the rail past the drawer and reports expanded bounds.
+        float normalRailX = deposit.Control!.Rect.X;
+        var drawer = bridge.RegisterSimulatedStockControl("stash_tab_list", stash.Handle, rect: new UiRect(960f, 120f, 180f, 900f));
+        host.TickFrame();
+        Assert.True(deposit.Control!.Rect.X > drawer.Rect.X + drawer.Rect.Width);
+        Assert.True(host.Screens.TryGetPanelExteriorBounds(GamePanel.Stash, out UiRect extBounds));
+        Assert.Equal(drawer.Rect.X + drawer.Rect.Width, extBounds.X + extBounds.Width, 1);
+
+        // Collapsing the drawer returns the rail.
+        drawer.Visible = false;
+        host.TickFrame();
+        Assert.Equal(normalRailX, deposit.Control!.Rect.X, 1);
+
+        // InGameUI rebuild must forget the stale backdrop & buttons without calling native destroy on freed handles.
+        nint oldButtonHandle = deposit.Control!.NativeHandle;
+        var hud2 = bridge.RegisterSimulatedStockControl("hud2", rect: new UiRect(0f, 0f, 2844f, 1600f));
+        var stash2 = bridge.RegisterSimulatedStockControl("stash2", hud2.Handle, rect: new UiRect(0f, 0f, 970f, 1344f));
+        bridge.SimulatedInGameUiHandle = hud2.Handle;
+        bridge.SetSimulatedPanelHandle(GamePanel.Stash, stash2.Handle);
+        host.TickFrame();
+        Assert.DoesNotContain(backdropHandle, bridge.DestroyedNativeUiHandles);
+        Assert.DoesNotContain(oldButtonHandle, bridge.DestroyedNativeUiHandles);
+        Assert.True(deposit.IsAttached);
+        Assert.NotEqual(oldButtonHandle, deposit.Control!.NativeHandle);
+    }
+
+    [Fact]
+    public void ExteriorPanelRailsAndAtlasTreeHeader_AnchorAndYieldCleanly()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true, SimulatedRectFollowsLayout = true };
+        using var host = new ClientHostRuntime(bridge);
+        bridge.SimulatedCameraState = Viewport1080p;
+        var hud = bridge.RegisterSimulatedStockControl("hud", rect: new UiRect(0f, 0f, 2844f, 1600f));
+        var inv = bridge.RegisterSimulatedStockControl("inventory", hud.Handle, rect: new UiRect(1858f, 0f, 986f, 1344f));
+        var leftSide = bridge.RegisterSimulatedStockControl("world_map", hud.Handle, rect: new UiRect(0f, 0f, 920f, 1344f));
+        var atlas = bridge.RegisterSimulatedStockControl("atlas_tree", hud.Handle, rect: new UiRect(0f, 0f, 1380f, 70f));
+        bridge.SimulatedInGameUiHandle = hud.Handle;
+        bridge.SetSimulatedPanelHandle(GamePanel.Inventory, inv.Handle);
+        bridge.SetSimulatedPanelHandle(GamePanel.LeftSide, leftSide.Handle);
+        bridge.SetSimulatedPanelHandle(GamePanel.AtlasPassiveTree, atlas.Handle);
+        bridge.SimulatedPositionMapping = (child, dx, dy) =>
+            ((hud.Rect.Width - child.Width) / 2f + dx, (hud.Rect.Height - child.Height) / 2f + dy);
+        host.TickFrame();
+
+        using var invRail = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.InventoryExteriorRail, "mod.inv", "Art/Textures/Test/Inv.dds", () => { });
+        using var mtxRail = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.CosmeticsExteriorRail, "mod.mtx", "Art/Textures/Test/Mtx.dds", () => { });
+        using var leftRail = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.LeftPanelExteriorRail, "mod.world", "Art/Textures/Test/World.dds", () => { });
+        using var atlasBtn = host.Screens.RegisterSlotButton(
+            ScreenSlot.AtlasTreeHeader, "mod.atlas", "Atlas Helper", () => { });
+
+        // Inventory open without Cosmetics: InventoryExteriorRail mounts left of Inventory, CosmeticsExteriorRail stays unmounted.
+        bridge.SimulatedActivePanels = GamePanel.Inventory;
+        host.TickFrame();
+        Assert.True(invRail.IsAttached);
+        Assert.True(invRail.Control!.Rect.X + invRail.Control!.Rect.Width < inv.Rect.X);
+        Assert.False(mtxRail.IsAttached);
+
+        // Switching to Cosmetics tab swaps InventoryExteriorRail -> CosmeticsExteriorRail.
+        bridge.SimulatedActivePanels = GamePanel.Inventory | GamePanel.Cosmetics;
+        host.TickFrame();
+        Assert.False(invRail.IsAttached);
+        Assert.True(mtxRail.IsAttached);
+        Assert.True(mtxRail.Control!.Rect.X + mtxRail.Control!.Rect.Width < inv.Rect.X);
+
+        // LeftSide panel without a dedicated left-panel slot (e.g. World Map) mounts LeftPanelExteriorRail.
+        bridge.SimulatedActivePanels = GamePanel.LeftSide;
+        host.TickFrame();
+        Assert.True(leftRail.IsAttached);
+        Assert.True(leftRail.Control!.Rect.X > leftSide.Rect.X + leftSide.Rect.Width);
+
+        // When Stash shares the exact LeftSide handle, LeftPanelExteriorRail yields to StashExteriorRail.
+        bridge.SetSimulatedPanelHandle(GamePanel.Stash, leftSide.Handle);
+        bridge.SimulatedActivePanels = GamePanel.LeftSide | GamePanel.Stash;
+        host.TickFrame();
+        Assert.False(leftRail.IsAttached);
+
+        // AtlasPassiveTree mounts AtlasTreeHeader directly inside the atlas panel.
+        bridge.SimulatedActivePanels = GamePanel.AtlasPassiveTree;
+        host.TickFrame();
+        Assert.True(atlasBtn.IsAttached);
+        Assert.Equal(atlas.Handle, bridge.GetNativeUiParent(atlasBtn.Control!.NativeHandle));
+    }
 }
