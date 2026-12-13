@@ -564,8 +564,10 @@ public static class DatPatchMerger
         }
 
         // 7. Pass 2c — Apply append entries in exact reserved order, deep-copying variable slices & auto-allocating hashes.
+        // MtxTypes first: an appended MtxTypeGameSpecific row copies HASH32 from its MtxTypes row, which must exist by then.
         var areaRows = new List<AreaRow>();
-        foreach (var (mod, state, entry, reservedRowIndex) in stagedAppends)
+        foreach (var (mod, state, entry, reservedRowIndex) in stagedAppends
+                     .OrderBy(a => a.State.Schema.Name.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
         {
             byte[] rowBytes;
             bool isArea = state.Schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase);
@@ -1195,6 +1197,46 @@ public static class DatPatchMerger
                         if (state.StockTable.ReadForeignRow(r, uniqueFk.Offset) == (ulong)refRow)
                         {
                             return r;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Ergonomic fallback for ItemisedVisualEffect: accept a stock MtxTypes.Id via Mtx -> MtxTypeGameSpecific.Type -> MtxTypes.Id.
+        if (state.Schema.Name.Equals("ItemisedVisualEffect", StringComparison.OrdinalIgnoreCase) &&
+            state.Schema.TryResolveColumn("Mtx", out Dat64ColumnSchema? iveMtxCol) &&
+            registry.TryGetTable("MtxTypes", out Dat64TableSchema? mtxTypesSchema) &&
+            mtxTypesSchema?.PrimaryIdColumn is { } mtxIdCol &&
+            registry.TryGetTable("MtxTypeGameSpecific", out Dat64TableSchema? mtxGsSchema) &&
+            mtxGsSchema is not null &&
+            mtxGsSchema.TryResolveColumn("Type", out Dat64ColumnSchema? gsTypeCol))
+        {
+            Dat64Table? mtxTypesTable = TryGetReadOnlyStockTable(mtxTypesSchema.Name, source, loadedStates, auxReadTables);
+            Dat64Table? mtxGsTable = TryGetReadOnlyStockTable(mtxGsSchema.Name, source, loadedStates, auxReadTables);
+            if (mtxTypesTable is not null && mtxGsTable is not null)
+            {
+                int mtxRow = mtxTypesTable.FindRowByString(mtxIdCol.Offset, primaryId, StringComparison.OrdinalIgnoreCase);
+                if (mtxRow >= 0)
+                {
+                    int gsRow = -1;
+                    for (int r = 0; r < mtxGsTable.RowCount; r++)
+                    {
+                        if (mtxGsTable.ReadForeignRow(r, gsTypeCol!.Offset) == (ulong)mtxRow)
+                        {
+                            gsRow = r;
+                            break;
+                        }
+                    }
+
+                    if (gsRow >= 0)
+                    {
+                        for (int r = 0; r < state.StockTable.RowCount; r++)
+                        {
+                            if (state.StockTable.ReadForeignRow(r, iveMtxCol!.Offset) == (ulong)gsRow)
+                            {
+                                return r;
+                            }
                         }
                     }
                 }
