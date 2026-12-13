@@ -612,6 +612,16 @@ public static partial class UiLayoutLinter
                 return;
             }
 
+            if (!id.StartsWith('$') && (!char.IsAsciiLetter(id[0]) || !id.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI024",
+                    $"Control 'id' '{id}' must start with an ASCII letter [A-Za-z] and contain only [A-Za-z0-9_]. Leading underscores or digits fail PoE 3.29's .ui scanner (RuntimeError) and can destroy sibling controls.",
+                    filePath,
+                    lineNo));
+            }
+
             current.Id = id;
             allDefinedIds.Add(id);
 

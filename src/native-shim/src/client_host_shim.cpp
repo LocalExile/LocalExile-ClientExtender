@@ -960,14 +960,20 @@ NM_API nm_status_t NM_CALL nm_audio_is_playing(int32_t channel_handle, int32_t* 
 NM_API nm_status_t NM_CALL nm_ui_get_root(void** out_root) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     auto& s = state();
-    const nm_status_t st = s.live_hooks.ui_get_root(out_root);
-    if (st == NM_OK) return NM_OK;
-    return s.phase1.ui_get_active_root(nullptr, out_root);
+    if (s.phase1.ui_get_active_root(nullptr, out_root) == NM_OK && out_root && *out_root != nullptr) {
+        return NM_OK;
+    }
+    return s.live_hooks.ui_get_root(out_root);
 }
 
 NM_API nm_status_t NM_CALL nm_ui_create_window(const char* virtual_path_utf8, void** out_control) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().live_hooks.ui_create_window(virtual_path_utf8, out_control);
+    auto& s = state();
+    void* active_root = nullptr;
+    if (s.phase1.ui_get_active_root(nullptr, &active_root) == NM_OK && active_root != nullptr) {
+        return s.live_hooks.ui_create_window_into(active_root, virtual_path_utf8, out_control);
+    }
+    return s.live_hooks.ui_create_window(virtual_path_utf8, out_control);
 }
 
 NM_API nm_status_t NM_CALL nm_ui_find_child(void* parent_control, const char* dot_path_utf8, void** out_child) {
@@ -1002,7 +1008,14 @@ NM_API nm_status_t NM_CALL nm_ui_create_window_into(void* parent_control, const 
 NM_API nm_status_t NM_CALL nm_ui_create_window_with_ids(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
                                                         void** out_control) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().live_hooks.ui_create_window_with_ids(parent_control, virtual_path_utf8, root_ids_utf8, out_control);
+    auto& s = state();
+    if (!parent_control) {
+        void* active_root = nullptr;
+        if (s.phase1.ui_get_active_root(nullptr, &active_root) == NM_OK && active_root != nullptr) {
+            parent_control = active_root;
+        }
+    }
+    return s.live_hooks.ui_create_window_with_ids(parent_control, virtual_path_utf8, root_ids_utf8, out_control);
 }
 
 NM_API nm_status_t NM_CALL nm_ui_get_rect(void* control, float* out_x, float* out_y, float* out_w, float* out_h) {

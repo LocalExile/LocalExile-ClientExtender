@@ -336,6 +336,171 @@ Panel slots use the parent's top-left corner in virtual UI units and follow chan
 
 For `HudIconBar` and the `*ExteriorRail` slots, prefer `RegisterSlotIconButton(...)` to register uniform painterly icon buttons (with dynamic hover tooltips and per-item `ISlotAttachment.Visible` toggling for contextual actions). Use `SuppressHudIconBar(reason)` while a custom full-screen or wide mod window is open, `TryGetSlotBounds(slot, out rect)` to inspect any occupied slot's live screen rectangle, and `TryGetPanelExteriorBounds(GamePanel.Stash, out rect)` to center dialogs cleanly against the live Stash right edge (including expanded tab drawers).
 
+### 4.1 Extensible Multi-Mod HUD Icon Bar & Panel Exterior Rails (`1.7.0+`)
+
+Starting in **LECE `1.7.0`**, mods no longer need to hand-roll manual HUD toolbars beside the minimap or custom exterior strips beside Stash and other stock panels. LECE owns the shared layout, viewport scaling, backdrop z-ordering, toast clearance, and panel-collision logic automatically — **any number of independent mods** can contribute buttons to the same rail without knowing about each other.
+
+| Slot | Dock Side / Frame | Auto-Behavior & Panel Scope |
+|---|---|---|
+| `ScreenSlot.HudIconBar` | Top-right beside minimap (no box backdrop) | Flows up to **5 icons/row** right-aligned above the quest tracker, wraps extra mods' icons onto row 2+, reflows to **2 columns** cleanly left of Inventory + shifted minimap when Inventory alone is open, automatically shifts `HudTopRight` (`IToastService`) left so toasts never overlap, and auto-hides whenever a competing panel (Stash, Vendor, Passive Tree, Escape Menu, etc.) or `SuppressHudIconBar(...)` is active. |
+| `ScreenSlot.StashExteriorRail` | Outside `Stash` right edge (shared framed backdrop) | Stacks buttons from all mods vertically inside one shared bronze-bordered backdrop mounted behind every button. Live-detects PoE's expanded stash tab-list drawer and shifts right automatically (updating `TryGetPanelExteriorBounds(GamePanel.Stash, ...)`). |
+| `ScreenSlot.InventoryExteriorRail` | Outside `Inventory` left edge (shared framed backdrop) | Visible while Inventory is open; auto-hides when switching to the Cosmetics (`K`) tab and starts below the shifted corner minimap (`+440 VU`). |
+| `ScreenSlot.CosmeticsExteriorRail` | Outside `Cosmetics` (`K`) left edge (shared framed backdrop) | Visible only while Inventory is on the Cosmetics tab, swapping cleanly with `InventoryExteriorRail`. |
+| `ScreenSlot.CharacterSheetExteriorRail` | Outside `CharacterSheet` (`C`) right edge (shared framed backdrop) | Visible while the Character Sheet is open. |
+| `ScreenSlot.VendorExteriorRail` | Outside `Vendor` / `VendorBuy` / `VendorSell` right edge (shared framed backdrop) | Visible while any NPC vendor window is open. |
+| `ScreenSlot.MapDeviceExteriorRail` | Outside `MapDevice` / `MapReceptacle` right edge (shared framed backdrop) | Visible while the Hideout Map Device or Map Receptacle is open. |
+| `ScreenSlot.CraftingBenchExteriorRail` | Outside `CraftingBench` / `DynamicCraftingBench` right edge (shared framed backdrop) | Visible while the Crafting Bench is open. |
+| `ScreenSlot.LeftPanelExteriorRail` | Outside generic `LeftSide` right edge (shared framed backdrop) | Covers **World Map (`U`)**, Social, Challenges, and other left-side panels; automatically yields whenever a dedicated left-panel rail (`Stash`, `CharacterSheet`, `Vendor`, `MapDevice`, `CraftingBench`) owns that exact native panel handle. |
+| `ScreenSlot.AtlasTreeHeader` | Inside `AtlasPassiveTree` header bar | Horizontal header toolbar matching `PassiveTreeHeader` for the Atlas Passive Tree. |
+
+> **Example screenshots (live 3.29.3d, 1920×1080):**
+>
+> *Multi-mod `ScreenSlot.HudIconBar` (Loot Tools' 5 tools on row 1 + Idols' launcher wrapped cleanly onto row 2 beside the minimap, above the quest tracker):*
+> ![Shared HudIconBar with multiple mods](../images/hud-icon-bar.png)
+>
+> *`ScreenSlot.HudIconBar` automatically reflowed to 2 columns left of Inventory + shifted minimap:*
+> ![Shared HudIconBar reflowed when Inventory is open](../images/hud-icon-bar-inventory.png)
+>
+> *`ScreenSlot.StashExteriorRail` docked outside Stash with LECE's shared framed backdrop, and automatically shifted right when PoE's expanded stash tab drawer opens:*
+> ![Shared StashExteriorRail beside Stash](../images/stash-exterior-rail.png)
+> ![Shared StashExteriorRail shifted past expanded tab drawer](../images/stash-exterior-rail-drawer.png)
+
+#### Recipe 1: Adding a Button to `ScreenSlot.HudIconBar` (Minimap Sidebar)
+
+Declare your button sprites in `mod.json` under `nativeClient.spritePatches` (so Waypoint merges them into `.merged-cache/art/uiimages1.txt` before startup — `Files.RegisterSprite` in `OnLoad` runs too late for UI sprite lookups):
+
+```json
+"nativeClient": {
+  "sdkVersionRange": ">=1.7.0 <2.0.0",
+  "spritePatches": [
+    {
+      "name": "Art/2DArt/UIImages/InGame/MyModActionNormal",
+      "texture": "Art/Textures/Interface/2D/2DArt/UIImages/Mods/MyMod/Action.dds",
+      "x1": 0, "y1": 0, "x2": 46, "y2": 44
+    },
+    {
+      "name": "Art/2DArt/UIImages/InGame/MyModActionHover",
+      "texture": "Art/Textures/Interface/2D/2DArt/UIImages/Mods/MyMod/Action.dds",
+      "x1": 64, "y1": 0, "x2": 110, "y2": 44
+    },
+    {
+      "name": "Art/2DArt/UIImages/InGame/MyModActionDown",
+      "texture": "Art/Textures/Interface/2D/2DArt/UIImages/Mods/MyMod/Action.dds",
+      "x1": 128, "y1": 0, "x2": 174, "y2": 44
+    }
+  ]
+}
+```
+
+Then register your icon button once in `Load` (or when your feature unlocks) and let LECE manage sizing, multi-mod ordering, Inventory reflow, toast clearance, and `InGameUI` rebuilds:
+
+```csharp
+using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Engine;
+
+private ISlotAttachment? _hudButton;
+private IDisposable? _suppressHudBar;
+
+public void Load(IClientContext context)
+{
+    const string art = "Art/2DArt/UIImages/InGame/MyModAction";
+
+    // Order convention: 10–90 for primary action strips, 100–199 for panel launchers/toggles, 200+ for utilities.
+    _hudButton = context.Game.Screens.RegisterSlotIconButton(
+        ScreenSlot.HudIconBar,
+        id: "mymod.open_panel",
+        normalSprite: art + "Normal",
+        onClick: ToggleMyPanel,
+        hoverSprite: art + "Hover",
+        pressedSprite: art + "Down",
+        options: new SlotAttachmentOptions(Order: 110),
+        tooltip: () => TooltipContent.FromLines(
+            "My Mod Panel · Alt+M",
+            [new TooltipLine($"{_readyCount} actions available")]));
+
+    context.TrackDisposable(_hudButton);
+
+    // Toggle visibility cleanly for league- or context-gated features (remaining icons reflow with zero gap):
+    _hudButton.Visible = _featureEnabled;
+}
+
+private void OpenMyWidePanel(IGameServices game)
+{
+    // If your mod opens a custom full-height or side panel that would collide with top-right icons,
+    // hold a suppression token instead of hiding individual controls. Released automatically on mod unload.
+    _suppressHudBar ??= game.Screens.SuppressHudIconBar("mymod_panel");
+}
+
+private void CloseMyWidePanel()
+{
+    _suppressHudBar?.Dispose();
+    _suppressHudBar = null;
+}
+```
+
+#### Recipe 2: Adding Buttons to `StashExteriorRail` & Other Panel Exterior Rails
+
+Use `RegisterSlotIconButton` for standard square icon buttons and `ISlotAttachment.Visible` for contextual actions (such as Map/Blight tab tools). All visible buttons from all mods stack inside one shared backdrop with zero gaps:
+
+```csharp
+// Standard icon button on StashExteriorRail:
+ISlotAttachment depositBtn = context.Game.Screens.RegisterSlotIconButton(
+    ScreenSlot.StashExteriorRail,
+    id: "mymod.quick_action",
+    normalSprite: "Art/2DArt/UIImages/InGame/MyModStashNormal",
+    onClick: RunQuickAction,
+    hoverSprite: "Art/2DArt/UIImages/InGame/MyModStashHover",
+    pressedSprite: "Art/2DArt/UIImages/InGame/MyModStashDown",
+    options: new SlotAttachmentOptions(Order: 80),
+    tooltip: () => TooltipContent.FromLines("Quick Stash Action", [new TooltipLine("Runs on the active personal tab.")]));
+context.TrackDisposable(depositBtn);
+
+// Contextual visibility (e.g. show only on Map stash tabs — rail reflows with zero gap):
+context.Game.Screens.ActiveStashTabChanged += ev =>
+{
+    depositBtn.Visible = ev.Current is { Mode: StashMode.Personal, IsRemoveOnly: false, Type: StashTabType.Map };
+};
+
+// Other panels work identically:
+context.TrackDisposable(context.Game.Screens.RegisterSlotIconButton(
+    ScreenSlot.InventoryExteriorRail, "mymod.inv_tool", "Art/2DArt/UIImages/InGame/MyInvNormal", OnInvClick,
+    options: new SlotAttachmentOptions(Order: 50)));
+
+context.TrackDisposable(context.Game.Screens.RegisterSlotIconButton(
+    ScreenSlot.CosmeticsExteriorRail, "mymod.mtx_preset", "Art/2DArt/UIImages/InGame/MyMtxNormal", OnMtxClick,
+    options: new SlotAttachmentOptions(Order: 50)));
+
+// World Map (U), Social, Challenges, etc. (automatically yields to Stash/Vendor/CharacterSheet/MapDevice/CraftingBench):
+context.TrackDisposable(context.Game.Screens.RegisterSlotIconButton(
+    ScreenSlot.LeftPanelExteriorRail, "mymod.world_tool", "Art/2DArt/UIImages/InGame/MyWorldNormal", OnWorldClick,
+    options: new SlotAttachmentOptions(Order: 50)));
+
+// Need a custom overlay/badge on a single button (e.g. armed confirmation ring)?
+// Register a single-button .ui via RegisterSlot with Width=0, Height=0 so LECE sizes it to match the rail's icon face:
+ISlotAttachment customBtn = context.Game.Screens.RegisterSlot(
+    ScreenSlot.StashExteriorRail,
+    id: "mymod.confirm_action",
+    virtualUiPath: "Metadata/UI/Mods/MyMod/ConfirmButton.ui",
+    options: new SlotAttachmentOptions(Order: 200));
+context.TrackDisposable(customBtn);
+
+// Centering a modal dialog cleanly against Stash's live right edge (including expanded tab drawers):
+if (context.Game.Screens.TryGetPanelExteriorBounds(GamePanel.Stash, out UiRect stashOuter))
+{
+    float freeLeft = stashOuter.X + stashOuter.Width;
+    // Place dialog between freeLeft and Inventory.X (or viewport width).
+}
+```
+
+#### Ground Rules for Mod Authors & AI Agents
+
+1. **Always use `ScreenSlot.HudIconBar` and `ScreenSlot.*ExteriorRail`** instead of manually calling `CreateWindowInto(hud, ...)` for HUD icon strips or panel sidebars. Never probe another mod's controls by ID (e.g., `hud.Find("other_mod_rail")`).
+2. **Never use `GamePanel.Minimap.Rect.X`** to compute HUD coordinates — PoE's minimap container tracks the full gameplay viewport and shifts when Stash opens. `HudIconBar` handles minimap and Inventory geometry automatically.
+3. **Register once, toggle `ISlotAttachment.Visible`** — never dispose and re-register slot attachments per frame. When all buttons in an exterior rail are hidden (or disposed), LECE hides the shared backdrop automatically.
+4. **Always hold `SuppressHudIconBar(reason)`** while your mod's own wide or left-side custom window is open so all mods' HUD icons stay out of the way cleanly, and dispose the handle on close, `HudChanged`, and `Unload`.
+5. **Prefix attachment `id`s with your mod id** (e.g., `"mymod.sort"`) so two mods never collide inside a shared slot, and choose predictable `Order` values (`10..90` core actions, `100..199` launchers/toggles, `200+` destructive/secondary actions).
+6. **Do not call `Find(...)` on a cached root inside `ISlotAttachment.Unmounted`:** `Unmounted` fires *after* LECE closes and disposes the mounted `UiWindowNode` (`Control` is `null` and `IsAttached` is `false`). Cache any child `IButton` reference on `Mounted`, clear your cached fields first in `Unmounted`, and dispose attached tooltips cleanly.
+
 `ActiveStashTab.Mode` distinguishes personal, guild and trade (merchant) tabs. `Flags` holds the raw byte, including the remove-only bit exposed by `IsRemoveOnly`. These flags and the encounter slot need the updated native shim.
 
 ### Attaching Slot Buttons & Observing Panel / Stash Tab State

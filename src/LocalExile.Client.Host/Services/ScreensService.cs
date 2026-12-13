@@ -1472,6 +1472,31 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
     }
 
+    private static void SyncIconChildPlacement(IUiControl? root, bool isIconButton, UiRect rect)
+    {
+        if (!isIconButton || root?.Find<IButton>("btn") is not { } button)
+        {
+            return;
+        }
+
+        if (rect.Width > 0f && rect.Height > 0f)
+        {
+            button.SetSize(rect.Width, rect.Height);
+        }
+
+        if (button.NativeHandle != nint.Zero)
+        {
+            root.UpdateLayout();
+            UiRect cur = button.Rect;
+            if (cur.Width <= 0f || cur.Height <= 0f
+                || Math.Abs(cur.X - rect.X) > 1.5f || Math.Abs(cur.Y - rect.Y) > 1.5f
+                || Math.Abs(cur.Width - rect.Width) > 1.5f || Math.Abs(cur.Height - rect.Height) > 1.5f)
+            {
+                button.MoveTo(rect.X, rect.Y);
+            }
+        }
+    }
+
     private static void SyncIconChildSize(ManagedSlotAttachment item, float width, float height) =>
         SyncIconChildSize(item.Control, item.IsIconButton, width, height);
 
@@ -1531,8 +1556,10 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
 
         _bridge.TryGetNativeUiRect(hudHandle, out UiRect hudRect);
-        if (!TryComputeIconMetrics(hudRect, out IconRailMetrics m))
+        if (hudRect.Width <= 0f || hudRect.Height <= 0f || !TryComputeIconMetrics(hudRect, out IconRailMetrics m))
         {
+            HideAttachments(items);
+            UpdateHudIconBarBoundsAndNotifyToasts(default, float.NaN);
             return;
         }
 
@@ -1784,8 +1811,11 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
 
         _bridge.TryGetNativeUiRect(hudHandle, out UiRect hudRect);
-        if (!TryComputeIconMetrics(hudRect, out IconRailMetrics m))
+        if (hudRect.Width <= 0f || hudRect.Height <= 0f || !TryComputeIconMetrics(hudRect, out IconRailMetrics m))
         {
+            HideAttachments(items);
+            HideRailBackdrop(slot, destroyNative: false);
+            ClearSlotBounds(slot);
             return;
         }
 
@@ -1961,16 +1991,30 @@ public sealed class ScreensService : IScreensService, IDisposable
         bool drifted = cur.Width <= 0f || cur.Height <= 0f
             || Math.Abs(cur.X - rect.X) > 1.5f || Math.Abs(cur.Y - rect.Y) > 1.5f
             || Math.Abs(cur.Width - rect.Width) > 1.5f || Math.Abs(cur.Height - rect.Height) > 1.5f;
-        if (forceRelayout || wasHidden || item.ComputedRect != rect || drifted)
+        bool childDrifted = item.IsIconButton
+            && ctrl.Find<IButton>("btn") is { NativeHandle: not 0 } btn
+            && (btn.Rect.Width <= 0f || btn.Rect.Height <= 0f
+                || Math.Abs(btn.Rect.X - rect.X) > 1.5f || Math.Abs(btn.Rect.Y - rect.Y) > 1.5f
+                || Math.Abs(btn.Rect.Width - rect.Width) > 1.5f || Math.Abs(btn.Rect.Height - rect.Height) > 1.5f);
+        if (forceRelayout || wasHidden || item.MeasureFailed || item.ComputedRect != rect || drifted || childDrifted)
         {
             item.ComputedRect = rect;
             if (rect.Width > 0f && rect.Height > 0f)
             {
                 ctrl.SetSize(rect.Width, rect.Height);
                 SyncIconChildSize(item, rect.Width, rect.Height);
+                ctrl.UpdateLayout();
             }
 
             Place(ctrl, item, rect, hudRect);
+            if (item.MeasureFailed)
+            {
+                ctrl.Visible = false;
+            }
+            else
+            {
+                SyncIconChildPlacement(ctrl, item.IsIconButton, rect);
+            }
         }
     }
 
@@ -1991,7 +2035,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             string virtualPath = $"Metadata/UI/Mods/NativeMods/Slots/rail_backdrop_{slot}.ui";
             string uiSource =
-                $"// NativeMods shared exterior rail backdrop\n<DEFINITIONS>\n\nbegin Frame\n\tid = __rail_backdrop_{slot};\n\taspect_mode = scaley;\n\tsize = 68, 68;\n\tauto_size = false, false;\n\tvisible = true;\n\tmouse_enabled = false;\n\tpropagate_properties = false;\n\tbackground_colour = argb( 246, 17, 15, 12 );\n\tpixel_border_colour = rgb( 129, 94, 55 );\nend\n";
+                $"// NativeMods shared exterior rail backdrop\n<DEFINITIONS>\n\nbegin Frame\n\tid = rail_backdrop_{slot};\n\taspect_mode = scaley;\n\tsize = 68, 68;\n\tauto_size = false, false;\n\tvisible = true;\n\tmouse_enabled = false;\n\tpropagate_properties = false;\n\tbackground_colour = argb( 246, 17, 15, 12 );\n\tpixel_border_colour = rgb( 129, 94, 55 );\nend\n";
             IDisposable overlay = _files.RegisterVirtualTextFileForMod("nativemods.slots", virtualPath, uiSource, priority: 100);
             backdrop = new RailBackdrop(slot, virtualPath, overlay);
             _railBackdrops[slot] = backdrop;
@@ -2011,7 +2055,7 @@ public sealed class ScreensService : IScreensService, IDisposable
                 }
             }
 
-            string winId = $"__rail_backdrop_{slot}";
+            string winId = $"rail_backdrop_{slot}";
             backdrop.Window = _ui.CreateWindowInto(hudCtrl, backdrop.VirtualPath, winId) as UiWindowNode;
             backdrop.MountedHudHandle = hudHandle;
             backdrop.LastRect = default;
@@ -2036,8 +2080,15 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             win.SetSize(rect.Width, rect.Height);
             win.UpdateLayout();
-            ((IUiControl)win).MoveTo(rect.X, rect.Y);
-            backdrop.LastRect = rect;
+            if (((IUiControl)win).MoveTo(rect.X, rect.Y))
+            {
+                backdrop.LastRect = rect;
+            }
+            else
+            {
+                win.Visible = false;
+                backdrop.LastRect = default;
+            }
         }
     }
 
@@ -2102,6 +2153,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         return id.Length > 0 && (
             id.StartsWith("__slot_", StringComparison.OrdinalIgnoreCase) ||
             id.StartsWith("__rail_backdrop_", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("rail_backdrop_", StringComparison.OrdinalIgnoreCase) ||
             id.StartsWith("slot_", StringComparison.OrdinalIgnoreCase) ||
             id.StartsWith("stashqol_", StringComparison.OrdinalIgnoreCase) ||
             id.StartsWith("loottools_", StringComparison.OrdinalIgnoreCase) ||
@@ -2254,12 +2306,17 @@ public sealed class ScreensService : IScreensService, IDisposable
         {
             win.SetSize(rect.Width, rect.Height);
             SyncIconChildSize(win, attachment.IsIconButton, rect.Width, rect.Height);
+            win.UpdateLayout();
         }
 
         Place(win, attachment, rect, parentRect);
-        if (!attachment.Visible)
+        if (!attachment.Visible || attachment.MeasureFailed)
         {
             win.Visible = false;
+        }
+        else if (attachment.IsIconButton && (attachment.Slot == ScreenSlot.HudIconBar || IsExteriorRailSlot(attachment.Slot)))
+        {
+            SyncIconChildPlacement(win, isIconButton: true, rect);
         }
 
         IButton? button = attachment.ButtonClickCallback is not null ? win.Find<IButton>("btn") : null;
@@ -2290,7 +2347,14 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.MountedInGameUiHandle = _bridge.GetInGameUiHandle();
         attachment.MountedWindowId = winId;
         attachment.IsAttached = true;
-        attachment.RaiseMounted(win);
+        try
+        {
+            attachment.RaiseMounted(win);
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke("ERROR", "screens", $"Slot '{attachment.Slot}' attachment '{attachment.Id}' Mounted handler threw: {ex}");
+        }
     }
 
     private void Place(IUiControl control, ManagedSlotAttachment attachment, UiRect rect, UiRect parent)
@@ -2343,7 +2407,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         }
     }
 
-    private static void UnmountAttachment(ManagedSlotAttachment attachment, bool destroyNative)
+    private void UnmountAttachment(ManagedSlotAttachment attachment, bool destroyNative)
     {
         bool wasAttached = attachment.IsAttached;
         attachment.TooltipBinding?.Dispose();
@@ -2369,7 +2433,14 @@ public sealed class ScreensService : IScreensService, IDisposable
         attachment.IsAttached = false;
         if (wasAttached)
         {
-            attachment.RaiseUnmounted();
+            try
+            {
+                attachment.RaiseUnmounted();
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke("ERROR", "screens", $"Slot '{attachment.Slot}' attachment '{attachment.Id}' Unmounted handler threw: {ex}");
+            }
         }
     }
 

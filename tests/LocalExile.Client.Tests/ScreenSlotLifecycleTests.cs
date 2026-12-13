@@ -469,4 +469,78 @@ public sealed class ScreenSlotLifecycleTests
         Assert.True(atlasBtn.IsAttached);
         Assert.Equal(atlas.Handle, bridge.GetNativeUiParent(atlasBtn.Control!.NativeHandle));
     }
+
+    [Fact]
+    public void CustomTooltipOverlay_MountsIntoLiveInGameUiAndRemountsSafelyOnRebuild()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true, SimulatedRectFollowsLayout = true };
+        using var host = new ClientHostRuntime(bridge);
+        var hud1 = bridge.RegisterSimulatedStockControl("hud1", rect: new UiRect(0f, 0f, 2844f, 1600f));
+        bridge.SimulatedInGameUiHandle = hud1.Handle;
+        host.TickFrame();
+
+        host.Tooltips.ShowTooltip(TooltipContent.FromLines("Tip 1", [new TooltipLine("Body")]), 100f, 100f);
+        Assert.True(host.Tooltips.IsCustomTooltipVisible);
+        nint tip1 = Assert.Single(bridge.GetNativeUiChildren(hud1.Handle));
+
+        // Rebuild InGameUI: next tooltip mounts into the new live InGameUI without calling native destroy on the freed handle.
+        var hud2 = bridge.RegisterSimulatedStockControl("hud2", rect: new UiRect(0f, 0f, 2844f, 1600f));
+        bridge.SimulatedInGameUiHandle = hud2.Handle;
+        host.TickFrame();
+
+        host.Tooltips.ShowTooltip(TooltipContent.FromLines("Tip 2", [new TooltipLine("Body 2")]), 120f, 120f);
+        Assert.DoesNotContain(tip1, bridge.DestroyedNativeUiHandles);
+        nint tip2 = Assert.Single(bridge.GetNativeUiChildren(hud2.Handle));
+        Assert.NotEqual(tip1, tip2);
+    }
+
+    [Fact]
+    public void ExteriorRail_ThrowingMountedAndUnmountedHandlers_AreIsolatedFromSiblingMods()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true, SimulatedRectFollowsLayout = true };
+        using var host = new ClientHostRuntime(bridge);
+        var hud = bridge.RegisterSimulatedStockControl("hud", rect: new UiRect(0f, 0f, 2844f, 1600f));
+        var stash = bridge.RegisterSimulatedStockControl("stash", rect: new UiRect(0f, 0f, 986f, 1600f));
+        bridge.SimulatedInGameUiHandle = hud.Handle;
+        bridge.SetSimulatedPanelHandle(GamePanel.Hud, hud.Handle);
+        bridge.SetSimulatedPanelHandle(GamePanel.Stash, stash.Handle);
+        bridge.SimulatedActivePanels = GamePanel.None;
+        host.TickFrame();
+
+        using var bad = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.StashExteriorRail, "modA.bad", "Art/Textures/Test/A.dds", () => { },
+            options: new SlotAttachmentOptions(Order: 10));
+        using var good = host.Screens.RegisterSlotIconButton(
+            ScreenSlot.StashExteriorRail, "modB.good", "Art/Textures/Test/B.dds", () => { },
+            options: new SlotAttachmentOptions(Order: 20));
+
+        int goodMounted = 0;
+        int goodUnmounted = 0;
+        bad.Mounted += _ => throw new InvalidOperationException("boom mount");
+        bad.Unmounted += () => throw new ObjectDisposedException("boom unmount");
+        good.Mounted += _ => goodMounted++;
+        good.Unmounted += () => goodUnmounted++;
+
+        // Opening Stash mounts both even though modA's Mounted callback throws.
+        bridge.SimulatedActivePanels = GamePanel.Stash;
+        host.TickFrame();
+        Assert.True(bad.IsAttached);
+        Assert.True(good.IsAttached);
+        Assert.Equal(1, goodMounted);
+        Assert.True(host.Screens.TryGetSlotBounds(ScreenSlot.StashExteriorRail, out UiRect bounds));
+        Assert.True(bounds.Width > 0f);
+
+        // Closing Stash unmounts both cleanly even though modA's Unmounted callback throws.
+        bridge.SimulatedActivePanels = GamePanel.None;
+        host.TickFrame();
+        Assert.False(bad.IsAttached);
+        Assert.False(good.IsAttached);
+        Assert.Equal(1, goodUnmounted);
+
+        // Reopening Stash mounts both cleanly again.
+        bridge.SimulatedActivePanels = GamePanel.Stash;
+        host.TickFrame();
+        Assert.True(good.IsAttached);
+        Assert.Equal(2, goodMounted);
+    }
 }

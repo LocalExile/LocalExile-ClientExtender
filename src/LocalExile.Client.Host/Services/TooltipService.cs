@@ -40,6 +40,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
     private readonly IDisposable _overlayRegistration;
     private readonly IDisposable _nativeTooltipSub;
     private IUiWindow? _overlayWindow;
+    private nint _overlayParentHandle;
     private TooltipContent? _activeCustomTooltip;
     private (float X, float Y) _customTooltipPos;
     private string? _activeTooltipOwnerModId;
@@ -426,9 +427,61 @@ public sealed class TooltipService : ITooltipService, IDisposable
             return;
         }
 
+        nint liveParent = _bridge.GetInGameUiHandle();
+        if (liveParent == nint.Zero)
+        {
+            liveParent = _bridge.GetNativeUiRoot();
+        }
+
+        if (_overlayWindow is { IsOpen: true } existing)
+        {
+            bool parentChanged = liveParent != nint.Zero && _overlayParentHandle != liveParent;
+            bool missingNative = liveParent != nint.Zero && existing.NativeHandle == nint.Zero;
+            if (parentChanged || missingNative)
+            {
+                if (existing is UiWindowNode oldNode)
+                {
+                    if (parentChanged && _overlayParentHandle != nint.Zero)
+                    {
+                        ScreensService.ForgetNativeWindow(oldNode);
+                    }
+                    else
+                    {
+                        oldNode.Close();
+                    }
+                }
+                else
+                {
+                    existing.Close();
+                }
+
+                _overlayWindow = null;
+                _overlayParentHandle = nint.Zero;
+            }
+        }
+
         if (_overlayWindow is null || !_overlayWindow.IsOpen)
         {
-            _overlayWindow = _ui.Load(OverlayVirtualPath, "nativemods_custom_tooltip");
+            if (liveParent != nint.Zero && _ui.WrapControl(liveParent) is { } parentCtrl)
+            {
+                IUiWindow mounted = _ui.CreateWindowInto(parentCtrl, OverlayVirtualPath, "nativemods_custom_tooltip");
+                if (mounted.NativeHandle == nint.Zero)
+                {
+                    // Avoid caching an unmounted zombie overlay if the native load failed.
+                    mounted.Close();
+                    _overlayWindow = null;
+                    _overlayParentHandle = nint.Zero;
+                    return;
+                }
+
+                _overlayWindow = mounted;
+                _overlayParentHandle = liveParent;
+            }
+            else
+            {
+                _overlayWindow = _ui.Load(OverlayVirtualPath, "nativemods_custom_tooltip");
+                _overlayParentHandle = nint.Zero;
+            }
         }
     }
 
@@ -698,12 +751,25 @@ public sealed class TooltipService : ITooltipService, IDisposable
 
     private void TeardownOverlay()
     {
-        if (_overlayWindow is { IsOpen: true })
+        if (_overlayWindow is { IsOpen: true } win)
         {
-            _overlayWindow.Close();
+            nint liveHud = _bridge.GetInGameUiHandle();
+            nint liveRoot = _bridge.GetNativeUiRoot();
+            bool stillLive = _overlayParentHandle == nint.Zero
+                || _overlayParentHandle == liveHud
+                || _overlayParentHandle == liveRoot;
+            if (!stillLive && win is UiWindowNode node)
+            {
+                ScreensService.ForgetNativeWindow(node);
+            }
+            else
+            {
+                win.Close();
+            }
         }
 
         _overlayWindow = null;
+        _overlayParentHandle = nint.Zero;
     }
 
     private static string GetRarityColor(ItemRarity rarity) => rarity switch

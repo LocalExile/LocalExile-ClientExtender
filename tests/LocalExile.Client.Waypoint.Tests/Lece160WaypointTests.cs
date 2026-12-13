@@ -120,6 +120,12 @@ public sealed class Lece160WaypointTests
         byte[] goodUtf16BomCrlf = ModBundlePacker.EncodeClientText(goodUi);
         Assert.Empty(UiLayoutLinter.LintBytes(goodUtf16BomCrlf, "good.ui", requireStrictPoeEncoding: true));
 
+        // Leading underscore / digit IDs fail PoE 3.29's Coco/R .ui scanner (UI024)
+        const string leadingUnderscoreUi = "// Bad id\n<DEFINITIONS>\nbegin Frame\n  id = __bad_root;\n  begin Label\n    id = 0_digit;\n  end\nend\n";
+        var idDiags = UiLayoutLinter.Lint(leadingUnderscoreUi, "bad_id.ui");
+        Assert.Contains(idDiags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI024" && d.Message.Contains("__bad_root", StringComparison.Ordinal));
+        Assert.Contains(idDiags, d => d.Severity == DiagnosticSeverity.Error && d.Code == "UI024" && d.Message.Contains("0_digit", StringComparison.Ordinal));
+
         // UTF-8 with bare LF fails strict mode (ENC002 + ENC003)
         byte[] utf8Lf = Encoding.UTF8.GetBytes(goodUi.Replace("\r\n", "\n", StringComparison.Ordinal));
         var strictUtf8Diags = UiLayoutLinter.LintBytes(utf8Lf, "utf8.ui", requireStrictPoeEncoding: true);
