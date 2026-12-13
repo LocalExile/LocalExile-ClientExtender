@@ -1,4 +1,5 @@
 #include "nativemods_abi.h"
+#include "overlay_dx12.hpp"
 #include "overlay_vulkan.hpp"
 #include "overlay_runtime.hpp"
 #include "address_table.hpp"
@@ -38,6 +39,9 @@
 #else
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+#  include <d3d12.h>
+#  include <dxgi1_4.h>
+#  include <wrl/client.h>
 #  ifdef exception_code
 #    undef exception_code
 #  endif
@@ -1168,20 +1172,32 @@ int test_disk_overlays_audio_and_wire_encoders() {
     CHECK(chat_wire[2] == 0x00 && chat_wire[3] == 0x08);
     CHECK(chat_wire[4] == '/' && chat_wire[12] == 0x00);
 
+    const auto mixed_chat = nativemods::LiveEngineHooks::encode_c2s_chat_packet("A\xE2\x82\xAC");
+    CHECK(mixed_chat == std::vector<uint8_t>({0x00, 0x15, 0x00, 0x02, 'A', 0x80, 0xAC, 0x20, 0x00}));
+
     const std::vector<uint8_t> small_payload = {0x01, 0x02, 0x03};
+    const auto raw = nativemods::LiveEngineHooks::encode_c2s_raw_packet(0x02FD, small_payload.data(), 3);
+    CHECK(raw == std::vector<uint8_t>({0x02, 0xFD, 0x01, 0x02, 0x03}));
+    CHECK(nativemods::LiveEngineHooks::encode_c2s_raw_packet(0x02FD, nullptr, 0) ==
+          std::vector<uint8_t>({0x02, 0xFD}));
+    CHECK(nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0x9E, nullptr, 0) ==
+          std::vector<uint8_t>({0x02, 0xCA, 0x9E, 0x00}));
     const auto rs_small = nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0x9E, small_payload.data(), 3);
     CHECK(rs_small.size() == 7);
+    CHECK(std::memcmp(rs_small.data() + 4, small_payload.data(), small_payload.size()) == 0);
     CHECK(rs_small[0] == 0x02 && rs_small[1] == 0xCA && rs_small[2] == 0x9E && rs_small[3] == 0x03);
 
     const std::vector<uint8_t> med_payload(200, 0xAA);
     const auto rs_med = nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0xA2, med_payload.data(), 200);
     CHECK(rs_med.size() == 5 + 200);
+    CHECK(std::memcmp(rs_med.data() + 5, med_payload.data(), med_payload.size()) == 0);
     CHECK(rs_med[0] == 0x02 && rs_med[1] == 0xCA && rs_med[2] == 0xA2);
     CHECK(rs_med[3] == 0x80 && rs_med[4] == 200);
 
     const std::vector<uint8_t> big_payload(0x4005, 0x55);
     const auto rs_big = nativemods::LiveEngineHooks::encode_c2s_ruleset_packet(0xA2, big_payload.data(), 0x4005);
     CHECK(rs_big.size() == 6 + 0x4005);
+    CHECK(std::memcmp(rs_big.data() + 6, big_payload.data(), big_payload.size()) == 0);
     CHECK(rs_big[3] == 0xC0 && rs_big[4] == 0x40 && rs_big[5] == 0x05);
 
     CHECK(nm_shutdown() == NM_OK);
@@ -8411,8 +8427,69 @@ int test_audio_follows_game_volume() {
     return 0;
 }
 
+#if defined(_WIN32)
+// Opt in on a D3D12-capable desktop with nativemods_shim_tests.exe --dx12-restart.
+int test_dx12_swapchain_restart() {
+    using Microsoft::WRL::ComPtr;
+    using namespace nativemods::overlay;
+    const auto d3d12 = LoadLibraryW(L"d3d12.dll");
+    CHECK(d3d12);
+    const auto create_device = reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(
+        reinterpret_cast<void*>(GetProcAddress(d3d12, "D3D12CreateDevice")));
+    CHECK(create_device);
+    ComPtr<IDXGIFactory2> factory;
+    CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+    ComPtr<ID3D12Device> device;
+    CHECK(SUCCEEDED(create_device(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))));
+
+    struct Fixture {
+        nativemods::HookEngine hooks;
+        HWND window = CreateWindowExW(0, L"STATIC", L"DX12 restart", WS_OVERLAPPEDWINDOW,
+                                      0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        HWND other = CreateWindowExW(0, L"STATIC", L"DX12 secondary", WS_OVERLAPPEDWINDOW,
+                                     0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ~Fixture() {
+            dx12_shutdown(&hooks);
+            OverlayRuntime::instance().detach_window();
+            DestroyWindow(other);
+            DestroyWindow(window);
+        }
+    } fixture;
+    CHECK(fixture.window && fixture.other);
+    CHECK(dx12_try_install_hooks(&fixture.hooks));
+
+    D3D12_COMMAND_QUEUE_DESC qd{};
+    qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = desc.Height = 64;
+    desc.BufferCount = 2;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    for (int i = 0; i < 3; ++i) {
+        ComPtr<ID3D12CommandQueue> queue;
+        CHECK(SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))));
+        ComPtr<IDXGISwapChain1> sc;
+        CHECK(SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), fixture.window, &desc, nullptr, nullptr, &sc)));
+        CHECK(!dx12_is_active());
+        CHECK(SUCCEEDED(sc->Present(0, 0)));
+        CHECK(dx12_is_active());
+        if (i == 0) {
+            ComPtr<IDXGISwapChain1> other;
+            CHECK(SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), fixture.other, &desc, nullptr, nullptr, &other)));
+            CHECK(dx12_is_active());
+        }
+        // Drop the application's references before creating the replacement on the same HWND.
+    }
+    std::printf("DX12 SWAPCHAIN RESTART PASSED!\n");
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
+    if (argc >= 2 && std::strcmp(argv[1], "--dx12-restart") == 0) return test_dx12_swapchain_restart();
     if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
 #endif
     if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {

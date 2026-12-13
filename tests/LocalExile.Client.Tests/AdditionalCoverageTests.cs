@@ -138,33 +138,22 @@ public sealed class AdditionalCoverageTests
 
         int executedThreadId = -1;
         bool wasOnGameThread = false;
-        using var started = new ManualResetEventSlim();
-        Task<int> workTask = Task.Run(() =>
+        // Await only the enqueue operation. The inner task completes when TickFrame drains the queue.
+        Task<int> workTask = await Task.Factory.StartNew(() =>
         {
-            started.Set();
+            Assert.False(host.Scheduler.IsOnGameThread);
             return host.Scheduler.RunOnGameThreadAsync(() =>
             {
                 executedThreadId = Environment.CurrentManagedThreadId;
                 wasOnGameThread = host.Scheduler.IsOnGameThread;
                 return 42;
             });
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+            .WaitAsync(TimeSpan.FromSeconds(5));
 
-        // Wait until the background task is running and has enqueued onto the main-thread queue.
-        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
-        await Task.Delay(25);
         Assert.False(workTask.IsCompleted);
-
-        int tickThreadId = -1;
-        for (int i = 0; i < 100 && !workTask.IsCompleted; i++)
-        {
-            tickThreadId = Environment.CurrentManagedThreadId;
-            host.TickFrame(0.016f);
-            if (!workTask.IsCompleted)
-            {
-                await Task.Delay(10);
-            }
-        }
+        int tickThreadId = Environment.CurrentManagedThreadId;
+        host.TickFrame(0.016f);
 
         int result = await workTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(42, result);
