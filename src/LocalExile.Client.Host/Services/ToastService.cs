@@ -15,8 +15,8 @@ public sealed class ToastService : IToastService, IDisposable
 
     private const int MaxSupportedSlots = 8;
     private const int DefaultMaxVisibleToasts = 5;
-    private const float CardHeight = 88f; // title line + two body lines; a wrapped body overlapped the title at 62
-    private const float CardStride = 94f;
+    private const float CardHeight = 112f; // title line + up to three wrapped body lines with TopLeft alignment
+    private const float CardStride = 118f;
 
     private sealed class ActiveToastState
     {
@@ -635,9 +635,9 @@ public sealed class ToastService : IToastService, IDisposable
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = title;");
             sb.AppendLine("      location = 10, 6;");
-            sb.AppendLine("      size = 316, 22;");
+            sb.AppendLine("      size = 316, 24;");
             sb.AppendLine("      auto_size = false;");
-            sb.AppendLine("      text_align = MiddleLeft;");
+            sb.AppendLine("      text_align = TopLeft;");
             sb.AppendLine("      font = Fonts.NormalSC;");
             sb.AppendLine("      foreground_colour = rgb( 255, 224, 130 );");
             sb.AppendLine("      text = \"\";");
@@ -651,9 +651,9 @@ public sealed class ToastService : IToastService, IDisposable
             sb.AppendLine("    begin Label");
             sb.AppendLine("      id = body;");
             sb.AppendLine("      location = 10, 34;");
-            sb.AppendLine("      size = 340, 48;");
+            sb.AppendLine("      size = 340, 72;");
             sb.AppendLine("      auto_size = false;");
-            sb.AppendLine("      text_align = MiddleLeft;");
+            sb.AppendLine("      text_align = TopLeft;");
             sb.AppendLine("      font = Fonts.Normal;");
             sb.AppendLine("      foreground_colour = rgb( 232, 230, 224 );");
             sb.AppendLine("      text = \"\";");

@@ -45,11 +45,11 @@ public sealed class ToastOnScreenTests
 
         Assert.NotNull(overlay.Require<IButton>("toast_0.dismiss_btn"));
 
-        // Offsets from the centre of the overlay, which is 464 high for the default 5 cards: card 0 at its top,
-        // card 1 one 94 px stride below.
-        Assert.Equal("360, 464", ((UiControlNode)overlay).GetProperty("size"));
-        Assert.Equal("0, -188", ((UiControlNode)overlay.Find("toast_0")!).GetProperty("location"));
-        Assert.Equal("0, -94", ((UiControlNode)overlay.Find("toast_1")!).GetProperty("location"));
+        // Offsets from the centre of the overlay, which is 584 high for the default 5 cards: card 0 at its top,
+        // card 1 one 118 px stride below.
+        Assert.Equal("360, 584", ((UiControlNode)overlay).GetProperty("size"));
+        Assert.Equal("0, -236", ((UiControlNode)overlay.Find("toast_0")!).GetProperty("location"));
+        Assert.Equal("0, -118", ((UiControlNode)overlay.Find("toast_1")!).GetProperty("location"));
     }
 
     [Theory]
