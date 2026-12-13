@@ -8,14 +8,44 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 
 public sealed class DatPatchMergerTests
 {
+    [LiveClientFact]
+    public void Live329_AppendedMasteryGroupReferencesNewEffect()
+    {
+        using var stock = new DirectoryDat64Source(LiveClientFactAttribute.ClientDir!);
+        var patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1, "modId": "mastery-test",
+          "tables": {
+            "PassiveSkillMasteryGroups": { "append": [
+              { "key": "group", "cloneFromId": "Accuracy", "fields": {
+                "Id": "TestGroup", "MasteryEffects": ["$ref:PassiveSkillMasteryEffects:effect"] } }
+            ] },
+            "PassiveSkillMasteryEffects": { "append": [
+              { "key": "effect", "cloneFromId": "Accuracy1", "fields": { "Id": "TestEffect", "HASH16": 60001 } }
+            ] }
+          }
+        }
+        """);
+        var result = DatPatchMerger.Merge(stock, [patch], Dat64SchemaRegistry.LoadDefault329());
+        var groups = Dat64Table.Parse(result.MergedTables["PassiveSkillMasteryGroups"]);
+        var effects = Dat64Table.Parse(result.MergedTables["PassiveSkillMasteryEffects"]);
+        Assert.Equal([(ulong)(effects.RowCount - 1)], groups.ReadForeignRowArray(groups.RowCount - 1, 8));
+        Assert.Equal("TestEffect", effects.ReadString(effects.RowCount - 1, 0));
+    }
+
     [Fact]
     public void SchemaRegistry_Default329MatchesVerified329StridesAndPolicies()
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 37 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect) must be present in the bundled schema with zero compiled enum caps.
-        Assert.Equal(37, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        // All 48 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + the 11 passive/Atlas/act node tables) must be present
+        // in the bundled schema with zero compiled enum caps.
+        Assert.Equal(48, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        foreach (string nodeTable in new[] { "PassiveSkills", "PassiveSkillMasteryGroups", "PassiveSkillMasteryEffects",
+                     "PassiveJewelSlots", "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills",
+                     "PassiveTreeExpansionSkills", "MapDeviceRecipes", "MapPins", "MapConnections" })
+            Assert.Contains(nodeTable, Dat64SchemaRegistry.AppendableRegistryTables);
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
             Assert.True(schema.TryGetTable(tableName, out Dat64TableSchema? tbl), $"Missing schema for appendable table '{tableName}'.");

@@ -282,10 +282,14 @@ public sealed class DualModManifestAndSemVerTests
             "NPCTextAudio",
             "Topologies",
             // Cosmetic visual/slot links (live-verified 281 B on 3.29.3d):
-            "ItemisedVisualEffect"
+            "ItemisedVisualEffect",
+            // Passive Graph API node types (passive tree, tattoos, timeless, cluster, Atlas boss recipe, act pins):
+            "PassiveSkills", "PassiveSkillMasteryGroups", "PassiveSkillMasteryEffects", "PassiveJewelSlots",
+            "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills", "PassiveTreeExpansionSkills",
+            "MapDeviceRecipes", "MapPins", "MapConnections"
         ];
 
-        Assert.Equal(37, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(48, DualModPackageValidator.AppendableRegistryTables.Count);
         foreach (string table in expected)
         {
             Assert.Contains(table, DualModPackageValidator.AppendableRegistryTables, StringComparer.OrdinalIgnoreCase);
