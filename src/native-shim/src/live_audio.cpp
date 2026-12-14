@@ -576,7 +576,8 @@ void CALLBACK verify_game_studio_capture(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER
         }
         g_checked_studio_samples = g_studio_samples;
         g_unconfirmed_checks = 0;
-    } else if (g_unconfirmed_checks < kUnconfirmedChecks && ++g_unconfirmed_checks == kUnconfirmedChecks) {
+    } else if (!g_studio_read_only_reported && g_unconfirmed_checks < kUnconfirmedChecks &&
+               ++g_unconfirmed_checks == kUnconfirmedChecks) {
         if (!wrapped && current && g_studio_export && current != g_studio_export) {
             logger_logf("WARN", "[AUDIO] The game's Studio update import is not bound to FMOD Studio (another hook, "
                                 "or not yet resolved); mod sounds cannot follow the game's volume");
@@ -588,6 +589,17 @@ void CALLBACK verify_game_studio_capture(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER
 }
 } // namespace
 #endif
+
+void LiveAudioManager::run_capture_check_for_tests() noexcept {
+#if defined(_WIN32)
+    PTP_TIMER timer;
+    {
+        std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+        timer = g_studio_capture_timer;
+    }
+    if (timer) verify_game_studio_capture(nullptr, nullptr, timer);
+#endif
+}
 
 void* LiveAudioManager::game_studio_system() noexcept {
 #if defined(_WIN32)

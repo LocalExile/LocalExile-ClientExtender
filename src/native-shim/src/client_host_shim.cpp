@@ -71,6 +71,12 @@ ShimState& state() {
     return *instance;
 }
 
+} // namespace
+
+LiveAudioManager& shim_audio_for_tests() { return state().audio; }
+
+namespace {
+
 const nm_abi_table_t kAbiTable = {
     sizeof(nm_abi_table_t),
     NM_ABI_VERSION,

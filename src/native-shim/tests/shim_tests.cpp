@@ -9745,6 +9745,7 @@ int test_audio_follows_game_volume() {
     CHECK(slots[2] != bound && slots[2] != nullptr);
     CHECK(*va_slot == bound && *other_slot == bound);
     void* const wrapper = slots[2];
+    CHECK(LiveAudioManager::capture_game_studio_system(img, 0, 0) && slots[2] == wrapper); // the old overload
     CHECK(LiveAudioManager::capture_game_studio_system(img)); // already wrapped: nothing changes
     CHECK(slots[2] == wrapper);
     CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
@@ -9899,9 +9900,49 @@ int test_audio_follows_game_volume() {
     CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(LiveAudioManager::start_game_studio_capture_monitor());
     const bool reported = logged(mark, "[AUDIO] The game's Studio update import is read-only");
+    // Monitor passes are run by hand from here on: the forty that raise a warning would take ten seconds.
+    auto count = [](uint64_t since, const char* text) {
+        std::string log(1 << 20, '\0');
+        uint64_t next_seq = 0;
+        log.resize(nativemods::logger_read_since(since, log.data(), log.size(), &next_seq));
+        int n = 0;
+        for (size_t at = log.find(text); at != std::string::npos; at = log.find(text, at + 1)) ++n;
+        return n;
+    };
+    auto check_passes = [](int n) {
+        while (n-- > 0) LiveAudioManager::run_capture_check_for_tests();
+    };
+    check_passes(45);
+    const int read_only_reports = count(mark, "[AUDIO] The game's Studio update import is read-only");
+    const int read_only_unconfirmed = count(mark, "[AUDIO] Cannot confirm game volume capture");
     LiveAudioManager::stop_game_studio_capture();
     CHECK(VirtualProtect(img, sizeof(img), writable_protect, &writable_protect));
-    CHECK(reported && slots[2] == bound);
+    CHECK(reported && slots[2] == bound && read_only_reports == 1 && read_only_unconfirmed == 0);
+
+    // A wrapped import that no update goes through is reported once, and so is the recovery.
+    mark = log_mark();
+    CHECK(LiveAudioManager::capture_game_studio_system(img) && slots[2] == wrapper);
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    check_passes(45);
+    CHECK(count(mark, "[AUDIO] Cannot confirm game volume capture") == 1);
+    CHECK(count(mark, "[AUDIO] Captured both game volume sliders") == 0);
+    CHECK(update(&game_studio) == 0);
+    check_passes(3);
+    CHECK(count(mark, "[AUDIO] Captured both game volume sliders") == 1);
+    LiveAudioManager::stop_game_studio_capture();
+
+    // Another hook that stays in the slot is named as the reason.
+    mark = log_mark();
+    t::g_chained_next = bound;
+    slots[2] = prior_hook;
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    check_passes(45);
+    CHECK(count(mark, "[AUDIO] The game's Studio update import is not bound to FMOD Studio") == 1);
+    CHECK(count(mark, "[AUDIO] Cannot confirm game volume capture") == 0);
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(slots[2] == prior_hook);
+    slots[2] = bound;
 
     // No delay-import directory: nothing to wrap.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0, 0};
@@ -9915,6 +9956,41 @@ int test_audio_follows_game_volume() {
 }
 
 #if defined(_WIN32)
+namespace nativemods { LiveAudioManager& shim_audio_for_tests(); }
+
+// Child mode of test_exit_with_audio_lock_held: exits while another thread holds the audio lock.
+int exit_with_audio_lock_held() {
+    HANDLE held = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::thread([held] {
+        nativemods::shim_audio_for_tests().mutex_for_tests().lock();
+        SetEvent(held);
+        Sleep(INFINITE);
+    }).detach();
+    WaitForSingleObject(held, INFINITE);
+    std::exit(23);
+}
+
+// Process exit must not run the shim's teardown: a thread that will never run again may hold its locks.
+int test_exit_with_audio_lock_held() {
+    wchar_t exe[MAX_PATH];
+    CHECK(GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0);
+    std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --exit-with-audio-lock";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    CHECK(CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi));
+    const bool exited = WaitForSingleObject(pi.hProcess, 20000) == WAIT_OBJECT_0;
+    if (!exited) TerminateProcess(pi.hProcess, 1);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CHECK(exited && code == 23);
+    ++g_tests_passed;
+    std::printf("  [OK] process exit with the audio lock held\n");
+    return 0;
+}
+
 // Opt in on a D3D12-capable desktop with nativemods_shim_tests.exe --dx12-restart.
 int test_dx12_swapchain_restart() {
     using Microsoft::WRL::ComPtr;
@@ -11514,6 +11590,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--dx12-restart") == 0) return test_dx12_swapchain_restart();
     if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
+    if (argc >= 2 && std::strcmp(argv[1], "--exit-with-audio-lock") == 0) return exit_with_audio_lock_held();
 #endif
     if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {
         if (test_disk_overlay_precedence_lazy_size_and_range() != 0) return 1;
@@ -11577,6 +11654,9 @@ int main(int argc, char** argv) {
     if (test_virtual_focus_redirects_and_restores_module_imports() != 0) return 1;
     if (test_xinput_throttle_caches_not_connected_slots() != 0) return 1;
     if (test_audio_follows_game_volume() != 0) return 1;
+#if defined(_WIN32)
+    if (test_exit_with_audio_lock_held() != 0) return 1;
+#endif
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
     if (test_phase4_rich_ui_tooltips_and_stash_affinity() != 0) return 1;

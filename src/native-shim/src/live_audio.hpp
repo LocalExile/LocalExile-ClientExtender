@@ -113,6 +113,9 @@ public:
     static void set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume,
                                          void* update_export) noexcept;
     static void reset_game_studio_capture_for_tests() noexcept;
+    // One monitor pass, run now instead of on the timer.
+    static void run_capture_check_for_tests() noexcept;
+    std::mutex& mutex_for_tests() noexcept { return mutex_; }
 
     void tick_update();
     void reset();
