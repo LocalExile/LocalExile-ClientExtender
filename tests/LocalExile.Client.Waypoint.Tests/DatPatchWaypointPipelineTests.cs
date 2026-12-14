@@ -793,17 +793,21 @@ public sealed class DatPatchWaypointPipelineTests
             Assert.True(installer.Install(package, installRoot, valid).Succeeded);
             string keptPatch = Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories).Single();
             string keptPatchText = File.ReadAllText(keptPatch);
-            // First a patch that does not parse, then one that parses but no longer merges.
-            foreach ((string damagedPatch, string cause) in new[]
+            // A patch that does not parse, one that parses but no longer merges, and a stock sprite sheet that is malformed.
+            string badStock = Path.Combine(root, "bad-stock");
+            Directory.CreateDirectory(Path.Combine(badStock, "art"));
+            File.WriteAllBytes(Path.Combine(badStock, "art", "uiimages1.txt"), [1, 2, 3]);
+            foreach ((string damagedPatch, InstallOptions uninstall, string cause) in new[]
             {
-                ("invalid", $"'{modId}' has an invalid DAT patch"),
-                (keptPatchText.Replace("WorldAreas", "Stats"), "closed table 'Stats'"),
+                ("invalid", valid, $"'{modId}' has an invalid DAT patch"),
+                (keptPatchText.Replace("WorldAreas", "Stats"), valid, "closed table 'Stats'"),
+                (keptPatchText, valid with { StockClientDirectory = badStock }, "Expected opening quote for sprite name"),
             })
             {
                 Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
                 Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
                 File.WriteAllText(keptPatch, damagedPatch);
-                UninstallResult blocked = installer.Uninstall(retainedId, installRoot, valid);
+                UninstallResult blocked = installer.Uninstall(retainedId, installRoot, uninstall);
                 Assert.True(blocked.Succeeded && blocked.RemovedClientDir, blocked.Message);
                 Assert.Contains(cause, blocked.Message);
                 Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
