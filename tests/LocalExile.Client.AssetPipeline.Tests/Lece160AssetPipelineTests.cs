@@ -2130,6 +2130,10 @@ public sealed class Lece160AssetPipelineTests
     [Theory]
     [InlineData("\"byteLength\": 36", "\"byteLength\": 32")]
     [InlineData("\"count\": 3, \"type\": \"VEC3\"", "\"count\": 2, \"type\": \"VEC3\"")]
+    [InlineData("\"byteLength\": 48 }", "\"byteLength\": 44 }")] // weights view too short
+    [InlineData("\"byteLength\": 192 }", "\"byteLength\": 128 }")] // inverse bind matrices view too short
+    [InlineData("\"byteLength\": 192 }", "\"byteLength\": 999 }")] // view runs past the BIN chunk
+    [InlineData("\"byteLength\": 32 }", "\"byteLength\": 28 }")] // animation output view too short
     public void GlbParser_InvalidRiggedGeometryFailsBeforeConversion(string before, string after)
     {
         byte[] glb = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(false);
@@ -2137,6 +2141,30 @@ public sealed class Lece160AssetPipelineTests
         Assert.True(i > 0);
         Encoding.ASCII.GetBytes(after, glb.AsSpan(i));
         Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb));
+    }
+
+    [Theory]
+    [InlineData("\"baseColorTexture\": { \"index\": 0 }", "\"baseColorTexture\": { \"index\": 0, \"texCoord\": 1 }", "TEXCOORD_1+")]
+    [InlineData("\"baseColorTexture\": { \"index\": 0 }", "\"baseColorTexture\": { \"index\": 0, \"extensions\": { \"KHR_texture_transform\": { \"scale\": [2, 2] } } }", "KHR_texture_transform")]
+    [InlineData("\"baseColorTexture\": { \"index\": 0 }", "\"baseColorFactor\": [1, 0.5, 1, 1], \"baseColorTexture\": { \"index\": 0 }", "baseColorFactor")]
+    public void GlbTextureWriter_WarnsAboutMappingAndFactorItDoesNotApply(string before, string after, string expected)
+    {
+        byte[] glb = BuildSyntheticPbrGlb();
+        int jsonLength = BinaryPrimitives.ReadInt32LittleEndian(glb.AsSpan(12));
+        string json = Encoding.UTF8.GetString(glb, 20, jsonLength);
+        Assert.Contains(before, json);
+        byte[] newJson = Encoding.UTF8.GetBytes(json.Replace(before, after));
+        newJson = [.. newJson, .. Enumerable.Repeat((byte)' ', (4 - newJson.Length % 4) % 4)];
+        byte[] patched = [.. glb.AsSpan(0, 20), .. newJson, .. glb.AsSpan(20 + jsonLength)];
+        BinaryPrimitives.WriteInt32LittleEndian(patched.AsSpan(8), patched.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(patched.AsSpan(12), newJson.Length);
+
+        GlbScene scene = GlbParser.Parse(patched);
+        var bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions());
+        var output = GlbTextureWriter.BuildMaterialTextures(scene, bundle.MaterialBindings!, bundle.FlatNormalTexturePath);
+
+        Assert.Contains(expected, Assert.Single(output.Warnings));
+        Assert.Empty(output.Missing);
     }
 
     [Fact]
@@ -2173,6 +2201,10 @@ public sealed class Lece160AssetPipelineTests
     [InlineData("convert-glb-smd", "--span", "garbage")]
     [InlineData("convert-glb-smd", "--fps", "256")]
     [InlineData("convert-glb-smd", "--fps", "0")]
+    [InlineData("convert-glb-fmt", "--object-name", "../Other")]
+    [InlineData("convert-glb-smd", "--object-name", "..")]
+    [InlineData("convert-glb-fmt", "--name", "a/../b")]
+    [InlineData("convert-glb-smd", "--name", @"a\b")]
     public void InvalidConversionOptions_DoNotWrite(string command, string option, string value)
     {
         var root = Directory.CreateTempSubdirectory();

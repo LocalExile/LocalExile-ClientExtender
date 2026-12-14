@@ -28,6 +28,8 @@ public sealed record GlbMaterial(
         || MetallicRoughnessImageIndex.HasValue
         || OcclusionImageIndex.HasValue
         || EmissiveImageIndex.HasValue;
+
+    internal bool HasUnsupportedTextureMapping { get; init; }
 }
 
 public sealed record GlbImage(
@@ -587,12 +589,27 @@ public static class GlbParser
                 emissiveImage,
                 emissiveFactor,
                 alphaCutoff,
-                baseColorFactor));
+                baseColorFactor)
+            {
+                HasUnsupportedTextureMapping =
+                    UnsupportedTextureMapping(mat, "normalTexture") ||
+                    UnsupportedTextureMapping(mat, "occlusionTexture") ||
+                    UnsupportedTextureMapping(mat, "emissiveTexture") ||
+                    (pbr.ValueKind == JsonValueKind.Object &&
+                        (UnsupportedTextureMapping(pbr, "baseColorTexture") ||
+                         UnsupportedTextureMapping(pbr, "metallicRoughnessTexture"))),
+            });
             idx++;
         }
 
         return list.Count > 0 ? [.. list] : [new GlbMaterial("default", "OPAQUE", false, null)];
     }
+
+    private static bool UnsupportedTextureMapping(JsonElement parent, string propertyName) =>
+        parent.TryGetProperty(propertyName, out JsonElement info) &&
+        ((info.TryGetProperty("texCoord", out JsonElement uv) && (!uv.TryGetInt32(out int set) || set != 0)) ||
+         (info.TryGetProperty("extensions", out JsonElement extensions) &&
+          extensions.TryGetProperty("KHR_texture_transform", out _)));
 
     private static int? ResolveTextureImageIndex(JsonElement parent, string propertyName, int[] textureSources)
     {
@@ -911,7 +928,7 @@ public static class GlbParser
 
         BufferViewInfo bv = bvs[acc.BufferView];
         int stride = bv.ByteStride > 0 ? bv.ByteStride : 12;
-        int start = AccessorStart(acc, bv, stride, 12);
+        int start = AccessorStart(acc, bv, stride, 12, bin.Length);
         Vector3[] result = new Vector3[acc.Count];
         for (int i = 0; i < acc.Count; i++)
         {
@@ -936,7 +953,7 @@ public static class GlbParser
             _ => throw new InvalidDataException($"Unsupported TEXCOORD_0 componentType {acc.ComponentType}."),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
-        int start = AccessorStart(acc, bv, stride, elemSize);
+        int start = AccessorStart(acc, bv, stride, elemSize, bin.Length);
         Vector2[] result = new Vector2[acc.Count];
 
         for (int i = 0; i < acc.Count; i++)
@@ -968,7 +985,7 @@ public static class GlbParser
             _ => throw new InvalidDataException($"Unsupported JOINTS_0 componentType {acc.ComponentType}."),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
-        int start = bv.ByteOffset + acc.ByteOffset;
+        int start = AccessorStart(acc, bv, stride, elemSize, bin.Length);
         var result = new (ushort, ushort, ushort, ushort)[acc.Count];
 
         for (int i = 0; i < acc.Count; i++)
@@ -1000,7 +1017,7 @@ public static class GlbParser
             _ => throw new InvalidDataException($"Unsupported WEIGHTS_0 componentType {acc.ComponentType}."),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
-        int start = bv.ByteOffset + acc.ByteOffset;
+        int start = AccessorStart(acc, bv, stride, elemSize, bin.Length);
         var result = new (float, float, float, float)[acc.Count];
 
         for (int i = 0; i < acc.Count; i++)
@@ -1030,7 +1047,7 @@ public static class GlbParser
     {
         BufferViewInfo bv = bvs[acc.BufferView];
         int stride = bv.ByteStride > 0 ? bv.ByteStride : 64;
-        int start = bv.ByteOffset + acc.ByteOffset;
+        int start = AccessorStart(acc, bv, stride, 64, bin.Length);
         var result = new Matrix4x4[acc.Count];
         for (int i = 0; i < acc.Count; i++)
         {
@@ -1081,7 +1098,7 @@ public static class GlbParser
 
         BufferViewInfo bv = bvs[acc.BufferView];
         int stride = bv.ByteStride > 0 ? bv.ByteStride : comps * compBytes;
-        int start = bv.ByteOffset + acc.ByteOffset;
+        int start = AccessorStart(acc, bv, stride, comps * compBytes, bin.Length);
         float[] result = new float[acc.Count * comps];
 
         for (int i = 0; i < acc.Count; i++)
@@ -1105,10 +1122,16 @@ public static class GlbParser
         return result;
     }
 
-    private static int AccessorStart(AccessorInfo acc, BufferViewInfo bv, int stride, int size)
+    private static int AccessorStart(AccessorInfo acc, BufferViewInfo bv, int stride, int size, int binLength)
     {
+        if (!bv.InBin || bv.ByteOffset < 0 || bv.ByteLength < 0 ||
+            (long)bv.ByteOffset + bv.ByteLength > binLength)
+        {
+            throw new InvalidDataException("GLB accessor buffer view is outside the embedded BIN chunk.");
+        }
+
         long end = acc.ByteOffset + ((long)acc.Count - 1) * stride + size;
-        if (acc.Count <= 0 || acc.ByteOffset < 0 || stride < size || end > bv.ByteLength)
+        if (acc.Count <= 0 || acc.ByteOffset < 0 || bv.ByteStride < 0 || stride < size || end > bv.ByteLength)
         {
             throw new InvalidDataException("GLB accessor extends past its buffer view or has invalid count or stride.");
         }
@@ -1127,7 +1150,7 @@ public static class GlbParser
             _ => throw new InvalidDataException($"Unsupported index componentType {acc.ComponentType}."),
         };
         int stride = bv.ByteStride > 0 ? bv.ByteStride : elemSize;
-        int start = AccessorStart(acc, bv, stride, elemSize);
+        int start = AccessorStart(acc, bv, stride, elemSize, bin.Length);
         uint[] result = new uint[acc.Count];
 
         for (int i = 0; i < acc.Count; i++)

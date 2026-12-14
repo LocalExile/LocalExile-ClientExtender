@@ -149,6 +149,9 @@ public static class Program
             Directory.Delete(stagedRoot, recursive: true);
         }
 
+        // Files already in --out stay after the merge; verify-maxwell reads them too, so check the final tree.
+        VerifyMaxwellDirectory(outDir, datSpec);
+
         Console.WriteLine($"Built & verified Maxwell 3.29.3d asset overlay at '{outDir}':");
         Console.WriteLine($"  Mesh: {bundle.VertexCount} verts, {bundle.TriangleCount} tris, shapes=[{string.Join(", ", bundle.ShapeNames)}]");
         Console.WriteLine($"  Textures: body={bodyDds.Width}x{bodyDds.Height} BC1 ({bodyDds.MipCount} mips), whiskers={whiskersDds.Width}x{whiskersDds.Height} RGBA8 ({whiskersDds.MipCount} mips), icon={iconDds.Width}x{iconDds.Height} RGBA8");
@@ -631,6 +634,19 @@ public static class Program
         }
     }
 
+    /// <summary>--name / --object-name become one file-name segment of the output paths.</summary>
+    private static string ReadName(Dictionary<string, string> opts, string key, string fallback)
+    {
+        string name = opts.GetValueOrDefault(key, fallback);
+        if (string.IsNullOrWhiteSpace(name) || name != name.Trim() || name is "." or ".." ||
+            name.Any(c => char.IsControl(c) || c is '/' or '\\' or ':'))
+        {
+            throw new InvalidDataException($"{key} must be a file name without path separators.");
+        }
+
+        return name;
+    }
+
     private static float? ReadSpan(Dictionary<string, string> opts)
     {
         if (!opts.TryGetValue("--span", out string? text))
@@ -651,10 +667,10 @@ public static class Program
     {
         string input = RequireOption(opts, "--in");
         string outDir = RequireOption(opts, "--out");
-        string modelName = opts.GetValueOrDefault("--name", Path.GetFileNameWithoutExtension(input));
+        string modelName = ReadName(opts, "--name", Path.GetFileNameWithoutExtension(input));
         string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}").TrimEnd('/', '\\'));
         string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Props/Mods/{modelName}").TrimEnd('/', '\\'));
-        string objectName = opts.GetValueOrDefault("--object-name", modelName);
+        string objectName = ReadName(opts, "--object-name", modelName);
         float? span = ReadSpan(opts);
         bool emitAo = !opts.ContainsKey("--no-ao");
         bool centerBase = opts.ContainsKey("--center") || span.HasValue;
@@ -684,10 +700,10 @@ public static class Program
     {
         string input = RequireOption(opts, "--in");
         string outDir = RequireOption(opts, "--out");
-        string modelName = opts.GetValueOrDefault("--name", Path.GetFileNameWithoutExtension(input));
+        string modelName = ReadName(opts, "--name", Path.GetFileNameWithoutExtension(input));
         string artBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--art-base", $"Art/Models/Mods/{modelName}").TrimEnd('/', '\\'));
         string metaBase = GlbTextureWriter.VirtualPath(opts.GetValueOrDefault("--meta-base", $"Metadata/Models/Mods/{modelName}").TrimEnd('/', '\\'));
-        string objectName = opts.GetValueOrDefault("--object-name", modelName);
+        string objectName = ReadName(opts, "--object-name", modelName);
         if (!byte.TryParse(opts.GetValueOrDefault("--fps", "30"), System.Globalization.CultureInfo.InvariantCulture, out byte fps) || fps == 0)
         {
             throw new InvalidDataException("--fps must be between 1 and 255.");

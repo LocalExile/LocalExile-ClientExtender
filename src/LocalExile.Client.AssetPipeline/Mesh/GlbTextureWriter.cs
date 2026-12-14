@@ -18,7 +18,8 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>
 /// Nothing is written to disk, so a caller can convert everything before writing anything.
 /// The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process
 /// after checking the PNG header. See <see cref="GlbTextureSet.Warnings"/> for skipped images, including
-/// partial packs that use default channels. Only unwritten paths appear in <see cref="GlbTextureSet.Missing"/>.
+/// partial packs that use default channels, and for materials whose texture mapping (another UV set,
+/// <c>KHR_texture_transform</c>) or <c>baseColorFactor</c> is not applied. Only unwritten paths appear in <see cref="GlbTextureSet.Missing"/>.
 /// </summary>
 public static class GlbTextureWriter
 {
@@ -65,6 +66,26 @@ public static class GlbTextureWriter
         var decoded = new Dictionary<int, RgbaImage?>();
         var byData = new Dictionary<byte[], RgbaImage>();
         long pixels = 0;
+
+        // The mesh keeps TEXCOORD_0 and the texture keeps the PNG's own colours; say when the GLB asked for more.
+        for (int i = 0; i < scene.Materials.Count; i++)
+        {
+            GlbMaterial m = scene.Materials[i];
+            if (!(m.BaseColorImageIndex.HasValue || m.HasPbrMaps) || !scene.Primitives.Any(p => p.MaterialIndex == i))
+            {
+                continue;
+            }
+
+            if (m.HasUnsupportedTextureMapping)
+            {
+                warnings.Add($"GLB material #{i} samples a texture through TEXCOORD_1+ or KHR_texture_transform; the converted mesh keeps only TEXCOORD_0, so its textures may be misplaced. Bake the mapping into TEXCOORD_0.");
+            }
+
+            if (m.BaseColorImageIndex.HasValue && m.BaseColorFactor is { } factor && factor != System.Numerics.Vector4.One)
+            {
+                warnings.Add($"GLB material #{i} has a baseColorFactor other than 1; it is not applied to the albedo texture or its alpha cutoff. Bake it into the image.");
+            }
+        }
 
         void Spend(long count, string what)
         {
