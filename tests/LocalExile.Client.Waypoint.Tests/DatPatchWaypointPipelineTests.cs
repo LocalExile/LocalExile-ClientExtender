@@ -791,14 +791,25 @@ public sealed class DatPatchWaypointPipelineTests
 
             // A damaged patch in a remaining mod does not block an uninstall: the cache is cleared instead.
             Assert.True(installer.Install(package, installRoot, valid).Succeeded);
-            Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
-            foreach (string patch in Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories))
-                File.WriteAllText(patch, "invalid");
-            UninstallResult blocked = installer.Uninstall(retainedId, installRoot, valid);
-            Assert.True(blocked.Succeeded && blocked.RemovedClientDir, blocked.Message);
-            Assert.Contains($"'{modId}' has an invalid DAT patch", blocked.Message);
-            Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
-            Assert.Null(WaypointModInstaller.ReadLedger(installRoot).MergedCacheDigest);
+            string keptPatch = Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories).Single();
+            string keptPatchText = File.ReadAllText(keptPatch);
+            // First a patch that does not parse, then one that parses but no longer merges.
+            foreach ((string damagedPatch, string cause) in new[]
+            {
+                ("invalid", $"'{modId}' has an invalid DAT patch"),
+                (keptPatchText.Replace("WorldAreas", "Stats"), "closed table 'Stats'"),
+            })
+            {
+                Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
+                Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+                File.WriteAllText(keptPatch, damagedPatch);
+                UninstallResult blocked = installer.Uninstall(retainedId, installRoot, valid);
+                Assert.True(blocked.Succeeded && blocked.RemovedClientDir, blocked.Message);
+                Assert.Contains(cause, blocked.Message);
+                Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+                Assert.Null(WaypointModInstaller.ReadLedger(installRoot).MergedCacheDigest);
+                File.WriteAllText(keptPatch, keptPatchText);
+            }
             Assert.True(installer.Uninstall(modId, installRoot, valid).RemovedClientDir);
         }
         finally
