@@ -96,6 +96,9 @@ public:
 
     void reset(HookEngine* hooks);
 
+    // True only when every live FileSystem read route serves overlays.
+    bool filesystem_hooks_armed() const { return filesystem_hooks_armed_; }
+
     // Live C->S packet transmit helpers (used when no unit-test tx_override is installed).
     nm_status_t send_live_chat_line(const char* text_utf8);
     nm_status_t send_live_ruleset_packet(uint32_t ruleset_id, const uint8_t* payload, uint32_t length);
@@ -177,6 +180,7 @@ private:
     uint64_t                      image_base_ = 0;
     HookEngine*                   hooks_ = nullptr;
     bool                          filesystem_hooks_installed_ = false;
+    bool                          filesystem_hooks_armed_ = false;
     bool                          startup_overlay_registration_active_ = false;
     std::vector<nm_hook_handle_t> installed_handles_;
 };

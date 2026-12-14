@@ -96,6 +96,7 @@ public enum NmHostFlags : uint
     CoreClrBooted = 1u << 3,
     ProxyMode = 1u << 4,
     Simulated = 1u << 5,
+    FileHooksArmed = 1u << 6,
 }
 
 /// <summary>Matches <c>nm_symbol_kind_t</c> in <c>nativemods_abi.h</c>.</summary>

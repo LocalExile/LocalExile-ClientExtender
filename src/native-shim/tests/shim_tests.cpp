@@ -9327,7 +9327,7 @@ int test_overlay_dir_batch_registration_and_lifo() {
     constexpr char area_path[] = "Data/WorldAreas.datc64";
     write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
     write_bin(dir_b / area_path, dat_b.data(), dat_b.size());
-    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string(), dir_b.string()}, nullptr) == NM_OK);
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string(), dir_b.string()}, &tokens) == NM_OK);
     CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == dat_b.size());
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
     fs::remove(dir_b / area_path);
@@ -9340,6 +9340,12 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.resolve_file_overlay(area_path, &abi_bytes, &sz) == NM_OK && sz == dat_b.size());
     CHECK(std::memcmp(abi_bytes, dat_b.data(), sz) == 0);
     CHECK(ov.free_file_overlay_buffer(abi_bytes) == NM_OK);
+    // Unregistering the startup winner stops serving its frozen table; the remaining startup directory decides.
+    CHECK(tokens.size() == 2u);
+    CHECK(ov.unregister_file_overlay_dir(tokens[1]) == NM_OK);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
+    CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
+    CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
     fs::remove_all(tmp_root, ec);
 

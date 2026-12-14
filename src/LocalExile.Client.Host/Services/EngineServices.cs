@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk;
@@ -79,7 +80,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     public FileOverlayService(INativeBridge bridge)
     {
         _bridge = bridge;
-        if (bridge is NativeShimBridge native)
+        // Without every file hook armed the game may have read WorldAreas past the overlay, so no table is proven.
+        if (bridge is NativeShimBridge { GameReadsOverlays: true } native)
         {
             try { _startupWorldAreasSha256 = HashAreaTable(native.ReadNativeOverlay(WorldAreasPath)); }
             catch (OverflowException) { }
@@ -210,6 +212,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         ContentRowMap? rowMap = null;
         byte[]? validatedAreaBytes = null;
         string? verifiedAreaTableHash = null;
+        bool malformedAreaDigest = false;
         string rowMapPath = Path.Combine(fullDir, ContentRowMap.FileName);
         if (File.Exists(rowMapPath))
         {
@@ -220,7 +223,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             catch (JsonException ex) when (string.Equals(ex.Path, "$.areaRowsDigest", StringComparison.OrdinalIgnoreCase))
             {
                 log?.Invoke("WARN", "content", "The merged cache's area digest is malformed (expected a string of 64 hex digits). " +
-                    $"The row map could not be loaded. {ClientHostRuntime.AreaCacheRebuildHint}");
+                    $"The area digest is withheld. {ClientHostRuntime.AreaCacheRebuildHint}");
+                malformedAreaDigest = true;
+                rowMap = LoadRowMapWithoutAreaDigest(rowMapPath);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException)
             {
@@ -262,11 +267,15 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 }
                 else if (_bridge is NativeShimBridge && !AreaTableHashMatches(_startupWorldAreasSha256, verifiedAreaTableHash))
                 {
-                    log?.Invoke("WARN", "content", $"The startup WorldAreas table differs from the merged cache. {ClientHostRuntime.AreaCacheRebuildHint}");
+                    // The cache itself is valid, so rebuilding it would not help.
+                    log?.Invoke("WARN", "content", _bridge is NativeShimBridge { GameReadsOverlays: false }
+                        ? "The area digest is withheld: the client's file hooks are not all armed, so the WorldAreas table the game loaded cannot be confirmed."
+                        : "The area digest is withheld: the WorldAreas table the game loaded at startup is not the one in the merged cache. " +
+                          "Remove any other overlay that replaces WorldAreas and restart the client after the cache changes.");
                     rowMap = rowMap with { AreaRowsDigest = null };
                 }
             }
-            else if (areas is not null && areas.MergedRowCount > areas.StockRowCount)
+            else if (!malformedAreaDigest && areas is not null && areas.MergedRowCount > areas.StockRowCount)
             {
                 log?.Invoke("WARN", "content", "The merged cache lists appended WorldAreas rows but has no area digest. " +
                     ClientHostRuntime.AreaCacheRebuildHint);
@@ -299,6 +308,22 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             MountedVirtualPaths: mountedPaths,
             RowMap: rowMap,
             OverlayHandle: overlayHandle) { VerifiedAreaTableHash = verifiedAreaTableHash };
+    }
+
+    // A malformed area digest costs only the area claim: the other tables' symbols and the cache digest still load.
+    private static ContentRowMap? LoadRowMapWithoutAreaDigest(string rowMapPath)
+    {
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(rowMapPath)) is not JsonObject root) return null;
+            foreach (string name in root.Select(p => p.Key).Where(k => k.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase)).ToArray())
+                root.Remove(name);
+            return ContentRowMap.Parse(root.ToJsonString());
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     internal static string ComputeAreaTableBinding(string digest, string tableHash) =>

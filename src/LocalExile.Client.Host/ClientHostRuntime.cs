@@ -836,6 +836,8 @@ public sealed class ClientHostRuntime : IDisposable
             CosmeticContentDigest = rowMap?.CosmeticDigest,
         };
 
+        // Sent outside the gate. A remount after the recheck is no different from one after the send: on the
+        // native bridge the digest is only ever the one bound to the table the game loaded at startup.
         _systemChannel.Send(handshake);
         return handshake;
     }

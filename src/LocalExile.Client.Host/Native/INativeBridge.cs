@@ -1218,6 +1218,9 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public nint ImageBase { get; }
 
+    /// <summary>Whether the host reported that the game reads files through the overlay resolver on every route.</summary>
+    internal bool GameReadsOverlays { get; }
+
     /// <inheritdoc/>
     public bool IsOnGameThread =>
         s_inNativeGameFrame ||
@@ -1247,6 +1250,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             string sha = info.GetExeSha256();
             ExecutableSha256 = string.IsNullOrWhiteSpace(sha) ? null : sha;
             ImageBase = checked((nint)info.ImageBase);
+            GameReadsOverlays = (info.Flags & (NmHostFlags.FileHooksArmed | NmHostFlags.Simulated)) != 0;
         }
         else
         {

@@ -390,6 +390,8 @@ public sealed class Phase3ContentAndRowMap100Tests
             bool missing = kind is "stale" or "stale-no-server-digest" or "malformed-local" or
                 "short-local" or "non-ascii-local" or "non-string-local" or "blank-cache" or "swapped-digest" or "unbound-digest";
             Assert.Equal(missing ? null : mixedCaseDigest, sent);
+            // A malformed area digest costs only the area claim, not the rest of the row map.
+            Assert.Equal(kind == "blank-cache" ? null : SampleDigestA, runtime.SendHandshake().ContentRowMapDigest);
             Assert.DoesNotContain(logs, l => l.Message.Contains("BAD\nLOG", StringComparison.Ordinal));
             if (missing)
             {

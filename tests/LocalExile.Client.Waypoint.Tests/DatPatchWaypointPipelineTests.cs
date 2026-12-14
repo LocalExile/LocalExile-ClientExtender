@@ -753,6 +753,16 @@ public sealed class DatPatchWaypointPipelineTests
                 Exception? failure = Record.Exception(() => installer.RebuildMergedCache(installRoot, Stock(false, id: 66)));
                 Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
                 Assert.Equal(before, Snapshot(cache));
+
+                // A failed ledger publication leaves payload, mod state and cache as the ledger describes them.
+                CreateModPackage(package, modId, Patch(modId, 1237));
+                string[] deployed = Snapshot(installRoot);
+                failure = Record.Exception(() => installer.Install(package, installRoot, upgrade with { EnableOnInstall = false }));
+                Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+                Assert.Equal(deployed, Snapshot(installRoot));
+                failure = Record.Exception(() => installer.Uninstall(retainedId, installRoot, upgrade));
+                Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+                Assert.Equal(deployed, Snapshot(installRoot));
             }
         }
         finally
