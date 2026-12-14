@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -59,10 +60,107 @@ public sealed record DatPatchDocument
     public static DatPatchDocument Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        DatPatchDocument doc = JsonSerializer.Deserialize<DatPatchDocument>(json, ReadOptions)
+        using JsonDocument input = JsonDocument.Parse(json, new JsonDocumentOptions
+        {
+            AllowTrailingCommas = ReadOptions.AllowTrailingCommas,
+            CommentHandling = ReadOptions.ReadCommentHandling,
+        });
+        ValidateNodeJson(input.RootElement);
+        DatPatchDocument doc = input.RootElement.Deserialize<DatPatchDocument>(ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize .datpatch.json: root JSON evaluated to null.");
         ValidateStructure(doc);
         return doc;
+    }
+
+    private static void ValidateNodeJson(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        try
+        {
+            var tableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int tableMaps = 0;
+            foreach (JsonProperty property in root.EnumerateObject())
+            {
+                if (!property.Name.Equals("tables", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                tableMaps++;
+                if (property.Value.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                foreach (JsonProperty table in property.Value.EnumerateObject())
+                {
+                    string tableName = table.Name.Trim();
+                    if (!DatPatchMerger.IsNodeTable(tableName))
+                    {
+                        continue;
+                    }
+
+                    if (!tableNames.Add(tableName))
+                    {
+                        throw new InvalidDataException($"Node table '{table.Name}' is specified more than once.");
+                    }
+
+                    ValidateNodeValue(table.Value);
+                }
+            }
+
+            if (tableNames.Count > 0 && tableMaps > 1)
+            {
+                throw new InvalidDataException("A node patch cannot contain multiple 'tables' properties.");
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidDataException("Invalid string or property name in .datpatch.json.", ex);
+        }
+    }
+
+    private static void ValidateNodeValue(JsonElement value, bool setIndex = false)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var indices = new HashSet<int>();
+            foreach (JsonProperty property in value.EnumerateObject())
+            {
+                string name = property.Name;
+                if (!names.Add(name) || (setIndex &&
+                    int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) && !indices.Add(index)))
+                {
+                    throw new InvalidDataException($"Duplicate property '{name}' in node patch.");
+                }
+
+                ValidateNodeValue(property.Value, name.Equals("setIndex", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            var indices = new HashSet<int>();
+            foreach (JsonElement item in value.EnumerateArray())
+            {
+                if (setIndex && item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("index", out var indexValue) && indexValue.ValueKind == JsonValueKind.Number &&
+                    indexValue.TryGetInt32(out int index) && !indices.Add(index))
+                {
+                    throw new InvalidDataException($"Duplicate setIndex entry {index} in node patch.");
+                }
+
+                ValidateNodeValue(item);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.String)
+        {
+            _ = value.GetString();
+        }
     }
 
     public static DatPatchDocument LoadFromFile(string path)
@@ -92,6 +190,12 @@ public sealed record DatPatchDocument
             throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
         }
 
+        if (doc.Depends.Any(entry => entry is null) || doc.AllocateDeadStat.Any(entry => entry is null) ||
+            doc.StatDescriptions.Any(entry => entry is null) || doc.VoiceLines.Any(entry => entry is null))
+        {
+            throw new InvalidDataException(".datpatch.json depends, allocateDeadStat, statDescriptions and voiceLines cannot contain null entries.");
+        }
+
         foreach (var (table, patch) in doc.Tables)
         {
             if (patch is not null &&
@@ -102,7 +206,7 @@ public sealed record DatPatchDocument
                 throw new InvalidDataException($"Table '{table}' cannot contain null rows or null append, modify, fields, or arrayOps collections.");
             }
 
-            if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(table))
+            if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(table.Trim()))
             {
                 throw new InvalidDataException($"Table '{table}' is read-only and cannot be modified.");
             }

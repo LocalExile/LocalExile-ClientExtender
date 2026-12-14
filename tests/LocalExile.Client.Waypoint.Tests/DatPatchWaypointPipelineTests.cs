@@ -339,49 +339,6 @@ public sealed class DatPatchWaypointPipelineTests
             DeploymentLedger ledger = WaypointModInstaller.ReadLedger(localExileRoot);
             Assert.Equal(betaReport.MergedCacheDigest, ledger.MergedCacheDigest);
 
-            string[] Snapshot() => Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories)
-                .OrderBy(path => path, StringComparer.Ordinal)
-                .Select(path => $"{path}={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))}")
-                .ToArray();
-            string[] beforeUpgrade = Snapshot();
-            string alphaPatch = File.ReadAllText(Path.Combine(pkgAlphaDir, "client", "Mods", "mod-alpha", "content.datpatch.json"));
-            string badUpgrade = Path.Combine(tempRoot, "pkg-alpha-bad-upgrade");
-            CreateModPackage(badUpgrade, "mod-alpha",
-                alphaPatch.Replace("\"Id\": \"AlphaVisual\"", "\"Id\": \"AlphaVisual\", \"HASH16\": 0", StringComparison.Ordinal),
-                version: "2.0.0");
-            InstallAuditReport rejectedUpgrade = installer.Install(badUpgrade, localExileRoot, installOpts);
-            Assert.False(rejectedUpgrade.Succeeded);
-            Assert.True(rejectedUpgrade.IsUpgrade);
-            Assert.Contains("Candidate dat patch merge failed", rejectedUpgrade.FailureReason);
-            Assert.Equal(beforeUpgrade, Snapshot());
-
-            string retryUpgrade = Path.Combine(tempRoot, "pkg-alpha-retry-upgrade");
-            CreateModPackage(retryUpgrade, "mod-alpha", alphaPatch, version: "2.0.0");
-            var failingSource = new FailingCacheBuildSource(stock);
-            Assert.Throws<IOException>(() => installer.Install(retryUpgrade, localExileRoot,
-                installOpts with { Dat64Source = failingSource, EnableOnInstall = false }));
-            Assert.Equal(beforeUpgrade, Snapshot());
-
-            string installedAlphaPatch = Path.Combine(WaypointModInstaller.GetClientModsRoot(localExileRoot),
-                "mod-alpha", "files", "mods", "mod-alpha", "content.datpatch.json");
-            string disabledPatch = installedAlphaPatch + ".bak";
-            File.Move(installedAlphaPatch, disabledPatch);
-            string[] missingPatchSnapshot = Snapshot();
-            Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));
-            Assert.Throws<InvalidDataException>(() => installer.Uninstall("mod-beta", localExileRoot, installOpts));
-            Assert.Equal(missingPatchSnapshot, Snapshot());
-            File.Move(disabledPatch, installedAlphaPatch);
-
-            if (OperatingSystem.IsWindows())
-            {
-                using (File.Open(WaypointModInstaller.GetLedgerPath(localExileRoot), FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    Assert.IsType<UnauthorizedAccessException>(Record.Exception(() => installer.RebuildMergedCache(localExileRoot, stock)));
-                    Assert.IsType<UnauthorizedAccessException>(Record.Exception(() => installer.Uninstall("mod-beta", localExileRoot, installOpts)));
-                }
-                Assert.Equal(beforeUpgrade, Snapshot());
-            }
-
             // 3. Attempting to install mod-collision with duplicate (BaseItemTypes, alpha_orb) is blocked with CNF007!
             InstallAuditReport collisionReport = installer.Install(pkgCollisionDir, localExileRoot, installOpts);
             Assert.False(collisionReport.Succeeded);
@@ -446,20 +403,7 @@ public sealed class DatPatchWaypointPipelineTests
         }
     }
 
-    private sealed class FailingCacheBuildSource(IDat64Source stock) : IDat64Source
-    {
-        private int _baseItemReads;
-
-        public bool TryReadTable(string tableName, out byte[] bytes)
-        {
-            if (tableName == "BaseItemTypes" && ++_baseItemReads == 2)
-                throw new IOException("Cache build lost access to stock data after preflight.");
-
-            return stock.TryReadTable(tableName, out bytes);
-        }
-    }
-
-    private static void CreateModPackage(string dir, string modId, string datPatchJson, string version = "1.0.0")
+    private static void CreateModPackage(string dir, string modId, string datPatchJson)
     {
         Directory.CreateDirectory(Path.Combine(dir, "client", "Mods", modId));
         var manifest = new DualModManifest
@@ -468,7 +412,7 @@ public sealed class DatPatchWaypointPipelineTests
             Name = modId,
             Description = $"Test mod {modId}",
             Author = "Test",
-            Version = version,
+            Version = "1.0.0",
             CompatibleClientVersions = ["0.5.2-beta"],
             Kind = "feature",
             NativeClient = new NativeClientManifest

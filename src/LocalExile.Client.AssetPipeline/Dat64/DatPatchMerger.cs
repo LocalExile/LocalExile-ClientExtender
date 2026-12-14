@@ -217,6 +217,8 @@ public static class DatPatchMerger
         "PassiveTreeExpansionSkills", "MapDeviceRecipes", "MapPins", "MapConnections",
     };
 
+    internal static bool IsNodeTable(string tableName) => NodeTableNames.Contains(tableName);
+
     private const string RefPrefix = "$ref:";
     private const string LookupPrefix = "$lookup:";
 
@@ -1488,7 +1490,15 @@ public static class DatPatchMerger
                     $"Column '{state.Schema.Name}.{col.Name}' is specified more than once in mod '{modId}' ({entryContext}).");
             }
 
-            WriteFieldValue(state, rowBytes, col, value, modId, entryContext, reservedSymbols, lookupContext);
+            try
+            {
+                WriteFieldValue(state, rowBytes, col, value, modId, entryContext, reservedSymbols, lookupContext);
+            }
+            catch (Exception ex) when (IsNodeTable(state.Schema.Name) && ex is FormatException or OverflowException)
+            {
+                throw new InvalidOperationException(
+                    $"Column '{state.Schema.Name}.{col.Name}' has a value outside its supported format or range in mod '{modId}' ({entryContext}).", ex);
+            }
         }
 
         return writtenOffsets;
@@ -2813,7 +2823,8 @@ public static class DatPatchMerger
         {
             if (row < 0 || tableName is null ||
                 TryGetReadOnlyStockTable(tableName, source, loadedStates, auxReadTables) is not { } target ||
-                row >= target.RowCount)
+                row >= target.RowCount ||
+                (registry.TryGetTable(tableName, out Dat64TableSchema? schema) && target.RowStride != schema!.RowStride))
             {
                 throw new InvalidOperationException(
                     $"Invalid stock row index {row} for '{tableName ?? "unknown target"}' in mod '{modId}' ({context}). Use null for no reference or '$ref:Table:Key' for a mod row.");

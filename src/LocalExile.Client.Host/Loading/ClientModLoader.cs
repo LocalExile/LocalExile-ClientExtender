@@ -416,11 +416,6 @@ public sealed class ClientModLoader : IDisposable
 
         foreach (string modDir in subdirs)
         {
-            if (Path.GetFileName(modDir).StartsWith(".staging-backup-", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
             string manifestPath = Path.Combine(modDir, "mod.json");
             if (!File.Exists(manifestPath))
             {

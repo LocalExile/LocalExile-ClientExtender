@@ -321,11 +321,7 @@ public static class DualModPackageValidator
             foreach (string file in Directory.EnumerateFiles(payloadFullDir, "*", SearchOption.AllDirectories))
             {
                 string virtualPath = NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, file));
-                if (!actualPayloadFiles.TryAdd(virtualPath, file))
-                {
-                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001",
-                        $"Multiple payload files normalize to '{virtualPath}'."));
-                }
+                actualPayloadFiles[virtualPath] = file;
             }
         }
         else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0)

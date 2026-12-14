@@ -28,10 +28,33 @@ public sealed class DatPatchMergerTests
     }
 
     [Fact]
-    public void Parse_PreservesLegacyLastValueForRepeatedJsonField()
+    public void Parse_RejectsRepeatedJsonFieldOnNodeTable()
     {
-        var patch = ParseIdentityPatch("PassiveSkills", "first", ",\"PassiveSkillGraphId\":26,\"PassiveSkillGraphId\":27");
-        Assert.Equal(27, patch.Tables["PassiveSkills"].Append[0].Fields["PassiveSkillGraphId"].GetInt32());
+        var error = Assert.Throws<InvalidDataException>(() =>
+            ParseIdentityPatch("PassiveSkills", "first", ",\"PassiveSkillGraphId\":26,\"PassiveSkillGraphId\":27"));
+        Assert.Contains("Duplicate property", error.Message);
+    }
+
+    [Theory]
+    [InlineData("""{"modId":"test","tables":{"PassiveSkills":{"append":[{"key":"node","fields":{"Name":"\uD800"}}]}}}""")]
+    [InlineData("""{"modId":"test","tables":{"PassiveSkills":{},"passiveskills":{}}}""")]
+    [InlineData("""{"modId":"test","tables":{"PassiveSkills":{"append":[{"key":"node","arrayOps":{"Stats":{"setIndex":{"0":1,"00":2}}}}]}}}""")]
+    [InlineData("""{"modId":"test","allocateDeadStat":[null]}""")]
+    public void Parse_RejectsAmbiguousOrMalformedPatch(string json)
+    {
+        Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse(json));
+    }
+
+    [Fact]
+    public void Parse_KeepsLegacyDuplicateBehaviorAndAcceptsValidSurrogatePairs()
+    {
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{"BaseItemTypes":{"append":[{"key":"item","fields":{"Name":"old","Name":"new"}}]},
+            "PassiveSkills":{"append":[{"key":"node","fields":{"Name":"\uD83C\uDF33"}}]}}}
+            """);
+
+        Assert.Equal("new", patch.Tables["BaseItemTypes"].Append[0].Fields["Name"].GetString());
+        Assert.Equal("🌳", patch.Tables["PassiveSkills"].Append[0].Fields["Name"].GetString());
     }
 
     [Theory]
@@ -63,6 +86,8 @@ public sealed class DatPatchMergerTests
     [InlineData("", null, false)]
     [InlineData(",\"PassiveSkillGraphId\":25", null, false)]
     [InlineData(",\"PassiveSkillGraphId\":0", null, false)]
+    [InlineData(",\"PassiveSkillGraphId\":-1", null, false)]
+    [InlineData(",\"PassiveSkillGraphId\":65536", null, false)]
     [InlineData(",\"PassiveSkillGraphId\":65535", 65535, false)]
     [InlineData(",\"PassiveSkillGraphId\":65535", 42, true)]
     public void Merge_PassiveSkillsRequiresExplicitUniqueGraphId(string fields, int? secondId, bool valid)
