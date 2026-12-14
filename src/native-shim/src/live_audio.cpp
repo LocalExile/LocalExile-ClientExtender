@@ -177,7 +177,10 @@ void*               g_studio_export = nullptr;
 bool                g_studio_follow_enabled = false;
 uint64_t            g_studio_updates = 0;
 uint64_t            g_checked_studio_updates = 0;
+uint64_t            g_studio_samples = 0;
+uint64_t            g_checked_studio_samples = 0;
 unsigned            g_unconfirmed_frames = 0;
+bool                g_studio_sample_pending = false;
 constexpr unsigned  kUnconfirmedFrames = 600;
 constexpr unsigned  kVcaRetryUpdates = 120;
 std::atomic<float>  g_game_sfx_volume{std::numeric_limits<float>::quiet_NaN()};
@@ -186,14 +189,11 @@ LiveAudioManager::StudioVcaGetVolumeFn g_studio_vca_get_volume = nullptr;
 bool                g_studio_api_from_tests = false;
 bool                g_studio_api_looked_up = false;
 uint64_t            g_studio_sample_generation = 0;
-// The VCA handle for the Studio system the game updates on this thread.
-thread_local uint64_t t_sample_generation = 0;
-thread_local void*  t_vca_studio = nullptr;
-thread_local void*  t_vca = nullptr;
-thread_local void*  t_master_vca = nullptr;
-thread_local unsigned t_retry_updates = 0;
-thread_local bool   t_vca_failed = false;
-thread_local bool   t_warned_vca = false;
+struct VcaSample {
+    void* handle = nullptr;
+    unsigned retry_updates = 0;
+    bool failed = false;
+};
 
 bool pin_module_at(const void* address) {
     HMODULE module = nullptr;
@@ -201,62 +201,96 @@ bool pin_module_at(const void* address) {
                               reinterpret_cast<LPCWSTR>(address), &module) != FALSE;
 }
 
-bool writable_import_slot(void** slot) {
+bool readable_image_span(uintptr_t base, uintptr_t address, size_t size) {
     MEMORY_BASIC_INFORMATION mbi{};
-    // The supported client's FMOD delay IAT is in writable .data. Leave protected IATs to the loader.
-    return slot && VirtualQuery(slot, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT &&
-           (mbi.Protect == PAGE_READWRITE || mbi.Protect == PAGE_WRITECOPY);
+    if (!VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) ||
+        mbi.State != MEM_COMMIT || reinterpret_cast<uintptr_t>(mbi.AllocationBase) != base ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                               PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return (mbi.Protect & readable) && size <= mbi.RegionSize - (address - reinterpret_cast<uintptr_t>(mbi.BaseAddress));
 }
 
-void* studio_update_export_locked() {
-    if (g_studio_api_looked_up || g_studio_api_from_tests) return g_studio_export;
+bool read_import_slot(void** slot, void*& current) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!slot || !VirtualQuery(slot, &mbi, sizeof(mbi)) ||
+        !readable_image_span(reinterpret_cast<uintptr_t>(mbi.AllocationBase), reinterpret_cast<uintptr_t>(slot),
+                             sizeof(*slot))) return false;
+    current = std::atomic_ref<void*>(*slot).load();
+    return true;
+}
+
+bool exchange_import_slot(void** slot, void* current, void* target) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(slot, &mbi, sizeof(mbi))) return false;
+    const DWORD protect = mbi.Protect;
+    constexpr DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    DWORD old_protection = 0;
+    if (!(protect & writable) &&
+        !VirtualProtect(slot, sizeof(*slot), protect == PAGE_EXECUTE_READ ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE,
+                        &old_protection)) return false;
+    const bool exchanged = std::atomic_ref<void*>(*slot).compare_exchange_strong(current, target);
+    if (old_protection) {
+        DWORD ignored = 0;
+        VirtualProtect(slot, sizeof(*slot), old_protection, &ignored);
+    }
+    return exchanged;
+}
+
+void refresh_studio_api() {
+    {
+        std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+        if (g_studio_api_looked_up || g_studio_api_from_tests) return;
+    }
     HMODULE studio = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"fmodstudio.dll", &studio)) {
-        g_studio_export = reinterpret_cast<void*>(GetProcAddress(studio, kStudioUpdateExport));
-        g_studio_get_vca = reinterpret_cast<LiveAudioManager::StudioGetVcaFn>(
+        void* update = reinterpret_cast<void*>(GetProcAddress(studio, kStudioUpdateExport));
+        auto get_vca = reinterpret_cast<LiveAudioManager::StudioGetVcaFn>(
             reinterpret_cast<void*>(GetProcAddress(studio, "FMOD_Studio_System_GetVCA")));
-        g_studio_vca_get_volume = reinterpret_cast<LiveAudioManager::StudioVcaGetVolumeFn>(
+        auto get_volume = reinterpret_cast<LiveAudioManager::StudioVcaGetVolumeFn>(
             reinterpret_cast<void*>(GetProcAddress(studio, "FMOD_Studio_VCA_GetVolume")));
+        std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+        if (g_studio_api_looked_up || g_studio_api_from_tests) return;
+        g_studio_export = update;
+        g_studio_get_vca = get_vca;
+        g_studio_vca_get_volume = get_volume;
         g_studio_api_looked_up = true;
-        if (!g_studio_get_vca || !g_studio_vca_get_volume) {
-            logger_logf("WARN", "[AUDIO] Mod sounds cannot follow the game's volume: FMOD Studio VCA API missing");
-        }
     }
-    return g_studio_export;
 }
 
-// Called only after a successful update, on its own thread.
-void publish_game_sfx_volume_locked(void* studio_system) {
-    if (!g_studio_api_looked_up) studio_update_export_locked();
-    if (!g_studio_get_vca || !g_studio_vca_get_volume) return;
-    if (studio_system != t_vca_studio || t_sample_generation != g_studio_sample_generation) {
-        t_sample_generation = g_studio_sample_generation;
-        t_vca_studio = studio_system;
-        t_vca = nullptr;
-        t_master_vca = nullptr;
-        t_retry_updates = 0;
-        t_vca_failed = false;
-        t_warned_vca = false;
+void sample_game_sfx_volume(void* studio_system, uint64_t generation, LiveAudioManager::StudioGetVcaFn get_vca,
+                           LiveAudioManager::StudioVcaGetVolumeFn get_volume) {
+    if (!get_vca || !get_volume) return;
+    // The handles belong to the system and capture session updated on this thread.
+    thread_local uint64_t sample_generation = 0;
+    thread_local void* sample_studio = nullptr;
+    thread_local VcaSample sfx, master_vca;
+    if (sample_studio != studio_system || sample_generation != generation) {
+        sample_generation = generation;
+        sample_studio = studio_system;
+        sfx = {};
+        master_vca = {};
     }
-    if (t_retry_updates && --t_retry_updates) return;
+    auto read = [&](VcaSample& sample, const char* path, float* value) {
+        if (sample.retry_updates && --sample.retry_updates) return false;
+        if (LiveAudioManager::read_vca_slider(studio_system, path, &sample.handle, get_vca, get_volume, value)) {
+            sample.failed = false;
+            return true;
+        }
+        sample.retry_updates = sample.failed ? kVcaRetryUpdates : 0;
+        sample.failed = true;
+        return false;
+    };
     float volume = 0.0f, master = 0.0f;
-    if (LiveAudioManager::read_vca_slider(studio_system, kGameSfxVca, &t_vca,
-                                          g_studio_get_vca, g_studio_vca_get_volume, &volume) &&
-        LiveAudioManager::read_vca_slider(studio_system, kGameMasterVca, &t_master_vca,
-                                          g_studio_get_vca, g_studio_vca_get_volume, &master)) {
-        if (t_warned_vca || !std::isfinite(g_game_sfx_volume.load(std::memory_order_relaxed))) {
-            logger_logf("INFO", "[AUDIO] Captured both game volume sliders (Master and SoundEffect)");
-        }
-        t_vca_failed = t_warned_vca = false;
+    const bool read_sfx = read(sfx, kGameSfxVca, &volume);
+    const bool read_master = read(master_vca, kGameMasterVca, &master);
+    std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+    if (!g_studio_follow_enabled || generation != g_studio_sample_generation) return;
+    if (read_sfx && read_master) {
         g_game_sfx_volume.store(volume * master, std::memory_order_release);
-    } else {
-        if (t_vca_failed && !t_warned_vca) {
-            t_warned_vca = true;
-            logger_logf("WARN", "[AUDIO] Cannot read both game volume sliders (Master and SoundEffect); "
-                                "keeping the last mod volume and retrying");
-        }
-        t_retry_updates = t_vca_failed ? kVcaRetryUpdates : 0;
-        t_vca_failed = true;
+        ++g_studio_samples;
+    } else if ((read_sfx && volume == 0.0f) || (read_master && master == 0.0f)) {
+        g_game_sfx_volume.store(0.0f, std::memory_order_release);
     }
 }
 
@@ -265,21 +299,19 @@ int32_t NM_CALL studio_update_wrapper(void* self);
 bool rewrap_studio_slot_locked(void* current) {
     if (!current) return false;
     if (current == reinterpret_cast<void*>(&studio_update_wrapper)) return true;
-    if (current != g_studio_restore_target && current != studio_update_export_locked()) {
+    if (current != g_studio_restore_target && current != g_studio_export) {
         return false; // Another hook may already call the wrapper. Never make it the forward target.
     }
     void* target = current;
-    if (current == g_studio_thunk) {
-        if (void* bound = studio_update_export_locked()) target = bound;
-    }
-    if (!std::atomic_ref<void*>(*g_studio_update_slot).compare_exchange_strong(
-            current, reinterpret_cast<void*>(&studio_update_wrapper))) return false;
+    if (current == g_studio_thunk && g_studio_export) target = g_studio_export;
+    if (!exchange_import_slot(g_studio_update_slot, current, reinterpret_cast<void*>(&studio_update_wrapper))) return false;
     g_studio_forward = target;
     g_studio_restore_target = target == g_studio_export ? target : current;
     return true;
 }
 
 int32_t NM_CALL studio_update_wrapper(void* self) {
+    refresh_studio_api();
     void* target;
     uint64_t generation;
     bool called_thunk;
@@ -289,7 +321,7 @@ int32_t NM_CALL studio_update_wrapper(void* self) {
         generation = g_studio_sample_generation;
         called_thunk = target && target == g_studio_thunk;
         if (called_thunk) {
-            if (void* bound = studio_update_export_locked()) {
+            if (void* bound = g_studio_export) {
                 target = bound;
                 called_thunk = false;
                 g_studio_forward = bound;
@@ -298,30 +330,34 @@ int32_t NM_CALL studio_update_wrapper(void* self) {
     }
     if (!target) return 1; // FMOD_ERR_BADCOMMAND
     const int32_t rc = reinterpret_cast<StudioUpdateFn>(target)(self);
-    std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
-    if (called_thunk) {
-        if (void* bound = studio_update_export_locked()) {
-            g_studio_forward = bound;
-            g_studio_restore_target = bound;
+    if (called_thunk) refresh_studio_api();
+    LiveAudioManager::StudioGetVcaFn get_vca;
+    LiveAudioManager::StudioVcaGetVolumeFn get_volume;
+    {
+        std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+        if (called_thunk && g_studio_export) {
+            g_studio_forward = g_studio_export;
+            g_studio_restore_target = g_studio_export;
         }
-    }
-    if (g_studio_follow_enabled && generation == g_studio_sample_generation) {
+        if (!g_studio_follow_enabled || generation != g_studio_sample_generation) return rc;
         ++g_studio_updates;
-        if (called_thunk && writable_import_slot(g_studio_update_slot)) {
-            rewrap_studio_slot_locked(std::atomic_ref<void*>(*g_studio_update_slot).load());
+        void* current = nullptr;
+        if (called_thunk && read_import_slot(g_studio_update_slot, current)) {
+            rewrap_studio_slot_locked(current);
         }
-        if (rc == 0) {
-            g_game_studio.store(self, std::memory_order_release);
-            publish_game_sfx_volume_locked(self);
-        }
+        if (rc != 0) return rc;
+        g_game_studio.store(self, std::memory_order_release);
+        get_vca = g_studio_get_vca;
+        get_volume = g_studio_vca_get_volume;
     }
+    sample_game_sfx_volume(self, generation, get_vca, get_volume);
     return rc;
 }
 
 // True when the NUL-terminated string at rva equals want and lies inside the image.
-bool rva_string_equals(uintptr_t base, uint32_t image_size, uint64_t rva, const char* want, bool ignore_case) {
+bool rva_string_equals(uintptr_t base, uintptr_t allocation, uint32_t image_size, uint64_t rva, const char* want, bool ignore_case) {
     const size_t n = std::strlen(want);
-    if (rva + n + 1 > image_size) return false;
+    if (rva > image_size || n + 1 > image_size - rva || !readable_image_span(allocation, base + rva, n + 1)) return false;
     const char* s = reinterpret_cast<const char*>(base + rva);
     return (ignore_case ? _strnicmp(s, want, n) : std::strncmp(s, want, n)) == 0 && s[n] == '\0';
 }
@@ -354,11 +390,13 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
                                                   uintptr_t loader_end) noexcept {
 #if defined(_WIN32)
     if (!exe_module) return false;
+    refresh_studio_api();
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
     const auto base = reinterpret_cast<uintptr_t>(exe_module);
     MEMORY_BASIC_INFORMATION mbi{};
     if (!VirtualQuery(exe_module, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
         (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    const auto allocation = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
     const size_t mapped = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize - base;
     if (mapped < sizeof(IMAGE_DOS_HEADER)) return false;
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
@@ -366,10 +404,13 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
     if (static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > mapped) return false;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<size_t>(dos->e_lfanew));
     if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
-    if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) return false;
+    if (nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
+        nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) return false;
     const uint32_t image_size = nt->OptionalHeader.SizeOfImage;
     const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
-    if (dir.VirtualAddress == 0 || dir.Size < sizeof(IMAGE_DELAYLOAD_DESCRIPTOR) ||
+    if (dir.VirtualAddress == 0 || dir.VirtualAddress % alignof(IMAGE_DELAYLOAD_DESCRIPTOR) != 0 ||
+        dir.Size < sizeof(IMAGE_DELAYLOAD_DESCRIPTOR) ||
+        dir.Size > 1024 * sizeof(IMAGE_DELAYLOAD_DESCRIPTOR) ||
         static_cast<uint64_t>(dir.VirtualAddress) + dir.Size > image_size) {
         return false;
     }
@@ -380,29 +421,31 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
 
     const auto* descs = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + dir.VirtualAddress);
     const size_t desc_count = dir.Size / sizeof(IMAGE_DELAYLOAD_DESCRIPTOR);
-    for (size_t i = 0; i < desc_count && descs[i].DllNameRVA != 0; ++i) {
+    for (size_t i = 0; i < desc_count; ++i) {
+        if (!readable_image_span(allocation, reinterpret_cast<uintptr_t>(descs + i), sizeof(*descs))) return false;
         const IMAGE_DELAYLOAD_DESCRIPTOR& d = descs[i];
+        if (!d.DllNameRVA) break;
         // Bit 0 = RVA-based tables (every x64 linker); the old VA-based form is not read.
         if ((d.Attributes.AllAttributes & 1u) == 0 || !d.ImportNameTableRVA || !d.ImportAddressTableRVA) continue;
         if (d.ImportNameTableRVA % alignof(IMAGE_THUNK_DATA64) != 0 ||
             d.ImportAddressTableRVA % std::atomic_ref<void*>::required_alignment != 0) continue;
-        if (!rva_string_equals(base, image_size, d.DllNameRVA, "fmodstudio.dll", true)) continue;
-        for (uint64_t k = 0;; ++k) {
+        if (!rva_string_equals(base, allocation, image_size, d.DllNameRVA, "fmodstudio.dll", true)) continue;
+        for (uint64_t k = 0; k < 4096; ++k) {
             const uint64_t name_rva = d.ImportNameTableRVA + k * sizeof(IMAGE_THUNK_DATA64);
             const uint64_t slot_rva = d.ImportAddressTableRVA + k * sizeof(IMAGE_THUNK_DATA64);
             if (name_rva + sizeof(IMAGE_THUNK_DATA64) > image_size || slot_rva + sizeof(IMAGE_THUNK_DATA64) > image_size) {
                 break;
             }
+            if (!readable_image_span(allocation, base + name_rva, sizeof(IMAGE_THUNK_DATA64))) break;
             const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + name_rva);
             if (name->u1.AddressOfData == 0) break;
             if (IMAGE_SNAP_BY_ORDINAL64(name->u1.Ordinal)) continue;
             // IMAGE_IMPORT_BY_NAME: a 2-byte hint, then the name.
-            if (!rva_string_equals(base, image_size, name->u1.AddressOfData + 2, kStudioUpdateExport, false)) continue;
+            if (!rva_string_equals(base, allocation, image_size, name->u1.AddressOfData + 2, kStudioUpdateExport, false)) continue;
             auto** slot = reinterpret_cast<void**>(base + slot_rva);
-            if (!writable_import_slot(slot)) return false;
-            auto imported = std::atomic_ref<void*>(*slot);
-            void* current = imported.load();
-            if (!current) return false;
+            void* current = nullptr;
+            if (!readable_image_span(allocation, base + slot_rva, sizeof(*slot)) ||
+                !read_import_slot(slot, current) || !current) return false;
             if (g_studio_update_slot == slot) {
                 g_studio_follow_enabled = true;
                 rewrap_studio_slot_locked(current);
@@ -410,12 +453,14 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
             }
             if (g_studio_update_slot) return false;
             void* const wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
-            if (current == wrapper || !pin_module_at(current) || !pin_module_at(wrapper)) return false;
             const auto at = reinterpret_cast<uintptr_t>(current);
-            if (!imported.compare_exchange_strong(current, wrapper)) return false;
+            const bool is_thunk = at >= loader_begin && at < loader_end;
+            // An unknown forwarder may be unloadable or may tear down state independently.
+            if (current == wrapper || (!is_thunk && current != g_studio_export) || !pin_module_at(wrapper)) return false;
+            if (!exchange_import_slot(slot, current, wrapper)) return false;
             g_studio_update_slot = slot;
             g_studio_restore_target = current;
-            g_studio_thunk = at >= loader_begin && at < loader_end ? current : nullptr;
+            g_studio_thunk = is_thunk ? current : nullptr;
             g_studio_forward = current;
             g_studio_follow_enabled = true;
             return true;
@@ -433,16 +478,19 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
 void LiveAudioManager::stop_game_studio_capture() noexcept {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
-    if (!g_studio_follow_enabled) return;
-    g_studio_follow_enabled = false;
-    ++g_studio_sample_generation;
-    g_checked_studio_updates = g_studio_updates;
-    g_unconfirmed_frames = 0;
-    g_game_studio.store(nullptr, std::memory_order_release);
-    g_game_sfx_volume.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);
-    if (writable_import_slot(g_studio_update_slot)) {
-        void* wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
-        std::atomic_ref<void*>(*g_studio_update_slot).compare_exchange_strong(wrapper, g_studio_restore_target);
+    if (g_studio_follow_enabled) {
+        g_studio_follow_enabled = false;
+        ++g_studio_sample_generation;
+        g_checked_studio_updates = g_studio_updates;
+        g_checked_studio_samples = g_studio_samples;
+        g_unconfirmed_frames = 0;
+        g_studio_sample_pending = false;
+        g_game_studio.store(nullptr, std::memory_order_release);
+        g_game_sfx_volume.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);
+    }
+    void* current = nullptr;
+    if (read_import_slot(g_studio_update_slot, current) && current == reinterpret_cast<void*>(&studio_update_wrapper)) {
+        exchange_import_slot(g_studio_update_slot, current, g_studio_restore_target);
     }
     // Keep the pinned forwarding target available to callers that already saved the wrapper.
 #endif
@@ -450,22 +498,36 @@ void LiveAudioManager::stop_game_studio_capture() noexcept {
 
 #if defined(_WIN32)
 static void verify_game_studio_capture() {
-    std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
-    if (!g_studio_follow_enabled) return;
-    bool confirmed = g_checked_studio_updates != g_studio_updates;
-    g_checked_studio_updates = g_studio_updates;
-    if (writable_import_slot(g_studio_update_slot)) {
-        void* const current = std::atomic_ref<void*>(*g_studio_update_slot).load();
-        confirmed = confirmed || rewrap_studio_slot_locked(current);
-    }
-    if (confirmed) {
-        if (g_unconfirmed_frames == kUnconfirmedFrames) {
-            logger_logf("INFO", "[AUDIO] Game audio update capture is reachable again");
+    const char* info = nullptr;
+    bool warn = false;
+    {
+        std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+        if (!g_studio_follow_enabled) return;
+        const bool observed_update = g_checked_studio_updates != g_studio_updates;
+        g_checked_studio_updates = g_studio_updates;
+        bool installed = false;
+        void* current = nullptr;
+        if (read_import_slot(g_studio_update_slot, current)) {
+            installed = current == reinterpret_cast<void*>(&studio_update_wrapper);
+            if (!installed) rewrap_studio_slot_locked(current);
         }
-        g_unconfirmed_frames = 0;
-    } else if (g_unconfirmed_frames < kUnconfirmedFrames && ++g_unconfirmed_frames == kUnconfirmedFrames) {
-        logger_logf("WARN", "[AUDIO] Cannot confirm game volume capture: the update import changed and no "
-                            "updates reached the wrapper; keeping the last mod volume");
+        if (g_checked_studio_samples != g_studio_samples) {
+            if (!g_checked_studio_samples || g_unconfirmed_frames == kUnconfirmedFrames) {
+                info = "[AUDIO] Captured both game volume sliders (Master and SoundEffect)";
+            }
+            g_checked_studio_samples = g_studio_samples;
+            g_studio_sample_pending = false;
+            g_unconfirmed_frames = 0;
+        } else {
+            g_studio_sample_pending |= observed_update || !installed;
+            warn = g_studio_sample_pending && g_unconfirmed_frames < kUnconfirmedFrames &&
+                   ++g_unconfirmed_frames == kUnconfirmedFrames;
+        }
+    }
+    if (info) logger_logf("INFO", "%s", info);
+    if (warn) {
+        logger_logf("WARN", "[AUDIO] Cannot confirm game volume capture: no fresh Master and SoundEffect "
+                            "sample; retaining the last gain subject to mute");
     }
 }
 #endif
@@ -513,6 +575,10 @@ bool LiveAudioManager::game_volume_changed(float published, float applied) noexc
 
 bool LiveAudioManager::game_volume_change_worth_logging(float logged, float now) noexcept {
     return std::fabs(now - logged) >= 0.05f || ((now == 0.0f || now == 1.0f) && now != logged);
+}
+
+void LiveAudioManager::set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume) noexcept {
+    set_studio_api_for_tests(get_vca, get_volume, nullptr);
 }
 
 void LiveAudioManager::set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume,

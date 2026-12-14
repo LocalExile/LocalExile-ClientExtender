@@ -9612,6 +9612,7 @@ int test_audio_follows_game_volume() {
     dos->e_lfanew = 0x40;
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(img + 0x40);
     nt->Signature = IMAGE_NT_SIGNATURE;
+    nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
     nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
     nt->OptionalHeader.SizeOfImage = sizeof(img);
     nt->OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
@@ -9677,6 +9678,10 @@ int test_audio_follows_game_volume() {
 
     // Slot already bound to the export (outside the image): wrapped, and the wrapper forwards to it.
     CHECK(!LiveAudioManager::capture_game_studio_system(nullptr));
+    slots[2] = reinterpret_cast<void*>(&t::fake_other_hook);
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_other_hook));
+    slots[2] = bound;
     CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(slots[0] == &a && slots[1] == &b);
     CHECK(slots[2] != bound && slots[2] != nullptr);
@@ -9714,10 +9719,12 @@ int test_audio_follows_game_volume() {
     // Consecutive VCA failures keep the last gain without resolving the path every update.
     CHECK(update(&game_studio) == 0 && update(&game_studio) == 0);
     int lookups = t::g_lookups;
+    t::g_master = 0.0f;
     for (int i = 0; i < 119; ++i) {
-        CHECK(update(&game_studio) == 0);
+        CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
     }
-    CHECK(t::g_lookups == lookups && LiveAudioManager::game_sfx_volume() == 0.5f);
+    CHECK(t::g_lookups == lookups);
+    t::g_master = 1.0f;
     t::g_volume_rc = 0;
     t::g_volume = 0.25f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);

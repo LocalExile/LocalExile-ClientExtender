@@ -105,8 +105,9 @@ public:
     static bool game_volume_change_worth_logging(float logged, float now) noexcept;
 
     // Tests only: the Studio functions the wrapper reads with (null = from fmodstudio.dll), and a full reset.
+    static void set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume) noexcept;
     static void set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume,
-                                        void* update_export = nullptr) noexcept;
+                                         void* update_export) noexcept;
     static void reset_game_studio_capture_for_tests() noexcept;
 
     void tick_update();

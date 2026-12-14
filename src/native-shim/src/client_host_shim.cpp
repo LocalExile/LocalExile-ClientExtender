@@ -2862,6 +2862,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     // Install register-preserving prologue hook at frame.state_stack_pass_a
     // after confirming both pass_a and pass_a_hook match.
     const EmbeddedSymbol* active_pass_a_sym = find_symbol(detected_build, "frame.state_stack_pass_a");
+    bool frame_verifier_armed = false;
     if (pass_a_ok && pass_a_hook_ok && active_pass_a_sym && active_pass_a_sym->rva != 0) {
         auto& s = state();
         auto stage = s.startup.enter(s.init_mutex, startup_epoch);
@@ -2883,6 +2884,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                 s.frame_hook_handle = handle;
                 s.frame_stub_page = stub;
                 s.flags |= NM_HOST_FLAG_FRAME_HOOK_ARMED;
+                frame_verifier_armed = true;
                 logger_logf("INFO", "Frame hook armed at 0x%llX (RVA 0x%llX; stub=%p tramp=%p handle=%llu)",
                             static_cast<unsigned long long>(pass_a_addr),
                             static_cast<unsigned long long>(active_pass_a_sym->rva),
@@ -2896,6 +2898,10 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                             static_cast<int>(hook_st));
             }
         }
+    }
+
+    if (!frame_verifier_armed) {
+        logger_logf("WARN", "[AUDIO] Game volume capture cannot be verified per frame: frame hook unavailable");
     }
 
     // Compute disk SHA-256 off the startup critical path after all hooks are armed.
