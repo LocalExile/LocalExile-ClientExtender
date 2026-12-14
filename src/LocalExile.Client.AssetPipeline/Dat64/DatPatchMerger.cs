@@ -294,6 +294,11 @@ public static class DatPatchMerger
                 Dat64TableSchema tableSchema = registry.GetRequiredTable(rawTableName);
                 string canonicalName = tableSchema.Name;
 
+                if (tablePatch.Modify.Count > 0 && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(canonicalName))
+                {
+                    throw new InvalidOperationException($"Table '{canonicalName}' is read-only and cannot be modified by '{mod.ModId}'.");
+                }
+
                 if (tablePatch.Append.Count > 0)
                 {
                     ValidateTableAppendable(canonicalName, mod.ModId);
@@ -565,7 +570,7 @@ public static class DatPatchMerger
 
                     bool WasWritten(Dat64ColumnSchema? column) => column is not null && fieldOffsets.Contains(column.Offset);
 
-                    ValidateMapConnection(schema, rowBytes, mod.ModId, ctx);
+                    ValidateMapConnection(state, rowBytes, fieldOffsets, targetRow, mod.ModId, ctx, lookupContext);
                     state.Patcher.UpdateRow(targetRow, rowBytes);
                     state.ModifiedRows.Add(targetRow);
                     if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
@@ -592,6 +597,7 @@ public static class DatPatchMerger
             bool isArea = state.Schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase);
             string copyOf = string.Empty;
             int? areaTemplateRow = null;
+            int? stockTemplateRow = null;
             if (entry.CloneFromRow.HasValue || !string.IsNullOrWhiteSpace(entry.CloneFromId))
             {
                 int templateRow = ResolveExistingStockRow(
@@ -603,7 +609,8 @@ public static class DatPatchMerger
                     registry,
                     tableStates,
                     auxReadTables);
-                if (state.Schema.Name == "MapConnections" &&
+                stockTemplateRow = templateRow;
+                if (state.Schema.Name.Equals("MapConnections", StringComparison.OrdinalIgnoreCase) &&
                     state.Schema.VariableSectionColumns.Any(col =>
                         col.IsOpaqueArray && state.StockTable.ReadUInt64(templateRow, col.Offset) != 0))
                 {
@@ -644,7 +651,7 @@ public static class DatPatchMerger
                 lookupContext,
                 forbidStatsId: false);
             explicitlyWrittenOffsets.UnionWith(arrayOpOffsets);
-            ValidateMapConnection(state.Schema, rowBytes, mod.ModId, ctx);
+            ValidateMapConnection(state, rowBytes, explicitlyWrittenOffsets, stockTemplateRow, mod.ModId, ctx, lookupContext);
 
             if (state.PassiveGraphIdColumn is { } graphId)
             {
@@ -2228,8 +2235,11 @@ public static class DatPatchMerger
         }
     }
 
-    private static void ValidateMapConnection(Dat64TableSchema schema, byte[] row, string modId, string context)
+    private static void ValidateMapConnection(
+        TableMergeState state, byte[] row, HashSet<int> writtenOffsets, int? stockRow,
+        string modId, string context, LookupResolutionContext lookupContext)
     {
+        Dat64TableSchema schema = state.Schema;
         if (!schema.Name.Equals("MapConnections", StringComparison.OrdinalIgnoreCase))
         {
             return;
@@ -2239,10 +2249,24 @@ public static class DatPatchMerger
         {
             if (!schema.TryResolveColumn(endpoint, out var column) ||
                 column is not { Type: Dat64ColumnType.ForeignRow, IsArray: false } ||
-                BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(column.Offset)) == Dat64Table.NullForeignRow)
+                !string.Equals(column.ReferenceTable, "MapPins", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
                     $"MapConnections.{endpoint} must reference a map pin in mod '{modId}' ({context}).");
+            }
+
+            ulong target = BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(column.Offset));
+            if (target == Dat64Table.NullForeignRow)
+            {
+                throw new InvalidOperationException(
+                    $"MapConnections.{endpoint} must reference a map pin in mod '{modId}' ({context}).");
+            }
+
+            // Earlier patches can supply a validated symbolic pin to a stock row.
+            if (!writtenOffsets.Contains(column.Offset) && stockRow is int index &&
+                target == state.StockTable.ReadUInt64(index, column.Offset))
+            {
+                lookupContext.ValidateStockRowIndex("MapPins", unchecked((long)target), modId, $"MapConnections.{endpoint} ({context})");
             }
         }
     }
@@ -2304,7 +2328,11 @@ public static class DatPatchMerger
 
         if (element.ValueKind == JsonValueKind.Number)
         {
-            long raw = element.GetInt64();
+            if (!element.TryGetInt64(out long raw))
+            {
+                throw new InvalidOperationException(
+                    $"{tableName}.{col.Name} requires an integer row index in mod '{modId}' ({entryContext}).");
+            }
             if (isNodeTable)
             {
                 lookupContext.ValidateStockRowIndex(targetTable, raw, modId, $"{tableName}.{col.Name} ({entryContext})");
@@ -2528,14 +2556,14 @@ public static class DatPatchMerger
 
     private static float RequireSingle(JsonElement el, string tableName, string colName, string modId, string ctx)
     {
-        if (el.ValueKind == JsonValueKind.Number) return el.GetSingle();
-        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a float in mod '{modId}' ({ctx}), got '{el}'.");
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetSingle(out float value) && float.IsFinite(value)) return value;
+        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a finite float in mod '{modId}' ({ctx}), got '{el}'.");
     }
 
     private static double RequireDouble(JsonElement el, string tableName, string colName, string modId, string ctx)
     {
-        if (el.ValueKind == JsonValueKind.Number) return el.GetDouble();
-        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a double in mod '{modId}' ({ctx}), got '{el}'.");
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double value) && double.IsFinite(value)) return value;
+        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a finite double in mod '{modId}' ({ctx}), got '{el}'.");
     }
 
     private static string RequireString(JsonElement el, string tableName, string colName, string modId, string ctx)

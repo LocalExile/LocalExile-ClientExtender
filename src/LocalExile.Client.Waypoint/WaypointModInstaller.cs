@@ -298,17 +298,21 @@ public sealed class WaypointModInstaller
         // Also detect cross-mod .datpatch.json entryKey / dead-stat slot collisions (two mods targeting the
         // SAME .datc64 table with distinct entryKeys produce ZERO conflicts!).
         var allDatPatches = new List<DatPatchDocument>();
-        foreach (InstalledDualModRecord installed in ledger.Mods)
+        string? installedPatchFailure = null;
+        try
         {
-            if (installed.Id.Equals(manifest.Id, StringComparison.OrdinalIgnoreCase))
+            foreach (InstalledDualModRecord installed in ledger.Mods)
             {
-                continue;
+                if (!installed.Id.Equals(manifest.Id, StringComparison.OrdinalIgnoreCase) &&
+                    TryLoadInstalledModDatPatch(localExileRoot, installed) is { } installedPatch)
+                {
+                    allDatPatches.Add(installedPatch);
+                }
             }
-
-            if (TryLoadInstalledModDatPatch(localExileRoot, installed) is { } installedPatch)
-            {
-                allDatPatches.Add(installedPatch);
-            }
+        }
+        catch (InvalidDataException ex)
+        {
+            installedPatchFailure = string.Concat(ex.Message.Take(400).Select(c => char.IsControl(c) ? ' ' : c));
         }
 
         bool hasBlockingValidationErrors = allowAutoNormalizedEncErrors
@@ -327,7 +331,7 @@ public sealed class WaypointModInstaller
 
         var nc = manifest.NativeClient;
 
-        string? failureReason = null;
+        string? failureReason = installedPatchFailure;
         if (hasBlockingValidationErrors)
             failureReason = "Package validation failed with errors.";
         else if (nc is { RawAccess: true } && !options.AllowRawAccess)
@@ -632,6 +636,10 @@ public sealed class WaypointModInstaller
                 mergedCacheDigest = buildResult.Digest;
                 mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
             }
+            else if (changesDatPatches && Directory.Exists(cachePath))
+            {
+                throw new InvalidOperationException("Cannot replace an active DAT cache without the required stock data.");
+            }
         }
 
         WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, updatedMods, mergedCacheDigest, mergedCacheUpdatedUtc));
@@ -657,18 +665,7 @@ public sealed class WaypointModInstaller
         ArgumentNullException.ThrowIfNull(source);
 
         using var installLock = AcquireDeploymentLock(localExileRoot);
-        var ledger = ReadLedger(localExileRoot);
-        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source)
-            ?? new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), null, [], [], []);
-        WriteLedger(
-            localExileRoot,
-            new DeploymentLedger(
-                ledger.SchemaVersion,
-                DateTimeOffset.UtcNow,
-                ledger.Mods,
-                result.Digest,
-                result.Built ? DateTimeOffset.UtcNow : null));
-        return result;
+        return RebuildAndRecordCache(localExileRoot, source, stockClientDirectory: null);
     }
 
     /// <summary>
@@ -682,10 +679,19 @@ public sealed class WaypointModInstaller
         ArgumentException.ThrowIfNullOrWhiteSpace(localExileRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(stockClientDirectory);
         using var installLock = AcquireDeploymentLock(localExileRoot);
-        var ledger = ReadLedger(localExileRoot);
         using var source = new DirectoryDat64Source(stockClientDirectory);
-        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source, stockClientDir: stockClientDirectory)
-            ?? new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), null, [], [], []);
+        return RebuildAndRecordCache(localExileRoot, source, stockClientDirectory);
+    }
+
+    private static MergedCacheBuildResult RebuildAndRecordCache(
+        string localExileRoot, IDat64Source source, string? stockClientDirectory)
+    {
+        var ledger = ReadLedger(localExileRoot);
+        using var deployment = new DeploymentChanges();
+        MergedCacheBuildResult? result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source,
+            stockClientDir: stockClientDirectory, deployment: deployment);
+        if (result is null)
+            return new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), ledger.MergedCacheDigest, [], [], []);
         WriteLedger(
             localExileRoot,
             new DeploymentLedger(
@@ -694,6 +700,7 @@ public sealed class WaypointModInstaller
                 ledger.Mods,
                 result.Digest,
                 result.Built ? DateTimeOffset.UtcNow : null));
+        deployment.Commit();
         return result;
     }
 
@@ -725,47 +732,48 @@ public sealed class WaypointModInstaller
         EnsureWithinDirectory(clientDir, clientRoot);
 
         using var installLock = AcquireDeploymentLock(localExileRoot);
-        bool removedServer = false;
-        bool removedClient = false;
-
-        if (Directory.Exists(serverDir))
-        {
-            Directory.Delete(serverDir, recursive: true);
-            removedServer = true;
-        }
-
-        if (Directory.Exists(clientDir))
-        {
-            Directory.Delete(clientDir, recursive: true);
-            removedClient = true;
-        }
-
-        RemoveModStateChoice(serverRoot, modId);
-
+        bool removedServer = Directory.Exists(serverDir);
+        bool removedClient = Directory.Exists(clientDir);
         var ledger = ReadLedger(localExileRoot);
-        bool wasInLedger = ledger.Mods.Any(m => m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
-        if (wasInLedger)
+        var installed = ledger.Mods.FirstOrDefault(m => m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
+        bool removingActiveDatPatch = (installed?.DatPatches is { Count: > 0 } ||
+            installed?.Manifest.NativeClient is { DatPatches.Count: > 0 }) &&
+            Directory.Exists(GetMergedCacheDirectory(localExileRoot));
+        if (removingActiveDatPatch && options?.RebuildMergedCache == false)
         {
-            var remaining = ledger.Mods
-                .Where(m => !m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
-            string? mergedCacheDigest = ledger.MergedCacheDigest;
-            DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
-            if (options?.RebuildMergedCache ?? true)
-            {
-                MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(localExileRoot, remaining, options ?? new InstallOptions());
-                if (buildResult is not null)
-                {
-                    mergedCacheDigest = buildResult.Digest;
-                    mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
-                }
-            }
-
-            WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, remaining, mergedCacheDigest, mergedCacheUpdatedUtc));
+            return new(false, modId, false, false, "Cannot remove a DAT patch without rebuilding the active cache.");
         }
 
-        if (!removedServer && !removedClient && !wasInLedger)
+        using var deployment = new DeploymentChanges();
+        var remaining = ledger.Mods.Where(m => !m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase)).ToList();
+        string? mergedCacheDigest = ledger.MergedCacheDigest;
+        DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
+        if (installed is not null && (options?.RebuildMergedCache ?? true))
+        {
+            MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
+                localExileRoot, remaining, options ?? new InstallOptions(), deployment);
+            if (buildResult is not null)
+            {
+                mergedCacheDigest = buildResult.Digest;
+                mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
+            }
+            else if (removingActiveDatPatch)
+            {
+                return new(false, modId, false, false, "Cannot remove a DAT patch without the stock data required to rebuild the active cache.");
+            }
+        }
+
+        if (removedServer)
+            deployment.ReplaceDirectory(serverDir);
+        if (removedClient)
+            deployment.ReplaceDirectory(clientDir);
+        deployment.SaveFile(Path.Combine(serverRoot, ModStateFileName));
+        RemoveModStateChoice(serverRoot, modId);
+        if (installed is not null)
+            WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, remaining, mergedCacheDigest, mergedCacheUpdatedUtc));
+        deployment.Commit();
+
+        if (!removedServer && !removedClient && installed is null)
             return new(false, modId, false, false, $"Mod '{modId}' is not installed.");
 
         return new(true, modId, removedServer, removedClient, $"Uninstalled '{modId}' cleanly.");
@@ -1008,8 +1016,16 @@ public sealed class WaypointModInstaller
         Directory.CreateDirectory(clientRoot);
         string path = GetLedgerPath(localExileRoot);
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(ledger, DualModManifest.SerializerOptions), new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(ledger, DualModManifest.SerializerOptions), new UTF8Encoding(false));
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+                File.Delete(tmp);
+        }
     }
 
     private static void SwapDirectoryAtomically(string stagingDir, string targetDir)
@@ -1181,7 +1197,10 @@ public sealed class WaypointModInstaller
         {
             if (Directory.Exists(mergedCacheDir))
             {
-                Directory.Delete(mergedCacheDir, recursive: true);
+                if (deployment is null)
+                    Directory.Delete(mergedCacheDir, recursive: true);
+                else
+                    deployment.ReplaceDirectory(mergedCacheDir);
             }
 
             return new MergedCacheBuildResult(false, mergedCacheDir, null, [], [], []);
@@ -1429,24 +1448,26 @@ public sealed class WaypointModInstaller
 
         string filesDir = Path.Combine(clientModDir, "files");
         var docs = new List<DatPatchDocument>();
-        foreach (string rawRel in patchPaths)
+        foreach (string normalized in patchPaths.Select(DualModPackageValidator.NormalizeVirtualPath).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
+            if (!DualModPackageValidator.IsSafeRelativeVirtualPath(normalized))
+                throw new InvalidDataException($"Installed DAT patch '{normalized}' for mod '{installed.Id}' has an invalid path.");
+
             string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
             string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
             string? resolved = File.Exists(exactPath) ? exactPath : File.Exists(lowerPath) ? lowerPath : null;
             if (resolved is null)
             {
-                continue;
+                throw new InvalidDataException($"Installed DAT patch '{normalized}' for mod '{installed.Id}' is missing.");
             }
 
             try
             {
                 docs.Add(DatPatchDocument.LoadFromFile(resolved));
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
             {
-                // Ignore corrupted/stale patch files during audit/rebuild discovery; validator surfaces errors.
+                throw new InvalidDataException($"Installed DAT patch '{normalized}' for mod '{installed.Id}' could not be read.", ex);
             }
         }
 

@@ -9,6 +9,15 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 public sealed class DatPatchMergerTests
 {
     [Fact]
+    public void Parse_PassiveJewelSlotsAreReadOnly()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse("""
+            {"modId":"test","tables":{"PassiveJewelSlots":{"modify":[{"rowIndex":0,"fields":{"Slot":0}}]}}}
+            """));
+        Assert.Contains("read-only", error.Message);
+    }
+
+    [Fact]
     public void Merge_PassiveSkillsRejectsColumnAliasesForOneField()
     {
         var source = StockWithIdentity("PassiveSkills", 354, 48, 25, wide: false);
@@ -106,25 +115,33 @@ public sealed class DatPatchMergerTests
     [InlineData("0", 0)]
     [InlineData("1", null)]
     [InlineData("9223372036854775807", null)]
+    [InlineData("9223372036854775808", null, "requires an integer row index")]
+    [InlineData("1.5", null, "requires an integer row index")]
     [InlineData("-1", null)]
     [InlineData("null", null)]
     [InlineData("\"$ref:MapPins:pin\"", 1)]
-    public void Merge_MapConnectionsChecksStockRowIndicesAndResolvesModPins(string target, int? row)
+    [InlineData(null, null)]
+    public void Merge_MapConnectionsChecksStockRowIndicesAndResolvesModPins(string? target, int? row, string diagnostic = "")
     {
         using var variable = new MemoryStream();
         WriteSentinel(variable);
         ulong stockId = AppendStr(variable, "stock");
         var pin = new byte[140];
         BinaryPrimitives.WriteUInt64LittleEndian(pin, stockId);
+        var edge = new byte[120];
+        BinaryPrimitives.WriteUInt64LittleEndian(edge, 1);
         var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
         {
-            ["MapConnections"] = new Dat64Table(1, 120, new byte[120], variable.ToArray()).Serialize(),
+            ["MapConnections"] = new Dat64Table(1, 120, edge, variable.ToArray()).Serialize(),
             ["MapPins"] = new Dat64Table(1, 140, pin, variable.ToArray()).Serialize(),
         });
+        string fields = target is null
+            ? "\"cloneFromRow\":0"
+            : $$""" "fields": { "MapPinsKey0": {{target}}, "MapPinsKey1": 0 } """;
         var patch = DatPatchDocument.Parse($$$"""
             { "schemaVersion": 1, "modId": "test", "tables": {
                 "MapConnections": { "append": [
-                    { "key": "edge", "fields": { "MapPinsKey0": {{{target}}}, "MapPinsKey1": 0 } }
+                    { "key": "edge", {{{fields}}} }
                 ] },
                 "MapPins": { "append": [ { "key": "pin", "fields": { "Id": "pin" } } ] }
             } }
@@ -134,7 +151,8 @@ public sealed class DatPatchMergerTests
         if (row is null)
         {
             var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch], schema));
-            Assert.Contains(target == "null" ? "must reference a map pin" : "Invalid stock row index", error.Message);
+            Assert.Contains(diagnostic.Length != 0 ? diagnostic :
+                target == "null" ? "must reference a map pin" : "Invalid stock row index", error.Message);
             return;
         }
 

@@ -215,6 +215,13 @@ public sealed class Dat64SchemaRegistry
 
     private const string EmbeddedSchemaResourceName = "LocalExile.Client.AssetPipeline.Schemas.poe-3.29-dat-schema.json";
 
+    internal static readonly IReadOnlySet<string> ReferenceOnlyTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "PassiveJewelSlots", "PassiveSkillOverrideTypes", "AlternatePassiveAdditions", "AlternateTreeVersions",
+        "PassiveTreeExpansionJewels", "PassiveTreeExpansionSpecialSkills", "PassiveTreeExpansionJewelSizes",
+        "BrequelPassiveSubTrees", "BrequelTreeSlots", "BrequelGrafts", "AtlasVoidstoneSlots",
+    };
+
     /// <summary>
     /// The registry tables admitted for append by the bundled 3.29 schemas
     /// (mirrors <c>DualModPackageValidator.AppendableRegistryTables</c>).

@@ -362,6 +362,26 @@ public sealed class DatPatchWaypointPipelineTests
                 installOpts with { Dat64Source = failingSource, EnableOnInstall = false }));
             Assert.Equal(beforeUpgrade, Snapshot());
 
+            string installedAlphaPatch = Path.Combine(WaypointModInstaller.GetClientModsRoot(localExileRoot),
+                "mod-alpha", "files", "mods", "mod-alpha", "content.datpatch.json");
+            string disabledPatch = installedAlphaPatch + ".bak";
+            File.Move(installedAlphaPatch, disabledPatch);
+            string[] missingPatchSnapshot = Snapshot();
+            Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));
+            Assert.Throws<InvalidDataException>(() => installer.Uninstall("mod-beta", localExileRoot, installOpts));
+            Assert.Equal(missingPatchSnapshot, Snapshot());
+            File.Move(disabledPatch, installedAlphaPatch);
+
+            if (OperatingSystem.IsWindows())
+            {
+                using (File.Open(WaypointModInstaller.GetLedgerPath(localExileRoot), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.IsType<UnauthorizedAccessException>(Record.Exception(() => installer.RebuildMergedCache(localExileRoot, stock)));
+                    Assert.IsType<UnauthorizedAccessException>(Record.Exception(() => installer.Uninstall("mod-beta", localExileRoot, installOpts)));
+                }
+                Assert.Equal(beforeUpgrade, Snapshot());
+            }
+
             // 3. Attempting to install mod-collision with duplicate (BaseItemTypes, alpha_orb) is blocked with CNF007!
             InstallAuditReport collisionReport = installer.Install(pkgCollisionDir, localExileRoot, installOpts);
             Assert.False(collisionReport.Succeeded);

@@ -86,9 +86,10 @@ public sealed record DatPatchDocument
             throw new InvalidDataException(".datpatch.json must declare a non-empty 'modId'.");
         }
 
-        if (doc.Tables is null)
+        if (doc.Tables is null || doc.Depends is null || doc.AllocateDeadStat is null ||
+            doc.StatDescriptions is null || doc.VoiceLines is null)
         {
-            throw new InvalidDataException(".datpatch.json 'tables' cannot be null.");
+            throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
         }
 
         foreach (var (table, patch) in doc.Tables)
@@ -99,6 +100,11 @@ public sealed record DatPatchDocument
                  patch.Modify.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps))))
             {
                 throw new InvalidDataException($"Table '{table}' cannot contain null rows or null append, modify, fields, or arrayOps collections.");
+            }
+
+            if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(table))
+            {
+                throw new InvalidDataException($"Table '{table}' is read-only and cannot be modified.");
             }
         }
 
