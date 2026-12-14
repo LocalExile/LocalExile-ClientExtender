@@ -91,13 +91,28 @@ public sealed record DatPatchDocument
                     continue;
                 }
 
+                bool hasNodeTable = false;
                 foreach (JsonProperty table in property.Value.EnumerateObject())
                 {
-                    if (Dat64SchemaRegistry.IsOfflineOnlyTable(table.Name))
+                    if (!Dat64SchemaRegistry.IsOfflineOnlyTable(table.Name))
                     {
-                        ValidateNodeValue(root);
-                        return;
+                        continue;
                     }
+
+                    hasNodeTable = true;
+                    // The deserializer drops unknown members, so a misspelled operation would be a silent no-op.
+                    if (table.Value.ValueKind == JsonValueKind.Object && table.Value.EnumerateObject().Any(op =>
+                            !op.Name.Equals("append", StringComparison.OrdinalIgnoreCase) &&
+                            !op.Name.Equals("modify", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        throw new InvalidDataException("Unknown operation in node table patch. Use append or modify.");
+                    }
+                }
+
+                if (hasNodeTable)
+                {
+                    ValidateNodeValue(root);
+                    return;
                 }
             }
         }
@@ -270,9 +285,8 @@ public sealed record DatPatchDocument
         static bool ValidStatDescription(DeadStatDescriptionSpec description) =>
             description is { AdditionalStats: not null, Handlers: not null, Variants: not null } &&
             description.AdditionalStats.All(stat => stat is not null) &&
-            description.Handlers.All(handler => handler is not null) &&
-            description.Variants.All(variant => variant is { Condition: not null, Text: not null, Handlers: not null } &&
-                variant.Handlers.All(handler => handler is not null));
+            // A null condition or handler keeps its earlier meaning: default condition, handler skipped.
+            description.Variants.All(variant => variant is { Text: not null, Handlers: not null });
     }
 }
 

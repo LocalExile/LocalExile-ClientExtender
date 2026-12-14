@@ -77,16 +77,17 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
             return false;
         }
 
-        string? dataDirectory = FindLooseEntry(_rootDir, "Data", directories: true);
-        if (dataDirectory is not null && FindLooseEntry(dataDirectory, fileName) is { } looseDataPath)
+        // Exact-case paths keep their earlier precedence; other spellings are a fallback.
+        string exactDataPath = Path.Combine(_rootDir, "Data", fileName);
+        string exactRootPath = Path.Combine(_rootDir, fileName);
+        string? loosePath = File.Exists(exactDataPath) ? exactDataPath
+            : File.Exists(exactRootPath) ? exactRootPath
+            : FindLooseEntry(_rootDir, "Data", directories: true) is { } dataDirectory &&
+              FindLooseEntry(dataDirectory, fileName) is { } looseDataPath ? looseDataPath
+            : FindLooseEntry(_rootDir, fileName);
+        if (loosePath is not null)
         {
-            bytes = File.ReadAllBytes(looseDataPath);
-            return true;
-        }
-
-        if (FindLooseEntry(_rootDir, fileName) is { } directPath)
-        {
-            bytes = File.ReadAllBytes(directPath);
+            bytes = File.ReadAllBytes(loosePath);
             return true;
         }
 
@@ -691,7 +692,7 @@ public static class DatPatchMerger
                         col.IsOpaqueArray && state.StockTable.ReadUInt64(templateRow, col.Offset) != 0))
                 {
                     throw new InvalidOperationException(
-                        $"Cannot clone MapConnections row {templateRow} for '{entry.Key}' in mod '{mod.ModId}': its opaque array is populated.");
+                        $"Cannot clone MapConnections row {templateRow} for '{DiagnosticValue(entry.Key)}' in mod '{DiagnosticValue(mod.ModId)}': its opaque array is populated.");
                 }
 
                 if (IsNodeTable(state.Schema.Name))
@@ -745,7 +746,7 @@ public static class DatPatchMerger
                 if (!explicitlyWrittenOffsets.Contains(graphId.Offset) || id == 0 || !state.UsedPassiveGraphIds.Add(id))
                 {
                     throw new InvalidOperationException(
-                        $"PassiveSkills.PassiveSkillGraphId must be an explicit, unused nonzero ID for {ctx} in mod '{mod.ModId}'.");
+                        $"PassiveSkills.PassiveSkillGraphId must be an explicit, unused nonzero ID for {DiagnosticValue(ctx)} in mod '{DiagnosticValue(mod.ModId)}'.");
                 }
             }
 
@@ -2489,7 +2490,8 @@ public static class DatPatchMerger
         ulong start = table.ReadUInt64(row, column.Offset + sizeof(ulong));
         ulong length = (ulong)table.VariableSection.Length;
         int width = column.ElementSize * (column.IsInterval ? 2 : 1);
-        if (start > length || count > (length - start) / (ulong)width)
+        // The first eight bytes of the variable section are the sentinel, never array data.
+        if (start < sizeof(ulong) || start > length || count > (length - start) / (ulong)width)
         {
             throw new InvalidDataException($"{tableName}.{column.Name} row {row} has an array outside the variable section.");
         }
@@ -3043,7 +3045,7 @@ public static class DatPatchMerger
             if (IsNodeTable(state.Schema.Name) && string.IsNullOrWhiteSpace(id))
             {
                 throw new InvalidOperationException(
-                    $"{state.Schema.Name}.{idCol.Name} must be nonblank while appending '{entryKey}' for mod '{modId}'.");
+                    $"{state.Schema.Name}.{idCol.Name} must be nonblank while appending '{DiagnosticValue(entryKey)}' for mod '{DiagnosticValue(modId)}'.");
             }
             if (!string.IsNullOrEmpty(id) && !state.UsedPrimaryIds.Add(id))
             {
@@ -3218,6 +3220,12 @@ public static class DatPatchMerger
                     {
                         throw new InvalidOperationException("Use an offline output directory outside the live .merged-cache.");
                     }
+
+                    // A link or junction could name the live cache or stock data under another spelling.
+                    if (directory.Exists && directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    {
+                        throw new InvalidOperationException("Redirected offline output paths are not supported. Use a physical directory.");
+                    }
                 }
 
                 Directory.CreateDirectory(parent);
@@ -3317,8 +3325,11 @@ public static class DatPatchMerger
 
         public bool IsKnownRow(string tableName, ulong row, bool stockOnly)
         {
+            // A custom schema that omits the target still gets the bundled layout's stride check.
             if (TryGetReadOnlyStockTable(tableName, source, loadedStates, auxReadTables) is not { } target ||
-                (registry.TryGetTable(tableName, out Dat64TableSchema? schema) && target.RowStride != schema!.RowStride))
+                ((registry.TryGetTable(tableName, out Dat64TableSchema? schema) ||
+                  Dat64SchemaRegistry.LoadDefault329().TryGetTable(tableName, out schema)) &&
+                 target.RowStride != schema!.RowStride))
             {
                 return false;
             }

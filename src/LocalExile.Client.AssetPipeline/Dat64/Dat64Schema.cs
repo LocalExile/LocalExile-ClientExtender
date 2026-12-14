@@ -223,7 +223,7 @@ public sealed class Dat64SchemaRegistry
     };
 
     /// <summary>
-    /// The registry tables admitted for append by the bundled 3.29 schemas
+    /// The registry tables admitted for append by the bundled 3.29 schemas.
     /// Includes offline-only node tables that Waypoint does not install.
     /// Admission covers table merging; runtime behavior depends on the consuming game data.
     /// Closed tables (<c>Stats</c> fixed 23,362 rows, <c>ItemClasses</c> 103-entry enum) and PoE 2-only tables

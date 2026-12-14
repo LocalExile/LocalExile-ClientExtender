@@ -323,9 +323,10 @@ public static class DualModPackageValidator
             {
                 string virtualPath = NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, file));
                 if (virtualPath.Equals(".offline-node-dat", StringComparison.OrdinalIgnoreCase) ||
+                    // Also covers the localized Data/<Language>/ layout the host reads first.
                     (virtualPath.StartsWith("Data/", StringComparison.OrdinalIgnoreCase) &&
                      virtualPath.EndsWith(".datc64", StringComparison.OrdinalIgnoreCase) &&
-                     Dat64SchemaRegistry.IsOfflineOnlyTable(virtualPath["Data/".Length..^".datc64".Length])))
+                     Dat64SchemaRegistry.IsOfflineOnlyTable(Path.GetFileNameWithoutExtension(virtualPath))))
                 {
                     diagnostics.Add(new(DiagnosticSeverity.Error, "DAT033",
                         $"Offline node DAT output cannot be installed by Waypoint: '{virtualPath}'.", virtualPath));

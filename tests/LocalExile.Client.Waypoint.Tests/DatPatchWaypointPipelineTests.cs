@@ -381,6 +381,27 @@ public sealed class DatPatchWaypointPipelineTests
                 Assert.Equal(expected, File.ReadAllBytes(path));
             }
 
+            // Raw node DATs are refused in the flat and the localized layout; other localized tables still install.
+            foreach (string rawDat in new[] { "Data/PassiveSkills.datc64", "Data/English/PassiveSkills.datc64", "Data/French/mappins.datc64" })
+            {
+                string rawPackage = Path.Combine(tempRoot, "pkg-raw-" + Guid.NewGuid().ToString("N"));
+                CreateModPackage(rawPackage, "mod-alpha", File.ReadAllText(Path.Combine(pkgAlphaDir, "client", "Mods", "mod-alpha", "content.datpatch.json")));
+                string rawPath = Path.Combine(rawPackage, "client", Path.Combine(rawDat.Split('/')));
+                Directory.CreateDirectory(Path.GetDirectoryName(rawPath)!);
+                File.WriteAllBytes(rawPath, [0]);
+                InstallAuditReport rawRejected = installer.Install(rawPackage, localExileRoot, installOpts);
+                Assert.False(rawRejected.Succeeded);
+                Assert.Contains(rawRejected.Validation.Diagnostics, d => d.Code == "DAT033" && d.Message.Contains(rawDat));
+                Assert.Equal(before.Keys, Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+                foreach (var (path, expected) in before)
+                {
+                    Assert.Equal(expected, File.ReadAllBytes(path));
+                }
+
+                File.Move(rawPath, Path.Combine(Path.GetDirectoryName(rawPath)!, "Tags.datc64"));
+                Assert.DoesNotContain(installer.AuditPackage(rawPackage, localExileRoot, installOpts).Validation.Diagnostics, d => d.Code == "DAT033");
+            }
+
             string installedPatch = Assert.Single(before.Keys, path => path.EndsWith("content.datpatch.json", StringComparison.Ordinal));
             File.Copy(Path.Combine(nodeUpgrade, "client", "Mods", "mod-alpha", "content.datpatch.json"), installedPatch, overwrite: true);
             var rebuildError = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));

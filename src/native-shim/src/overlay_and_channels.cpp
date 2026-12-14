@@ -493,7 +493,7 @@ void OverlayAndChannels::index_disk_directory(
     }
 
 #if defined(_WIN32)
-    const std::wstring marker = utf8_to_wide_local(root_dir) + L"/.offline-node-dat";
+    const std::wstring marker = utf8_to_wide_local(root_dir) + L"\\.offline-node-dat"; // '/' is not translated in \\?\ paths
     if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return;
     }

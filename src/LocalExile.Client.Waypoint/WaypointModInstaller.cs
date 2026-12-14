@@ -1341,7 +1341,7 @@ public sealed class WaypointModInstaller
             {
                 doc = DatPatchDocument.LoadFromFile(resolved);
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {
                 throw new InvalidDataException($"Cannot read DAT patch '{normalized}' from installed mod '{installed.Id}': {ex.Message}", ex);
             }

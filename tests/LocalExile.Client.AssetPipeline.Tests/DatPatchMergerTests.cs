@@ -161,6 +161,8 @@ public sealed class DatPatchMergerTests
     [InlineData(false, 1UL, 8UL)]
     [InlineData(true, ulong.MaxValue, 0UL)]
     [InlineData(false, 1UL, ulong.MaxValue)]
+    [InlineData(true, 1UL, 0UL)]
+    [InlineData(false, 1UL, 0UL)]
     public void Merge_RejectsMalformedStockArrayBeforeCloneOrModify(bool clone, ulong count, ulong offset)
     {
         const string tableName = "PassiveSkillMasteryGroups";
@@ -169,6 +171,11 @@ public sealed class DatPatchMergerTests
         WriteSentinel(variable);
         var row = new byte[table.RowStride];
         BinaryPrimitives.WriteUInt64LittleEndian(row, AppendStr(variable, ""));
+        if (offset == 0 && count == 1)
+        {
+            variable.Write(new byte[16]); // In bounds, so only the sentinel overlap can reject it.
+        }
+
         BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(8), count);
         BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(16), offset);
         var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
@@ -331,9 +338,10 @@ public sealed class DatPatchMergerTests
     }
 
     [Theory]
-    [InlineData("0", "Invalid stock row index")]
-    [InlineData("\"$lookup:MapPins:stock\"", "stride")]
-    public void Merge_MapConnectionsRejectsWrongStockPinStride(string endpoint, string diagnostic)
+    [InlineData("0", "Invalid stock row index", false)]
+    [InlineData("\"$lookup:MapPins:stock\"", "stride", false)]
+    [InlineData("0", "Invalid stock row index", true)]
+    public void Merge_MapConnectionsRejectsWrongStockPinStride(string endpoint, string diagnostic, bool schemaOmitsPins)
     {
         using var variable = new MemoryStream();
         WriteSentinel(variable);
@@ -349,7 +357,15 @@ public sealed class DatPatchMergerTests
             "fields":{"MapPinsKey0":{{{endpoint}}},"MapPinsKey1":0}}]} } }
             """);
 
-        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch]));
+        var bundled = Dat64SchemaRegistry.LoadDefault329();
+        var registry = schemaOmitsPins
+            ? new Dat64SchemaRegistry(new Dictionary<string, Dat64TableSchema>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MapConnections"] = bundled.GetRequiredTable("MapConnections"),
+            })
+            : bundled;
+
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch], registry));
         Assert.Contains("MapPins", error.Message);
         Assert.Contains(diagnostic, error.Message);
     }
@@ -479,6 +495,69 @@ public sealed class DatPatchMergerTests
         Assert.Contains("Unknown array operation", Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse(json)).Message);
     }
 
+    [Theory]
+    [InlineData("apend")]
+    [InlineData("modfy")]
+    public void Parse_RejectsMisspelledNodeTableOperation(string operation)
+    {
+        string json = $$$"""{ "modId": "test", "tables": { "PassiveSkills": { "{{{operation}}}": [] } } }""";
+
+        Assert.Contains("Unknown operation", Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse(json)).Message);
+        Assert.Empty(DatPatchDocument.Parse(json.Replace("PassiveSkills", "BaseItemTypes")).Tables["BaseItemTypes"].Append);
+    }
+
+    [Fact]
+    public void Parse_KeepsLegacyNullStatDescriptionConditionAndHandler()
+    {
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+            { "modId": "test", "allocateDeadStat": [{ "key": "stat", "description": {
+                "handlers": [null],
+                "variants": [{ "condition": null, "text": "{0}", "handlers": [null, "negate 1"] }] } }] }
+            """);
+
+        Assert.Null(patch.AllocateDeadStat[0].Description!.Variants[0].Condition);
+    }
+
+    [Fact]
+    public void Merge_RejectsNodeOutputThroughLinkedDirectory()
+    {
+        var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("PassiveSkillOverrides");
+        var source = StockWithIdentity(schema.Name, schema.RowStride, schema.Hash16Column!.Offset, 25, wide: true);
+        var patch = ParseIdentityPatch(schema.Name, "test", "");
+        var root = Directory.CreateTempSubdirectory("node-link-path-");
+        string link = Path.Combine(root.FullName, "alias");
+        try
+        {
+            string target = Directory.CreateDirectory(Path.Combine(root.FullName, "real")).FullName;
+            if (OperatingSystem.IsWindows())
+            {
+                // Junctions need no privilege; symbolic links do.
+                using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    "cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") { CreateNoWindow = true, UseShellExecute = false })!;
+                mklink.WaitForExit();
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(link, target);
+            }
+
+            Assert.True(Directory.Exists(link));
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                DatPatchMerger.Merge(source, [patch], outputDirectory: Path.Combine(link, "node")));
+            Assert.Contains("Redirected offline output", error.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+            {
+                Directory.Delete(link); // Recursive delete refuses to cross a junction.
+            }
+
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void Merge_RejectsEmbeddedNulInNodeStrings()
     {
@@ -498,15 +577,20 @@ public sealed class DatPatchMergerTests
         {
             Directory.CreateDirectory(Path.Combine(root.FullName, "Data"));
             File.WriteAllBytes(Path.Combine(root.FullName, "Data", "Tags.datc64"), [7]);
+            File.WriteAllBytes(Path.Combine(root.FullName, "Words.datc64"), [9]);
             if (!Directory.Exists(Path.Combine(root.FullName, "data")))
             {
-                // Case-sensitive storage: a second spelling must not make a valid stock root unreadable.
+                // Case-sensitive storage: a second spelling must not make a valid stock root unreadable
+                // or shadow the exact root file.
                 Directory.CreateDirectory(Path.Combine(root.FullName, "data"));
+                File.WriteAllBytes(Path.Combine(root.FullName, "data", "words.datc64"), [1]);
             }
 
             using var source = new DirectoryDat64Source(root.FullName);
             Assert.True(source.TryReadTable("Tags", out byte[] bytes));
             Assert.Equal(new byte[] { 7 }, bytes);
+            Assert.True(source.TryReadTable("Words", out bytes));
+            Assert.Equal(new byte[] { 9 }, bytes);
         }
         finally
         {
