@@ -8239,6 +8239,106 @@ int test_ui_mount_guard() {
     return 0;
 }
 
+int test_overlay_dir_batch_registration_and_lifo() {
+    namespace fs = std::filesystem;
+    const fs::path tmp_root = fs::temp_directory_path() / "nativemods_shim_batch_overlay_test";
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    const fs::path dir_a = tmp_root / "a";
+    const fs::path dir_b = tmp_root / "b";
+    fs::create_directories(dir_a / "Data", ec);
+    fs::create_directories(dir_a / "Metadata" / "Items", ec);
+    fs::create_directories(dir_b / "Data", ec);
+    fs::create_directories(dir_b / "Metadata" / "Items", ec);
+
+    const std::vector<uint8_t> dat_a = {0x01, 0x02, 0x03};
+    const std::vector<uint8_t> dat_only_a = {0xAA, 0xBB};
+    const std::vector<uint8_t> dat_b = {0x09, 0x08};
+    const std::string ot_a = "version 2\r\na\r\n";
+    const std::string ot_b = "version 2\r\nb_longer_line\r\n";
+
+    auto write_bin = [](const fs::path& p, const void* data, size_t len) {
+        std::ofstream ofs(p, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
+    };
+    write_bin(dir_a / "Data" / "TestTable.datc64", dat_a.data(), dat_a.size());
+    write_bin(dir_a / "Data" / "OnlyInA.datc64", dat_only_a.data(), dat_only_a.size());
+    write_bin(dir_a / "Metadata" / "Items" / "TestItem.ot", ot_a.data(), ot_a.size());
+    write_bin(dir_b / "Data" / "TestTable.datc64", dat_b.data(), dat_b.size());
+    write_bin(dir_b / "Metadata" / "Items" / "TestItem.ot", ot_b.data(), ot_b.size());
+
+    nativemods::OverlayAndChannels ov;
+    std::vector<uint64_t> tokens;
+    CHECK(ov.register_file_overlay_dirs({dir_a.string(), dir_b.string()}, &tokens) == NM_OK);
+    CHECK(tokens.size() == 2u && tokens[0] != 0 && tokens[1] != 0);
+    // Batch registration must publish a single index generation rather than rebuilding per dir.
+    CHECK(ov.index_generation() == 1u);
+    CHECK(ov.indexed_disk_file_count() == 3u);
+
+    size_t sz = 0;
+    CHECK(ov.has_file_overlay("Data/TestTable.datc64", &sz) == NM_OK && sz == dat_b.size());
+    CHECK(ov.has_file_overlay("Metadata/Items/TestItem.ot", &sz) == NM_OK && sz == 2u + ot_b.size() * 2u);
+    CHECK(ov.has_file_overlay("Data/OnlyInA.datc64", &sz) == NM_OK && sz == dat_only_a.size());
+
+    std::vector<uint8_t> resolved;
+    CHECK(ov.resolve_file_overlay_owned("Data/TestTable.datc64", resolved));
+    CHECK(resolved == dat_b);
+    CHECK(ov.resolve_file_overlay_owned("Data/OnlyInA.datc64", resolved));
+    CHECK(resolved == dat_only_a);
+
+    // Unregistering dir_b falls back to dir_a's entries with accurate UTF-16LE served size.
+    CHECK(ov.unregister_file_overlay_dir(tokens[1]) == NM_OK);
+    CHECK(ov.has_file_overlay("Data/TestTable.datc64", &sz) == NM_OK && sz == dat_a.size());
+    CHECK(ov.has_file_overlay("Metadata/Items/TestItem.ot", &sz) == NM_OK && sz == 2u + ot_a.size() * 2u);
+    CHECK(ov.resolve_file_overlay_owned("Data/TestTable.datc64", resolved));
+    CHECK(resolved == dat_a);
+
+    ov.clear();
+    fs::remove_all(tmp_root, ec);
+
+    ++g_tests_passed;
+    std::printf("  [OK] batch startup overlay directory registration & LIFO precedence\n");
+    return 0;
+}
+
+int test_startup_overlay_readiness_barrier() {
+    using nativemods::LiveEngineHooks;
+    LiveEngineHooks live;
+    CHECK(LiveEngineHooks::are_startup_overlays_ready());
+
+    live.begin_startup_overlay_registration();
+    CHECK(!LiveEngineHooks::are_startup_overlays_ready());
+
+    std::atomic<bool> waiter_entered{false};
+    std::atomic<bool> waiter_done{false};
+    std::thread waiter([&]() {
+        waiter_entered.store(true, std::memory_order_release);
+        LiveEngineHooks::wait_for_startup_overlays();
+        waiter_done.store(true, std::memory_order_release);
+    });
+
+    while (!waiter_entered.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(!waiter_done.load(std::memory_order_acquire));
+
+    live.finish_startup_overlay_registration();
+    waiter.join();
+    CHECK(waiter_done.load(std::memory_order_acquire));
+    CHECK(LiveEngineHooks::are_startup_overlays_ready());
+
+    // Reset must always release the barrier so teardown cannot leave any waiter stalled.
+    live.begin_startup_overlay_registration();
+    CHECK(!LiveEngineHooks::are_startup_overlays_ready());
+    live.reset(nullptr);
+    CHECK(LiveEngineHooks::are_startup_overlays_ready());
+
+    ++g_tests_passed;
+    std::printf("  [OK] startup overlay readiness barrier\n");
+    return 0;
+}
+
 namespace audio_volume_test {
 float g_volume = 1.0f;
 float g_final = 1.0f;
@@ -8630,6 +8730,8 @@ int main(int argc, char** argv) {
     if (test_files_oodle_decompress() != 0) return 1;
     if (test_tooltip_rebuild_identity_and_invalidation() != 0) return 1;
     if (test_ui_mount_guard() != 0) return 1;
+    if (test_overlay_dir_batch_registration_and_lifo() != 0) return 1;
+    if (test_startup_overlay_readiness_barrier() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

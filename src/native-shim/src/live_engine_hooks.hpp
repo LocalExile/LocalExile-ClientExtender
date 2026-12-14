@@ -41,8 +41,20 @@ public:
     LiveEngineHooks(const LiveEngineHooks&) = delete;
     LiveEngineHooks& operator=(const LiveEngineHooks&) = delete;
 
+    void begin_startup_overlay_registration();
+    void finish_startup_overlay_registration();
+    static void wait_for_startup_overlays();
+    static bool are_startup_overlays_ready() noexcept;
+
     void register_startup_disk_overlays(
         const std::string&  dll_dir_utf8,
+        OverlayAndChannels& overlay);
+
+    void install_filesystem_hooks(
+        nm_build_id_t       build_id,
+        uint64_t            image_base,
+        HookEngine&         hooks,
+        GameAllocator&      allocator,
         OverlayAndChannels& overlay);
 
     void install_live_hooks(
@@ -134,6 +146,7 @@ private:
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;
     uint64_t                      image_base_ = 0;
     HookEngine*                   hooks_ = nullptr;
+    bool                          filesystem_hooks_installed_ = false;
     std::vector<nm_hook_handle_t> installed_handles_;
 };
 

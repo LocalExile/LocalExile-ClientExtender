@@ -2505,29 +2505,22 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     const uint32_t image_size = nt->OptionalHeader.SizeOfImage;
     const uint32_t pe_timestamp = nt->FileHeader.TimeDateStamp;
 
+    logger_logf("INFO", "Main executable: '%s' (image_base=0x%llX, image_size=0x%X, timestamp=0x%08X)",
+                exe_path_utf8.c_str(),
+                static_cast<unsigned long long>(base),
+                image_size,
+                pe_timestamp);
+
+    nm_build_id_t detected_build = NM_BUILD_UNKNOWN;
+    const char* match_source = "none";
     std::string exe_sha256;
-    if (exe_path_len > 0 && sha256_hex_file_wide(exe_path_w, exe_sha256)) {
-        logger_logf("INFO", "Main executable: '%s' (image_base=0x%llX, image_size=0x%X, timestamp=0x%08X, sha256=%s)",
-                    exe_path_utf8.c_str(),
-                    static_cast<unsigned long long>(base),
-                    image_size,
-                    pe_timestamp,
-                    exe_sha256.c_str());
-    } else {
-        logger_logf("WARN", "Main executable: '%s' (image_base=0x%llX, image_size=0x%X, timestamp=0x%08X, sha256=<unavailable>)",
-                    exe_path_utf8.c_str(),
-                    static_cast<unsigned long long>(base),
-                    image_size,
-                    pe_timestamp);
-    }
 
-    nm_build_id_t detected_build = identify_build_by_sha256(exe_sha256);
-    const char* match_source = (detected_build != NM_BUILD_UNKNOWN) ? "exact-sha256" : "none";
-
-    // Check shared in-memory 3.29 code anchors and disambiguate patched executables
-    // (login-key patch, loose-files patch, or .nmimp import table) by PE TimeDateStamp
-    // plus the RIP-relative target RVA encoded in network.app_global_ref (0x0f3b30).
-    const nm_build_id_t probe_build = (detected_build != NM_BUILD_UNKNOWN) ? detected_build : NM_BUILD_3_29_3D_328228;
+    // Check shared in-memory 3.29 code anchors first (<1 ms, zero disk I/O) and disambiguate
+    // patched executables (login-key patch, loose-files patch, or .nmimp import table) by
+    // PE TimeDateStamp plus the RIP-relative target RVA encoded in network.app_global_ref (0x0f3b30).
+    // Defer the ~80 MB disk SHA-256 read until FileSystem hooks are armed so early .datc64 loads
+    // never race ahead of the overlay!
+    const nm_build_id_t probe_build = NM_BUILD_3_29_3D_328228;
     const EmbeddedSymbol* pass_a_sym      = find_symbol(probe_build, "frame.state_stack_pass_a");
     const EmbeddedSymbol* pass_a_hook_sym = find_symbol(probe_build, "frame.state_stack_pass_a_hook");
     const EmbeddedSymbol* app_global_sym  = find_symbol(probe_build, "network.app_global_ref");
@@ -2571,6 +2564,13 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         }
     }
 
+    if (detected_build == NM_BUILD_UNKNOWN && exe_path_len > 0 && sha256_hex_file_wide(exe_path_w, exe_sha256)) {
+        detected_build = identify_build_by_sha256(exe_sha256);
+        if (detected_build != NM_BUILD_UNKNOWN) {
+            match_source = "exact-sha256";
+        }
+    }
+
     if (detected_build == NM_BUILD_UNKNOWN) {
         logger_logf("INFO", "Host executable is not a recognized 3.29.3c/3.29.3d game client (reason=%s, pe_timestamp=0x%08X, app_global_rva=0x%llX); leaving process stock (manual nm_initialize_for_build available)",
                     match_source,
@@ -2610,12 +2610,29 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         return 0;
     }
 
-    // Register startup disk overlay directories (NATIVEMODS_OVERLAY_DIR + Client/Mods/*/{files,client} + .merged-cache)
-    // and immediately arm all live FileSystem, UI-root, Chat, and Ruleset 0x2c9 hooks BEFORE CoreCLR
-    // boots so early .datc64/.ot/.ao/.ui reads are intercepted from millisecond 0!
+    // Arm FileSystem hooks FIRST under the startup overlay readiness barrier, scan startup disk
+    // directories in a single batch index rebuild (Client/Mods/*/{files,client} + .merged-cache
+    // + NATIVEMODS_OVERLAY_DIR), release the barrier, then install UI/NET/Phase hooks BEFORE CoreCLR
+    // boots so early .datc64/.ot/.ao/.ui reads are always intercepted from millisecond 0!
     {
         auto& s = state();
-        s.live_hooks.register_startup_disk_overlays(dll_dir, s.channels);
+        struct StartupOverlayGuard {
+            explicit StartupOverlayGuard(LiveEngineHooks* h) : hooks(h) {}
+            ~StartupOverlayGuard() {
+                if (hooks) {
+                    hooks->finish_startup_overlay_registration();
+                }
+            }
+            StartupOverlayGuard(const StartupOverlayGuard&) = delete;
+            StartupOverlayGuard& operator=(const StartupOverlayGuard&) = delete;
+            LiveEngineHooks* hooks;
+        };
+        s.live_hooks.begin_startup_overlay_registration();
+        {
+            StartupOverlayGuard ready_guard(&s.live_hooks);
+            s.live_hooks.install_filesystem_hooks(detected_build, base, s.hooks, s.allocator, s.channels);
+            s.live_hooks.register_startup_disk_overlays(dll_dir, s.channels);
+        }
         s.live_hooks.install_live_hooks(detected_build, base, s.hooks, s.allocator, s.channels);
         s.phase1.install_live_hooks(detected_build, base, s.hooks);
         s.phase2.install_live_hooks(detected_build, base, s.hooks, s.allocator);
@@ -2665,6 +2682,22 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                             static_cast<unsigned long long>(pass_a_addr),
                             static_cast<int>(hook_st));
             }
+        }
+    }
+
+    // Compute disk SHA-256 off the startup critical path after all hooks are armed.
+    if (exe_sha256.empty() && exe_path_len > 0) {
+        if (sha256_hex_file_wide(exe_path_w, exe_sha256) && !exe_sha256.empty()) {
+            {
+                auto& s = state();
+                std::lock_guard<std::mutex> lock(s.init_mutex);
+                if (s.initialized) {
+                    std::snprintf(s.exe_sha256, sizeof(s.exe_sha256), "%s", exe_sha256.c_str());
+                }
+            }
+            logger_logf("INFO", "Main executable SHA-256: %s", exe_sha256.c_str());
+        } else {
+            logger_logf("WARN", "Main executable SHA-256: <unavailable>");
         }
     }
 
