@@ -20,12 +20,17 @@ original filename includes `bc1` or `dxt5`. Keep those suffixes: they are part o
 the client requests.
 
 Close the game. Check for the eight paths below in the `files/` and `client/`
-trees of your other mods, the folder named by `payloadDir` in each enabled mod's `mod.json`,
-**both** `.merged-cache/` under the active native and managed mods roots (the managed priority-500
-mount ignores the merged-cache env vars and can also fall back to `../Mods` or `../../Mods/Client`) **and**
+trees of your other mods, the folder named by `payloadDir` (or `files/` when omitted or missing)
+in each enabled mod's `mod.json` under both the native and managed mods roots,
+**both** `.merged-cache/` under the active native and managed mods roots **and**
 the directory configured by `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when set, and every
 entry in the effective semicolon-separated `LECE_OVERLAY_DIR` /
-`NATIVEMODS_OVERLAY_DIR` list. Match paths regardless of case or slash direction.
+`NATIVEMODS_OVERLAY_DIR` list. (When no `LECE_MODS_DIR` / `NATIVEMODS_MODS_DIR` override is set,
+the managed host resolves `Mods`, `Mods/Client`, `../Mods`, `../Mods/Client`, and `../../Mods/Client` relative to the
+folder containing `LocalExile.Client.Host.dll`—`LECE_HOST_DIR` / `NATIVEMODS_HOST_DIR`, the folder of
+`LocalExile.ClientHost.dll`, `nativemods-host/`, or `host/`—ignores the merged-cache env vars for its
+priority-500 `.merged-cache/` mount, and logs the chosen directory in
+`Client mod auto-load complete: ... loaded from '<dir>'.`) Match paths regardless of case or slash direction.
 Loaded mods can also serve these paths from code (`IFileOverlayService`), and those
 win over loose files, so test without such mods.
 If you find a conflict, use a
@@ -34,10 +39,11 @@ files, and even a single overridden header can leave a mismatched pair.
 
 Choose the active mods directory **before creating any folders**. Launchers (such as Waypoint or
 `scripts/dev/live.ps1`) may set `LECE_MODS_DIR` or `NATIVEMODS_MODS_DIR` for the game process even
-when neither variable is set in your shell; you can confirm the root used by the previous launch from
+when neither variable is set in your shell; you can confirm the root used by the most recent launch in
 `nativemods-shim.log` (in the folder containing `LocalExile.ClientHost.dll`, unless `LECE_LOG_PATH`
-or `NATIVEMODS_LOG_PATH` redirects it) by checking the path in an existing
-`[OVERLAY] Registered startup mod overlay dir '<root>\<mod>\files'` or
+or `NATIVEMODS_LOG_PATH` redirects it; the log appends across launches) from its
+`[OVERLAY] Registered startup mod overlay dir '<root>\<mod>\files'` (or `\client`) line—or,
+only when neither `LECE_MERGED_CACHE_DIR` nor `NATIVEMODS_MERGED_CACHE_DIR` is set, from its
 `[OVERLAY] Registered startup .merged-cache dir '<root>\.merged-cache'` line.
 Otherwise use the existing `LECE_MODS_DIR` if nonempty, or `NATIVEMODS_MODS_DIR` if
 nonempty. A nonempty override must name an existing directory using the
