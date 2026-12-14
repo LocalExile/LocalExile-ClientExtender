@@ -461,7 +461,52 @@ public sealed class DatPatchMergerTests
             var error = Assert.Throws<InvalidOperationException>(() =>
                 DatPatchMerger.Merge(source, [patch], outputDirectory: destination));
             Assert.Contains("outside the live .merged-cache", error.Message);
-            Assert.False(Directory.Exists(destination));
+            Assert.False(Directory.Exists(Path.Combine(root.FullName, ".MERGED-CACHE")));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "key": "node", "fields": { "Id": "NewNode" }, "arrayOps": { "Stats": { "appendItem": [0] } } }""")]
+    [InlineData("""{ "key": "node", "fields": { "Id": "NewNode" }, "arrayOps": { "Stats": { "appendItems": [0], "removeItem": [0] } } }""")]
+    public void Parse_RejectsMisspelledExplicitNodeArrayOperation(string entry)
+    {
+        string json = $$$"""{ "modId": "test", "tables": { "PassiveSkillOverrides": { "append": [{{{entry}}}] } } }""";
+
+        Assert.Contains("Unknown array operation", Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse(json)).Message);
+    }
+
+    [Fact]
+    public void Merge_RejectsEmbeddedNulInNodeStrings()
+    {
+        var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("PassiveSkillOverrides");
+        var source = StockWithIdentity(schema.Name, schema.RowStride, schema.Hash16Column!.Offset, 25, wide: true);
+        var patch = ParseIdentityPatch(schema.Name, "test", """, "Name": "North\u0000South" """);
+
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch]));
+        Assert.Contains("PassiveSkillOverrides.Name' cannot contain NUL", error.Message);
+    }
+
+    [Fact]
+    public void DirectorySource_PrefersTheExactCaseStockDirectory()
+    {
+        var root = Directory.CreateTempSubdirectory("stock-case-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root.FullName, "Data"));
+            File.WriteAllBytes(Path.Combine(root.FullName, "Data", "Tags.datc64"), [7]);
+            if (!Directory.Exists(Path.Combine(root.FullName, "data")))
+            {
+                // Case-sensitive storage: a second spelling must not make a valid stock root unreadable.
+                Directory.CreateDirectory(Path.Combine(root.FullName, "data"));
+            }
+
+            using var source = new DirectoryDat64Source(root.FullName);
+            Assert.True(source.TryReadTable("Tags", out byte[] bytes));
+            Assert.Equal(new byte[] { 7 }, bytes);
         }
         finally
         {

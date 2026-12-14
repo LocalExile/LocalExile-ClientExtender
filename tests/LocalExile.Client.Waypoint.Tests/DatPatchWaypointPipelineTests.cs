@@ -29,7 +29,10 @@ public sealed class DatPatchWaypointPipelineTests
 
             using var bridge = new SimulatedNativeBridge();
             var overlays = new FileOverlayService(bridge);
-            Assert.False(overlays.MountMergedCache(directory).Mounted);
+            var content = new ContentRegistry(overlays);
+            content.SetRowMap(new SdkContentRowMap { Digest = "previous-cache" });
+            Assert.False(overlays.MountMergedCache(directory, content).Mounted);
+            Assert.Null(content.ContentRowMapDigest);
             using var excluded = overlays.RegisterDirectory(directory);
             Assert.Empty(overlays.GetRegisteredOverlays());
 

@@ -971,6 +971,7 @@ public sealed record DatPatchDocument
 |---|---|
 | `public static DatPatchDocument Parse(string json)` | — |
 | `public static DatPatchDocument LoadFromFile(string path)` | — |
+| `public static DatPatchDocument LoadStandaloneMergeInput(string path)` | Reads an author-supplied standalone merge input with bounded, strict decoding. |
 | `public string ToJson()` | — |
 
 ---

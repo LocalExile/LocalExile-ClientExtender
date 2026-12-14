@@ -147,6 +147,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         if (IsOfflineNodeOutput(fullDir))
         {
             log?.Invoke("WARN", "content", $"'{fullDir}' is standalone node DAT output and cannot be mounted as a merged cache.");
+            contentRegistry?.SetRowMap(null); // The caller has already dropped the previous cache's overlay.
             return new MergedCacheMountResult(false, fullDir, [], null, null);
         }
 

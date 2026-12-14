@@ -122,6 +122,21 @@ public sealed record DatPatchDocument
                     throw new InvalidDataException("Duplicate property in node patch.");
                 }
 
+                if (name.Equals("arrayOps", StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.Object)
+                {
+                    // The deserializer drops unknown members, so a misspelled operation would be a silent no-op.
+                    foreach (JsonProperty column in property.Value.EnumerateObject())
+                    {
+                        if (column.Value.ValueKind == JsonValueKind.Object && column.Value.EnumerateObject().Any(op =>
+                                !op.Name.Equals("appendItems", StringComparison.OrdinalIgnoreCase) &&
+                                !op.Name.Equals("removeItems", StringComparison.OrdinalIgnoreCase) &&
+                                !op.Name.Equals("setIndex", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            throw new InvalidDataException("Unknown array operation in node patch arrayOps. Use appendItems, removeItems or setIndex.");
+                        }
+                    }
+                }
+
                 ValidateNodeValue(property.Value, name.Equals("setIndex", StringComparison.OrdinalIgnoreCase));
             }
         }

@@ -121,6 +121,13 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
             return null;
         }
 
+        // An exact-case entry wins, as it did before case-insensitive lookup was added.
+        string exact = Path.Combine(directory, name);
+        if (directories ? Directory.Exists(exact) : File.Exists(exact))
+        {
+            return exact;
+        }
+
         string? found = null;
         foreach (string entry in directories ? Directory.EnumerateDirectories(directory) : Directory.EnumerateFiles(directory))
         {
@@ -508,6 +515,7 @@ public static class DatPatchMerger
 
         // 5. Pass 2a — Apply allocated dead stats on Stats.datc64 & stage Route A StatDescriptions overlays.
         var statDescriptionBlocksByPath = new SortedDictionary<string, List<(IReadOnlyList<string> StatIds, DeadStatDescriptionSpec Spec)>>(StringComparer.OrdinalIgnoreCase);
+        bool nodeMerge = tableStates.Values.Any(state => IsNodeTable(state.Schema.Name));
 
         foreach (var (mod, spec, rowIndex, stockId) in allocatedDeadSlots)
         {
@@ -532,7 +540,7 @@ public static class DatPatchMerger
                     statIds.Add(ResolveStatDescriptionStatId(extraRef, mod.ModId, $"allocateDeadStat '{spec.Key}'", reservedSymbols));
                 }
 
-                AddStatDescriptionBlock(statDescriptionBlocksByPath, ResolveStatDescriptionOutputPath(mod.ModId, spec.OutputPath), statIds, spec.Description);
+                AddStatDescriptionBlock(statDescriptionBlocksByPath, ResolveStatDescriptionOutputPath(mod.ModId, spec.OutputPath, nodeMerge), statIds, spec.Description);
             }
         }
 
@@ -553,7 +561,7 @@ public static class DatPatchMerger
                     statIds.Add(ResolveStatDescriptionStatId(rawStat, mod.ModId, "statDescriptions", reservedSymbols));
                 }
 
-                AddStatDescriptionBlock(statDescriptionBlocksByPath, ResolveStatDescriptionOutputPath(mod.ModId, multiSpec.OutputPath), statIds, multiSpec.Description);
+                AddStatDescriptionBlock(statDescriptionBlocksByPath, ResolveStatDescriptionOutputPath(mod.ModId, multiSpec.OutputPath, nodeMerge), statIds, multiSpec.Description);
             }
         }
 
@@ -1590,7 +1598,7 @@ public static class DatPatchMerger
             if (!writtenOffsets.Add(col.Offset) && NodeTableNames.Contains(state.Schema.Name))
             {
                 throw new InvalidOperationException(
-                    $"Column '{state.Schema.Name}.{col.Name}' is specified more than once in mod '{modId}' ({entryContext}).");
+                    $"Column '{state.Schema.Name}.{col.Name}' is specified more than once in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(entryContext)}).");
             }
 
             try
@@ -1969,9 +1977,9 @@ public static class DatPatchMerger
                 string str = value.ValueKind == JsonValueKind.Null
                     ? string.Empty
                     : RequireString(value, state.Schema.Name, col.Name, modId, entryContext);
-                if (IsNodeTable(state.Schema.Name) && col == state.Schema.PrimaryIdColumn && str.Contains('\0'))
+                if (IsNodeTable(state.Schema.Name) && str.Contains('\0'))
                 {
-                    throw new InvalidOperationException($"Column '{state.Schema.Name}.{col.Name}' cannot contain NUL in mod '{modId}' ({entryContext}).");
+                    throw new InvalidOperationException($"Column '{state.Schema.Name}.{col.Name}' cannot contain NUL in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(entryContext)}).");
                 }
                 state.Patcher.SetStringFresh(targetBuffer, byteOffset, str);
                 break;
@@ -2585,14 +2593,14 @@ public static class DatPatchMerger
                 !string.Equals(column.ReferenceTable, "MapPins", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
-                    $"MapConnections.{endpoint} must reference a map pin in mod '{modId}' ({context}).");
+                    $"MapConnections.{endpoint} must reference a map pin in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}).");
             }
 
             ulong target = BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(column.Offset));
             if (target == Dat64Table.NullForeignRow)
             {
                 throw new InvalidOperationException(
-                    $"MapConnections.{endpoint} must reference a map pin in mod '{modId}' ({context}).");
+                    $"MapConnections.{endpoint} must reference a map pin in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}).");
             }
 
             // Earlier patches can supply a validated symbolic pin to a stock row.
@@ -2928,13 +2936,13 @@ public static class DatPatchMerger
     private static float RequireSingle(JsonElement el, string tableName, string colName, string modId, string ctx)
     {
         if (el.ValueKind == JsonValueKind.Number && el.TryGetSingle(out float value) && float.IsFinite(value)) return value;
-        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a finite float in mod '{modId}' ({ctx}), got '{el}'.");
+        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a finite float in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(ctx)}), got '{DiagnosticValue(el.ToString())}'.");
     }
 
     private static double RequireDouble(JsonElement el, string tableName, string colName, string modId, string ctx)
     {
         if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double value) && double.IsFinite(value)) return value;
-        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a finite double in mod '{modId}' ({ctx}), got '{el}'.");
+        throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a finite double in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(ctx)}), got '{DiagnosticValue(el.ToString())}'.");
     }
 
     private static string RequireString(JsonElement el, string tableName, string colName, string modId, string ctx)
@@ -3092,8 +3100,21 @@ public static class DatPatchMerger
         return [];
     }
 
-    private static string ResolveStatDescriptionOutputPath(string modId, string? explicitPath)
+    private static string ResolveStatDescriptionOutputPath(string modId, string? explicitPath, bool nodeMerge)
     {
+        if (!string.IsNullOrWhiteSpace(explicitPath) && !nodeMerge)
+        {
+            // Merges without node tables keep the path rule existing mods were written against.
+            string normalized = explicitPath.Replace('\\', '/').Trim().TrimStart('/');
+            if (normalized.Contains("..", StringComparison.Ordinal) || normalized.Contains(':', StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"Unsafe StatDescriptions outputPath '{DiagnosticValue(explicitPath)}' in mod '{DiagnosticValue(modId)}'.");
+            }
+
+            return normalized;
+        }
+
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
             string[] segments = explicitPath.Replace('\\', '/').Trim().Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -3191,6 +3212,14 @@ public static class DatPatchMerger
         {
             if (offlineNodeOutput)
             {
+                for (DirectoryInfo? directory = new(destination); directory is not null; directory = directory.Parent)
+                {
+                    if (directory.Name.Equals(".merged-cache", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("Use an offline output directory outside the live .merged-cache.");
+                    }
+                }
+
                 Directory.CreateDirectory(parent);
                 WriteOfflineNodeOutput(destination, parent, mergedTables, generatedOverlays, rowMapJson);
             }
@@ -3217,14 +3246,6 @@ public static class DatPatchMerger
         SortedDictionary<string, byte[]> generatedOverlays,
         string rowMapJson)
     {
-        for (DirectoryInfo? directory = new(destination); directory is not null; directory = directory.Parent)
-        {
-            if (directory.Name.Equals(".merged-cache", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("Use an offline output directory outside the live .merged-cache.");
-            }
-        }
-
         if (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
         {
             throw new InvalidOperationException("Use a new or empty offline output directory outside the live .merged-cache.");
