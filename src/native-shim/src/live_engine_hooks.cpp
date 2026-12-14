@@ -1370,7 +1370,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
                     const char* subnames[2] = {"files", "client"};
                     for (const char* sub : subnames) {
                         const std::string candidate = mod_sub + "\\" + sub;
-                        if (dir_exists(candidate)) {
+                        if (dir_exists(candidate) && !file_exists(candidate + "\\.offline-node-dat")) {
                             pending_dirs.push_back(PendingOverlayDir{"startup mod overlay dir", candidate});
                         }
                     }
@@ -1386,7 +1386,8 @@ void LiveEngineHooks::register_startup_disk_overlays(
     if (merged_cache_dir.empty() && !mods_dir.empty()) {
         merged_cache_dir = mods_dir + "\\.merged-cache";
     }
-    if (!merged_cache_dir.empty() && dir_exists(merged_cache_dir)) {
+    if (!merged_cache_dir.empty() && dir_exists(merged_cache_dir) &&
+        !file_exists(merged_cache_dir + "\\.offline-node-dat")) {
         pending_dirs.push_back(PendingOverlayDir{"startup .merged-cache dir", merged_cache_dir});
     }
 
@@ -1399,7 +1400,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
             std::string entry = (sep == std::string::npos) ? env_ov.substr(pos) : env_ov.substr(pos, sep - pos);
             while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(entry.begin());
             while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
-            if (!entry.empty() && dir_exists(entry)) {
+            if (!entry.empty() && dir_exists(entry) && !file_exists(entry + "\\.offline-node-dat")) {
                 pending_dirs.push_back(PendingOverlayDir{"NATIVEMODS_OVERLAY_DIR", entry});
             }
             if (sep == std::string::npos) break;

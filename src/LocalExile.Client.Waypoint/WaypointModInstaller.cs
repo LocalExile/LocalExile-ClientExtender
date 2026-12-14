@@ -1312,14 +1312,24 @@ public sealed class WaypointModInstaller
                 continue;
             }
 
+            DatPatchDocument doc;
             try
             {
-                docs.Add(DatPatchDocument.LoadFromFile(resolved));
+                doc = DatPatchDocument.LoadFromFile(resolved);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
             {
                 // Ignore corrupted/stale patch files during audit/rebuild discovery; validator surfaces errors.
+                continue;
             }
+
+            if (doc.Tables.Keys.FirstOrDefault(Dat64SchemaRegistry.IsOfflineOnlyTable) is { } offlineTable)
+            {
+                throw new InvalidOperationException(
+                    $"Installed mod '{installed.Id}' declares offline-only DAT table '{offlineTable}'. Waypoint cannot rebuild its cache.");
+            }
+
+            docs.Add(doc);
         }
 
         return ConsolidateModDatPatches(installed.Id, installed.Manifest.Depends, docs);

@@ -239,7 +239,8 @@ public static class DatPatchMerger
 
     /// <summary>
     /// Merges an ordered/unordered set of <see cref="DatPatchDocument"/> patches against stock <c>.datc64</c>
-    /// tables and optionally writes the <c>Client/Mods/.merged-cache/</c> output directory layout.
+    /// tables and optionally writes the output directory. Node DAT outputs require a new or empty
+    /// standalone directory and cannot be mounted as a runtime <c>Client/Mods/.merged-cache/</c>.
     /// </summary>
     public static DatPatchMergeResult Merge(
         IDat64Source source,
@@ -250,7 +251,19 @@ public static class DatPatchMerger
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(patches);
 
+        bool includesOfflineTables = false;
+        foreach (DatPatchDocument patch in patches)
+        {
+            ArgumentNullException.ThrowIfNull(patch);
+            DatPatchDocument.ValidateStructure(patch);
+            includesOfflineTables |= patch.Tables.Keys.Any(Dat64SchemaRegistry.IsOfflineOnlyTable);
+        }
+
         Dat64SchemaRegistry registry = schemaRegistry ?? Dat64SchemaRegistry.LoadDefault329();
+        if (includesOfflineTables && schemaRegistry is not null)
+        {
+            ValidateNodeLayouts(registry);
+        }
 
         // 1. Deterministic topological sort by Declared Depends + OrdinalIgnoreCase ModId tie-breaker,
         //    then expand declarative voiceLines into NPCTextAudio appends.
@@ -546,6 +559,12 @@ public static class DatPatchMerger
                             $"Mod '{mod.ModId}' attempted to modify forbidden Stats row {Dat64SchemaRegistry.ForbiddenDummyStatRow} ('dummy_stat_display_nothing').");
                     }
 
+                    if (IsNodeTable(schema.Name))
+                    {
+                        ValidateNodeStockArrayBounds(state, targetRow);
+                        RecordInheritedNodeColumns(state, targetRow, targetRow, modEntry.Fields);
+                    }
+
                     byte[] rowBytes = state.Patcher.CloneRow(targetRow);
                     string ctx = $"modify row {targetRow}";
                     bool isStats = schema.Name.Equals("Stats", StringComparison.OrdinalIgnoreCase);
@@ -640,6 +659,12 @@ public static class DatPatchMerger
                 {
                     throw new InvalidOperationException(
                         $"Cannot clone MapConnections row {templateRow} for '{entry.Key}' in mod '{mod.ModId}': its opaque array is populated.");
+                }
+
+                if (IsNodeTable(state.Schema.Name))
+                {
+                    ValidateNodeStockArrayBounds(state, templateRow);
+                    RecordInheritedNodeColumns(state, reservedRowIndex, templateRow, entry.Fields);
                 }
 
                 rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
@@ -878,22 +903,28 @@ public static class DatPatchMerger
         };
         string rowMapJson = rowMap.ToJson();
 
-        // 11. Emit Client/Mods/.merged-cache/ directory layout if requested.
+        bool offlineNodeOutput = mergedTableBytes.Keys.Any(IsNodeTable);
+        if (offlineNodeOutput)
+        {
+            var reservedPaths = mergedTableBytes.Keys.Select(table => $"Data/{table}.datc64")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            reservedPaths.Add("content-row-map.json");
+            reservedPaths.Add(OfflineNodeMarker);
+            foreach (string path in generatedOverlays.Keys)
+            {
+                string canonicalPath = string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(part => part != ".").Select(part => part.TrimEnd(' ', '.')));
+                if (reservedPaths.Contains(canonicalPath))
+                {
+                    throw new InvalidOperationException($"Generated overlay '{path}' replaces a reserved merge output.");
+                }
+            }
+        }
+
+        // 11. Emit the requested directory layout.
         if (!string.IsNullOrWhiteSpace(outputDirectory))
         {
-            if (mergedTableBytes.Keys.Any(IsNodeTable))
-            {
-                WriteOfflineNodeOutput(outputDirectory, mergedTableBytes, generatedOverlays, rowMapJson);
-            }
-            else
-            {
-                if (NodeTableNames.Any(table => File.Exists(Path.Combine(outputDirectory, "Data", $"{table}.datc64"))))
-                {
-                    throw new InvalidOperationException("The output directory contains an offline node merge. Use a fresh output directory.");
-                }
-
-                WriteMergedCache(outputDirectory, mergedTableBytes, generatedOverlays, rowMapJson);
-            }
+            PublishMergeOutput(outputDirectory, offlineNodeOutput, mergedTableBytes, generatedOverlays, rowMapJson);
         }
 
         return new DatPatchMergeResult(mergedTableBytes, generatedOverlays, rowMap, rowMapJson);
@@ -1280,7 +1311,7 @@ public static class DatPatchMerger
 
         if (state.StockRowByPrimaryId.TryGetValue(primaryId, out int directRow))
         {
-            return directRow;
+            return RequireUniqueStockId(directRow, state.Schema.Name, primaryId);
         }
 
         // Ergonomic fallback for join tables keyed by a unique foreignrow chain to a table with a string Id
@@ -1335,11 +1366,26 @@ public static class DatPatchMerger
         {
             if (loadedStates.TryGetValue(refSchema.Name, out TableMergeState? loadedRef))
             {
-                refRow = loadedRef.StockRowByPrimaryId.TryGetValue(primaryId, out int cachedRow) ? cachedRow : -1;
+                refRow = loadedRef.StockRowByPrimaryId.TryGetValue(primaryId, out int cachedRow)
+                    ? RequireUniqueStockId(cachedRow, refSchema.Name, primaryId)
+                    : -1;
             }
             else if (TryGetReadOnlyStockTable(refSchema.Name, source, loadedStates, auxReadTables) is { } refTable)
             {
-                refRow = refTable.FindRowByString(refIdCol.Offset, primaryId, StringComparison.OrdinalIgnoreCase);
+                for (int row = 0; row < refTable.RowCount; row++)
+                {
+                    if (!string.Equals(refTable.ReadString(row, refIdCol.Offset), primaryId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (refRow >= 0)
+                    {
+                        throw AmbiguousStockId(refSchema.Name, primaryId);
+                    }
+
+                    refRow = row;
+                }
             }
         }
         else if (maxDepth > 1 && TryGetReadOnlyStockTable(refSchema.Name, source, loadedStates, auxReadTables) is { } refTable)
@@ -2308,6 +2354,80 @@ public static class DatPatchMerger
         }
     }
 
+    private static void RecordInheritedNodeColumns(
+        TableMergeState state, int finalRow, int stockRow, IReadOnlyDictionary<string, JsonElement> fields)
+    {
+        if (!state.NodeStockRows.TryGetValue(finalRow, out var lineage))
+        {
+            state.NodeStockRows[finalRow] = lineage = (stockRow, []);
+        }
+
+        foreach (var (field, value) in fields)
+        {
+            if (state.Schema.TryResolveColumn(field, out Dat64ColumnSchema? column) && column is not null &&
+                (!column.IsArray || value.ValueKind != JsonValueKind.Object))
+            {
+                lineage.ReplacedOffsets.Add(column.Offset);
+            }
+        }
+    }
+
+    private static void ValidateNodeLayouts(Dat64SchemaRegistry registry)
+    {
+        Dat64SchemaRegistry baseline = Dat64SchemaRegistry.LoadDefault329();
+        if (ReferenceEquals(registry, baseline))
+        {
+            return;
+        }
+
+        foreach (Dat64TableSchema table in registry.Tables.Values)
+        {
+            if (!Dat64SchemaRegistry.IsOfflineOnlyTable(table.Name))
+            {
+                continue;
+            }
+
+            Dat64TableSchema verified = baseline.GetRequiredTable(table.Name);
+            if (table.RowStride != verified.RowStride || table.Columns.Count != verified.Columns.Count ||
+                !table.Columns.Zip(verified.Columns).All(pair =>
+                    string.Equals(pair.First.ReferenceTable, pair.Second.ReferenceTable, StringComparison.OrdinalIgnoreCase) &&
+                    pair.First with { ReferenceTable = pair.Second.ReferenceTable } == pair.Second))
+            {
+                throw new InvalidOperationException($"Schema for '{table.Name}' must match the bundled 3.29.3d node layout.");
+            }
+        }
+    }
+
+    private static void ValidateNodeStockArrayBounds(TableMergeState state, int row)
+    {
+        foreach (Dat64ColumnSchema column in state.Schema.VariableSectionColumns)
+        {
+            if (column.IsArray && !column.IsOpaqueArray)
+            {
+                ReadNodeArray(state.StockTable, row, state.Schema.Name, column);
+            }
+        }
+    }
+
+    private static ReadOnlySpan<byte> ReadNodeArray(Dat64Table table, int row, string tableName, Dat64ColumnSchema column)
+    {
+        ulong count = table.ReadUInt64(row, column.Offset);
+        if (count == 0)
+        {
+            return [];
+        }
+
+        ulong start = table.ReadUInt64(row, column.Offset + sizeof(ulong));
+        ulong length = (ulong)table.VariableSection.Length;
+        int width = column.ElementSize * (column.IsInterval ? 2 : 1);
+        if (start > length || count > (length - start) / (ulong)width)
+        {
+            throw new InvalidDataException($"{tableName}.{column.Name} row {row} has an array outside the variable section.");
+        }
+
+        return table.VariableSection.Span.Slice((int)start, (int)count * width);
+    }
+
     private static void VerifyNodeReferences(TableMergeState state, Dat64Table table, LookupResolutionContext lookup)
     {
         var touchedRows = state.ModifiedRows.Concat(
@@ -2328,41 +2448,54 @@ public static class DatPatchMerger
                     continue;
                 }
 
-                int offset = column.Offset;
-                switch (column.Type, column.IsArray)
+                if (state.NodeStockRows.TryGetValue(row, out var lineage) && !lineage.ReplacedOffsets.Contains(column.Offset))
                 {
-                    case (Dat64ColumnType.Row, false):
-                        Check(table.ReadRow(row, offset));
-                        break;
-                    case (Dat64ColumnType.ForeignRow, false):
-                        Check(table.ReadForeignRow(row, offset));
-                        break;
-                    case (Dat64ColumnType.EnumRow, false):
-                        Check(table.ReadEnumRow(row, offset), stockOnly: true);
-                        break;
-                    case (Dat64ColumnType.Row or Dat64ColumnType.ForeignRow, true):
-                        ulong[] items = column.Type == Dat64ColumnType.Row
-                            ? table.ReadRowArray(row, offset) : table.ReadForeignRowArray(row, offset);
-                        foreach (ulong item in items)
-                        {
-                            if (item != Dat64Table.NullForeignRow)
-                            {
-                                Check(item);
-                            }
-                        }
-                        break;
-                    case (Dat64ColumnType.EnumRow, true):
-                        foreach (uint item in table.ReadEnumRowArray(row, offset))
-                        {
-                            if (item != Dat64Table.NullEnumRow)
-                            {
-                                Check(item, stockOnly: true);
-                            }
-                        }
-                        break;
+                    // An incremental array edit can retain stock values; validate the original links too.
+                    VerifyColumn(state.StockTable, lineage.StockRow, stockOnly: true);
                 }
 
-                void Check(ulong? index, bool stockOnly = false)
+                VerifyColumn(table, row, stockOnly: false);
+
+                void VerifyColumn(Dat64Table source, int sourceRow, bool stockOnly)
+                {
+                    int offset = column.Offset;
+                    switch (column.Type, column.IsArray)
+                    {
+                        case (Dat64ColumnType.Row, false):
+                            Check(source.ReadRow(sourceRow, offset), stockOnly);
+                            break;
+                        case (Dat64ColumnType.ForeignRow, false):
+                            Check(source.ReadForeignRow(sourceRow, offset), stockOnly);
+                            break;
+                        case (Dat64ColumnType.EnumRow, false):
+                            Check(source.ReadEnumRow(sourceRow, offset), stockOnly: true);
+                            break;
+                        case (Dat64ColumnType.Row or Dat64ColumnType.ForeignRow, true):
+                            ReadOnlySpan<byte> rows = ReadNodeArray(source, sourceRow, state.Schema.Name, column);
+                            for (int index = 0; index < rows.Length; index += column.ElementSize)
+                            {
+                                ulong item = BinaryPrimitives.ReadUInt64LittleEndian(rows[index..]);
+                                if (item != Dat64Table.NullForeignRow)
+                                {
+                                    Check(item, stockOnly);
+                                }
+                            }
+                            break;
+                        case (Dat64ColumnType.EnumRow, true):
+                            ReadOnlySpan<byte> enums = ReadNodeArray(source, sourceRow, state.Schema.Name, column);
+                            for (int index = 0; index < enums.Length; index += column.ElementSize)
+                            {
+                                uint item = BinaryPrimitives.ReadUInt32LittleEndian(enums[index..]);
+                                if (item != Dat64Table.NullEnumRow)
+                                {
+                                    Check(item, stockOnly: true);
+                                }
+                            }
+                            break;
+                    }
+                }
+
+                void Check(ulong? index, bool stockOnly)
                 {
                     if (index is { } value && !lookup.IsKnownRow(target, value, stockOnly))
                     {
@@ -2445,7 +2578,9 @@ public static class DatPatchMerger
     }
 
     private static bool IsOpaqueNodeEnum(Dat64ColumnSchema column) =>
-        column.Type == Dat64ColumnType.EnumRow && column.ReferenceTable is "PassiveSkillTypes" or "PassiveSkillSizes";
+        column.Type == Dat64ColumnType.EnumRow &&
+        (string.Equals(column.ReferenceTable, "PassiveSkillTypes", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(column.ReferenceTable, "PassiveSkillSizes", StringComparison.OrdinalIgnoreCase));
 
     private static ulong? ResolveRowReferenceOrNull(
         JsonElement element,
@@ -2788,7 +2923,7 @@ public static class DatPatchMerger
     private static ushort AllocateUniqueHash16(string seedKey, HashSet<ushort> used, string tableName)
     {
         ushort candidate = PoeHashing.FoldHash16(PoeHashing.Hash32(seedKey));
-        for (int attempt = 0; attempt < 65535; attempt++)
+        for (int attempt = 0; attempt <= ushort.MaxValue; attempt++)
         {
             ushort h = (ushort)((candidate + attempt) & 0xFFFF);
             if (h != 0 && used.Add(h))
@@ -2928,29 +3063,67 @@ public static class DatPatchMerger
         return Convert.ToHexStringLower(hash);
     }
 
-    private static void WriteOfflineNodeOutput(
+    private const string OfflineNodeMarker = ".offline-node-dat";
+
+    private static void PublishMergeOutput(
         string outputDirectory,
+        bool offlineNodeOutput,
         SortedDictionary<string, byte[]> mergedTables,
         SortedDictionary<string, byte[]> generatedOverlays,
         string rowMapJson)
     {
         string destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
-        if (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
-        {
-            throw new InvalidOperationException("Use a new or empty output directory for an offline node merge.");
-        }
-
         string? parent = Path.GetDirectoryName(destination);
         if (parent is null)
         {
-            throw new InvalidOperationException("The offline node output path must not be a filesystem root.");
+            throw new InvalidOperationException("The DAT merge output path must not be a filesystem root.");
         }
 
         Directory.CreateDirectory(parent);
+        string lockPath = Path.Combine(parent, $".{Path.GetFileName(destination).ToUpperInvariant()}.dat-merge.lock");
+        // CreateNew makes the occupancy check and publication exclusive across processes.
+        using FileStream reservation = File.Open(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            if (offlineNodeOutput)
+            {
+                WriteOfflineNodeOutput(destination, parent, mergedTables, generatedOverlays, rowMapJson);
+            }
+            else
+            {
+                if (File.Exists(Path.Combine(destination, OfflineNodeMarker)))
+                {
+                    throw new InvalidOperationException("The output directory contains an offline node merge. Use a fresh output directory.");
+                }
+
+                WriteMergedCache(destination, mergedTables, generatedOverlays, rowMapJson);
+            }
+        }
+        finally
+        {
+            reservation.Dispose();
+            File.Delete(lockPath);
+        }
+    }
+
+    private static void WriteOfflineNodeOutput(
+        string destination,
+        string parent,
+        SortedDictionary<string, byte[]> mergedTables,
+        SortedDictionary<string, byte[]> generatedOverlays,
+        string rowMapJson)
+    {
+        if (Path.GetFileName(destination).Equals(".merged-cache", StringComparison.OrdinalIgnoreCase) ||
+            (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any()))
+        {
+            throw new InvalidOperationException("Use a new or empty offline output directory outside the live .merged-cache.");
+        }
+
         string staging = Path.Combine(parent, $".node-merge-{Guid.NewGuid():N}");
         try
         {
             WriteMergedCache(staging, mergedTables, generatedOverlays, rowMapJson);
+            File.WriteAllText(Path.Combine(staging, OfflineNodeMarker), "Standalone node DAT output.\n");
             if (Directory.Exists(destination))
             {
                 Directory.Delete(destination); // Fails if another writer has populated it.
@@ -3032,7 +3205,7 @@ public static class DatPatchMerger
             if (loadedStates.TryGetValue(canonical, out TableMergeState? loadedState) &&
                 loadedState.StockRowByPrimaryId.TryGetValue(rowId, out int loadedRow))
             {
-                return loadedRow;
+                return RequireUniqueStockId(loadedRow, canonical, rowId);
             }
 
             Dat64Table? table = TryGetReadOnlyStockTable(canonical, source, loadedStates, auxReadTables);
@@ -3059,7 +3232,7 @@ public static class DatPatchMerger
                         string id = table.ReadString(r, idCol.Offset);
                         if (!string.IsNullOrEmpty(id))
                         {
-                            map.TryAdd(id, r);
+                            AddStockId(map, id, r);
                         }
                     }
 
@@ -3068,7 +3241,7 @@ public static class DatPatchMerger
 
                 if (map.TryGetValue(rowId, out int found))
                 {
-                    return found;
+                    return RequireUniqueStockId(found, canonical, rowId);
                 }
             }
 
@@ -3083,6 +3256,20 @@ public static class DatPatchMerger
                 $"Unresolved stock lookup '$lookup:{tableName}:{rowId}' in mod '{modId}' ({context}): no stock row with id '{rowId}' exists in '{canonical}'.");
         }
     }
+
+    private static void AddStockId(Dictionary<string, int> rows, string id, int row)
+    {
+        if (!rows.TryAdd(id, row))
+        {
+            rows[id] = -1;
+        }
+    }
+
+    private static int RequireUniqueStockId(int row, string table, string id) =>
+        row < 0 ? throw AmbiguousStockId(table, id) : row;
+
+    private static InvalidOperationException AmbiguousStockId(string table, string id) =>
+        new($"Ambiguous stock ID '{id}' in '{table}'; use a stock row index.");
 
     private sealed class TupleKeyComparer : IEqualityComparer<(string Table, string Key)>
     {
@@ -3113,6 +3300,7 @@ public static class DatPatchMerger
         public HashSet<string> UsedMtxShortIds { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<int, HashSet<ulong>> UsedUniqueForeignKeys { get; } = [];
         public HashSet<int> ModifiedRows { get; } = [];
+        public Dictionary<int, (int StockRow, HashSet<int> ReplacedOffsets)> NodeStockRows { get; } = [];
         public Dictionary<string, ContentRowMapEntry> RowMapEntries { get; } = new(StringComparer.Ordinal);
 
         public TableMergeState(Dat64TableSchema schema, Dat64Table stockTable)
@@ -3144,7 +3332,7 @@ public static class DatPatchMerger
                     string id = stockTable.ReadString(r, idCol.Offset);
                     if (!string.IsNullOrEmpty(id))
                     {
-                        StockRowByPrimaryId.TryAdd(id, r);
+                        AddStockId(StockRowByPrimaryId, id, r);
                         UsedPrimaryIds.Add(id);
                     }
                 }

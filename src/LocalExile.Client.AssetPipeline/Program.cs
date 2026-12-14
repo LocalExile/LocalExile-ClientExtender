@@ -46,7 +46,7 @@ public static class Program
                 _ => UnknownCommand(cmd),
             };
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException or JsonException)
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
             return 2;

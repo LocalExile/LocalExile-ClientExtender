@@ -317,8 +317,6 @@ public static class DualModPackageValidator
 
         string payloadFullDir = Path.Combine(packageDir, Path.Combine(payloadDirRel.Replace('\\', '/').Split('/')));
         var actualPayloadFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var ambiguousPayloadPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
         if (Directory.Exists(payloadFullDir))
         {
             foreach (string file in Directory.EnumerateFiles(payloadFullDir, "*", SearchOption.AllDirectories))
@@ -326,7 +324,8 @@ public static class DualModPackageValidator
                 string virtualPath = NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, file));
                 if (!actualPayloadFiles.TryAdd(virtualPath, file))
                 {
-                    ambiguousPayloadPaths.Add(virtualPath);
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY007",
+                        $"Multiple payload files resolve to '{virtualPath}'.", virtualPath));
                 }
             }
         }
@@ -454,13 +453,6 @@ public static class DualModPackageValidator
         var parsedModPatches = new List<DatPatchDocument>();
         foreach (string patchPath in declaredDatPatches.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
-            if (ambiguousPayloadPaths.Contains(patchPath))
-            {
-                diagnostics.Add(new(DiagnosticSeverity.Error, "PAY007",
-                    $"Declared nativeClient.datPatches path '{patchPath}' matches multiple payload files.", patchPath));
-                continue;
-            }
-
             if (!actualPayloadFiles.TryGetValue(patchPath, out string? fullPatchPath))
             {
                 diagnostics.Add(new(
@@ -473,8 +465,8 @@ public static class DualModPackageValidator
 
             try
             {
-                string json = File.ReadAllText(fullPatchPath);
-                DatPatchDocument? doc = ValidateDatPatchJsonCore(json, manifest.Id, patchPath, diagnostics);
+                DatPatchDocument? doc = ValidateDatPatchJsonCore(
+                    () => DatPatchDocument.LoadFromFile(fullPatchPath), manifest.Id, patchPath, diagnostics);
                 if (doc is not null)
                 {
                     parsedModPatches.Add(doc);
@@ -700,7 +692,7 @@ public static class DualModPackageValidator
         Dat64SchemaRegistry? schemaRegistry)
     {
         var diagnostics = new List<ValidationDiagnostic>();
-        ValidateDatPatchJsonCore(json, expectedModId, filePath, diagnostics, schemaRegistry);
+        ValidateDatPatchJsonCore(() => DatPatchDocument.Parse(json), expectedModId, filePath, diagnostics, schemaRegistry);
         return new ValidationReport(diagnostics);
     }
 
@@ -896,7 +888,7 @@ public static class DualModPackageValidator
     }
 
     private static DatPatchDocument? ValidateDatPatchJsonCore(
-        string json,
+        Func<DatPatchDocument> readPatch,
         string? expectedModId,
         string? filePath,
         List<ValidationDiagnostic> diagnostics,
@@ -905,7 +897,7 @@ public static class DualModPackageValidator
         DatPatchDocument doc;
         try
         {
-            doc = DatPatchDocument.Parse(json);
+            doc = readPatch();
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException)
         {

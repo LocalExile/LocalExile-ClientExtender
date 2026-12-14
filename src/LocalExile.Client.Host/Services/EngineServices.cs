@@ -136,6 +136,12 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             return new MergedCacheMountResult(false, fullDir, [], null, null);
         }
 
+        if (File.Exists(Path.Combine(fullDir, ".offline-node-dat")))
+        {
+            log?.Invoke("WARN", "content", $"'{fullDir}' is standalone node DAT output and cannot be mounted as a merged cache.");
+            return new MergedCacheMountResult(false, fullDir, [], null, null);
+        }
+
         var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             ContentRowMap.FileName,

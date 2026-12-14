@@ -60,6 +60,11 @@ public sealed record DatPatchDocument
     public static DatPatchDocument Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        if (json.Length > MaxPatchSize)
+        {
+            throw new InvalidDataException(".datpatch.json exceeds the 16 MiB input limit.");
+        }
+
         using JsonDocument input = JsonDocument.Parse(json, new JsonDocumentOptions
         {
             AllowTrailingCommas = ReadOptions.AllowTrailingCommas,
@@ -125,12 +130,12 @@ public sealed record DatPatchDocument
         }
         else if (value.ValueKind == JsonValueKind.Array)
         {
-            var indices = new HashSet<int>();
+            var indices = setIndex ? new HashSet<int>() : null;
             foreach (JsonElement item in value.EnumerateArray())
             {
                 if (setIndex && item.ValueKind == JsonValueKind.Object &&
                     item.TryGetProperty("index", out var indexValue) && indexValue.ValueKind == JsonValueKind.Number &&
-                    indexValue.TryGetInt32(out int index) && !indices.Add(index))
+                    indexValue.TryGetInt32(out int index) && !indices!.Add(index))
                 {
                     throw new InvalidDataException($"Duplicate setIndex entry {index} in node patch.");
                 }
@@ -147,12 +152,29 @@ public sealed record DatPatchDocument
     public static DatPatchDocument LoadFromFile(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Parse(File.ReadAllText(path));
+        using FileStream file = File.OpenRead(path);
+        long length = file.Length;
+        if (length > MaxPatchSize)
+        {
+            throw new InvalidDataException(".datpatch.json exceeds the 16 MiB input limit.");
+        }
+
+        var bytes = new byte[(int)length];
+        file.ReadExactly(bytes);
+        if (file.ReadByte() >= 0)
+        {
+            throw new IOException(".datpatch.json changed length while being read.");
+        }
+
+        using var reader = new StreamReader(new MemoryStream(bytes));
+        return Parse(reader.ReadToEnd());
     }
+
+    private const int MaxPatchSize = 16 * 1024 * 1024;
 
     public string ToJson() => JsonSerializer.Serialize(this, WriteOptions);
 
-    private static void ValidateStructure(DatPatchDocument doc)
+    internal static void ValidateStructure(DatPatchDocument doc)
     {
         if (doc.SchemaVersion != CurrentSchemaVersion)
         {
@@ -171,11 +193,10 @@ public sealed record DatPatchDocument
             throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
         }
 
-        if (doc.Tables.Keys.Any(Dat64SchemaRegistry.IsOfflineOnlyTable) &&
-            (doc.Depends.Any(entry => entry is null) || doc.AllocateDeadStat.Any(entry => entry is null) ||
-             doc.StatDescriptions.Any(entry => entry is null)))
+        if (doc.Depends.Any(entry => entry is null) || doc.AllocateDeadStat.Any(entry => entry is null) ||
+            doc.StatDescriptions.Any(entry => entry is not { Stats: not null, Description.Variants: not null }))
         {
-            throw new InvalidDataException(".datpatch.json depends, allocateDeadStat and statDescriptions cannot contain null entries.");
+            throw new InvalidDataException(".datpatch.json depends, allocateDeadStat and statDescriptions cannot contain null entries or stat collections.");
         }
 
         foreach (var (table, patch) in doc.Tables)

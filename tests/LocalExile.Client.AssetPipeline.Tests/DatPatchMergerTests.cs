@@ -36,6 +36,40 @@ public sealed class DatPatchMergerTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Merge_RejectsCaseAmbiguousStockIdsButAcceptsRowIndices(bool reverse)
+    {
+        using var variable = new MemoryStream();
+        WriteSentinel(variable);
+        ulong upper = AppendStr(variable, "North");
+        ulong lower = AppendStr(variable, "north");
+        var pins = new byte[280];
+        BinaryPrimitives.WriteUInt64LittleEndian(pins, reverse ? lower : upper);
+        BinaryPrimitives.WriteUInt64LittleEndian(pins.AsSpan(140), reverse ? upper : lower);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["MapConnections"] = new Dat64Table(1, 120, new byte[120], variable.ToArray()).Serialize(),
+            ["MapPins"] = new Dat64Table(2, 140, pins, variable.ToArray()).Serialize(),
+        });
+
+        static DatPatchDocument Edge(string firstPin) => DatPatchDocument.Parse($$$"""
+            {"modId":"test","tables":{"MapConnections":{"append":[{"key":"edge",
+            "fields":{"MapPinsKey0":{{{firstPin}}},"MapPinsKey1":1}}]} } }
+            """);
+        var lookupError = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(source, [Edge("\"$lookup:MapPins:north\"")]));
+        var clone = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{"MapPins":{"append":[{"key":"new","cloneFromId":"north",
+            "fields":{"Id":"new"}}]}}}
+            """);
+        var cloneError = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [clone]));
+        Assert.Contains("Ambiguous stock ID 'north' in 'MapPins'", lookupError.Message);
+        Assert.Equal(lookupError.Message, cloneError.Message);
+        Assert.Contains("MapConnections", DatPatchMerger.Merge(source, [Edge("0")]).MergedTables.Keys);
+    }
+
+    [Theory]
     [InlineData("""{"modId":"test","tables":{"PassiveSkills":{"append":[{"key":"node","fields":{"Name":"\uD800"}}]}}}""")]
     [InlineData("""{"modId":"test","tables":{"PassiveSkills":{},"passiveskills":{}}}""")]
     [InlineData("""{"modId":"test","tables":{"PassiveSkills":{"append":[{"key":"node","arrayOps":{"Stats":{"setIndex":{"0":1,"00":2}}}}]}}}""")]
@@ -45,6 +79,74 @@ public sealed class DatPatchMergerTests
     public void Parse_RejectsAmbiguousOrMalformedPatch(string json)
     {
         Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse(json));
+    }
+
+    [Fact]
+    public void LoadFromFile_RejectsOversizePatchBeforeParsing()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            using (FileStream file = File.OpenWrite(path))
+            {
+                file.SetLength(16 * 1024 * 1024 + 1);
+            }
+
+            var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadFromFile(path));
+            Assert.Contains("16 MiB", error.Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Merge_RejectsNodeSchemaWithSameStrideAndChangedLayout()
+    {
+        var baseline = Dat64SchemaRegistry.LoadDefault329();
+        var table = baseline.GetRequiredTable("PassiveSkillOverrides");
+        var source = StockWithIdentity(table.Name, table.RowStride, table.Hash16Column!.Offset, 25, wide: true);
+        var patch = ParseIdentityPatch(table.Name, "test", "");
+        var schemas = new Dictionary<string, Dat64TableSchema>(baseline.Tables, StringComparer.OrdinalIgnoreCase);
+        var custom = new Dat64SchemaRegistry(schemas);
+        Assert.Contains(table.Name, DatPatchMerger.Merge(source, [patch], custom).MergedTables.Keys);
+
+        var columns = table.Columns.ToArray();
+        columns[0] = columns[0] with { Offset = 1 };
+        schemas[table.Name] = new Dat64TableSchema(table.Name, table.ValidFor, columns);
+        Assert.Equal(table.RowStride, schemas[table.Name].RowStride);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(source, [patch], new Dat64SchemaRegistry(schemas)));
+        Assert.Contains("must match the bundled 3.29.3d node layout", error.Message);
+    }
+
+    [Theory]
+    [InlineData(true, 1UL, 8UL)]
+    [InlineData(false, 1UL, 8UL)]
+    [InlineData(true, ulong.MaxValue, 0UL)]
+    [InlineData(false, 1UL, ulong.MaxValue)]
+    public void Merge_RejectsMalformedStockArrayBeforeCloneOrModify(bool clone, ulong count, ulong offset)
+    {
+        const string tableName = "PassiveSkillMasteryGroups";
+        var table = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable(tableName);
+        using var variable = new MemoryStream();
+        WriteSentinel(variable);
+        var row = new byte[table.RowStride];
+        BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(8), count);
+        BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(16), offset);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            [tableName] = new Dat64Table(1, table.RowStride, row, variable.ToArray()).Serialize(),
+        });
+        var patch = clone
+            ? ParseIdentityPatch(tableName, "added", "")
+            : DatPatchDocument.Parse("""
+                {"modId":"test","tables":{"PassiveSkillMasteryGroups":{"modify":[{"rowIndex":0,"fields":{"Id":"renamed"}}]}}}
+                """);
+
+        var error = Assert.Throws<InvalidDataException>(() => DatPatchMerger.Merge(source, [patch]));
+        Assert.Contains("MasteryEffects row 0 has an array outside", error.Message);
     }
 
     [Fact]
@@ -248,10 +350,47 @@ public sealed class DatPatchMergerTests
             [group.Name] = groupPatcher.BuildAndVerify().Serialize(),
             [effect.Name] = new Dat64Table(1, effect.RowStride, new byte[effect.RowStride], variable.ToArray()).Serialize(),
         });
-        var patch = ParseIdentityPatch(group.Name, "new-group", "");
-
-        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch]));
+        var appendEffect = DatPatchDocument.Parse("""
+            { "modId": "effect-mod", "tables": {
+                "PassiveSkillMasteryEffects": { "append": [{ "key": "effect", "fields": { "Id": "NewEffect" } }] }
+            } }
+            """);
+        var inherited = ParseIdentityPatch(group.Name, "new-group", "");
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [inherited]));
         Assert.Contains("PassiveSkillMasteryGroups.MasteryEffects", error.Message);
+        error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [inherited, appendEffect]));
+        Assert.Contains("PassiveSkillMasteryGroups.MasteryEffects", error.Message);
+
+        var explicitLink = DatPatchDocument.Parse("""
+            { "modId": "group-mod", "depends": ["effect-mod"], "tables": {
+                "PassiveSkillMasteryGroups": { "append": [{ "key": "group", "cloneFromRow": 0,
+                    "fields": { "Id": "NewGroup", "MasteryEffects": ["$ref:PassiveSkillMasteryEffects:effect"] } }] }
+            } }
+            """);
+        var mergedGroup = DatPatchMerger.Merge(source, [explicitLink, appendEffect]).MergedTables[group.Name];
+        Assert.Equal([1UL], Dat64Table.Parse(mergedGroup).ReadForeignRowArray(1, 8));
+    }
+
+    [Theory]
+    [InlineData("data/./passiveskilloverrides.datc64")]
+    [InlineData("CONTENT-ROW-MAP.JSON")]
+    [InlineData(".OFFLINE-NODE-DAT")]
+    public void Merge_RejectsAnOverlayThatAliasesNodeOutput(string outputPath)
+    {
+        var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("PassiveSkillOverrides");
+        var source = StockWithIdentity(schema.Name, schema.RowStride, schema.Hash16Column!.Offset, 25, wide: true);
+        var patch = DatPatchDocument.Parse($$$"""
+            {
+                "modId": "test",
+                "tables": { "PassiveSkillOverrides": { "append": [{ "key": "node", "fields": { "Id": "NewNode" } }] } },
+                "statDescriptions": [{
+                    "outputPath": "{{{outputPath}}}", "stats": ["test_stat"],
+                    "description": { "variants": [{ "condition": "#", "text": "Test {0}" }] }
+                }]
+            }
+            """);
+
+        Assert.Contains(outputPath, Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch])).Message);
     }
 
     private static InMemoryDat64Source StockWithIdentity(string name, int stride, int offset, ushort identity, bool wide)

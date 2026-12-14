@@ -533,6 +533,14 @@ public sealed class Lece160WaypointTests
             Assert.False(badReport.IsValid);
             Assert.Contains(badReport.Errors, e => e.Code == "TXT003");
 
+            string alias = Path.Combine(badPkgDir, "client", "patches", "Escape.textpatch.json");
+            if (!File.Exists(alias))
+            {
+                File.WriteAllText(alias, "{}");
+                var aliasReport = DualModPackageValidator.ValidatePackageDirectory(badPkgDir, new SemVer(1, 6, 0));
+                Assert.Contains(aliasReport.Errors, e => e.Code == "PAY007");
+            }
+
             // Finding #7: Installing a sprite-patch mod WITHOUT stock art/uiimages1.txt MUST NOT emit a wiped-out art/uiimages1.txt or empty .merged-cache!
             Directory.CreateDirectory(Path.Combine(spriteOnlyPkgDir, "client"));
             File.WriteAllText(Path.Combine(spriteOnlyPkgDir, "mod.json"), """

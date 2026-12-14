@@ -981,7 +981,7 @@ public static class DatPatchValidator
                 break;
 
             case Dat64ColumnType.I32:
-                bool isOverrideHash = tableName == "PassiveSkillOverrides" && col.Name == "HASH16";
+                bool isOverrideHash = registry.GetRequiredTable(tableName).Hash16Column == col;
                 ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element,
                     isOverrideHash ? 1 : int.MinValue, isOverrideHash ? ushort.MaxValue : int.MaxValue, "i32", diagnostics);
                 break;

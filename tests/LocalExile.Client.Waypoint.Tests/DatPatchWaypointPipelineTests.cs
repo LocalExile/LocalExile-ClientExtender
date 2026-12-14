@@ -344,6 +344,18 @@ public sealed class DatPatchWaypointPipelineTests
                 Assert.Equal(expected, File.ReadAllBytes(path));
             }
 
+            string installedPatch = Assert.Single(before.Keys, path => path.EndsWith("content.datpatch.json", StringComparison.Ordinal));
+            File.Copy(Path.Combine(nodeUpgrade, "client", "Mods", "mod-alpha", "content.datpatch.json"), installedPatch, overwrite: true);
+            var rebuildError = Assert.Throws<InvalidOperationException>(() => installer.RebuildMergedCache(localExileRoot, stock));
+            Assert.Contains("offline-only DAT table", rebuildError.Message);
+            Assert.Equal(alphaReport.MergedCacheDigest, WaypointModInstaller.ReadLedger(localExileRoot).MergedCacheDigest);
+            foreach (var (path, expected) in before.Where(entry => entry.Key != installedPatch))
+            {
+                Assert.Equal(expected, File.ReadAllBytes(path));
+            }
+
+            File.WriteAllBytes(installedPatch, before[installedPatch]);
+
             // 2. Install mod-beta targeting the EXACT SAME .datc64 tables -> ZERO conflicts, merged cache updated!
             InstallAuditReport betaReport = installer.Install(pkgBetaDir, localExileRoot, installOpts);
             Assert.True(betaReport.Succeeded, betaReport.ToHumanReadableSummary());

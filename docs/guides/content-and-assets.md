@@ -421,7 +421,7 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 
 ### Node tables
 
-Node DAT patches are offline-only. Use `nativemods merge --stock <stock> --out <new-directory> <patch>` or AssetPipeline's `merge-dat-patches`. Use a new or empty output directory. Waypoint and `nativemods deploy` reject these declarations before installation; Waypoint still supports 37 appendable tables.
+Node DAT patches are offline-only. Use `nativemods merge --stock <stock> --out <new-directory> <patch>` or AssetPipeline's `merge-dat-patches` to validate against stock and write the offline output. Use a new or empty standalone output directory. Each patch file is limited to 16 MiB. Custom schemas may add lookup tables; the bundled node layouts must be preserved. The output is marked as offline and is not a runtime cache. Waypoint and `nativemods deploy` reject these declarations before installation; Waypoint still supports 37 appendable tables.
 
 `append` accepts `PassiveSkills`, `PassiveSkillMasteryGroups`, `PassiveSkillMasteryEffects`, `PassiveSkillOverrides`, `PassiveSkillTattoos`, `AlternatePassiveSkills`, `PassiveTreeExpansionSkills`, `MapDeviceRecipes`, `MapPins` and `MapConnections`. Use `$ref` for links between appended rows, such as a mastery group and its effects. Integer row references must point at stock rows of a known target table. Preserve `PassiveSkills.SkillType` and `AlternatePassiveSkills.PassiveType` by cloning: their engine enum values are not validated as row indices. Use `null` for an absent reference where the game permits it. A `MapConnections` row needs two map-pin references; cloning a row with a populated opaque array is rejected.
 
