@@ -38,7 +38,9 @@ public sealed record MergedCacheMountResult(
 public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
 {
     private sealed record VirtualFileLayer(long Id, string NormalizedPath, byte[] Bytes, string OwnerModId, int Priority);
-    private sealed record DirectoryLayer(long Id, string RootDirectory, string OwnerModId, int Priority, Dictionary<string, string> IndexedFiles, IReadOnlySet<string>? ExcludedNormalizedPaths = null);
+    private const string WorldAreasPath = "data/worldareas.datc64";
+    private sealed record DirectoryLayer(long Id, string RootDirectory, string OwnerModId, int Priority, Dictionary<string, string> IndexedFiles,
+        IReadOnlySet<string>? ExcludedNormalizedPaths = null, byte[]? ValidatedAreaBytes = null);
     private sealed record BundleEntrySlice(
         string NormalizedPath,
         long Offset,
@@ -99,15 +101,33 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         }
 
         Dictionary<string, string> indexed = IndexDirectory(full, excludedNormalizedPaths);
+        return RegisterIndexedDirectory(ownerModId, full, priority, indexed, excludedNormalizedPaths);
+    }
+
+    private ActionDisposable RegisterIndexedDirectory(string ownerModId, string full, int priority,
+        Dictionary<string, string> indexed, IReadOnlySet<string>? excludedNormalizedPaths, byte[]? validatedAreaBytes = null)
+    {
         long id = Interlocked.Increment(ref _nextLayerId);
-        var layer = new DirectoryLayer(id, full, ownerModId, priority, indexed, excludedNormalizedPaths);
+        var layer = new DirectoryLayer(id, full, ownerModId, priority, indexed, excludedNormalizedPaths, validatedAreaBytes);
         lock (_gate)
         {
             _directories.Add(layer);
             RebuildResolvedIndexLocked();
         }
 
-        PublishKnownPaths();
+        try
+        {
+            PublishKnownPaths();
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                _directories.RemoveAll(l => l.Id == id);
+                RebuildResolvedIndexLocked();
+            }
+            throw;
+        }
 
         return new ActionDisposable(() =>
         {
@@ -156,15 +176,16 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             LocalExile.Client.Waypoint.LeceCacheBridge.MergeFingerprintFileName,
         };
 
-        Dictionary<string, string> indexed = IndexDirectory(fullDir, excluded);
+        var ambiguous = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, string> indexed = IndexDirectory(fullDir, excluded, ambiguous);
         ContentRowMap? rowMap = null;
+        byte[]? validatedAreaBytes = null;
         string rowMapPath = Path.Combine(fullDir, ContentRowMap.FileName);
         if (File.Exists(rowMapPath))
         {
             try
             {
                 rowMap = ContentRowMap.LoadFromFile(rowMapPath);
-                contentRegistry?.SetRowMap(rowMap);
             }
             catch (JsonException ex) when (string.Equals(ex.Path, "$.areaRowsDigest", StringComparison.OrdinalIgnoreCase))
             {
@@ -176,15 +197,49 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 log?.Invoke("WARN", "content", $"Could not load the merged cache's content-row-map.json. {ClientHostRuntime.AreaCacheRebuildHint}");
             }
         }
+        if (rowMap is not null)
+        {
+            var areaTables = rowMap.Tables?.Where(t => t.Key.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
+            ContentTableMap? areas = areaTables.Length == 1 ? areaTables[0].Value : null;
+            if (rowMap.AreaRowsDigest is { } digest)
+            {
+                if (ClientHostRuntime.IsSha256Hex(digest) && areas is not null && !ambiguous.Contains(WorldAreasPath) &&
+                    indexed.TryGetValue(WorldAreasPath, out string? areaPath))
+                {
+                    try
+                    {
+                        byte[] bytes = File.ReadAllBytes(areaPath);
+                        if (DatTableService.MatchesAreaTable(bytes, areas)) validatedAreaBytes = bytes;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                    }
+                }
+                if (validatedAreaBytes is null)
+                {
+                    string problem = ClientHostRuntime.IsSha256Hex(digest)
+                        ? "The merged cache's area digest does not match a valid WorldAreas table."
+                        : "The merged cache's area digest is malformed (expected 64 hex digits).";
+                    log?.Invoke("WARN", "content", $"{problem} {ClientHostRuntime.AreaCacheRebuildHint}");
+                    rowMap = rowMap with { AreaRowsDigest = null };
+                }
+            }
+            else if (areas is not null && areas.MergedRowCount > areas.StockRowCount)
+            {
+                log?.Invoke("WARN", "content", "The merged cache lists appended WorldAreas rows but has no area digest. " +
+                    ClientHostRuntime.AreaCacheRebuildHint);
+            }
+        }
+        else if (!File.Exists(rowMapPath) && indexed.ContainsKey(WorldAreasPath))
+        {
+            log?.Invoke("WARN", "content", $"The merged cache has WorldAreas but is missing {ContentRowMap.FileName}. " +
+                ClientHostRuntime.AreaCacheRebuildHint);
+        }
 
         if (indexed.Count == 0 && rowMap is null)
         {
             return new MergedCacheMountResult(false, fullDir, [], null, null);
         }
-
-        IDisposable? overlayHandle = indexed.Count > 0
-            ? RegisterDirectoryForMod("__merged-cache", fullDir, priority, excluded)
-            : null;
 
         string[] mountedPaths = [.. indexed.Keys.OrderBy(p => p, StringComparer.Ordinal)];
         log?.Invoke(
@@ -192,6 +247,10 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             "content",
             $"Mounted .merged-cache from '{fullDir}' during managed startup ({mountedPaths.Length} overlay file(s), digest={rowMap?.Digest ?? "<none>"}).");
 
+        IDisposable? overlayHandle = indexed.Count > 0
+            ? RegisterIndexedDirectory("__merged-cache", fullDir, priority, indexed, excluded, validatedAreaBytes)
+            : null;
+        contentRegistry?.SetRowMap(rowMap);
         return new MergedCacheMountResult(
             Mounted: true,
             MergedCacheDirectory: fullDir,
@@ -556,9 +615,12 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
         foreach (DirectoryLayer dir in _directories)
         {
+            if (dir.ValidatedAreaBytes is { } bytes)
+                Consider(WorldAreasPath, dir.Priority, 2, dir.Id, () => (byte[])bytes.Clone(), static () => true);
             foreach (KeyValuePair<string, string> kv in dir.IndexedFiles)
             {
                 string diskPath = kv.Value;
+                if (kv.Key == WorldAreasPath && dir.ValidatedAreaBytes is not null) continue;
                 Consider(kv.Key, dir.Priority, 2, dir.Id, () => File.Exists(diskPath) ? File.ReadAllBytes(diskPath) : null, () => File.Exists(diskPath));
             }
         }
@@ -747,7 +809,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
     private static Dictionary<string, string> IndexDirectory(
         string rootDirectory,
-        IReadOnlySet<string>? excludedNormalizedPaths = null)
+        IReadOnlySet<string>? excludedNormalizedPaths = null,
+        HashSet<string>? ambiguous = null)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!Directory.Exists(rootDirectory) || IsOfflineNodeOutput(rootDirectory))
@@ -764,7 +827,11 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 if (!string.IsNullOrEmpty(normalized) &&
                     (excludedNormalizedPaths is null || !excludedNormalizedPaths.Contains(normalized)))
                 {
-                    map[normalized] = fullPath;
+                    if (!map.TryAdd(normalized, fullPath))
+                    {
+                        ambiguous?.Add(normalized);
+                        map[normalized] = fullPath;
+                    }
                 }
             }
         }

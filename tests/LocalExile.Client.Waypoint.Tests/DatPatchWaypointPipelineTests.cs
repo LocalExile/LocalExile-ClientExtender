@@ -645,6 +645,72 @@ public sealed class DatPatchWaypointPipelineTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public void Upgrade_ValidatesStockIdentityAndRetainedPatchesBeforeReplacingAnyFiles()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"lece-waypoint-preflight-{Guid.NewGuid():N}");
+        string installRoot = Path.Combine(root, "install");
+        string package = Path.Combine(root, "package");
+        string retained = Path.Combine(root, "retained");
+        const string modId = "area-upgrade";
+        const string retainedId = "area-retained";
+        static string Patch(string id, int hash) => $$"""
+            { "schemaVersion": 1, "modId": "{{id}}", "tables": { "WorldAreas": { "append": [
+              { "key": "{{id}}", "cloneFromRow": 0, "fields": { "Id": "{{id}}", "HASH16": {{hash}} } }
+            ] } } }
+            """;
+        static InMemoryDat64Source Stock(bool malformed)
+        {
+            var row = new byte[662];
+            BinaryPrimitives.WriteUInt64LittleEndian(row, 8);
+            byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 65, malformed ? (byte)0xD8 : (byte)0, 0, 0];
+            return new(new Dictionary<string, byte[]>
+            {
+                ["WorldAreas"] = new Dat64Table(1, row.Length, row, variables).Serialize(),
+            });
+        }
+        static string[] Snapshot(string directory) => Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal)
+            .Select(path => $"{Path.GetRelativePath(directory, path)}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))}")
+            .ToArray();
+
+        try
+        {
+            CreateModPackage(package, modId, Patch(modId, 1234));
+            CreateModPackage(retained, retainedId, Patch(retainedId, 1235));
+            var installer = new WaypointModInstaller();
+            var valid = new InstallOptions { Dat64Source = Stock(false), EnableOnInstall = false };
+            Assert.True(installer.Install(package, installRoot, valid).Succeeded);
+            Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
+
+            CreateModPackage(package, modId, Patch(modId, 1236));
+            string[] installed = Snapshot(installRoot);
+            var upgrade = valid with { EnableOnInstall = true };
+            Assert.Throws<InvalidDataException>(() => installer.Install(package, installRoot, upgrade with { Dat64Source = Stock(true) }));
+            Assert.Equal(installed, Snapshot(installRoot));
+
+            string retainedPatch = Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories)
+                .Single(path => path.Contains(retainedId, StringComparison.Ordinal));
+            byte[] original = File.ReadAllBytes(retainedPatch);
+            File.WriteAllText(retainedPatch, "invalid");
+            string[] damaged = Snapshot(installRoot);
+            Assert.Throws<InvalidDataException>(() => installer.Install(package, installRoot, upgrade));
+            Assert.Equal(damaged, Snapshot(installRoot));
+            File.WriteAllBytes(retainedPatch, original);
+
+            Assert.True(installer.Install(package, installRoot, upgrade).Succeeded);
+            Assert.NotEqual(installed, Snapshot(installRoot));
+            string mapPath = Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories).Single();
+            var merged = LocalExile.Client.AssetPipeline.Dat64.ContentRowMap.Parse(File.ReadAllText(mapPath));
+            Assert.Equal((ushort)1236, merged.Tables["WorldAreas"].Entries[modId].Hash16);
+            Assert.Equal((ushort)1235, merged.Tables["WorldAreas"].Entries[retainedId].Hash16);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void CreateModPackage(string dir, string modId, string datPatchJson)
     {
         Directory.CreateDirectory(Path.Combine(dir, "client", "Mods", modId));

@@ -2,9 +2,11 @@ using System.Buffers.Binary;
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Extend;
 
 namespace LocalExile.Client.Host.Services;
 
@@ -704,6 +706,40 @@ public sealed class DatTableService : IDatTableService
         return EmbeddedSchemas.Value.TryGetValue(normalized, out SchemaTableModel? model)
             ? model.PublicInfo
             : null;
+    }
+
+    internal static bool MatchesAreaTable(byte[] bytes, ContentTableMap map)
+    {
+        const string name = "WorldAreas";
+        if (map.TableSha256 is not { Length: 64 } ||
+            !Convert.ToHexString(SHA256.HashData(bytes)).Equals(map.TableSha256, StringComparison.OrdinalIgnoreCase) ||
+            map.StockRowCount < 0 || map.MergedRowCount <= map.StockRowCount || map.Entries is null)
+            return false;
+
+        EmbeddedSchemas.Value.TryGetValue(name, out SchemaTableModel? schema);
+        RuntimeDatTable? table = TryParseDatTable(name, "English", bytes, schema);
+        if (table is null || table.RowCount != map.MergedRowCount || table.RowStride < (schema?.PublicInfo.RowStride ?? int.MaxValue))
+            return false;
+
+        var appendedRows = new HashSet<int>();
+        foreach (ContentRowEntry? entry in map.Entries.Values)
+        {
+            if (entry is null || entry.RowIndex < map.StockRowCount || !appendedRows.Add(entry.RowIndex) ||
+                entry.Hash16 is not ushort expected || expected == 0 ||
+                !table.TryReadColumnValue(entry.RowIndex, "HASH16", out object? actual) || !Equals(actual, expected))
+                return false;
+        }
+
+        if (appendedRows.Count != map.MergedRowCount - map.StockRowCount) return false;
+        var hashes = new HashSet<ushort>();
+        for (int row = 0; row < table.RowCount; row++)
+        {
+            if (!table.TryReadColumnValue(row, "HASH16", out object? value) || value is not ushort hash)
+                return false;
+            if (hash != 0 && !hashes.Add(hash) && row >= map.StockRowCount)
+                return false;
+        }
+        return true;
     }
 
     /// <inheritdoc/>

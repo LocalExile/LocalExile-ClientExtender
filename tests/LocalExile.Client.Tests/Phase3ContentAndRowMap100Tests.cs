@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
@@ -14,6 +15,10 @@ using LocalExile.Client.Sdk.Protocol;
 using LocalExile.Client.ServerBridge;
 using LocalExile.Client.ServerBridge.Lite;
 using Xunit;
+using Dat64Table = LocalExile.Client.AssetPipeline.Dat64.Dat64Table;
+using DatPatchDocument = LocalExile.Client.AssetPipeline.Dat64.DatPatchDocument;
+using DatPatchMerger = LocalExile.Client.AssetPipeline.Dat64.DatPatchMerger;
+using InMemoryDat64Source = LocalExile.Client.AssetPipeline.Dat64.InMemoryDat64Source;
 
 namespace LocalExile.Client.Tests;
 
@@ -22,6 +27,132 @@ public sealed class Phase3ContentAndRowMap100Tests
 {
     private const string SampleDigestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string SampleDigestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private static ContentTableMap WriteWorldAreas(string cache, int hash = 4660)
+    {
+        var fixedRow = new byte[662];
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRow, 8);
+        BinaryPrimitives.WriteUInt16LittleEndian(fixedRow.AsSpan(42), 42);
+        byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 65, 0, 0, 0];
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["WorldAreas"] = new Dat64Table(1, fixedRow.Length, fixedRow, variables).Serialize(),
+        });
+        var result = DatPatchMerger.Merge(source, [DatPatchDocument.Parse($$"""
+        { "schemaVersion": 1, "modId": "mod-areas", "tables": { "WorldAreas": { "append": [
+          { "key": "lece_beach", "fields": { "Id": "MapLeceBeach", "Name": "Beach", "HASH16": {{hash}} } }
+        ] } } }
+        """)]);
+        Directory.CreateDirectory(Path.Combine(cache, "Data"));
+        File.WriteAllBytes(Path.Combine(cache, "Data", "WorldAreas.datc64"), result.MergedTables["WorldAreas"]);
+        var table = result.RowMap.Tables["WorldAreas"];
+        return new ContentTableMap
+        {
+            StockRowCount = table.StockRowCount,
+            MergedRowCount = table.MergedRowCount,
+            TableSha256 = table.TableSha256,
+            Entries = new Dictionary<string, ContentRowEntry>
+            {
+                ["lece_beach"] = new() { ModId = "mod-areas", RowIndex = 1, Hash16 = (ushort)hash },
+            },
+        };
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("replaced")]
+    [InlineData("truncated")]
+    public void AreaHandshake_OmitsDigestOnTableDrift(string drift)
+    {
+        string cache = Path.Combine(Path.GetTempPath(), $"lece-area-drift-{Guid.NewGuid():N}");
+        try
+        {
+            var map = new ContentRowMap
+            {
+                Digest = SampleDigestA,
+                AreaRowsDigest = SampleDigestB,
+                Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache) },
+            };
+            File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), map.ToJson());
+            const string virtualPath = "Data/WorldAreas.datc64";
+            string path = Path.Combine(cache, virtualPath);
+            byte[] original = File.ReadAllBytes(path);
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { MergedCacheDirectory = cache });
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            switch (drift)
+            {
+                case "missing": File.Delete(path); break;
+                case "replaced": WriteWorldAreas(cache, hash: 4661); break;
+                case "truncated": File.WriteAllBytes(path, original[..12]); break;
+            }
+            runtime.FileOverlayService.Invalidate(virtualPath);
+            Assert.Equal(original, runtime.FileOverlayService.ReadAllBytes(virtualPath));
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            runtime.MountMergedCache(cache);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AreaRemount_CommittedGenerationSurvivesOlderMountLogAndFailedReplacement()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"lece-area-remount-{Guid.NewGuid():N}");
+        string first = Path.Combine(root, "first");
+        string second = Path.Combine(root, "second");
+        const string path = "Data/WorldAreas.datc64";
+        try
+        {
+            foreach (var (cache, digest, hash) in new[] { (first, SampleDigestA, 4660), (second, SampleDigestB, 4661) })
+            {
+                var map = new ContentRowMap
+                {
+                    Digest = digest, AreaRowsDigest = digest, Mods = ["mod-areas"],
+                    Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache, hash) },
+                };
+                File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), map.ToJson());
+            }
+            using var firstLogged = new ManualResetEventSlim();
+            using var resumeFirst = new ManualResetEventSlim();
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                LogSink = (_, _, message) =>
+                {
+                    if (message.StartsWith($"Mounted .merged-cache from '{first}'", StringComparison.Ordinal))
+                    {
+                        firstLogged.Set();
+                        Assert.True(resumeFirst.Wait(TimeSpan.FromSeconds(10)));
+                    }
+                },
+            });
+            Task mountFirst = Task.Run(() => runtime.MountMergedCache(first));
+            try
+            {
+                Assert.True(firstLogged.Wait(TimeSpan.FromSeconds(10)));
+                runtime.MountMergedCache(second);
+                Assert.Throws<ArgumentException>(() => runtime.MountMergedCache("\0"));
+            }
+            finally
+            {
+                resumeFirst.Set();
+                await mountFirst;
+            }
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            Assert.Equal(File.ReadAllBytes(Path.Combine(second, path)), runtime.FileOverlayService.ReadAllBytes(path));
+            runtime.Dispose();
+            Assert.False(runtime.FileOverlayService.Exists(path));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
     [Fact]
     public void Sdk100Freeze_PreservesProtocol1Abi040AndBackwardCompatRanges()
@@ -83,6 +214,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                             ["beta_shard"] = new ContentRowEntry { ModId = "mod-beta", RowIndex = 1001, Hash32 = 0x87654321u },
                         },
                     },
+                    ["WorldAreas"] = WriteWorldAreas(mergedCache),
                     ["Stats"] = new ContentTableMap
                     {
                         StockRowCount = 23362,
@@ -183,7 +315,6 @@ public sealed class Phase3ContentAndRowMap100Tests
         try
         {
             string mixedCaseDigest = "Ab" + SampleDigestB[2..];
-            File.WriteAllBytes(Path.Combine(mergedCache, "Data", "WorldAreas.datc64"), [0x01, 0x00, 0x00, 0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB]);
             // "stale": written by an LECE without areaRowsDigest, yet it lists an appended area row (no StockId).
             var rowMap = new ContentRowMap
             {
@@ -199,16 +330,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                 Mods = ["mod-areas"],
                 Tables = new Dictionary<string, ContentTableMap>
                 {
-                    ["worldareas"] = new ContentTableMap
-                    {
-                        StockRowCount = 1,
-                        MergedRowCount = 2,
-                        TableSha256 = "1111111111111111111111111111111111111111111111111111111111111111",
-                        Entries = new Dictionary<string, ContentRowEntry>
-                        {
-                            ["lece_beach"] = new ContentRowEntry { ModId = "mod-areas", RowIndex = 1, Hash16 = 4660 },
-                        },
-                    },
+                    ["worldareas"] = WriteWorldAreas(mergedCache),
                 },
             };
             string json = kind switch
@@ -462,6 +584,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                             ["siphon_orb"] = new ContentRowEntry { ModId = "siphon", RowIndex = 500, Hash32 = 0xAABBCCDDu, Hash16 = 0x1234 },
                         },
                     },
+                    ["WorldAreas"] = WriteWorldAreas(mergedCache),
                     ["Stats"] = new ContentTableMap
                     {
                         StockRowCount = 23362,
