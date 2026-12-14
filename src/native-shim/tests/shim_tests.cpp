@@ -9371,6 +9371,16 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.register_file_overlay_dir(dir_b.string().c_str(), &late_token) == NM_OK);
     CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
+#else
+    if (geteuid() != 0) { // root reads the file whatever its permissions
+        write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
+        fs::permissions(dir_a / area_path, fs::perms::none);
+        CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
+        fs::permissions(dir_a / area_path, fs::perms::owner_read | fs::perms::owner_write);
+        CHECK(ov.register_file_overlay_dir(dir_b.string().c_str(), &late_token) == NM_OK);
+        CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+        ov.clear();
+    }
 #endif
     fs::remove_all(tmp_root, ec);
 

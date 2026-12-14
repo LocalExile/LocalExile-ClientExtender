@@ -271,6 +271,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                     // The cache itself is valid, so rebuilding it would not help.
                     log?.Invoke("WARN", "content", _bridge is NativeShimBridge { GameReadsOverlays: false }
                         ? "The area digest is withheld: the client's file hooks are not all armed, so the WorldAreas table the game loaded cannot be confirmed."
+                        : _startupWorldAreasSha256 is null
+                        ? "The area digest is withheld: the merged WorldAreas table was missing or could not be read when the client started, " +
+                          "so it is not used this session. Restart the client."
                         : "The area digest is withheld: the WorldAreas table the game loaded at startup is not the one in the merged cache. " +
                           "Remove any other overlay that replaces WorldAreas and restart the client after the cache changes.");
                     rowMap = rowMap with { AreaRowsDigest = null };
