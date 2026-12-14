@@ -535,7 +535,7 @@ static nm_status_t initialize_for_build(
     actions::TeardownGuard teardown;
 
 #if defined(_WIN32)
-    if (build_id != NM_BUILD_SYNTHETIC) LiveAudioManager::prepare_game_studio_capture();
+    if (build_id != NM_BUILD_SYNTHETIC) LiveAudioManager::prepare_game_studio_capture(GetModuleHandleW(nullptr));
 #endif
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
@@ -596,6 +596,8 @@ static nm_status_t initialize_for_build(
         if (!LiveAudioManager::capture_game_studio_system(GetModuleHandleW(nullptr))) {
             logger_logf("WARN", "[AUDIO] Mod sounds cannot follow the game's volume: "
                                 "System::update import not found or not patchable");
+        } else if (!LiveAudioManager::start_game_studio_capture_monitor()) {
+            logger_logf("WARN", "[AUDIO] Cannot monitor game volume capture for delayed binding or displacement");
         }
         const EmbeddedSymbol* alloc_sym = find_symbol(build_id, "allocator.alloc");
         const EmbeddedSymbol* free_sym  = find_symbol(build_id, "allocator.free");
@@ -2904,7 +2906,6 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     }
 
     if (!frame_verifier_armed) {
-        logger_logf("WARN", "[AUDIO] Game volume capture cannot be verified per frame: frame hook unavailable");
     }
 
     // Compute disk SHA-256 off the startup critical path after all hooks are armed.

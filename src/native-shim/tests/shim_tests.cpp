@@ -9512,6 +9512,11 @@ void* g_update_self = nullptr;
 int32_t g_update_rc = 0;
 int g_thunk_calls = 0;
 void** g_thunk_slot = nullptr;
+#if defined(_WIN32)
+HANDLE g_sfx_entered = nullptr;
+HANDLE g_sfx_resume = nullptr;
+int g_master_reads = 0;
+#endif
 
 int32_t NM_CALL fake_get_vca(void* /*system*/, const char* path, void** out_vca) {
     ++g_lookups;
@@ -9525,10 +9530,19 @@ int32_t NM_CALL fake_get_vca(void* /*system*/, const char* path, void** out_vca)
 }
 int32_t NM_CALL fake_vca_get_volume(void* vca, float* out_volume, float* out_final) {
     if (vca == &g_master_vca) {
+#if defined(_WIN32)
+        ++g_master_reads;
+#endif
         *out_volume = *out_final = g_master;
         return 0;
     }
     if (vca != &g_vca) return 30;
+#if defined(_WIN32)
+    if (g_sfx_entered) {
+        SetEvent(g_sfx_entered);
+        WaitForSingleObject(g_sfx_resume, 5000);
+    }
+#endif
     *out_volume = g_volume;
     *out_final = g_final;
     return g_volume_rc;
@@ -9548,7 +9562,7 @@ int32_t NM_CALL fake_other_hook(void* self) {
 int32_t NM_CALL fake_thunk(void* self) {
     ++g_thunk_calls;
     auto* const bound = reinterpret_cast<void*>(&fake_studio_update);
-    *g_thunk_slot = bound;
+    std::atomic_ref<void*>(*g_thunk_slot).store(bound);
     nativemods::LiveAudioManager::set_studio_api_for_tests(fake_get_vca, fake_vca_get_volume, bound);
     return fake_studio_update(self);
 }
@@ -9651,7 +9665,7 @@ int test_audio_follows_game_volume() {
     *other_slot = bound;
     LiveAudioManager::reset_game_studio_capture_for_tests();
     LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume, bound);
-    LiveAudioManager::prepare_game_studio_capture();
+    LiveAudioManager::prepare_game_studio_capture(img);
 
     const LONG nt_offset = dos->e_lfanew;
     dos->e_lfanew = nt_offset + 1;
@@ -9750,12 +9764,18 @@ int test_audio_follows_game_volume() {
     CHECK(LiveAudioManager::game_sfx_volume() == 0.25f);
     t::g_master = 1.0f;
 
-    // A loader or another hook may restore the known export. The frame tick retakes it.
+    // Both delayed binding and displacement recover without a PassA tick.
+    auto wait_for_slot = [&](void* expected) {
+        for (int i = 0; i < 250; ++i) {
+            if (std::atomic_ref<void*>(slots[2]).load() == expected) return true;
+            Sleep(10);
+        }
+        return false;
+    };
     slots[2] = bound;
-    LiveAudioManager audio;
-    audio.tick_update();
-    audio.tick_update();
-    CHECK(slots[2] == wrapper);
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    CHECK(wait_for_slot(wrapper));
+    LiveAudioManager::stop_game_studio_capture();
 
     // Another hook chains onto the wrapper; capturing again leaves it alone instead of forwarding to it.
     t::g_chained_next = wrapper;
@@ -9777,11 +9797,10 @@ int test_audio_follows_game_volume() {
     slots[2] = reinterpret_cast<void*>(&t::fake_thunk);
     t::g_thunk_slot = &slots[2];
     CHECK(LiveAudioManager::capture_game_studio_system(img));
-    audio.tick_update();
-    CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_thunk));
-    CHECK(t::fake_thunk(&game_studio) == 0 && slots[2] == bound);
-    audio.tick_update();
-    CHECK(slots[2] == wrapper);
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    CHECK(std::atomic_ref<void*>(slots[2]).load() == reinterpret_cast<void*>(&t::fake_thunk));
+    CHECK(t::fake_thunk(&game_studio) == 0);
+    CHECK(wait_for_slot(wrapper));
     t::g_update_self = nullptr;
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio && slots[2] == wrapper);
@@ -9789,8 +9808,33 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio);
     CHECK(LiveAudioManager::game_sfx_volume() == 0.5f);
-    LiveAudioManager::stop_game_studio_capture();
+    t::g_sfx_entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    t::g_sfx_resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(t::g_sfx_entered && t::g_sfx_resume);
+    const int master_reads = t::g_master_reads;
+    int32_t update_result = -1;
+    std::thread in_flight([&] { update_result = reinterpret_cast<int32_t(NM_CALL*)(void*)>(wrapper)(&game_studio); });
+    const bool sampling = WaitForSingleObject(t::g_sfx_entered, 5000) == WAIT_OBJECT_0;
+    std::atomic<bool> stopped{false};
+    std::thread stop([&] {
+        LiveAudioManager::stop_game_studio_capture();
+        stopped.store(true);
+    });
+    const bool restored = wait_for_slot(bound);
+    const bool drained_too_soon = stopped.load();
+    SetEvent(t::g_sfx_resume);
+    in_flight.join();
+    stop.join();
+    CloseHandle(t::g_sfx_entered);
+    CloseHandle(t::g_sfx_resume);
+    t::g_sfx_entered = t::g_sfx_resume = nullptr;
+    CHECK(sampling && restored && !drained_too_soon);
+    CHECK(update_result == 0 && t::g_master_reads == master_reads);
+    CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
     CHECK(slots[2] == bound);
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    LiveAudioManager::stop_game_studio_capture();
 
     // No delay-import directory: nothing to wrap.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0, 0};

@@ -83,12 +83,13 @@ public:
     nm_status_t get_effective_volume(int32_t channel_handle, float* out_volume);
 
     // Pin the wrapper and resolve any loaded Studio exports before taking the host's initialization lock.
-    static void prepare_game_studio_capture() noexcept;
+    static void prepare_game_studio_capture(void* exe_module) noexcept;
     // Points the exe's delay-load import of FMOD Studio's System::update at a wrapper that, after each real update on
     // the game's own thread, reads the game's sound-effect volume, so mod sounds can follow the game's volume
     // sliders. True when the import was registered for capture; capture may still be pending delay-load resolution.
     static bool  capture_game_studio_system(void* exe_module) noexcept;
     static bool  capture_game_studio_system(void* exe_module, uintptr_t loader_begin, uintptr_t loader_end) noexcept;
+    static bool  start_game_studio_capture_monitor() noexcept;
     static void stop_game_studio_capture() noexcept;
     static void* game_studio_system() noexcept;
     // The game's combined sound-effect and master volume read after its latest update, or NaN before the first successful read.
