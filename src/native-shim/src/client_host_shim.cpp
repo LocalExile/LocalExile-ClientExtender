@@ -2974,6 +2974,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         nm_shutdown();
         logger_close();
         delete &state(); // the overlay runtime was shut down above; its destructor would do nothing more
+        // The logger state and the overlay runtime singleton stay allocated: a small leak per unload, accepted.
     }
     return TRUE;
 }

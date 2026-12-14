@@ -9751,6 +9751,14 @@ int test_audio_follows_game_volume() {
     CHECK(slots[2] == wrapper);
     CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
 
+    // Master unreadable from the start: SoundEffect alone can mute and lift the mute.
+    t::g_master_rc = 30;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_volume = 0.5f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_master_rc = 0;
+
     // The game calls through the slot: the wrapper forwards, then reads the volume on the game's thread.
     t::g_volume = 0.07f;
     CHECK(update(&game_studio) == 0);
@@ -9802,9 +9810,23 @@ int test_audio_follows_game_volume() {
     t::g_volume = 0.0f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
     t::g_volume = 0.75f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.75f);
+    // The mute came from a full sample, then Master became unreadable.
+    t::g_master_rc = 0;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_master_rc = 30;
+    t::g_volume = 0.5f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_master_rc = 0;
-    t::g_volume = 0.5f;
+    // The roles swapped: Master mutes and lifts while SoundEffect is unreadable.
+    t::g_volume_rc = 30;
+    t::g_master = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_master = 0.5f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
+    t::g_volume_rc = 0;
+    t::g_master = 1.0f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
 
     // Both delayed binding and displacement recover without a PassA tick.

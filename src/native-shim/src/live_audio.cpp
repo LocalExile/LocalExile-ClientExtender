@@ -201,8 +201,9 @@ uint64_t            g_checked_studio_samples = 0;
 PTP_TIMER           g_studio_capture_timer = nullptr;
 unsigned            g_unconfirmed_checks = 0;
 bool                g_studio_read_only_reported = false;
-float               g_last_full_volume = std::numeric_limits<float>::quiet_NaN();
-enum class PartialMute { None, SoundEffect, Master } g_partial_mute = PartialMute::None;
+// The latest value read from each slider this session; NaN until it has been read.
+float               g_last_sfx = std::numeric_limits<float>::quiet_NaN();
+float               g_last_master = std::numeric_limits<float>::quiet_NaN();
 constexpr DWORD     kStudioCheckIntervalMs = 250;
 constexpr unsigned  kUnconfirmedChecks = 40;
 std::atomic<float>  g_game_sfx_volume{std::numeric_limits<float>::quiet_NaN()};
@@ -299,19 +300,17 @@ void sample_game_sfx_volume(void* studio_system, uint64_t generation, LiveAudioM
                                          current, generation);
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
     if (!g_studio_follow_enabled || generation != g_studio_sample_generation) return;
+    if (read_sfx) g_last_sfx = volume;
+    if (read_master) g_last_master = master;
     if (read_sfx && read_master) {
         g_game_sfx_volume.store(volume * master, std::memory_order_release);
-        g_last_full_volume = volume * master;
-        g_partial_mute = PartialMute::None;
         ++g_studio_samples;
-    } else if ((read_sfx && volume == 0.0f) || (read_master && master == 0.0f)) {
+    } else if (g_last_sfx == 0.0f || g_last_master == 0.0f) {
         g_game_sfx_volume.store(0.0f, std::memory_order_release);
-        g_partial_mute = read_sfx && volume == 0.0f ? PartialMute::SoundEffect : PartialMute::Master;
-    } else if ((g_partial_mute == PartialMute::SoundEffect && read_sfx) ||
-               (g_partial_mute == PartialMute::Master && read_master)) {
-        // The slider that muted is audible again while the other is still unreadable: back to the last full sample.
-        g_game_sfx_volume.store(g_last_full_volume, std::memory_order_release);
-        g_partial_mute = PartialMute::None;
+    } else if (g_game_sfx_volume.load(std::memory_order_acquire) == 0.0f) {
+        // The slider that muted is audible again while the other is unreadable: a slider never read counts as 1.
+        g_game_sfx_volume.store((std::isnan(g_last_sfx) ? 1.0f : g_last_sfx) *
+                                (std::isnan(g_last_master) ? 1.0f : g_last_master), std::memory_order_release);
     }
 }
 
@@ -537,8 +536,8 @@ void LiveAudioManager::stop_game_studio_capture() noexcept {
             g_studio_samples = 0;
             g_checked_studio_samples = 0;
             g_unconfirmed_checks = 0;
-            g_last_full_volume = std::numeric_limits<float>::quiet_NaN();
-            g_partial_mute = PartialMute::None;
+            g_last_sfx = std::numeric_limits<float>::quiet_NaN();
+            g_last_master = std::numeric_limits<float>::quiet_NaN();
             g_game_studio.store(nullptr, std::memory_order_release);
             g_game_sfx_volume.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);
         }
