@@ -9714,28 +9714,26 @@ int test_audio_follows_game_volume() {
     d[2].DllNameRVA = 0x500;
     CHECK(!LiveAudioManager::capture_game_studio_system(img));
     CHECK(slots[2] == bound && *other_slot == bound);
+    // A second fmodstudio descriptor with a broken table, and a nameless descriptor that is not all zero.
+    d[2].ImportAddressTableRVA = 0;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    d[2].ImportAddressTableRVA = 0x3e0;
     d[2].DllNameRVA = 0x540;
+    d[3].ImportAddressTableRVA = 0x3e0;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    d[3].ImportAddressTableRVA = 0;
+    CHECK(slots[2] == bound && *other_slot == bound);
 
     CHECK(!LiveAudioManager::capture_game_studio_system(nullptr));
-    // A hook installed before first publication can safely be the pinned forward target.
+    // Someone else's hook already in the slot is left alone: only FMOD's own update is wrapped.
     void* const prior_hook = reinterpret_cast<void*>(&t::fake_other_hook);
     t::g_chained_next = bound;
     slots[2] = prior_hook;
-    LiveAudioManager::prepare_game_studio_capture(img);
-    CHECK(LiveAudioManager::capture_game_studio_system(img));
-    CHECK(slots[2] != prior_hook && slots[2] != bound);
+    CHECK(LiveAudioManager::capture_game_studio_system(img) && slots[2] == prior_hook);
     int game_studio = 0;
     auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
     CHECK(update(&game_studio) == 0 && t::g_chained_calls == 1 && t::g_update_self == &game_studio);
-    CHECK(std::isfinite(LiveAudioManager::game_sfx_volume()));
-    // The adopted hook reinstalls itself over the wrapper and chains to it: the re-entered wrapper ends at the
-    // real update instead of calling the hook again.
-    void* const adopted = slots[2];
-    t::g_chained_next = adopted;
-    slots[2] = prior_hook;
-    CHECK(LiveAudioManager::capture_game_studio_system(img) && slots[2] == adopted);
-    t::g_update_self = nullptr;
-    CHECK(update(&game_studio) == 0 && t::g_chained_calls == 2 && t::g_update_self == &game_studio);
+    CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
     LiveAudioManager::stop_game_studio_capture();
     CHECK(slots[2] == prior_hook);
     t::g_chained_calls = 0;
@@ -9823,8 +9821,27 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0 && t::g_chained_calls == 2);
     CHECK(t::g_lookups == lookups && std::isnan(LiveAudioManager::game_sfx_volume()));
 
+    // Each scenario below reads only the log written after its own mark.
+    auto log_mark = [] {
+        std::string log(1 << 20, '\0');
+        uint64_t next_seq = 0;
+        nativemods::logger_read_since(0, log.data(), log.size(), &next_seq);
+        return next_seq;
+    };
+    auto logged = [](uint64_t since, const char* text) {
+        for (int i = 0; i < 250; ++i) {
+            std::string log(1 << 20, '\0');
+            uint64_t next_seq = 0;
+            log.resize(nativemods::logger_read_since(since, log.data(), log.size(), &next_seq));
+            if (log.find(text) != std::string::npos) return true;
+            Sleep(10);
+        }
+        return false;
+    };
+
     // Let the game resolve its thunk before the verifier wraps the known export.
     LiveAudioManager::reset_game_studio_capture_for_tests();
+    uint64_t mark = log_mark();
     LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume);
     slots[2] = reinterpret_cast<void*>(&t::fake_thunk);
     t::g_thunk_slot = &slots[2];
@@ -9840,17 +9857,7 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio);
     CHECK(LiveAudioManager::game_sfx_volume() == 0.5f);
-    auto logged = [](const char* text) {
-        for (int i = 0; i < 250; ++i) {
-            std::string log(1 << 20, '\0');
-            uint64_t next_seq = 0;
-            log.resize(nativemods::logger_read_since(0, log.data(), log.size(), &next_seq));
-            if (log.find(text) != std::string::npos) return true;
-            Sleep(10);
-        }
-        return false;
-    };
-    CHECK(logged("[AUDIO] Captured both game volume sliders")); // from the monitor: no frame tick runs here
+    CHECK(logged(mark, "[AUDIO] Captured both game volume sliders")); // from the monitor: no frame tick runs here
     t::g_volume_rc = 30; // the getter fails once the session has stopped: no fresh lookup may start
     t::g_sfx_entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     t::g_sfx_resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -9887,10 +9894,11 @@ int test_audio_follows_game_volume() {
 
     // A read-only import page is left alone and reported, not treated as a pending capture.
     DWORD writable_protect = 0;
+    mark = log_mark();
     CHECK(slots[2] == bound && VirtualProtect(img, sizeof(img), PAGE_READONLY, &writable_protect));
     CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(LiveAudioManager::start_game_studio_capture_monitor());
-    const bool reported = logged("[AUDIO] The game's Studio update import is read-only");
+    const bool reported = logged(mark, "[AUDIO] The game's Studio update import is read-only");
     LiveAudioManager::stop_game_studio_capture();
     CHECK(VirtualProtect(img, sizeof(img), writable_protect, &writable_protect));
     CHECK(reported && slots[2] == bound);

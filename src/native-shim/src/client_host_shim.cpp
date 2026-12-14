@@ -64,9 +64,11 @@ struct ShimState {
     void*               frame_stub_page = nullptr;
 };
 
+// Heap-held so that process exit runs no destructor: a thread terminated by then may still hold one of these
+// locks. A dynamic unload deletes it after the orderly shutdown (DllMain).
 ShimState& state() {
-    static ShimState instance;
-    return instance;
+    static ShimState* const instance = new ShimState;
+    return *instance;
 }
 
 const nm_abi_table_t kAbiTable = {
@@ -2965,8 +2967,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
                     state().clr.is_booted() ? 1 : 0);
         nm_shutdown();
         logger_close();
-    } else if (reason == DLL_PROCESS_DETACH) {
-        LiveAudioManager::note_process_exit();
+        delete &state(); // the overlay runtime was shut down above; its destructor would do nothing more
     }
     return TRUE;
 }

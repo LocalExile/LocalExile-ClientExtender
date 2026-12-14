@@ -797,9 +797,10 @@ int32_t map_win32_vk_to_imgui_key(uint32_t vk, bool is_extended) noexcept {
     return ImGuiKey_None;
 }
 
+// Heap-held for the same reason as the shim state: no destructor at process exit.
 OverlayRuntime& OverlayRuntime::instance() {
-    static OverlayRuntime inst;
-    return inst;
+    static OverlayRuntime* const inst = new OverlayRuntime;
+    return *inst;
 }
 
 OverlayRuntime::~OverlayRuntime() {
