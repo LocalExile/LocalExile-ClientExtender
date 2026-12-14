@@ -1654,6 +1654,7 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
     g_live_alloc.store(nullptr, std::memory_order_release);
     g_hash_to_wv.store(nullptr, std::memory_order_release);
     g_overlay_stats.store(false, std::memory_order_relaxed);
+    g_trace_files.store(false, std::memory_order_relaxed);
     g_stat_hits.store(0, std::memory_order_relaxed);
     g_stat_bytes.store(0, std::memory_order_relaxed);
     g_stat_misses.store(0, std::memory_order_relaxed);

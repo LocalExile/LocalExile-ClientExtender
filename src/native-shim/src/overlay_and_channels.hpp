@@ -38,17 +38,6 @@ struct OverlayIndex {
     // Highest precedence first. Each root is scanned once on registration.
     std::vector<std::shared_ptr<const DiskFileMap>> disk_dirs;
 
-    const DiskFileEntry* find_disk_file(const std::string& normalized) const {
-        for (const auto& dir : disk_dirs) {
-            const auto it = dir->find(normalized);
-            if (it != dir->end() &&
-                it->second.served_size.load(std::memory_order_relaxed) != kServedSizeUnavailable) {
-                return &it->second;
-            }
-        }
-        return nullptr;
-    }
-
     size_t disk_file_count() const noexcept {
         size_t n = 0;
         for (const auto& dir : disk_dirs) {

@@ -1305,7 +1305,7 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
         }
         ov.clear();
         CHECK(ov.acquire_index().get() == nullptr);
-        CHECK(pin.get()->find_disk_file("art/only_low.dds") != nullptr);
+        CHECK(pin.get()->disk_dirs.size() == 1 && pin.get()->disk_dirs[0]->contains("art/only_low.dds"));
         CHECK(!original.expired());
     }
     CHECK(original.expired());
