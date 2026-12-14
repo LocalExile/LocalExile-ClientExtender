@@ -1228,16 +1228,22 @@ bool arm_live_hook(
 
 } // namespace
 
-LiveEngineHooks::~LiveEngineHooks() = default;
+LiveEngineHooks::~LiveEngineHooks() {
+    if (startup_overlay_registration_active_) {
+        finish_startup_overlay_registration();
+    }
+}
 
 void LiveEngineHooks::begin_startup_overlay_registration() {
     std::lock_guard<std::mutex> lock(g_startup_overlays_mutex);
+    startup_overlay_registration_active_ = true;
     g_startup_overlays_ready.store(false, std::memory_order_release);
 }
 
 void LiveEngineHooks::finish_startup_overlay_registration() {
     {
         std::lock_guard<std::mutex> lock(g_startup_overlays_mutex);
+        startup_overlay_registration_active_ = false;
         g_startup_overlays_ready.store(true, std::memory_order_release);
     }
     g_startup_overlays_cv.notify_all();
@@ -1440,10 +1446,11 @@ void LiveEngineHooks::install_filesystem_hooks(
     image_base_ = image_base;
     hooks_ = &hooks;
 
-#if defined(_WIN32)
     if (build_id == NM_BUILD_SYNTHETIC || build_id == NM_BUILD_UNKNOWN || image_base == 0) {
         return;
     }
+
+#if defined(_WIN32)
 
     g_live_build_id.store(build_id, std::memory_order_release);
     g_live_overlay.store(&overlay, std::memory_order_release);

@@ -2572,10 +2572,11 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     }
 
     if (detected_build == NM_BUILD_UNKNOWN) {
-        logger_logf("INFO", "Host executable is not a recognized 3.29.3c/3.29.3d game client (reason=%s, pe_timestamp=0x%08X, app_global_rva=0x%llX); leaving process stock (manual nm_initialize_for_build available)",
+        logger_logf("INFO", "Host executable is not a recognized 3.29.3c/3.29.3d game client (reason=%s, pe_timestamp=0x%08X, app_global_rva=0x%llX, sha256=%s); leaving process stock (manual nm_initialize_for_build available)",
                     match_source,
                     pe_timestamp,
-                    static_cast<unsigned long long>(app_global_target_rva));
+                    static_cast<unsigned long long>(app_global_target_rva),
+                    exe_sha256.empty() ? "<unavailable>" : exe_sha256.c_str());
         return 0;
     }
 
@@ -2617,7 +2618,11 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     {
         auto& s = state();
         struct StartupOverlayGuard {
-            explicit StartupOverlayGuard(LiveEngineHooks* h) : hooks(h) {}
+            explicit StartupOverlayGuard(LiveEngineHooks* h) : hooks(h) {
+                if (hooks) {
+                    hooks->begin_startup_overlay_registration();
+                }
+            }
             ~StartupOverlayGuard() {
                 if (hooks) {
                     hooks->finish_startup_overlay_registration();
@@ -2627,7 +2632,6 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
             StartupOverlayGuard& operator=(const StartupOverlayGuard&) = delete;
             LiveEngineHooks* hooks;
         };
-        s.live_hooks.begin_startup_overlay_registration();
         {
             StartupOverlayGuard ready_guard(&s.live_hooks);
             s.live_hooks.install_filesystem_hooks(detected_build, base, s.hooks, s.allocator, s.channels);
@@ -2691,7 +2695,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
             {
                 auto& s = state();
                 std::lock_guard<std::mutex> lock(s.init_mutex);
-                if (s.initialized) {
+                if (s.initialized && s.build_id == detected_build && s.image_base == base && s.exe_sha256[0] == '\0') {
                     std::snprintf(s.exe_sha256, sizeof(s.exe_sha256), "%s", exe_sha256.c_str());
                 }
             }

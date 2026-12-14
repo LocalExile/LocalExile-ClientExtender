@@ -147,6 +147,7 @@ private:
     uint64_t                      image_base_ = 0;
     HookEngine*                   hooks_ = nullptr;
     bool                          filesystem_hooks_installed_ = false;
+    bool                          startup_overlay_registration_active_ = false;
     std::vector<nm_hook_handle_t> installed_handles_;
 };
 

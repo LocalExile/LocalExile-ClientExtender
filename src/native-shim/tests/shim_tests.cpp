@@ -8293,6 +8293,25 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.resolve_file_overlay_owned("Data/TestTable.datc64", resolved));
     CHECK(resolved == dat_a);
 
+    // Empty batch and all-empty entries do not publish a new generation; mixed entries keep token alignment.
+    const uint64_t gen_before_empty = ov.index_generation();
+    CHECK(ov.register_file_overlay_dirs({}, &tokens) == NM_OK);
+    CHECK(tokens.empty());
+    CHECK(ov.index_generation() == gen_before_empty);
+
+    CHECK(ov.register_file_overlay_dirs({"", ""}, &tokens) == NM_OK);
+    CHECK(tokens.size() == 2u && tokens[0] == 0u && tokens[1] == 0u);
+    CHECK(ov.index_generation() == gen_before_empty);
+
+    CHECK(ov.register_file_overlay_dirs({"", dir_b.string(), ""}, &tokens) == NM_OK);
+    CHECK(tokens.size() == 3u && tokens[0] == 0u && tokens[1] != 0u && tokens[2] == 0u);
+    CHECK(ov.index_generation() == gen_before_empty + 1u);
+    CHECK(ov.has_file_overlay("Data/TestTable.datc64", &sz) == NM_OK && sz == dat_b.size());
+
+    // Null out_tokens is accepted cleanly.
+    CHECK(ov.register_file_overlay_dirs({dir_a.string()}, nullptr) == NM_OK);
+    CHECK(ov.has_file_overlay("Data/TestTable.datc64", &sz) == NM_OK && sz == dat_a.size());
+
     ov.clear();
     fs::remove_all(tmp_root, ec);
 
@@ -8309,29 +8328,51 @@ int test_startup_overlay_readiness_barrier() {
     live.begin_startup_overlay_registration();
     CHECK(!LiveEngineHooks::are_startup_overlays_ready());
 
-    std::atomic<bool> waiter_entered{false};
-    std::atomic<bool> waiter_done{false};
-    std::thread waiter([&]() {
-        waiter_entered.store(true, std::memory_order_release);
-        LiveEngineHooks::wait_for_startup_overlays();
-        waiter_done.store(true, std::memory_order_release);
-    });
+    constexpr int kWaiters = 3;
+    std::atomic<int> waiters_entered{0};
+    std::atomic<int> waiters_done{0};
+    std::vector<std::thread> waiters;
+    waiters.reserve(kWaiters);
+    for (int i = 0; i < kWaiters; ++i) {
+        waiters.emplace_back([&]() {
+            waiters_entered.fetch_add(1, std::memory_order_release);
+            LiveEngineHooks::wait_for_startup_overlays();
+            waiters_done.fetch_add(1, std::memory_order_release);
+        });
+    }
 
-    while (!waiter_entered.load(std::memory_order_acquire)) {
+    while (waiters_entered.load(std::memory_order_acquire) < kWaiters) {
         std::this_thread::yield();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CHECK(!waiter_done.load(std::memory_order_acquire));
+    CHECK(waiters_done.load(std::memory_order_acquire) == 0);
+
+    // Destroying an unrelated LiveEngineHooks instance must not prematurely open the barrier.
+    {
+        LiveEngineHooks unrelated;
+    }
+    CHECK(!LiveEngineHooks::are_startup_overlays_ready());
+    CHECK(waiters_done.load(std::memory_order_acquire) == 0);
 
     live.finish_startup_overlay_registration();
-    waiter.join();
-    CHECK(waiter_done.load(std::memory_order_acquire));
+    for (auto& t : waiters) {
+        t.join();
+    }
+    CHECK(waiters_done.load(std::memory_order_acquire) == kWaiters);
     CHECK(LiveEngineHooks::are_startup_overlays_ready());
 
     // Reset must always release the barrier so teardown cannot leave any waiter stalled.
     live.begin_startup_overlay_registration();
     CHECK(!LiveEngineHooks::are_startup_overlays_ready());
     live.reset(nullptr);
+    CHECK(LiveEngineHooks::are_startup_overlays_ready());
+
+    // Destroying the active LiveEngineHooks instance must also release the barrier.
+    {
+        LiveEngineHooks scoped_live;
+        scoped_live.begin_startup_overlay_registration();
+        CHECK(!LiveEngineHooks::are_startup_overlays_ready());
+    }
     CHECK(LiveEngineHooks::are_startup_overlays_ready());
 
     ++g_tests_passed;
