@@ -21,16 +21,20 @@ the client requests.
 
 Close the game. Check for the eight paths below in the `files/` and `client/`
 trees of your other mods, the folder named by `payloadDir` (or `files/` when omitted or missing)
-in each enabled mod's `mod.json` under both the native and managed mods roots,
+in each enabled mod's `mod.json` under both the native and managed mods roots (managed `mod.json`
+discovery also scans dot-prefixed folders),
 **both** `.merged-cache/` under the active native and managed mods roots **and**
 the directory configured by `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when set, and every
 entry in the effective semicolon-separated `LECE_OVERLAY_DIR` /
 `NATIVEMODS_OVERLAY_DIR` list. (When no `LECE_MODS_DIR` / `NATIVEMODS_MODS_DIR` override is set,
 the managed host resolves `Mods`, `Mods/Client`, `../Mods`, `../Mods/Client`, and `../../Mods/Client` relative to the
 folder containing `LocalExile.Client.Host.dll`—`LECE_HOST_DIR` / `NATIVEMODS_HOST_DIR`, the folder of
-`LocalExile.ClientHost.dll`, `nativemods-host/`, or `host/`—ignores the merged-cache env vars for its
-priority-500 `.merged-cache/` mount, and logs the chosen directory in
-`Client mod auto-load complete: ... loaded from '<dir>'.`) Match paths regardless of case or slash direction.
+`LocalExile.ClientHost.dll`, `nativemods-host/`, or `host/`. In all cases when booted via the native shim,
+it ignores the merged-cache env vars for its priority-500 `.merged-cache/` mount and logs the chosen
+directory in `Client mod auto-load complete: ... loaded from '<dir>'.` or, if absent,
+`Mods directory '<dir>' not found; skipping client mod auto-load.` in the managed log:
+`LECE_MANAGED_LOG_PATH` / `NATIVEMODS_MANAGED_LOG_PATH`, else `LECE_LOG_PATH` / `NATIVEMODS_LOG_PATH`,
+else `nativemods-shim.log` in the folder containing `LocalExile.Client.Host.dll`.) Match paths regardless of case or slash direction.
 Loaded mods can also serve these paths from code (`IFileOverlayService`), and those
 win over loose files, so test without such mods.
 If you find a conflict, use a
@@ -58,7 +62,8 @@ unclear or an override is blank whitespace, stale or longer than 2047 characters
 Choose an unused mod folder name. If `BlueBeach` already exists (even with different
 capitalisation), substitute another unused name throughout. Avoid `Client` and names
 starting with a dot.
-Build this tree **outside the active mods directory**, on the same filesystem:
+Build this tree as real directories (not symlinks or junctions, which the native shim skips)
+**outside the active mods directory**, on the same filesystem:
 
 ```text
 BlueBeach/files/Art/Textures/Environment/beach/
