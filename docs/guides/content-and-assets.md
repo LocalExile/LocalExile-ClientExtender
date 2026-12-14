@@ -14,13 +14,13 @@ NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.Cli
 
 ### Overlay Precedence
 
-Managed `IFileOverlayService` priorities: `VirtualFile` (`100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`).
+Managed `IFileOverlayService` layers are asked first and win over every native startup disk overlay. Their priorities: `VirtualFile` (`100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`). Once the host has started, it mounts the merged cache as a managed directory at priority `500`, and a mod with a `mod.json` gets its payload folder registered as a managed directory at priority `0`.
 
-For native startup disk overlays, later registrations win. From highest to lowest:
+The native startup disk overlays serve the files no managed layer provides: everything requested before the host starts, and the `files/` and `client/` folders of mods without a `mod.json`. The mods root is `LECE_MODS_DIR` / `NATIVEMODS_MODS_DIR`, or `Mods/` beside `LocalExile.ClientHost.dll` (see [Importing Assets](importing-assets.md) for the fallbacks). Later registrations win. From highest to lowest:
 
 1. `LECE_OVERLAY_DIR` / `NATIVEMODS_OVERLAY_DIR` (semicolon-separated; later entries win).
-2. The native mods root's `.merged-cache/`, or `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when configured.
-3. Auto-discovered `<mods-root>/<mod>/{files,client}`.
+2. `.merged-cache/` in the mods root, or `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when configured.
+3. Auto-discovered `<mods-root>/<mod>/{files,client}`. Within a mod, `client/` wins over `files/`. Don't rely on the order between mods.
 
 The cache carries generated assets such as `Data/*.datc64` and custom stat descriptions. Separately, `ClientHostRuntime` reads `content-row-map.json` into `context.Game.Content.RowMap` and advertises `ContentRowMapDigest` in `ClientHandshake`.
 
