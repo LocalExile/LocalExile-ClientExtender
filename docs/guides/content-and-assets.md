@@ -92,9 +92,9 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     If interrupted or rollback fails, check the staging folder: use manifest.txt to restore each old-<n> to
 #     its original path before retrying. Windows read-only targets, links below --out, paths with control
 #     characters and conflicting material names are rejected. Omit --textures to skip DDS writes.
-#     Commands that replace several files (the GLB converters, build-maxwell, the currency and minimap icon
-#     pairs) lock the output folder (a per-user lece-staging-<hash>.lock in the temp folder). Use one output path; don't concurrently edit it or use nested folders, drive aliases,
-#     short names, different users or separate temp directories to write to the same tree. Maps packed
+#     Commands that replace several files (convert-glb-fmt, convert-glb-smd, build-maxwell, the currency and minimap icon
+#     pairs) lock the output folder (a per-user lece-staging-<hash>.lock in local app data, falling back to a per-user temp folder; stale locks older than 7 days are pruned automatically and are safe to delete when idle). Use one output path; don't concurrently edit it or use nested folders, drive aliases,
+#     short names, different users or separate temp/data directories to write to the same tree. Maps packed
 #     into one normal must have about the same shape (not 8192x1 with 1x8192). Virtual output paths cannot contain
 #     traversal segments, and every resolved destination must stay under --out (the CLI rejects links below it;
 #     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now

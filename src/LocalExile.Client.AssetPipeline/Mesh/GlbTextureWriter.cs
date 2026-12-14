@@ -219,7 +219,24 @@ public static class GlbTextureWriter
             throw new InvalidDataException("Invalid whitespace or control characters in GLB output path.");
         }
 
-        return Text.TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(path);
+        string normalized = Text.TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(path);
+        foreach (string segment in normalized.Split('/'))
+        {
+            ValidatePortableSegment(segment, $"GLB output path '{path}'");
+        }
+
+        return normalized;
+    }
+
+    internal static void ValidatePortableSegment(string segment, string label)
+    {
+        // Also what Windows strips or reserves, so one command line gives the same tree on every platform.
+        if (string.IsNullOrWhiteSpace(segment) || segment != segment.Trim() || segment.EndsWith('.') ||
+            segment.Any(c => char.IsControl(c) || c is '/' or '\\' or ':' or '"' or '*' or '?' or '<' or '>' or '|') ||
+            System.Text.RegularExpressions.Regex.IsMatch(segment, @"^(con|prn|aux|nul|com\d|lpt\d)(\.|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            throw new InvalidDataException($"{label} must use file names without path separators, wildcards, trailing dots/spaces or Windows device names.");
+        }
     }
 
     private static RgbaImage? Pack(PoeMaterialTextureBinding b, RgbaImage? n, RgbaImage? mr, RgbaImage? ao, Action<long, string> spend)

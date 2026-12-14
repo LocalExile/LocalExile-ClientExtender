@@ -141,16 +141,17 @@ public static class Program
             WriteVirtualFile(stagedRoot, "Data/MtxTypeGameSpecific.datc64", datResult.MtxTypeGameSpecificBytes);
             WriteVirtualFile(stagedRoot, "Data/Pet.datc64", datResult.PetBytes);
             VerifyMaxwellDirectory(stagedRoot, datSpec);
-            WriteAllOrNothing(outDir, Directory.GetFiles(stagedRoot, "*", SearchOption.AllDirectories)
-                .Select(p => (ResolveVirtualPath(outDir, Path.GetRelativePath(stagedRoot, p)), File.ReadAllBytes(p))).ToArray());
+            WriteAllOrNothing(
+                outDir,
+                Directory.GetFiles(stagedRoot, "*", SearchOption.AllDirectories)
+                    .Select(p => (ResolveVirtualPath(outDir, Path.GetRelativePath(stagedRoot, p)), File.ReadAllBytes(p))).ToArray(),
+                // Files already in --out stay after the merge; verify-maxwell reads them too, so verify before releasing the rollback backups.
+                verifyAfterMove: () => VerifyMaxwellDirectory(outDir, datSpec));
         }
         finally
         {
-            Directory.Delete(stagedRoot, recursive: true);
+            TryDeleteTempDirectory(stagedRoot);
         }
-
-        // Files already in --out stay after the merge; verify-maxwell reads them too, so check the final tree.
-        VerifyMaxwellDirectory(outDir, datSpec);
 
         Console.WriteLine($"Built & verified Maxwell 3.29.3d asset overlay at '{outDir}':");
         Console.WriteLine($"  Mesh: {bundle.VertexCount} verts, {bundle.TriangleCount} tris, shapes=[{string.Join(", ", bundle.ShapeNames)}]");
@@ -635,15 +636,26 @@ public static class Program
     }
 
     /// <summary>--name / --object-name become one file-name segment of the output paths.</summary>
+    internal static void TryDeleteTempDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Must not replace the error in flight or fail a build that is already in place.
+            Report(Console.Error, $"WARNING: could not delete the temporary folder '{path}': {ex.Message}");
+        }
+    }
+
     private static string ReadName(Dictionary<string, string> opts, string key, string fallback)
     {
         string name = opts.GetValueOrDefault(key, fallback);
-        if (string.IsNullOrWhiteSpace(name) || name != name.Trim() || name is "." or ".." ||
-            name.Any(c => char.IsControl(c) || c is '/' or '\\' or ':'))
-        {
-            throw new InvalidDataException($"{key} must be a file name without path separators.");
-        }
-
+        GlbTextureWriter.ValidatePortableSegment(name, key);
         return name;
     }
 
@@ -1264,7 +1276,7 @@ public static class Program
     /// </summary>
     /// <remarks>An existing file is replaced, not written through. Holds the lock file <see cref="StageLockPath"/> names while it runs, so a second
     /// conversion into the same folder fails instead of mixing its files with this one's.</remarks>
-    internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes)
+    internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes, Action? verifyAfterMove = null)
     {
         string root = Path.GetFullPath(outDir);
         string lockPath = StageLockPath(root);
@@ -1283,11 +1295,24 @@ public static class Program
         try
         {
             using var outputLock = held;
+            try
+            {
+                File.SetLastWriteTimeUtc(lockPath, DateTime.UtcNow);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            if (Path.GetDirectoryName(lockPath) is { } lockDir)
+            {
+                PruneStaleLocks(lockDir, DateTime.UtcNow - TimeSpan.FromDays(7), lockPath);
+            }
+
             var createdRoot = new List<string>();
             try
             {
                 CreateDirectoryTracked(root, createdRoot);
-                WriteAllOrNothingLocked(root, writes, warnings);
+                WriteAllOrNothingLocked(root, writes, warnings, verifyAfterMove);
             }
             catch
             {
@@ -1304,10 +1329,67 @@ public static class Program
         }
     }
 
+    internal static string StageLockDirectory()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string lockDir = !string.IsNullOrWhiteSpace(localAppData)
+            ? Path.Combine(localAppData, "LocalExile", "AssetPipeline", "locks")
+            : Path.Combine(Path.GetTempPath(), $"lece-assetpipeline-locks-{Environment.UserName}");
+
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(lockDir);
+        }
+        else
+        {
+            Directory.CreateDirectory(lockDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (new DirectoryInfo(lockDir).LinkTarget is not null)
+            {
+                throw new IOException($"Staging lock directory '{lockDir}' must not be a link.");
+            }
+        }
+
+        return lockDir;
+    }
+
+    internal static void PruneStaleLocks(string lockDir, DateTime cutoffUtc, string? excludePath = null)
+    {
+        try
+        {
+            if (!Directory.Exists(lockDir))
+            {
+                return;
+            }
+
+            foreach (string file in Directory.EnumerateFiles(lockDir, "lece-staging-*.lock"))
+            {
+                if (excludePath is not null && string.Equals(file, excludePath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoffUtc)
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     /// <summary>
-    /// The lock file for an output folder: in the temp folder, named by a hash of the folder's full path, and never
-    /// deleted. Outside the output, so a killed run leaves nothing in the mod; never deleted, so two runs can never
-    /// lock two different files for one folder (as an unlink-on-close lock allows on Linux).
+    /// The lock file for an output folder: in a per-user lock folder, named by a hash of the folder's full path,
+    /// and kept across runs (stale locks older than 7 days are pruned best-effort). Outside the output, so a killed
+    /// run leaves nothing in the mod; not unlinked on close, so two concurrent runs can never lock two different
+    /// inodes for one folder on Linux.
     /// </summary>
     internal static string StageLockPath(string root)
     {
@@ -1334,10 +1416,10 @@ public static class Program
         }
 
         byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.UserName + "\0" + key));
-        return Path.Combine(Path.GetTempPath(), $"lece-staging-{Convert.ToHexString(hash, 0, 8)}.lock");
+        return Path.Combine(StageLockDirectory(), $"lece-staging-{Convert.ToHexString(hash, 0, 8)}.lock");
     }
 
-    private static void WriteAllOrNothingLocked(string root, IReadOnlyList<(string Full, byte[] Data)> writes, List<string> warnings)
+    private static void WriteAllOrNothingLocked(string root, IReadOnlyList<(string Full, byte[] Data)> writes, List<string> warnings, Action? verifyAfterMove)
     {
         // The lock is held, so no running conversion owns these.
         foreach (string stale in Directory.GetDirectories(root, ".lece-staging-*"))
@@ -1395,6 +1477,8 @@ public static class Program
 
                 done.Add((full, backup, true));
             }
+
+            verifyAfterMove?.Invoke();
         }
         catch
         {
@@ -1561,14 +1645,15 @@ public static class Program
         foreach (string part in rel.Split(Path.DirectorySeparatorChar))
         {
             current = Path.Combine(current, part);
-            try
+            bool isDir = Directory.Exists(current);
+            bool isFile = !isDir && File.Exists(current);
+            string? linkTarget = isDir ? new DirectoryInfo(current).LinkTarget : new FileInfo(current).LinkTarget;
+            if (linkTarget is not null)
             {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                {
-                    throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}' through a link.");
-                }
+                throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}' through a link.");
             }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+
+            if (!isDir && !isFile)
             {
                 break;
             }

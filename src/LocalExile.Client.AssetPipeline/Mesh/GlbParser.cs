@@ -112,11 +112,17 @@ public static class GlbParser
         return Parse(File.ReadAllBytes(glbPath));
     }
 
-    public static GlbScene Parse(ReadOnlySpan<byte> glbBytes)
+    /// <summary>Most vertices plus indices a scene may hold once every node's mesh is read; animations may hold four times as many floats.</summary>
+    internal const long MaxGeometryElements = 16_000_000;
+
+    public static GlbScene Parse(ReadOnlySpan<byte> glbBytes) => Parse(glbBytes, MaxGeometryElements);
+
+    internal static GlbScene Parse(ReadOnlySpan<byte> glbBytes, long maxGeometryElements)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxGeometryElements);
         try
         {
-            return ParseCore(glbBytes);
+            return ParseCore(glbBytes, maxGeometryElements);
         }
         catch (Exception ex) when (ex is JsonException or FormatException or OverflowException or IndexOutOfRangeException or KeyNotFoundException or DecoderFallbackException or InvalidOperationException)
         {
@@ -124,7 +130,7 @@ public static class GlbParser
         }
     }
 
-    private static GlbScene ParseCore(ReadOnlySpan<byte> glbBytes)
+    private static GlbScene ParseCore(ReadOnlySpan<byte> glbBytes, long maxGeometryElements)
     {
         if (glbBytes.Length < 20)
         {
@@ -201,9 +207,11 @@ public static class GlbParser
         int defaultIndex = declaredMaterials;
         var nodes = ParseNodes(root);
         var skins = ParseSkins(root, accessors, bufferViews, binChunk);
-        var animations = ParseAnimations(root, accessors, bufferViews, binChunk);
+        long maxAnimFloats = maxGeometryElements <= long.MaxValue / 4 ? maxGeometryElements * 4 : long.MaxValue;
+        var animations = ParseAnimations(root, accessors, bufferViews, binChunk, maxAnimFloats);
 
         var primitives = new List<GlbPrimitive>();
+        long geometryElements = 0;
 
         if (root.TryGetProperty("nodes", out JsonElement nodesEl) &&
             root.TryGetProperty("meshes", out JsonElement meshesEl))
@@ -248,7 +256,24 @@ public static class GlbParser
                         }
                         JsonElement attrs = primEl.GetProperty("attributes");
 
-                        Vector3[] rawPos = ReadVec3Accessor(accessors[attrs.GetProperty("POSITION").GetInt32()], bufferViews, binChunk);
+                        AccessorInfo posAcc = accessors[attrs.GetProperty("POSITION").GetInt32()];
+                        AccessorInfo? idxAcc = primEl.TryGetProperty("indices", out JsonElement idxAccEl)
+                            ? accessors[idxAccEl.GetInt32()]
+                            : null;
+                        if (posAcc.Count < 0 || (idxAcc is not null && idxAcc.Count < 0))
+                        {
+                            throw new InvalidDataException("GLB accessor has invalid count.");
+                        }
+
+                        // Each node that uses a mesh gets its own copy, so a small file can ask for any amount.
+                        long primElements = (long)posAcc.Count + (idxAcc?.Count ?? posAcc.Count);
+                        if (primElements > maxGeometryElements - geometryElements)
+                        {
+                            throw new InvalidDataException($"GLB holds more than {maxGeometryElements} vertices and indices once every node's mesh is read.");
+                        }
+                        geometryElements += primElements;
+
+                        Vector3[] rawPos = ReadVec3Accessor(posAcc, bufferViews, binChunk);
                         Vector3[] positions = new Vector3[rawPos.Length];
                         for (int i = 0; i < rawPos.Length; i++)
                         {
@@ -256,9 +281,9 @@ public static class GlbParser
                         }
 
                         uint[] indices;
-                        if (primEl.TryGetProperty("indices", out JsonElement idxAccEl))
+                        if (idxAcc is not null)
                         {
-                            indices = ReadScalarIndices(accessors[idxAccEl.GetInt32()], bufferViews, binChunk);
+                            indices = ReadScalarIndices(idxAcc, bufferViews, binChunk);
                         }
                         else
                         {
@@ -511,7 +536,7 @@ public static class GlbParser
             string alphaMode = mat.TryGetProperty("alphaMode", out JsonElement am) ? am.GetString() ?? "OPAQUE" : "OPAQUE";
             bool doubleSided = mat.TryGetProperty("doubleSided", out JsonElement ds) && ds.GetBoolean();
             float alphaCutoff = mat.TryGetProperty("alphaCutoff", out JsonElement ac) && ac.ValueKind == JsonValueKind.Number
-                ? (float)ac.GetDouble()
+                ? Finite(ac, name, "alphaCutoff")
                 : 0.5f;
 
             int? baseColorImage = null;
@@ -527,12 +552,12 @@ public static class GlbParser
 
                 if (pbr.TryGetProperty("metallicFactor", out JsonElement mf) && mf.ValueKind == JsonValueKind.Number)
                 {
-                    metallicFactor = (float)mf.GetDouble();
+                    metallicFactor = Finite(mf, name, "metallicFactor");
                 }
 
                 if (pbr.TryGetProperty("roughnessFactor", out JsonElement rf) && rf.ValueKind == JsonValueKind.Number)
                 {
-                    roughnessFactor = (float)rf.GetDouble();
+                    roughnessFactor = Finite(rf, name, "roughnessFactor");
                 }
 
                 if (pbr.TryGetProperty("baseColorFactor", out JsonElement bcf) &&
@@ -540,10 +565,10 @@ public static class GlbParser
                     bcf.GetArrayLength() >= 4)
                 {
                     baseColorFactor = new Vector4(
-                        (float)bcf[0].GetDouble(),
-                        (float)bcf[1].GetDouble(),
-                        (float)bcf[2].GetDouble(),
-                        (float)bcf[3].GetDouble());
+                        Finite(bcf[0], name, "baseColorFactor"),
+                        Finite(bcf[1], name, "baseColorFactor"),
+                        Finite(bcf[2], name, "baseColorFactor"),
+                        Finite(bcf[3], name, "baseColorFactor"));
                 }
             }
 
@@ -554,7 +579,7 @@ public static class GlbParser
                 nt.TryGetProperty("scale", out JsonElement ns) &&
                 ns.ValueKind == JsonValueKind.Number)
             {
-                normalScale = (float)ns.GetDouble();
+                normalScale = Finite(ns, name, "normalTexture.scale");
             }
 
             int? occlusionImage = ResolveTextureImageIndex(mat, "occlusionTexture", textureSources);
@@ -564,7 +589,7 @@ public static class GlbParser
                 ot.TryGetProperty("strength", out JsonElement os) &&
                 os.ValueKind == JsonValueKind.Number)
             {
-                occlusionStrength = (float)os.GetDouble();
+                occlusionStrength = Finite(os, name, "occlusionTexture.strength");
             }
 
             int? emissiveImage = ResolveTextureImageIndex(mat, "emissiveTexture", textureSources);
@@ -574,9 +599,9 @@ public static class GlbParser
                 ef.GetArrayLength() >= 3)
             {
                 emissiveFactor = new Vector3(
-                    (float)ef[0].GetDouble(),
-                    (float)ef[1].GetDouble(),
-                    (float)ef[2].GetDouble());
+                    Finite(ef[0], name, "emissiveFactor"),
+                    Finite(ef[1], name, "emissiveFactor"),
+                    Finite(ef[2], name, "emissiveFactor"));
             }
 
             list.Add(new GlbMaterial(
@@ -633,6 +658,12 @@ public static class GlbParser
         }
 
         return null;
+    }
+
+    private static float Finite(JsonElement value, string material, string property)
+    {
+        float number = (float)value.GetDouble();
+        return float.IsFinite(number) ? number : throw new InvalidDataException($"GLB material '{material}' {property} is not a finite number.");
     }
 
     private static GlbNode[] ParseNodes(JsonElement root)
@@ -788,12 +819,15 @@ public static class GlbParser
         JsonElement root,
         AccessorInfo[] accessors,
         BufferViewInfo[] bufferViews,
-        ReadOnlySpan<byte> binChunk)
+        ReadOnlySpan<byte> binChunk,
+        long maxFloats)
     {
         if (!root.TryGetProperty("animations", out JsonElement animsEl))
         {
             return [];
         }
+
+        long floats = 0;
 
         var list = new List<GlbAnimationClip>();
         int idx = 0;
@@ -839,8 +873,24 @@ public static class GlbParser
                     string path = targetEl.GetProperty("path").GetString() ?? string.Empty;
                     var (inputAcc, outputAcc, interp) = samplers[samplerIdx];
 
-                    float[] times = ReadFloatArrayAccessor(accessors[inputAcc], bufferViews, binChunk);
-                    float[] values = ReadFloatArrayAccessor(accessors[outputAcc], bufferViews, binChunk);
+                    AccessorInfo inAcc = accessors[inputAcc];
+                    AccessorInfo outAcc = accessors[outputAcc];
+                    int inComps = AnimationComponents(inAcc.Type);
+                    int outComps = AnimationComponents(outAcc.Type);
+                    if (inAcc.Count < 0 || outAcc.Count < 0)
+                    {
+                        throw new InvalidDataException("GLB animation accessor has invalid count.");
+                    }
+
+                    long channelFloats = ((long)inAcc.Count * inComps) + ((long)outAcc.Count * outComps);
+                    if (channelFloats > maxFloats - floats)
+                    {
+                        throw new InvalidDataException($"GLB animations hold more than {maxFloats} values once every channel's sampler is read.");
+                    }
+                    floats += channelFloats;
+
+                    float[] times = ReadFloatArrayAccessor(inAcc, bufferViews, binChunk);
+                    float[] values = ReadFloatArrayAccessor(outAcc, bufferViews, binChunk);
                     if (times.Length > 0)
                     {
                         maxTime = MathF.Max(maxTime, times[^1]);
@@ -1096,17 +1146,19 @@ public static class GlbParser
         return result;
     }
 
+    private static int AnimationComponents(string type) => type switch
+    {
+        "SCALAR" => 1,
+        "VEC2" => 2,
+        "VEC3" => 3,
+        "VEC4" => 4,
+        "MAT4" => 16,
+        _ => throw new InvalidDataException($"Unsupported animation accessor type '{type}'."),
+    };
+
     private static float[] ReadFloatArrayAccessor(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
-        int comps = acc.Type switch
-        {
-            "SCALAR" => 1,
-            "VEC2" => 2,
-            "VEC3" => 3,
-            "VEC4" => 4,
-            "MAT4" => 16,
-            _ => throw new InvalidDataException($"Unsupported animation accessor type '{acc.Type}'."),
-        };
+        int comps = AnimationComponents(acc.Type);
 
         int compBytes = acc.ComponentType switch
         {

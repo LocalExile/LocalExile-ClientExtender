@@ -1111,13 +1111,23 @@ public sealed class Lece160AssetPipelineTests
         string link = Path.Combine(output, "Art");
         try
         {
-            try
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{link}\" \"{target}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                })!;
+                proc.WaitForExit();
+                Assert.Equal(0, proc.ExitCode);
+            }
+            else
             {
                 Directory.CreateSymbolicLink(link, target);
-            }
-            catch (IOException ex) when (OperatingSystem.IsWindows() && ex.HResult == unchecked((int)0x80070522))
-            {
-                return; // Windows without developer mode or the symlink privilege.
             }
 
             Assert.Equal(Program.StageLockPath(target), Program.StageLockPath(link));
@@ -1129,6 +1139,25 @@ public sealed class Lece160AssetPipelineTests
             Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", output, "--textures"]));
             Assert.Empty(Directory.GetFileSystemEntries(target));
             Assert.False(Directory.Exists(Path.Combine(output, "Metadata")));
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+            {
+                Directory.Delete(link);
+            }
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [SymlinkFact]
+    public void WriteVirtualPair_FileSymlinkBelowOutputCannotRedirectWrites()
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        string target = Directory.CreateDirectory(Path.Combine(temp, "target")).FullName;
+        string output = Directory.CreateDirectory(Path.Combine(temp, "out")).FullName;
+        try
+        {
             string outside = Path.Combine(target, "other.header");
             File.WriteAllBytes(outside, [42]);
             File.CreateSymbolicLink(Path.Combine(output, "model.dds.header"), outside);
@@ -1139,11 +1168,45 @@ public sealed class Lece160AssetPipelineTests
         }
         finally
         {
-            if (Directory.Exists(link))
-            {
-                Directory.Delete(link);
-            }
             Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private sealed class SymlinkFactAttribute : FactAttribute
+    {
+        private static readonly string? SkipReason = Probe();
+
+        public SymlinkFactAttribute()
+        {
+            if (SkipReason is not null)
+            {
+                Skip = SkipReason;
+            }
+        }
+
+        private static string? Probe()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            string dir = Directory.CreateTempSubdirectory("lece-symlink-probe-").FullName;
+            try
+            {
+                string target = Path.Combine(dir, "t");
+                File.WriteAllBytes(target, []);
+                File.CreateSymbolicLink(Path.Combine(dir, "l"), target);
+                return null;
+            }
+            catch (IOException ex) when (ex.HResult == unchecked((int)0x80070522))
+            {
+                return "Windows file symlink privilege (SeCreateSymbolicLinkPrivilege / Developer Mode) is unavailable.";
+            }
+            finally
+            {
+                Directory.Delete(dir, recursive: true);
+            }
         }
     }
 
@@ -2374,6 +2437,236 @@ public sealed class Lece160AssetPipelineTests
         {
             Console.SetError(oldErr);
             Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GlbParser_GeometryAndAnimationCaps_RejectRepeatedInstancing()
+    {
+        // One 3-vertex + 3-index mesh instanced by 20 nodes = 120 geometry elements; a cap of 50 must reject before full expansion.
+        string nodes = "[" + string.Join(", ", Enumerable.Range(0, 20).Select(i => $$"""{ "name": "n{{i}}", "mesh": 0 }""")) + "]";
+        byte[] instanced = ReplaceGlbJson(BuildSyntheticPbrGlb(), "[ { \"name\": \"root\", \"mesh\": 0 } ]", nodes);
+        InvalidDataException geoEx = Assert.Throws<InvalidDataException>(() => GlbParser.Parse(instanced, maxGeometryElements: 50));
+        Assert.Contains("vertices and indices", geoEx.Message, StringComparison.Ordinal);
+
+        // One animation sampler (2 times + 6 translation floats = 8 floats) referenced by 40 channels = 320 floats; cap 50 * 4 = 200 rejects.
+        byte[] rigged = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false);
+        string channels = string.Join(", ", Enumerable.Range(0, 40).Select(_ => """{ "sampler": 0, "target": { "node": 0, "path": "translation" } }"""));
+        byte[] manyChannels = ReplaceGlbJson(rigged,
+            """{ "sampler": 0, "target": { "node": 0, "path": "translation" } }""",
+            channels);
+        InvalidDataException animEx = Assert.Throws<InvalidDataException>(() => GlbParser.Parse(manyChannels, maxGeometryElements: 50));
+        Assert.Contains("animations hold more than", animEx.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("\"alphaCutoff\": 0.35", "\"alphaCutoff\": 1e300", "alphaCutoff")]
+    [InlineData("\"alphaCutoff\": 0.35", "\"alphaCutoff\": -1e300", "alphaCutoff")]
+    [InlineData("\"alphaCutoff\": 0.35", "\"alphaCutoff\": 1e39", "alphaCutoff")]
+    [InlineData("\"metallicFactor\": 0.8", "\"metallicFactor\": 1e300", "metallicFactor")]
+    [InlineData("\"metallicFactor\": 0.8", "\"metallicFactor\": -1e300", "metallicFactor")]
+    [InlineData("\"metallicFactor\": 0.8", "\"metallicFactor\": 1e39", "metallicFactor")]
+    [InlineData("\"emissiveFactor\": [ 0.9, 0.2, 0.1 ]", "\"emissiveFactor\": [ 1e300, 0.2, 0.1 ]", "emissiveFactor")]
+    [InlineData("\"emissiveFactor\": [ 0.9, 0.2, 0.1 ]", "\"emissiveFactor\": [ 0.9, -1e300, 0.1 ]", "emissiveFactor")]
+    [InlineData("\"emissiveFactor\": [ 0.9, 0.2, 0.1 ]", "\"emissiveFactor\": [ 0.9, 0.2, 1e39 ]", "emissiveFactor")]
+    public void ConvertGlbFmt_NonFiniteMaterialFactor_FailsNamingMaterialAndProperty(string before, string after, string property)
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string input = Path.Combine(temp, "bad.glb");
+            string outDir = Path.Combine(temp, "out");
+            File.WriteAllBytes(input, ReplaceGlbJson(BuildSyntheticPbrGlb(), before, after));
+            var err = new StringWriter();
+            Console.SetError(err);
+
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", outDir]));
+            Assert.Contains("pbr_mat", err.ToString(), StringComparison.Ordinal);
+            Assert.Contains(property, err.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(outDir));
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(-5f, 0f)]
+    [InlineData(50f, 1f)]
+    public void ConvertGlbFmt_OutOfRangeMaterialFactors_AreClampedInMat(float raw, float expectedUnit)
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string r = raw.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            byte[] glb = BuildSyntheticPbrGlb();
+            glb = ReplaceGlbJson(glb, "\"alphaCutoff\": 0.35", $"\"alphaCutoff\": {r}");
+            glb = ReplaceGlbJson(glb, "\"metallicFactor\": 0.8", $"\"metallicFactor\": {r}");
+            glb = ReplaceGlbJson(glb, "\"emissiveFactor\": [ 0.9, 0.2, 0.1 ]", $"\"emissiveFactor\": [ {r}, 0.2, {r} ]");
+
+            string input = Path.Combine(temp, "clamped.glb");
+            string outDir = Path.Combine(temp, "out");
+            File.WriteAllBytes(input, glb);
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", input, "--out", outDir, "--name", "clamped"]));
+            string matPath = Directory.GetFiles(outDir, "*.mat", SearchOption.AllDirectories).Single();
+            using JsonDocument doc = JsonDocument.Parse(Encoding.Unicode.GetString(File.ReadAllBytes(matPath)));
+            Assert.Equal(expectedUnit, doc.RootElement.GetProperty("defaultgraph").GetProperty("alpha_cutoff").GetSingle(), precision: 3);
+
+            JsonElement customParams = doc.RootElement.GetProperty("graphinstances")[1].GetProperty("custom_parameters");
+            float matAlpha = customParams.EnumerateArray().Single(p => p.GetProperty("name").GetString() == "AlphaCutoff").GetProperty("parameters")[0].GetProperty("value").GetSingle();
+            float matMetal = customParams.EnumerateArray().Single(p => p.GetProperty("name").GetString() == "MetallicFactor").GetProperty("parameters")[0].GetProperty("value").GetSingle();
+            JsonElement matEmissive = customParams.EnumerateArray().Single(p => p.GetProperty("name").GetString() == "EmissiveFactor").GetProperty("parameters")[0].GetProperty("value");
+            float expectedEmissive = Math.Clamp(raw, 0f, 16f);
+            Assert.Equal(expectedUnit, matAlpha, precision: 3);
+            Assert.Equal(expectedUnit, matMetal, precision: 3);
+            Assert.Equal(expectedEmissive, matEmissive[0].GetSingle(), precision: 3);
+            Assert.Equal(0.2f, matEmissive[1].GetSingle(), precision: 3);
+            Assert.Equal(expectedEmissive, matEmissive[2].GetSingle(), precision: 3);
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [WindowsOnlyFact]
+    public void TryDeleteTempDirectory_LockedFileWarnsWithoutThrowing()
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        string locked = Path.Combine(temp, "held.bin");
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            var err = new StringWriter();
+            Console.SetError(err);
+            using (new FileStream(locked, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                Program.TryDeleteTempDirectory(temp);
+            }
+
+            Assert.Contains("WARNING: could not delete the temporary folder", err.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            if (Directory.Exists(temp))
+            {
+                Directory.Delete(temp, recursive: true);
+            }
+        }
+    }
+
+    private sealed class WindowsOnlyFactAttribute : FactAttribute
+    {
+        public WindowsOnlyFactAttribute()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Skip = "Windows FileShare.None open-handle delete lock test.";
+            }
+        }
+    }
+
+    [Fact]
+    public void WriteAllOrNothing_FailingPostMoveVerify_RollsBackOutputByteIdentical()
+    {
+        string tempDir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string existing = Path.Combine(tempDir, "Art", "keep.mat");
+            Directory.CreateDirectory(Path.GetDirectoryName(existing)!);
+            byte[] original = [10, 20, 30, 40];
+            File.WriteAllBytes(existing, original);
+            string added = Path.Combine(tempDir, "Art", "new.mat");
+
+            InvalidDataException ex = Assert.Throws<InvalidDataException>(() => Program.WriteAllOrNothing(
+                tempDir,
+                [(existing, [99, 98]), (added, [1, 2, 3])],
+                verifyAfterMove: () => throw new InvalidDataException("stale .mat failed verification")));
+
+            Assert.Contains("stale .mat", ex.Message, StringComparison.Ordinal);
+            Assert.Equal(original, File.ReadAllBytes(existing));
+            Assert.False(File.Exists(added));
+            Assert.Empty(Directory.GetDirectories(tempDir, ".lece-staging-*"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StageLockPath_UsesPerUserDirectoryAndPrunesStaleLocks()
+    {
+        string lockDir = Program.StageLockDirectory();
+        string output = Path.Combine(Path.GetTempPath(), $"lece-lock-test-{Guid.NewGuid():N}");
+        string lockPath = Program.StageLockPath(output);
+        Assert.Equal(lockDir, Path.GetDirectoryName(lockPath));
+        if (!OperatingSystem.IsWindows())
+        {
+            UnixFileMode mode = File.GetUnixFileMode(lockDir);
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, mode & (UnixFileMode)0x1FF);
+        }
+
+        string tempLockDir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string oldLock = Path.Combine(tempLockDir, "lece-staging-0000000000000001.lock");
+            string freshLock = Path.Combine(tempLockDir, "lece-staging-0000000000000002.lock");
+            string excludedOld = Path.Combine(tempLockDir, "lece-staging-0000000000000003.lock");
+            File.WriteAllBytes(oldLock, []);
+            File.WriteAllBytes(freshLock, []);
+            File.WriteAllBytes(excludedOld, []);
+            DateTime now = DateTime.UtcNow;
+            File.SetLastWriteTimeUtc(oldLock, now - TimeSpan.FromDays(10));
+            File.SetLastWriteTimeUtc(excludedOld, now - TimeSpan.FromDays(10));
+            File.SetLastWriteTimeUtc(freshLock, now);
+
+            Program.PruneStaleLocks(tempLockDir, now - TimeSpan.FromDays(7), excludedOld);
+
+            Assert.False(File.Exists(oldLock));
+            Assert.True(File.Exists(freshLock));
+            Assert.True(File.Exists(excludedOld));
+        }
+        finally
+        {
+            Directory.Delete(tempLockDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("a.")]
+    [InlineData("a ")]
+    [InlineData("con")]
+    [InlineData("CON.txt")]
+    [InlineData("lpt1")]
+    [InlineData("a*b")]
+    [InlineData("a|b")]
+    [InlineData("a?b")]
+    [InlineData("a<b")]
+    public void ConvertGlbFmt_RejectsNonPortableNamesAndVirtualSegments(string badSegment)
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string input = Path.Combine(temp, "model.glb");
+            string out1 = Path.Combine(temp, "out1");
+            string out2 = Path.Combine(temp, "out2");
+            File.WriteAllBytes(input, BuildSyntheticPbrGlb());
+
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", out1, "--name", badSegment]));
+            Assert.False(Directory.Exists(out1));
+
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", out2, "--name", "ok", "--art-base", $"Art/Models/{badSegment}"]));
+            Assert.False(Directory.Exists(out2));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
         }
     }
 

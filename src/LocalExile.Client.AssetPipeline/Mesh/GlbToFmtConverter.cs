@@ -541,12 +541,22 @@ public static class PoeMeshHelpers
             new { filename = spec.AlbedoPath, format = spec.AlbedoFormat, count = 1 },
         };
 
-        if (MathF.Abs(spec.NormalScale - 1f) > 1e-4f)
+        float normalScale = ClampFinite(spec.NormalScale, 0f, 16f, 1f);
+        float metallicFactor = ClampFinite(spec.MetallicFactor, 0f, 1f, 1f);
+        float roughnessFactor = ClampFinite(spec.RoughnessFactor, 0f, 1f, 1f);
+        float occlusionStrength = ClampFinite(spec.OcclusionStrength, 0f, 1f, 1f);
+        float alphaCutoff = ClampFinite(spec.AlphaCutoff, 0f, 1f, 0.5f);
+        var emissiveFactor = new Vector3(
+            ClampFinite(spec.EmissiveFactor.X, 0f, 16f, 0f),
+            ClampFinite(spec.EmissiveFactor.Y, 0f, 16f, 0f),
+            ClampFinite(spec.EmissiveFactor.Z, 0f, 16f, 0f));
+
+        if (MathF.Abs(normalScale - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "NormalScale",
-                parameters = new object[] { new { value = spec.NormalScale } },
+                parameters = new object[] { new { value = normalScale } },
             });
         }
 
@@ -564,21 +574,21 @@ public static class PoeMeshHelpers
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(spec.MetallicFactor - 1f) > 1e-4f)
+        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(metallicFactor - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "MetallicFactor",
-                parameters = new object[] { new { value = spec.MetallicFactor } },
+                parameters = new object[] { new { value = metallicFactor } },
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(spec.RoughnessFactor - 1f) > 1e-4f)
+        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(roughnessFactor - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "RoughnessFactor",
-                parameters = new object[] { new { value = spec.RoughnessFactor } },
+                parameters = new object[] { new { value = roughnessFactor } },
             });
         }
 
@@ -596,12 +606,12 @@ public static class PoeMeshHelpers
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.OcclusionPath) || MathF.Abs(spec.OcclusionStrength - 1f) > 1e-4f)
+        if (!string.IsNullOrWhiteSpace(spec.OcclusionPath) || MathF.Abs(occlusionStrength - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "OcclusionStrength",
-                parameters = new object[] { new { value = spec.OcclusionStrength } },
+                parameters = new object[] { new { value = occlusionStrength } },
             });
         }
 
@@ -619,14 +629,14 @@ public static class PoeMeshHelpers
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.EmissivePath) || spec.EmissiveFactor.LengthSquared() > 1e-6f)
+        if (!string.IsNullOrWhiteSpace(spec.EmissivePath) || emissiveFactor.LengthSquared() > 1e-6f)
         {
             customParams.Add(new
             {
                 name = "EmissiveFactor",
                 parameters = new object[]
                 {
-                    new { value = new[] { spec.EmissiveFactor.X, spec.EmissiveFactor.Y, spec.EmissiveFactor.Z } },
+                    new { value = new[] { emissiveFactor.X, emissiveFactor.Y, emissiveFactor.Z } },
                 },
             });
         }
@@ -636,7 +646,7 @@ public static class PoeMeshHelpers
             customParams.Add(new
             {
                 name = "AlphaCutoff",
-                parameters = new object[] { new { value = spec.AlphaCutoff } },
+                parameters = new object[] { new { value = alphaCutoff } },
             });
         }
 
@@ -661,7 +671,7 @@ public static class PoeMeshHelpers
         object defaultGraph = isAlphaBlend
             ? new { version = 3, shader_group = new[] { "Material" } }
             : isAlphaMask
-                ? new { version = 3, overriden_blend_mode = "AlphaTest", alpha_cutoff = spec.AlphaCutoff }
+                ? new { version = 3, overriden_blend_mode = "AlphaTest", alpha_cutoff = alphaCutoff }
                 : new { version = 3, overriden_blend_mode = "Opaque" };
 
         var matObj = new
@@ -675,6 +685,9 @@ public static class PoeMeshHelpers
         string json = JsonSerializer.Serialize(matObj) + "\r\n";
         return WriteUtf16LeNoBom(json);
     }
+
+    private static float ClampFinite(float value, float min, float max, float fallback) =>
+        float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
     public static (Vector3[] Tangents, float[] Handedness) ComputeTangents(
         Vector3[] positions,
