@@ -629,7 +629,7 @@ public static class DatPatchMerger
                 }
                 else
                 {
-                    hash32 = ComputeAutoHash32(state, rowBytes, entry.Key, tableStates);
+                    hash32 = ComputeAutoHash32(state, rowBytes, entry.Key, tableStates, registry, source, auxReadTables);
                     Dat64TablePatcher.WriteUInt32(rowBytes, h32Col.Offset, hash32);
                 }
 
@@ -2409,7 +2409,10 @@ public static class DatPatchMerger
         TableMergeState state,
         ReadOnlySpan<byte> rowBytes,
         string entryKey,
-        Dictionary<string, TableMergeState> loadedStates)
+        Dictionary<string, TableMergeState> loadedStates,
+        Dat64SchemaRegistry registry,
+        IDat64Source source,
+        Dictionary<string, Dat64Table> auxReadTables)
     {
         if (state.Schema.PrimaryIdColumn is { } idCol)
         {
@@ -2421,16 +2424,27 @@ public static class DatPatchMerger
             }
         }
 
-        // Special case: MtxTypeGameSpecific inherits HASH32 from its referenced MtxTypes row when available.
+        // MtxTypeGameSpecific.HASH32 mirrors its referenced MtxTypes row's HASH32, whether MtxTypes was patched or untouched.
         if (state.Schema.Name.Equals("MtxTypeGameSpecific", StringComparison.OrdinalIgnoreCase) &&
-            loadedStates.TryGetValue("MtxTypes", out TableMergeState? mtxState) &&
-            mtxState.Schema.Hash32Column is { } mtxH32Col)
+            registry.TryGetTable("MtxTypes", out Dat64TableSchema? mtxSchema) &&
+            mtxSchema?.Hash32Column is { } mtxH32Col)
         {
             ulong mtxRow = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(rowBytes.Slice(0, 8));
-            if (mtxRow != Dat64Table.NullForeignRow && mtxRow < (ulong)mtxState.Patcher.RowCount)
+            if (mtxRow != Dat64Table.NullForeignRow)
             {
-                byte[] mtxBytes = mtxState.Patcher.CloneRow((int)mtxRow);
-                return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(mtxBytes.AsSpan(mtxH32Col.Offset, 4));
+                if (loadedStates.TryGetValue("MtxTypes", out TableMergeState? mtxState))
+                {
+                    if (mtxRow < (ulong)mtxState.Patcher.RowCount)
+                    {
+                        byte[] mtxBytes = mtxState.Patcher.CloneRow((int)mtxRow);
+                        return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(mtxBytes.AsSpan(mtxH32Col.Offset, 4));
+                    }
+                }
+                else if (TryGetReadOnlyStockTable("MtxTypes", source, loadedStates, auxReadTables) is { } stockMtx &&
+                         mtxRow < (ulong)stockMtx.RowCount)
+                {
+                    return stockMtx.ReadUInt32((int)mtxRow, mtxH32Col.Offset);
+                }
             }
         }
 

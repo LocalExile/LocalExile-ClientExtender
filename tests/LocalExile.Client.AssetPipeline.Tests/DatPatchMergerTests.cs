@@ -972,6 +972,49 @@ public sealed class DatPatchMergerTests
         Assert.Contains("ItemisedVisualEffect.Mtx", ex.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Merge_MtxTypeGameSpecific_InheritsHash32FromUntouchedStockMtxTypes()
+    {
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        byte[] stockGsRow = new byte[MaxwellDatPatcher.MtxTypeGameSpecificRowStride];
+        Dat64TablePatcher.WriteForeignRow(stockGsRow, 0, null);
+        byte[] stockGs = new Dat64Table(1, MaxwellDatPatcher.MtxTypeGameSpecificRowStride, stockGsRow, varMs.ToArray()).Serialize();
+
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MtxTypes"] = BuildStockMtxTypes(),
+            ["MtxTypeGameSpecific"] = stockGs,
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "stock-mtx-hash-test",
+          "tables": {
+            "MtxTypeGameSpecific": {
+              "append": [
+                {
+                  "key": "kiwi_gs",
+                  "fields": {
+                    "Type": "$lookup:MtxTypes:Metadata/Items/Pets/Kiwi1",
+                    "Category": 16
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch]);
+        Dat64Table gsTable = Dat64Table.Parse(result.MergedTables["MtxTypeGameSpecific"]);
+
+        uint expectedHash = PoeHashing.Hash32("Metadata/Items/Pets/Kiwi1");
+        Assert.Equal(expectedHash, gsTable.ReadUInt32(1, 16));
+        Assert.Equal(expectedHash, result.RowMap.Tables["MtxTypeGameSpecific"].Entries["kiwi_gs"].Hash32);
+    }
+
     private static byte[] BuildStockMtxTypeGameSpecific()
     {
         using var varMs = new MemoryStream();
