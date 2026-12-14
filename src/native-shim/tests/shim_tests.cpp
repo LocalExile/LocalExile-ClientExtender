@@ -9622,7 +9622,7 @@ int test_audio_follows_game_volume() {
     // A synthetic image: a VA-based fmodstudio descriptor (left alone), an RVA-based one with an ordinal entry,
     // getVCA and update, and a descriptor for another DLL that also names update.
     constexpr char kUpdate[] = "?update@System@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ";
-    alignas(16) static uint8_t img[0x1000];
+    alignas(4096) static uint8_t img[0x1000]; // its own page: the read-only case below protects it
     std::memset(img, 0, sizeof(img));
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(img);
     dos->e_magic = IMAGE_DOS_SIGNATURE;
@@ -9678,7 +9678,19 @@ int test_audio_follows_game_volume() {
     // Tables that leave the image are not read.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 0x1000};
     CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 3 * sizeof(*d)};
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, delay_dir.Size - 1};
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = delay_dir;
+    auto* truncated_names = reinterpret_cast<uint64_t*>(img + sizeof(img) - sizeof(uint64_t));
+    truncated_names[0] = int1[2];
+    d[1].ImportNameTableRVA = sizeof(img) - sizeof(uint64_t);
+    d[1].ImportAddressTableRVA = 0x390;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    CHECK(slots[2] == bound);
+    d[1].ImportAddressTableRVA = 0x380;
+    d[1].ImportNameTableRVA = 0x300;
     d[1].DllNameRVA = 0x2000;
     CHECK(!LiveAudioManager::capture_game_studio_system(img));
     d[1].DllNameRVA = 0x520;
@@ -9716,6 +9728,14 @@ int test_audio_follows_game_volume() {
     auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
     CHECK(update(&game_studio) == 0 && t::g_chained_calls == 1 && t::g_update_self == &game_studio);
     CHECK(std::isfinite(LiveAudioManager::game_sfx_volume()));
+    // The adopted hook reinstalls itself over the wrapper and chains to it: the re-entered wrapper ends at the
+    // real update instead of calling the hook again.
+    void* const adopted = slots[2];
+    t::g_chained_next = adopted;
+    slots[2] = prior_hook;
+    CHECK(LiveAudioManager::capture_game_studio_system(img) && slots[2] == adopted);
+    t::g_update_self = nullptr;
+    CHECK(update(&game_studio) == 0 && t::g_chained_calls == 2 && t::g_update_self == &game_studio);
     LiveAudioManager::stop_game_studio_capture();
     CHECK(slots[2] == prior_hook);
     t::g_chained_calls = 0;
@@ -9820,6 +9840,18 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio);
     CHECK(LiveAudioManager::game_sfx_volume() == 0.5f);
+    auto logged = [](const char* text) {
+        for (int i = 0; i < 250; ++i) {
+            std::string log(1 << 20, '\0');
+            uint64_t next_seq = 0;
+            log.resize(nativemods::logger_read_since(0, log.data(), log.size(), &next_seq));
+            if (log.find(text) != std::string::npos) return true;
+            Sleep(10);
+        }
+        return false;
+    };
+    CHECK(logged("[AUDIO] Captured both game volume sliders")); // from the monitor: no frame tick runs here
+    t::g_volume_rc = 30; // the getter fails once the session has stopped: no fresh lookup may start
     t::g_sfx_entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     t::g_sfx_resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     CHECK(t::g_sfx_entered && t::g_sfx_resume);
@@ -9827,6 +9859,7 @@ int test_audio_follows_game_volume() {
     int32_t update_result = -1;
     std::thread in_flight([&] { update_result = reinterpret_cast<int32_t(NM_CALL*)(void*)>(wrapper)(&game_studio); });
     const bool sampling = WaitForSingleObject(t::g_sfx_entered, 5000) == WAIT_OBJECT_0;
+    const int lookups_in_flight = t::g_lookups;
     HANDLE stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     nm_status_t shutdown_status = NM_ERR_NOT_INITIALIZED;
     std::thread stop([&] {
@@ -9841,7 +9874,9 @@ int test_audio_follows_game_volume() {
     CloseHandle(t::g_sfx_entered);
     CloseHandle(t::g_sfx_resume);
     t::g_sfx_entered = t::g_sfx_resume = nullptr;
+    t::g_volume_rc = 0;
     CHECK(sampling && stopped_before_getter && shutdown_status == NM_OK);
+    CHECK(t::g_lookups == lookups_in_flight);
     CHECK(t::g_host_info_status == NM_ERR_NOT_INITIALIZED);
     CHECK(update_result == 0 && t::g_master_reads == master_reads);
     CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
@@ -9849,6 +9884,16 @@ int test_audio_follows_game_volume() {
     CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     LiveAudioManager::stop_game_studio_capture();
+
+    // A read-only import page is left alone and reported, not treated as a pending capture.
+    DWORD writable_protect = 0;
+    CHECK(slots[2] == bound && VirtualProtect(img, sizeof(img), PAGE_READONLY, &writable_protect));
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    const bool reported = logged("[AUDIO] The game's Studio update import is read-only");
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(VirtualProtect(img, sizeof(img), writable_protect, &writable_protect));
+    CHECK(reported && slots[2] == bound);
 
     // No delay-import directory: nothing to wrap.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0, 0};

@@ -88,6 +88,10 @@ public:
     // the game's own thread, reads the game's sound-effect volume, so mod sounds can follow the game's volume
     // sliders. True when the import was registered for capture; capture may still be pending delay-load resolution.
     static bool  capture_game_studio_system(void* exe_module) noexcept;
+    // Same; the loader range is no longer needed and is ignored.
+    static bool  capture_game_studio_system(void* exe_module, uintptr_t loader_begin, uintptr_t loader_end) noexcept;
+    // Process exit: a terminated thread may hold the audio locks, so the destructor must not release anything.
+    static void  note_process_exit() noexcept;
     static bool  start_game_studio_capture_monitor() noexcept;
     static void stop_game_studio_capture() noexcept;
     static void* game_studio_system() noexcept;

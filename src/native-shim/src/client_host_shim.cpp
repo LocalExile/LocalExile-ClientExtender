@@ -2965,6 +2965,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
                     state().clr.is_booted() ? 1 : 0);
         nm_shutdown();
         logger_close();
+    } else if (reason == DLL_PROCESS_DETACH) {
+        LiveAudioManager::note_process_exit();
     }
     return TRUE;
 }
