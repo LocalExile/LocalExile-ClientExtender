@@ -220,9 +220,10 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             {
                 rowMap = ContentRowMap.LoadFromFile(rowMapPath);
             }
-            catch (JsonException ex) when (string.Equals(ex.Path, "$.areaRowsDigest", StringComparison.OrdinalIgnoreCase))
+            catch (JsonException ex) when (string.Equals(ex.Path, "$.areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ex.Path, "$.areaTableBinding", StringComparison.OrdinalIgnoreCase))
             {
-                log?.Invoke("WARN", "content", "The merged cache's area digest is malformed (expected a string of 64 hex digits). " +
+                log?.Invoke("WARN", "content", "The merged cache's area digest or its table binding is malformed (expected a string of 64 hex digits). " +
                     $"The area digest is withheld. {ClientHostRuntime.AreaCacheRebuildHint}");
                 malformedAreaDigest = true;
                 rowMap = LoadRowMapWithoutAreaDigest(rowMapPath);
@@ -296,7 +297,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         log?.Invoke(
             "INFO",
             "content",
-            $"Mounted .merged-cache from '{fullDir}' during managed startup ({mountedPaths.Length} overlay file(s), digest={rowMap?.Digest ?? "<none>"}).");
+            $"Mounted .merged-cache from '{fullDir}' during managed startup ({mountedPaths.Length} overlay file(s), digest={(rowMap?.Digest is not { } cacheDigest ? "<none>" : ClientHostRuntime.IsSha256Hex(cacheDigest) ? cacheDigest : "<invalid>")}).");
 
         IDisposable? overlayHandle = indexed.Count > 0
             ? RegisterIndexedDirectory("__merged-cache", fullDir, priority, indexed, excluded, validatedAreaBytes)
@@ -318,7 +319,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             // Same leniency as ContentRowMap.Parse.
             var lenient = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
             if (JsonNode.Parse(File.ReadAllText(rowMapPath), documentOptions: lenient) is not JsonObject root) return null;
-            foreach (string name in root.Select(p => p.Key).Where(k => k.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase)).ToArray())
+            foreach (string name in root.Select(p => p.Key).Where(k => k.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
+                k.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase)).ToArray())
                 root.Remove(name);
             return ContentRowMap.Parse(root.ToJsonString());
         }

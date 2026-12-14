@@ -316,6 +316,7 @@ public sealed class Phase3ContentAndRowMap100Tests
     [InlineData("short-local")]
     [InlineData("non-ascii-local")]
     [InlineData("non-string-local")]
+    [InlineData("non-string-binding")]
     [InlineData("swapped-digest")]
     [InlineData("unbound-digest")]
     [InlineData("blank-cache")]
@@ -349,7 +350,10 @@ public sealed class Phase3ContentAndRowMap100Tests
             rowMap = BindAreaTable(rowMap);
             string json = kind switch
             {
-                "non-string-local" => rowMap.ToJson().Replace($"\"{mixedCaseDigest}\"", "123", StringComparison.Ordinal),
+                // Comments and trailing commas are accepted by the normal parser, so the fallback must accept them too.
+                "non-string-local" => "// cache\n" + rowMap.ToJson().Replace($"\"{mixedCaseDigest}\"", "123", StringComparison.Ordinal)
+                    .TrimEnd().TrimEnd('}') + ",}",
+                "non-string-binding" => rowMap.ToJson().Replace($"\"{rowMap.AreaTableBinding}\"", "123", StringComparison.Ordinal),
                 "swapped-digest" => (rowMap with { AreaRowsDigest = SampleDigestA }).ToJson(),
                 "unbound-digest" => (rowMap with { AreaTableBinding = null }).ToJson(),
                 "blank-cache" => " \n",
@@ -388,7 +392,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
 
             bool missing = kind is "stale" or "stale-no-server-digest" or "malformed-local" or
-                "short-local" or "non-ascii-local" or "non-string-local" or "blank-cache" or "swapped-digest" or "unbound-digest";
+                "short-local" or "non-ascii-local" or "non-string-local" or "non-string-binding" or "blank-cache" or "swapped-digest" or "unbound-digest";
             Assert.Equal(missing ? null : mixedCaseDigest, sent);
             // A malformed area digest costs only the area claim, not the rest of the row map.
             Assert.Equal(kind == "blank-cache" ? null : SampleDigestA, runtime.SendHandshake().ContentRowMapDigest);

@@ -135,6 +135,7 @@ public sealed class ClientHostRuntime : IDisposable
     private readonly bool _useBuiltInModSettingsTab;
     private readonly RegistryMcmHostAdapter? _mcmHostAdapter;
     private readonly object _mergedCacheGate = new();
+    private readonly object _handshakeSendGate = new();
     private bool _mountingMergedCache;
     private MergedCacheMountResult? _mergedCacheMount;
     private IDisposable? _customUiDrawableRenderer;
@@ -839,16 +840,20 @@ public sealed class ClientHostRuntime : IDisposable
         // Sent outside the gate. A remount after the recheck is no different from one after the send: on the
         // native bridge the digest is only ever the one bound to the table the game loaded at startup.
         // Recorded before the send so the reply cannot outrun it; a send that throws leaves the earlier value.
-        string? previousSent = _sentAreaRowsDigest;
-        _sentAreaRowsDigest = areaDigest;
-        try
+        // One send at a time, so a failed send cannot undo the digest another thread just recorded.
+        lock (_handshakeSendGate)
         {
-            _systemChannel.Send(handshake);
-        }
-        catch
-        {
-            _sentAreaRowsDigest = previousSent;
-            throw;
+            string? previousSent = _sentAreaRowsDigest;
+            _sentAreaRowsDigest = areaDigest;
+            try
+            {
+                _systemChannel.Send(handshake);
+            }
+            catch
+            {
+                _sentAreaRowsDigest = previousSent;
+                throw;
+            }
         }
         return handshake;
     }

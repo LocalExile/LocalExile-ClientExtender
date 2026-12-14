@@ -2098,6 +2098,11 @@ int test_utf16_extensions_nobom_and_overlay_reclaim() {
         CHECK(!first.expired());
     }
     CHECK(first.expired());
+    {
+        auto held = ov.acquire_index();
+        ov.clear();
+        CHECK(held != nullptr);
+    }
 
     // Clipboard round-trip (mutex-backed stub on Linux, CF_UNICODETEXT on Windows)
     CHECK(nm_clipboard_set_text("LocalExile-0.2.0") == NM_OK);
@@ -9356,6 +9361,17 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.unregister_file_overlay_dir(tokens[1]) == NM_OK);
     CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
+#if defined(_WIN32)
+    // A table that cannot be read at startup is not frozen, but its live file is served once readable.
+    write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
+    HANDLE exclusive = CreateFileW((dir_a / area_path).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(exclusive != INVALID_HANDLE_VALUE);
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
+    CloseHandle(exclusive);
+    CHECK(ov.register_file_overlay_dir(dir_b.string().c_str(), &late_token) == NM_OK);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
+    ov.clear();
+#endif
     fs::remove_all(tmp_root, ec);
 
     ++g_tests_passed;
