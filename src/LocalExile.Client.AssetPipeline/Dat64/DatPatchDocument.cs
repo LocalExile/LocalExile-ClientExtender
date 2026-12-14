@@ -61,11 +61,6 @@ public sealed record DatPatchDocument
     public static DatPatchDocument Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        if (json.Length > MaxPatchSize)
-        {
-            throw new InvalidDataException(".datpatch.json exceeds the 16 MiB input limit.");
-        }
-
         using JsonDocument input = JsonDocument.Parse(json, new JsonDocumentOptions
         {
             AllowTrailingCommas = ReadOptions.AllowTrailingCommas,
@@ -154,6 +149,13 @@ public sealed record DatPatchDocument
     public static DatPatchDocument LoadFromFile(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        return Parse(File.ReadAllText(path));
+    }
+
+    /// <summary>Reads an author-supplied standalone merge input with bounded, strict decoding.</summary>
+    public static DatPatchDocument LoadStandaloneMergeInput(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using FileStream file = File.OpenRead(path);
         long length = file.Length;
         if (length > MaxPatchSize)
@@ -221,8 +223,11 @@ public sealed record DatPatchDocument
             throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
         }
 
-        if (doc.Depends.Any(entry => entry is null) || doc.AllocateDeadStat.Any(entry => entry is null) ||
-            doc.StatDescriptions.Any(entry => entry is not { Stats: not null, Description.Variants: not null }))
+        if (doc.Depends.Any(entry => entry is null) ||
+            doc.AllocateDeadStat.Any(entry => entry?.Fields is null ||
+                (entry.Description is not null && !ValidStatDescription(entry.Description))) ||
+            doc.StatDescriptions.Any(entry => entry is not { Stats: not null, Description: not null } ||
+                entry.Stats.Any(stat => stat is null) || !ValidStatDescription(entry.Description)))
         {
             throw new InvalidDataException(".datpatch.json depends, allocateDeadStat and statDescriptions cannot contain null entries or stat collections.");
         }
@@ -246,6 +251,13 @@ public sealed record DatPatchDocument
         static bool ValidArrayOps(IReadOnlyDictionary<string, DatArrayOperation>? arrayOps, string table) =>
             arrayOps is not null && (!Dat64SchemaRegistry.IsOfflineOnlyTable(table) ||
                 arrayOps.Values.All(op => op is { AppendItems: not null, RemoveItems: not null, SetIndex: not null }));
+
+        static bool ValidStatDescription(DeadStatDescriptionSpec description) =>
+            description is { AdditionalStats: not null, Handlers: not null, Variants: not null } &&
+            description.AdditionalStats.All(stat => stat is not null) &&
+            description.Handlers.All(handler => handler is not null) &&
+            description.Variants.All(variant => variant is { Condition: not null, Text: not null, Handlers: not null } &&
+                variant.Handlers.All(handler => handler is not null));
     }
 }
 

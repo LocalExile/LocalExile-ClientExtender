@@ -412,7 +412,7 @@ public static class NativeModsCliApp
             throw new InvalidOperationException("No *.datpatch.json files were found in the supplied input path(s).");
         }
 
-        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadFromFile).ToList();
+        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadStandaloneMergeInput).ToList();
         Dat64SchemaRegistry schema = string.IsNullOrWhiteSpace(schemaPath)
             ? Dat64SchemaRegistry.LoadDefault329()
             : Dat64SchemaRegistry.LoadFromFile(schemaPath);

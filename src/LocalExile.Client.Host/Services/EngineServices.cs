@@ -743,7 +743,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         IReadOnlySet<string>? excludedNormalizedPaths = null)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!Directory.Exists(rootDirectory))
+        if (!Directory.Exists(rootDirectory) || IsOfflineNodeOutput(rootDirectory))
         {
             return map;
         }

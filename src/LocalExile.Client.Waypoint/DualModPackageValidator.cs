@@ -333,7 +333,7 @@ public static class DualModPackageValidator
 
                 if (!actualPayloadFiles.TryAdd(virtualPath, file))
                 {
-                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY007",
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY009",
                         $"Multiple payload files resolve to '{virtualPath}'.", virtualPath));
                 }
             }

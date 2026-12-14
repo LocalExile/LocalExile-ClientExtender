@@ -36,6 +36,12 @@ public sealed class DatPatchWaypointPipelineTests
             File.Delete(marker);
             using var supported = overlays.RegisterDirectory(directory);
             Assert.Single(overlays.GetRegisteredOverlays());
+            const string asset = "Data/BaseItemTypes.datc64";
+            Assert.Equal(new byte[] { 1 }, overlays.ReadAllBytes(asset));
+
+            File.WriteAllText(marker, "Standalone output");
+            overlays.Invalidate(asset);
+            Assert.Null(overlays.ReadAllBytes(asset));
         }
         finally
         {
@@ -411,20 +417,13 @@ public sealed class DatPatchWaypointPipelineTests
                 Assert.Equal(expected, File.ReadAllBytes(path));
             }
 
-            using (FileStream tooLarge = File.OpenWrite(installedPatch))
-            {
-                tooLarge.SetLength(16 * 1024 * 1024 + 1);
-            }
+            File.WriteAllBytes(installedPatch, before[installedPatch]);
+            File.AppendAllText(installedPatch, new string(' ', 16 * 1024 * 1024));
+            Assert.Equal(betaReport.MergedCacheDigest, installer.RebuildMergedCache(localExileRoot, stock).Digest);
 
-            var unreadablePatch = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));
-            Assert.Contains("16 MiB", unreadablePatch.Message);
-            Assert.Contains("mod-alpha", unreadablePatch.Message);
-            Assert.Contains(installer.AuditPackage(pkgCollisionDir, localExileRoot, installOpts).Validation.Diagnostics, d => d.Code == "DAT034");
-            foreach (var (path, expected) in beforeBlockedUninstall.Where(entry => entry.Key != installedPatch))
-            {
-                Assert.Equal(expected, File.ReadAllBytes(path));
-            }
-
+            File.Delete(installedPatch);
+            Assert.DoesNotContain(installer.AuditPackage(pkgCollisionDir, localExileRoot, installOpts)
+                .Validation.Diagnostics, d => d.Code == "DAT034");
             File.WriteAllBytes(installedPatch, before[installedPatch]);
 
             // 3. Attempting to install mod-collision with duplicate (BaseItemTypes, alpha_orb) is blocked with CNF007!

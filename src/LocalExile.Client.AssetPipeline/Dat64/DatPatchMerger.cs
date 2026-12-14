@@ -629,12 +629,12 @@ public static class DatPatchMerger
                         foreach (int offset in fieldOffsets.Concat(opOffsets))
                         {
                             var claim = (schema.Name, targetRow, offset);
-                            if (nodeClaims.TryGetValue(claim, out string? owner) && owner != mod.ModId)
+                            if (!nodeClaims.TryAdd(claim, mod.ModId))
                             {
                                 throw new InvalidOperationException(
-                                    $"Node column conflict on {schema.Name} row {targetRow} offset {offset}: mods '{owner}' and '{mod.ModId}'.");
+                                    $"Node column conflict on {schema.Name} row {targetRow} offset {offset}: " +
+                                    $"mods '{DiagnosticValue(nodeClaims[claim])}' and '{DiagnosticValue(mod.ModId)}'. A column may be edited only once.");
                             }
-                            nodeClaims[claim] = mod.ModId;
                         }
                     }
 
@@ -929,22 +929,6 @@ public static class DatPatchMerger
         string rowMapJson = rowMap.ToJson();
 
         bool offlineNodeOutput = mergedTableBytes.Keys.Any(IsNodeTable);
-        if (offlineNodeOutput)
-        {
-            var reservedPaths = mergedTableBytes.Keys.Select(table => $"Data/{table}.datc64")
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            reservedPaths.Add("content-row-map.json");
-            reservedPaths.Add(OfflineNodeMarker);
-            foreach (string path in generatedOverlays.Keys)
-            {
-                string canonicalPath = string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries)
-                    .Where(part => part != ".").Select(part => part.TrimEnd(' ', '.')));
-                if (reservedPaths.Contains(canonicalPath))
-                {
-                    throw new InvalidOperationException($"Generated overlay '{path}' replaces a reserved merge output.");
-                }
-            }
-        }
 
         // 11. Emit the requested directory layout.
         if (!string.IsNullOrWhiteSpace(outputDirectory))
@@ -1616,7 +1600,7 @@ public static class DatPatchMerger
             catch (Exception ex) when (IsNodeTable(state.Schema.Name) && ex is FormatException or OverflowException)
             {
                 throw new InvalidOperationException(
-                    $"Column '{state.Schema.Name}.{col.Name}' has a value outside its supported format or range in mod '{modId}' ({entryContext}).", ex);
+                    $"Column '{state.Schema.Name}.{col.Name}' has a value outside its supported format or range in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(entryContext)}).", ex);
             }
         }
 
@@ -1677,7 +1661,7 @@ public static class DatPatchMerger
             catch (Exception ex) when (IsNodeTable(state.Schema.Name) && ex is FormatException or OverflowException)
             {
                 throw new InvalidOperationException(
-                    $"Column '{state.Schema.Name}.{col.Name}' has a value outside its supported format or range in mod '{modId}' ({entryContext}).", ex);
+                    $"Column '{state.Schema.Name}.{col.Name}' has a value outside its supported format or range in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(entryContext)}).", ex);
             }
         }
 
@@ -2731,15 +2715,21 @@ public static class DatPatchMerger
     {
         const int maxLength = 96;
         var result = new StringBuilder();
-        foreach (char character in value.AsSpan(0, Math.Min(value.Length, maxLength)))
+        int length = Math.Min(value.Length, maxLength);
+        if (length < value.Length && char.IsHighSurrogate(value[length - 1]))
         {
-            if (char.IsControl(character) || character is '\u2028' or '\u2029')
+            length--;
+        }
+
+        foreach (Rune character in value.AsSpan(0, length).EnumerateRunes())
+        {
+            if (Rune.IsControl(character) || character.Value is 0x2028 or 0x2029)
             {
-                result.Append("\\u").Append(((int)character).ToString("X4", CultureInfo.InvariantCulture));
+                result.Append("\\u").Append(character.Value.ToString("X4", CultureInfo.InvariantCulture));
             }
             else
             {
-                result.Append(character);
+                result.Append(character.ToString());
             }
         }
 
@@ -3106,13 +3096,20 @@ public static class DatPatchMerger
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            string normalized = explicitPath.Replace('\\', '/').Trim().TrimStart('/');
-            if (normalized.Contains("..", StringComparison.Ordinal) || normalized.Contains(':', StringComparison.Ordinal))
+            string[] segments = explicitPath.Replace('\\', '/').Trim().Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length != 3 ||
+                !segments[0].Equals("Metadata", StringComparison.OrdinalIgnoreCase) ||
+                !segments[1].Equals("StatDescriptions", StringComparison.OrdinalIgnoreCase) ||
+                !segments[2].EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+                segments[2].Contains("..", StringComparison.Ordinal) ||
+                segments[2].IndexOfAny([':', '*', '?', '"', '<', '>', '|']) >= 0 ||
+                segments[2].Any(char.IsControl))
             {
-                throw new InvalidOperationException($"Unsafe StatDescriptions outputPath '{explicitPath}' in mod '{modId}'.");
+                throw new InvalidOperationException(
+                    $"Unsafe StatDescriptions outputPath '{DiagnosticValue(explicitPath)}' in mod '{DiagnosticValue(modId)}'. Use Metadata/StatDescriptions/<file>.txt.");
             }
 
-            return normalized;
+            return $"Metadata/StatDescriptions/{segments[2]}";
         }
 
         var safeName = new StringBuilder(modId.Length);
@@ -3220,8 +3217,15 @@ public static class DatPatchMerger
         SortedDictionary<string, byte[]> generatedOverlays,
         string rowMapJson)
     {
-        if (Path.GetFileName(destination).Equals(".merged-cache", StringComparison.OrdinalIgnoreCase) ||
-            (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any()))
+        for (DirectoryInfo? directory = new(destination); directory is not null; directory = directory.Parent)
+        {
+            if (directory.Name.Equals(".merged-cache", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Use an offline output directory outside the live .merged-cache.");
+            }
+        }
+
+        if (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
         {
             throw new InvalidOperationException("Use a new or empty offline output directory outside the live .merged-cache.");
         }
@@ -3286,7 +3290,7 @@ public static class DatPatchMerger
             if (row < 0 || tableName is null || !IsKnownRow(tableName, (ulong)row, stockOnly: true))
             {
                 throw new InvalidOperationException(
-                    $"Invalid stock row index {row} for '{tableName ?? "unknown target"}' in mod '{modId}' ({context}). Use null for no reference or '$ref:Table:Key' for a mod row.");
+                    $"Invalid stock row index {row} for '{DiagnosticValue(tableName ?? "unknown target")}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}). Use null for no reference or '$ref:Table:Key' for a mod row.");
             }
         }
 
@@ -3308,7 +3312,8 @@ public static class DatPatchMerger
         {
             if (!registry.TryGetTable(tableName, out Dat64TableSchema? schema) || schema is null)
             {
-                throw new KeyNotFoundException($"Unknown stock lookup table '{DiagnosticValue(tableName)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}).");
+                throw new InvalidOperationException(
+                    $"Unknown stock lookup table '{DiagnosticValue(tableName)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}). Use a stock row index or supply the target table schema.");
             }
 
             string canonical = schema.Name;
@@ -3331,7 +3336,7 @@ public static class DatPatchMerger
             if (requireExactStride && table.RowStride != schema.RowStride)
             {
                 throw new InvalidOperationException(
-                    $"Stock table '{canonical}' has stride {table.RowStride}, expected {schema.RowStride}, in mod '{modId}' ({context}).");
+                    $"Stock table '{canonical}' has stride {table.RowStride}, expected {schema.RowStride}, in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}).");
             }
 
             if (schema.PrimaryIdColumn is { } idCol)

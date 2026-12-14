@@ -493,12 +493,16 @@ void OverlayAndChannels::index_disk_directory(
     }
 
 #if defined(_WIN32)
+    const std::wstring marker = utf8_to_wide_local(root_dir) + L"/.offline-node-dat";
+    if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
     walk_dir_win32(root_dir, std::string{}, out_files);
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path root(root_dir);
-    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) {
+    if (!fs::is_directory(root, ec) || fs::exists(root / ".offline-node-dat", ec)) {
         return;
     }
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;

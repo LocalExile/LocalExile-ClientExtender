@@ -411,11 +411,14 @@ public sealed class WaypointModInstaller
                 }
 
                 long totalUncompressed = 0;
+                var extractedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (entry, rawName) in entries)
                 {
                     string rel = singlePrefix is not null ? rawName[singlePrefix.Length..] : rawName;
                     if (!DualModPackageValidator.IsSafeRelativeVirtualPath(rel))
                         throw new InvalidDataException($"Zip contains unsafe entry path '{rawName}'.");
+                    if (!extractedPaths.Add(rel))
+                        throw new InvalidDataException($"Zip contains duplicate entry path '{rel}'.");
 
                     totalUncompressed += entry.Length;
                     if (valOpts.MaxPackageBytes > 0 && totalUncompressed > valOpts.MaxPackageBytes)
@@ -423,7 +426,7 @@ public sealed class WaypointModInstaller
 
                     string dest = Path.Combine(tempStage, Path.Combine(rel.Split('/')));
                     Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    entry.ExtractToFile(dest, overwrite: true);
+                    entry.ExtractToFile(dest, overwrite: false);
                 }
             }
 
@@ -1330,7 +1333,7 @@ public sealed class WaypointModInstaller
             string? resolved = File.Exists(exactPath) ? exactPath : File.Exists(lowerPath) ? lowerPath : null;
             if (resolved is null)
             {
-                throw new InvalidDataException($"Installed mod '{installed.Id}' is missing DAT patch '{normalized}'.");
+                continue;
             }
 
             DatPatchDocument doc;

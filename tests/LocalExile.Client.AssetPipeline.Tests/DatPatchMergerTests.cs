@@ -82,14 +82,14 @@ public sealed class DatPatchMergerTests
     }
 
     [Fact]
-    public void LoadFromFile_RejectsMalformedUtf8InsteadOfRepairingThePatch()
+    public void LoadStandaloneMergeInput_RejectsMalformedUtf8InsteadOfRepairingThePatch()
     {
         string path = Path.GetTempFileName();
         try
         {
             byte[] prefix = Encoding.UTF8.GetBytes("""{"modId":"test-""");
             File.WriteAllBytes(path, [.. prefix, 0xFF, (byte)'"', (byte)'}']);
-            Assert.Contains("malformed text encoding", Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadFromFile(path)).Message);
+            Assert.Contains("malformed text encoding", Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadStandaloneMergeInput(path)).Message);
         }
         finally
         {
@@ -117,7 +117,7 @@ public sealed class DatPatchMergerTests
     }
 
     [Fact]
-    public void LoadFromFile_RejectsOversizePatchBeforeParsing()
+    public void LoadStandaloneMergeInput_RejectsOversizePatchBeforeParsing()
     {
         string path = Path.GetTempFileName();
         try
@@ -127,7 +127,7 @@ public sealed class DatPatchMergerTests
                 file.SetLength(16 * 1024 * 1024 + 1);
             }
 
-            var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadFromFile(path));
+            var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadStandaloneMergeInput(path));
             Assert.Contains("16 MiB", error.Message);
         }
         finally
@@ -370,6 +370,22 @@ public sealed class DatPatchMergerTests
     }
 
     [Fact]
+    public void Merge_RejectsRepeatedEditsToOneNodeArray()
+    {
+        var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("PassiveSkillOverrides");
+        var source = StockWithIdentity(schema.Name, schema.RowStride, schema.Hash16Column!.Offset, 25, wide: true);
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{"PassiveSkillOverrides":{"modify":[
+              {"rowIndex":0,"arrayOps":{"StatValues":{"appendItems":[1]}}},
+              {"rowIndex":0,"arrayOps":{"StatValues":{"appendItems":[2]}}}
+            ]}}}
+            """);
+
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch]));
+        Assert.Contains("Node column conflict", error.Message);
+    }
+
+    [Fact]
     public void Merge_RejectsInvalidInheritedMasteryEffect()
     {
         var registry = Dat64SchemaRegistry.LoadDefault329();
@@ -413,6 +429,7 @@ public sealed class DatPatchMergerTests
     [InlineData("data/./passiveskilloverrides.datc64")]
     [InlineData("CONTENT-ROW-MAP.JSON")]
     [InlineData(".OFFLINE-NODE-DAT")]
+    [InlineData("Metadata/StatDescriptions/./sample.txt")]
     public void Merge_RejectsAnOverlayThatAliasesNodeOutput(string outputPath)
     {
         var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("PassiveSkillOverrides");
@@ -429,6 +446,27 @@ public sealed class DatPatchMergerTests
             """);
 
         Assert.Contains(outputPath, Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch])).Message);
+    }
+
+    [Fact]
+    public void Merge_RejectsNodeOutputUnderLiveCache()
+    {
+        var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("PassiveSkillOverrides");
+        var source = StockWithIdentity(schema.Name, schema.RowStride, schema.Hash16Column!.Offset, 25, wide: true);
+        var patch = ParseIdentityPatch(schema.Name, "test", "");
+        var root = Directory.CreateTempSubdirectory("node-cache-path-");
+        try
+        {
+            string destination = Path.Combine(root.FullName, ".MERGED-CACHE", "exports", "node");
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                DatPatchMerger.Merge(source, [patch], outputDirectory: destination));
+            Assert.Contains("outside the live .merged-cache", error.Message);
+            Assert.False(Directory.Exists(destination));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     private static InMemoryDat64Source StockWithIdentity(string name, int stride, int offset, ushort identity, bool wide)

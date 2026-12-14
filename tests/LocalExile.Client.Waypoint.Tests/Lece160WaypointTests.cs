@@ -538,7 +538,7 @@ public sealed class Lece160WaypointTests
             {
                 File.WriteAllText(alias, "{}");
                 var aliasReport = DualModPackageValidator.ValidatePackageDirectory(badPkgDir, new SemVer(1, 6, 0));
-                Assert.Contains(aliasReport.Errors, e => e.Code == "PAY007");
+                Assert.Contains(aliasReport.Errors, e => e.Code == "PAY009");
             }
 
             // Finding #7: Installing a sprite-patch mod WITHOUT stock art/uiimages1.txt MUST NOT emit a wiped-out art/uiimages1.txt or empty .merged-cache!
