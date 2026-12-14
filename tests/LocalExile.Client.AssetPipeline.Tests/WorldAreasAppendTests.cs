@@ -264,16 +264,33 @@ public sealed class WorldAreasAppendTests
     [InlineData(""" "Id": "A\tB" """)]
     [InlineData(""" "Id": "A\u0085B" """)]
     [InlineData(""" "@0": "A\nB" """)]
-    public void Merge_RejectsAmbiguousAreaIdsBeforeWritingTheRow(string fields)
+    [InlineData(""" "Id": "A\uD800B" """)]
+    public void Parse_RejectsAmbiguousAreaIdsBeforeDeployOrMerge(string fields)
     {
-        var patch = Parse($$"""
+        var error = Assert.Throws<InvalidDataException>(() => Parse($$"""
             { "schemaVersion": 1, "modId": "m", "tables": { "WorldAreas": { "append": [
               { "key": "a", "cloneFromRow": 0, "fields": { {{fields}} } }
             ] } } }
+            """));
+        Assert.Contains("WorldAreas.Id", error.Message);
+    }
+
+    [Fact]
+    public void Merge_RejectsAnUnpairedSurrogateInTheStockAreaId()
+    {
+        byte[] table = BuildStockTable(rows: 1, shareLoadingScreens: false);
+        Dat64Table parsed = Dat64Table.Parse(table);
+        int id = table.Length - parsed.VariableSection.Length + (int)parsed.ReadUInt64(0, IdOff);
+        BinaryPrimitives.WriteUInt16LittleEndian(table.AsSpan(id, 2), 0xD800);
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]> { ["WorldAreas"] = table });
+        var patch = Parse("""
+            { "schemaVersion": 1, "modId": "m", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromRow": 0, "fields": { "Id": "MapA" } }
+            ] } } }
             """);
 
-        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(BuildStock(), [patch], Schema));
-        Assert.Contains("WorldAreas.Id", error.Message);
+        var error = Assert.Throws<InvalidDataException>(() => DatPatchMerger.Merge(stock, [patch], Schema));
+        Assert.Contains("invalid UTF-16 Id", error.Message);
     }
 
     [Fact]

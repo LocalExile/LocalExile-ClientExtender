@@ -1090,12 +1090,19 @@ public static partial class DatPatchMerger
                     RecordInheritedNodeColumns(state, reservedRowIndex, templateRow, entry.Fields);
                 }
 
-                rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
                 if (isArea)
                 {
-                    copyOf = state.StockTable.ReadString(templateRow, state.Schema.PrimaryIdColumn!.Offset);
+                    try
+                    {
+                        copyOf = state.StockTable.ReadIdentityString(templateRow, state.Schema.PrimaryIdColumn!.Offset);
+                    }
+                    catch (System.Text.DecoderFallbackException ex)
+                    {
+                        throw new InvalidDataException($"WorldAreas stock row {templateRow} has an invalid UTF-16 Id.", ex);
+                    }
                     areaTemplateRow = templateRow;
                 }
+                rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
             }
             else
             {
@@ -2421,7 +2428,7 @@ public static partial class DatPatchMerger
                     col.Offset == state.Schema.PrimaryIdColumn?.Offset && !AreaRowsDigest.IsValidId(str))
                 {
                     throw new InvalidOperationException(
-                        $"WorldAreas.Id in mod '{modId}' ({entryContext}) must be nonblank and cannot contain control characters or unpaired UTF-16 surrogates.");
+                        $"WorldAreas.Id in mod '{modId}' ({entryContext}) cannot contain control characters or unpaired UTF-16 surrogates.");
                 }
                 state.Patcher.SetStringFresh(targetBuffer, byteOffset, str);
                 break;

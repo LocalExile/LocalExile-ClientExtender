@@ -166,9 +166,14 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 rowMap = ContentRowMap.LoadFromFile(rowMapPath);
                 contentRegistry?.SetRowMap(rowMap);
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+            catch (JsonException ex) when (string.Equals(ex.Path, "$.areaRowsDigest", StringComparison.OrdinalIgnoreCase))
             {
-                log?.Invoke("WARN", "content", $"Failed to parse '{rowMapPath}': {ex.Message}");
+                log?.Invoke("WARN", "content", "The merged cache's area digest is malformed (expected a string of 64 hex digits). " +
+                    $"The row map could not be loaded. {ClientHostRuntime.AreaCacheRebuildHint}");
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException)
+            {
+                log?.Invoke("WARN", "content", $"Could not load the merged cache's content-row-map.json. {ClientHostRuntime.AreaCacheRebuildHint}");
             }
         }
 

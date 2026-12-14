@@ -170,6 +170,10 @@ public sealed class Phase3ContentAndRowMap100Tests
     [InlineData("stale")]
     [InlineData("stale-no-server-digest")]
     [InlineData("malformed-local")]
+    [InlineData("short-local")]
+    [InlineData("non-ascii-local")]
+    [InlineData("non-string-local")]
+    [InlineData("blank-cache")]
     [InlineData("malformed-server")]
     public void ServerHandshake_LogsWhetherTheModAreaRowsMatch(string kind)
     {
@@ -178,6 +182,7 @@ public sealed class Phase3ContentAndRowMap100Tests
         Directory.CreateDirectory(Path.Combine(mergedCache, "Data"));
         try
         {
+            string mixedCaseDigest = "Ab" + SampleDigestB[2..];
             File.WriteAllBytes(Path.Combine(mergedCache, "Data", "WorldAreas.datc64"), [0x01, 0x00, 0x00, 0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB]);
             // "stale": written by an LECE without areaRowsDigest, yet it lists an appended area row (no StockId).
             var rowMap = new ContentRowMap
@@ -187,12 +192,14 @@ public sealed class Phase3ContentAndRowMap100Tests
                 {
                     "stale" or "stale-no-server-digest" => null,
                     "malformed-local" => "BAD\nLOG",
-                    _ => SampleDigestB,
+                    "short-local" => SampleDigestB[1..],
+                    "non-ascii-local" => "Ａ" + SampleDigestB[1..],
+                    _ => mixedCaseDigest,
                 },
                 Mods = ["mod-areas"],
                 Tables = new Dictionary<string, ContentTableMap>
                 {
-                    ["WorldAreas"] = new ContentTableMap
+                    ["worldareas"] = new ContentTableMap
                     {
                         StockRowCount = 1,
                         MergedRowCount = 2,
@@ -204,7 +211,13 @@ public sealed class Phase3ContentAndRowMap100Tests
                     },
                 },
             };
-            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), rowMap.ToJson(), new UTF8Encoding(false));
+            string json = kind switch
+            {
+                "non-string-local" => rowMap.ToJson().Replace($"\"{mixedCaseDigest}\"", "123", StringComparison.Ordinal),
+                "blank-cache" => " \n",
+                _ => rowMap.ToJson(),
+            };
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), json, new UTF8Encoding(false));
 
             var logs = new List<(string Level, string Message)>();
             using var bridge = new SimulatedNativeBridge();
@@ -225,7 +238,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             {
                 ExpectedAreaRowsDigest = kind switch
                 {
-                    "match" => SampleDigestB,
+                    "match" => mixedCaseDigest.ToLowerInvariant(),
                     "stale-no-server-digest" => null,
                     "malformed-server" => "BAD\nLOG",
                     _ => SampleDigestA,
@@ -236,8 +249,9 @@ public sealed class Phase3ContentAndRowMap100Tests
             ModEnvelope env = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, serverHs);
             bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
 
-            bool missing = kind is "stale" or "stale-no-server-digest" or "malformed-local";
-            Assert.Equal(missing ? null : SampleDigestB, sent);
+            bool missing = kind is "stale" or "stale-no-server-digest" or "malformed-local" or
+                "short-local" or "non-ascii-local" or "non-string-local" or "blank-cache";
+            Assert.Equal(missing ? null : mixedCaseDigest, sent);
             Assert.DoesNotContain(logs, l => l.Message.Contains("BAD\nLOG", StringComparison.Ordinal));
             if (missing)
             {
@@ -245,6 +259,9 @@ public sealed class Phase3ContentAndRowMap100Tests
                 Assert.Equal("WARN", warning.Level);
                 Assert.Contains("full patch set", warning.Message);
                 Assert.Contains("nativemods merge", warning.Message);
+                runtime.MountMergedCache(mergedCache);
+                Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+                Assert.Equal(2, logs.Count(l => l.Message.Contains("Rebuild the cache", StringComparison.Ordinal)));
             }
 
             if (kind is "stale-no-server-digest" or "malformed-server")

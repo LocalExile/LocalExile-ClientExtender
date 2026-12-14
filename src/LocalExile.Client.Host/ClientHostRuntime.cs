@@ -146,7 +146,8 @@ public sealed class ClientHostRuntime : IDisposable
     private long _disconnectedSinceTimestamp;
     private ulong _lastObservedConnectionToken;
     private ulong _handshakeConnectionToken;
-    private int _warnedAreaCache;
+    private ContentRowMap? _warnedAreaCache;
+    private string? _sentAreaRowsDigest;
     private bool _isLiveConnected;
 
     internal bool IsDisposed => Volatile.Read(ref _disposed);
@@ -681,6 +682,7 @@ public sealed class ClientHostRuntime : IDisposable
     public MergedCacheMountResult MountMergedCache(string mergedCacheDirectory, int priority = 500)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mergedCacheDirectory);
+        Content.SetRowMap(null);
         Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
 
         MergedCacheMountResult result = FileOverlayService.MountMergedCache(mergedCacheDirectory, priority: priority, log: Log);
@@ -791,7 +793,7 @@ public sealed class ClientHostRuntime : IDisposable
             ],
             ContentRowMapDigest: rowMap?.Digest)
         {
-            AreaRowsDigest = GetLocalAreaRowsDigest(rowMap),
+            AreaRowsDigest = _sentAreaRowsDigest = GetLocalAreaRowsDigest(rowMap),
             GameplayContentDigest = rowMap?.GameplayDigest,
             CosmeticContentDigest = rowMap?.CosmeticDigest,
         };
@@ -1066,8 +1068,7 @@ public sealed class ClientHostRuntime : IDisposable
         }
         if (handshake.ExpectedAreaRowsDigest is { } expectedAreas && IsSha256Hex(expectedAreas))
         {
-            string? digest = Content.RowMap?.AreaRowsDigest;
-            string? mine = digest is not null && IsSha256Hex(digest) ? digest : null;
+            string? mine = _sentAreaRowsDigest;
             bool same = string.Equals(mine, expectedAreas, StringComparison.OrdinalIgnoreCase);
             Log(same ? "INFO" : "WARN", "host", same
                 ? $"Mod area rows match the server's ({expectedAreas})."
@@ -1078,6 +1079,10 @@ public sealed class ClientHostRuntime : IDisposable
 
     private static bool IsSha256Hex(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigit);
 
+    internal const string AreaCacheRebuildHint =
+        "Rebuild the cache with the full patch set: reinstall an installed mod with stock data for a deployment-managed cache, " +
+        "or run `nativemods merge` with every original patch for a standalone cache. See the content and assets guide for commands.";
+
     private string? GetLocalAreaRowsDigest(ContentRowMap? rowMap)
     {
         string? digest = rowMap?.AreaRowsDigest;
@@ -1087,16 +1092,17 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         // Older caches list appended area rows without a digest. A malformed cache must not stop the handshake.
-        bool hasAppendedAreas = rowMap?.Tables?.TryGetValue("WorldAreas", out var areas) == true
-            && areas?.Entries?.Values.Any(e => e is not null && e.StockId is null) == true;
-        if ((digest is not null || hasAppendedAreas) && Interlocked.Exchange(ref _warnedAreaCache, 1) == 0)
+        bool hasAppendedAreas = digest is null && rowMap?.Tables?.Any(table =>
+            table.Key.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase) && table.Value is { } areas &&
+            (areas.MergedRowCount > areas.StockRowCount ||
+                areas.Entries?.Values.Any(e => e is not null && e.StockId is null) == true)) == true;
+        if ((digest is not null || hasAppendedAreas) &&
+            !ReferenceEquals(Interlocked.Exchange(ref _warnedAreaCache, rowMap), rowMap))
         {
             string problem = digest is null
                 ? "The merged cache lists appended WorldAreas rows but has no area digest."
                 : "The merged cache's area digest is malformed (expected 64 hex digits).";
-            Log("WARN", "host", $"{problem} No area digest will be sent. Rebuild the cache with the full patch set: " +
-                "reinstall an installed mod with stock data for a deployment-managed cache, or run `nativemods merge` " +
-                "with every original patch for a standalone cache. See the content and assets guide for commands.");
+            Log("WARN", "host", $"{problem} No area digest will be sent. {AreaCacheRebuildHint}");
         }
 
         return null;

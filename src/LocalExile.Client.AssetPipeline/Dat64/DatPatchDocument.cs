@@ -297,6 +297,44 @@ public sealed record DatPatchDocument
             {
                 throw new InvalidDataException($"Table '{table}' is read-only and cannot be modified.");
             }
+            if (patch is null || !table.Trim().Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("WorldAreas");
+            foreach (var fields in (patch.Append ?? []).Select(row => row?.Fields)
+                         .Concat((patch.Modify ?? []).Select(row => row?.Fields)))
+            {
+                if (fields is null)
+                {
+                    continue;
+                }
+
+                foreach (var (field, value) in fields)
+                {
+                    if (value.ValueKind != JsonValueKind.String ||
+                        !schema.TryResolveColumn(field, out var column) ||
+                        column?.Offset != schema.PrimaryIdColumn!.Offset)
+                    {
+                        continue;
+                    }
+
+                    string? id;
+                    try
+                    {
+                        id = value.GetString();
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        throw new InvalidDataException("A WorldAreas.Id contains invalid UTF-16.", ex);
+                    }
+                    if (!AreaRowsDigest.IsValidId(id))
+                    {
+                        throw new InvalidDataException("A WorldAreas.Id cannot contain control characters or unpaired UTF-16 surrogates.");
+                    }
+                }
+            }
         }
 
         static bool ValidArrayOps(IReadOnlyDictionary<string, DatArrayOperation>? arrayOps, string table) =>
