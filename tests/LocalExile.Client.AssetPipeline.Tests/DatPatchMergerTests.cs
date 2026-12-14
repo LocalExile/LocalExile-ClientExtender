@@ -13,9 +13,9 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 36 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies) must be present in the bundled schema with zero compiled enum caps.
-        Assert.Equal(36, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        // All 37 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect) must be present in the bundled schema with zero compiled enum caps.
+        Assert.Equal(37, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
             Assert.True(schema.TryGetTable(tableName, out Dat64TableSchema? tbl), $"Missing schema for appendable table '{tableName}'.");
@@ -29,6 +29,7 @@ public sealed class DatPatchMergerTests
         Assert.Equal(33, schema.GetRequiredTable("SoundEffects").RowStride);
         Assert.Equal(83, schema.GetRequiredTable("UniqueStashLayout").RowStride);
         Assert.Equal(131, schema.GetRequiredTable("ItemVisualEffect").RowStride);
+        Assert.Equal(281, schema.GetRequiredTable("ItemisedVisualEffect").RowStride);
         Assert.Equal(18, schema.GetRequiredTable("DivinationCardStashTabLayout").RowStride);
         Assert.Equal(112, schema.GetRequiredTable("HarvestCraftOptions").RowStride);
         Assert.Equal(53, schema.GetRequiredTable("UniqueStashTypes").RowStride);
@@ -844,6 +845,244 @@ public sealed class DatPatchMergerTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void Merge_AppendsFullCosmeticChainWithItemisedVisualEffect_AndResolvesCloneFromIdByMtxTypesId()
+    {
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MtxTypes"] = BuildStockMtxTypes(),
+            ["MtxTypeGameSpecific"] = BuildStockMtxTypeGameSpecific(),
+            ["ItemVisualIdentity"] = BuildStockItemVisualIdentity(),
+            ["ItemisedVisualEffect"] = BuildStockItemisedVisualEffect(),
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "bodyauras-test",
+          "tables": {
+            "MtxTypes": {
+              "append": [
+                {
+                  "key": "aura_mtx",
+                  "cloneFromId": "Metadata/Items/Pets/Kiwi1",
+                  "fields": {
+                    "Id": "Metadata/Items/MicrotransactionCharacterEffects/CustomBodyAura",
+                    "Name": "Custom Body Aura",
+                    "@137": "CustomBodyAura"
+                  }
+                }
+              ]
+            },
+            "MtxTypeGameSpecific": {
+              "append": [
+                {
+                  "key": "aura_gs",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Type": "$ref:MtxTypes:aura_mtx",
+                    "Category": 16
+                  }
+                }
+              ]
+            },
+            "ItemVisualIdentity": {
+              "append": [
+                {
+                  "key": "aura_ivi",
+                  "cloneFromId": "CurrencyRemoveMod",
+                  "fields": {
+                    "Id": "CustomBodyAuraIdentity",
+                    "EPKFile": "Metadata/Effects/Mods/custom/aura.epk"
+                  }
+                }
+              ]
+            },
+            "ItemisedVisualEffect": {
+              "append": [
+                {
+                  "key": "aura_ive",
+                  "cloneFromId": "Metadata/Items/Pets/Kiwi1",
+                  "fields": {
+                    "Mtx": "$ref:MtxTypeGameSpecific:aura_gs",
+                    "VisualIdentity": "$ref:ItemVisualIdentity:aura_ivi",
+                    "ItemClasses": []
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch]);
+
+        Dat64Table mtxTable = Dat64Table.Parse(result.MergedTables["MtxTypes"]);
+        Dat64Table gsTable = Dat64Table.Parse(result.MergedTables["MtxTypeGameSpecific"]);
+        Dat64Table iviTable = Dat64Table.Parse(result.MergedTables["ItemVisualIdentity"]);
+        Dat64Table iveTable = Dat64Table.Parse(result.MergedTables["ItemisedVisualEffect"]);
+
+        Assert.Equal(2, mtxTable.RowCount);
+        Assert.Equal(2, gsTable.RowCount);
+        Assert.Equal(2, iviTable.RowCount);
+        Assert.Equal(2, iveTable.RowCount);
+
+        uint expectedHash = PoeHashing.Hash32("Metadata/Items/MicrotransactionCharacterEffects/CustomBodyAura");
+        Assert.Equal(expectedHash, BinaryPrimitives.ReadUInt32LittleEndian(mtxTable.FixedRows.Span.Slice(MaxwellDatPatcher.MtxTypesRowStride + 8, 4)));
+        Assert.Equal(expectedHash, BinaryPrimitives.ReadUInt32LittleEndian(gsTable.FixedRows.Span.Slice(MaxwellDatPatcher.MtxTypeGameSpecificRowStride + 16, 4)));
+
+        Assert.Equal(1UL, iveTable.ReadForeignRow(1, 0));   // Mtx -> appended MtxTypeGameSpecific[1]
+        Assert.Equal(1UL, iveTable.ReadForeignRow(1, 32));  // VisualIdentity -> appended ItemVisualIdentity[1]
+        Assert.Equal(0UL, iveTable.ReadUInt64(1, 64));      // ItemClasses overridden to []
+        Assert.Equal(12UL, iveTable.ReadForeignRow(1, 228)); // EffectSlotType preserved from clone
+
+        Assert.Equal(1, result.RowMap.Tables["ItemisedVisualEffect"].Entries["aura_ive"].RowIndex);
+    }
+
+    [Fact]
+    public void Merge_ItemisedVisualEffect_RejectsDuplicateMtxForeignKeyOnClone()
+    {
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MtxTypes"] = BuildStockMtxTypes(),
+            ["MtxTypeGameSpecific"] = BuildStockMtxTypeGameSpecific(),
+            ["ItemisedVisualEffect"] = BuildStockItemisedVisualEffect(),
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "dup-ive-mtx",
+          "tables": {
+            "ItemisedVisualEffect": {
+              "append": [
+                {
+                  "key": "dup_ive",
+                  "cloneFromId": "Metadata/Items/Pets/Kiwi1"
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [patch]));
+        Assert.Contains("ItemisedVisualEffect.Mtx", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Merge_MtxTypeGameSpecific_InheritsHash32FromUntouchedStockMtxTypes()
+    {
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        byte[] stockGsRow = new byte[MaxwellDatPatcher.MtxTypeGameSpecificRowStride];
+        Dat64TablePatcher.WriteForeignRow(stockGsRow, 0, null);
+        byte[] stockGs = new Dat64Table(1, MaxwellDatPatcher.MtxTypeGameSpecificRowStride, stockGsRow, varMs.ToArray()).Serialize();
+
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MtxTypes"] = BuildStockMtxTypes(),
+            ["MtxTypeGameSpecific"] = stockGs,
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "stock-mtx-hash-test",
+          "tables": {
+            "MtxTypeGameSpecific": {
+              "append": [
+                {
+                  "key": "kiwi_gs",
+                  "fields": {
+                    "Type": "$lookup:MtxTypes:Metadata/Items/Pets/Kiwi1",
+                    "Category": 16
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch]);
+        Dat64Table gsTable = Dat64Table.Parse(result.MergedTables["MtxTypeGameSpecific"]);
+
+        uint expectedHash = PoeHashing.Hash32("Metadata/Items/Pets/Kiwi1");
+        Assert.Equal(expectedHash, gsTable.ReadUInt32(1, 16));
+        Assert.Equal(expectedHash, result.RowMap.Tables["MtxTypeGameSpecific"].Entries["kiwi_gs"].Hash32);
+    }
+
+    [Fact]
+    public void Merge_ItemisedVisualEffect_SupportsStockLookupByMtxTypesId_AndDeepCopiesArrays()
+    {
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MtxTypes"] = BuildStockMtxTypes(),
+            ["MtxTypeGameSpecific"] = BuildStockMtxTypeGameSpecific(),
+            ["ItemisedVisualEffect"] = BuildStockItemisedVisualEffect(),
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "ive-lookup-test",
+          "tables": {
+            "ItemisedVisualEffect": {
+              "append": [
+                {
+                  "key": "cloned_ive",
+                  "cloneFromId": "Metadata/Items/Pets/Kiwi1",
+                  "fields": {
+                    "Mtx": 42,
+                    "__col22": "$lookup:ItemisedVisualEffect:Metadata/Items/Pets/Kiwi1"
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch]);
+        Dat64Table iveTable = Dat64Table.Parse(result.MergedTables["ItemisedVisualEffect"]);
+
+        Assert.Equal(2, iveTable.RowCount);
+        Assert.Equal(42UL, iveTable.ReadForeignRow(1, 0));
+        Assert.Equal(0, iveTable.ReadInt32(1, 277)); // $lookup:ItemisedVisualEffect:Metadata/Items/Pets/Kiwi1 -> row 0
+        Assert.Equal([55UL], iveTable.ReadForeignRowArray(1, 64));
+        Assert.NotEqual(iveTable.ReadUInt64(0, 64 + 8), iveTable.ReadUInt64(1, 64 + 8)); // ItemClasses deep-copied
+    }
+
+    private static byte[] BuildStockMtxTypeGameSpecific()
+    {
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        ulong ddsOff = AppendStr(varMs, "Art/2DItems/Effects/Kiwi.dds");
+
+        byte[] row = new byte[MaxwellDatPatcher.MtxTypeGameSpecificRowStride];
+        Dat64TablePatcher.WriteForeignRow(row, 0, 0UL);
+        Dat64TablePatcher.WriteUInt32(row, 16, PoeHashing.Hash32("Metadata/Items/Pets/Kiwi1"));
+        BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(20, 8), ddsOff);
+        Dat64TablePatcher.WriteInt32(row, 28, 16);
+        return new Dat64Table(1, MaxwellDatPatcher.MtxTypeGameSpecificRowStride, row, varMs.ToArray()).Serialize();
+    }
+
+    private static byte[] BuildStockItemisedVisualEffect()
+    {
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        ulong itemClassesOff = AppendForeignRowArray(varMs, [55UL]);
+
+        byte[] row = new byte[281];
+        Dat64TablePatcher.WriteForeignRow(row, 0, 0UL);
+        Dat64TablePatcher.WriteForeignRow(row, 16, Dat64Table.NullForeignRow);
+        Dat64TablePatcher.WriteForeignRow(row, 32, 0UL);
+        Dat64TablePatcher.WriteArrayHeader(row, 64, 1UL, itemClassesOff);
+        Dat64TablePatcher.WriteForeignRow(row, 228, 12UL);
+        return new Dat64Table(1, 281, row, varMs.ToArray()).Serialize();
     }
 
     private static InMemoryDat64Source BuildSyntheticStockSource()

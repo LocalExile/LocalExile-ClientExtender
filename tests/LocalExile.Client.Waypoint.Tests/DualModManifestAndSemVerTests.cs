@@ -215,6 +215,8 @@ public sealed class DualModManifestAndSemVerTests
     [InlineData("words")]
     [InlineData("currencyitems")]
     [InlineData("itemvisualidentity")]
+    [InlineData("ItemisedVisualEffect")]
+    [InlineData("itemisedvisualeffect")]
     public void ValidateManifest_AcceptsAllVerifiedAppendableRegistryTablesWithoutNc018(string tableName)
     {
         var manifest = new DualModManifest
@@ -278,10 +280,12 @@ public sealed class DualModManifestAndSemVerTests
             "AtlasNode",
             // Voice lines for mods (live-verified on 3.29.3d):
             "NPCTextAudio",
-            "Topologies"
+            "Topologies",
+            // Cosmetic visual/slot links (live-verified 281 B on 3.29.3d):
+            "ItemisedVisualEffect"
         ];
 
-        Assert.Equal(36, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(37, DualModPackageValidator.AppendableRegistryTables.Count);
         foreach (string table in expected)
         {
             Assert.Contains(table, DualModPackageValidator.AppendableRegistryTables, StringComparer.OrdinalIgnoreCase);
