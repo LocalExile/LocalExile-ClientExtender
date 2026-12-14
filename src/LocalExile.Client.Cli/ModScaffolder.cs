@@ -40,7 +40,7 @@ public static class ModScaffolder
     public const string OverlaySdkVersionRange = ">=1.5.0 <2.0.0";
 
     /// <summary>Fallback NuGet package version emitted in conditional <c>.csproj</c> templates.</summary>
-    public const string DefaultSdkPackageVersion = "1.7.1";
+    public const string DefaultSdkPackageVersion = "1.7.2";
 
     public static ScaffoldResult Scaffold(
         ModTemplateKind template,

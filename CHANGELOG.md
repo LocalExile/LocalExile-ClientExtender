@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-14
+
+### Fixed
+- **Startup `FileSystem` overlay hook race condition causing item-drop `0xC0000005` crashes (PR #78):**
+  - Run the `<1 ms` in-memory 3.29 signature + PE timestamp/RVA build check before computing the ~80 MB `Game.patched.exe` disk SHA-256 (falling back to disk SHA-256 only when signature detection returns `NM_BUILD_UNKNOWN`), and defer the informational disk SHA-256 read until after hooks and `StateStack::PassA` are armed.
+  - Split `LiveEngineHooks::install_filesystem_hooks(...)` out of `install_live_hooks(...)` and arm all 5 `FileSystem` detours immediately under a `StartupOverlayGuard` readiness barrier (`wait_for_startup_overlays()`), ensuring early `Data/BaseItemTypes.datc64` / `CurrencyItems.datc64` / `ItemVisualIdentity.datc64` reads never bypass startup overlays and crash at `Entity::GetObjectType` (`RVA 0x1297CA`, `rcx=0x8`) when custom-hashed items drop.
+  - Added `OverlayAndChannels::register_file_overlay_dirs(...)` to batch all startup overlay directories (`Client/Mods/*/{files,client}`, `.merged-cache`, `LECE_OVERLAY_DIR`/`NATIVEMODS_OVERLAY_DIR`) into a single immutable `OverlayIndex` rebuild with single-pass UTF-16LE `served_size` precomputation over winning entries only.
+  - Hardened readiness barrier lifecycle (`~LiveEngineHooks()` releases an active registration barrier without interfering with unrelated instances), guarded deferred `s.exe_sha256` updates against clobbering manual `nm_initialize_for_build` calls, and preserved `sha256=` logging for unrecognized host executables.
+
 ## [1.7.1] - 2026-12-13
 
 ### Added

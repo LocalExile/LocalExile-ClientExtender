@@ -26,8 +26,8 @@ public sealed class Phase3ContentAndRowMap100Tests
     [Fact]
     public void Sdk100Freeze_PreservesProtocol1Abi040AndBackwardCompatRanges()
     {
-        Assert.Equal("1.7.1", SdkVersion.Current);
-        Assert.Equal(new Version(1, 7, 1), SdkVersion.Parsed);
+        Assert.Equal("1.7.2", SdkVersion.Current);
+        Assert.Equal(new Version(1, 7, 2), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
         Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
 
@@ -202,8 +202,8 @@ public sealed class Phase3ContentAndRowMap100Tests
             });
 
             var serverHs = new ServerHandshake(
-                ServerVersion: "1.7.1",
-                BridgeVersion: "1.7.1",
+                ServerVersion: "1.7.2",
+                BridgeVersion: "1.7.2",
                 ProtocolVersion: 1,
                 HostRulesetId: IRulesetRegistry.DefaultHostChannelRulesetId,
                 PreferredTransport: NetTransportKind.HostRuleset,
