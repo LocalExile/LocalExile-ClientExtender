@@ -534,6 +534,9 @@ static nm_status_t initialize_for_build(
     }
     actions::TeardownGuard teardown;
 
+#if defined(_WIN32)
+    if (build_id != NM_BUILD_SYNTHETIC) LiveAudioManager::prepare_game_studio_capture();
+#endif
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 

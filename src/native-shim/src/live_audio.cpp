@@ -173,6 +173,7 @@ void*               g_studio_forward = nullptr;
 void**              g_studio_update_slot = nullptr;
 void*               g_studio_export = nullptr;
 bool                g_studio_follow_enabled = false;
+bool                g_studio_shim_pinned = false;
 uint64_t            g_studio_updates = 0;
 uint64_t            g_checked_studio_updates = 0;
 uint64_t            g_studio_samples = 0;
@@ -276,7 +277,7 @@ bool rewrap_studio_slot_locked(void* current) {
         return false; // Another hook may already call the wrapper. Never make it the forward target.
     }
     void* const wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
-    if (!g_studio_forward && !pin_module_at(wrapper)) return false;
+    if (!g_studio_shim_pinned) return false;
     if (!exchange_import_slot(g_studio_update_slot, current, wrapper)) return false;
     g_studio_forward = current;
     return true;
@@ -335,21 +336,32 @@ void LiveAudioManager::configure(
     overlay_ = overlay;
 }
 
+void LiveAudioManager::prepare_game_studio_capture() noexcept {
+#if defined(_WIN32)
+    if (pin_module_at(reinterpret_cast<void*>(&studio_update_wrapper))) {
+        std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+        g_studio_shim_pinned = true;
+    }
+    refresh_studio_api();
+#endif
+}
+
 bool LiveAudioManager::capture_game_studio_system(void* exe_module) noexcept {
 #if defined(_WIN32)
     if (!exe_module) return false;
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
     const auto base = reinterpret_cast<uintptr_t>(exe_module);
     MEMORY_BASIC_INFORMATION mbi{};
-    if (!VirtualQuery(exe_module, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
-        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    if (!VirtualQuery(exe_module, &mbi, sizeof(mbi))) return false;
     const auto allocation = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
-    const size_t mapped = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize - base;
-    if (mapped < sizeof(IMAGE_DOS_HEADER)) return false;
+    if (base % alignof(IMAGE_DOS_HEADER) != 0 ||
+        !readable_image_span(allocation, base, sizeof(IMAGE_DOS_HEADER))) return false;
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
-    if (static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > mapped) return false;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<size_t>(dos->e_lfanew));
+    const auto nt_address = base + static_cast<uint32_t>(dos->e_lfanew);
+    if (nt_address < base || nt_address % alignof(IMAGE_NT_HEADERS64) != 0 ||
+        !readable_image_span(allocation, nt_address, sizeof(IMAGE_NT_HEADERS64))) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(nt_address);
     if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
     if (nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
         nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT) return false;
@@ -409,6 +421,10 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module) noexcept {
     (void)exe_module;
     return false;
 #endif
+}
+
+bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t, uintptr_t) noexcept {
+    return capture_game_studio_system(exe_module);
 }
 
 void LiveAudioManager::stop_game_studio_capture() noexcept {

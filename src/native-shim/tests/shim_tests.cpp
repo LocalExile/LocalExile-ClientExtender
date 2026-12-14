@@ -9651,6 +9651,12 @@ int test_audio_follows_game_volume() {
     *other_slot = bound;
     LiveAudioManager::reset_game_studio_capture_for_tests();
     LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume, bound);
+    LiveAudioManager::prepare_game_studio_capture();
+
+    const LONG nt_offset = dos->e_lfanew;
+    dos->e_lfanew = nt_offset + 1;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    dos->e_lfanew = nt_offset;
 
     // Tables that leave the image are not read.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 0x1000};
