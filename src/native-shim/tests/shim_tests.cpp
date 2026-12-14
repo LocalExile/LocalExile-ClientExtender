@@ -9515,6 +9515,7 @@ void** g_thunk_slot = nullptr;
 #if defined(_WIN32)
 HANDLE g_sfx_entered = nullptr;
 HANDLE g_sfx_resume = nullptr;
+nm_status_t g_host_info_status = NM_OK;
 int g_master_reads = 0;
 #endif
 
@@ -9541,6 +9542,8 @@ int32_t NM_CALL fake_vca_get_volume(void* vca, float* out_volume, float* out_fin
     if (g_sfx_entered) {
         SetEvent(g_sfx_entered);
         WaitForSingleObject(g_sfx_resume, 5000);
+        nm_host_info_t info{};
+        g_host_info_status = nm_get_host_info(&info);
     }
 #endif
     *out_volume = g_volume;
@@ -9696,11 +9699,28 @@ int test_audio_follows_game_volume() {
     CHECK(slots[2] == nullptr);
     slots[2] = bound;
 
-    // Slot already bound to the export (outside the image): wrapped, and the wrapper forwards to it.
+    d[2].DllNameRVA = 0x500;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    CHECK(slots[2] == bound && *other_slot == bound);
+    d[2].DllNameRVA = 0x540;
+
     CHECK(!LiveAudioManager::capture_game_studio_system(nullptr));
-    slots[2] = reinterpret_cast<void*>(&t::fake_other_hook);
+    // A hook installed before first publication can safely be the pinned forward target.
+    void* const prior_hook = reinterpret_cast<void*>(&t::fake_other_hook);
+    t::g_chained_next = bound;
+    slots[2] = prior_hook;
+    LiveAudioManager::prepare_game_studio_capture(img);
     CHECK(LiveAudioManager::capture_game_studio_system(img));
-    CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_other_hook));
+    CHECK(slots[2] != prior_hook && slots[2] != bound);
+    int game_studio = 0;
+    auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
+    CHECK(update(&game_studio) == 0 && t::g_chained_calls == 1 && t::g_update_self == &game_studio);
+    CHECK(std::isfinite(LiveAudioManager::game_sfx_volume()));
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(slots[2] == prior_hook);
+    t::g_chained_calls = 0;
+
+    // A slot already bound to the export also works.
     slots[2] = bound;
     CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(slots[0] == &a && slots[1] == &b);
@@ -9712,8 +9732,6 @@ int test_audio_follows_game_volume() {
     CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
 
     // The game calls through the slot: the wrapper forwards, then reads the volume on the game's thread.
-    auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
-    int game_studio = 0;
     t::g_volume = 0.07f;
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_update_self == &game_studio);
@@ -9748,21 +9766,15 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
     t::g_volume = 0.5f;
 
-    // Missing SoundEffect remains bounded, without preventing a mute through Master.
+    // A recovered SoundEffect slider can mute on the first update that can read it.
     t::g_volume_rc = 30;
-    t::g_master = 0.0f;
-    const int lookups_before_failure = t::g_lookups;
-    for (int i = 0; i < 123; ++i) {
-        CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
     }
-    CHECK(t::g_lookups - lookups_before_failure <= 10); // five attempts, up to two lookups each
     t::g_volume_rc = 0;
-    t::g_master = 0.5f;
-    for (int i = 0; i < 60; ++i) {
-        CHECK(update(&game_studio) == 0);
-    }
-    CHECK(LiveAudioManager::game_sfx_volume() == 0.25f);
-    t::g_master = 1.0f;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_volume = 0.5f;
 
     // Both delayed binding and displacement recover without a PassA tick.
     auto wait_for_slot = [&](void* expected) {
@@ -9815,20 +9827,22 @@ int test_audio_follows_game_volume() {
     int32_t update_result = -1;
     std::thread in_flight([&] { update_result = reinterpret_cast<int32_t(NM_CALL*)(void*)>(wrapper)(&game_studio); });
     const bool sampling = WaitForSingleObject(t::g_sfx_entered, 5000) == WAIT_OBJECT_0;
-    std::atomic<bool> stopped{false};
+    HANDLE stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    nm_status_t shutdown_status = NM_ERR_NOT_INITIALIZED;
     std::thread stop([&] {
-        LiveAudioManager::stop_game_studio_capture();
-        stopped.store(true);
+        shutdown_status = nm_shutdown();
+        SetEvent(stopped);
     });
-    const bool restored = wait_for_slot(bound);
-    const bool drained_too_soon = stopped.load();
+    const bool stopped_before_getter = WaitForSingleObject(stopped, 3000) == WAIT_OBJECT_0;
     SetEvent(t::g_sfx_resume);
     in_flight.join();
     stop.join();
+    CloseHandle(stopped);
     CloseHandle(t::g_sfx_entered);
     CloseHandle(t::g_sfx_resume);
     t::g_sfx_entered = t::g_sfx_resume = nullptr;
-    CHECK(sampling && restored && !drained_too_soon);
+    CHECK(sampling && stopped_before_getter && shutdown_status == NM_OK);
+    CHECK(t::g_host_info_status == NM_ERR_NOT_INITIALIZED);
     CHECK(update_result == 0 && t::g_master_reads == master_reads);
     CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
     CHECK(slots[2] == bound);

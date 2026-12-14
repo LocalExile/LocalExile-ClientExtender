@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
-- **Mod sound volume capture:** The shim repairs a displaced game FMOD update hook when the import still points to a known target, and checks for fresh slider samples. A failed slider read keeps the last gain, except that a readable mute takes effect immediately. Shutdown stops sampling and attempts to restore the import if the shim still owns it.
+- **Mod sound volume capture:** The shim checks for fresh Master and SoundEffect samples and can recover a displaced FMOD update hook when its writable import returns to a known target. An unreadable slider keeps the last gain unless the other slider is muted. The next mod-audio tick or playback request applies sampled gain; if capture is pending and no sample is available, new sounds use their default gain. Shutdown discards stale samples and attempts to restore the import if the shim still owns it.
 
 ## [1.8.1] - 2026-12-17
 

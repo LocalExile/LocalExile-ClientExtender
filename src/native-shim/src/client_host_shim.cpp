@@ -548,6 +548,7 @@ static nm_status_t initialize_for_build(
     // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
     if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    LiveAudioManager::stop_game_studio_capture();
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -567,7 +568,6 @@ static nm_status_t initialize_for_build(
     g_auto_clr_triggered.store(false, std::memory_order_release);
 #endif
     s.frame_queue.clear();
-    LiveAudioManager::stop_game_studio_capture();
     s.audio.reset();
     s.channels.clear();
     s.allocator.reset();
@@ -660,6 +660,7 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
     if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    LiveAudioManager::stop_game_studio_capture();
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -677,7 +678,6 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     g_frame_trampoline.reset();
 #endif
     s.frame_queue.clear();
-    LiveAudioManager::stop_game_studio_capture();
     s.audio.reset();
     s.channels.clear();
     s.allocator.reset();
@@ -2867,7 +2867,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     // Install register-preserving prologue hook at frame.state_stack_pass_a
     // after confirming both pass_a and pass_a_hook match.
     const EmbeddedSymbol* active_pass_a_sym = find_symbol(detected_build, "frame.state_stack_pass_a");
-    bool frame_verifier_armed = false;
+    bool audio_tick_armed = false;
     if (pass_a_ok && pass_a_hook_ok && active_pass_a_sym && active_pass_a_sym->rva != 0) {
         auto& s = state();
         auto stage = s.startup.enter(s.init_mutex, startup_epoch);
@@ -2889,7 +2889,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                 s.frame_hook_handle = handle;
                 s.frame_stub_page = stub;
                 s.flags |= NM_HOST_FLAG_FRAME_HOOK_ARMED;
-                frame_verifier_armed = true;
+                audio_tick_armed = true;
                 logger_logf("INFO", "Frame hook armed at 0x%llX (RVA 0x%llX; stub=%p tramp=%p handle=%llu)",
                             static_cast<unsigned long long>(pass_a_addr),
                             static_cast<unsigned long long>(active_pass_a_sym->rva),
@@ -2905,7 +2905,8 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         }
     }
 
-    if (!frame_verifier_armed) {
+    if (!audio_tick_armed) {
+        logger_logf("WARN", "[AUDIO] No frame hook; playing mod sounds won't track slider changes until the next playback request");
     }
 
     // Compute disk SHA-256 off the startup critical path after all hooks are armed.
@@ -2956,15 +2957,13 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         // Never run CoreCLR, SHA-256 I/O, or hook installation under the Windows loader lock!
         HANDLE th = CreateThread(nullptr, 0, DeferredInitThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
-    } else if (reason == DLL_PROCESS_DETACH) {
-        logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=%d, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
-                    reserved != nullptr ? 1 : 0,
+    } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
+        // During process exit Windows may have terminated a worker holding the logger mutex.
+        logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=0, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
                     static_cast<unsigned long long>(g_live_frame_count.load(std::memory_order_relaxed)),
                     static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
                     state().clr.is_booted() ? 1 : 0);
-        if (reserved == nullptr) {
-            nm_shutdown();
-        }
+        nm_shutdown();
         logger_close();
     }
     return TRUE;

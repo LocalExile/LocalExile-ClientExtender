@@ -88,7 +88,6 @@ public:
     // the game's own thread, reads the game's sound-effect volume, so mod sounds can follow the game's volume
     // sliders. True when the import was registered for capture; capture may still be pending delay-load resolution.
     static bool  capture_game_studio_system(void* exe_module) noexcept;
-    static bool  capture_game_studio_system(void* exe_module, uintptr_t loader_begin, uintptr_t loader_end) noexcept;
     static bool  start_game_studio_capture_monitor() noexcept;
     static void stop_game_studio_capture() noexcept;
     static void* game_studio_system() noexcept;
