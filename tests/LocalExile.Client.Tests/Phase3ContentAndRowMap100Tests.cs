@@ -430,6 +430,62 @@ public sealed class Phase3ContentAndRowMap100Tests
     }
 
     [Fact]
+    public void MountLog_DoesNotEchoAMalformedCacheDigest()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"nativemods-bad-digest-{Guid.NewGuid():N}");
+        string mergedCache = Path.Combine(tempRoot, "Client", "Mods", ".merged-cache");
+        Directory.CreateDirectory(mergedCache);
+        try
+        {
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName),
+                new ContentRowMap { Digest = "BAD\nLOG", Mods = ["mod-areas"] }.ToJson(), new UTF8Encoding(false));
+            var logs = new List<string>();
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = mergedCache,
+                LogSink = (_, _, message) => logs.Add(message),
+            });
+            Assert.Contains(logs, l => l.StartsWith("Mounted .merged-cache", StringComparison.Ordinal) &&
+                l.Contains("digest=<invalid>", StringComparison.Ordinal));
+            Assert.DoesNotContain(logs, l => l.Contains("BAD\nLOG", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SendHandshake_SendsOneAtATime()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions());
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int inside = 0, overlaps = 0;
+        bridge.OnOutgoingRulesetPacket = (_, _) =>
+        {
+            if (Interlocked.Increment(ref inside) > 1) Interlocked.Increment(ref overlaps);
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            Interlocked.Decrement(ref inside);
+        };
+        Task first = Task.Run(() => runtime.SendHandshake());
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        Task second = Task.Run(() => runtime.SendHandshake());
+        // The second send must wait for the first, so a failed send can only undo its own recorded digest.
+        Assert.NotSame(second, await Task.WhenAny(second, Task.Delay(300)));
+        Assert.Equal(0, Volatile.Read(ref overlaps));
+        release.Set();
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, Volatile.Read(ref overlaps));
+    }
+
+    [Fact]
     public void AreaDigests_PreserveHandshakeConstructorsAndDeconstructors()
     {
         foreach (Type type in new[] { typeof(ClientHandshake), typeof(ServerHandshake), typeof(LiteClientHandshake) })
