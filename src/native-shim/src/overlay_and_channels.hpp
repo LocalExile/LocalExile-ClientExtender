@@ -17,13 +17,14 @@ namespace nativemods {
 // Immutable snapshot of all indexed disk overlays and callback path filters.
 struct OverlayIndex {
     static constexpr size_t kServedSizeUnknown = static_cast<size_t>(-1);
+    static constexpr size_t kServedSizeUnavailable = static_cast<size_t>(-2);
 
     struct DiskFileEntry {
         std::string resolved_path;
         bool        is_utf16_text = false;
         // Size after text normalization. For text files it is computed on first use (kServedSizeUnknown until then):
         // reading every text file at index time made an overlay of the whole client (1.2M files, 360k text) take
-        // over ten minutes to index on a hard disk.
+        // over ten minutes to index on a hard disk. Marked kServedSizeUnavailable if a later open fails.
         mutable std::atomic<size_t> served_size{0};
     };
     using DiskFileMap = std::unordered_map<std::string, DiskFileEntry>;
@@ -34,13 +35,14 @@ struct OverlayIndex {
     using DiskFilter = std::vector<uint64_t>;
     std::vector<std::shared_ptr<const DiskFilter>> disk_filters;
     std::unordered_set<uint64_t> callback_hashes;
-    // Highest precedence first. Filter publication rescans only auto-discovered roots.
+    // Highest precedence first. Each root is scanned once on registration.
     std::vector<std::shared_ptr<const DiskFileMap>> disk_dirs;
 
     const DiskFileEntry* find_disk_file(const std::string& normalized) const {
         for (const auto& dir : disk_dirs) {
             const auto it = dir->find(normalized);
-            if (it != dir->end()) {
+            if (it != dir->end() &&
+                it->second.served_size.load(std::memory_order_relaxed) != kServedSizeUnavailable) {
                 return &it->second;
             }
         }
@@ -90,13 +92,15 @@ public:
     nm_status_t resolve_file_overlay(const char* virtual_path_utf8, uint8_t** out_data, size_t* out_size);
 
     nm_status_t register_file_overlay_dir(const char* root_dir_utf8, uint64_t* out_token,
-                                          bool watched = false, size_t* file_count = nullptr,
+                                          size_t* file_count = nullptr,
                                           const std::atomic<bool>* host_ready = nullptr);
-    // Registers several fixed roots with one index publication. An empty or unreadable root gets token 0.
+    // Registers several disk roots with one index publication. An empty path or unreadable root gets token 0.
     nm_status_t register_file_overlay_dirs(
         const std::vector<std::string>& root_dirs_utf8,
-        std::vector<uint64_t>*          out_tokens = nullptr);
+        std::vector<uint64_t>*          out_tokens = nullptr,
+        std::vector<size_t>*            out_file_counts = nullptr);
     nm_status_t unregister_file_overlay_dir(uint64_t token);
+    void        invalidate_disk_path(const char* virtual_path_utf8);
     nm_status_t has_file_overlay(const char* virtual_path_utf8, size_t* out_size);
     nm_status_t free_file_overlay_buffer(uint8_t* data);
 
@@ -181,7 +185,6 @@ private:
         uint64_t                                         token;
         std::shared_ptr<const OverlayIndex::DiskFileMap> files;
         std::shared_ptr<const OverlayIndex::DiskFilter>  hashes;
-        std::string                                      watched_root;
     };
     struct OwnedBufferRecord {
         nm_file_overlay_free_t free_cb;
@@ -211,16 +214,18 @@ private:
     static void index_disk_directory(
         const std::string&                                            root_dir,
         std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files,
-        size_t&                                                       skipped_links);
+        size_t&                                                       skipped_links,
+        size_t&                                                       skipped_oversized_text);
     static bool read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry, std::vector<uint8_t>& out_bytes);
     static size_t served_size_of(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry);
     bool any_callback_matches_locked(const std::string& normalized) const;
 
-    void rebuild_index_locked();
+    // Publishes a new immutable OverlayIndex and returns the previous snapshot so callers release it outside mutex_.
+    [[nodiscard]] ScopedOverlayIndex rebuild_index_locked();
     std::atomic<uint64_t> lifecycle_{0};
 
     mutable std::mutex                              mutex_;
-    std::mutex                                      refresh_mutex_;
+    std::mutex                                      publish_mutex_;
     uint64_t                                        next_token_ = 1;
     uint64_t                                        index_generation_ = 0;
     std::vector<OverlayEntry>                       overlays_;

@@ -1114,6 +1114,31 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
         ofs.exceptions(std::ios::badbit | std::ios::failbit);
         ofs.write(s.data(), static_cast<std::streamsize>(s.size()));
     };
+
+    // Track privileged cleanup (junctions and denied ACLs) so early CHECK returns never leave them behind.
+    const fs::path junction = root / "high" / "LinkedSub";
+    const fs::path denied = root / "acl" / "Denied";
+    const fs::path read_only_dir = root / "acl" / "ReadOnlyNoExec";
+#ifdef _WIN32
+    const std::string allow = "icacls \"" + denied.string() + "\" /remove:d *S-1-1-0 >nul 2>&1";
+#endif
+    struct Cleanup {
+        std::function<void()> undo;
+        ~Cleanup() {
+            if (undo) undo();
+        }
+    } cleanup{[&] {
+        std::error_code ignored;
+#ifdef _WIN32
+        RemoveDirectoryW(junction.c_str());
+        std::system(allow.c_str());
+#else
+        fs::permissions(denied, fs::perms::owner_all, ignored);
+        fs::permissions(read_only_dir, fs::perms::owner_all, ignored);
+#endif
+        fs::remove_all(root, ignored);
+    }};
+
     std::string big(300000, '\0');
     for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>(i * 7);
     write(root / "low" / "Art" / "a.dds", "LOW");
@@ -1123,20 +1148,33 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
     write(root / "high" / "Metadata" / "x.ot", ot_text);
     write(root / "high" / "Metadata" / "large.ot", std::string(4194305, 'x'));
     write(root / "high" / "Metadata" / "retry.ot", ot_text);
+    write(root / "high" / "Metadata" / "oversized.ot", "x");
+    fs::resize_file(root / "high" / "Metadata" / "oversized.ot", 32u * 1024 * 1024 + 1);
+    write(root / "outside" / "secret.dds", "SECRET");
 
-#ifndef _WIN32
+#ifdef _WIN32
+    // Directory junctions work without admin or Developer Mode and must be skipped as reparse points.
+    const std::string mkj = "cmd /c mklink /J \"" + junction.string() + "\" \"" + (root / "outside").string() + "\" >nul 2>&1";
+    CHECK(std::system(mkj.c_str()) == 0);
+#else
     fs::create_symlink(root / "low" / "Art" / "only_low.dds", root / "high" / "external.dds");
+    fs::create_symlink(root / "outside", junction);
 #endif
     nativemods::OverlayAndChannels ov;
     uint64_t lo = 0, hi = 0;
     std::atomic<bool> ready{false};
-    CHECK(ov.register_file_overlay_dir((root / "low").string().c_str(), &lo, false, nullptr, &ready) == NM_ERR_NOT_INITIALIZED);
+    CHECK(ov.register_file_overlay_dir((root / "low").string().c_str(), &lo, nullptr, &ready) == NM_ERR_NOT_INITIALIZED);
     CHECK(lo == 0);
     ready = true;
-    CHECK(ov.register_file_overlay_dir((root / "low").string().c_str(), &lo, false, nullptr, &ready) == NM_OK);
+    CHECK(ov.register_file_overlay_dir((root / "low").string().c_str(), &lo, nullptr, &ready) == NM_OK);
     size_t files = 0;
-    CHECK(ov.register_file_overlay_dir((root / "high").string().c_str(), &hi, true, &files) == NM_OK);
-    CHECK(files == 4 && ov.indexed_disk_file_count() == 6);  // includes the shadowed a.dds
+    CHECK(ov.register_file_overlay_dir((root / "high").string().c_str(), &hi, &files) == NM_OK);
+    CHECK(files == 4 && ov.indexed_disk_file_count() == 6);  // includes shadowed a.dds; excludes link & oversized.ot
+    CHECK(ov.has_file_overlay("LinkedSub/secret.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(ov.has_file_overlay("Metadata/oversized.ot", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
+#ifndef _WIN32
+    CHECK(ov.has_file_overlay("external.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
+#endif
 
     size_t sz = 0;
     CHECK(ov.has_file_overlay("art/a.dds", &sz) == NM_OK && sz == 6);  // later dir wins
@@ -1146,11 +1184,15 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
     std::vector<uint8_t> resolved;
     CHECK(ov.resolve_file_overlay_owned("Metadata/large.ot", resolved));
     CHECK(ov.has_file_overlay("Metadata/large.ot", &sz) == NM_OK && sz == resolved.size());
+
+    // Deleted file becomes unavailable consistently across exists/size/read, and recovers on invalidate_disk_path.
     const auto retry = root / "high" / "Metadata" / "retry.ot";
     fs::rename(retry, root / "held");
-    CHECK(ov.has_file_overlay("Metadata/retry.ot", nullptr) == NM_OK);
     CHECK(ov.has_file_overlay("Metadata/retry.ot", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(ov.has_file_overlay("Metadata/retry.ot", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(!ov.resolve_file_overlay_owned("Metadata/retry.ot", resolved));
     fs::rename(root / "held", retry);
+    ov.invalidate_disk_path("Metadata/retry.ot");
     CHECK(ov.has_file_overlay("Metadata/retry.ot", &sz) == NM_OK && sz == 2u + ot_text.size() * 2u);
 
     std::vector<uint8_t> buf(70000, 0xCC);
@@ -1174,7 +1216,10 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
     CHECK(ov.resolve_file_overlay_owned("Art/only_low.dds", resolved) && resolved.size() == big.size());
     CHECK(ov.has_file_overlay("Art/only_low.dds", &sz) == NM_OK && sz == big.size());
 
+    // Publishing managed known paths must never rescan disk roots (reuses disk_dirs and disk_filters).
     write(root / "low" / "Art" / "later.dds", "new");
+    write(root / "high" / "Art" / "unscanned.dds", "new");
+    const auto before_pub = ov.acquire_index();
     uint64_t token = 0;
     auto cb = [](const char*, uint8_t** data, size_t* size, void*) -> nm_status_t {
         static uint8_t payload[] = {'C'};
@@ -1186,58 +1231,45 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
     CHECK(!ov.read_disk_overlay_range("Art/a.dds", 0, 1, buf.data(), &copied));
     const char* known = "Art/a.dds";
     CHECK(ov.set_file_overlay_known_paths(token, &known, 1) == NM_OK);
+    const auto after_pub = ov.acquire_index();
+    CHECK(after_pub->disk_dirs.size() == before_pub->disk_dirs.size());
+    CHECK(after_pub->disk_dirs[0] == before_pub->disk_dirs[0]);
+    CHECK(after_pub->disk_filters[0] == before_pub->disk_filters[0]);
     CHECK(!ov.read_disk_overlay_range("ART\\a.dds", 0, 1, buf.data(), &copied));
     CHECK(ov.resolve_file_overlay_owned(known, resolved) && resolved.size() == 1 && resolved[0] == 'C');
     CHECK(ov.read_disk_overlay_range("Art/only_low.dds", 0, 1, buf.data(), &copied) && copied == 1);
     CHECK(ov.unregister_file_overlay(token) == NM_OK);
     CHECK(ov.set_file_overlay_known_paths(token, &known, 1) == NM_ERR_INVALID_ARG);
     CHECK(ov.has_file_overlay("Art/later.dds", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(ov.has_file_overlay("Art/unscanned.dds", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
 
+    // Deleting a shadowing higher-priority file falls through to the lower-priority root on the first read.
     fs::rename(root / "high" / "Art" / "a.dds", root / "high" / "Art" / "b.dds");
-    write(root / "high" / "Metadata" / "x.ot", std::string(ot_text.size(), '\n'));
-    fs::resize_file(retry, 32u * 1024 * 1024 + 1);
-    CHECK(ov.register_file_overlay(cb, nullptr, nullptr, &token) == NM_OK);
-    CHECK(ov.set_file_overlay_known_paths(token, nullptr, 0) == NM_OK);
-    CHECK(ov.unregister_file_overlay(token) == NM_OK);
-    CHECK(ov.has_file_overlay("Metadata/retry.ot", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
-    CHECK(!ov.resolve_file_overlay_owned("Metadata/retry.ot", resolved));
-    CHECK(ov.has_file_overlay("Metadata/x.ot", &sz) == NM_OK && sz == 2 + ot_text.size() * 4);
-    CHECK(ov.has_file_overlay("Art/a.dds", &sz) == NM_OK && sz == 3);
     CHECK(ov.read_disk_overlay_range("Art/a.dds", 0, 6, buf.data(), &copied) && copied == 3);
     CHECK(std::memcmp(buf.data(), "LOW", 3) == 0);
-    CHECK(ov.resolve_file_overlay_owned("Art/b.dds", resolved) && resolved.size() == 6);
-    CHECK(std::memcmp(resolved.data(), "HIGHER", 6) == 0);
-    CHECK(ov.has_file_overlay("Art/later.dds", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
-    CHECK(ov.register_file_overlay(cb, nullptr, nullptr, &token) == NM_OK);
-    CHECK(ov.set_file_overlay_known_paths(token, nullptr, 0) == NM_OK);
-    fs::rename(root / "high", root / "moved");
-    write(root / "high", "not a directory");
-    const char* added = "Art/virtual.dds";
-    // A failed watched rescan is logged; the caller's own filter change still succeeds.
-    CHECK(ov.set_file_overlay_known_paths(token, &added, 1) == NM_OK);
-    CHECK(ov.resolve_file_overlay_owned(added, resolved) && resolved.size() == 1 && resolved[0] == 'C');
-    CHECK(ov.has_file_overlay("Art/b.dds", &sz) == NM_OK && sz == 6);
-    const auto pending_dir = root / "pending";
-    write(pending_dir, "not a directory");
-    uint64_t pending = 0;
-    CHECK(ov.register_file_overlay_dir(pending_dir.string().c_str(), &pending, true, &files) == NM_OK);
-    CHECK(files == 0);
-    fs::rename(root / "high", root / "marker");
-    // The failed pending mount must not prevent the healthy watched mount's removal.
-    CHECK(ov.set_file_overlay_known_paths(token, nullptr, 0) == NM_OK);
-    CHECK(ov.has_file_overlay("Art/b.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
-    fs::rename(pending_dir, root / "pending-marker");
-    write(pending_dir / "Art" / "a.dds", "RECOVERED");
-    CHECK(ov.set_file_overlay_known_paths(token, nullptr, 0) == NM_OK);
-    CHECK(ov.has_file_overlay("Art/b.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
-    CHECK(ov.has_file_overlay("Art/a.dds", &sz) == NM_OK && sz == 9);
-    CHECK(ov.unregister_file_overlay_dir(pending) == NM_OK);
-    CHECK(ov.unregister_file_overlay(token) == NM_OK);
-    CHECK(ov.unregister_file_overlay_dir(hi) == NM_OK);
-    CHECK(ov.has_file_overlay("Art/b.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
     CHECK(ov.has_file_overlay("Art/a.dds", &sz) == NM_OK && sz == 3);
+
+    // Editing a text file or growing it past 32 MiB updates cleanly on invalidate_disk_path without re-walking.
+    write(root / "high" / "Metadata" / "x.ot", std::string(ot_text.size(), '\n'));
+    ov.invalidate_disk_path("Metadata/x.ot");
+    CHECK(ov.has_file_overlay("Metadata/x.ot", &sz) == NM_OK && sz == 2u + ot_text.size() * 4u);
+    fs::resize_file(retry, 32u * 1024 * 1024 + 1);
+    ov.invalidate_disk_path("Metadata/retry.ot");
+    CHECK(ov.has_file_overlay("Metadata/retry.ot", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(!ov.resolve_file_overlay_owned("Metadata/retry.ot", resolved));
+
+    CHECK(ov.unregister_file_overlay_dir(hi) == NM_OK);
     CHECK(ov.unregister_file_overlay_dir(lo) == NM_OK);
-    CHECK(ov.register_file_overlay_dir((root / "low").string().c_str(), &lo) == NM_OK);
+
+    // Batch startup registration skips unreadable/non-directory roots and returns per-root counts.
+    write(root / "not_a_dir", "file");
+    std::vector<uint64_t> batch_tokens;
+    std::vector<size_t> batch_counts;
+    CHECK(ov.register_file_overlay_dirs(
+              {(root / "not_a_dir").string(), (root / "low").string()}, &batch_tokens, &batch_counts) == NM_OK);
+    CHECK(batch_tokens.size() == 2 && batch_tokens[0] == 0 && batch_tokens[1] != 0);
+    CHECK(batch_counts.size() == 2 && batch_counts[0] == 0 && batch_counts[1] == 3);
+
     const std::wstring wide = L"Art/\U0001F600.dds";
     const std::string utf8 = "art/\xF0\x9F\x98\x80.dds";
     CHECK(ov.hash_virtual_path_ci_wide(wide.data(), wide.size()) == ov.hash_virtual_path_ci_utf8(utf8.data(), utf8.size()));
@@ -1263,55 +1295,43 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
         if (linked) {
             CHECK(!ov.resolve_file_overlay_owned("Art/a.dds", resolved));
             CHECK(!ov.read_disk_overlay_range("Art/a.dds", 0, 1, buf.data(), &copied));
+            CHECK(ov.has_file_overlay("Art/a.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
         } else {
             std::printf("  [SKIP] link in place of an indexed file (no symlink privilege)\n");
         }
         ov.clear();
         CHECK(ov.acquire_index().get() == nullptr);
-        CHECK(pin.get()->find_disk_file("art/a.dds") != nullptr);
+        CHECK(pin.get()->find_disk_file("art/only_low.dds") != nullptr);
         CHECK(!original.expired());
     }
     CHECK(original.expired());
-    CHECK(ov.has_file_overlay("Art/a.dds", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(ov.has_file_overlay("Art/only_low.dds", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
 
-    // An unreadable subdirectory costs a mount (fixed or watched) only that subdirectory.
-    const fs::path denied = root / "acl" / "Denied";
+    // An unreadable subdirectory (including POSIX r-- without x) costs a mount only that subdirectory.
     write(root / "acl" / "Art" / "ok.dds", "OK");
     write(denied / "hidden.dds", "NO");
 #ifdef _WIN32
     const std::string deny = "icacls \"" + denied.string() + "\" /deny *S-1-1-0:(RD) >nul 2>&1";
-    const std::string allow = "icacls \"" + denied.string() + "\" /remove:d *S-1-1-0 >nul 2>&1";
     const bool locked = std::system(deny.c_str()) == 0;
 #else
+    write(read_only_dir / "hidden2.dds", "NO2");
     fs::permissions(denied, fs::perms::none, ec);
-    const bool locked = !ec && ::geteuid() != 0;  // root ignores directory modes
+    std::error_code ec2;
+    fs::permissions(read_only_dir, fs::perms::owner_read, ec2);
+    const bool locked = !ec && !ec2 && ::geteuid() != 0;  // root ignores directory modes
 #endif
-    // A failing CHECK returns early: give access back on every path so the temp tree can be deleted.
-    struct Restore {
-        std::function<void()> undo;
-        ~Restore() { undo(); }
-    } restore{[&] {
-#ifdef _WIN32
-        std::system(allow.c_str());
-#else
-        std::error_code ignored;
-        fs::permissions(denied, fs::perms::owner_all, ignored);
-#endif
-    }};
     if (locked) {
-        uint64_t fixed = 0, live = 0;
-        CHECK(ov.register_file_overlay_dir((root / "acl").string().c_str(), &fixed, false, &files) == NM_OK);
+        uint64_t acl_tok = 0;
+        CHECK(ov.register_file_overlay_dir((root / "acl").string().c_str(), &acl_tok, &files) == NM_OK);
         CHECK(files == 1 && ov.has_file_overlay("Art/ok.dds", &sz) == NM_OK && sz == 2);
         CHECK(ov.has_file_overlay("Denied/hidden.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
-        CHECK(ov.unregister_file_overlay_dir(fixed) == NM_OK);
-        CHECK(ov.register_file_overlay_dir((root / "acl").string().c_str(), &live, true, &files) == NM_OK);
-        CHECK(files == 1 && ov.has_file_overlay("Art/ok.dds", &sz) == NM_OK && sz == 2);
-        CHECK(ov.unregister_file_overlay_dir(live) == NM_OK);
+#ifndef _WIN32
+        CHECK(ov.has_file_overlay("ReadOnlyNoExec/hidden2.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
+#endif
+        CHECK(ov.unregister_file_overlay_dir(acl_tok) == NM_OK);
     } else {
         std::printf("  [SKIP] inaccessible overlay subdirectory (could not deny access)\n");
     }
-    restore.undo();
-    fs::remove_all(root, ec);
     std::printf("  [OK] disk overlay precedence, lazy text size, range read\n");
     ++g_tests_passed;
     return 0;

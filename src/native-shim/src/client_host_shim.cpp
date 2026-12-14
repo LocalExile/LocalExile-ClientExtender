@@ -873,7 +873,7 @@ NM_API nm_status_t NM_CALL nm_resolve_file_overlay(
 
 NM_API nm_status_t NM_CALL nm_register_file_overlay_dir(const char* root_dir_utf8, uint64_t* out_token) {
     auto& s = state();
-    return s.channels.register_file_overlay_dir(root_dir_utf8, out_token, false, nullptr, &s.initialized);
+    return s.channels.register_file_overlay_dir(root_dir_utf8, out_token, nullptr, &s.initialized);
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_file_overlay_dir(uint64_t token) {
@@ -923,7 +923,9 @@ NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
 
 NM_API nm_status_t NM_CALL nm_files_invalidate(const char* virtual_path_utf8) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().live_hooks.files_invalidate(virtual_path_utf8);
+    auto& s = state();
+    s.channels.invalidate_disk_path(virtual_path_utf8);
+    return s.live_hooks.files_invalidate(virtual_path_utf8);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_play_ogg(

@@ -190,6 +190,7 @@ std::atomic<uint64_t>            g_stat_hits{0};
 std::atomic<uint64_t>            g_stat_bytes{0};
 std::atomic<uint64_t>            g_stat_misses{0};
 std::atomic<uint64_t>            g_stat_serve_us{0};
+std::atomic<uint64_t>            g_stat_logged_misses{0};
 std::atomic<uint64_t>            g_cached_app_global_addr{0};
 std::atomic<nm_build_id_t>       g_live_build_id{NM_BUILD_UNKNOWN};
 
@@ -423,9 +424,9 @@ bool resolve_hash_if_overlay_candidate(
             res->ptr, static_cast<size_t>(res->len));
         if (!idx->might_contain_ci_hash(ci_h)) {
             count_overlay_miss();
-            static std::atomic<uint64_t> logged_misses{0};
-            if (g_overlay_stats.load(std::memory_order_relaxed) && logged_misses.load() < 300 &&
-                logged_misses.fetch_add(1) < 300) {
+            if (g_overlay_stats.load(std::memory_order_relaxed) &&
+                g_stat_logged_misses.load(std::memory_order_relaxed) < 300 &&
+                g_stat_logged_misses.fetch_add(1, std::memory_order_relaxed) < 300) {
                 const std::string utf8 = wview_to_utf8(res->ptr, static_cast<size_t>(res->len));
                 logger_logf("INFO", "[OVERLAY-STATS] miss '%s' (%s)", utf8.c_str(), hook_name);
             }
@@ -1370,7 +1371,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
     if (get_env_alias(L"LECE_TRACE_FILES", L"NATIVEMODS_TRACE_FILES") == "1") {
         g_trace_files.store(true, std::memory_order_relaxed);
     }
-    if (get_env_str(L"LECE_OVERLAY_STATS") == "1") {
+    if (get_env_alias(L"LECE_OVERLAY_STATS", L"NATIVEMODS_OVERLAY_STATS") == "1") {
         g_overlay_stats.store(true, std::memory_order_relaxed);
     }
 
@@ -1431,6 +1432,10 @@ void LiveEngineHooks::register_startup_disk_overlays(
             mods_dir = parent_legacy_mods;
         }
     }
+    std::vector<std::string> pending_dirs;
+    std::vector<const char*> pending_labels;
+    std::vector<bool>        pending_log_counts;
+
     if (!mods_dir.empty() && dir_exists(mods_dir)) {
         const std::wstring pattern = utf8_to_wide_hooks((mods_dir + "\\*").c_str());
         WIN32_FIND_DATAW fd{};
@@ -1444,13 +1449,9 @@ void LiveEngineHooks::register_startup_disk_overlays(
                     for (const char* sub : subnames) {
                         const std::string candidate = mod_sub + "\\" + sub;
                         if (dir_exists(candidate)) {
-                            uint64_t tok = 0;
-                            if (const auto status = overlay.register_file_overlay_dir(candidate.c_str(), &tok, true); status == NM_OK) {
-                                logger_logf("INFO", "[OVERLAY] Registered startup mod overlay dir '%s' (token=%llu)",
-                                            candidate.c_str(), static_cast<unsigned long long>(tok));
-                            } else {
-                                logger_logf("WARN", "[OVERLAY] Failed to register '%s' (status=%d)", candidate.c_str(), static_cast<int>(status));
-                            }
+                            pending_dirs.push_back(candidate);
+                            pending_labels.push_back("startup mod overlay dir");
+                            pending_log_counts.push_back(false);
                         }
                     }
                 }
@@ -1466,13 +1467,9 @@ void LiveEngineHooks::register_startup_disk_overlays(
         merged_cache_dir = mods_dir + "\\.merged-cache";
     }
     if (!merged_cache_dir.empty() && dir_exists(merged_cache_dir)) {
-        uint64_t tok = 0;
-        if (const auto status = overlay.register_file_overlay_dir(merged_cache_dir.c_str(), &tok, true); status == NM_OK) {
-            logger_logf("INFO", "[OVERLAY] Registered startup .merged-cache dir '%s' (token=%llu)",
-                        merged_cache_dir.c_str(), static_cast<unsigned long long>(tok));
-        } else {
-            logger_logf("WARN", "[OVERLAY] Failed to register '%s' (status=%d)", merged_cache_dir.c_str(), static_cast<int>(status));
-        }
+        pending_dirs.push_back(merged_cache_dir);
+        pending_labels.push_back("startup .merged-cache dir");
+        pending_log_counts.push_back(false);
     }
 
     // 2. Explicit LECE_OVERLAY_DIR / NATIVEMODS_OVERLAY_DIR (semicolon-separated, registered last = highest disk LIFO priority!).
@@ -1485,19 +1482,40 @@ void LiveEngineHooks::register_startup_disk_overlays(
             while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(entry.begin());
             while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
             if (!entry.empty() && dir_exists(entry)) {
-                uint64_t tok = 0;
-                size_t files = 0;
                 // Game file reads wait for this scan: say what a long startup is waiting on.
                 logger_logf("INFO", "[OVERLAY] Indexing NATIVEMODS_OVERLAY_DIR '%s'...", entry.c_str());
-                if (const auto status = overlay.register_file_overlay_dir(entry.c_str(), &tok, false, &files); status == NM_OK) {
-                    logger_logf("INFO", "[OVERLAY] Registered NATIVEMODS_OVERLAY_DIR '%s' (token=%llu files=%zu)",
-                                entry.c_str(), static_cast<unsigned long long>(tok), files);
-                } else {
-                    logger_logf("WARN", "[OVERLAY] Failed to register '%s' (status=%d)", entry.c_str(), static_cast<int>(status));
-                }
+                pending_dirs.push_back(entry);
+                pending_labels.push_back("NATIVEMODS_OVERLAY_DIR");
+                pending_log_counts.push_back(true);
             }
             if (sep == std::string::npos) break;
             pos = sep + 1;
+        }
+    }
+
+    if (!pending_dirs.empty()) {
+        std::vector<uint64_t> tokens;
+        std::vector<size_t> counts;
+        const auto status = overlay.register_file_overlay_dirs(pending_dirs, &tokens, &counts);
+        if (status == NM_OK) {
+            for (size_t i = 0; i < pending_dirs.size(); ++i) {
+                const uint64_t tok = (i < tokens.size()) ? tokens[i] : 0u;
+                const size_t files = (i < counts.size()) ? counts[i] : 0u;
+                if (tok == 0) {
+                    logger_logf("WARN", "[OVERLAY] Failed to register '%s'", pending_dirs[i].c_str());
+                } else if (pending_log_counts[i]) {
+                    logger_logf("INFO", "[OVERLAY] Registered %s '%s' (token=%llu files=%zu)",
+                                pending_labels[i], pending_dirs[i].c_str(),
+                                static_cast<unsigned long long>(tok), files);
+                } else {
+                    logger_logf("INFO", "[OVERLAY] Registered %s '%s' (token=%llu)",
+                                pending_labels[i], pending_dirs[i].c_str(),
+                                static_cast<unsigned long long>(tok));
+                }
+            }
+        } else {
+            logger_logf("WARN", "[OVERLAY] Failed to register startup overlay dirs (status=%d)",
+                        static_cast<int>(status));
         }
     }
     logger_logf("INFO", "[OVERLAY] Pre-indexed %zu startup disk overlay entries (including shadowed paths)",
@@ -1635,6 +1653,12 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
     g_live_overlay.store(nullptr, std::memory_order_release);
     g_live_alloc.store(nullptr, std::memory_order_release);
     g_hash_to_wv.store(nullptr, std::memory_order_release);
+    g_overlay_stats.store(false, std::memory_order_relaxed);
+    g_stat_hits.store(0, std::memory_order_relaxed);
+    g_stat_bytes.store(0, std::memory_order_relaxed);
+    g_stat_misses.store(0, std::memory_order_relaxed);
+    g_stat_serve_us.store(0, std::memory_order_relaxed);
+    g_stat_logged_misses.store(0, std::memory_order_relaxed);
     g_orig_fs_exists.reset();
     g_orig_fs_size.reset();
     g_orig_fs_read_range.reset();
