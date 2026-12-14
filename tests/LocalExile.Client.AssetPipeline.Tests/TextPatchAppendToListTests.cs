@@ -99,6 +99,17 @@ public sealed class TextPatchAppendToListTests
         Assert.Contains("\tIdle = \"idle, emerge:weight=1000\" ;", TextAssetPatcher.Apply(ActPath, Encode(StockAct), [doc]).DecodedText);
     }
 
+    [Theory]
+    [InlineData("""[ { "kind": 7, "anchor": "Idle", "content": "x" } ]""")]
+    [InlineData("[ null ]")]
+    [InlineData("null")]
+    public void ParseRejectsOperationsThePatcherCannotApply(string operations)
+    {
+        string json = $$"""{ "schemaVersion": 1, "modId": "pool-mod", "targetPath": "Metadata/a.act", "operations": {{operations}} }""";
+
+        Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
+    }
+
     [Fact]
     public void ANewKeyGoesInWithMergeBlockThenTakesAppends()
     {

@@ -116,6 +116,11 @@ public sealed record TextAssetPatchDocument
             throw new InvalidDataException(".textpatch.json must declare a non-empty 'targetPath'.");
         }
 
+        if (doc.Operations is null || doc.Operations.Any(op => op is null || !Enum.IsDefined(op.Kind)))
+        {
+            throw new InvalidDataException(".textpatch.json has a null operation or an unknown operation 'kind'.");
+        }
+
         return doc;
     }
 
