@@ -98,7 +98,12 @@ public sealed record TextAssetPatchDocument
 
     public static TextAssetPatchDocument Parse(string json)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        ArgumentNullException.ThrowIfNull(json);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException(".textpatch.json is empty.");
+        }
+
         TextAssetPatchDocument doc = JsonSerializer.Deserialize<TextAssetPatchDocument>(json, ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize .textpatch.json document.");
         if (doc.SchemaVersion != CurrentSchemaVersion)

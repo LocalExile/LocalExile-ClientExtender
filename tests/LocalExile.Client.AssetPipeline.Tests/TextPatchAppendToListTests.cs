@@ -110,6 +110,15 @@ public sealed class TextPatchAppendToListTests
         Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("  \n")]
+    public void ParseReportsAnEmptyPatchFileAsInvalidData(string json)
+    {
+        Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
+        Assert.Throws<InvalidDataException>(() => LocalExile.Client.AssetPipeline.Dat64.DatPatchDocument.Parse(json));
+    }
+
     [Fact]
     public void ANewKeyGoesInWithMergeBlockThenTakesAppends()
     {

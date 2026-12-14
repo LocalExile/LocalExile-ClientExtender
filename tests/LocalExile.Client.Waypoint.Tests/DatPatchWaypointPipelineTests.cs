@@ -800,6 +800,7 @@ public sealed class DatPatchWaypointPipelineTests
             foreach ((string damagedPatch, InstallOptions uninstall, string cause) in new[]
             {
                 ("invalid", valid, $"'{modId}' has an invalid DAT patch"),
+                ("", valid, $"'{modId}' has an invalid DAT patch"),
                 (keptPatchText.Replace("WorldAreas", "Stats"), valid, "closed table 'Stats'"),
                 (keptPatchText, valid with { StockClientDirectory = badStock }, "Expected opening quote for sprite name"),
             })
@@ -814,6 +815,15 @@ public sealed class DatPatchWaypointPipelineTests
                 Assert.Null(WaypointModInstaller.ReadLedger(installRoot).MergedCacheDigest);
                 File.WriteAllText(keptPatch, keptPatchText);
             }
+
+            // A patch that is only locked is not damaged: the uninstall fails and changes nothing.
+            Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
+            using (new FileStream(keptPatch, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.ThrowsAny<IOException>(() => installer.Uninstall(retainedId, installRoot, valid));
+            }
+            Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            Assert.True(installer.Uninstall(retainedId, installRoot, valid).RemovedClientDir);
             Assert.True(installer.Uninstall(modId, installRoot, valid).RemovedClientDir);
         }
         finally

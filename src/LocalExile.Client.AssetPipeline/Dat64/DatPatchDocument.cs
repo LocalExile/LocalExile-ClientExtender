@@ -73,7 +73,12 @@ public sealed record DatPatchDocument
 
     public static DatPatchDocument Parse(string json)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        ArgumentNullException.ThrowIfNull(json);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException(".datpatch.json is empty.");
+        }
+
         using JsonDocument input = JsonDocument.Parse(json, new JsonDocumentOptions
         {
             AllowTrailingCommas = ReadOptions.AllowTrailingCommas,
