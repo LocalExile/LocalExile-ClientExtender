@@ -1629,7 +1629,10 @@ public static class Program
                         throw new ArgumentException($"Missing value for '{args[i]}'.");
                     }
 
-                    dict[args[i]] = "true";
+                    if (!dict.TryAdd(args[i], "true"))
+                    {
+                        throw new ArgumentException($"Duplicate option '{args[i]}'.");
+                    }
                 }
             }
         }

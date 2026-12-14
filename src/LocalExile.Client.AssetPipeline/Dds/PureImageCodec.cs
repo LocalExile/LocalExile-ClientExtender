@@ -209,6 +209,13 @@ public static class PureImageCodec
             uint crc = ~UpdateCrc32(UpdateCrc32(uint.MaxValue, chunkType), payload);
             if (BinaryPrimitives.ReadUInt32BigEndian(data[(pos - 4)..]) != crc)
             {
+                // Like libpng: a damaged chunk this decoder does not read (tEXt, gAMA, ...) is skipped.
+                if (hasIhdr && !chunkType.SequenceEqual("IHDR"u8) && !chunkType.SequenceEqual("PLTE"u8) && !chunkType.SequenceEqual("tRNS"u8) &&
+                    !chunkType.SequenceEqual("IDAT"u8) && !chunkType.SequenceEqual("IEND"u8))
+                {
+                    continue;
+                }
+
                 throw new InvalidDataException($"PNG {System.Text.Encoding.ASCII.GetString(chunkType)} CRC mismatch.");
             }
 
@@ -267,7 +274,8 @@ public static class PureImageCodec
             }
             else if (chunkType.SequenceEqual("IEND"u8))
             {
-                ended = chunkLen == 0 && pos == data.Length;
+                // Bytes after IEND (a trailing newline) are ignored, as other PNG readers do.
+                ended = chunkLen == 0;
                 break;
             }
         }

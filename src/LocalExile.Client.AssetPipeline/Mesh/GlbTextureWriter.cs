@@ -68,10 +68,11 @@ public static class GlbTextureWriter
         long pixels = 0;
 
         // The mesh keeps TEXCOORD_0 and the texture keeps the PNG's own colours; say when the GLB asked for more.
+        var usedMaterials = scene.Primitives.Select(p => p.MaterialIndex).ToHashSet();
         for (int i = 0; i < scene.Materials.Count; i++)
         {
             GlbMaterial m = scene.Materials[i];
-            if (!(m.BaseColorImageIndex.HasValue || m.HasPbrMaps) || !scene.Primitives.Any(p => p.MaterialIndex == i))
+            if (!(m.BaseColorImageIndex.HasValue || m.HasPbrMaps) || !usedMaterials.Contains(i))
             {
                 continue;
             }

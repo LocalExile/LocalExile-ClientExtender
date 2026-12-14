@@ -2149,7 +2149,102 @@ public sealed class Lece160AssetPipelineTests
     [InlineData("\"baseColorTexture\": { \"index\": 0 }", "\"baseColorFactor\": [1, 0.5, 1, 1], \"baseColorTexture\": { \"index\": 0 }", "baseColorFactor")]
     public void GlbTextureWriter_WarnsAboutMappingAndFactorItDoesNotApply(string before, string after, string expected)
     {
-        byte[] glb = BuildSyntheticPbrGlb();
+        GlbScene scene = GlbParser.Parse(ReplaceGlbJson(BuildSyntheticPbrGlb(), before, after));
+        var bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions());
+        var output = GlbTextureWriter.BuildMaterialTextures(scene, bundle.MaterialBindings!, bundle.FlatNormalTexturePath);
+
+        Assert.Contains(expected, Assert.Single(output.Warnings));
+        Assert.Empty(output.Missing);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_FloatTexCoordZeroIsNotAnotherUvSet()
+    {
+        GlbScene scene = GlbParser.Parse(ReplaceGlbJson(BuildSyntheticPbrGlb(), "\"baseColorTexture\": { \"index\": 0 }", "\"baseColorTexture\": { \"index\": 0, \"texCoord\": 0.0 }"));
+        var bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions());
+        Assert.Empty(GlbTextureWriter.BuildMaterialTextures(scene, bundle.MaterialBindings!, bundle.FlatNormalTexturePath).Warnings);
+    }
+
+    [Theory]
+    [InlineData("[ { \"name\": \"root\", \"mesh\": 0, \"children\": [1] }, { \"children\": [2] }, { \"children\": [1] } ]")] // 1 <-> 2
+    [InlineData("[ { \"name\": \"root\", \"mesh\": 0, \"children\": [0] } ]")] // own child
+    [InlineData("[ { \"name\": \"root\", \"mesh\": 0, \"children\": [2] }, { \"children\": [2] }, { } ]")] // two parents
+    [InlineData("[ { \"name\": \"root\", \"mesh\": 0, \"children\": [7] } ]")] // no such node
+    [InlineData("[ { \"name\": \"root\", \"mesh\": 0 }, { \"children\": [2] }, { \"children\": [1] } ]")] // cycle no root reaches
+    public void GlbParser_RejectsNodeGraphsThatAreNotTrees(string nodes)
+    {
+        byte[] glb = ReplaceGlbJson(BuildSyntheticPbrGlb(), "[ { \"name\": \"root\", \"mesh\": 0 } ]", nodes);
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb));
+    }
+
+    [Fact]
+    public void GlbParser_DeepNodeChainParsesWithoutRecursion()
+    {
+        const int depth = 200_000;
+        var nodes = new StringBuilder("[ { \"name\": \"root\", \"mesh\": 0, \"children\": [1] }");
+        for (int i = 1; i < depth; i++)
+        {
+            nodes.Append(i + 1 < depth ? $", {{ \"children\": [{i + 1}] }}" : ", { }");
+        }
+
+        GlbScene scene = GlbParser.Parse(ReplaceGlbJson(BuildSyntheticPbrGlb(), "[ { \"name\": \"root\", \"mesh\": 0 } ]", nodes.Append(" ]").ToString()));
+        Assert.Equal(depth, scene.Nodes!.Count);
+    }
+
+    [Fact]
+    public void GlbParser_RejectsNonFiniteUv()
+    {
+        // TEXCOORD_0 reads the position bytes as three VEC2; the first float then becomes NaN.
+        byte[] glb = ReplaceGlbJson(BuildSyntheticPbrGlb(), "\"count\": 3, \"type\": \"SCALAR\" }", "\"count\": 3, \"type\": \"SCALAR\" }, { \"bufferView\": 0, \"componentType\": 5126, \"count\": 3, \"type\": \"VEC2\" }");
+        glb = ReplaceGlbJson(glb, "{ \"POSITION\": 0 }", "{ \"POSITION\": 0, \"TEXCOORD_0\": 2 }");
+        GlbParser.Parse(glb);
+        int bin = 20 + BinaryPrimitives.ReadInt32LittleEndian(glb.AsSpan(12)) + 8;
+        BinaryPrimitives.WriteSingleLittleEndian(glb.AsSpan(bin), float.NaN);
+        Assert.Contains("non-finite UV", Assert.Throws<InvalidDataException>(() => GlbParser.Parse(glb)).Message);
+    }
+
+    [Fact]
+    public void DecodePng_IgnoresBytesAfterIendAndDamagedUnreadChunks()
+    {
+        var image = RgbaImage.CreateSolid(2, 2, 10, 20, 30, 255);
+        byte[] png = PureImageCodec.EncodePng(image);
+        Assert.Equal(image.Pixels, PureImageCodec.DecodePng([.. png, (byte)'\n']).Pixels);
+
+        var withText = new MemoryStream();
+        withText.Write(png.AsSpan(0, 33)); // signature + IHDR
+        PureImageCodec.WritePngChunk(withText, "tEXt"u8.ToArray(), "k\0v"u8.ToArray());
+        int crc = (int)withText.Length - 1;
+        withText.Write(png.AsSpan(33));
+        byte[] damaged = withText.ToArray();
+        damaged[crc] ^= 1;
+        Assert.Equal(image.Pixels, PureImageCodec.DecodePng(damaged).Pixels);
+    }
+
+    [Theory]
+    [InlineData("--format", "bc1", "--format", "rgba8")]
+    [InlineData("--mips", "--mips")]
+    [InlineData("--out")]
+    public void RepeatedOrValuelessOptions_AreRejectedForEveryCommand(params string[] extra)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string input = Path.Combine(root.FullName, "a.png");
+            File.WriteAllBytes(input, PureImageCodec.EncodePng(RgbaImage.CreateSolid(4, 4, 1, 2, 3, 255)));
+            string[] args = extra.Length == 1
+                ? ["convert-dds", "--in", input, .. extra]
+                : ["convert-dds", "--in", input, "--out", Path.Combine(root.FullName, "a.dds"), .. extra];
+            Assert.NotEqual(0, Program.Main(args));
+            Assert.Single(root.GetFileSystemInfos());
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    private static byte[] ReplaceGlbJson(byte[] glb, string before, string after)
+    {
         int jsonLength = BinaryPrimitives.ReadInt32LittleEndian(glb.AsSpan(12));
         string json = Encoding.UTF8.GetString(glb, 20, jsonLength);
         Assert.Contains(before, json);
@@ -2158,13 +2253,7 @@ public sealed class Lece160AssetPipelineTests
         byte[] patched = [.. glb.AsSpan(0, 20), .. newJson, .. glb.AsSpan(20 + jsonLength)];
         BinaryPrimitives.WriteInt32LittleEndian(patched.AsSpan(8), patched.Length);
         BinaryPrimitives.WriteInt32LittleEndian(patched.AsSpan(12), newJson.Length);
-
-        GlbScene scene = GlbParser.Parse(patched);
-        var bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions());
-        var output = GlbTextureWriter.BuildMaterialTextures(scene, bundle.MaterialBindings!, bundle.FlatNormalTexturePath);
-
-        Assert.Contains(expected, Assert.Single(output.Warnings));
-        Assert.Empty(output.Missing);
+        return patched;
     }
 
     [Fact]

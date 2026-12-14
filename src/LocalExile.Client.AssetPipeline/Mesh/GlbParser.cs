@@ -302,6 +302,11 @@ public static class GlbParser
                             {
                                 throw new InvalidDataException("GLB primitive UV count differs from its vertex count.");
                             }
+
+                            if (uvs.Any(uv => !float.IsFinite(uv.X) || !float.IsFinite(uv.Y)))
+                            {
+                                throw new InvalidDataException("GLB primitive has a non-finite UV.");
+                            }
                         }
                         else
                         {
@@ -607,7 +612,7 @@ public static class GlbParser
 
     private static bool UnsupportedTextureMapping(JsonElement parent, string propertyName) =>
         parent.TryGetProperty(propertyName, out JsonElement info) &&
-        ((info.TryGetProperty("texCoord", out JsonElement uv) && (!uv.TryGetInt32(out int set) || set != 0)) ||
+        ((info.TryGetProperty("texCoord", out JsonElement uv) && (!uv.TryGetDouble(out double set) || set != 0)) ||
          (info.TryGetProperty("extensions", out JsonElement extensions) &&
           extensions.TryGetProperty("KHR_texture_transform", out _)));
 
@@ -637,7 +642,9 @@ public static class GlbParser
             return [];
         }
 
-        int count = nodesEl.GetArrayLength();
+        // Indexing a JsonElement array walks it from the start each time; copy the elements once.
+        JsonElement[] nodeEls = [.. nodesEl.EnumerateArray()];
+        int count = nodeEls.Length;
         string[] names = new string[count];
         Vector3[] translations = new Vector3[count];
         Quaternion[] rotations = new Quaternion[count];
@@ -651,7 +658,7 @@ public static class GlbParser
 
         for (int i = 0; i < count; i++)
         {
-            JsonElement n = nodesEl[i];
+            JsonElement n = nodeEls[i];
             names[i] = n.TryGetProperty("name", out JsonElement nameEl)
                 ? nameEl.GetString() ?? $"node_{i}"
                 : $"node_{i}";
@@ -666,6 +673,11 @@ public static class GlbParser
                 foreach (JsonElement c in ch.EnumerateArray())
                 {
                     int ci = c.GetInt32();
+                    if (ci < 0 || ci >= count || ci == i || parents[ci] >= 0)
+                    {
+                        throw new InvalidDataException("GLB node child index is out of range or the node already has a parent.");
+                    }
+
                     children[i].Add(ci);
                     parents[ci] = i;
                 }
@@ -678,22 +690,32 @@ public static class GlbParser
             worlds[i] = Matrix4x4.Identity;
         }
 
-        void Walk(int idx, Matrix4x4 parentWorld)
-        {
-            Matrix4x4 world = MultiplyColumnMajor(parentWorld, locals[idx]);
-            worlds[idx] = world;
-            foreach (int child in children[idx])
-            {
-                Walk(child, world);
-            }
-        }
-
+        // Explicit stack: a deep chain in the file must not overflow the call stack.
+        var pending = new Stack<int>();
+        int reached = 0;
         for (int i = 0; i < count; i++)
         {
             if (parents[i] < 0)
             {
-                Walk(i, Matrix4x4.Identity);
+                pending.Push(i);
             }
+        }
+
+        while (pending.Count > 0)
+        {
+            int idx = pending.Pop();
+            reached++;
+            worlds[idx] = MultiplyColumnMajor(parents[idx] < 0 ? Matrix4x4.Identity : worlds[parents[idx]], locals[idx]);
+            foreach (int child in children[idx])
+            {
+                pending.Push(child);
+            }
+        }
+
+        // Every node has at most one parent, so a node no root reaches sits on a cycle.
+        if (reached != count)
+        {
+            throw new InvalidDataException("GLB node hierarchy contains a cycle.");
         }
 
         var result = new GlbNode[count];
