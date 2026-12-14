@@ -564,6 +564,7 @@ static nm_status_t initialize_for_build(
     g_auto_clr_triggered.store(false, std::memory_order_release);
 #endif
     s.frame_queue.clear();
+    LiveAudioManager::stop_game_studio_capture();
     s.audio.reset();
     s.channels.clear();
     s.allocator.reset();
@@ -589,9 +590,10 @@ static nm_status_t initialize_for_build(
     s.audio.configure(dll_dir, image_base, build_id, &s.channels);
     if (build_id != NM_BUILD_SYNTHETIC) {
         // The process exe, not image_base: callers (and tests) may pass a base that is not mapped.
-        const bool follows = LiveAudioManager::capture_game_studio_system(GetModuleHandleW(nullptr));
-        logger_logf(follows ? "INFO" : "WARN", "[AUDIO] Mod sounds %s the game's volume sliders",
-                    follows ? "follow" : "cannot follow (System::update import not found or not patchable)");
+        if (!LiveAudioManager::capture_game_studio_system(GetModuleHandleW(nullptr))) {
+            logger_logf("WARN", "[AUDIO] Mod sounds cannot follow the game's volume: "
+                                "System::update import not found or not patchable");
+        }
         const EmbeddedSymbol* alloc_sym = find_symbol(build_id, "allocator.alloc");
         const EmbeddedSymbol* free_sym  = find_symbol(build_id, "allocator.free");
         const EmbeddedSymbol* ctr_sym   = find_symbol(build_id, "allocator.global_byte_counter");
@@ -670,6 +672,7 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     g_frame_trampoline.reset();
 #endif
     s.frame_queue.clear();
+    LiveAudioManager::stop_game_studio_capture();
     s.audio.reset();
     s.channels.clear();
     s.allocator.reset();

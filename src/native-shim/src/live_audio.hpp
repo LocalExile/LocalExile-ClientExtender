@@ -88,6 +88,7 @@ public:
     static bool  capture_game_studio_system(void* exe_module) noexcept;
     // Same; a slot value inside [loader_begin, loader_end) is taken for the delay-load thunk (default: the exe image).
     static bool  capture_game_studio_system(void* exe_module, uintptr_t loader_begin, uintptr_t loader_end) noexcept;
+    static void stop_game_studio_capture() noexcept;
     static void* game_studio_system() noexcept;
     // The game's combined sound-effect and master volume read after its latest update, or NaN before the first successful read.
     static float game_sfx_volume() noexcept;
@@ -104,7 +105,8 @@ public:
     static bool game_volume_change_worth_logging(float logged, float now) noexcept;
 
     // Tests only: the Studio functions the wrapper reads with (null = from fmodstudio.dll), and a full reset.
-    static void set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume) noexcept;
+    static void set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume,
+                                        void* update_export = nullptr) noexcept;
     static void reset_game_studio_capture_for_tests() noexcept;
 
     void tick_update();
@@ -153,7 +155,6 @@ private:
     bool  fmod_3d_ready_ = false;
     float applied_game_volume_ = 1.0f;
     float logged_game_volume_ = 1.0f;
-    bool  warned_studio_api_missing_ = false;
 #endif
 };
 

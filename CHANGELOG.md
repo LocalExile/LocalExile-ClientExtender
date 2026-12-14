@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Mod sound volume capture:** The shim verifies the game's FMOD update hook while running. If either slider cannot be read, it keeps the last gain and retries with a delay. Shutdown stops sampling and restores the import if the shim still owns it. The shim remains pinned until process exit so a hook that chained to it can still forward safely.
+
 ## [1.8.1] - 2026-12-17
 
 ### Changed

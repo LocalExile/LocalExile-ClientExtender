@@ -9547,7 +9547,9 @@ int32_t NM_CALL fake_other_hook(void* self) {
 // Stands in for the delay-load thunk: binds the slot to the export, then calls it.
 int32_t NM_CALL fake_thunk(void* self) {
     ++g_thunk_calls;
-    *g_thunk_slot = reinterpret_cast<void*>(&fake_studio_update);
+    auto* const bound = reinterpret_cast<void*>(&fake_studio_update);
+    *g_thunk_slot = bound;
+    nativemods::LiveAudioManager::set_studio_api_for_tests(fake_get_vca, fake_vca_get_volume, bound);
     return fake_studio_update(self);
 }
 } // namespace audio_volume_test
@@ -9647,7 +9649,7 @@ int test_audio_follows_game_volume() {
     *va_slot = bound;
     *other_slot = bound;
     LiveAudioManager::reset_game_studio_capture_for_tests();
-    LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume);
+    LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume, bound);
 
     // Tables that leave the image are not read.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 0x1000};
@@ -9709,8 +9711,24 @@ int test_audio_follows_game_volume() {
     t::g_master = 1.0f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_volume_rc = 30; // a failed read keeps the last value
-    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    // Consecutive VCA failures keep the last gain without resolving the path every update.
+    CHECK(update(&game_studio) == 0 && update(&game_studio) == 0);
+    int lookups = t::g_lookups;
+    for (int i = 0; i < 119; ++i) {
+        CHECK(update(&game_studio) == 0);
+    }
+    CHECK(t::g_lookups == lookups && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_volume_rc = 0;
+    t::g_volume = 0.25f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
+    t::g_volume = 0.5f;
+
+    // A loader or another hook may restore the known export. The frame tick retakes it.
+    slots[2] = bound;
+    LiveAudioManager audio;
+    audio.tick_update();
+    audio.tick_update();
+    CHECK(slots[2] == wrapper);
 
     // Another hook chains onto the wrapper; capturing again leaves it alone instead of forwarding to it.
     t::g_chained_next = wrapper;
@@ -9720,7 +9738,11 @@ int test_audio_follows_game_volume() {
     t::g_update_self = nullptr;
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_chained_calls == 1 && t::g_update_self == &game_studio);
-    slots[2] = wrapper;
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_other_hook));
+    lookups = t::g_lookups;
+    CHECK(update(&game_studio) == 0 && t::g_chained_calls == 2);
+    CHECK(t::g_lookups == lookups && std::isnan(LiveAudioManager::game_sfx_volume()));
 
     // Slot still on the delay-load thunk: called once, it binds the slot, and the wrapper takes the slot back.
     LiveAudioManager::reset_game_studio_capture_for_tests();
@@ -9737,6 +9759,8 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio);
     CHECK(LiveAudioManager::game_sfx_volume() == 0.5f);
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(slots[2] == bound);
 
     // No delay-import directory: nothing to wrap.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0, 0};
