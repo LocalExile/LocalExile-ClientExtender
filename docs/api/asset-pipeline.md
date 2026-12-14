@@ -2110,7 +2110,7 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>
 |---|---|
 | `IReadOnlyList<KeyValuePair<string, DdsOutput>> Files` | Virtual path of each `.dds` to write, with its converted data (write the `.dds.header` too). |
 | `IReadOnlyList<string> Missing` | Virtual paths a `.mat` names but the GLB has no usable embedded image for (nothing built). |
-| `IReadOnlyList<string> Warnings` | Why an image was not used (for example a JPEG or WebP image), one line per image. |
+| `IReadOnlyList<string> Warnings` | Skipped or partial images (for example JPEG/WebP or missing pack channels) and unapplied material mappings or factors (`TEXCOORD_1+`, `KHR_texture_transform`, non-default `baseColorFactor`). |
 
 ---
 

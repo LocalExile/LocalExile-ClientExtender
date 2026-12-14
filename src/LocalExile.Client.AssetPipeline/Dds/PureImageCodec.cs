@@ -216,7 +216,8 @@ public static class PureImageCodec
                     continue;
                 }
 
-                throw new InvalidDataException($"PNG {System.Text.Encoding.ASCII.GetString(chunkType)} CRC mismatch.");
+                string chunkName = new([.. chunkType.ToArray().Select(b => b is >= 0x20 and <= 0x7E ? (char)b : '?')]);
+                throw new InvalidDataException($"PNG {chunkName} CRC mismatch.");
             }
 
             if (chunkType.SequenceEqual("IHDR"u8))

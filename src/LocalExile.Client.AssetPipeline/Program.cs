@@ -24,6 +24,10 @@ public static class Program
         {
             string cmd = args[0].ToLowerInvariant();
             Dictionary<string, string> opts = ParseOptions(args[1..]);
+            if (opts.ContainsKey("--textures") && cmd is not ("convert-glb-fmt" or "convert-glb-smd"))
+            {
+                throw new ArgumentException("--textures is only supported by convert-glb-fmt and convert-glb-smd.");
+            }
 
             return cmd switch
             {
@@ -63,8 +67,6 @@ public static class Program
 
         if (!File.Exists(zipPath)) throw new FileNotFoundException($"Maxwell zip not found: '{zipPath}'.", zipPath);
         if (!File.Exists(audioPath)) throw new FileNotFoundException($"Maxwell audio not found: '{audioPath}'.", audioPath);
-
-        Directory.CreateDirectory(outDir);
 
         // 1. Read GLB + embedded textures from zip
         byte[] glbBytes;
@@ -635,7 +637,6 @@ public static class Program
         }
     }
 
-    /// <summary>--name / --object-name become one file-name segment of the output paths.</summary>
     internal static void TryDeleteTempDirectory(string path)
     {
         try
@@ -652,6 +653,7 @@ public static class Program
         }
     }
 
+    /// <summary>--name / --object-name become one file-name segment of the output paths.</summary>
     private static string ReadName(Dictionary<string, string> opts, string key, string fallback)
     {
         string name = opts.GetValueOrDefault(key, fallback);
@@ -1223,12 +1225,14 @@ public static class Program
             writes.Add((ResolveVirtualPath(outDir, vp + ".header"), dds.HeaderBytes));
         }
 
+        WriteAllOrNothing(outDir, writes);
+
         // Older builds named the shared flat normal "_flat_normal.dds"; the new .mat files name "_flat-normal.dds"
         // (with or without --textures), so a hand-made or older file under the old name is no longer used.
         if (bundleFlatNormalPath.EndsWith("_flat-normal.dds", StringComparison.OrdinalIgnoreCase))
         {
             string oldVirtual = bundleFlatNormalPath[..^"_flat-normal.dds".Length] + "_flat_normal.dds";
-            string old = ResolveVirtualPath(outDir, oldVirtual);
+            string old = ResolveVirtualPath(outDir, oldVirtual, allowLinks: true);
             // A material named "flat" with its own normal gets exactly that name; it is live, not stale.
             string folder = Path.GetDirectoryName(old)!;
             if (!named.Contains(oldVirtual) && Directory.Exists(folder) &&
@@ -1243,13 +1247,12 @@ public static class Program
 
         // Without --textures nothing writes the shared flat normal; say which file the .mat files expect.
         if (textures is null && flatNormalPath is not null &&
-            (!File.Exists(ResolveVirtualPath(outDir, flatNormalPath)) || !File.Exists(ResolveVirtualPath(outDir, flatNormalPath + ".header"))))
+            (!File.Exists(ResolveVirtualPath(outDir, flatNormalPath, allowLinks: true)) || !File.Exists(ResolveVirtualPath(outDir, flatNormalPath + ".header", allowLinks: true))))
         {
             Report(Console.Error,
                 $"NOTE: the .mat files name the shared flat normal '{flatNormalPath}'; add it to the mod with its .header (or run with --textures).");
         }
 
-        WriteAllOrNothing(outDir, writes);
         if (textures is null)
         {
             return;
@@ -1276,34 +1279,68 @@ public static class Program
     /// </summary>
     /// <remarks>An existing file is replaced, not written through. Holds the lock file <see cref="StageLockPath"/> names while it runs, so a second
     /// conversion into the same folder fails instead of mixing its files with this one's.</remarks>
+    private const string PruneGuardLockName = "lece-staging-prune.lock";
+
+    private static bool IsLockContention(IOException ex) =>
+        ex.HResult == (OperatingSystem.IsWindows() ? unchecked((int)0x80070020) : OperatingSystem.IsMacOS() ? 35 : 11);
+
+    private static FileStream? TryAcquirePruneGuard(string lockDir, int maxWaitMs)
+    {
+        string guardPath = Path.Combine(lockDir, PruneGuardLockName);
+        int deadline = Environment.TickCount + maxWaitMs;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(guardPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException ex) when (IsLockContention(ex))
+            {
+                if (maxWaitMs <= 0 || Environment.TickCount - deadline >= 0)
+                {
+                    return null;
+                }
+
+                Thread.Sleep(10);
+            }
+        }
+    }
+
     internal static void WriteAllOrNothing(string outDir, IReadOnlyList<(string Full, byte[] Data)> writes, Action? verifyAfterMove = null)
     {
         string root = Path.GetFullPath(outDir);
         string lockPath = StageLockPath(root);
+        string? lockDir = Path.GetDirectoryName(lockPath);
         FileStream held;
-        try
+        using (FileStream? pruneGuard = lockDir is not null
+            ? TryAcquirePruneGuard(lockDir, maxWaitMs: 5000) ?? throw new IOException($"Timed out waiting for staging lock directory '{lockDir}'; wait for the other conversion to finish.")
+            : null)
         {
-            held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        // ERROR_SHARING_VIOLATION on Windows, EWOULDBLOCK on Unix. Preserve other errors and their paths.
-        catch (IOException ex) when (ex.HResult == (OperatingSystem.IsWindows() ? unchecked((int)0x80070020) : OperatingSystem.IsMacOS() ? 35 : 11))
-        {
-            throw new IOException($"Another conversion is writing into '{root}' (it holds '{lockPath}'); wait for it to finish.", ex);
+            try
+            {
+                held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            // ERROR_SHARING_VIOLATION on Windows, EWOULDBLOCK on Unix. Preserve other errors and their paths.
+            catch (IOException ex) when (IsLockContention(ex))
+            {
+                throw new IOException($"Another conversion is writing into '{root}' (it holds '{lockPath}'); wait for it to finish.", ex);
+            }
+
+            try
+            {
+                File.SetLastWriteTimeUtc(held.SafeFileHandle, DateTime.UtcNow);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
         }
 
         var warnings = new List<string>();
         try
         {
             using var outputLock = held;
-            try
-            {
-                File.SetLastWriteTimeUtc(lockPath, DateTime.UtcNow);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
 
-            if (Path.GetDirectoryName(lockPath) is { } lockDir)
+            if (lockDir is not null)
             {
                 PruneStaleLocks(lockDir, DateTime.UtcNow - TimeSpan.FromDays(7), lockPath);
             }
@@ -1332,7 +1369,8 @@ public static class Program
     internal static string StageLockDirectory()
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string lockDir = !string.IsNullOrWhiteSpace(localAppData)
+        bool isFallbackTemp = string.IsNullOrWhiteSpace(localAppData);
+        string lockDir = !isFallbackTemp
             ? Path.Combine(localAppData, "LocalExile", "AssetPipeline", "locks")
             : Path.Combine(Path.GetTempPath(), $"lece-assetpipeline-locks-{Environment.UserName}");
 
@@ -1342,10 +1380,20 @@ public static class Program
         }
         else
         {
+            if (new DirectoryInfo(lockDir).LinkTarget is not null)
+            {
+                throw new IOException($"Staging lock directory '{lockDir}' must not be a link.");
+            }
+
             Directory.CreateDirectory(lockDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             if (new DirectoryInfo(lockDir).LinkTarget is not null)
             {
                 throw new IOException($"Staging lock directory '{lockDir}' must not be a link.");
+            }
+
+            if (isFallbackTemp && (File.GetUnixFileMode(lockDir) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            {
+                throw new IOException($"Staging lock directory '{lockDir}' must not be group- or world-writable.");
             }
         }
 
@@ -1361,8 +1409,21 @@ public static class Program
                 return;
             }
 
+            // Serialize stale-lock unlinking against WriteAllOrNothing lock acquisition so Unix unlink
+            // can never race with another process opening an older lock file on the same path.
+            using FileStream? pruneGuard = TryAcquirePruneGuard(lockDir, maxWaitMs: 0);
+            if (pruneGuard is null)
+            {
+                return;
+            }
+
             foreach (string file in Directory.EnumerateFiles(lockDir, "lece-staging-*.lock"))
             {
+                if (string.Equals(Path.GetFileName(file), PruneGuardLockName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (excludePath is not null && string.Equals(file, excludePath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 {
                     continue;
@@ -1370,7 +1431,24 @@ public static class Program
 
                 try
                 {
-                    if (File.GetLastWriteTimeUtc(file) < cutoffUtc)
+                    bool shouldDelete = false;
+                    // Acquire FileShare.None non-blockingly so we never unlink a lock held by another process on Unix.
+                    using (var candidate = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        if (File.GetLastWriteTimeUtc(candidate.SafeFileHandle) < cutoffUtc)
+                        {
+                            if (!OperatingSystem.IsWindows())
+                            {
+                                File.Delete(file);
+                            }
+                            else
+                            {
+                                shouldDelete = true;
+                            }
+                        }
+                    }
+
+                    if (shouldDelete)
                     {
                         File.Delete(file);
                     }
@@ -1619,7 +1697,7 @@ public static class Program
         return ms.ToArray();
     }
 
-    internal static string ResolveVirtualPath(string rootDir, string virtualPath)
+    internal static string ResolveVirtualPath(string rootDir, string virtualPath, bool allowLinks = false)
     {
         if (virtualPath.Any(char.IsControl))
         {
@@ -1641,21 +1719,24 @@ public static class Program
             throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}'.");
         }
 
-        string current = root;
-        foreach (string part in rel.Split(Path.DirectorySeparatorChar))
+        if (!allowLinks)
         {
-            current = Path.Combine(current, part);
-            bool isDir = Directory.Exists(current);
-            bool isFile = !isDir && File.Exists(current);
-            string? linkTarget = isDir ? new DirectoryInfo(current).LinkTarget : new FileInfo(current).LinkTarget;
-            if (linkTarget is not null)
+            string current = root;
+            foreach (string part in rel.Split(Path.DirectorySeparatorChar))
             {
-                throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}' through a link.");
-            }
+                current = Path.Combine(current, part);
+                bool isDir = Directory.Exists(current);
+                bool isFile = !isDir && File.Exists(current);
+                string? linkTarget = isDir ? new DirectoryInfo(current).LinkTarget : new FileInfo(current).LinkTarget;
+                if (linkTarget is not null)
+                {
+                    throw new InvalidDataException($"Output path '{virtualPath}' resolves outside '{rootDir}' through a link.");
+                }
 
-            if (!isDir && !isFile)
-            {
-                break;
+                if (!isDir && !isFile)
+                {
+                    break;
+                }
             }
         }
 
@@ -1686,6 +1767,13 @@ public static class Program
         }
     }
 
+    private static readonly HashSet<string> BooleanSwitchOptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "--textures",
+        "--center",
+        "--no-ao",
+    };
+
     private static Dictionary<string, string> ParseOptions(string[] args)
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1693,11 +1781,26 @@ public static class Program
         {
             if (args[i].StartsWith("--", StringComparison.Ordinal))
             {
-                if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                if (BooleanSwitchOptions.Contains(args[i]))
                 {
-                    if (args[i].Equals("--textures", StringComparison.OrdinalIgnoreCase))
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                     {
-                        throw new ArgumentException("--textures takes no value; omit the flag to leave textures alone.");
+                        string msg = args[i].Equals("--textures", StringComparison.OrdinalIgnoreCase)
+                            ? "--textures takes no value; omit the flag to leave textures alone."
+                            : $"{args[i]} takes no value.";
+                        throw new ArgumentException(msg);
+                    }
+
+                    if (!dict.TryAdd(args[i], "true"))
+                    {
+                        throw new ArgumentException($"Duplicate option '{args[i]}'.");
+                    }
+                }
+                else
+                {
+                    if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        throw new ArgumentException($"Missing value for '{args[i]}'.");
                     }
 
                     if (!dict.TryAdd(args[i], args[i + 1]))
@@ -1706,19 +1809,10 @@ public static class Program
                     }
                     i++;
                 }
-                else
-                {
-                    if (args[i].Equals("--in", StringComparison.OrdinalIgnoreCase) ||
-                        args[i].Equals("--out", StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new ArgumentException($"Missing value for '{args[i]}'.");
-                    }
-
-                    if (!dict.TryAdd(args[i], "true"))
-                    {
-                        throw new ArgumentException($"Duplicate option '{args[i]}'.");
-                    }
-                }
+            }
+            else
+            {
+                throw new ArgumentException($"Unexpected argument '{args[i]}'.");
             }
         }
 

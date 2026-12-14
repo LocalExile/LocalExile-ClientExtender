@@ -439,6 +439,11 @@ public static class GlbToFmtConverter
             }
         }
 
+        if (targetLongestHorizontalSpan.HasValue && (!float.IsFinite(targetLongestHorizontalSpan.Value) || targetLongestHorizontalSpan.Value <= 0f))
+        {
+            throw new InvalidDataException("TargetLongestHorizontalSpan must be a positive finite number.");
+        }
+
         if (!float.IsFinite(min.X))
         {
             return (Vector3.Zero, 1f);

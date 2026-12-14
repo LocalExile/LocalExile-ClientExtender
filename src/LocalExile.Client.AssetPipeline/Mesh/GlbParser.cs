@@ -206,8 +206,8 @@ public static class GlbParser
         int declaredMaterials = root.TryGetProperty("materials", out JsonElement mats) ? mats.GetArrayLength() : 0;
         int defaultIndex = declaredMaterials;
         var nodes = ParseNodes(root);
-        var skins = ParseSkins(root, accessors, bufferViews, binChunk);
         long maxAnimFloats = maxGeometryElements <= long.MaxValue / 4 ? maxGeometryElements * 4 : long.MaxValue;
+        var skins = ParseSkins(root, accessors, bufferViews, binChunk, nodes.Length, maxAnimFloats);
         var animations = ParseAnimations(root, accessors, bufferViews, binChunk, maxAnimFloats);
 
         var primitives = new List<GlbPrimitive>();
@@ -225,6 +225,10 @@ public static class GlbParser
                     int? skinIdx = node.TryGetProperty("skin", out JsonElement skinIdxEl)
                         ? skinIdxEl.GetInt32()
                         : null;
+                    if (skinIdx.HasValue && (uint)skinIdx.Value >= (uint)skins.Length)
+                    {
+                        throw new InvalidDataException($"Invalid GLB skin {skinIdx.Value}.");
+                    }
                     JsonElement meshEl = meshesEl[meshIdx];
                     string meshName = meshEl.TryGetProperty("name", out JsonElement nEl)
                         ? nEl.GetString() ?? $"mesh_{meshIdx}"
@@ -302,11 +306,12 @@ public static class GlbParser
                         Vector3[] normals;
                         if (attrs.TryGetProperty("NORMAL", out JsonElement normAccEl))
                         {
-                            Vector3[] rawNorm = ReadVec3Accessor(accessors[normAccEl.GetInt32()], bufferViews, binChunk);
-                            if (rawNorm.Length != positions.Length)
+                            AccessorInfo normAcc = accessors[normAccEl.GetInt32()];
+                            if (normAcc.Count != positions.Length)
                             {
                                 throw new InvalidDataException("GLB primitive normal count differs from its vertex count.");
                             }
+                            Vector3[] rawNorm = ReadVec3Accessor(normAcc, bufferViews, binChunk);
                             normals = new Vector3[rawNorm.Length];
                             for (int i = 0; i < rawNorm.Length; i++)
                             {
@@ -322,11 +327,12 @@ public static class GlbParser
                         Vector2[] uvs;
                         if (attrs.TryGetProperty("TEXCOORD_0", out JsonElement uvAccEl))
                         {
-                            uvs = ReadVec2Accessor(accessors[uvAccEl.GetInt32()], bufferViews, binChunk);
-                            if (uvs.Length != positions.Length)
+                            AccessorInfo uvAcc = accessors[uvAccEl.GetInt32()];
+                            if (uvAcc.Count != positions.Length)
                             {
                                 throw new InvalidDataException("GLB primitive UV count differs from its vertex count.");
                             }
+                            uvs = ReadVec2Accessor(uvAcc, bufferViews, binChunk);
 
                             if (uvs.Any(uv => !float.IsFinite(uv.X) || !float.IsFinite(uv.Y)))
                             {
@@ -342,11 +348,21 @@ public static class GlbParser
                         if (attrs.TryGetProperty("JOINTS_0", out JsonElement jointsAccEl) &&
                             attrs.TryGetProperty("WEIGHTS_0", out JsonElement weightsAccEl))
                         {
-                            (ushort, ushort, ushort, ushort)[] joints = ReadUShort4Accessor(accessors[jointsAccEl.GetInt32()], bufferViews, binChunk);
-                            (float, float, float, float)[] weights = ReadVec4NormalizedAccessor(accessors[weightsAccEl.GetInt32()], bufferViews, binChunk);
-                            int count = Math.Min(positions.Length, Math.Min(joints.Length, weights.Length));
+                            AccessorInfo jointsAcc = accessors[jointsAccEl.GetInt32()];
+                            AccessorInfo weightsAcc = accessors[weightsAccEl.GetInt32()];
+                            if (jointsAcc.Count != positions.Length)
+                            {
+                                throw new InvalidDataException("GLB primitive JOINTS_0 count differs from its vertex count.");
+                            }
+                            if (weightsAcc.Count != positions.Length)
+                            {
+                                throw new InvalidDataException("GLB primitive WEIGHTS_0 count differs from its vertex count.");
+                            }
+
+                            (ushort, ushort, ushort, ushort)[] joints = ReadUShort4Accessor(jointsAcc, bufferViews, binChunk);
+                            (float, float, float, float)[] weights = ReadVec4NormalizedAccessor(weightsAcc, bufferViews, binChunk);
                             skinInfluences = new GlbSkinInfluence[positions.Length];
-                            for (int i = 0; i < count; i++)
+                            for (int i = 0; i < positions.Length; i++)
                             {
                                 skinInfluences[i] = new GlbSkinInfluence(
                                     joints[i].Item1,
@@ -357,11 +373,6 @@ public static class GlbParser
                                     weights[i].Item2,
                                     weights[i].Item3,
                                     weights[i].Item4);
-                            }
-
-                            for (int i = count; i < positions.Length; i++)
-                            {
-                                skinInfluences[i] = new GlbSkinInfluence(0, 0, 0, 0, 1f, 0f, 0f, 0f);
                             }
                         }
 
@@ -773,13 +784,16 @@ public static class GlbParser
         JsonElement root,
         AccessorInfo[] accessors,
         BufferViewInfo[] bufferViews,
-        ReadOnlySpan<byte> binChunk)
+        ReadOnlySpan<byte> binChunk,
+        int nodeCount,
+        long maxSkinElements)
     {
         if (!root.TryGetProperty("skins", out JsonElement skinsEl))
         {
             return [];
         }
 
+        long skinElements = 0;
         var list = new List<GlbSkin>();
         int idx = 0;
         foreach (JsonElement skinEl in skinsEl.EnumerateArray())
@@ -790,20 +804,51 @@ public static class GlbParser
             int? skeletonRoot = skinEl.TryGetProperty("skeleton", out JsonElement skEl)
                 ? skEl.GetInt32()
                 : null;
+            if (skeletonRoot.HasValue && (uint)skeletonRoot.Value >= (uint)nodeCount)
+            {
+                throw new InvalidDataException($"Invalid GLB skin skeleton node {skeletonRoot.Value}.");
+            }
 
             var joints = new List<int>();
             foreach (JsonElement jEl in skinEl.GetProperty("joints").EnumerateArray())
             {
-                joints.Add(jEl.GetInt32());
+                if (skinElements >= maxSkinElements)
+                {
+                    throw new InvalidDataException($"GLB skin data exceeds {maxSkinElements} elements.");
+                }
+                int j = jEl.GetInt32();
+                if ((uint)j >= (uint)nodeCount)
+                {
+                    throw new InvalidDataException($"Invalid GLB skin joint node {j}.");
+                }
+                joints.Add(j);
+                skinElements++;
             }
 
             Matrix4x4[] ibm;
             if (skinEl.TryGetProperty("inverseBindMatrices", out JsonElement ibmAccEl))
             {
-                ibm = ReadMat4Accessor(accessors[ibmAccEl.GetInt32()], bufferViews, binChunk);
+                AccessorInfo ibmAcc = accessors[ibmAccEl.GetInt32()];
+                if (ibmAcc.Count < joints.Count)
+                {
+                    throw new InvalidDataException("GLB skin inverseBindMatrices count is smaller than its joint count.");
+                }
+                long matrixFloats = (long)ibmAcc.Count * 16;
+                if (matrixFloats > maxSkinElements - skinElements)
+                {
+                    throw new InvalidDataException($"GLB skin data exceeds {maxSkinElements} elements.");
+                }
+                skinElements += matrixFloats;
+                ibm = ReadMat4Accessor(ibmAcc, bufferViews, binChunk);
             }
             else
             {
+                long matrixFloats = (long)joints.Count * 16;
+                if (matrixFloats > maxSkinElements - skinElements)
+                {
+                    throw new InvalidDataException($"GLB skin data exceeds {maxSkinElements} elements.");
+                }
+                skinElements += matrixFloats;
                 ibm = new Matrix4x4[joints.Count];
                 Array.Fill(ibm, Matrix4x4.Identity);
             }
@@ -1016,6 +1061,11 @@ public static class GlbParser
 
     private static Vector2[] ReadVec2Accessor(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
+        if (acc.Type != "VEC2")
+        {
+            throw new InvalidDataException($"Unsupported TEXCOORD_0 accessor type '{acc.Type}'.");
+        }
+
         BufferViewInfo bv = bvs[acc.BufferView];
         int elemSize = acc.ComponentType switch
         {
@@ -1049,6 +1099,11 @@ public static class GlbParser
 
     private static (ushort, ushort, ushort, ushort)[] ReadUShort4Accessor(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
+        if (acc.Type != "VEC4")
+        {
+            throw new InvalidDataException($"Unsupported JOINTS_0 accessor type '{acc.Type}'.");
+        }
+
         BufferViewInfo bv = bvs[acc.BufferView];
         int elemSize = acc.ComponentType switch
         {
@@ -1071,7 +1126,7 @@ public static class GlbParser
                     BinaryPrimitives.ReadUInt16LittleEndian(bin.Slice(o + 2, 2)),
                     BinaryPrimitives.ReadUInt16LittleEndian(bin.Slice(o + 4, 2)),
                     BinaryPrimitives.ReadUInt16LittleEndian(bin.Slice(o + 6, 2))),
-                _ => (0, 0, 0, 0),
+                _ => throw new InvalidDataException($"Unsupported JOINTS_0 componentType {acc.ComponentType}."),
             };
         }
 
@@ -1080,6 +1135,11 @@ public static class GlbParser
 
     private static (float, float, float, float)[] ReadVec4NormalizedAccessor(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
+        if (acc.Type != "VEC4")
+        {
+            throw new InvalidDataException($"Unsupported WEIGHTS_0 accessor type '{acc.Type}'.");
+        }
+
         BufferViewInfo bv = bvs[acc.BufferView];
         int elemSize = acc.ComponentType switch
         {
@@ -1108,7 +1168,7 @@ public static class GlbParser
                     BinaryPrimitives.ReadUInt16LittleEndian(bin.Slice(o + 4, 2)) / 65535f,
                     BinaryPrimitives.ReadUInt16LittleEndian(bin.Slice(o + 6, 2)) / 65535f),
                 5121 => (bin[o] / 255f, bin[o + 1] / 255f, bin[o + 2] / 255f, bin[o + 3] / 255f),
-                _ => (1f, 0f, 0f, 0f),
+                _ => throw new InvalidDataException($"Unsupported WEIGHTS_0 componentType {acc.ComponentType}."),
             };
         }
 
@@ -1117,6 +1177,11 @@ public static class GlbParser
 
     private static Matrix4x4[] ReadMat4Accessor(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
+        if (acc.ComponentType != 5126 || acc.Type != "MAT4")
+        {
+            throw new InvalidDataException("GLB inverseBindMatrices accessor must be FLOAT MAT4.");
+        }
+
         BufferViewInfo bv = bvs[acc.BufferView];
         int stride = bv.ByteStride > 0 ? bv.ByteStride : 64;
         int start = AccessorStart(acc, bv, stride, 64, bin.Length);
@@ -1215,6 +1280,11 @@ public static class GlbParser
 
     private static uint[] ReadScalarIndices(AccessorInfo acc, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
+        if (acc.Type != "SCALAR")
+        {
+            throw new InvalidDataException($"Unsupported index accessor type '{acc.Type}'.");
+        }
+
         BufferViewInfo bv = bvs[acc.BufferView];
         int elemSize = acc.ComponentType switch
         {

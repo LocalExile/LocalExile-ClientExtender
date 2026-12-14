@@ -6,7 +6,7 @@ namespace LocalExile.Client.AssetPipeline.Mesh;
 /// <summary>Result of <see cref="GlbTextureWriter.BuildMaterialTextures"/>.</summary>
 /// <param name="Files">Virtual path of each <c>.dds</c> to write, with its converted data (write the <c>.dds.header</c> too).</param>
 /// <param name="Missing">Virtual paths a <c>.mat</c> names but the GLB has no usable embedded image for (nothing built).</param>
-/// <param name="Warnings">Why an image was not used (for example a JPEG or WebP image), one line per image.</param>
+/// <param name="Warnings">Skipped or partial images (for example JPEG/WebP or missing pack channels) and unapplied material mappings or factors (<c>TEXCOORD_1+</c>, <c>KHR_texture_transform</c>, non-default <c>baseColorFactor</c>).</param>
 public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings);
 
 /// <summary>
@@ -103,7 +103,7 @@ public static class GlbTextureWriter
             : decoded.TryGetValue(idx, out RgbaImage? hit) ? hit
             : decoded[idx] = Decode(scene, idx, Spend, warnings, byData);
 
-        void Add(string path, object? source, Func<RgbaImage?> build, PoeDdsFormat format, bool weightByAlpha = false)
+        void Add(string path, object? source, Func<RgbaImage?> build, PoeDdsFormat format, bool weightByAlpha = false, Func<bool>? hasInput = null)
         {
             path = VirtualPath(path);
             if (!formats.TryAdd(path, (format, weightByAlpha)) && formats[path] != (format, weightByAlpha))
@@ -111,7 +111,7 @@ public static class GlbTextureWriter
                 throw new InvalidDataException($"Conflicting texture formats for '{path}'.");
             }
 
-            if (built.Contains(path) && source is not null && !sources[path].Equals(source) && build() is not null)
+            if (built.Contains(path) && source is not null && !sources[path].Equals(source) && (hasInput?.Invoke() ?? build() is not null))
             {
                 throw new InvalidDataException($"Conflicting texture sources for '{path}'.");
             }
@@ -161,7 +161,7 @@ public static class GlbTextureWriter
             string mat = VirtualPath(b.MaterialPath);
             if (!doneMats.TryAdd(mat, b))
             {
-                if (doneMats[mat] != b)
+                if (!SameBinding(doneMats[mat], b))
                 {
                     throw new InvalidDataException($"Conflicting material bindings for '{mat}'.");
                 }
@@ -183,12 +183,17 @@ public static class GlbTextureWriter
 
             if (isFlat)
             {
-                Add(b.NormalPath, "flat", () => RgbaImage.CreateFlatNormalGlossAo(64, 64), PoeDdsFormat.Rgba8);
+                Add(b.NormalPath, "flat", () => RgbaImage.CreateFlatNormalGlossAo(64, 64), PoeDdsFormat.Rgba8, hasInput: () => true);
             }
             else
             {
-                Add(b.NormalPath, (b.NormalImageIndex, b.MetallicRoughnessImageIndex, b.OcclusionImageIndex,
-                    b.NormalScale, b.RoughnessFactor, b.OcclusionStrength), () => Pack(b, Image(b.NormalImageIndex), Image(b.MetallicRoughnessImageIndex), Image(b.OcclusionImageIndex), Spend), PoeDdsFormat.Rgba8);
+                Add(
+                    b.NormalPath,
+                    (b.NormalImageIndex, b.MetallicRoughnessImageIndex, b.OcclusionImageIndex,
+                        b.NormalScale, b.RoughnessFactor, b.OcclusionStrength),
+                    () => Pack(b, Image(b.NormalImageIndex), Image(b.MetallicRoughnessImageIndex), Image(b.OcclusionImageIndex), Spend),
+                    PoeDdsFormat.Rgba8,
+                    hasInput: () => Image(b.NormalImageIndex) is not null || Image(b.MetallicRoughnessImageIndex) is not null || Image(b.OcclusionImageIndex) is not null);
             }
 
             if (b.MetallicRoughnessPath is { } mrPath)
@@ -228,12 +233,38 @@ public static class GlbTextureWriter
         return normalized;
     }
 
+    private static bool SameOptionalPath(string? a, string? b) =>
+        a is null && b is null
+        || (a is not null && b is not null && string.Equals(VirtualPath(a), VirtualPath(b), StringComparison.OrdinalIgnoreCase));
+
+    private static bool SameBinding(PoeMaterialTextureBinding a, PoeMaterialTextureBinding b) =>
+        SameOptionalPath(a.MaterialPath, b.MaterialPath)
+        && SameOptionalPath(a.AlbedoPath, b.AlbedoPath)
+        && SameOptionalPath(a.NormalPath, b.NormalPath)
+        && SameOptionalPath(a.MetallicRoughnessPath, b.MetallicRoughnessPath)
+        && SameOptionalPath(a.OcclusionPath, b.OcclusionPath)
+        && SameOptionalPath(a.EmissivePath, b.EmissivePath)
+        && string.Equals(a.AlphaMode, b.AlphaMode, StringComparison.OrdinalIgnoreCase)
+        && a.BaseColorImageIndex == b.BaseColorImageIndex
+        && a.NormalImageIndex == b.NormalImageIndex
+        && a.MetallicRoughnessImageIndex == b.MetallicRoughnessImageIndex
+        && a.OcclusionImageIndex == b.OcclusionImageIndex
+        && a.EmissiveImageIndex == b.EmissiveImageIndex
+        && EqualityComparer<float>.Default.Equals(a.AlphaCutoff, b.AlphaCutoff)
+        && EqualityComparer<float>.Default.Equals(a.NormalScale, b.NormalScale)
+        && EqualityComparer<float>.Default.Equals(a.MetallicFactor, b.MetallicFactor)
+        && EqualityComparer<float>.Default.Equals(a.RoughnessFactor, b.RoughnessFactor)
+        && EqualityComparer<float>.Default.Equals(a.OcclusionStrength, b.OcclusionStrength)
+        && EqualityComparer<float>.Default.Equals(a.EmissiveFactor.X, b.EmissiveFactor.X)
+        && EqualityComparer<float>.Default.Equals(a.EmissiveFactor.Y, b.EmissiveFactor.Y)
+        && EqualityComparer<float>.Default.Equals(a.EmissiveFactor.Z, b.EmissiveFactor.Z);
+
     internal static void ValidatePortableSegment(string segment, string label)
     {
         // Also what Windows strips or reserves, so one command line gives the same tree on every platform.
         if (string.IsNullOrWhiteSpace(segment) || segment != segment.Trim() || segment.EndsWith('.') ||
             segment.Any(c => char.IsControl(c) || c is '/' or '\\' or ':' or '"' or '*' or '?' or '<' or '>' or '|') ||
-            System.Text.RegularExpressions.Regex.IsMatch(segment, @"^(con|prn|aux|nul|com\d|lpt\d)(\.|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            System.Text.RegularExpressions.Regex.IsMatch(segment, @"\A(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(\.|\z)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
         {
             throw new InvalidDataException($"{label} must use file names without path separators, wildcards, trailing dots/spaces or Windows device names.");
         }

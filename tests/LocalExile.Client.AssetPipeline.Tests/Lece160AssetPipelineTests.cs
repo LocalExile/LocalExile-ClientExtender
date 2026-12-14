@@ -2671,6 +2671,298 @@ public sealed class Lece160AssetPipelineTests
     }
 
     [Fact]
+    public void GlbParser_RejectsSkinInverseBindMatricesExceedingElementBudget()
+    {
+        byte[] rigged = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false);
+        // 100 skins referencing the same 3-matrix MAT4 accessor => 100 * (3 + 48) = 5100 skin elements > 1024 * 4 = 4096.
+        string skinEntry = """
+            {
+              "name": "golem_skin",
+              "skeleton": 0,
+              "joints": [0, 1, 2],
+              "inverseBindMatrices": 6
+            }
+        """;
+        string manySkins = string.Join(", ", Enumerable.Range(0, 100).Select(_ => """{ "name": "golem_skin", "skeleton": 0, "joints": [0, 1, 2], "inverseBindMatrices": 6 }"""));
+        byte[] bloated = ReplaceGlbJson(rigged, skinEntry, manySkins);
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => GlbParser.Parse(bloated, maxGeometryElements: 1024));
+        Assert.Contains("skin data exceeds", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GlbParser_RejectsMismatchedJointsOrWeightsCount()
+    {
+        byte[] rigged = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false);
+        // Accessor 5 is WEIGHTS_0 (3 VEC4 floats); make it claim count 2 (still in bounds of bufferView 5) != 3 vertices.
+        byte[] badWeights = ReplaceGlbJson(rigged,
+            """{ "bufferView": 5, "componentType": 5126, "count": 3, "type": "VEC4" }""",
+            """{ "bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC4" }""");
+        InvalidDataException wEx = Assert.Throws<InvalidDataException>(() => GlbParser.Parse(badWeights));
+        Assert.Contains("WEIGHTS_0 count differs", wEx.Message, StringComparison.Ordinal);
+
+        // Accessor 4 is JOINTS_0 (3 VEC4 u8); make it claim count 2 != 3 vertices.
+        byte[] badJoints = ReplaceGlbJson(rigged,
+            """{ "bufferView": 4, "componentType": 5121, "count": 3, "type": "VEC4" }""",
+            """{ "bufferView": 4, "componentType": 5121, "count": 2, "type": "VEC4" }""");
+        InvalidDataException jEx = Assert.Throws<InvalidDataException>(() => GlbParser.Parse(badJoints));
+        Assert.Contains("JOINTS_0 count differs", jEx.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GlbParser_RejectsInvalidSkinNodeAndMatrixAccessorType()
+    {
+        byte[] rigged = Phase5MeshPipelineTests.BuildSyntheticRiggedGlb(nonRootFirstJointOrder: false);
+        byte[] badJointNode = ReplaceGlbJson(rigged, "\"joints\": [0, 1, 2]", "\"joints\": [0, 1, 99]");
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(badJointNode));
+
+        byte[] badMatType = ReplaceGlbJson(rigged,
+            """{ "bufferView": 6, "componentType": 5126, "count": 3, "type": "MAT4" }""",
+            """{ "bufferView": 6, "componentType": 5126, "count": 3, "type": "VEC4" }""");
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(badMatType));
+
+        byte[] badSkinIdx = ReplaceGlbJson(rigged, "\"skin\": 0", "\"skin\": 9");
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(badSkinIdx));
+
+        byte[] badUvType = ReplaceGlbJson(rigged,
+            """{ "bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2" }""",
+            """{ "bufferView": 3, "componentType": 5126, "count": 3, "type": "SCALAR" }""");
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(badUvType));
+
+        byte[] badIdxType = ReplaceGlbJson(rigged,
+            """{ "bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR" }""",
+            """{ "bufferView": 0, "componentType": 5123, "count": 3, "type": "VEC2" }""");
+        Assert.Throws<InvalidDataException>(() => GlbParser.Parse(badIdxType));
+    }
+
+    [Fact]
+    public void PruneStaleLocks_DoesNotDeleteHeldLockFile()
+    {
+        string tempLockDir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string heldLock = Path.Combine(tempLockDir, "lece-staging-0000000000000009.lock");
+            DateTime oldTime = DateTime.UtcNow - TimeSpan.FromDays(10);
+            File.WriteAllBytes(heldLock, []);
+            File.SetLastWriteTimeUtc(heldLock, oldTime);
+
+            using (new FileStream(heldLock, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Program.PruneStaleLocks(tempLockDir, DateTime.UtcNow - TimeSpan.FromDays(7));
+                Assert.True(File.Exists(heldLock));
+            }
+
+            // Once released, the stale lock can be pruned.
+            Program.PruneStaleLocks(tempLockDir, DateTime.UtcNow - TimeSpan.FromDays(7));
+            Assert.False(File.Exists(heldLock));
+        }
+        finally
+        {
+            Directory.Delete(tempLockDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WriteBundle_FailedWriteDoesNotEmitPostConversionNotesOrWarnings()
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string input = Path.Combine(temp, "prop.glb");
+            string outDir = Path.Combine(temp, "out");
+            File.WriteAllBytes(input, BuildSyntheticPbrGlb("plain_mat", null, null, plainSecondMaterial: true));
+            string texDir = Path.Combine(outDir, "Art", "Models", "Mods", "prop", "textures");
+            Directory.CreateDirectory(texDir);
+            File.WriteAllBytes(Path.Combine(texDir, "prop_flat_normal.dds"), [1, 2, 3]);
+
+            // Hold the output lock so WriteAllOrNothing fails immediately.
+            string lockPath = Program.StageLockPath(Path.GetFullPath(outDir));
+            var err = new StringWriter();
+            Console.SetError(err);
+            using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", outDir, "--name", "prop"]));
+            }
+
+            string stderr = err.ToString();
+            Assert.Contains("ERROR:", stderr, StringComparison.Ordinal);
+            Assert.DoesNotContain("NOTE:", stderr, StringComparison.Ordinal);
+            Assert.DoesNotContain("WARNING: The name", stderr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConvertGlbFmt_WithoutTextures_AllowsSymlinkAtUnusedFlatNormalPaths()
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string target = Path.Combine(temp, "shared_flat.dds");
+            File.WriteAllBytes(target, [1, 2, 3, 4]);
+            string outDir = Path.Combine(temp, "out");
+            string texDir = Path.Combine(outDir, "Art", "Models", "Mods", "prop", "textures");
+            Directory.CreateDirectory(texDir);
+
+            string flatLink = Path.Combine(texDir, "prop_flat-normal.dds");
+            string oldLink = Path.Combine(texDir, "prop_flat_normal.dds");
+            try
+            {
+                File.CreateSymbolicLink(flatLink, target);
+                File.CreateSymbolicLink(oldLink, target);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Windows without SeCreateSymbolicLinkPrivilege; exercised on Linux/WSL.
+                return;
+            }
+
+            string input = Path.Combine(temp, "prop.glb");
+            File.WriteAllBytes(input, BuildSyntheticPbrGlb("plain_mat", null, null, plainSecondMaterial: true));
+
+            Assert.Equal(0, Program.Main(["convert-glb-fmt", "--in", input, "--out", outDir, "--name", "prop"]));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Cli_RejectsMissingOptionValuesAndUnexpectedSwitchValuesAndUnsupportedTexturesFlag()
+    {
+        string temp = Directory.CreateTempSubdirectory().FullName;
+        TextWriter oldErr = Console.Error;
+        try
+        {
+            string input = Path.Combine(temp, "prop.glb");
+            string out1 = Path.Combine(temp, "out1");
+            string out2 = Path.Combine(temp, "out2");
+            string out3 = Path.Combine(temp, "out3");
+            File.WriteAllBytes(input, BuildSyntheticPbrGlb());
+
+            var err1 = new StringWriter();
+            Console.SetError(err1);
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", out1, "--name", "--textures"]));
+            Assert.Contains("--name", err1.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(out1));
+
+            var err2 = new StringWriter();
+            Console.SetError(err2);
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", out2, "--center", "false"]));
+            Assert.Contains("--center", err2.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(out2));
+
+            var err3 = new StringWriter();
+            Console.SetError(err3);
+            Assert.Equal(2, Program.Main(["convert-glb", "--in", input, "--out", out3, "--textures"]));
+            Assert.Contains("--textures", err3.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(out3));
+
+            var err4 = new StringWriter();
+            Console.SetError(err4);
+            Assert.Equal(2, Program.Main(["convert-glb-fmt", "--in", input, "--out", out3, "-textures"]));
+            Assert.Contains("-textures", err4.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(out3));
+        }
+        finally
+        {
+            Console.SetError(oldErr);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GlbTextureWriter_EquivalentUnnormalizedDuplicateBindingsSucceed()
+    {
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb());
+        var b1 = new PoeMaterialTextureBinding(
+            "Art\\Models\\a.mat",
+            "Art\\Models\\a_albedo.dds",
+            "Art\\Models\\a_flat-normal.dds",
+            null, null, null,
+            0, null, null, null, null,
+            "OPAQUE", 0.5f, 1f, 0f, 1f, 1f, Vector3.Zero);
+        var b2 = new PoeMaterialTextureBinding(
+            "Art/Models/A.mat",
+            "Art/Models/A_albedo.dds",
+            "Art/Models/A_flat-normal.dds",
+            null, null, null,
+            0, null, null, null, null,
+            "opaque", 0.5f, 1f, 0f, 1f, 1f, Vector3.Zero);
+
+        GlbTextureSet set = GlbTextureWriter.BuildMaterialTextures(scene, [b1, b2], "Art/Models/a_flat-normal.dds");
+        Assert.Equal(2, set.Files.Count);
+
+        // Identical bindings with NaN float fields must also match (NaN == NaN is false with ==).
+        var bNan1 = b1 with { RoughnessFactor = float.NaN, EmissiveFactor = new Vector3(float.NaN, 0f, 0f) };
+        var bNan2 = b2 with { RoughnessFactor = float.NaN, EmissiveFactor = new Vector3(float.NaN, 0f, 0f) };
+        GlbTextureSet nanSet = GlbTextureWriter.BuildMaterialTextures(scene, [bNan1, bNan2], "Art/Models/a_flat-normal.dds");
+        Assert.Equal(2, nanSet.Files.Count);
+    }
+
+    [Fact]
+    public void GlbTextureWriter_ConflictingPackedNormals_ReportsConflictBeforeBudget()
+    {
+        byte[] pngA = PureImageCodec.EncodePng(RgbaImage.CreateSolid(64, 64, 128, 128, 255, 255));
+        byte[] pngB = PureImageCodec.EncodePng(RgbaImage.CreateSolid(64, 64, 128, 128, 200, 255));
+        GlbScene scene = GlbParser.Parse(BuildSyntheticPbrGlb("m", [pngA, pngA, pngB, pngA, pngA], null));
+        var b1 = new PoeMaterialTextureBinding(
+            "Art/m1.mat", "Art/a1.dds", "Art/shared_n.dds",
+            null, null, null,
+            0, 1, null, null, null,
+            "OPAQUE", 0.5f, 1f, 0f, 1f, 1f, Vector3.Zero);
+        var b2 = new PoeMaterialTextureBinding(
+            "Art/m2.mat", "Art/a1.dds", "Art/shared_n.dds",
+            null, null, null,
+            0, 2, null, null, null,
+            "OPAQUE", 0.5f, 1f, 0f, 1f, 1f, Vector3.Zero);
+
+        // Tight budget: enough for first material + decoding image 2, not enough for a second Pack() + resize/convert.
+        GlbTextureSet single = GlbTextureWriter.BuildMaterialTextures(scene, [b1], "Art/flat.dds");
+        Assert.NotEmpty(single.Files);
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() =>
+            GlbTextureWriter.BuildMaterialTextures(scene, [b1, b2], "Art/flat.dds", maxTotalPixels: 48_000));
+        Assert.Contains("Conflicting texture sources", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Art/con .dds")]
+    [InlineData("Art/nul .mat")]
+    [InlineData("Art/COM1 .dds")]
+    public void GlbTextureWriter_VirtualPath_RejectsWindowsSpaceBeforeDotReservedNames(string badPath)
+    {
+        Assert.Throws<InvalidDataException>(() => GlbTextureWriter.VirtualPath(badPath));
+    }
+
+    [Fact]
+    public void Converters_RejectNonFiniteOrNonPositiveSpanAndOverflowBounds()
+    {
+        // Degenerate vertical triangle (zero horizontal span).
+        var verticalScene = new GlbScene(
+            [new GlbPrimitive("p", 0, [new(0, 0, 0), new(0, 1, 0), new(0, 2, 0)], [Vector3.UnitX, Vector3.UnitX, Vector3.UnitX], [Vector2.Zero, Vector2.Zero, Vector2.Zero], [0, 1, 2])],
+            [new GlbMaterial("m", "OPAQUE", false, null)],
+            []);
+        Assert.Throws<InvalidDataException>(() => GlbToFmtConverter.Convert(verticalScene, new PoeFmtMeshOptions { TargetLongestHorizontalSpan = float.NaN }));
+        Assert.Throws<InvalidDataException>(() => GlbToFmtConverter.Convert(verticalScene, new PoeFmtMeshOptions { TargetLongestHorizontalSpan = -1f }));
+        Assert.Throws<InvalidDataException>(() => GlbToPoeMeshConverter.Convert(verticalScene, new PoePetMeshOptions { TargetLongestHorizontalSpan = float.NaN }));
+        Assert.Throws<InvalidDataException>(() => GlbToPoeMeshConverter.Convert(verticalScene, new PoePetMeshOptions { TargetLongestHorizontalSpan = 0f }));
+
+        // Extreme finite coordinates whose horizontal span overflows float to +Infinity.
+        var hugeScene = new GlbScene(
+            [new GlbPrimitive("p", 0, [new(-3e38f, 0, 0), new(3e38f, 0, 0), new(0, 1, 0)], [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ], [Vector2.Zero, Vector2.Zero, Vector2.Zero], [0, 1, 2])],
+            [new GlbMaterial("m", "OPAQUE", false, null)],
+            []);
+        Assert.Throws<InvalidDataException>(() => GlbToPoeMeshConverter.Convert(hugeScene));
+    }
+
+    [Fact]
     public void VfxAssetParser_RoundTripsAndValidatesPetEpkAndTrlWithStrictBomCrlf()
     {
         // .pet round-trip

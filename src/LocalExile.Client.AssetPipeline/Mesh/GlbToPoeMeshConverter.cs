@@ -55,9 +55,18 @@ public static class GlbToPoeMeshConverter
             }
         }
 
+        if (!float.IsFinite(options.TargetLongestHorizontalSpan) || options.TargetLongestHorizontalSpan <= 0f)
+        {
+            throw new InvalidDataException("TargetLongestHorizontalSpan must be a positive finite number.");
+        }
+
         Vector3 gltfCenter = new((gltfMin.X + gltfMax.X) * 0.5f, gltfMin.Y, (gltfMin.Z + gltfMax.Z) * 0.5f);
         float maxHorizSpan = MathF.Max(gltfMax.X - gltfMin.X, gltfMax.Z - gltfMin.Z);
         float scale = maxHorizSpan > 1e-5f ? options.TargetLongestHorizontalSpan / maxHorizSpan : 1f;
+        if (!float.IsFinite(scale) || scale <= 0f || !float.IsFinite(gltfCenter.X) || !float.IsFinite(gltfCenter.Y) || !float.IsFinite(gltfCenter.Z))
+        {
+            throw new InvalidDataException("Invalid GLB scale or center.");
+        }
 
         var allVertices = new List<PoeVertex>();
         var allIndices = new List<uint>();
