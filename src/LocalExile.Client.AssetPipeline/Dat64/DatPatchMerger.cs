@@ -77,15 +77,14 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
             return false;
         }
 
-        string looseDataPath = Path.Combine(_rootDir, "Data", fileName);
-        if (File.Exists(looseDataPath))
+        string? dataDirectory = FindLooseEntry(_rootDir, "Data", directories: true);
+        if (dataDirectory is not null && FindLooseEntry(dataDirectory, fileName) is { } looseDataPath)
         {
             bytes = File.ReadAllBytes(looseDataPath);
             return true;
         }
 
-        string directPath = Path.Combine(_rootDir, fileName);
-        if (File.Exists(directPath))
+        if (FindLooseEntry(_rootDir, fileName) is { } directPath)
         {
             bytes = File.ReadAllBytes(directPath);
             return true;
@@ -113,6 +112,32 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
 
         bytes = [];
         return false;
+    }
+
+    private static string? FindLooseEntry(string directory, string name, bool directories = false)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        string? found = null;
+        foreach (string entry in directories ? Directory.EnumerateDirectories(directory) : Directory.EnumerateFiles(directory))
+        {
+            if (!Path.GetFileName(entry).Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (found is not null)
+            {
+                throw new InvalidDataException($"Ambiguous loose stock path '{Path.Combine(directory, name)}'.");
+            }
+
+            found = entry;
+        }
+
+        return found;
     }
 
     public void Dispose()
@@ -561,7 +586,7 @@ public static class DatPatchMerger
 
                     if (IsNodeTable(schema.Name))
                     {
-                        ValidateNodeStockArrayBounds(state, targetRow);
+                        ValidateNodeStockPointers(state, targetRow);
                         RecordInheritedNodeColumns(state, targetRow, targetRow, modEntry.Fields);
                     }
 
@@ -663,7 +688,7 @@ public static class DatPatchMerger
 
                 if (IsNodeTable(state.Schema.Name))
                 {
-                    ValidateNodeStockArrayBounds(state, templateRow);
+                    ValidateNodeStockPointers(state, templateRow);
                     RecordInheritedNodeColumns(state, reservedRowIndex, templateRow, entry.Fields);
                 }
 
@@ -1311,12 +1336,13 @@ public static class DatPatchMerger
 
         if (state.StockRowByPrimaryId.TryGetValue(primaryId, out int directRow))
         {
-            return RequireUniqueStockId(directRow, state.Schema.Name, primaryId);
+            return ResolveIndexedStockId(directRow, state.Schema.Name, primaryId, IsNodeTable(state.Schema.Name));
         }
 
         // Ergonomic fallback for join tables keyed by a unique foreignrow chain to a table with a string Id
         // (e.g. CurrencyItems -> BaseItemTypes, MtxTypeGameSpecific -> MtxTypes, ItemisedVisualEffect -> MtxTypeGameSpecific -> MtxTypes).
-        int fkRow = TryResolveRowByForeignKeyChain(state.Schema, state.StockTable, primaryId, source, registry, loadedStates, auxReadTables);
+        int fkRow = TryResolveRowByForeignKeyChain(state.Schema, state.StockTable, primaryId, source, registry, loadedStates,
+            auxReadTables, strict: IsNodeTable(state.Schema.Name));
         if (fkRow >= 0)
         {
             return fkRow;
@@ -1334,6 +1360,7 @@ public static class DatPatchMerger
         Dat64SchemaRegistry registry,
         Dictionary<string, TableMergeState> loadedStates,
         Dictionary<string, Dat64Table> auxReadTables,
+        bool strict,
         int maxDepth = 2)
     {
         if (maxDepth <= 0)
@@ -1364,17 +1391,17 @@ public static class DatPatchMerger
         int refRow = -1;
         if (refSchema.PrimaryIdColumn is { } refIdCol)
         {
-            if (loadedStates.TryGetValue(refSchema.Name, out TableMergeState? loadedRef))
+            if (!strict && loadedStates.TryGetValue(refSchema.Name, out TableMergeState? loadedRef))
             {
                 refRow = loadedRef.StockRowByPrimaryId.TryGetValue(primaryId, out int cachedRow)
-                    ? RequireUniqueStockId(cachedRow, refSchema.Name, primaryId)
+                    ? ResolveIndexedStockId(cachedRow, refSchema.Name, primaryId, strict: false)
                     : -1;
             }
             else if (TryGetReadOnlyStockTable(refSchema.Name, source, loadedStates, auxReadTables) is { } refTable)
             {
                 for (int row = 0; row < refTable.RowCount; row++)
                 {
-                    if (!string.Equals(refTable.ReadString(row, refIdCol.Offset), primaryId, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(ReadStockId(refTable, row, refIdCol.Offset, strict), primaryId, StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
@@ -1385,13 +1412,17 @@ public static class DatPatchMerger
                     }
 
                     refRow = row;
+                    if (!strict)
+                    {
+                        break;
+                    }
                 }
             }
         }
         else if (maxDepth > 1 && TryGetReadOnlyStockTable(refSchema.Name, source, loadedStates, auxReadTables) is { } refTable)
         {
             refRow = TryResolveRowByForeignKeyChain(
-                refSchema, refTable, primaryId, source, registry, loadedStates, auxReadTables, maxDepth - 1);
+                refSchema, refTable, primaryId, source, registry, loadedStates, auxReadTables, strict, maxDepth - 1);
         }
 
         if (refRow < 0)
@@ -1694,7 +1725,8 @@ public static class DatPatchMerger
 
             if (value.ValueKind == JsonValueKind.Object)
             {
-                if (!DatArrayOperation.TryParseFromJsonObject(value, out DatArrayOperation? inlineOp, out string? parseErr) ||
+                if (!DatArrayOperation.TryParseFromJsonObject(value, out DatArrayOperation? inlineOp, out string? parseErr,
+                        strict: IsNodeTable(state.Schema.Name)) ||
                     parseErr is not null || inlineOp is null)
                 {
                     throw new InvalidOperationException(
@@ -2398,15 +2430,60 @@ public static class DatPatchMerger
         }
     }
 
-    private static void ValidateNodeStockArrayBounds(TableMergeState state, int row)
+    private static void ValidateNodeStockPointers(TableMergeState state, int row)
     {
         foreach (Dat64ColumnSchema column in state.Schema.VariableSectionColumns)
         {
             if (column.IsArray && !column.IsOpaqueArray)
             {
-                ReadNodeArray(state.StockTable, row, state.Schema.Name, column);
+                ReadOnlySpan<byte> array = ReadNodeArray(state.StockTable, row, state.Schema.Name, column);
+                if (column.Type == Dat64ColumnType.String)
+                {
+                    for (int offset = 0; offset < array.Length; offset += sizeof(ulong))
+                    {
+                        ReadNodeString(state.StockTable, BinaryPrimitives.ReadUInt64LittleEndian(array[offset..]));
+                    }
+                }
+            }
+            else if (!column.IsArray && column.Type == Dat64ColumnType.String)
+            {
+                ReadStockId(state.StockTable, row, column.Offset, strict: true);
+                if (column.IsInterval)
+                {
+                    ReadStockId(state.StockTable, row, column.Offset + column.ElementSize, strict: true);
+                }
             }
         }
+    }
+
+    private static readonly Encoding StrictDatStringEncoding = new UnicodeEncoding(false, false, true);
+
+    private static string ReadStockId(Dat64Table table, int row, int offset, bool strict) =>
+        strict ? ReadNodeString(table, table.ReadUInt64(row, offset)) : table.ReadString(row, offset);
+
+    private static string ReadNodeString(Dat64Table table, ulong offset)
+    {
+        ReadOnlySpan<byte> variable = table.VariableSection.Span;
+        if (offset <= (ulong)variable.Length)
+        {
+            ReadOnlySpan<byte> text = variable[(int)offset..];
+            for (int end = 0; end + sizeof(ushort) <= text.Length; end += sizeof(ushort))
+            {
+                if (BinaryPrimitives.ReadUInt16LittleEndian(text[end..]) == 0)
+                {
+                    try
+                    {
+                        return StrictDatStringEncoding.GetString(text[..end]);
+                    }
+                    catch (DecoderFallbackException ex)
+                    {
+                        throw new InvalidDataException($"Malformed stock DAT UTF-16 string at variable offset {offset}.", ex);
+                    }
+                }
+            }
+        }
+
+        throw new InvalidDataException($"Unterminated stock DAT string at variable offset {offset}.");
     }
 
     private static ReadOnlySpan<byte> ReadNodeArray(Dat64Table table, int row, string tableName, Dat64ColumnSchema column)
@@ -2626,19 +2703,20 @@ public static class DatPatchMerger
         if (element.ValueKind == JsonValueKind.String)
         {
             string s = element.GetString() ?? string.Empty;
-            if (TryResolveSymbolicRef(s, modId, $"{col.Name} ({entryContext})", reservedSymbols, out ReservedRow resolved))
+            string context = $"{tableName}.{col.Name} ({DiagnosticValue(entryContext)})";
+            if (TryResolveSymbolicRef(s, modId, context, reservedSymbols, out ReservedRow resolved))
             {
                 if (!string.IsNullOrWhiteSpace(targetTable) &&
                     !targetTable.Equals(resolved.Table, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException(
-                        $"Cross-table reference type mismatch in mod '{modId}' ({entryContext}): column '{col.Name}' references table '{targetTable}', but '{s}' targets '{resolved.Table}'.");
+                        $"Cross-table reference type mismatch in mod '{DiagnosticValue(modId)}' ({context}): column references table '{targetTable}', but '{DiagnosticValue(s)}' targets '{resolved.Table}'.");
                 }
 
                 return (ulong)resolved.RowIndex;
             }
 
-            if (TryResolveStockLookup(s, targetTable, modId, $"{col.Name} ({entryContext})", lookupContext, out int lookupRow,
+            if (TryResolveStockLookup(s, targetTable, modId, context, lookupContext, out int lookupRow,
                 requireExactStride: IsNodeTable(tableName)))
             {
                 return (ulong)lookupRow;
@@ -2646,7 +2724,26 @@ public static class DatPatchMerger
         }
 
         throw new InvalidOperationException(
-            $"Column '{col.Name}' expects null, a non-negative integer row index, '$ref:TableName:EntryKey', or '$lookup:TableName:RowId' in mod '{modId}' ({entryContext}), got '{element}'.");
+            $"Column '{tableName}.{col.Name}' expects null, a non-negative integer row index, '$ref:TableName:EntryKey', or '$lookup:TableName:RowId' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(entryContext)}), got '{DiagnosticValue(element.ToString())}'.");
+    }
+
+    private static string DiagnosticValue(string value)
+    {
+        const int maxLength = 96;
+        var result = new StringBuilder();
+        foreach (char character in value.AsSpan(0, Math.Min(value.Length, maxLength)))
+        {
+            if (char.IsControl(character) || character is '\u2028' or '\u2029')
+            {
+                result.Append("\\u").Append(((int)character).ToString("X4", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                result.Append(character);
+            }
+        }
+
+        return (value.Length > maxLength ? result.Append('…') : result).ToString();
     }
 
     private static bool TryResolveSymbolicRef(
@@ -2667,7 +2764,7 @@ public static class DatPatchMerger
         if (sep <= 0 || sep + 1 >= remainder.Length)
         {
             throw new InvalidOperationException(
-                $"Malformed symbolic reference '{raw}' in mod '{modId}' ({context}). Expected '$ref:TableName:EntryKey'.");
+                $"Malformed symbolic reference '{DiagnosticValue(raw)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}). Expected '$ref:TableName:EntryKey'.");
         }
 
         string targetTable = remainder[..sep].Trim();
@@ -2676,7 +2773,7 @@ public static class DatPatchMerger
         if (!reservedSymbols.TryGetValue((targetTable, targetKey), out resolved!))
         {
             throw new InvalidOperationException(
-                $"Unresolved symbolic reference '{raw}' in mod '{modId}' ({context}): no entry '{targetKey}' exists on table '{targetTable}'.");
+                $"Unresolved symbolic reference '{DiagnosticValue(raw)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}).");
         }
 
         return true;
@@ -2702,7 +2799,7 @@ public static class DatPatchMerger
         if (sep <= 0 || sep + 1 >= remainder.Length)
         {
             throw new InvalidOperationException(
-                $"Malformed stock lookup '{raw}' in mod '{modId}' ({context}). Expected '$lookup:TableName:RowId'.");
+                $"Malformed stock lookup '{DiagnosticValue(raw)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}). Expected '$lookup:TableName:RowId'.");
         }
 
         string targetTable = remainder[..sep].Trim();
@@ -2710,14 +2807,14 @@ public static class DatPatchMerger
         if (string.IsNullOrWhiteSpace(targetTable) || string.IsNullOrWhiteSpace(targetRowId))
         {
             throw new InvalidOperationException(
-                $"Malformed stock lookup '{raw}' in mod '{modId}' ({context}). Expected '$lookup:TableName:RowId'.");
+                $"Malformed stock lookup '{DiagnosticValue(raw)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}). Expected '$lookup:TableName:RowId'.");
         }
 
         if (!string.IsNullOrWhiteSpace(expectedReferenceTable) &&
             !expectedReferenceTable.Equals(targetTable, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                $"Cross-table $lookup type mismatch in mod '{modId}' ({context}): column references table '{expectedReferenceTable}', but '{raw}' targets '{targetTable}'.");
+                $"Cross-table $lookup type mismatch in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}): column references table '{expectedReferenceTable}', but '{DiagnosticValue(raw)}' targets '{DiagnosticValue(targetTable)}'.");
         }
 
         resolvedRowIndex = lookupContext.ResolveStockRowById(targetTable, targetRowId, modId, context, requireExactStride);
@@ -3079,14 +3176,25 @@ public static class DatPatchMerger
             throw new InvalidOperationException("The DAT merge output path must not be a filesystem root.");
         }
 
-        Directory.CreateDirectory(parent);
-        string lockPath = Path.Combine(parent, $".{Path.GetFileName(destination).ToUpperInvariant()}.dat-merge.lock");
-        // CreateNew makes the occupancy check and publication exclusive across processes.
-        using FileStream reservation = File.Open(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        string lockKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(destination.ToUpperInvariant())));
+        using var reservation = new Mutex(false, $"LECE-DatMerge-{lockKey}");
+        try
+        {
+            if (!reservation.WaitOne(0))
+            {
+                throw new IOException("Another DAT merge is publishing to this output directory.");
+            }
+        }
+        catch (AbandonedMutexException)
+        {
+            // The previous writer exited and this writer now owns the reservation.
+        }
+
         try
         {
             if (offlineNodeOutput)
             {
+                Directory.CreateDirectory(parent);
                 WriteOfflineNodeOutput(destination, parent, mergedTables, generatedOverlays, rowMapJson);
             }
             else
@@ -3101,8 +3209,7 @@ public static class DatPatchMerger
         }
         finally
         {
-            reservation.Dispose();
-            File.Delete(lockPath);
+            reservation.ReleaseMutex();
         }
     }
 
@@ -3172,7 +3279,7 @@ public static class DatPatchMerger
         Dictionary<string, TableMergeState> loadedStates,
         Dictionary<string, Dat64Table> auxReadTables)
     {
-        private readonly Dictionary<string, Dictionary<string, int>> _cachedIdMaps = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<(string Table, bool Strict), Dictionary<string, int>> _cachedIdMaps = new();
 
         public void ValidateStockRowIndex(string? tableName, long row, string modId, string context)
         {
@@ -3199,20 +3306,25 @@ public static class DatPatchMerger
 
         public int ResolveStockRowById(string tableName, string rowId, string modId, string context, bool requireExactStride)
         {
-            Dat64TableSchema schema = registry.GetRequiredTable(tableName);
+            if (!registry.TryGetTable(tableName, out Dat64TableSchema? schema) || schema is null)
+            {
+                throw new KeyNotFoundException($"Unknown stock lookup table '{DiagnosticValue(tableName)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}).");
+            }
+
             string canonical = schema.Name;
 
-            if (loadedStates.TryGetValue(canonical, out TableMergeState? loadedState) &&
+            if ((!requireExactStride || IsNodeTable(canonical)) &&
+                loadedStates.TryGetValue(canonical, out TableMergeState? loadedState) &&
                 loadedState.StockRowByPrimaryId.TryGetValue(rowId, out int loadedRow))
             {
-                return RequireUniqueStockId(loadedRow, canonical, rowId);
+                return ResolveIndexedStockId(loadedRow, canonical, rowId, requireExactStride);
             }
 
             Dat64Table? table = TryGetReadOnlyStockTable(canonical, source, loadedStates, auxReadTables);
             if (table is null)
             {
                 throw new FileNotFoundException(
-                    $"Stock lookup '$lookup:{tableName}:{rowId}' in mod '{modId}' ({context}) failed: stock table 'Data/{canonical}.datc64' was not found.",
+                    $"Stock lookup '$lookup:{canonical}:{DiagnosticValue(rowId)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}) failed: stock table 'Data/{canonical}.datc64' was not found.",
                     $"Data/{canonical}.datc64");
             }
 
@@ -3224,52 +3336,58 @@ public static class DatPatchMerger
 
             if (schema.PrimaryIdColumn is { } idCol)
             {
-                if (!_cachedIdMaps.TryGetValue(canonical, out Dictionary<string, int>? map))
+                var cacheKey = (canonical, requireExactStride);
+                if (!_cachedIdMaps.TryGetValue(cacheKey, out Dictionary<string, int>? map))
                 {
                     map = new Dictionary<string, int>(table.RowCount, StringComparer.OrdinalIgnoreCase);
                     for (int r = 0; r < table.RowCount; r++)
                     {
-                        string id = table.ReadString(r, idCol.Offset);
+                        string id = ReadStockId(table, r, idCol.Offset, requireExactStride);
                         if (!string.IsNullOrEmpty(id))
                         {
                             AddStockId(map, id, r);
                         }
                     }
 
-                    _cachedIdMaps[canonical] = map;
+                    _cachedIdMaps[cacheKey] = map;
                 }
 
                 if (map.TryGetValue(rowId, out int found))
                 {
-                    return RequireUniqueStockId(found, canonical, rowId);
+                    return ResolveIndexedStockId(found, canonical, rowId, requireExactStride);
                 }
             }
 
             // Fallback for join tables keyed by a unique foreignrow chain (e.g. CurrencyItems, MtxTypeGameSpecific, ItemisedVisualEffect).
-            int fkRow = TryResolveRowByForeignKeyChain(schema, table, rowId, source, registry, loadedStates, auxReadTables);
+            int fkRow = TryResolveRowByForeignKeyChain(schema, table, rowId, source, registry, loadedStates, auxReadTables, requireExactStride);
             if (fkRow >= 0)
             {
                 return fkRow;
             }
 
             throw new InvalidOperationException(
-                $"Unresolved stock lookup '$lookup:{tableName}:{rowId}' in mod '{modId}' ({context}): no stock row with id '{rowId}' exists in '{canonical}'.");
+                $"Unresolved stock lookup '$lookup:{canonical}:{DiagnosticValue(rowId)}' in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(context)}).");
         }
     }
 
     private static void AddStockId(Dictionary<string, int> rows, string id, int row)
     {
-        if (!rows.TryAdd(id, row))
+        if (rows.TryGetValue(id, out int first))
         {
-            rows[id] = -1;
+            // Keep the first index for legacy callers while marking ambiguity for node lookups.
+            rows[id] = first >= 0 ? ~first : first;
+        }
+        else
+        {
+            rows.Add(id, row);
         }
     }
 
-    private static int RequireUniqueStockId(int row, string table, string id) =>
-        row < 0 ? throw AmbiguousStockId(table, id) : row;
+    private static int ResolveIndexedStockId(int row, string table, string id, bool strict) =>
+        row >= 0 ? row : strict ? throw AmbiguousStockId(table, id) : ~row;
 
     private static InvalidOperationException AmbiguousStockId(string table, string id) =>
-        new($"Ambiguous stock ID '{id}' in '{table}'; use a stock row index.");
+        new($"Ambiguous stock ID '{DiagnosticValue(id)}' in '{table}'; use a stock row index.");
 
     private sealed class TupleKeyComparer : IEqualityComparer<(string Table, string Key)>
     {
@@ -3329,7 +3447,7 @@ public static class DatPatchMerger
             {
                 for (int r = 0; r < stockTable.RowCount; r++)
                 {
-                    string id = stockTable.ReadString(r, idCol.Offset);
+                    string id = ReadStockId(stockTable, r, idCol.Offset, IsNodeTable(schema.Name));
                     if (!string.IsNullOrEmpty(id))
                     {
                         AddStockId(StockRowByPrimaryId, id, r);

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -86,6 +87,7 @@ public sealed record DatPatchDocument
 
         try
         {
+            // Version 1 legacy-only patches retain the previous JSON duplicate semantics.
             foreach (JsonProperty property in root.EnumerateObject())
             {
                 if (!property.Name.Equals("tables", StringComparison.OrdinalIgnoreCase) ||
@@ -166,11 +168,37 @@ public sealed record DatPatchDocument
             throw new IOException(".datpatch.json changed length while being read.");
         }
 
-        using var reader = new StreamReader(new MemoryStream(bytes));
-        return Parse(reader.ReadToEnd());
+        ReadOnlySpan<byte> content = bytes;
+        Encoding encoding = StrictPatchEncodings[^1];
+        foreach (Encoding candidate in StrictPatchEncodings)
+        {
+            if (content.StartsWith(candidate.Preamble))
+            {
+                encoding = candidate;
+                content = content[candidate.Preamble.Length..];
+                break;
+            }
+        }
+
+        try
+        {
+            return Parse(encoding.GetString(content));
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new InvalidDataException(".datpatch.json contains malformed text encoding.", ex);
+        }
     }
 
     private const int MaxPatchSize = 16 * 1024 * 1024;
+    private static readonly Encoding[] StrictPatchEncodings =
+    [
+        new UTF32Encoding(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true),
+        new UTF32Encoding(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true),
+        new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true),
+        new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true),
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true),
+    ];
 
     public string ToJson() => JsonSerializer.Serialize(this, WriteOptions);
 
@@ -314,6 +342,9 @@ public sealed record DatArrayOperation
     /// (recognizing <c>appendItems</c>, <c>removeItems</c>, and <c>setIndex</c>).
     /// </summary>
     public static bool TryParseFromJsonObject(JsonElement obj, out DatArrayOperation? operation, out string? error)
+        => TryParseFromJsonObject(obj, out operation, out error, strict: false);
+
+    internal static bool TryParseFromJsonObject(JsonElement obj, out DatArrayOperation? operation, out string? error, bool strict)
     {
         operation = null;
         error = null;
@@ -326,9 +357,16 @@ public sealed record DatArrayOperation
         var remove = new List<JsonElement>();
         var setIdx = new Dictionary<int, JsonElement>();
         bool sawAnyOpProp = false;
+        var properties = strict ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
 
         foreach (JsonProperty prop in obj.EnumerateObject())
         {
+            if (properties is not null && !properties.Add(prop.Name))
+            {
+                error = "Duplicate array operation property.";
+                return true;
+            }
+
             if (prop.Name.Equals("appendItems", StringComparison.OrdinalIgnoreCase))
             {
                 sawAnyOpProp = true;
@@ -370,7 +408,11 @@ public sealed record DatArrayOperation
                             return true;
                         }
 
-                        setIdx[idx] = idxProp.Value.Clone();
+                        if (!AddIndex(idx, idxProp.Value))
+                        {
+                            error = $"Duplicate setIndex entry {idx}.";
+                            return true;
+                        }
                     }
                 }
                 else if (prop.Value.ValueKind == JsonValueKind.Array)
@@ -385,7 +427,11 @@ public sealed record DatArrayOperation
                             return true;
                         }
 
-                        setIdx[idx] = valEl.Clone();
+                        if (!AddIndex(idx, valEl))
+                        {
+                            error = $"Duplicate setIndex entry {idx}.";
+                            return true;
+                        }
                     }
                 }
                 else
@@ -414,6 +460,17 @@ public sealed record DatArrayOperation
             SetIndex = setIdx,
         };
         return true;
+
+        bool AddIndex(int index, JsonElement value)
+        {
+            if (strict)
+            {
+                return setIdx.TryAdd(index, value.Clone());
+            }
+
+            setIdx[index] = value.Clone();
+            return true;
+        }
     }
 }
 

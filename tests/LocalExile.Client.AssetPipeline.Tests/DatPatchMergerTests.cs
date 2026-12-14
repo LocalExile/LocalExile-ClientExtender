@@ -82,6 +82,41 @@ public sealed class DatPatchMergerTests
     }
 
     [Fact]
+    public void LoadFromFile_RejectsMalformedUtf8InsteadOfRepairingThePatch()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            byte[] prefix = Encoding.UTF8.GetBytes("""{"modId":"test-""");
+            File.WriteAllBytes(path, [.. prefix, 0xFF, (byte)'"', (byte)'}']);
+            Assert.Contains("malformed text encoding", Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadFromFile(path)).Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Merge_RejectsUnterminatedStockNodeId()
+    {
+        const string name = "PassiveSkillMasteryGroups";
+        var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable(name);
+        using var variable = new MemoryStream();
+        WriteSentinel(variable);
+        var row = new byte[schema.RowStride];
+        BinaryPrimitives.WriteUInt64LittleEndian(row, (ulong)variable.Length);
+        variable.Write(Encoding.Unicode.GetBytes("stock"));
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            [name] = new Dat64Table(1, schema.RowStride, row, variable.ToArray()).Serialize(),
+        });
+
+        var error = Assert.Throws<InvalidDataException>(() => DatPatchMerger.Merge(source, [ParseIdentityPatch(name, "new", "")]));
+        Assert.Contains("Unterminated stock DAT string", error.Message);
+    }
+
+    [Fact]
     public void LoadFromFile_RejectsOversizePatchBeforeParsing()
     {
         string path = Path.GetTempFileName();
@@ -133,6 +168,7 @@ public sealed class DatPatchMergerTests
         using var variable = new MemoryStream();
         WriteSentinel(variable);
         var row = new byte[table.RowStride];
+        BinaryPrimitives.WriteUInt64LittleEndian(row, AppendStr(variable, ""));
         BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(8), count);
         BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(16), offset);
         var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
@@ -345,10 +381,12 @@ public sealed class DatPatchMergerTests
         byte[] groupRow = groupPatcher.CreateBlankRow(group);
         groupPatcher.SetForeignRowArray(groupRow, 8, [1]);
         groupPatcher.AppendRow(groupRow);
+        var effectPatcher = new Dat64TablePatcher(new Dat64Table(0, effect.RowStride, [], variable.ToArray()));
+        effectPatcher.AppendRow(effectPatcher.CreateBlankRow(effect));
         var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
         {
             [group.Name] = groupPatcher.BuildAndVerify().Serialize(),
-            [effect.Name] = new Dat64Table(1, effect.RowStride, new byte[effect.RowStride], variable.ToArray()).Serialize(),
+            [effect.Name] = effectPatcher.BuildAndVerify().Serialize(),
         });
         var appendEffect = DatPatchDocument.Parse("""
             { "modId": "effect-mod", "tables": {
@@ -398,8 +436,9 @@ public sealed class DatPatchMergerTests
         using var variable = new MemoryStream();
         WriteSentinel(variable);
         var empty = new Dat64Table(0, stride, [], variable.ToArray());
-        var row = new Dat64TablePatcher(empty).CreateBlankRow(Dat64SchemaRegistry.LoadDefault329().GetRequiredTable(name));
-        BinaryPrimitives.WriteUInt64LittleEndian(row, AppendStr(variable, "stock"));
+        var patcher = new Dat64TablePatcher(empty);
+        var row = patcher.CreateBlankRow(Dat64SchemaRegistry.LoadDefault329().GetRequiredTable(name));
+        patcher.SetString(row, 0, "stock");
         if (wide)
         {
             Dat64TablePatcher.WriteInt32(row, offset, identity);
@@ -409,9 +448,10 @@ public sealed class DatPatchMergerTests
             Dat64TablePatcher.WriteUInt16(row, offset, identity);
         }
 
+        patcher.AppendRow(row);
         return new InMemoryDat64Source(new Dictionary<string, byte[]>
         {
-            [name] = new Dat64Table(1, stride, row, variable.ToArray()).Serialize(),
+            [name] = patcher.BuildAndVerify().Serialize(),
         });
     }
 

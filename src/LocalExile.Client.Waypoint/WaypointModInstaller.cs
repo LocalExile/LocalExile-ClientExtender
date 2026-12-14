@@ -305,9 +305,16 @@ public sealed class WaypointModInstaller
                 continue;
             }
 
-            if (TryLoadInstalledModDatPatch(localExileRoot, installed) is { } installedPatch)
+            try
             {
-                allDatPatches.Add(installedPatch);
+                if (TryLoadInstalledModDatPatch(localExileRoot, installed) is { } installedPatch)
+                {
+                    allDatPatches.Add(installedPatch);
+                }
+            }
+            catch (InvalidDataException ex)
+            {
+                validation = new ValidationReport([.. validation.Diagnostics, new(DiagnosticSeverity.Error, "DAT034", ex.Message)]);
             }
         }
 
@@ -683,6 +690,24 @@ public sealed class WaypointModInstaller
         EnsureWithinDirectory(serverDir, serverRoot);
         EnsureWithinDirectory(clientDir, clientRoot);
 
+        var ledger = ReadLedger(localExileRoot);
+        var remaining = ledger.Mods
+            .Where(m => !m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        bool wasInLedger = remaining.Count != ledger.Mods.Count;
+        List<DatPatchDocument>? remainingDatPatches = null;
+        if (wasInLedger && (options?.RebuildMergedCache ?? true))
+        {
+            try
+            {
+                remainingDatPatches = CollectInstalledModDatPatches(localExileRoot, remaining);
+            }
+            catch (InvalidDataException ex)
+            {
+                return new(false, modId, false, false, ex.Message);
+            }
+        }
+
         bool removedServer = false;
         bool removedClient = false;
 
@@ -700,19 +725,14 @@ public sealed class WaypointModInstaller
 
         RemoveModStateChoice(serverRoot, modId);
 
-        var ledger = ReadLedger(localExileRoot);
-        bool wasInLedger = ledger.Mods.Any(m => m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
         if (wasInLedger)
         {
-            var remaining = ledger.Mods
-                .Where(m => !m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
             string? mergedCacheDigest = ledger.MergedCacheDigest;
             DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
-            if (options?.RebuildMergedCache ?? true)
+            if (remainingDatPatches is not null)
             {
-                MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(localExileRoot, remaining, options ?? new InstallOptions());
+                MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
+                    localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches);
                 if (buildResult is not null)
                 {
                     mergedCacheDigest = buildResult.Digest;
@@ -997,9 +1017,10 @@ public sealed class WaypointModInstaller
     private static MergedCacheBuildResult? TryRebuildMergedCacheForMods(
         string localExileRoot,
         IReadOnlyList<InstalledDualModRecord> installedMods,
-        InstallOptions options)
+        InstallOptions options,
+        List<DatPatchDocument>? preloadedPatches = null)
     {
-        var patches = CollectInstalledModDatPatches(localExileRoot, installedMods);
+        var patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         var spritePatches = CollectInstalledModSpritePatches(installedMods);
         var textPatches = CollectInstalledModTextPatches(localExileRoot, installedMods);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
@@ -1309,7 +1330,7 @@ public sealed class WaypointModInstaller
             string? resolved = File.Exists(exactPath) ? exactPath : File.Exists(lowerPath) ? lowerPath : null;
             if (resolved is null)
             {
-                continue;
+                throw new InvalidDataException($"Installed mod '{installed.Id}' is missing DAT patch '{normalized}'.");
             }
 
             DatPatchDocument doc;
@@ -1317,16 +1338,15 @@ public sealed class WaypointModInstaller
             {
                 doc = DatPatchDocument.LoadFromFile(resolved);
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
             {
-                // Ignore corrupted/stale patch files during audit/rebuild discovery; validator surfaces errors.
-                continue;
+                throw new InvalidDataException($"Cannot read DAT patch '{normalized}' from installed mod '{installed.Id}': {ex.Message}", ex);
             }
 
             if (doc.Tables.Keys.FirstOrDefault(Dat64SchemaRegistry.IsOfflineOnlyTable) is { } offlineTable)
             {
-                throw new InvalidOperationException(
-                    $"Installed mod '{installed.Id}' declares offline-only DAT table '{offlineTable}'. Waypoint cannot rebuild its cache.");
+                throw new InvalidDataException(
+                    $"DAT patch '{normalized}' from installed mod '{installed.Id}' declares offline-only table '{offlineTable}'.");
             }
 
             docs.Add(doc);
