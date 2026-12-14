@@ -168,6 +168,9 @@ public sealed class Phase3ContentAndRowMap100Tests
     [InlineData("match")]
     [InlineData("differ")]
     [InlineData("stale")]
+    [InlineData("stale-no-server-digest")]
+    [InlineData("malformed-local")]
+    [InlineData("malformed-server")]
     public void ServerHandshake_LogsWhetherTheModAreaRowsMatch(string kind)
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"nativemods-area-digest-{Guid.NewGuid():N}");
@@ -180,7 +183,12 @@ public sealed class Phase3ContentAndRowMap100Tests
             var rowMap = new ContentRowMap
             {
                 Digest = SampleDigestA,
-                AreaRowsDigest = kind == "stale" ? null : SampleDigestB,
+                AreaRowsDigest = kind switch
+                {
+                    "stale" or "stale-no-server-digest" => null,
+                    "malformed-local" => "BAD\nLOG",
+                    _ => SampleDigestB,
+                },
                 Mods = ["mod-areas"],
                 Tables = new Dictionary<string, ContentTableMap>
                 {
@@ -215,16 +223,41 @@ public sealed class Phase3ContentAndRowMap100Tests
                 RequiredMods: [],
                 ServerCapabilities: [])
             {
-                ExpectedAreaRowsDigest = kind == "match" ? SampleDigestB : SampleDigestA,
+                ExpectedAreaRowsDigest = kind switch
+                {
+                    "match" => SampleDigestB,
+                    "stale-no-server-digest" => null,
+                    "malformed-server" => "BAD\nLOG",
+                    _ => SampleDigestA,
+                },
             };
+            string? sent = runtime.SendHandshake().AreaRowsDigest;
+            runtime.SendHandshake(); // Retries must not repeat the rebuild warning.
             ModEnvelope env = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, serverHs);
             bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
 
+            bool missing = kind is "stale" or "stale-no-server-digest" or "malformed-local";
+            Assert.Equal(missing ? null : SampleDigestB, sent);
+            Assert.DoesNotContain(logs, l => l.Message.Contains("BAD\nLOG", StringComparison.Ordinal));
+            if (missing)
+            {
+                var warning = Assert.Single(logs, l => l.Message.Contains("Rebuild the cache", StringComparison.Ordinal));
+                Assert.Equal("WARN", warning.Level);
+                Assert.Contains("full patch set", warning.Message);
+                Assert.Contains("nativemods merge", warning.Message);
+            }
+
+            if (kind is "stale-no-server-digest" or "malformed-server")
+            {
+                Assert.DoesNotContain(logs, l => l.Message.StartsWith("Mod area rows", StringComparison.Ordinal));
+                return;
+            }
+
             (string level, string line) = Assert.Single(logs, l => l.Message.StartsWith("Mod area rows", StringComparison.Ordinal));
-            Assert.Equal(kind == "match" ? "INFO" : "WARN", level);
-            Assert.StartsWith(kind == "match" ? "Mod area rows match the server's" : "Mod area rows differ from the server's", line);
-            Assert.Equal(kind == "stale", line.Contains("rebuild it", StringComparison.Ordinal));
-            Assert.Equal(kind == "stale", line.Contains("client none", StringComparison.Ordinal));
+            bool match = kind == "match";
+            Assert.Equal(match ? "INFO" : "WARN", level);
+            Assert.StartsWith(match ? "Mod area rows match the server's" : "Mod area rows differ from the server's", line);
+            Assert.Equal(missing, line.Contains("client none", StringComparison.Ordinal));
         }
         finally
         {

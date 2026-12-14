@@ -2416,6 +2416,13 @@ public static partial class DatPatchMerger
                 {
                     throw new InvalidOperationException($"Column '{state.Schema.Name}.{col.Name}' cannot contain NUL in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(entryContext)}).");
                 }
+                // Validate before writing: an embedded NUL terminates the DAT string on readback.
+                if (state.Schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase) &&
+                    col.Offset == state.Schema.PrimaryIdColumn?.Offset && !AreaRowsDigest.IsValidId(str))
+                {
+                    throw new InvalidOperationException(
+                        $"WorldAreas.Id in mod '{modId}' ({entryContext}) must be nonblank and cannot contain control characters or unpaired UTF-16 surrogates.");
+                }
                 state.Patcher.SetStringFresh(targetBuffer, byteOffset, str);
                 break;
             }

@@ -259,6 +259,33 @@ public sealed class WorldAreasAppendTests
         Assert.Null(AreaRowsDigest.Compute([]));
     }
 
+    [Theory]
+    [InlineData(""" "Id": "A\u0000B" """)]
+    [InlineData(""" "Id": "A\tB" """)]
+    [InlineData(""" "Id": "A\u0085B" """)]
+    [InlineData(""" "@0": "A\nB" """)]
+    public void Merge_RejectsAmbiguousAreaIdsBeforeWritingTheRow(string fields)
+    {
+        var patch = Parse($$"""
+            { "schemaVersion": 1, "modId": "m", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromRow": 0, "fields": { {{fields}} } }
+            ] } } }
+            """);
+
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(BuildStock(), [patch], Schema));
+        Assert.Contains("WorldAreas.Id", error.Message);
+    }
+
+    [Fact]
+    public void CanonicalText_RejectsUnpairedSurrogatesInEitherIdentity()
+    {
+        var fields = new Dictionary<string, string>();
+        Assert.Throws<ArgumentException>(() => AreaRowsDigest.CanonicalText([new AreaRow(1, "Map\ud800", 2, "", fields)]));
+        Assert.Throws<ArgumentException>(() => AreaRowsDigest.CanonicalText([new AreaRow(1, "Map", 2, "Stock\udc00", fields)]));
+        Assert.Equal("1\tMap😀\t2\tstock😀\t\n",
+            AreaRowsDigest.CanonicalText([new AreaRow(1, "Map😀", 2, "Stock😀", fields)]));
+    }
+
     private static string Sha256Hex(string text) =>
         Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 

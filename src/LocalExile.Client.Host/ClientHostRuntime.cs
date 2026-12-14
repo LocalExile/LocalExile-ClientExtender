@@ -146,6 +146,7 @@ public sealed class ClientHostRuntime : IDisposable
     private long _disconnectedSinceTimestamp;
     private ulong _lastObservedConnectionToken;
     private ulong _handshakeConnectionToken;
+    private int _warnedAreaCache;
     private bool _isLiveConnected;
 
     internal bool IsDisposed => Volatile.Read(ref _disposed);
@@ -682,7 +683,8 @@ public sealed class ClientHostRuntime : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(mergedCacheDirectory);
         Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
 
-        MergedCacheMountResult result = FileOverlayService.MountMergedCache(mergedCacheDirectory, Content, priority, Log);
+        MergedCacheMountResult result = FileOverlayService.MountMergedCache(mergedCacheDirectory, priority: priority, log: Log);
+        Content.SetRowMap(result.RowMap);
         if (result.Mounted)
         {
             _mergedCacheOverlayHandle = result.OverlayHandle;
@@ -734,6 +736,7 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Sends a <see cref="ClientHandshake"/> advertising the extender, SDK, client build, installed mods, and mounted content row map digest.</summary>
     public ClientHandshake SendHandshake()
     {
+        ContentRowMap? rowMap = Content.RowMap;
         var handshake = new ClientHandshake(
             ExtenderVersion: _options.ExtenderVersion,
             SdkVersion: SdkVersion.Current,
@@ -786,11 +789,11 @@ public sealed class ClientHostRuntime : IDisposable
                 "tier1.ui-ex",
                 "tier1.phase5",
             ],
-            ContentRowMapDigest: Content.ContentRowMapDigest)
+            ContentRowMapDigest: rowMap?.Digest)
         {
-            AreaRowsDigest = Content.RowMap?.AreaRowsDigest,
-            GameplayContentDigest = Content.RowMap?.GameplayDigest,
-            CosmeticContentDigest = Content.RowMap?.CosmeticDigest,
+            AreaRowsDigest = GetLocalAreaRowsDigest(rowMap),
+            GameplayContentDigest = rowMap?.GameplayDigest,
+            CosmeticContentDigest = rowMap?.CosmeticDigest,
         };
 
         _systemChannel.Send(handshake);
@@ -1061,20 +1064,42 @@ public sealed class ClientHostRuntime : IDisposable
         {
             Log("WARN", "host", $"Gameplay content differs from the server (server {expectedGameplay}, client {Content.RowMap?.GameplayDigest ?? "none"}).");
         }
-        if (handshake.ExpectedAreaRowsDigest is { } expectedAreas)
+        if (handshake.ExpectedAreaRowsDigest is { } expectedAreas && IsSha256Hex(expectedAreas))
         {
-            string? mine = Content.RowMap?.AreaRowsDigest;
+            string? digest = Content.RowMap?.AreaRowsDigest;
+            string? mine = digest is not null && IsSha256Hex(digest) ? digest : null;
             bool same = string.Equals(mine, expectedAreas, StringComparison.OrdinalIgnoreCase);
-            // A merged cache written before LECE had areaRowsDigest lists appended area rows but no digest.
-            bool staleCache = mine is null
-                && Content.RowMap?.Tables.TryGetValue("WorldAreas", out var areas) == true
-                && areas.Entries.Values.Any(e => e.StockId is null);
             Log(same ? "INFO" : "WARN", "host", same
                 ? $"Mod area rows match the server's ({expectedAreas})."
-                : $"Mod area rows differ from the server's (server {expectedAreas}, client {mine ?? "none"}): the server may refuse entry to its mod areas."
-                    + (staleCache ? " The merged cache was built by an older LECE and has no area digest: rebuild it (reinstall the mod or run `nativemods merge`)." : string.Empty));
+                : $"Mod area rows differ from the server's (server {expectedAreas}, client {mine ?? "none"}): the server may refuse entry to its mod areas.");
         }
         HandshakeCompleted?.Invoke(handshake);
+    }
+
+    private static bool IsSha256Hex(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigit);
+
+    private string? GetLocalAreaRowsDigest(ContentRowMap? rowMap)
+    {
+        string? digest = rowMap?.AreaRowsDigest;
+        if (digest is not null && IsSha256Hex(digest))
+        {
+            return digest;
+        }
+
+        // Older caches list appended area rows without a digest. A malformed cache must not stop the handshake.
+        bool hasAppendedAreas = rowMap?.Tables?.TryGetValue("WorldAreas", out var areas) == true
+            && areas?.Entries?.Values.Any(e => e is not null && e.StockId is null) == true;
+        if ((digest is not null || hasAppendedAreas) && Interlocked.Exchange(ref _warnedAreaCache, 1) == 0)
+        {
+            string problem = digest is null
+                ? "The merged cache lists appended WorldAreas rows but has no area digest."
+                : "The merged cache's area digest is malformed (expected 64 hex digits).";
+            Log("WARN", "host", $"{problem} No area digest will be sent. Rebuild the cache with the full patch set: " +
+                "reinstall an installed mod with stock data for a deployment-managed cache, or run `nativemods merge` " +
+                "with every original patch for a standalone cache. See the content and assets guide for commands.");
+        }
+
+        return null;
     }
 
     internal void HandleServerUiCommand(ServerUiCommand cmd)
