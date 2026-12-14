@@ -355,6 +355,13 @@ public sealed class DatPatchWaypointPipelineTests
             Assert.Contains("Candidate dat patch merge failed", rejectedUpgrade.FailureReason);
             Assert.Equal(beforeUpgrade, Snapshot());
 
+            string retryUpgrade = Path.Combine(tempRoot, "pkg-alpha-retry-upgrade");
+            CreateModPackage(retryUpgrade, "mod-alpha", alphaPatch, version: "2.0.0");
+            var failingSource = new FailingCacheBuildSource(stock);
+            Assert.Throws<IOException>(() => installer.Install(retryUpgrade, localExileRoot,
+                installOpts with { Dat64Source = failingSource, EnableOnInstall = false }));
+            Assert.Equal(beforeUpgrade, Snapshot());
+
             // 3. Attempting to install mod-collision with duplicate (BaseItemTypes, alpha_orb) is blocked with CNF007!
             InstallAuditReport collisionReport = installer.Install(pkgCollisionDir, localExileRoot, installOpts);
             Assert.False(collisionReport.Succeeded);
@@ -416,6 +423,19 @@ public sealed class DatPatchWaypointPipelineTests
             {
                 Directory.Delete(tempRoot, recursive: true);
             }
+        }
+    }
+
+    private sealed class FailingCacheBuildSource(IDat64Source stock) : IDat64Source
+    {
+        private int _baseItemReads;
+
+        public bool TryReadTable(string tableName, out byte[] bytes)
+        {
+            if (tableName == "BaseItemTypes" && ++_baseItemReads == 2)
+                throw new IOException("Cache build lost access to stock data after preflight.");
+
+            return stock.TryReadTable(tableName, out bytes);
         }
     }
 

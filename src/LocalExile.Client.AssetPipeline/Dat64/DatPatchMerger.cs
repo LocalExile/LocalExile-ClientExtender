@@ -555,13 +555,17 @@ public static class DatPatchMerger
                         lookupContext,
                         forbidStatsId: isStats);
 
-                    if ((state.PassiveGraphIdColumn is { } graphId && fieldOffsets.Contains(graphId.Offset)) ||
-                        (schema.Hash16Column is { Type: Dat64ColumnType.I32 } overrideHash && fieldOffsets.Contains(overrideHash.Offset)))
+                    if (NodeTableNames.Contains(schema.Name) &&
+                        (WasWritten(schema.PrimaryIdColumn) || WasWritten(schema.Hash16Column) ||
+                         WasWritten(schema.Hash32Column) || WasWritten(state.PassiveGraphIdColumn)))
                     {
                         throw new InvalidOperationException(
                             $"Mod '{mod.ModId}' cannot modify the identity of stock {schema.Name} row {targetRow}.");
                     }
 
+                    bool WasWritten(Dat64ColumnSchema? column) => column is not null && fieldOffsets.Contains(column.Offset);
+
+                    ValidateMapConnection(schema, rowBytes, mod.ModId, ctx);
                     state.Patcher.UpdateRow(targetRow, rowBytes);
                     state.ModifiedRows.Add(targetRow);
                     if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
@@ -640,6 +644,7 @@ public static class DatPatchMerger
                 lookupContext,
                 forbidStatsId: false);
             explicitlyWrittenOffsets.UnionWith(arrayOpOffsets);
+            ValidateMapConnection(state.Schema, rowBytes, mod.ModId, ctx);
 
             if (state.PassiveGraphIdColumn is { } graphId)
             {
@@ -1729,9 +1734,8 @@ public static class DatPatchMerger
                     var items = new List<uint>(value.GetArrayLength());
                     foreach (JsonElement el in value.EnumerateArray())
                     {
-                        items.Add(el.ValueKind == JsonValueKind.Null
-                            ? Dat64Table.NullEnumRow
-                            : unchecked((uint)ResolveInt32(el, state.Schema.Name, col.Name, modId, entryContext, reservedSymbols, lookupContext)));
+                        items.Add(ResolveEnumRowOrNull(el, state.Schema.Name, col, modId, entryContext, reservedSymbols, lookupContext)
+                            ?? Dat64Table.NullEnumRow);
                     }
 
                     state.Patcher.SetEnumRowArray(rowBytes, col.Offset, items.ToArray());
@@ -1844,9 +1848,7 @@ public static class DatPatchMerger
             }
             case Dat64ColumnType.EnumRow:
             {
-                uint? enumVal = value.ValueKind == JsonValueKind.Null
-                    ? null
-                    : unchecked((uint)ResolveInt32(value, state.Schema.Name, col.Name, modId, entryContext, reservedSymbols, lookupContext));
+                uint? enumVal = ResolveEnumRowOrNull(value, state.Schema.Name, col, modId, entryContext, reservedSymbols, lookupContext);
                 Dat64TablePatcher.WriteEnumRow(targetBuffer, byteOffset, enumVal);
                 break;
             }
@@ -2195,7 +2197,7 @@ public static class DatPatchMerger
                 List<uint> updated = ApplyTyped(
                     state.Patcher.ReadEnumRowArrayFromRow(rowBytes, col.Offset),
                     op,
-                    el => el.ValueKind == JsonValueKind.Null ? Dat64Table.NullEnumRow : unchecked((uint)ResolveInt32(el, tName, col.Name, modId, entryContext, reservedSymbols, lookupContext)),
+                    el => ResolveEnumRowOrNull(el, tName, col, modId, entryContext, reservedSymbols, lookupContext) ?? Dat64Table.NullEnumRow,
                     null, tName, col.Name, modId, entryContext);
                 state.Patcher.SetEnumRowArray(rowBytes, col.Offset, updated.ToArray());
                 break;
@@ -2226,6 +2228,54 @@ public static class DatPatchMerger
         }
     }
 
+    private static void ValidateMapConnection(Dat64TableSchema schema, byte[] row, string modId, string context)
+    {
+        if (!schema.Name.Equals("MapConnections", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        foreach (string endpoint in new[] { "MapPinsKey0", "MapPinsKey1" })
+        {
+            if (!schema.TryResolveColumn(endpoint, out var column) ||
+                column is not { Type: Dat64ColumnType.ForeignRow, IsArray: false } ||
+                BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(column.Offset)) == Dat64Table.NullForeignRow)
+            {
+                throw new InvalidOperationException(
+                    $"MapConnections.{endpoint} must reference a map pin in mod '{modId}' ({context}).");
+            }
+        }
+    }
+
+    private static uint? ResolveEnumRowOrNull(
+        JsonElement element,
+        string tableName,
+        Dat64ColumnSchema col,
+        string modId,
+        string entryContext,
+        Dictionary<(string Table, string Key), ReservedRow> reservedSymbols,
+        LookupResolutionContext lookupContext)
+    {
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (!NodeTableNames.Contains(tableName))
+        {
+            return unchecked((uint)ResolveInt32(element, tableName, col.Name, modId, entryContext, reservedSymbols, lookupContext));
+        }
+
+        string context = $"{tableName}.{col.Name} ({entryContext})";
+        if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out int row))
+        {
+            throw new InvalidOperationException($"{context} requires a stock enum index or null in mod '{modId}'.");
+        }
+
+        lookupContext.ValidateStockRowIndex(col.ReferenceTable, row, modId, context);
+        return (uint)row;
+    }
+
     private static ulong? ResolveRowReferenceOrNull(
         JsonElement element,
         string tableName,
@@ -2240,12 +2290,23 @@ public static class DatPatchMerger
             return null;
         }
 
+        string? targetTable = col.ReferenceTable;
+        bool isNodeTable = NodeTableNames.Contains(tableName);
+        if (isNodeTable)
+        {
+            targetTable ??= col.Type == Dat64ColumnType.Row ? tableName : null;
+            if (string.IsNullOrWhiteSpace(targetTable))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot write a non-null reference to '{tableName}.{col.Name}' in mod '{modId}' ({entryContext}): the target table is unknown.");
+            }
+        }
+
         if (element.ValueKind == JsonValueKind.Number)
         {
             long raw = element.GetInt64();
-            if (NodeTableNames.Contains(tableName))
+            if (isNodeTable)
             {
-                string? targetTable = col.Type == Dat64ColumnType.Row ? col.ReferenceTable ?? tableName : col.ReferenceTable;
                 lookupContext.ValidateStockRowIndex(targetTable, raw, modId, $"{tableName}.{col.Name} ({entryContext})");
             }
 
@@ -2257,17 +2318,17 @@ public static class DatPatchMerger
             string s = element.GetString() ?? string.Empty;
             if (TryResolveSymbolicRef(s, modId, $"{col.Name} ({entryContext})", reservedSymbols, out ReservedRow resolved))
             {
-                if (!string.IsNullOrWhiteSpace(col.ReferenceTable) &&
-                    !col.ReferenceTable.Equals(resolved.Table, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrWhiteSpace(targetTable) &&
+                    !targetTable.Equals(resolved.Table, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException(
-                        $"Cross-table reference type mismatch in mod '{modId}' ({entryContext}): column '{col.Name}' references table '{col.ReferenceTable}', but '{s}' targets '{resolved.Table}'.");
+                        $"Cross-table reference type mismatch in mod '{modId}' ({entryContext}): column '{col.Name}' references table '{targetTable}', but '{s}' targets '{resolved.Table}'.");
                 }
 
                 return (ulong)resolved.RowIndex;
             }
 
-            if (TryResolveStockLookup(s, col.ReferenceTable, modId, $"{col.Name} ({entryContext})", lookupContext, out int lookupRow))
+            if (TryResolveStockLookup(s, targetTable, modId, $"{col.Name} ({entryContext})", lookupContext, out int lookupRow))
             {
                 return (ulong)lookupRow;
             }
@@ -2823,10 +2884,14 @@ public static class DatPatchMerger
             Patcher = new Dat64TablePatcher(stockTable);
             NextReservedRowIndex = stockTable.RowCount;
 
-            if (schema.Name.Equals("PassiveSkills", StringComparison.OrdinalIgnoreCase) &&
-                schema.TryResolveColumn("PassiveSkillGraphId", out var graphId) &&
-                graphId is { Type: Dat64ColumnType.U16, IsArray: false })
+            if (schema.Name.Equals("PassiveSkills", StringComparison.OrdinalIgnoreCase))
             {
+                if (!schema.TryResolveColumn("PassiveSkillGraphId", out var graphId) ||
+                    graphId is not { Type: Dat64ColumnType.U16, IsArray: false, Offset: 48 })
+                {
+                    throw new InvalidOperationException("The 3.29 PassiveSkills schema must define PassiveSkillGraphId as a scalar U16 at offset 48.");
+                }
+
                 PassiveGraphIdColumn = graphId;
                 for (int r = 0; r < stockTable.RowCount; r++)
                 {

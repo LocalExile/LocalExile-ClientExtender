@@ -14,7 +14,6 @@ public sealed record DatPatchDocument
     private static readonly JsonSerializerOptions ReadOptions = new()
     {
         PropertyNameCaseInsensitive = true,
-        AllowDuplicateProperties = false,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
     };
@@ -86,6 +85,25 @@ public sealed record DatPatchDocument
         {
             throw new InvalidDataException(".datpatch.json must declare a non-empty 'modId'.");
         }
+
+        if (doc.Tables is null)
+        {
+            throw new InvalidDataException(".datpatch.json 'tables' cannot be null.");
+        }
+
+        foreach (var (table, patch) in doc.Tables)
+        {
+            if (patch is not null &&
+                (patch.Append is null || patch.Modify is null ||
+                 patch.Append.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps)) ||
+                 patch.Modify.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps))))
+            {
+                throw new InvalidDataException($"Table '{table}' cannot contain null rows or null append, modify, fields, or arrayOps collections.");
+            }
+        }
+
+        static bool ValidArrayOps(IReadOnlyDictionary<string, DatArrayOperation>? arrayOps) =>
+            arrayOps is not null && arrayOps.Values.All(op => op is { AppendItems: not null, RemoveItems: not null, SetIndex: not null });
     }
 }
 

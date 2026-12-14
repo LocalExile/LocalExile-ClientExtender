@@ -321,7 +321,11 @@ public static class DualModPackageValidator
             foreach (string file in Directory.EnumerateFiles(payloadFullDir, "*", SearchOption.AllDirectories))
             {
                 string virtualPath = NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, file));
-                actualPayloadFiles[virtualPath] = file;
+                if (!actualPayloadFiles.TryAdd(virtualPath, file))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001",
+                        $"Multiple payload files normalize to '{virtualPath}'."));
+                }
             }
         }
         else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0)
@@ -951,7 +955,7 @@ public static class DualModPackageValidator
                     diagnostics.Add(new(
                         DiagnosticSeverity.Error,
                         "DAT005",
-                        $"Table '{canonicalName}' is not in the {AppendableRegistryTables.Count} verified AppendableRegistryTables and cannot accept 'append' entries.",
+                        $"Table '{canonicalName}' is not in the {AppendableRegistryTables.Count} allowlisted append targets.",
                         filePath));
                 }
 

@@ -19,10 +19,35 @@ public sealed class DatPatchMergerTests
     }
 
     [Fact]
-    public void Parse_RejectsRepeatedJsonField()
+    public void Parse_PreservesLegacyLastValueForRepeatedJsonField()
     {
-        Assert.Throws<System.Text.Json.JsonException>(() =>
-            ParseIdentityPatch("PassiveSkills", "first", ",\"PassiveSkillGraphId\":26,\"PassiveSkillGraphId\":27"));
+        var patch = ParseIdentityPatch("PassiveSkills", "first", ",\"PassiveSkillGraphId\":26,\"PassiveSkillGraphId\":27");
+        Assert.Equal(27, patch.Tables["PassiveSkills"].Append[0].Fields["PassiveSkillGraphId"].GetInt32());
+    }
+
+    [Theory]
+    [InlineData("fields")]
+    [InlineData("arrayOps")]
+    public void Parse_RejectsNullAppendCollections(string property)
+    {
+        var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse($$$"""
+            {"modId":"test","tables":{"PassiveSkills":{"append":[{"key":"node","{{{property}}}":null}] } } }
+            """));
+        Assert.Contains("PassiveSkills", error.Message);
+    }
+
+    [Fact]
+    public void Merge_RejectsChangingStockMasteryWireHash()
+    {
+        var registry = Dat64SchemaRegistry.LoadDefault329();
+        var schema = registry.GetRequiredTable("PassiveSkillMasteryEffects");
+        var source = StockWithIdentity(schema.Name, schema.RowStride, schema.Hash16Column!.Offset, 25, wide: false);
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{"PassiveSkillMasteryEffects":{"modify":[{"rowIndex":0,"fields":{"HASH16":26}}]}}}
+            """);
+
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch], registry));
+        Assert.Contains("cannot modify the identity", error.Message);
     }
 
     [Theory]
@@ -82,6 +107,7 @@ public sealed class DatPatchMergerTests
     [InlineData("1", null)]
     [InlineData("9223372036854775807", null)]
     [InlineData("-1", null)]
+    [InlineData("null", null)]
     [InlineData("\"$ref:MapPins:pin\"", 1)]
     public void Merge_MapConnectionsChecksStockRowIndicesAndResolvesModPins(string target, int? row)
     {
@@ -108,7 +134,7 @@ public sealed class DatPatchMergerTests
         if (row is null)
         {
             var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch], schema));
-            Assert.Contains("Invalid stock row index", error.Message);
+            Assert.Contains(target == "null" ? "must reference a map pin" : "Invalid stock row index", error.Message);
             return;
         }
 
