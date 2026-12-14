@@ -94,6 +94,9 @@ public:
     nm_status_t resolve_file_overlay(const char* virtual_path_utf8, uint8_t** out_data, size_t* out_size);
 
     nm_status_t register_file_overlay_dir(const char* root_dir_utf8, uint64_t* out_token);
+    nm_status_t register_file_overlay_dirs(
+        const std::vector<std::string>& root_dirs_utf8,
+        std::vector<uint64_t>*          out_tokens = nullptr);
     nm_status_t unregister_file_overlay_dir(uint64_t token);
     nm_status_t has_file_overlay(const char* virtual_path_utf8, size_t* out_size);
     nm_status_t free_file_overlay_buffer(uint8_t* data);
@@ -111,6 +114,11 @@ public:
     size_t indexed_disk_file_count() const noexcept {
         ScopedOverlayIndex guard = acquire_index();
         return guard ? guard->disk_files.size() : 0u;
+    }
+
+    uint64_t index_generation() const noexcept {
+        ScopedOverlayIndex guard = acquire_index();
+        return guard ? guard->generation : 0u;
     }
 
     size_t retired_index_count() const noexcept;

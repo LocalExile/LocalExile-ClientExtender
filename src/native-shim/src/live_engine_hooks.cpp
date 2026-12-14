@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include "readable_cache.hpp"
 #include <cstring>
 #include <cwchar>
@@ -19,6 +20,7 @@
 #include <new>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -112,6 +114,10 @@ std::vector<uint8_t> encode_poe_raw_wire(uint16_t opcode, const uint8_t* payload
     }
     return out;
 }
+
+std::atomic<bool>       g_startup_overlays_ready{true};
+std::mutex              g_startup_overlays_mutex;
+std::condition_variable g_startup_overlays_cv;
 
 #if defined(_WIN32)
 
@@ -385,6 +391,7 @@ uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
     auto orig = g_orig_fs_exists.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path && path->ptr && path->len > 0 && path->len < 4096) {
+        LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
         const OverlayIndex* idx = idx_guard.get();
         if (idx && !idx->empty) {
@@ -420,6 +427,7 @@ uint64_t NM_CALL detour_fs_size(void* fs, const uint64_t* path_hash) {
     auto orig = g_orig_fs_size.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path_hash) {
+        LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
         const OverlayIndex* idx = idx_guard.get();
         if (idx && !idx->empty) {
@@ -449,6 +457,7 @@ uint64_t NM_CALL detour_fs_read_range(
     auto orig = g_orig_fs_read_range.load();
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (ov && path_hash) {
+        LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
         const OverlayIndex* idx = idx_guard.get();
         if (idx && !idx->empty) {
@@ -484,6 +493,7 @@ FsReadResult* serve_whole_file_common(
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     auto* alloc = g_live_alloc.load(std::memory_order_acquire);
     if (ov && alloc && out && path_hash) {
+        LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
         const OverlayIndex* idx = idx_guard.get();
         if (idx && !idx->empty) {
@@ -1188,11 +1198,70 @@ nm_status_t write_socket_bytes_locked(
     return invoke_guarded(tx_fn, &ctx, nullptr, &ex);
 }
 
+template <typename OrigSlot>
+bool arm_live_hook(
+    nm_build_id_t                  build_id,
+    uint64_t                       image_base,
+    HookEngine&                    hooks,
+    std::vector<nm_hook_handle_t>& handles,
+    const char*                    sym_name,
+    void*                          detour,
+    OrigSlot&                      orig_slot) {
+    const EmbeddedSymbol* sym = find_symbol(build_id, sym_name);
+    if (!sym || sym->rva == 0) return false;
+    const uint64_t addr = image_base + sym->rva;
+    if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), 24)) return false;
+
+    nm_hook_handle_t handle = NM_HOOK_INVALID;
+    // The detour reads orig_slot; the engine stores the trampoline there before the hook goes live.
+    const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle);
+    if (st == NM_OK && orig_slot.load() != nullptr && handle != NM_HOOK_INVALID) {
+        handles.push_back(handle);
+        return true;
+    }
+    logger_logf("WARN", "[HOOKS] Failed to arm '%s' at 0x%llX (st=%d)",
+                sym_name, static_cast<unsigned long long>(addr), static_cast<int>(st));
+    return false;
+}
+
 #endif // _WIN32
 
 } // namespace
 
-LiveEngineHooks::~LiveEngineHooks() = default;
+LiveEngineHooks::~LiveEngineHooks() {
+    if (startup_overlay_registration_active_) {
+        finish_startup_overlay_registration();
+    }
+}
+
+void LiveEngineHooks::begin_startup_overlay_registration() {
+    std::lock_guard<std::mutex> lock(g_startup_overlays_mutex);
+    startup_overlay_registration_active_ = true;
+    g_startup_overlays_ready.store(false, std::memory_order_release);
+}
+
+void LiveEngineHooks::finish_startup_overlay_registration() {
+    {
+        std::lock_guard<std::mutex> lock(g_startup_overlays_mutex);
+        startup_overlay_registration_active_ = false;
+        g_startup_overlays_ready.store(true, std::memory_order_release);
+    }
+    g_startup_overlays_cv.notify_all();
+}
+
+void LiveEngineHooks::wait_for_startup_overlays() {
+    if (g_startup_overlays_ready.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock(g_startup_overlays_mutex);
+    g_startup_overlays_cv.wait(lock, []() {
+        return g_startup_overlays_ready.load(std::memory_order_acquire);
+    });
+}
+
+bool LiveEngineHooks::are_startup_overlays_ready() noexcept {
+    return g_startup_overlays_ready.load(std::memory_order_acquire);
+}
 
 std::vector<uint8_t> LiveEngineHooks::encode_c2s_chat_packet(const char* text_utf8) {
     return encode_poe_chat_wire(text_utf8);
@@ -1283,6 +1352,12 @@ void LiveEngineHooks::register_startup_disk_overlays(
             mods_dir = parent_legacy_mods;
         }
     }
+    struct PendingOverlayDir {
+        const char* kind_label;
+        std::string path;
+    };
+    std::vector<PendingOverlayDir> pending_dirs;
+
     if (!mods_dir.empty() && dir_exists(mods_dir)) {
         const std::wstring pattern = utf8_to_wide_hooks((mods_dir + "\\*").c_str());
         WIN32_FIND_DATAW fd{};
@@ -1296,11 +1371,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
                     for (const char* sub : subnames) {
                         const std::string candidate = mod_sub + "\\" + sub;
                         if (dir_exists(candidate)) {
-                            uint64_t tok = 0;
-                            if (overlay.register_file_overlay_dir(candidate.c_str(), &tok) == NM_OK) {
-                                logger_logf("INFO", "[OVERLAY] Registered startup mod overlay dir '%s' (token=%llu)",
-                                            candidate.c_str(), static_cast<unsigned long long>(tok));
-                            }
+                            pending_dirs.push_back(PendingOverlayDir{"startup mod overlay dir", candidate});
                         }
                     }
                 }
@@ -1316,11 +1387,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
         merged_cache_dir = mods_dir + "\\.merged-cache";
     }
     if (!merged_cache_dir.empty() && dir_exists(merged_cache_dir)) {
-        uint64_t tok = 0;
-        if (overlay.register_file_overlay_dir(merged_cache_dir.c_str(), &tok) == NM_OK) {
-            logger_logf("INFO", "[OVERLAY] Registered startup .merged-cache dir '%s' (token=%llu)",
-                        merged_cache_dir.c_str(), static_cast<unsigned long long>(tok));
-        }
+        pending_dirs.push_back(PendingOverlayDir{"startup .merged-cache dir", merged_cache_dir});
     }
 
     // 2. Explicit LECE_OVERLAY_DIR / NATIVEMODS_OVERLAY_DIR (semicolon-separated, registered last = highest disk LIFO priority!).
@@ -1333,14 +1400,29 @@ void LiveEngineHooks::register_startup_disk_overlays(
             while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(entry.begin());
             while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
             if (!entry.empty() && dir_exists(entry)) {
-                uint64_t tok = 0;
-                if (overlay.register_file_overlay_dir(entry.c_str(), &tok) == NM_OK) {
-                    logger_logf("INFO", "[OVERLAY] Registered NATIVEMODS_OVERLAY_DIR '%s' (token=%llu)",
-                                entry.c_str(), static_cast<unsigned long long>(tok));
-                }
+                pending_dirs.push_back(PendingOverlayDir{"NATIVEMODS_OVERLAY_DIR", entry});
             }
             if (sep == std::string::npos) break;
             pos = sep + 1;
+        }
+    }
+
+    if (!pending_dirs.empty()) {
+        std::vector<std::string> dir_paths;
+        dir_paths.reserve(pending_dirs.size());
+        for (const auto& item : pending_dirs) {
+            dir_paths.push_back(item.path);
+        }
+        std::vector<uint64_t> tokens;
+        if (overlay.register_file_overlay_dirs(dir_paths, &tokens) == NM_OK) {
+            for (size_t i = 0; i < pending_dirs.size() && i < tokens.size(); ++i) {
+                if (tokens[i] != 0) {
+                    logger_logf("INFO", "[OVERLAY] Registered %s '%s' (token=%llu)",
+                                pending_dirs[i].kind_label,
+                                pending_dirs[i].path.c_str(),
+                                static_cast<unsigned long long>(tokens[i]));
+                }
+            }
         }
     }
     logger_logf("INFO", "[OVERLAY] Pre-indexed %zu startup disk overlay file(s) for lock-free O(1) FileSystem filtering",
@@ -1351,20 +1433,24 @@ void LiveEngineHooks::register_startup_disk_overlays(
 #endif
 }
 
-void LiveEngineHooks::install_live_hooks(
+void LiveEngineHooks::install_filesystem_hooks(
     nm_build_id_t       build_id,
     uint64_t            image_base,
     HookEngine&         hooks,
     GameAllocator&      allocator,
     OverlayAndChannels& overlay) {
+    if (filesystem_hooks_installed_) {
+        return;
+    }
     build_id_ = build_id;
     image_base_ = image_base;
     hooks_ = &hooks;
 
-#if defined(_WIN32)
     if (build_id == NM_BUILD_SYNTHETIC || build_id == NM_BUILD_UNKNOWN || image_base == 0) {
         return;
     }
+
+#if defined(_WIN32)
 
     g_live_build_id.store(build_id, std::memory_order_release);
     g_live_overlay.store(&overlay, std::memory_order_release);
@@ -1380,30 +1466,12 @@ void LiveEngineHooks::install_live_hooks(
         }
     }
 
-    auto arm_hook = [&](const char* sym_name, void* detour, auto& orig_slot) -> bool {
-        const EmbeddedSymbol* sym = find_symbol(build_id, sym_name);
-        if (!sym || sym->rva == 0) return false;
-        const uint64_t addr = image_base + sym->rva;
-        if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), 24)) return false;
-
-        nm_hook_handle_t handle = NM_HOOK_INVALID;
-        // The detour reads orig_slot; the engine stores the trampoline there before the hook goes live.
-        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle);
-        if (st == NM_OK && orig_slot.load() != nullptr && handle != NM_HOOK_INVALID) {
-            installed_handles_.push_back(handle);
-            return true;
-        }
-        logger_logf("WARN", "[HOOKS] Failed to arm '%s' at 0x%llX (st=%d)",
-                    sym_name, static_cast<unsigned long long>(addr), static_cast<int>(st));
-        return false;
-    };
-
     // 1. Universal FileSystem Overlay hooks (Route A)
-    const bool ok_exists = arm_hook("files.exists_query",    reinterpret_cast<void*>(&detour_fs_exists),     g_orig_fs_exists);
-    const bool ok_size   = arm_hook("files.size_query",      reinterpret_cast<void*>(&detour_fs_size),       g_orig_fs_size);
-    const bool ok_range  = arm_hook("files.read_variant_2",  reinterpret_cast<void*>(&detour_fs_read_range), g_orig_fs_read_range);
-    const bool ok_whole  = arm_hook("files.read_whole_file", reinterpret_cast<void*>(&detour_fs_read_whole), g_orig_fs_read_whole);
-    const bool ok_v5     = arm_hook("files.read_variant_5",  reinterpret_cast<void*>(&detour_fs_read_v5),    g_orig_fs_read_v5);
+    const bool ok_exists = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.exists_query",    reinterpret_cast<void*>(&detour_fs_exists),     g_orig_fs_exists);
+    const bool ok_size   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.size_query",      reinterpret_cast<void*>(&detour_fs_size),       g_orig_fs_size);
+    const bool ok_range  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_2",  reinterpret_cast<void*>(&detour_fs_read_range), g_orig_fs_read_range);
+    const bool ok_whole  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_whole_file", reinterpret_cast<void*>(&detour_fs_read_whole), g_orig_fs_read_whole);
+    const bool ok_v5     = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_5",  reinterpret_cast<void*>(&detour_fs_read_v5),    g_orig_fs_read_v5);
     logger_logf("INFO", "[OVERLAY] Armed live FileSystem hooks (exists=%s size=%s read_range=%s read_whole=%s read_v5=%s hash_lookup=%s)",
                 ok_exists ? "OK" : "SKIP",
                 ok_size   ? "OK" : "SKIP",
@@ -1411,14 +1479,40 @@ void LiveEngineHooks::install_live_hooks(
                 ok_whole  ? "OK" : "SKIP",
                 ok_v5     ? "OK" : "SKIP",
                 g_hash_to_wv.load() ? "OK" : "MISS");
+    filesystem_hooks_installed_ = true;
+#else
+    (void)allocator;
+    (void)overlay;
+    filesystem_hooks_installed_ = true;
+#endif
+}
+
+void LiveEngineHooks::install_live_hooks(
+    nm_build_id_t       build_id,
+    uint64_t            image_base,
+    HookEngine&         hooks,
+    GameAllocator&      allocator,
+    OverlayAndChannels& overlay) {
+    if (!filesystem_hooks_installed_) {
+        install_filesystem_hooks(build_id, image_base, hooks, allocator, overlay);
+    } else {
+        build_id_ = build_id;
+        image_base_ = image_base;
+        hooks_ = &hooks;
+    }
+
+#if defined(_WIN32)
+    if (build_id == NM_BUILD_SYNTHETIC || build_id == NM_BUILD_UNKNOWN || image_base == 0) {
+        return;
+    }
 
     // 2. UI root observer hook
-    const bool ok_ui = arm_hook("ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load);
+    const bool ok_ui = arm_live_hook(build_id, image_base, hooks, installed_handles_, "ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load);
     logger_logf("INFO", "[UI] Armed Control::Load root observer (%s)", ok_ui ? "OK" : "SKIP");
 
     // 3. Mod channel hooks (Chat S->C 0x17 + Ruleset S->C 0x2c9 + MessagePump 0x02FC+)
-    const bool ok_chat = arm_hook("network.chat_panel_listener", reinterpret_cast<void*>(&detour_chat_panel_listener), g_orig_chat_listener);
-    const bool ok_rs   = arm_hook("rulesets.s2c_0x2c9_filter",   reinterpret_cast<void*>(&detour_ruleset_s2c_filter),  g_orig_ruleset_s2c);
+    const bool ok_chat = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.chat_panel_listener", reinterpret_cast<void*>(&detour_chat_panel_listener), g_orig_chat_listener);
+    const bool ok_rs   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "rulesets.s2c_0x2c9_filter",   reinterpret_cast<void*>(&detour_ruleset_s2c_filter),  g_orig_ruleset_s2c);
     const EmbeddedSymbol* reg_grp_sym = find_symbol(build_id, "network.register_handler_group");
     if (reg_grp_sym && reg_grp_sym->rva != 0 &&
         is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(image_base + reg_grp_sym->rva)), 16)) {
@@ -1426,7 +1520,7 @@ void LiveEngineHooks::install_live_hooks(
             reinterpret_cast<RegisterGroupFn>(static_cast<uintptr_t>(image_base + reg_grp_sym->rva)),
             std::memory_order_release);
     }
-    const bool ok_pump = arm_hook("network.message_pump", reinterpret_cast<void*>(&detour_network_message_pump), g_orig_message_pump);
+    const bool ok_pump = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.message_pump", reinterpret_cast<void*>(&detour_network_message_pump), g_orig_message_pump);
     logger_logf("INFO", "[NET] Armed live channel hooks (chat_rx=%s ruleset_0x2c9=%s msg_pump=%s)",
                 ok_chat ? "OK" : "SKIP",
                 ok_rs   ? "OK" : "SKIP",
@@ -1439,6 +1533,8 @@ void LiveEngineHooks::install_live_hooks(
 }
 
 void LiveEngineHooks::reset(HookEngine* hooks) {
+    filesystem_hooks_installed_ = false;
+    finish_startup_overlay_registration();
     if (hooks) {
         for (nm_hook_handle_t h : installed_handles_) {
             (void)hooks->remove(h);

@@ -527,17 +527,6 @@ void OverlayAndChannels::index_disk_directory(
     }
 #endif
 
-    // Precompute exact served size for PoE UTF-16LE text overlays (.ui/.ot/.ao/.act/.amd/.sm)
-    // once at index time so live has_file_overlay / size_query hits never touch disk!
-    for (auto& kv : out_files) {
-        if (kv.second.is_utf16_text && kv.second.raw_size > 0 && kv.second.raw_size <= 4u * 1024u * 1024u) {
-            std::vector<uint8_t> bytes;
-            if (read_disk_file(kv.second.resolved_path, bytes)) {
-                maybe_transcode_poe_text_inplace(kv.first, bytes);
-                kv.second.served_size = bytes.size();
-            }
-        }
-    }
 }
 
 void OverlayAndChannels::rebuild_index_locked() {
@@ -547,6 +536,19 @@ void OverlayAndChannels::rebuild_index_locked() {
     // Walk overlay_dirs_ in registration order so later directories overwrite earlier ones (exact LIFO precedence!).
     for (const auto& dir : overlay_dirs_) {
         index_disk_directory(dir.root_dir, next->disk_files);
+    }
+
+    // Precompute exact served size for PoE UTF-16LE text overlays (.ui/.ot/.ao/.act/.amd/.sm)
+    // once per final winning entry so live has_file_overlay / size_query hits never touch disk
+    // and shadowed entries from earlier directories are never read or transcoded redundantly.
+    for (auto& kv : next->disk_files) {
+        if (kv.second.is_utf16_text && kv.second.raw_size > 0 && kv.second.raw_size <= 4u * 1024u * 1024u) {
+            std::vector<uint8_t> bytes;
+            if (read_disk_file(kv.second.resolved_path, bytes)) {
+                maybe_transcode_poe_text_inplace(kv.first, bytes);
+                kv.second.served_size = bytes.size();
+            }
+        }
     }
 
     std::vector<uint64_t> all_hashes;
@@ -727,6 +729,38 @@ nm_status_t OverlayAndChannels::register_file_overlay_dir(const char* root_dir_u
     overlay_dirs_.push_back(OverlayDirEntry{token, std::string(root_dir_utf8)});
     rebuild_index_locked();
     *out_token = token;
+    return NM_OK;
+}
+
+nm_status_t OverlayAndChannels::register_file_overlay_dirs(
+    const std::vector<std::string>& root_dirs_utf8,
+    std::vector<uint64_t>*          out_tokens) {
+    if (out_tokens != nullptr) {
+        out_tokens->clear();
+        out_tokens->reserve(root_dirs_utf8.size());
+    }
+    if (root_dirs_utf8.empty()) {
+        return NM_OK;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    bool added_any = false;
+    for (const std::string& dir : root_dirs_utf8) {
+        if (dir.empty()) {
+            if (out_tokens != nullptr) {
+                out_tokens->push_back(0u);
+            }
+            continue;
+        }
+        const uint64_t token = next_token_++;
+        overlay_dirs_.push_back(OverlayDirEntry{token, dir});
+        if (out_tokens != nullptr) {
+            out_tokens->push_back(token);
+        }
+        added_any = true;
+    }
+    if (added_any) {
+        rebuild_index_locked();
+    }
     return NM_OK;
 }
 
