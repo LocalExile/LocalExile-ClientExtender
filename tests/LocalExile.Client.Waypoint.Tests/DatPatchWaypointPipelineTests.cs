@@ -788,6 +788,18 @@ public sealed class DatPatchWaypointPipelineTests
             Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
             installer.Uninstall(modId, installRoot, valid);
             Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+
+            // A damaged patch in a remaining mod does not block an uninstall: the cache is cleared instead.
+            Assert.True(installer.Install(package, installRoot, valid).Succeeded);
+            Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
+            foreach (string patch in Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories))
+                File.WriteAllText(patch, "invalid");
+            UninstallResult blocked = installer.Uninstall(retainedId, installRoot, valid);
+            Assert.True(blocked.Succeeded && blocked.RemovedClientDir, blocked.Message);
+            Assert.Contains($"'{modId}' has an invalid DAT patch", blocked.Message);
+            Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            Assert.Null(WaypointModInstaller.ReadLedger(installRoot).MergedCacheDigest);
+            Assert.True(installer.Uninstall(modId, installRoot, valid).RemovedClientDir);
         }
         finally
         {
