@@ -242,22 +242,41 @@ void refresh_studio_api() {
 }
 
 void sample_game_sfx_volume(void* studio_system, uint64_t generation, LiveAudioManager::StudioGetVcaFn get_vca,
-                           LiveAudioManager::StudioVcaGetVolumeFn get_volume) {
+                            LiveAudioManager::StudioVcaGetVolumeFn get_volume) {
     if (!get_vca || !get_volume) return;
+    struct Slider {
+        void* handle = nullptr;
+        unsigned failures = 0;
+        unsigned skipped = 0;
+    };
     // The handles belong to the system and capture session updated on this thread.
     thread_local uint64_t sample_generation = 0;
     thread_local void* sample_studio = nullptr;
-    thread_local void* sfx = nullptr;
-    thread_local void* master_vca = nullptr;
+    thread_local Slider sfx;
+    thread_local Slider master_vca;
     if (sample_studio != studio_system || sample_generation != generation) {
         sample_generation = generation;
         sample_studio = studio_system;
-        sfx = nullptr;
-        master_vca = nullptr;
+        sfx = {};
+        master_vca = {};
     }
+    const auto read_slider = [&](const char* path, Slider& slider, float& volume) {
+        if (slider.skipped != 0) {
+            --slider.skipped;
+            return false;
+        }
+        if (LiveAudioManager::read_vca_slider(studio_system, path, &slider.handle, get_vca, get_volume, &volume)) {
+            slider.failures = 0;
+            return true;
+        }
+        // Banks can load late. Back off just the failing slider and still honor mute from the working one.
+        if (slider.failures < 4) ++slider.failures;
+        if (slider.failures == 4) slider.skipped = 59;
+        return false;
+    };
     float volume = 0.0f, master = 0.0f;
-    const bool read_sfx = LiveAudioManager::read_vca_slider(studio_system, kGameSfxVca, &sfx, get_vca, get_volume, &volume);
-    const bool read_master = LiveAudioManager::read_vca_slider(studio_system, kGameMasterVca, &master_vca, get_vca, get_volume, &master);
+    const bool read_sfx = read_slider(kGameSfxVca, sfx, volume);
+    const bool read_master = read_slider(kGameMasterVca, master_vca, master);
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
     if (!g_studio_follow_enabled || generation != g_studio_sample_generation) return;
     if (read_sfx && read_master) {
@@ -434,7 +453,8 @@ void LiveAudioManager::stop_game_studio_capture() noexcept {
         g_studio_follow_enabled = false;
         ++g_studio_sample_generation;
         g_checked_studio_updates = g_studio_updates;
-        g_checked_studio_samples = g_studio_samples;
+        g_studio_samples = 0;
+        g_checked_studio_samples = 0;
         g_unconfirmed_frames = 0;
         g_game_studio.store(nullptr, std::memory_order_release);
         g_game_sfx_volume.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);

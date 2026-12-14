@@ -9734,6 +9734,22 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
     t::g_volume = 0.5f;
 
+    // Missing SoundEffect remains bounded, without preventing a mute through Master.
+    t::g_volume_rc = 30;
+    t::g_master = 0.0f;
+    const int lookups_before_failure = t::g_lookups;
+    for (int i = 0; i < 123; ++i) {
+        CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    }
+    CHECK(t::g_lookups - lookups_before_failure <= 10); // five attempts, up to two lookups each
+    t::g_volume_rc = 0;
+    t::g_master = 0.5f;
+    for (int i = 0; i < 60; ++i) {
+        CHECK(update(&game_studio) == 0);
+    }
+    CHECK(LiveAudioManager::game_sfx_volume() == 0.25f);
+    t::g_master = 1.0f;
+
     // A loader or another hook may restore the known export. The frame tick retakes it.
     slots[2] = bound;
     LiveAudioManager audio;
