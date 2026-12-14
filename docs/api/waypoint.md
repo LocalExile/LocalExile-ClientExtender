@@ -473,7 +473,7 @@ public static class DualModPackageValidator
 
 | Member | Summary |
 |---|---|
-| `public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables` | Tables admitted for append by the Waypoint validator; mirrors `AppendableRegistryTables`. |
+| `public static readonly IReadOnlySet<string> AppendableRegistryTables` | Tables admitted for append by Waypoint, excluding offline-only node tables. |
 
 **Properties:**
 

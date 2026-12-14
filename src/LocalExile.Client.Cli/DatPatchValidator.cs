@@ -981,7 +981,9 @@ public static class DatPatchValidator
                 break;
 
             case Dat64ColumnType.I32:
-                ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element, int.MinValue, int.MaxValue, "i32", diagnostics);
+                bool isOverrideHash = tableName == "PassiveSkillOverrides" && col.Name == "HASH16";
+                ValidateSignedIntRange(filePath, modId, entryContext, tableName, col, element,
+                    isOverrideHash ? 1 : int.MinValue, isOverrideHash ? ushort.MaxValue : int.MaxValue, "i32", diagnostics);
                 break;
 
             case Dat64ColumnType.U32:

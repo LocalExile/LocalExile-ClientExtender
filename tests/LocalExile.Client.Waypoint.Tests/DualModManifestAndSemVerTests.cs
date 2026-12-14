@@ -282,14 +282,11 @@ public sealed class DualModManifestAndSemVerTests
             "NPCTextAudio",
             "Topologies",
             // Cosmetic visual/slot links (live-verified 281 B on 3.29.3d):
-            "ItemisedVisualEffect",
-            // Node table appends (passives, tattoos, timeless, cluster, Atlas recipes, act pins):
-            "PassiveSkills", "PassiveSkillMasteryGroups", "PassiveSkillMasteryEffects",
-            "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills", "PassiveTreeExpansionSkills",
-            "MapDeviceRecipes", "MapPins", "MapConnections"
+            "ItemisedVisualEffect"
         ];
 
-        Assert.Equal(47, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(37, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.DoesNotContain("PassiveSkills", DualModPackageValidator.AppendableRegistryTables);
         Assert.DoesNotContain("PassiveJewelSlots", DualModPackageValidator.AppendableRegistryTables);
         foreach (string table in expected)
         {

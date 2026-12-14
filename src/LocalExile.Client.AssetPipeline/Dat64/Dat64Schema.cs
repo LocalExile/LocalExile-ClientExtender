@@ -224,7 +224,7 @@ public sealed class Dat64SchemaRegistry
 
     /// <summary>
     /// The registry tables admitted for append by the bundled 3.29 schemas
-    /// (mirrors <c>DualModPackageValidator.AppendableRegistryTables</c>).
+    /// Includes offline-only node tables that Waypoint does not install.
     /// Admission covers table merging; runtime behavior depends on the consuming game data.
     /// Closed tables (<c>Stats</c> fixed 23,362 rows, <c>ItemClasses</c> 103-entry enum) and PoE 2-only tables
     /// (<c>CraftableModTypes</c>) are strictly excluded.
@@ -287,6 +287,10 @@ public sealed class Dat64SchemaRegistry
         "MapPins",
         "MapConnections",
     };
+
+    /// <summary>Whether a table is available for offline node-data tooling only.</summary>
+    public static bool IsOfflineOnlyTable(string tableName) =>
+        DatPatchMerger.IsNodeTable(tableName.Trim()) || ReferenceOnlyTables.Contains(tableName.Trim());
 
     /// <summary>
     /// Closed tables that MUST NEVER accept appended rows in 3.29.3d

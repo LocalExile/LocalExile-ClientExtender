@@ -54,8 +54,10 @@ public static class DualModPackageValidator
         "3.29.3d", "3.29.3c"
     };
 
-    /// <summary>Tables admitted for append by the Waypoint validator; mirrors <see cref="Dat64SchemaRegistry.AppendableRegistryTables"/>.</summary>
-    public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables;
+    /// <summary>Tables admitted for append by Waypoint, excluding offline-only node tables.</summary>
+    public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables
+        .Where(table => !Dat64SchemaRegistry.IsOfflineOnlyTable(table))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Tables bound to compiled enums or fixed-size structures in 3.29 that cannot safely accept appended rows
@@ -315,13 +317,17 @@ public static class DualModPackageValidator
 
         string payloadFullDir = Path.Combine(packageDir, Path.Combine(payloadDirRel.Replace('\\', '/').Split('/')));
         var actualPayloadFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var ambiguousPayloadPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (Directory.Exists(payloadFullDir))
         {
             foreach (string file in Directory.EnumerateFiles(payloadFullDir, "*", SearchOption.AllDirectories))
             {
                 string virtualPath = NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, file));
-                actualPayloadFiles[virtualPath] = file;
+                if (!actualPayloadFiles.TryAdd(virtualPath, file))
+                {
+                    ambiguousPayloadPaths.Add(virtualPath);
+                }
             }
         }
         else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0)
@@ -448,6 +454,13 @@ public static class DualModPackageValidator
         var parsedModPatches = new List<DatPatchDocument>();
         foreach (string patchPath in declaredDatPatches.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
+            if (ambiguousPayloadPaths.Contains(patchPath))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "PAY007",
+                    $"Declared nativeClient.datPatches path '{patchPath}' matches multiple payload files.", patchPath));
+                continue;
+            }
+
             if (!actualPayloadFiles.TryGetValue(patchPath, out string? fullPatchPath))
             {
                 diagnostics.Add(new(
@@ -920,6 +933,13 @@ public static class DualModPackageValidator
 
         foreach (var (rawTableName, tablePatch) in doc.Tables)
         {
+            if (Dat64SchemaRegistry.IsOfflineOnlyTable(rawTableName))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT033",
+                    $"Table '{rawTableName}' is supported only by the standalone DAT merger; Waypoint cannot install it.", filePath));
+                continue;
+            }
+
             if (tablePatch is null)
             {
                 continue;
@@ -1547,7 +1567,12 @@ public static class DualModPackageValidator
                 continue;
             }
 
-            if (ClosedRegistryTables.Contains(reg.Table))
+            if (Dat64SchemaRegistry.IsOfflineOnlyTable(reg.Table))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "NC028",
+                    $"Content registry table '{reg.Table}' is supported only by the standalone DAT merger; Waypoint cannot install it."));
+            }
+            else if (ClosedRegistryTables.Contains(reg.Table))
             {
                 string closedMessage = reg.Table.Equals("Stats", StringComparison.OrdinalIgnoreCase)
                     ? "Content registry table 'Stats' is closed in 3.29 (row count must remain 23,362 / 0x5b42 because 0x5b43 is compiled StatId::INVALID across 35+ sites and 4 fixed-size tables OOB on statId >= 0x5b43). " +

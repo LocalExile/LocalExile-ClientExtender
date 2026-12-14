@@ -209,7 +209,8 @@ public sealed class DatPatchWaypointPipelineTests
                         "Id": "Metadata/Items/Currency/Mods/Alpha/AlphaOrb",
                         "Name": "Orb of Alpha",
                         "ItemVisualIdentity": "$ref:ItemVisualIdentity:alpha_visual"
-                      }
+                      },
+                      "arrayOps": { "TagsKeys": null }
                     }
                   ]
                 },
@@ -321,6 +322,27 @@ public sealed class DatPatchWaypointPipelineTests
             InstallAuditReport alphaReport = installer.Install(pkgAlphaDir, localExileRoot, installOpts);
             Assert.True(alphaReport.Succeeded, alphaReport.ToHumanReadableSummary());
             Assert.False(string.IsNullOrWhiteSpace(alphaReport.MergedCacheDigest));
+
+            string nodeUpgrade = Path.Combine(tempRoot, "pkg-node-upgrade");
+            CreateModPackage(nodeUpgrade, "mod-alpha", """
+            {
+              "schemaVersion": 1,
+              "modId": "mod-alpha",
+              "tables": {
+                "mApCoNnEcTiOnS": { "append": [{ "key": "edge", "fields": { "MapPinsKey0": null } }] }
+              }
+            }
+            """);
+            var before = Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal).ToDictionary(path => path, File.ReadAllBytes);
+            InstallAuditReport rejected = installer.Install(nodeUpgrade, localExileRoot, installOpts);
+            Assert.False(rejected.Succeeded);
+            Assert.Contains("DAT033", rejected.ToHumanReadableSummary(), StringComparison.Ordinal);
+            Assert.Equal(before.Keys, Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+            foreach (var (path, expected) in before)
+            {
+                Assert.Equal(expected, File.ReadAllBytes(path));
+            }
 
             // 2. Install mod-beta targeting the EXACT SAME .datc64 tables -> ZERO conflicts, merged cache updated!
             InstallAuditReport betaReport = installer.Install(pkgBetaDir, localExileRoot, installOpts);

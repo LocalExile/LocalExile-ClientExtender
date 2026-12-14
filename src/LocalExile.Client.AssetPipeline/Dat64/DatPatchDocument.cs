@@ -81,41 +81,22 @@ public sealed record DatPatchDocument
 
         try
         {
-            var tableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int tableMaps = 0;
             foreach (JsonProperty property in root.EnumerateObject())
             {
-                if (!property.Name.Equals("tables", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                tableMaps++;
-                if (property.Value.ValueKind != JsonValueKind.Object)
+                if (!property.Name.Equals("tables", StringComparison.OrdinalIgnoreCase) ||
+                    property.Value.ValueKind != JsonValueKind.Object)
                 {
                     continue;
                 }
 
                 foreach (JsonProperty table in property.Value.EnumerateObject())
                 {
-                    string tableName = table.Name.Trim();
-                    if (!DatPatchMerger.IsNodeTable(tableName))
+                    if (Dat64SchemaRegistry.IsOfflineOnlyTable(table.Name))
                     {
-                        continue;
+                        ValidateNodeValue(root);
+                        return;
                     }
-
-                    if (!tableNames.Add(tableName))
-                    {
-                        throw new InvalidDataException($"Node table '{table.Name}' is specified more than once.");
-                    }
-
-                    ValidateNodeValue(table.Value);
                 }
-            }
-
-            if (tableNames.Count > 0 && tableMaps > 1)
-            {
-                throw new InvalidDataException("A node patch cannot contain multiple 'tables' properties.");
             }
         }
         catch (InvalidOperationException ex)
@@ -129,14 +110,14 @@ public sealed record DatPatchDocument
         if (value.ValueKind == JsonValueKind.Object)
         {
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var indices = new HashSet<int>();
+            var indices = setIndex ? new HashSet<int>() : null;
             foreach (JsonProperty property in value.EnumerateObject())
             {
                 string name = property.Name;
                 if (!names.Add(name) || (setIndex &&
-                    int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) && !indices.Add(index)))
+                    int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) && !indices!.Add(index)))
                 {
-                    throw new InvalidDataException($"Duplicate property '{name}' in node patch.");
+                    throw new InvalidDataException("Duplicate property in node patch.");
                 }
 
                 ValidateNodeValue(property.Value, name.Equals("setIndex", StringComparison.OrdinalIgnoreCase));
@@ -190,8 +171,9 @@ public sealed record DatPatchDocument
             throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
         }
 
-        if (doc.Depends.Any(entry => entry is null) || doc.AllocateDeadStat.Any(entry => entry is null) ||
-            doc.StatDescriptions.Any(entry => entry is null))
+        if (doc.Tables.Keys.Any(Dat64SchemaRegistry.IsOfflineOnlyTable) &&
+            (doc.Depends.Any(entry => entry is null) || doc.AllocateDeadStat.Any(entry => entry is null) ||
+             doc.StatDescriptions.Any(entry => entry is null)))
         {
             throw new InvalidDataException(".datpatch.json depends, allocateDeadStat and statDescriptions cannot contain null entries.");
         }
@@ -200,8 +182,8 @@ public sealed record DatPatchDocument
         {
             if (patch is not null &&
                 (patch.Append is null || patch.Modify is null ||
-                 patch.Append.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps)) ||
-                 patch.Modify.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps))))
+                 patch.Append.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table)) ||
+                 patch.Modify.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table))))
             {
                 throw new InvalidDataException($"Table '{table}' cannot contain null rows or null append, modify, fields, or arrayOps collections.");
             }
@@ -212,8 +194,9 @@ public sealed record DatPatchDocument
             }
         }
 
-        static bool ValidArrayOps(IReadOnlyDictionary<string, DatArrayOperation>? arrayOps) =>
-            arrayOps is not null && arrayOps.Values.All(op => op is { AppendItems: not null, RemoveItems: not null, SetIndex: not null });
+        static bool ValidArrayOps(IReadOnlyDictionary<string, DatArrayOperation>? arrayOps, string table) =>
+            arrayOps is not null && (!Dat64SchemaRegistry.IsOfflineOnlyTable(table) ||
+                arrayOps.Values.All(op => op is { AppendItems: not null, RemoveItems: not null, SetIndex: not null }));
     }
 }
 
