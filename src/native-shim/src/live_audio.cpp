@@ -201,6 +201,8 @@ uint64_t            g_checked_studio_samples = 0;
 PTP_TIMER           g_studio_capture_timer = nullptr;
 unsigned            g_unconfirmed_checks = 0;
 bool                g_studio_read_only_reported = false;
+float               g_last_full_volume = std::numeric_limits<float>::quiet_NaN();
+enum class PartialMute { None, SoundEffect, Master } g_partial_mute = PartialMute::None;
 constexpr DWORD     kStudioCheckIntervalMs = 250;
 constexpr unsigned  kUnconfirmedChecks = 40;
 std::atomic<float>  g_game_sfx_volume{std::numeric_limits<float>::quiet_NaN()};
@@ -299,9 +301,17 @@ void sample_game_sfx_volume(void* studio_system, uint64_t generation, LiveAudioM
     if (!g_studio_follow_enabled || generation != g_studio_sample_generation) return;
     if (read_sfx && read_master) {
         g_game_sfx_volume.store(volume * master, std::memory_order_release);
+        g_last_full_volume = volume * master;
+        g_partial_mute = PartialMute::None;
         ++g_studio_samples;
     } else if ((read_sfx && volume == 0.0f) || (read_master && master == 0.0f)) {
         g_game_sfx_volume.store(0.0f, std::memory_order_release);
+        g_partial_mute = read_sfx && volume == 0.0f ? PartialMute::SoundEffect : PartialMute::Master;
+    } else if ((g_partial_mute == PartialMute::SoundEffect && read_sfx) ||
+               (g_partial_mute == PartialMute::Master && read_master)) {
+        // The slider that muted is audible again while the other is still unreadable: back to the last full sample.
+        g_game_sfx_volume.store(g_last_full_volume, std::memory_order_release);
+        g_partial_mute = PartialMute::None;
     }
 }
 
@@ -486,8 +496,8 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module) noexcept {
 }
 
 bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t, uintptr_t) noexcept {
-    // Kept for callers built against the old overload. The range told the loader's thunk from a hook; now only
-    // the Studio export itself is wrapped, so every other slot value is left alone whatever the range.
+    // The range told the loader's thunk from a hook. Now only the Studio export itself is wrapped, so every
+    // other slot value is left alone whatever the range.
     return capture_game_studio_system(exe_module);
 }
 
@@ -527,6 +537,8 @@ void LiveAudioManager::stop_game_studio_capture() noexcept {
             g_studio_samples = 0;
             g_checked_studio_samples = 0;
             g_unconfirmed_checks = 0;
+            g_last_full_volume = std::numeric_limits<float>::quiet_NaN();
+            g_partial_mute = PartialMute::None;
             g_game_studio.store(nullptr, std::memory_order_release);
             g_game_sfx_volume.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);
         }
@@ -561,10 +573,13 @@ void CALLBACK verify_game_studio_capture(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER
     // come from here, not the frame tick: the monitor also runs when no frame hook is armed.
     void* current = nullptr;
     const bool wrapped = read_import_slot(g_studio_update_slot, current) && rewrap_studio_slot_locked(current);
-    if (!wrapped && current && current == g_studio_export && !g_studio_read_only_reported) {
+    // Judged on this pass: an import that became writable and was wrapped is monitored like any other.
+    bool read_only_now = false;
+    if (!wrapped && current && current == g_studio_export) {
         MEMORY_BASIC_INFORMATION mbi{};
         constexpr DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (VirtualQuery(g_studio_update_slot, &mbi, sizeof(mbi)) && !(mbi.Protect & writable)) {
+        read_only_now = VirtualQuery(g_studio_update_slot, &mbi, sizeof(mbi)) && !(mbi.Protect & writable);
+        if (read_only_now && !g_studio_read_only_reported) {
             g_studio_read_only_reported = true;
             logger_logf("WARN", "[AUDIO] The game's Studio update import is read-only; mod sounds cannot follow "
                                 "the game's volume");
@@ -576,7 +591,7 @@ void CALLBACK verify_game_studio_capture(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER
         }
         g_checked_studio_samples = g_studio_samples;
         g_unconfirmed_checks = 0;
-    } else if (!g_studio_read_only_reported && g_unconfirmed_checks < kUnconfirmedChecks &&
+    } else if (!read_only_now && g_unconfirmed_checks < kUnconfirmedChecks &&
                ++g_unconfirmed_checks == kUnconfirmedChecks) {
         if (!wrapped && current && g_studio_export && current != g_studio_export) {
             logger_logf("WARN", "[AUDIO] The game's Studio update import is not bound to FMOD Studio (another hook, "

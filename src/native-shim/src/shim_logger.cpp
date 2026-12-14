@@ -173,8 +173,9 @@ struct LoggerState {
 };
 
 LoggerState& log_state() {
-    static LoggerState instance;
-    return instance;
+    // Never destroyed: at process exit a terminated thread may have left the ring half-updated.
+    static LoggerState* const instance = new LoggerState;
+    return *instance;
 }
 
 #if defined(_WIN32)

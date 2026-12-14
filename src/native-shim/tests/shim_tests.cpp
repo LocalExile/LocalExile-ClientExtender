@@ -9508,6 +9508,7 @@ int g_vca = 0;
 int g_master_vca = 0;
 float g_master = 1.0f;
 int g_lookups = 0;
+int32_t g_master_rc = 0;
 void* g_update_self = nullptr;
 int32_t g_update_rc = 0;
 int g_thunk_calls = 0;
@@ -9535,7 +9536,7 @@ int32_t NM_CALL fake_vca_get_volume(void* vca, float* out_volume, float* out_fin
         ++g_master_reads;
 #endif
         *out_volume = *out_final = g_master;
-        return 0;
+        return g_master_rc;
     }
     if (vca != &g_vca) return 30;
 #if defined(_WIN32)
@@ -9795,6 +9796,17 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
     t::g_volume = 0.5f;
 
+    // A mute taken from one slider lifts when that slider is audible again, even if the other stays unreadable.
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_master_rc = 30;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_volume = 0.75f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_master_rc = 0;
+    t::g_volume = 0.5f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+
     // Both delayed binding and displacement recover without a PassA tick.
     auto wait_for_slot = [&](void* expected) {
         for (int i = 0; i < 250; ++i) {
@@ -9915,9 +9927,13 @@ int test_audio_follows_game_volume() {
     check_passes(45);
     const int read_only_reports = count(mark, "[AUDIO] The game's Studio update import is read-only");
     const int read_only_unconfirmed = count(mark, "[AUDIO] Cannot confirm game volume capture");
-    LiveAudioManager::stop_game_studio_capture();
     CHECK(VirtualProtect(img, sizeof(img), writable_protect, &writable_protect));
-    CHECK(reported && slots[2] == bound && read_only_reports == 1 && read_only_unconfirmed == 0);
+    // Once writable the import is wrapped, and a wrapper that nothing calls is reported like any other.
+    check_passes(45);
+    const int rewrapped_unconfirmed = count(mark, "[AUDIO] Cannot confirm game volume capture");
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(reported && slots[2] == bound && read_only_reports == 1 && read_only_unconfirmed == 0 &&
+          rewrapped_unconfirmed == 1);
 
     // A wrapped import that no update goes through is reported once, and so is the recovery.
     mark = log_mark();
