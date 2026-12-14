@@ -3108,7 +3108,9 @@ public static class DatPatchMerger
         {
             // Merges without node tables keep the path rule existing mods were written against.
             string normalized = explicitPath.Replace('\\', '/').Trim().TrimStart('/');
-            if (normalized.Contains("..", StringComparison.Ordinal) || normalized.Contains(':', StringComparison.Ordinal))
+            // A file with the marker's name makes the host and shim refuse the whole cache. Windows drops trailing dots and spaces.
+            if (normalized.Contains("..", StringComparison.Ordinal) || normalized.Contains(':', StringComparison.Ordinal) ||
+                normalized.Split('/').Any(segment => segment.TrimEnd('.', ' ').Equals(OfflineNodeMarker, StringComparison.OrdinalIgnoreCase)))
             {
                 throw new InvalidOperationException(
                     $"Unsafe StatDescriptions outputPath '{DiagnosticValue(explicitPath)}' in mod '{DiagnosticValue(modId)}'.");

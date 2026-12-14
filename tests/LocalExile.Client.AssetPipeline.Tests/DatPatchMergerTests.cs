@@ -464,6 +464,30 @@ public sealed class DatPatchMergerTests
         Assert.Contains(outputPath, Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch])).Message);
     }
 
+    [Theory]
+    [InlineData(".offline-node-dat")]
+    [InlineData("/.OFFLINE-NODE-DAT")]
+    [InlineData(".offline-node-dat. ")]
+    [InlineData("./.offline-node-dat")]
+    [InlineData("Metadata\\.offline-node-dat./stats.txt")]
+    public void Merge_RejectsALegacyOverlayNamedLikeTheOfflineMarker(string outputPath)
+    {
+        // Such a file in .merged-cache makes the host and shim refuse every mod's merged content.
+        var patch = DatPatchDocument.Parse($$$"""
+            {
+                "modId": "test",
+                "statDescriptions": [{
+                    "outputPath": {{{System.Text.Json.JsonSerializer.Serialize(outputPath)}}}, "stats": ["test_stat"],
+                    "description": { "variants": [{ "condition": "#", "text": "Test {0}" }] }
+                }]
+            }
+            """);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>());
+
+        Assert.Contains("Unsafe StatDescriptions outputPath",
+            Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch])).Message);
+    }
+
     [Fact]
     public void Merge_RejectsNodeOutputUnderLiveCache()
     {
