@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Addresses;
 using LocalExile.Client.Sdk.Engine;
@@ -74,12 +75,15 @@ public sealed class Phase3ContentAndRowMap100Tests
                 Mods = ["mod-areas"],
                 Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache) },
             };
-            File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), map.ToJson());
+            File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), BindAreaTable(map).ToJson());
             const string virtualPath = "Data/WorldAreas.datc64";
             string path = Path.Combine(cache, virtualPath);
             byte[] original = File.ReadAllBytes(path);
             using var bridge = new SimulatedNativeBridge();
             using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { MergedCacheDirectory = cache });
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            using (runtime.FileOverlayService.RegisterVirtualFile(virtualPath, original.AsMemory(0, 12), priority: 501))
+                Assert.Null(runtime.SendHandshake().AreaRowsDigest);
             Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
             switch (drift)
             {
@@ -115,7 +119,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                     Digest = digest, AreaRowsDigest = digest, Mods = ["mod-areas"],
                     Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache, hash) },
                 };
-                File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), map.ToJson());
+                File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), BindAreaTable(map).ToJson());
             }
             using var firstLogged = new ManualResetEventSlim();
             using var resumeFirst = new ManualResetEventSlim();
@@ -153,6 +157,13 @@ public sealed class Phase3ContentAndRowMap100Tests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    private static ContentRowMap BindAreaTable(ContentRowMap map) =>
+        map.AreaRowsDigest is { } digest ? map with
+        {
+            AreaTableBinding = FileOverlayService.ComputeAreaTableBinding(digest,
+                map.Tables.First(t => t.Key.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)).Value.TableSha256),
+        } : map;
 
     [Fact]
     public void Sdk100Freeze_PreservesProtocol1Abi040AndBackwardCompatRanges()
@@ -235,7 +246,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                     },
                 ],
             };
-            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), rowMap.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), BindAreaTable(rowMap).ToJson(), new UTF8Encoding(false));
 
             using var bridge = new SimulatedNativeBridge();
             using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
@@ -305,6 +316,8 @@ public sealed class Phase3ContentAndRowMap100Tests
     [InlineData("short-local")]
     [InlineData("non-ascii-local")]
     [InlineData("non-string-local")]
+    [InlineData("swapped-digest")]
+    [InlineData("unbound-digest")]
     [InlineData("blank-cache")]
     [InlineData("malformed-server")]
     public void ServerHandshake_LogsWhetherTheModAreaRowsMatch(string kind)
@@ -333,9 +346,12 @@ public sealed class Phase3ContentAndRowMap100Tests
                     ["worldareas"] = WriteWorldAreas(mergedCache),
                 },
             };
+            rowMap = BindAreaTable(rowMap);
             string json = kind switch
             {
                 "non-string-local" => rowMap.ToJson().Replace($"\"{mixedCaseDigest}\"", "123", StringComparison.Ordinal),
+                "swapped-digest" => (rowMap with { AreaRowsDigest = SampleDigestA }).ToJson(),
+                "unbound-digest" => (rowMap with { AreaTableBinding = null }).ToJson(),
                 "blank-cache" => " \n",
                 _ => rowMap.ToJson(),
             };
@@ -372,7 +388,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
 
             bool missing = kind is "stale" or "stale-no-server-digest" or "malformed-local" or
-                "short-local" or "non-ascii-local" or "non-string-local" or "blank-cache";
+                "short-local" or "non-ascii-local" or "non-string-local" or "blank-cache" or "swapped-digest" or "unbound-digest";
             Assert.Equal(missing ? null : mixedCaseDigest, sent);
             Assert.DoesNotContain(logs, l => l.Message.Contains("BAD\nLOG", StringComparison.Ordinal));
             if (missing)
@@ -597,7 +613,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                     },
                 },
             };
-            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), rowMap.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), BindAreaTable(rowMap).ToJson(), new UTF8Encoding(false));
 
             // Server side loads from LocalExile root and binds expected digest onto ClientBridgeHost.
             ServerContentRowMap? serverRowMap = ServerContentRowMap.TryLoadFromLocalExileRoot(tempRoot);

@@ -149,6 +149,7 @@ public sealed class ClientHostRuntime : IDisposable
     private ulong _lastObservedConnectionToken;
     private ulong _handshakeConnectionToken;
     private string? _sentAreaRowsDigest;
+    private bool _warnedEffectiveAreaMismatch;
     private bool _isLiveConnected;
 
     internal bool IsDisposed => Volatile.Read(ref _disposed);
@@ -698,6 +699,7 @@ public sealed class ClientHostRuntime : IDisposable
                 MergedCacheMountResult? previous = MergedCacheMount;
                 Content.SetRowMap(result.RowMap);
                 Volatile.Write(ref _mergedCacheMount, result.Mounted ? result : null);
+                _warnedEffectiveAreaMismatch = false;
                 previous?.OverlayHandle?.Dispose();
             }
             finally
@@ -717,11 +719,6 @@ public sealed class ClientHostRuntime : IDisposable
             return options.MergedCacheDirectory;
         }
 
-        if (!string.IsNullOrWhiteSpace(options.ModsRootDirectory))
-        {
-            return Path.Combine(options.ModsRootDirectory, ".merged-cache");
-        }
-
         string? envCache = Environment.GetEnvironmentVariable("LECE_MERGED_CACHE_DIR");
         if (string.IsNullOrWhiteSpace(envCache))
         {
@@ -730,6 +727,11 @@ public sealed class ClientHostRuntime : IDisposable
         if (!string.IsNullOrWhiteSpace(envCache))
         {
             return envCache;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.ModsRootDirectory))
+        {
+            return Path.Combine(options.ModsRootDirectory, ".merged-cache");
         }
 
         string? envMods = Environment.GetEnvironmentVariable("LECE_MODS_DIR");
@@ -749,11 +751,31 @@ public sealed class ClientHostRuntime : IDisposable
     public ClientHandshake SendHandshake()
     {
         ContentRowMap? rowMap;
+        MergedCacheMountResult? mount;
         string? areaDigest;
         lock (_mergedCacheGate)
         {
+            mount = MergedCacheMount;
             rowMap = _mountingMergedCache ? null : Content.RowMap;
-            areaDigest = ReferenceEquals(rowMap, MergedCacheMount?.RowMap) ? rowMap?.AreaRowsDigest : null;
+            areaDigest = ReferenceEquals(rowMap, mount?.RowMap) ? rowMap?.AreaRowsDigest : null;
+        }
+        if (areaDigest is not null)
+        {
+            bool matches = mount?.VerifiedAreaTableHash is { } hash && FileOverlayService.IsEffectiveAreaTable(hash);
+            bool warn = false;
+            lock (_mergedCacheGate)
+            {
+                if (!ReferenceEquals(mount, MergedCacheMount) || !ReferenceEquals(rowMap, Content.RowMap))
+                    areaDigest = null;
+                else if (!matches)
+                {
+                    areaDigest = null;
+                    warn = !_warnedEffectiveAreaMismatch;
+                    _warnedEffectiveAreaMismatch = true;
+                }
+            }
+            if (warn)
+                Log("WARN", "content", "The effective WorldAreas table differs from the merged cache. Remove any competing WorldAreas overlay and restart the client.");
         }
         var handshake = new ClientHandshake(
             ExtenderVersion: _options.ExtenderVersion,

@@ -487,6 +487,10 @@ public sealed record ContentRowMap
     [JsonPropertyName("areaRowsDigest")]
     public string? AreaRowsDigest { get; init; }
 
+    /// <summary>SHA-256 of the area digest and WorldAreas table checksum, separated by a newline.</summary>
+    [JsonPropertyName("areaTableBinding")]
+    public string? AreaTableBinding { get; init; }
+
     /// <summary>Deterministically ordered list of mod identifiers included in this merged cache.</summary>
     [JsonPropertyName("mods")]
     public IReadOnlyList<string> Mods { get; init; } = [];

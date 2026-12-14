@@ -1951,9 +1951,16 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     /// <inheritdoc/>
     public byte[]? ReadStockGameFile(string virtualPath)
+        => ReadNativeFile(virtualPath, _table->FilesReadStock);
+
+    internal byte[]? ReadNativeOverlay(string virtualPath)
+        => ReadNativeFile(virtualPath, _table->ResolveFileOverlay);
+
+    private byte[]? ReadNativeFile(
+        string virtualPath, delegate* unmanaged[Cdecl]<byte*, byte**, nuint*, NmStatus> read)
     {
         string normalized = NormalizeAndValidateVirtualPath(virtualPath);
-        if (_table->FilesReadStock is null)
+        if (read is null)
         {
             return null;
         }
@@ -1965,7 +1972,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         {
             fixed (byte* pPath = utf8)
             {
-                NmStatus status = _table->FilesReadStock(pPath, &outData, &outSize);
+                NmStatus status = read(pPath, &outData, &outSize);
                 if (status != NmStatus.Ok || outData is null)
                 {
                     return null;

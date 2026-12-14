@@ -646,7 +646,7 @@ public sealed class DatPatchWaypointPipelineTests
     }
 
     [Fact]
-    public void Upgrade_ValidatesStockIdentityAndRetainedPatchesBeforeReplacingAnyFiles()
+    public async Task Upgrade_ValidatesStockIdentityAndRetainedPatchesBeforeReplacingAnyFiles()
     {
         string root = Path.Combine(Path.GetTempPath(), $"lece-waypoint-preflight-{Guid.NewGuid():N}");
         string installRoot = Path.Combine(root, "install");
@@ -659,11 +659,11 @@ public sealed class DatPatchWaypointPipelineTests
               { "key": "{{id}}", "cloneFromRow": 0, "fields": { "Id": "{{id}}", "HASH16": {{hash}} } }
             ] } } }
             """;
-        static InMemoryDat64Source Stock(bool malformed)
+        static InMemoryDat64Source Stock(bool malformed, byte id = 65)
         {
             var row = new byte[662];
             BinaryPrimitives.WriteUInt64LittleEndian(row, 8);
-            byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 65, malformed ? (byte)0xD8 : (byte)0, 0, 0];
+            byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, id, malformed ? (byte)0xD8 : (byte)0, 0, 0];
             return new(new Dictionary<string, byte[]>
             {
                 ["WorldAreas"] = new Dat64Table(1, row.Length, row, variables).Serialize(),
@@ -680,8 +680,40 @@ public sealed class DatPatchWaypointPipelineTests
             CreateModPackage(retained, retainedId, Patch(retainedId, 1235));
             var installer = new WaypointModInstaller();
             var valid = new InstallOptions { Dat64Source = Stock(false), EnableOnInstall = false };
-            Assert.True(installer.Install(package, installRoot, valid).Succeeded);
-            Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
+            using var firstReading = new ManualResetEventSlim();
+            using var letFirstFinish = new ManualResetEventSlim();
+            using var secondStarted = new ManualResetEventSlim();
+            using var secondReading = new ManualResetEventSlim();
+            var first = Task.Run(() => installer.Install(package, installRoot, valid with
+            {
+                Dat64Source = new ObservedStockSource(Stock(false), () =>
+                {
+                    firstReading.Set();
+                    Assert.True(letFirstFinish.Wait(TimeSpan.FromSeconds(10)));
+                }),
+            }));
+            Task<InstallAuditReport>? second = null;
+            try
+            {
+                Assert.True(firstReading.Wait(TimeSpan.FromSeconds(10)));
+                second = Task.Run(() =>
+                {
+                    secondStarted.Set();
+                    return new WaypointModInstaller().Install(retained, Path.Combine(installRoot, "."), valid with
+                    {
+                        Dat64Source = new ObservedStockSource(Stock(false), secondReading.Set),
+                    });
+                });
+                Assert.True(secondStarted.Wait(TimeSpan.FromSeconds(10)));
+                Assert.False(secondReading.Wait(TimeSpan.FromMilliseconds(250)));
+            }
+            finally
+            {
+                letFirstFinish.Set();
+                await Task.WhenAll(second is null ? [first] : new[] { first, second });
+            }
+            Assert.True((await first).Succeeded);
+            Assert.True((await second!).Succeeded);
 
             CreateModPackage(package, modId, Patch(modId, 1236));
             string[] installed = Snapshot(installRoot);
@@ -704,10 +736,37 @@ public sealed class DatPatchWaypointPipelineTests
             var merged = LocalExile.Client.AssetPipeline.Dat64.ContentRowMap.Parse(File.ReadAllText(mapPath));
             Assert.Equal((ushort)1236, merged.Tables["WorldAreas"].Entries[modId].Hash16);
             Assert.Equal((ushort)1235, merged.Tables["WorldAreas"].Entries[retainedId].Hash16);
+            Assert.NotNull(merged.AreaRowsDigest);
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = WaypointModInstaller.GetMergedCacheDirectory(installRoot),
+            });
+            Assert.Equal(merged.AreaRowsDigest, runtime.SendHandshake().AreaRowsDigest);
+
+            if (OperatingSystem.IsWindows())
+            {
+                string cache = WaypointModInstaller.GetMergedCacheDirectory(installRoot);
+                string[] before = Snapshot(cache);
+                string ledgerPath = WaypointModInstaller.GetLedgerPath(installRoot);
+                using var openLedger = new FileStream(ledgerPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Exception? failure = Record.Exception(() => installer.RebuildMergedCache(installRoot, Stock(false, id: 66)));
+                Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+                Assert.Equal(before, Snapshot(cache));
+            }
         }
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class ObservedStockSource(IDat64Source stock, Action onRead) : IDat64Source
+    {
+        public bool TryReadTable(string tableName, out byte[] bytes)
+        {
+            onRead();
+            return stock.TryReadTable(tableName, out bytes);
         }
     }
 

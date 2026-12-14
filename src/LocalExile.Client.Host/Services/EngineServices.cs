@@ -28,6 +28,8 @@ public sealed record MergedCacheMountResult(
 {
     /// <summary>SHA-256 digest of the mounted <see cref="RowMap"/>, if loaded.</summary>
     public string? ContentRowMapDigest => RowMap?.Digest;
+
+    internal string? VerifiedAreaTableHash { get; init; }
 }
 
 /// <summary>
@@ -57,6 +59,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     private const string UiImagesVirtualPath = "art/uiimages1.txt";
 
     private readonly INativeBridge _bridge;
+    private readonly string? _startupWorldAreasSha256;
     private readonly List<VirtualFileLayer> _virtualFiles = [];
     private readonly List<DirectoryLayer> _directories = [];
     private readonly List<BundleLayer> _bundles = [];
@@ -76,9 +79,35 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     public FileOverlayService(INativeBridge bridge)
     {
         _bridge = bridge;
+        if (bridge is NativeShimBridge native)
+        {
+            try { _startupWorldAreasSha256 = HashAreaTable(native.ReadNativeOverlay(WorldAreasPath)); }
+            catch (OverflowException) { }
+        }
         _bridge.RegisterFileOverlayResolver(ResolveOverlayOnly);
         _bridge.SetFileOverlayKnownPaths([]);
     }
+
+    internal bool IsEffectiveAreaTable(string expectedHash)
+    {
+        try
+        {
+            byte[]? bytes = _bridge is NativeShimBridge native
+                ? native.ReadNativeOverlay(WorldAreasPath)
+                : ResolveOverlayOnly(WorldAreasPath);
+            return AreaTableHashMatches(HashAreaTable(bytes), expectedHash);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OverflowException)
+        {
+            return false;
+        }
+    }
+
+    private static string? HashAreaTable(byte[]? bytes) =>
+        bytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static bool AreaTableHashMatches(string? actual, string? expected) =>
+        expected is not null && string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
     public IDisposable RegisterDirectory(string rootDirectory, int priority = 0) =>
@@ -180,6 +209,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         Dictionary<string, string> indexed = IndexDirectory(fullDir, excluded, ambiguous);
         ContentRowMap? rowMap = null;
         byte[]? validatedAreaBytes = null;
+        string? verifiedAreaTableHash = null;
         string rowMapPath = Path.Combine(fullDir, ContentRowMap.FileName);
         if (File.Exists(rowMapPath))
         {
@@ -203,13 +233,20 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             ContentTableMap? areas = areaTables.Length == 1 ? areaTables[0].Value : null;
             if (rowMap.AreaRowsDigest is { } digest)
             {
-                if (ClientHostRuntime.IsSha256Hex(digest) && areas is not null && !ambiguous.Contains(WorldAreasPath) &&
+                if (ClientHostRuntime.IsSha256Hex(digest) && areas?.TableSha256 is { } areaHash &&
+                    ClientHostRuntime.IsSha256Hex(areaHash) && rowMap.AreaTableBinding is { } binding &&
+                    ComputeAreaTableBinding(digest, areaHash).Equals(binding, StringComparison.OrdinalIgnoreCase) &&
+                    !ambiguous.Contains(WorldAreasPath) &&
                     indexed.TryGetValue(WorldAreasPath, out string? areaPath))
                 {
                     try
                     {
                         byte[] bytes = File.ReadAllBytes(areaPath);
-                        if (DatTableService.MatchesAreaTable(bytes, areas)) validatedAreaBytes = bytes;
+                        if (DatTableService.MatchesAreaTable(bytes, areas))
+                        {
+                            validatedAreaBytes = bytes;
+                            verifiedAreaTableHash = areaHash;
+                        }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
@@ -218,9 +255,14 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 if (validatedAreaBytes is null)
                 {
                     string problem = ClientHostRuntime.IsSha256Hex(digest)
-                        ? "The merged cache's area digest does not match a valid WorldAreas table."
+                        ? "The merged cache's area digest does not match a valid WorldAreas table or has no matching table binding."
                         : "The merged cache's area digest is malformed (expected 64 hex digits).";
                     log?.Invoke("WARN", "content", $"{problem} {ClientHostRuntime.AreaCacheRebuildHint}");
+                    rowMap = rowMap with { AreaRowsDigest = null };
+                }
+                else if (_bridge is NativeShimBridge && !AreaTableHashMatches(_startupWorldAreasSha256, verifiedAreaTableHash))
+                {
+                    log?.Invoke("WARN", "content", $"The startup WorldAreas table differs from the merged cache. {ClientHostRuntime.AreaCacheRebuildHint}");
                     rowMap = rowMap with { AreaRowsDigest = null };
                 }
             }
@@ -256,8 +298,11 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             MergedCacheDirectory: fullDir,
             MountedVirtualPaths: mountedPaths,
             RowMap: rowMap,
-            OverlayHandle: overlayHandle);
+            OverlayHandle: overlayHandle) { VerifiedAreaTableHash = verifiedAreaTableHash };
     }
+
+    internal static string ComputeAreaTableBinding(string digest, string tableHash) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes($"{digest.ToLowerInvariant()}\n{tableHash.ToLowerInvariant()}")));
 
     /// <inheritdoc/>
     public IDisposable RegisterVirtualFile(string virtualPath, ReadOnlyMemory<byte> rawBytes, int priority = 100) =>

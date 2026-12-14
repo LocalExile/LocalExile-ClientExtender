@@ -1700,7 +1700,7 @@ void LiveEngineHooks::register_startup_disk_overlays(
     if (!pending_dirs.empty()) {
         std::vector<uint64_t> tokens;
         std::vector<size_t> counts;
-        const auto status = overlay.register_file_overlay_dirs(pending_dirs, &tokens, &counts);
+        const auto status = overlay.register_startup_file_overlay_dirs(pending_dirs, &tokens, &counts);
         if (status == NM_OK) {
             for (size_t i = 0; i < pending_dirs.size(); ++i) {
                 const uint64_t tok = (i < tokens.size()) ? tokens[i] : 0u;
@@ -1776,6 +1776,7 @@ void LiveEngineHooks::install_filesystem_hooks(
                 ok_whole  ? "OK" : "SKIP",
                 ok_v5     ? "OK" : "SKIP",
                 g_hash_to_wv.load() ? "OK" : "MISS");
+    filesystem_hooks_armed_ = ok_exists && ok_size && ok_range && ok_whole && ok_v5 && g_hash_to_wv.load() != nullptr;
     filesystem_hooks_installed_ = true;
 #else
     (void)allocator;
@@ -1833,6 +1834,7 @@ void LiveEngineHooks::install_live_hooks(
 
 void LiveEngineHooks::reset(HookEngine* hooks) {
     filesystem_hooks_installed_ = false;
+    filesystem_hooks_armed_ = false;
     finish_startup_overlay_registration();
     actions::quiesce();
     if (hooks) {

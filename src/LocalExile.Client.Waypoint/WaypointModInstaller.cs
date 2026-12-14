@@ -478,6 +478,7 @@ public sealed class WaypointModInstaller
         if (!DualModPackageValidator.IsPhysicalPath(localExileRoot))
             throw new IOException("Redirected LocalExile root paths are not supported.");
 
+        using var deploymentLock = OpenDeploymentLock(localExileRoot);
         var audit = AuditPackageCore(packageDir, localExileRoot, options, allowAutoNormalizedEncErrors: true);
         if (!audit.Succeeded)
             return audit;
@@ -490,6 +491,25 @@ public sealed class WaypointModInstaller
             or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
         {
             return audit with { Succeeded = false, FailureReason = ex.Message };
+        }
+    }
+
+    private static FileStream OpenDeploymentLock(string localExileRoot)
+    {
+        string root = Path.GetFullPath(localExileRoot);
+        string path = Path.Combine(root, ".lece-deployment.lock");
+        if (!DualModPackageValidator.IsPhysicalPath(path))
+            throw new IOException("Redirected LocalExile deployment lock paths are not supported.");
+        Directory.CreateDirectory(root);
+        // Keep the lock file: unlinking it would let another process lock a different file.
+        var wait = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException ex) when ((ex.HResult & 0xFFFF) is 11 or 32 or 33 && wait.Elapsed < TimeSpan.FromSeconds(30))
+            {
+                Thread.Sleep(50);
+            }
         }
     }
 
@@ -643,6 +663,7 @@ public sealed class WaypointModInstaller
         ArgumentException.ThrowIfNullOrWhiteSpace(localExileRoot);
         ArgumentNullException.ThrowIfNull(source);
 
+        using var deploymentLock = OpenDeploymentLock(localExileRoot);
         var ledger = ReadLedger(localExileRoot);
         MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source)
             ?? new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), null, [], [], []);
@@ -667,6 +688,7 @@ public sealed class WaypointModInstaller
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(localExileRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(stockClientDirectory);
+        using var deploymentLock = OpenDeploymentLock(localExileRoot);
         var ledger = ReadLedger(localExileRoot);
         using var source = new DirectoryDat64Source(stockClientDirectory);
         MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source, stockClientDir: stockClientDirectory)
@@ -709,6 +731,7 @@ public sealed class WaypointModInstaller
         EnsureWithinDirectory(serverDir, serverRoot);
         EnsureWithinDirectory(clientDir, clientRoot);
 
+        using var deploymentLock = OpenDeploymentLock(localExileRoot);
         var ledger = ReadLedger(localExileRoot);
         var remaining = ledger.Mods
             .Where(m => !m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))

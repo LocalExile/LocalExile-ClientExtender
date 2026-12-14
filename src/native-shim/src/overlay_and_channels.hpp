@@ -26,6 +26,7 @@ struct OverlayIndex {
         // reading every text file at index time made an overlay of the whole client (1.2M files, 360k text) take
         // over ten minutes to index on a hard disk. Marked kServedSizeUnavailable if a later open fails.
         mutable std::atomic<size_t> served_size{0};
+        std::unique_ptr<const std::vector<uint8_t>> startup_bytes;
     };
     using DiskFileMap = std::unordered_map<std::string, DiskFileEntry>;
 
@@ -87,7 +88,12 @@ public:
     nm_status_t register_file_overlay_dirs(
         const std::vector<std::string>& root_dirs_utf8,
         std::vector<uint64_t>*          out_tokens = nullptr,
-        std::vector<size_t>*            out_file_counts = nullptr);
+        std::vector<size_t>*            out_file_counts = nullptr,
+        bool startup = false);
+    nm_status_t register_startup_file_overlay_dirs(const std::vector<std::string>& roots,
+        std::vector<uint64_t>* tokens, std::vector<size_t>* counts = nullptr) {
+        return register_file_overlay_dirs(roots, tokens, counts, true);
+    }
     nm_status_t unregister_file_overlay_dir(uint64_t token);
     void        invalidate_disk_path(const char* virtual_path_utf8);
     nm_status_t has_file_overlay(const char* virtual_path_utf8, size_t* out_size);
@@ -199,7 +205,7 @@ private:
         void*               user_data;
     };
 
-    static OverlayDirEntry scan_dir(const std::string& root);
+    static OverlayDirEntry scan_dir(const std::string& root, bool startup = false);
     static void index_disk_directory(
         const std::string&                                            root_dir,
         std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files,
