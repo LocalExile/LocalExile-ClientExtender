@@ -8,6 +8,144 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 
 public sealed class DatPatchMergerTests
 {
+    [Fact]
+    public void Merge_PassiveSkillsRejectsColumnAliasesForOneField()
+    {
+        var source = StockWithIdentity("PassiveSkills", 354, 48, 25, wide: false);
+        var patch = ParseIdentityPatch("PassiveSkills", "first", ",\"PassiveSkillGraphId\":26,\"@48\":27");
+
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch]));
+        Assert.Contains("specified more than once", error.Message);
+    }
+
+    [Fact]
+    public void Parse_RejectsRepeatedJsonField()
+    {
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            ParseIdentityPatch("PassiveSkills", "first", ",\"PassiveSkillGraphId\":26,\"PassiveSkillGraphId\":27"));
+    }
+
+    [Theory]
+    [InlineData("", null, false)]
+    [InlineData(",\"PassiveSkillGraphId\":25", null, false)]
+    [InlineData(",\"PassiveSkillGraphId\":0", null, false)]
+    [InlineData(",\"PassiveSkillGraphId\":65535", 65535, false)]
+    [InlineData(",\"PassiveSkillGraphId\":65535", 42, true)]
+    public void Merge_PassiveSkillsRequiresExplicitUniqueGraphId(string fields, int? secondId, bool valid)
+    {
+        var source = StockWithIdentity("PassiveSkills", 354, 48, 25, wide: false);
+        var first = ParseIdentityPatch("PassiveSkills", "first", fields);
+        DatPatchDocument[] patches = secondId is int id
+            ? [first, ParseIdentityPatch("PassiveSkills", "second", $",\"PassiveSkillGraphId\":{id}")]
+            : [first];
+        var schema = Dat64SchemaRegistry.LoadDefault329();
+
+        if (!valid)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, patches, schema));
+            Assert.Contains("PassiveSkills.PassiveSkillGraphId", error.Message);
+            return;
+        }
+
+        var table = Dat64Table.Parse(DatPatchMerger.Merge(source, patches, schema).MergedTables["PassiveSkills"]);
+        Assert.Equal(ushort.MaxValue, table.ReadUInt16(1, 48));
+        Assert.Equal((ushort)42, table.ReadUInt16(2, 48));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(",\"HASH16\":25", false)]
+    [InlineData(",\"HASH16\":-1", false)]
+    [InlineData(",\"HASH16\":65536", false)]
+    public void Merge_PassiveSkillOverridesUses16BitHashInFourBytes(string fields, bool valid)
+    {
+        const string tableName = "PassiveSkillOverrides";
+        var source = StockWithIdentity(tableName, 156, 56, 25, wide: true);
+        var patch = ParseIdentityPatch(tableName, "test", fields);
+        var schema = Dat64SchemaRegistry.LoadDefault329();
+
+        if (!valid)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch], schema));
+            Assert.Contains($"{tableName}.HASH16", error.Message);
+            return;
+        }
+
+        var table = Dat64Table.Parse(DatPatchMerger.Merge(source, [patch], schema).MergedTables[tableName]);
+        int hash = table.ReadInt32(1, 56);
+        Assert.InRange(hash, 1, ushort.MaxValue);
+        Assert.NotEqual(25, hash);
+    }
+
+    [Theory]
+    [InlineData("0", 0)]
+    [InlineData("1", null)]
+    [InlineData("9223372036854775807", null)]
+    [InlineData("-1", null)]
+    [InlineData("\"$ref:MapPins:pin\"", 1)]
+    public void Merge_MapConnectionsChecksStockRowIndicesAndResolvesModPins(string target, int? row)
+    {
+        using var variable = new MemoryStream();
+        WriteSentinel(variable);
+        ulong stockId = AppendStr(variable, "stock");
+        var pin = new byte[140];
+        BinaryPrimitives.WriteUInt64LittleEndian(pin, stockId);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["MapConnections"] = new Dat64Table(1, 120, new byte[120], variable.ToArray()).Serialize(),
+            ["MapPins"] = new Dat64Table(1, 140, pin, variable.ToArray()).Serialize(),
+        });
+        var patch = DatPatchDocument.Parse($$$"""
+            { "schemaVersion": 1, "modId": "test", "tables": {
+                "MapConnections": { "append": [
+                    { "key": "edge", "fields": { "MapPinsKey0": {{{target}}}, "MapPinsKey1": 0 } }
+                ] },
+                "MapPins": { "append": [ { "key": "pin", "fields": { "Id": "pin" } } ] }
+            } }
+            """);
+        var schema = Dat64SchemaRegistry.LoadDefault329();
+
+        if (row is null)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [patch], schema));
+            Assert.Contains("Invalid stock row index", error.Message);
+            return;
+        }
+
+        var table = Dat64Table.Parse(DatPatchMerger.Merge(source, [patch], schema).MergedTables["MapConnections"]);
+        Assert.Equal((ulong)row.Value, table.ReadUInt64(1, 0));
+    }
+
+    private static InMemoryDat64Source StockWithIdentity(string name, int stride, int offset, ushort identity, bool wide)
+    {
+        using var variable = new MemoryStream();
+        WriteSentinel(variable);
+        var row = new byte[stride];
+        BinaryPrimitives.WriteUInt64LittleEndian(row, AppendStr(variable, "stock"));
+        if (wide)
+        {
+            Dat64TablePatcher.WriteInt32(row, offset, identity);
+        }
+        else
+        {
+            Dat64TablePatcher.WriteUInt16(row, offset, identity);
+        }
+
+        return new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            [name] = new Dat64Table(1, stride, row, variable.ToArray()).Serialize(),
+        });
+    }
+
+    private static DatPatchDocument ParseIdentityPatch(string table, string id, string fields) =>
+        DatPatchDocument.Parse($$$"""
+            { "schemaVersion": 1, "modId": "{{{id}}}", "tables": {
+                "{{{table}}}": { "append": [
+                    { "key": "{{{id}}}", "cloneFromRow": 0, "fields": { "Id": "{{{id}}}"{{{fields}}} } }
+                ] }
+            } }
+            """);
+
     [LiveClientFact]
     public void Live329_AppendedMasteryGroupReferencesNewEffect()
     {
@@ -38,14 +176,22 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 48 live-verified appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + the 11 passive/Atlas/act node tables) must be present
-        // in the bundled schema with zero compiled enum caps.
-        Assert.Equal(48, Dat64SchemaRegistry.AppendableRegistryTables.Count);
-        foreach (string nodeTable in new[] { "PassiveSkills", "PassiveSkillMasteryGroups", "PassiveSkillMasteryEffects",
-                     "PassiveJewelSlots", "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills",
-                     "PassiveTreeExpansionSkills", "MapDeviceRecipes", "MapPins", "MapConnections" })
+        // All 47 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + 10 node tables) must be present
+        // in the bundled schema.
+        Assert.Equal(47, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        (string Name, int Stride)[] nodeTables =
+        [
+            ("PassiveSkills", 354), ("PassiveSkillMasteryGroups", 81), ("PassiveSkillMasteryEffects", 70),
+            ("PassiveSkillOverrides", 156), ("PassiveSkillTattoos", 68),
+            ("AlternatePassiveSkills", 184), ("PassiveTreeExpansionSkills", 64),
+            ("MapDeviceRecipes", 154), ("MapPins", 140), ("MapConnections", 120),
+        ];
+        foreach (var (nodeTable, stride) in nodeTables)
+        {
             Assert.Contains(nodeTable, Dat64SchemaRegistry.AppendableRegistryTables);
+            Assert.Equal(stride, schema.GetRequiredTable(nodeTable).RowStride);
+        }
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
             Assert.True(schema.TryGetTable(tableName, out Dat64TableSchema? tbl), $"Missing schema for appendable table '{tableName}'.");
@@ -69,6 +215,8 @@ public sealed class DatPatchMergerTests
         Assert.DoesNotContain("Stats", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("ItemClasses", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("CraftableModTypes", Dat64SchemaRegistry.AppendableRegistryTables);
+        Assert.DoesNotContain("PassiveJewelSlots", Dat64SchemaRegistry.AppendableRegistryTables);
+        Assert.Equal(77, schema.GetRequiredTable("PassiveJewelSlots").RowStride);
 
         // Verified 3.29.3d exact strides
         Assert.Equal(374, schema.GetRequiredTable("BaseItemTypes").RowStride);

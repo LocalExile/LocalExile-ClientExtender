@@ -124,7 +124,10 @@ public sealed class Dat64TableSchema
                 hash32 = col;
             }
 
-            if (hash16 is null && !col.IsArray && col.Type == Dat64ColumnType.U16 &&
+            // PassiveSkillOverrides stores a 16-bit wire identity in a four-byte DAT field.
+            if (hash16 is null && !col.IsArray &&
+                (col.Type == Dat64ColumnType.U16 ||
+                 (col.Type == Dat64ColumnType.I32 && Name.Equals("PassiveSkillOverrides", StringComparison.OrdinalIgnoreCase))) &&
                 col.Name.Equals("HASH16", StringComparison.OrdinalIgnoreCase))
             {
                 hash16 = col;
@@ -213,9 +216,9 @@ public sealed class Dat64SchemaRegistry
     private const string EmbeddedSchemaResourceName = "LocalExile.Client.AssetPipeline.Schemas.poe-3.29-dat-schema.json";
 
     /// <summary>
-    /// The 48 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d
+    /// The registry tables admitted for append by the bundled 3.29 schemas
     /// (mirrors <c>DualModPackageValidator.AppendableRegistryTables</c>).
-    /// Every entry has been verified against live 3.29.3d <c>.datc64</c> row strides with zero compiled enum caps.
+    /// Admission covers table merging; runtime behavior depends on the consuming game data.
     /// Closed tables (<c>Stats</c> fixed 23,362 rows, <c>ItemClasses</c> 103-entry enum) and PoE 2-only tables
     /// (<c>CraftableModTypes</c>) are strictly excluded.
     /// </summary>
@@ -269,7 +272,6 @@ public sealed class Dat64SchemaRegistry
         "PassiveSkills",
         "PassiveSkillMasteryGroups",
         "PassiveSkillMasteryEffects",
-        "PassiveJewelSlots",
         "PassiveSkillOverrides",
         "PassiveSkillTattoos",
         "AlternatePassiveSkills",

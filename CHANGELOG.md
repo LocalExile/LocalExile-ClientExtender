@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **Node data:** `.datpatch.json` can append 11 more tables for passive skills, masteries, sockets, tattoos, timeless and cluster passives, map device recipes and act map pins. Graph layout and server gameplay still require separate changes.
+- **Node data:** `.datpatch.json` can append 10 more tables for passive skills, masteries, tattoos, timeless and cluster passives, map device recipes and act map pins. Graph layout and server gameplay still require separate changes.
 
 ## [1.7.2] - 2026-12-14
 

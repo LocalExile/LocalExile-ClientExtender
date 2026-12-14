@@ -335,6 +335,29 @@ public sealed class WaypointModInstaller
         else if (conflicts.Count > 0 && !options.AllowConflicts)
             failureReason = $"Detected {conflicts.Count} cross-mod conflict(s).";
 
+        // Validate the candidate merge before Install swaps either deployed half. Keep the
+        // existing no-stock workflow, where the cache is rebuilt separately with stock data.
+        if (failureReason is null && options.RebuildMergedCache && allDatPatches.Count > 0)
+        {
+            try
+            {
+                if (options.Dat64Source is { } source)
+                {
+                    DatPatchMerger.Merge(source, allDatPatches);
+                }
+                else if (ResolveStockClientDirectory(localExileRoot, options.StockClientDirectory) is { } stockDir)
+                {
+                    using var dirSource = new DirectoryDat64Source(stockDir);
+                    DatPatchMerger.Merge(dirSource, allDatPatches);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException
+                or ArgumentException or FormatException or OverflowException)
+            {
+                failureReason = $"Candidate dat patch merge failed: {ex.Message}";
+            }
+        }
+
         return new InstallAuditReport(
             Succeeded: failureReason is null,
             IsUpgrade: existingRecord is not null,

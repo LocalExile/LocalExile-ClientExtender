@@ -339,6 +339,22 @@ public sealed class DatPatchWaypointPipelineTests
             DeploymentLedger ledger = WaypointModInstaller.ReadLedger(localExileRoot);
             Assert.Equal(betaReport.MergedCacheDigest, ledger.MergedCacheDigest);
 
+            string[] Snapshot() => Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .Select(path => $"{path}={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))}")
+                .ToArray();
+            string[] beforeUpgrade = Snapshot();
+            string alphaPatch = File.ReadAllText(Path.Combine(pkgAlphaDir, "client", "Mods", "mod-alpha", "content.datpatch.json"));
+            string badUpgrade = Path.Combine(tempRoot, "pkg-alpha-bad-upgrade");
+            CreateModPackage(badUpgrade, "mod-alpha",
+                alphaPatch.Replace("\"Id\": \"AlphaVisual\"", "\"Id\": \"AlphaVisual\", \"HASH16\": 0", StringComparison.Ordinal),
+                version: "2.0.0");
+            InstallAuditReport rejectedUpgrade = installer.Install(badUpgrade, localExileRoot, installOpts);
+            Assert.False(rejectedUpgrade.Succeeded);
+            Assert.True(rejectedUpgrade.IsUpgrade);
+            Assert.Contains("Candidate dat patch merge failed", rejectedUpgrade.FailureReason);
+            Assert.Equal(beforeUpgrade, Snapshot());
+
             // 3. Attempting to install mod-collision with duplicate (BaseItemTypes, alpha_orb) is blocked with CNF007!
             InstallAuditReport collisionReport = installer.Install(pkgCollisionDir, localExileRoot, installOpts);
             Assert.False(collisionReport.Succeeded);
@@ -403,7 +419,7 @@ public sealed class DatPatchWaypointPipelineTests
         }
     }
 
-    private static void CreateModPackage(string dir, string modId, string datPatchJson)
+    private static void CreateModPackage(string dir, string modId, string datPatchJson, string version = "1.0.0")
     {
         Directory.CreateDirectory(Path.Combine(dir, "client", "Mods", modId));
         var manifest = new DualModManifest
@@ -412,7 +428,7 @@ public sealed class DatPatchWaypointPipelineTests
             Name = modId,
             Description = $"Test mod {modId}",
             Author = "Test",
-            Version = "1.0.0",
+            Version = version,
             CompatibleClientVersions = ["0.5.2-beta"],
             Kind = "feature",
             NativeClient = new NativeClientManifest

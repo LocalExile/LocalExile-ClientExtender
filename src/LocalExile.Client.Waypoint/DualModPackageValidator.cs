@@ -54,7 +54,7 @@ public static class DualModPackageValidator
         "3.29.3d", "3.29.3c"
     };
 
-    /// <summary>Tables verified appendable in 10-verification.md §5 and live 3.29.3c/3.29.3d testing (48 tables: the 31 of LECE 1.6.0 plus <c>WorldAreas</c>, <c>Maps</c>, <c>AtlasNode</c>, <c>NPCTextAudio</c>, <c>Topologies</c>, <c>ItemisedVisualEffect</c>, and the 11 passive/Atlas/act node tables; mirrors <see cref="Dat64SchemaRegistry.AppendableRegistryTables"/>).</summary>
+    /// <summary>Tables admitted for append by the Waypoint validator; mirrors <see cref="Dat64SchemaRegistry.AppendableRegistryTables"/>.</summary>
     public static readonly IReadOnlySet<string> AppendableRegistryTables = Dat64SchemaRegistry.AppendableRegistryTables;
 
     /// <summary>
@@ -667,7 +667,7 @@ public static class DualModPackageValidator
 
     /// <summary>
     /// Validates a standalone <c>.datpatch.json</c> payload (JSON syntax, schema table membership,
-    /// 22 verified <see cref="AppendableRegistryTables"/> for <c>append</c>, hard rejection of closed
+    /// <see cref="AppendableRegistryTables"/> for <c>append</c>, hard rejection of closed
     /// <c>Stats</c>/<c>ItemClasses</c> tables for <c>append</c>, and valid <c>allocateDeadStat</c> slots).
     /// </summary>
     public static ValidationReport ValidateDatPatchJson(
