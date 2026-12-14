@@ -1015,6 +1015,47 @@ public sealed class DatPatchMergerTests
         Assert.Equal(expectedHash, result.RowMap.Tables["MtxTypeGameSpecific"].Entries["kiwi_gs"].Hash32);
     }
 
+    [Fact]
+    public void Merge_ItemisedVisualEffect_SupportsStockLookupByMtxTypesId_AndDeepCopiesArrays()
+    {
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MtxTypes"] = BuildStockMtxTypes(),
+            ["MtxTypeGameSpecific"] = BuildStockMtxTypeGameSpecific(),
+            ["ItemisedVisualEffect"] = BuildStockItemisedVisualEffect(),
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "ive-lookup-test",
+          "tables": {
+            "ItemisedVisualEffect": {
+              "append": [
+                {
+                  "key": "cloned_ive",
+                  "cloneFromId": "Metadata/Items/Pets/Kiwi1",
+                  "fields": {
+                    "Mtx": 42,
+                    "__col22": "$lookup:ItemisedVisualEffect:Metadata/Items/Pets/Kiwi1"
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch]);
+        Dat64Table iveTable = Dat64Table.Parse(result.MergedTables["ItemisedVisualEffect"]);
+
+        Assert.Equal(2, iveTable.RowCount);
+        Assert.Equal(42UL, iveTable.ReadForeignRow(1, 0));
+        Assert.Equal(0, iveTable.ReadInt32(1, 277)); // $lookup:ItemisedVisualEffect:Metadata/Items/Pets/Kiwi1 -> row 0
+        Assert.Equal([55UL], iveTable.ReadForeignRowArray(1, 64));
+        Assert.NotEqual(iveTable.ReadUInt64(0, 64 + 8), iveTable.ReadUInt64(1, 64 + 8)); // ItemClasses deep-copied
+    }
+
     private static byte[] BuildStockMtxTypeGameSpecific()
     {
         using var varMs = new MemoryStream();
