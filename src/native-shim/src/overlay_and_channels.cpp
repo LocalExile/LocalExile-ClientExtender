@@ -950,6 +950,8 @@ nm_status_t OverlayAndChannels::register_file_overlay_dir(
     try {
         retired_index = rebuild_index_locked();
     } catch (...) {
+        // Move back to pre-lock local so large disk maps free after mutex_ is released.
+        dir = std::move(overlay_dirs_.back());
         overlay_dirs_.pop_back();
         throw;
     }
@@ -1005,6 +1007,11 @@ nm_status_t OverlayAndChannels::register_file_overlay_dirs(
         }
         if (overlay_dirs_.size() != old_count) retired_index = rebuild_index_locked();
     } catch (...) {
+        // Move pushed entries back to pre-lock scanned vector so large disk maps free after mutex_ is released.
+        size_t out_i = 0;
+        for (size_t k = old_count; k < overlay_dirs_.size(); ++k) {
+            scanned[out_i++] = std::move(overlay_dirs_[k]);
+        }
         overlay_dirs_.resize(old_count);
         next_token_ = old_next_token;
         throw;
@@ -1037,7 +1044,7 @@ nm_status_t OverlayAndChannels::unregister_file_overlay_dir(uint64_t token) try 
     return NM_ERR_ALLOC_FAILED;
 }
 
-void OverlayAndChannels::invalidate_disk_path(const char* virtual_path_utf8) {
+void OverlayAndChannels::invalidate_disk_path(const char* virtual_path_utf8) try {
     if (virtual_path_utf8 == nullptr || virtual_path_utf8[0] == '\0') {
         return;
     }
@@ -1071,6 +1078,8 @@ void OverlayAndChannels::invalidate_disk_path(const char* virtual_path_utf8) {
                                     std::memory_order_relaxed);
         }
     }
+} catch (const std::bad_alloc&) {
+    // Best-effort cache refresh; never unwind across the C ABI boundary.
 }
 
 nm_status_t OverlayAndChannels::has_file_overlay(const char* virtual_path_utf8, size_t* out_size) try {
