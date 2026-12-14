@@ -941,6 +941,37 @@ public sealed class DatPatchMergerTests
         Assert.Equal(1, result.RowMap.Tables["ItemisedVisualEffect"].Entries["aura_ive"].RowIndex);
     }
 
+    [Fact]
+    public void Merge_ItemisedVisualEffect_RejectsDuplicateMtxForeignKeyOnClone()
+    {
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MtxTypes"] = BuildStockMtxTypes(),
+            ["MtxTypeGameSpecific"] = BuildStockMtxTypeGameSpecific(),
+            ["ItemisedVisualEffect"] = BuildStockItemisedVisualEffect(),
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "dup-ive-mtx",
+          "tables": {
+            "ItemisedVisualEffect": {
+              "append": [
+                {
+                  "key": "dup_ive",
+                  "cloneFromId": "Metadata/Items/Pets/Kiwi1"
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [patch]));
+        Assert.Contains("ItemisedVisualEffect.Mtx", ex.Message, StringComparison.Ordinal);
+    }
+
     private static byte[] BuildStockMtxTypeGameSpecific()
     {
         using var varMs = new MemoryStream();
