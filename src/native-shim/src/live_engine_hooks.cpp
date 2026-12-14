@@ -184,6 +184,12 @@ std::mutex                       g_pumps_mutex;
 std::unordered_set<void*>        g_registered_pumps;
 std::atomic<void*>               g_captured_ui_root{nullptr};
 std::atomic<bool>                g_trace_files{false};
+// LECE_OVERLAY_STATS=1: periodic totals of overlay hits/misses and time spent serving (measures a big loose overlay).
+std::atomic<bool>                g_overlay_stats{false};
+std::atomic<uint64_t>            g_stat_hits{0};
+std::atomic<uint64_t>            g_stat_bytes{0};
+std::atomic<uint64_t>            g_stat_misses{0};
+std::atomic<uint64_t>            g_stat_serve_us{0};
 std::atomic<uint64_t>            g_cached_app_global_addr{0};
 std::atomic<nm_build_id_t>       g_live_build_id{NM_BUILD_UNKNOWN};
 
@@ -314,6 +320,7 @@ bool resolve_hash_to_utf8(const uint64_t* path_hash, std::string& out_path) {
 }
 
 void log_overlay_hit_once(const char* hook_name, const std::string& path, size_t byte_count) {
+    if (!g_trace_files.load(std::memory_order_relaxed)) return;
     std::string key = std::string(hook_name) + ":" + OverlayAndChannels::normalize_virtual_path(path.c_str());
     bool should_log = false;
     {
@@ -323,9 +330,53 @@ void log_overlay_hit_once(const char* hook_name, const std::string& path, size_t
         }
     }
     if (should_log) {
+        if (std::strcmp(hook_name, "exists") == 0) {
+            logger_logf("INFO", "[OVERLAY] Found '%s' via exists", path.c_str());
+            return;
+        }
+        if (std::strcmp(hook_name, "size") == 0) {
+            logger_logf("INFO", "[OVERLAY] Size '%s' (%zu bytes)", path.c_str(), byte_count);
+            return;
+        }
         logger_logf("INFO", "[OVERLAY] Served '%s' (%zu bytes via %s)", path.c_str(), byte_count, hook_name);
     }
 }
+
+void log_overlay_read(const char* hook_name, const std::string& path, size_t byte_count) {
+    if (!byte_count) return;
+    log_overlay_hit_once(hook_name, path, byte_count);
+    if (g_overlay_stats.load(std::memory_order_relaxed)) {
+        g_stat_bytes.fetch_add(byte_count, std::memory_order_relaxed);
+        if (g_stat_hits.fetch_add(1, std::memory_order_relaxed) % 2000 == 1999) {
+            logger_logf("INFO", "[OVERLAY-STATS] hits=%llu MB=%llu misses=%llu serve_ms=%llu",
+                        static_cast<unsigned long long>(g_stat_hits.load()),
+                        static_cast<unsigned long long>(g_stat_bytes.load() >> 20),
+                        static_cast<unsigned long long>(g_stat_misses.load()),
+                        static_cast<unsigned long long>(g_stat_serve_us.load() / 1000));
+        }
+    }
+}
+
+void count_overlay_miss() {
+    if (g_overlay_stats.load(std::memory_order_relaxed)) {
+        g_stat_misses.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+struct ServeTimer {
+    using Clock = std::chrono::steady_clock;
+    bool enabled = g_overlay_stats.load(std::memory_order_relaxed);
+    const Clock::time_point start = enabled ? Clock::now() : Clock::time_point{};
+    ~ServeTimer() { finish(); }
+    void finish() {
+        if (enabled) {
+            enabled = false;
+            g_stat_serve_us.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                          std::chrono::steady_clock::now() - start).count()),
+                                      std::memory_order_relaxed);
+        }
+    }
+};
 
 void maybe_trace_miss(const char* hook_name, const std::string& path) {
     if (!g_trace_files.load(std::memory_order_relaxed)) return;
@@ -338,8 +389,8 @@ void maybe_trace_miss(const char* hook_name, const std::string& path) {
 
 // Fast-path filter for path_hash-keyed FileSystem hooks.
 // Returns true ONLY when the path is a candidate overlay (or an unfiltered C callback is registered),
-// populating out_utf8. 99.99% of stock game files return false with zero locks, zero heap
-// allocations, zero Win32 UTF-8 conversions, zero P/Invoke, and zero disk stat() calls!
+// populating out_utf8. Filter misses skip the overlay registry mutex, callback dispatch
+// and disk reads. Stats mode may resolve a sampled miss for logging.
 bool resolve_hash_if_overlay_candidate(
     const char*         hook_name,
     const OverlayIndex* idx,
@@ -356,6 +407,7 @@ bool resolve_hash_if_overlay_candidate(
         const uint64_t tag = fs_miss_tag(ph, idx->generation);
         const size_t slot = fs_miss_slot(ph);
         if (!tracing && g_fs_miss_cache[slot].load(std::memory_order_relaxed) == tag) {
+            count_overlay_miss();
             return false;
         }
 
@@ -370,6 +422,13 @@ bool resolve_hash_if_overlay_candidate(
         const uint64_t ci_h = OverlayAndChannels::hash_virtual_path_ci_wide(
             res->ptr, static_cast<size_t>(res->len));
         if (!idx->might_contain_ci_hash(ci_h)) {
+            count_overlay_miss();
+            static std::atomic<uint64_t> logged_misses{0};
+            if (g_overlay_stats.load(std::memory_order_relaxed) && logged_misses.load() < 300 &&
+                logged_misses.fetch_add(1) < 300) {
+                const std::string utf8 = wview_to_utf8(res->ptr, static_cast<size_t>(res->len));
+                logger_logf("INFO", "[OVERLAY-STATS] miss '%s' (%s)", utf8.c_str(), hook_name);
+            }
             g_fs_miss_cache[slot].store(tag, std::memory_order_relaxed);
             if (tracing) {
                 const std::string utf8 = wview_to_utf8(res->ptr, static_cast<size_t>(res->len));
@@ -407,9 +466,8 @@ uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
                 if (guard.entered) {
                     const std::string utf8 = wview_to_utf8(path->ptr, static_cast<size_t>(path->len));
                     if (candidate && !utf8.empty()) {
-                        size_t sz = 0;
-                        if (ov->has_file_overlay(utf8.c_str(), &sz) == NM_OK) {
-                            log_overlay_hit_once("exists", utf8, sz);
+                        if (ov->has_file_overlay(utf8.c_str(), nullptr) == NM_OK) {
+                            log_overlay_hit_once("exists", utf8, 0);
                             return 1;
                         }
                     }
@@ -465,15 +523,31 @@ uint64_t NM_CALL detour_fs_read_range(
             if (guard.entered) {
                 std::string utf8;
                 if (resolve_hash_if_overlay_candidate("read_range", idx, path_hash, utf8)) {
+                    ServeTimer timer;
+                    uint64_t copied = 0;
+                    if (ov->read_disk_overlay_range(utf8.c_str(), offset, count, dst_buf, &copied)) {
+                        timer.finish();
+                        log_overlay_read("read_range", utf8, static_cast<size_t>(copied));
+                        return copied;
+                    }
+                    // Report any bytes already written rather than mixing them with a fallback.
+                    if (copied != 0) {
+                        timer.finish();
+                        log_overlay_read("read_range", utf8, static_cast<size_t>(copied));
+                        return copied;
+                    }
                     std::vector<uint8_t> bytes;
                     if (ov->resolve_file_overlay_owned(utf8.c_str(), bytes)) {
-                        log_overlay_hit_once("read_range", utf8, bytes.size());
                         if (!dst_buf || count == 0 || offset >= bytes.size()) {
+                            timer.finish();
+                            log_overlay_read("read_range", utf8, 0);
                             return 0;
                         }
                         const uint64_t avail = static_cast<uint64_t>(bytes.size()) - offset;
                         const uint64_t to_copy = std::min<uint64_t>(count, avail);
                         std::memcpy(dst_buf, bytes.data() + offset, static_cast<size_t>(to_copy));
+                        timer.finish();
+                        log_overlay_read("read_range", utf8, static_cast<size_t>(to_copy));
                         return to_copy;
                     }
                     maybe_trace_miss("read_range", utf8);
@@ -501,6 +575,7 @@ FsReadResult* serve_whole_file_common(
             if (guard.entered) {
                 std::string utf8;
                 if (resolve_hash_if_overlay_candidate(hook_name, idx, path_hash, utf8)) {
+                    ServeTimer timer;
                     std::vector<uint8_t> bytes;
                     if (ov->resolve_file_overlay_owned(utf8.c_str(), bytes)) {
                         void* game_buf = nullptr;
@@ -515,7 +590,8 @@ FsReadResult* serve_whole_file_common(
                             out->cap = out->end;
                             out->err_len = 0;
                             out->err_cap = 15; // Valid empty MSVC std::string SSO
-                            log_overlay_hit_once(hook_name, utf8, bytes.size());
+                            timer.finish();
+                            log_overlay_read(hook_name, utf8, bytes.size());
                             return out;
                         }
                         logger_logf("ERROR", "[OVERLAY] GameAllocator::alloc(%zu) failed for '%s'", bytes.size(), utf8.c_str());
@@ -1294,6 +1370,9 @@ void LiveEngineHooks::register_startup_disk_overlays(
     if (get_env_alias(L"LECE_TRACE_FILES", L"NATIVEMODS_TRACE_FILES") == "1") {
         g_trace_files.store(true, std::memory_order_relaxed);
     }
+    if (get_env_str(L"LECE_OVERLAY_STATS") == "1") {
+        g_overlay_stats.store(true, std::memory_order_relaxed);
+    }
 
     auto dir_exists = [](const std::string& path) -> bool {
         const std::wstring w = utf8_to_wide_hooks(path.c_str());
@@ -1352,12 +1431,6 @@ void LiveEngineHooks::register_startup_disk_overlays(
             mods_dir = parent_legacy_mods;
         }
     }
-    struct PendingOverlayDir {
-        const char* kind_label;
-        std::string path;
-    };
-    std::vector<PendingOverlayDir> pending_dirs;
-
     if (!mods_dir.empty() && dir_exists(mods_dir)) {
         const std::wstring pattern = utf8_to_wide_hooks((mods_dir + "\\*").c_str());
         WIN32_FIND_DATAW fd{};
@@ -1371,7 +1444,13 @@ void LiveEngineHooks::register_startup_disk_overlays(
                     for (const char* sub : subnames) {
                         const std::string candidate = mod_sub + "\\" + sub;
                         if (dir_exists(candidate)) {
-                            pending_dirs.push_back(PendingOverlayDir{"startup mod overlay dir", candidate});
+                            uint64_t tok = 0;
+                            if (const auto status = overlay.register_file_overlay_dir(candidate.c_str(), &tok, true); status == NM_OK) {
+                                logger_logf("INFO", "[OVERLAY] Registered startup mod overlay dir '%s' (token=%llu)",
+                                            candidate.c_str(), static_cast<unsigned long long>(tok));
+                            } else {
+                                logger_logf("WARN", "[OVERLAY] Failed to register '%s' (status=%d)", candidate.c_str(), static_cast<int>(status));
+                            }
                         }
                     }
                 }
@@ -1381,13 +1460,19 @@ void LiveEngineHooks::register_startup_disk_overlays(
     }
 
     // 1b. Auto-mount .merged-cache (merged .datc64 + generated StatDescriptions) with higher LIFO priority
-    //     than individual mod loose directories so early table reads see merged rows from millisecond 0.
+    //     than individual mod loose directories once hooks are armed.
     std::string merged_cache_dir = get_env_alias(L"LECE_MERGED_CACHE_DIR", L"NATIVEMODS_MERGED_CACHE_DIR");
     if (merged_cache_dir.empty() && !mods_dir.empty()) {
         merged_cache_dir = mods_dir + "\\.merged-cache";
     }
     if (!merged_cache_dir.empty() && dir_exists(merged_cache_dir)) {
-        pending_dirs.push_back(PendingOverlayDir{"startup .merged-cache dir", merged_cache_dir});
+        uint64_t tok = 0;
+        if (const auto status = overlay.register_file_overlay_dir(merged_cache_dir.c_str(), &tok, true); status == NM_OK) {
+            logger_logf("INFO", "[OVERLAY] Registered startup .merged-cache dir '%s' (token=%llu)",
+                        merged_cache_dir.c_str(), static_cast<unsigned long long>(tok));
+        } else {
+            logger_logf("WARN", "[OVERLAY] Failed to register '%s' (status=%d)", merged_cache_dir.c_str(), static_cast<int>(status));
+        }
     }
 
     // 2. Explicit LECE_OVERLAY_DIR / NATIVEMODS_OVERLAY_DIR (semicolon-separated, registered last = highest disk LIFO priority!).
@@ -1400,32 +1485,22 @@ void LiveEngineHooks::register_startup_disk_overlays(
             while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(entry.begin());
             while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
             if (!entry.empty() && dir_exists(entry)) {
-                pending_dirs.push_back(PendingOverlayDir{"NATIVEMODS_OVERLAY_DIR", entry});
+                uint64_t tok = 0;
+                size_t files = 0;
+                // Game file reads wait for this scan: say what a long startup is waiting on.
+                logger_logf("INFO", "[OVERLAY] Indexing NATIVEMODS_OVERLAY_DIR '%s'...", entry.c_str());
+                if (const auto status = overlay.register_file_overlay_dir(entry.c_str(), &tok, false, &files); status == NM_OK) {
+                    logger_logf("INFO", "[OVERLAY] Registered NATIVEMODS_OVERLAY_DIR '%s' (token=%llu files=%zu)",
+                                entry.c_str(), static_cast<unsigned long long>(tok), files);
+                } else {
+                    logger_logf("WARN", "[OVERLAY] Failed to register '%s' (status=%d)", entry.c_str(), static_cast<int>(status));
+                }
             }
             if (sep == std::string::npos) break;
             pos = sep + 1;
         }
     }
-
-    if (!pending_dirs.empty()) {
-        std::vector<std::string> dir_paths;
-        dir_paths.reserve(pending_dirs.size());
-        for (const auto& item : pending_dirs) {
-            dir_paths.push_back(item.path);
-        }
-        std::vector<uint64_t> tokens;
-        if (overlay.register_file_overlay_dirs(dir_paths, &tokens) == NM_OK) {
-            for (size_t i = 0; i < pending_dirs.size() && i < tokens.size(); ++i) {
-                if (tokens[i] != 0) {
-                    logger_logf("INFO", "[OVERLAY] Registered %s '%s' (token=%llu)",
-                                pending_dirs[i].kind_label,
-                                pending_dirs[i].path.c_str(),
-                                static_cast<unsigned long long>(tokens[i]));
-                }
-            }
-        }
-    }
-    logger_logf("INFO", "[OVERLAY] Pre-indexed %zu startup disk overlay file(s) for lock-free O(1) FileSystem filtering",
+    logger_logf("INFO", "[OVERLAY] Pre-indexed %zu startup disk overlay entries (including shadowed paths)",
                 overlay.indexed_disk_file_count());
 #else
     (void)dll_dir_utf8;

@@ -17,7 +17,7 @@ namespace LocalExile.Client.Host.Services;
 
 /// <summary>
 /// Result of mounting a Waypoint-built <c>Client/Mods/.merged-cache/</c> directory into <see cref="FileOverlayService"/>
-/// and <see cref="ContentRegistry"/> at <c>t=0</c> startup.
+/// and <see cref="ContentRegistry"/> during managed startup.
 /// </summary>
 public sealed record MergedCacheMountResult(
     bool Mounted,
@@ -61,6 +61,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     private readonly List<SpriteRegistration> _sprites = [];
     private readonly List<TextPatchRegistration> _textPatches = [];
     private readonly Lock _gate = new();
+    private readonly Lock _publicationGate = new();
     private Dictionary<string, Func<byte[]?>> _resolvedIndex = new(StringComparer.Ordinal);
     private Dictionary<string, Func<bool>> _existsIndex = new(StringComparer.Ordinal);
     private long _nextLayerId = 1;
@@ -95,30 +96,28 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         Dictionary<string, string> indexed = IndexDirectory(full, excludedNormalizedPaths);
         long id = Interlocked.Increment(ref _nextLayerId);
         var layer = new DirectoryLayer(id, full, ownerModId, priority, indexed, excludedNormalizedPaths);
-        string[] knownPaths;
         lock (_gate)
         {
             _directories.Add(layer);
-            knownPaths = RebuildResolvedIndexLocked();
+            RebuildResolvedIndexLocked();
         }
 
-        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        PublishKnownPaths();
 
         return new ActionDisposable(() =>
         {
-            string[] updated;
             lock (_gate)
             {
                 _directories.RemoveAll(l => l.Id == id);
-                updated = RebuildResolvedIndexLocked();
+                RebuildResolvedIndexLocked();
             }
 
-            _bridge.SetFileOverlayKnownPaths(updated);
+            PublishKnownPaths();
         });
     }
 
     /// <summary>
-    /// Detects and mounts a <c>Client/Mods/.merged-cache/</c> directory at <c>t=0</c>: registers all merged
+    /// Detects and mounts a <c>Client/Mods/.merged-cache/</c> directory during managed startup: registers all merged
     /// <c>.datc64</c> tables and Route A <c>Metadata/StatDescriptions/*.txt</c> overlays (excluding metadata
     /// <c>content-row-map.json</c> from game file overlays) and parses <c>content-row-map.json</c> into
     /// <paramref name="contentRegistry"/> when provided.
@@ -170,7 +169,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         log?.Invoke(
             "INFO",
             "content",
-            $"Mounted .merged-cache from '{fullDir}' at t=0 ({mountedPaths.Length} overlay file(s), digest={rowMap?.Digest ?? "<none>"}).");
+            $"Mounted .merged-cache from '{fullDir}' during managed startup ({mountedPaths.Length} overlay file(s), digest={rowMap?.Digest ?? "<none>"}).");
 
         return new MergedCacheMountResult(
             Mounted: true,
@@ -189,25 +188,23 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
         long id = Interlocked.Increment(ref _nextLayerId);
         var layer = new VirtualFileLayer(id, normalized, rawBytes.ToArray(), ownerModId, priority);
-        string[] knownPaths;
         lock (_gate)
         {
             _virtualFiles.Add(layer);
-            knownPaths = RebuildResolvedIndexLocked();
+            RebuildResolvedIndexLocked();
         }
 
-        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        PublishKnownPaths();
 
         return new ActionDisposable(() =>
         {
-            string[] updated;
             lock (_gate)
             {
                 _virtualFiles.RemoveAll(l => l.Id == id);
-                updated = RebuildResolvedIndexLocked();
+                RebuildResolvedIndexLocked();
             }
 
-            _bridge.SetFileOverlayKnownPaths(updated);
+            PublishKnownPaths();
         });
     }
 
@@ -233,25 +230,23 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         Dictionary<string, BundleEntrySlice> entries = ParseBundleManifest(manifestPath);
         long id = Interlocked.Increment(ref _nextLayerId);
         var layer = new BundleLayer(id, Path.GetFullPath(bundlePath), Path.GetFullPath(manifestPath), ownerModId, priority, entries);
-        string[] knownPaths;
         lock (_gate)
         {
             _bundles.Add(layer);
-            knownPaths = RebuildResolvedIndexLocked();
+            RebuildResolvedIndexLocked();
         }
 
-        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        PublishKnownPaths();
 
         return new ActionDisposable(() =>
         {
-            string[] updated;
             lock (_gate)
             {
                 _bundles.RemoveAll(l => l.Id == id);
-                updated = RebuildResolvedIndexLocked();
+                RebuildResolvedIndexLocked();
             }
 
-            _bridge.SetFileOverlayKnownPaths(updated);
+            PublishKnownPaths();
         });
     }
 
@@ -337,26 +332,24 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
         long id = Interlocked.Increment(ref _nextLayerId);
         var reg = new SpriteRegistration(id, ownerModId, spriteName.Trim(), ddsPath.Trim().Replace('\\', '/'), x1, y1, resolvedX2, resolvedY2);
-        string[] knownPaths;
         lock (_gate)
         {
             _sprites.Add(reg);
-            knownPaths = RebuildResolvedIndexLocked();
+            RebuildResolvedIndexLocked();
         }
 
-        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        PublishKnownPaths();
         _bridge.InvalidateCachedAsset(UiImagesVirtualPath);
 
         return new ActionDisposable(() =>
         {
-            string[] updated;
             lock (_gate)
             {
                 _sprites.RemoveAll(s => s.Id == id);
-                updated = RebuildResolvedIndexLocked();
+                RebuildResolvedIndexLocked();
             }
 
-            _bridge.SetFileOverlayKnownPaths(updated);
+            PublishKnownPaths();
             _bridge.InvalidateCachedAsset(UiImagesVirtualPath);
         });
     }
@@ -373,26 +366,24 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
         long id = Interlocked.Increment(ref _nextLayerId);
         var reg = new TextPatchRegistration(id, ownerModId, normalized, priority, patcher);
-        string[] knownPaths;
         lock (_gate)
         {
             _textPatches.Add(reg);
-            knownPaths = RebuildResolvedIndexLocked();
+            RebuildResolvedIndexLocked();
         }
 
-        _bridge.SetFileOverlayKnownPaths(knownPaths);
+        PublishKnownPaths();
         _bridge.InvalidateCachedAsset(normalized);
 
         return new ActionDisposable(() =>
         {
-            string[] updated;
             lock (_gate)
             {
                 _textPatches.RemoveAll(p => p.Id == id);
-                updated = RebuildResolvedIndexLocked();
+                RebuildResolvedIndexLocked();
             }
 
-            _bridge.SetFileOverlayKnownPaths(updated);
+            PublishKnownPaths();
             _bridge.InvalidateCachedAsset(normalized);
         });
     }
@@ -437,7 +428,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     public void Invalidate(string virtualPath)
     {
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
-        string[]? updatedPaths = null;
+        bool refreshed = false;
         lock (_gate)
         {
             if (_directories.Count > 0)
@@ -448,13 +439,14 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                     _directories[i] = d with { IndexedFiles = IndexDirectory(d.RootDirectory, d.ExcludedNormalizedPaths) };
                 }
 
-                updatedPaths = RebuildResolvedIndexLocked();
+                RebuildResolvedIndexLocked();
+                refreshed = true;
             }
         }
 
-        if (updatedPaths is not null)
+        if (refreshed)
         {
-            _bridge.SetFileOverlayKnownPaths(updatedPaths);
+            PublishKnownPaths();
         }
 
         _bridge.InvalidateCachedAsset(normalized);
@@ -496,7 +488,16 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         return index.TryGetValue(normalized, out Func<byte[]?>? reader) ? reader() : null;
     }
 
-    private string[] RebuildResolvedIndexLocked()
+    private void PublishKnownPaths()
+    {
+        // Publish the newest immutable snapshot before returning, even if another writer overtook us.
+        lock (_publicationGate)
+        {
+            _bridge.SetFileOverlayKnownPaths(Volatile.Read(ref _resolvedIndex).Keys);
+        }
+    }
+
+    private void RebuildResolvedIndexLocked()
     {
         var winners = new Dictionary<string, (int Priority, int KindRank, long Id, Func<byte[]?> Reader, Func<bool> ExistsProbe)>(StringComparer.Ordinal);
 
@@ -590,7 +591,6 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
         Volatile.Write(ref _resolvedIndex, next);
         Volatile.Write(ref _existsIndex, nextExists);
-        return [.. next.Keys];
     }
 
     private byte[] BuildMergedUiImagesBytes(Func<byte[]?>? baseReader, SpriteRegistration[] sprites)

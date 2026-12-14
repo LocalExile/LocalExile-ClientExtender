@@ -72,7 +72,7 @@ flowchart TB
 
     subgraph Client["Path of Exile 3.29 Client Process (Win64 / Proton)"]
         Shim["LocalExile.ClientHost.dll (C++20 Shim + DX12/Vulkan ImGui, C ABI 0.9.0)"]
-        Host["LocalExile.Client.Host (.NET 10 Collectible ALC Loader + MCM + t=0 .merged-cache/)"]
+        Host["LocalExile.Client.Host (.NET 10 Collectible ALC Loader + MCM + startup .merged-cache/)"]
         SDK["LocalExile.Client.Sdk (1.6.0 Engine, Overlay, GameState, Platform DX, Extend, Raw)"]
         ClientMod["Client Mod Assembly (<id>.Client.dll) + Overlays + .datpatch.json"]
         Shim -->|"C ABI 0.9.0 + SEH 0xE06D7363 Wall"| Host

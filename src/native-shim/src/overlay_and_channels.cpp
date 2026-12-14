@@ -1,8 +1,10 @@
 #include "overlay_and_channels.hpp"
 #include "exception_wall.hpp"
+#include "shim_logger.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +18,15 @@
 namespace nativemods {
 
 namespace {
+
+// A C++ provider must not unwind through a buffer deleter or interrupt teardown.
+void release_overlay_bytes(nm_file_overlay_free_t release, uint8_t* bytes, void* context) noexcept {
+    try {
+        if (release) release(bytes, context);
+    } catch (...) {
+        std::fputs("Overlay buffer release threw an exception.\n", stderr);
+    }
+}
 
 bool is_safe_relative_virtual_path(const std::string& normalized) {
     if (normalized.empty()) return false;
@@ -55,6 +66,8 @@ PoeTextFormat classify_poe_utf16_text_extension(const std::string& normalized_pa
     }
     return PoeTextFormat::None;
 }
+
+constexpr uint64_t kMaxDiskTextBytes = 32ull * 1024 * 1024;
 
 bool is_poe_utf16_text_extension(const std::string& normalized_path) {
     return classify_poe_utf16_text_extension(normalized_path) != PoeTextFormat::None;
@@ -318,7 +331,8 @@ std::string wide_to_utf8_local(const wchar_t* ptr, size_t len) {
 void walk_dir_win32(
     const std::string&                                            disk_dir,
     const std::string&                                            rel_prefix,
-    std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files) {
+    std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files,
+    size_t&                                                       skipped_links) {
     std::string search = disk_dir;
     if (!search.empty() && search.back() != '\\' && search.back() != '/') {
         search.push_back('\\');
@@ -327,11 +341,22 @@ void walk_dir_win32(
     search.push_back('*');
 
     WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(utf8_to_wide_local(search).c_str(), &fd);
+    // Basic info (no 8.3 names) + large fetch: fewer directory round trips on overlays of a million files.
+    HANDLE h = FindFirstFileExW(utf8_to_wide_local(search).c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
+                                nullptr, FIND_FIRST_EX_LARGE_FETCH);
     if (h == INVALID_HANDLE_VALUE) {
-        return;
+        const auto err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND) return;
+        // Below the root, one unlistable, just-removed or over-long directory must not cost the mount its other files.
+        if (!rel_prefix.empty()) {
+            logger_logf("WARN", "[OVERLAY] Skipping unreadable directory '%s' (error %lu)", disk_dir.c_str(),
+                        static_cast<unsigned long>(err));
+            return;
+        }
+        throw std::system_error(err, std::system_category());
     }
 
+    std::unique_ptr<void, decltype(&FindClose)> search_handle(h, FindClose);
     do {
         if (std::wcscmp(fd.cFileName, L".") == 0 || std::wcscmp(fd.cFileName, L"..") == 0) {
             continue;
@@ -343,10 +368,12 @@ void walk_dir_win32(
         const std::string child_disk = base_dir + name_u8;
         const std::string child_rel = rel_prefix.empty() ? name_u8 : (rel_prefix + "/" + name_u8);
 
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            ++skipped_links;
+            continue;
+        }
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
-                walk_dir_win32(child_disk, child_rel, out_files);
-            }
+            walk_dir_win32(child_disk, child_rel, out_files, skipped_links);
         } else {
             const std::string norm = OverlayAndChannels::normalize_virtual_path(child_rel.c_str());
             if (!is_safe_relative_virtual_path(norm)) {
@@ -354,63 +381,41 @@ void walk_dir_win32(
             }
             const uint64_t raw_sz = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) |
                                     static_cast<uint64_t>(fd.nFileSizeLow);
-            OverlayIndex::DiskFileEntry entry{};
+            if (raw_sz > kMaxDiskTextBytes && is_poe_utf16_text_extension(norm)) continue;
+            OverlayIndex::DiskFileEntry& entry = out_files[norm];
+            if (!entry.resolved_path.empty() && entry.resolved_path <= child_disk) continue;
             entry.resolved_path = child_disk;
-            entry.raw_size = static_cast<size_t>(raw_sz);
-            entry.served_size = entry.raw_size;
             entry.is_utf16_text = is_poe_utf16_text_extension(norm);
-            out_files[norm] = std::move(entry);
+            entry.served_size = entry.is_utf16_text ? OverlayIndex::kServedSizeUnknown : static_cast<size_t>(raw_sz);
         }
     } while (FindNextFileW(h, &fd));
+    const auto err = GetLastError();
+    if (err != ERROR_NO_MORE_FILES) throw std::system_error(err, std::system_category());
 
-    FindClose(h);
+}
+
+// Opens an indexed file for reading. The scan skips links, so a link put in the file's place afterwards is refused
+// too (opened as the link itself it would read as an empty file).
+HANDLE open_indexed_file_win32(const std::string& path_utf8, uint64_t& size) {
+    HANDLE h = CreateFileW(utf8_to_wide_local(path_utf8).c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    return h;
 }
 #endif
 
 } // namespace
 
-OverlayAndChannels::ScopedOverlayIndex::~ScopedOverlayIndex() {
-    if (owner_) {
-        owner_->active_readers_.fetch_sub(1, std::memory_order_seq_cst);
-        if (owner_->retired_count_.load(std::memory_order_acquire) > 0) {
-            owner_->try_reclaim_retired();
-        }
-    }
-}
-
 OverlayAndChannels::ScopedOverlayIndex OverlayAndChannels::acquire_index() const noexcept {
-    active_readers_.fetch_add(1, std::memory_order_seq_cst);
-    const OverlayIndex* idx = active_index_.load(std::memory_order_seq_cst);
-    return ScopedOverlayIndex(this, idx);
-}
-
-size_t OverlayAndChannels::retired_index_count() const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return retired_indices_.size();
-}
-
-void OverlayAndChannels::try_reclaim_retired() const {
-    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-    if (!lock.owns_lock()) {
-        return;
-    }
-    if (active_readers_.load(std::memory_order_seq_cst) == 0 && !retired_indices_.empty()) {
-        for (OverlayIndex* old : retired_indices_) {
-            delete old;
-        }
-        retired_indices_.clear();
-        retired_count_.store(0, std::memory_order_release);
-    }
-}
-
-OverlayAndChannels::~OverlayAndChannels() {
-    const OverlayIndex* cur = active_index_.exchange(nullptr, std::memory_order_seq_cst);
-    delete cur;
-    for (OverlayIndex* old : retired_indices_) {
-        delete old;
-    }
-    retired_indices_.clear();
-    retired_count_.store(0, std::memory_order_release);
+    return active_index_.load();
 }
 
 std::string OverlayAndChannels::normalize_virtual_path(const char* path) {
@@ -418,7 +423,7 @@ std::string OverlayAndChannels::normalize_virtual_path(const char* path) {
     std::string out;
     out.reserve(std::strlen(path));
     for (const unsigned char* p = reinterpret_cast<const unsigned char*>(path); *p != 0; ++p) {
-        char c = (*p == '\\') ? '/' : static_cast<char>(std::tolower(*p));
+        char c = (*p == '\\') ? '/' : static_cast<char>(*p >= 'A' && *p <= 'Z' ? *p + ('a' - 'A') : *p);
         if (c == '/' && out.empty()) {
             continue;
         }
@@ -464,7 +469,21 @@ uint64_t OverlayAndChannels::hash_virtual_path_ci_wide(const wchar_t* ptr, size_
             if (ch == L'/') continue;
             started = true;
         }
-        if (ch < 0x80u) {
+        if (ch >= 0xD800 && ch <= 0xDBFF && i + 1 < len && ptr[i + 1] >= 0xDC00 && ptr[i + 1] <= 0xDFFF) {
+            ch = 0x10000 + ((ch - 0xD800) << 10) + (ptr[++i] - 0xDC00);
+        } else if (ch >= 0xD800 && ch <= 0xDFFF) {
+            ch = 0xFFFD;  // a lone surrogate, as the UTF-8 conversion of the indexed name writes it
+        }
+        if (ch >= 0x10000) {
+            h ^= 0xF0u | (ch >> 18);
+            h *= 1099511628211ULL;
+            h ^= 0x80u | ((ch >> 12) & 0x3Fu);
+            h *= 1099511628211ULL;
+            h ^= 0x80u | ((ch >> 6) & 0x3Fu);
+            h *= 1099511628211ULL;
+            h ^= 0x80u | (ch & 0x3Fu);
+            h *= 1099511628211ULL;
+        } else if (ch < 0x80u) {
             h ^= static_cast<uint8_t>(ch);
             h *= 1099511628211ULL;
         } else if (ch < 0x800u) {
@@ -487,77 +506,70 @@ uint64_t OverlayAndChannels::hash_virtual_path_ci_wide(const wchar_t* ptr, size_
 
 void OverlayAndChannels::index_disk_directory(
     const std::string&                                            root_dir,
-    std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files) {
+    std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files,
+    size_t&                                                       skipped_links) {
     if (root_dir.empty()) {
         return;
     }
 
 #if defined(_WIN32)
-    walk_dir_win32(root_dir, std::string{}, out_files);
+    const auto attrs = GetFileAttributesW(utf8_to_wide_local(root_dir).c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const auto err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return;
+        throw std::system_error(err, std::system_category());
+    }
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) throw std::system_error(ERROR_DIRECTORY, std::system_category());
+    walk_dir_win32(root_dir, std::string{}, out_files, skipped_links);
 #else
     namespace fs = std::filesystem;
-    std::error_code ec;
     fs::path root(root_dir);
-    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) {
-        return;
-    }
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-         it != end && !ec; it.increment(ec)) {
-        if (!it->is_regular_file(ec)) {
+    if (!fs::exists(root)) return;
+    // One unlistable subdirectory must not cost the mount its other files.
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied), end; it != end; ++it) {
+        if (it->is_symlink()) {
+            ++skipped_links;
             continue;
         }
-        const fs::path rel = fs::relative(it->path(), root, ec);
-        if (ec) {
-            continue;
-        }
+        if (!it->is_regular_file()) continue;
+        const fs::path rel = it->path().lexically_relative(root);
         const std::string norm = normalize_virtual_path(rel.generic_string().c_str());
         if (!is_safe_relative_virtual_path(norm)) {
             continue;
         }
-        const auto raw_sz = it->file_size(ec);
-        if (ec) {
-            continue;
-        }
-        OverlayIndex::DiskFileEntry entry{};
+        const auto raw_sz = it->file_size();
+        if (raw_sz > kMaxDiskTextBytes && is_poe_utf16_text_extension(norm)) continue;
+        OverlayIndex::DiskFileEntry& entry = out_files[norm];
+        if (!entry.resolved_path.empty() && entry.resolved_path <= it->path().string()) continue;
         entry.resolved_path = it->path().string();
-        entry.raw_size = static_cast<size_t>(raw_sz);
-        entry.served_size = entry.raw_size;
         entry.is_utf16_text = is_poe_utf16_text_extension(norm);
-        out_files[norm] = std::move(entry);
+        entry.served_size = entry.is_utf16_text ? OverlayIndex::kServedSizeUnknown : static_cast<size_t>(raw_sz);
     }
 #endif
+}
 
+size_t OverlayAndChannels::served_size_of(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry) {
+    size_t size = entry.served_size.load(std::memory_order_relaxed);
+    if (size != OverlayIndex::kServedSizeUnknown) {
+        return size;
+    }
+    // First size query of a text file: its served size is the size after normalization (racing threads compute the same).
+    std::vector<uint8_t> bytes;
+    if (!read_disk_file(normalized, entry, bytes)) {
+        return OverlayIndex::kServedSizeUnknown;  // Retry a transient read failure on the next query.
+    }
+    return bytes.size();  // read_disk_file stored it
 }
 
 void OverlayAndChannels::rebuild_index_locked() {
-    auto* next = new OverlayIndex();
+    auto next = std::make_shared<OverlayIndex>();
     next->generation = ++index_generation_;
 
-    // Walk overlay_dirs_ in registration order so later directories overwrite earlier ones (exact LIFO precedence!).
-    for (const auto& dir : overlay_dirs_) {
-        index_disk_directory(dir.root_dir, next->disk_files);
-    }
-
-    // Precompute exact served size for PoE UTF-16LE text overlays (.ui/.ot/.ao/.act/.amd/.sm)
-    // once per final winning entry so live has_file_overlay / size_query hits never touch disk
-    // and shadowed entries from earlier directories are never read or transcoded redundantly.
-    for (auto& kv : next->disk_files) {
-        if (kv.second.is_utf16_text && kv.second.raw_size > 0 && kv.second.raw_size <= 4u * 1024u * 1024u) {
-            std::vector<uint8_t> bytes;
-            if (read_disk_file(kv.second.resolved_path, bytes)) {
-                maybe_transcode_poe_text_inplace(kv.first, bytes);
-                kv.second.served_size = bytes.size();
-            }
-        }
-    }
-
-    std::vector<uint64_t> all_hashes;
-    all_hashes.reserve(next->disk_files.size() + 32);
-    for (const auto& kv : next->disk_files) {
-        const uint64_t h = hash_virtual_path_ci_utf8(kv.first.data(), kv.first.size());
-        if (h != 0) {
-            all_hashes.push_back(h);
-        }
+    // Later directories take precedence (LIFO), so they are searched first.
+    for (auto it = overlay_dirs_.rbegin(); it != overlay_dirs_.rend(); ++it) {
+        if (!it->files || it->files->empty()) continue;
+        next->disk_dirs.push_back(it->files);
+        next->disk_filters.push_back(it->hashes);
     }
 
     bool unfiltered = false;
@@ -568,101 +580,75 @@ void OverlayAndChannels::rebuild_index_locked() {
             for (const auto& path : cb.known_paths) {
                 const uint64_t h = hash_virtual_path_ci_utf8(path.data(), path.size());
                 if (h != 0) {
-                    all_hashes.push_back(h);
+                    next->callback_hashes.insert(h);
                 }
             }
         }
     }
 
     next->has_unfiltered_callbacks = unfiltered;
-    if (!all_hashes.empty()) {
-        size_t cap = 64;
-        while (cap < all_hashes.size() * 4u) {
-            cap <<= 1u;
-        }
-        next->ci_hash_table.assign(cap, 0ull);
-        next->ci_hash_mask = static_cast<uint64_t>(cap - 1u);
-        for (uint64_t h : all_hashes) {
-            size_t slot = static_cast<size_t>(h & next->ci_hash_mask);
-            while (next->ci_hash_table[slot] != 0 && next->ci_hash_table[slot] != h) {
-                slot = (slot + 1u) & static_cast<size_t>(next->ci_hash_mask);
-            }
-            next->ci_hash_table[slot] = h;
-        }
-    }
+    next->empty = !unfiltered && next->callback_hashes.empty() && next->disk_dirs.empty();
 
-    next->empty = !next->has_unfiltered_callbacks && next->ci_hash_table.empty();
-
-    const OverlayIndex* prev = active_index_.exchange(next, std::memory_order_seq_cst);
-    if (prev != nullptr) {
-        retired_indices_.push_back(const_cast<OverlayIndex*>(prev));
-    }
-    if (active_readers_.load(std::memory_order_seq_cst) == 0) {
-        for (OverlayIndex* old : retired_indices_) {
-            delete old;
-        }
-        retired_indices_.clear();
-        retired_count_.store(0, std::memory_order_release);
-    } else {
-        retired_count_.store(static_cast<uint32_t>(retired_indices_.size()), std::memory_order_release);
-    }
+    active_index_.store(std::move(next));
 }
 
-bool OverlayAndChannels::read_disk_file(const std::string& resolved_path, std::vector<uint8_t>& out_bytes) {
+bool OverlayAndChannels::read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry,
+                                        std::vector<uint8_t>& out_bytes) try {
+    const auto& resolved_path = entry.resolved_path;
+    // Worst case: each raw LF expands to four bytes, plus a two-byte BOM.
+    const uint64_t limit = entry.is_utf16_text ? kMaxDiskTextBytes : out_bytes.max_size();
     out_bytes.clear();
 #if defined(_WIN32)
-    const std::wstring wpath = utf8_to_wide_local(resolved_path);
-    HANDLE h = CreateFileW(
-        wpath.c_str(),
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
+    uint64_t file_size = 0;
+    HANDLE h = open_indexed_file_win32(resolved_path, file_size);
     if (h == INVALID_HANDLE_VALUE) {
         return false;
     }
-    LARGE_INTEGER li{};
-    if (!GetFileSizeEx(h, &li) || li.QuadPart < 0) {
-        CloseHandle(h);
+    std::unique_ptr<void, decltype(&CloseHandle)> handle(h, CloseHandle);
+    if (file_size > limit) {
         return false;
     }
-    const size_t total = static_cast<size_t>(li.QuadPart);
+    const size_t total = static_cast<size_t>(file_size);
     out_bytes.resize(total);
     size_t offset = 0;
     while (offset < total) {
         const DWORD chunk = static_cast<DWORD>(std::min<size_t>(total - offset, 0x40000000u));
         DWORD read_now = 0;
         if (!ReadFile(h, out_bytes.data() + offset, chunk, &read_now, nullptr) || read_now == 0) {
-            CloseHandle(h);
             out_bytes.clear();
             return false;
         }
         offset += read_now;
     }
-    CloseHandle(h);
-    return true;
+
 #else
+    std::error_code ec;
+    if (std::filesystem::is_symlink(resolved_path, ec) || ec) return false;
     std::ifstream ifs(resolved_path, std::ios::binary | std::ios::ate);
     if (!ifs) return false;
     const std::streamoff sz = ifs.tellg();
-    if (sz < 0) return false;
+    if (static_cast<uint64_t>(sz) > limit) return false;
     ifs.seekg(0, std::ios::beg);
     out_bytes.resize(static_cast<size_t>(sz));
     if (sz > 0 && !ifs.read(reinterpret_cast<char*>(out_bytes.data()), sz)) {
         out_bytes.clear();
         return false;
     }
-    return true;
 #endif
+    if (entry.is_utf16_text) maybe_transcode_poe_text_inplace(normalized, out_bytes);
+    // The file may have been replaced since the scan: later size queries report what was just served.
+    entry.served_size.store(out_bytes.size(), std::memory_order_relaxed);
+    return true;
+} catch (const std::bad_alloc&) {
+    out_bytes.clear();
+    return false;
 }
 
 nm_status_t OverlayAndChannels::register_file_overlay(
     nm_file_overlay_callback_t cb,
     nm_file_overlay_free_t     free_cb,
     void*                      user_data,
-    uint64_t*                  out_token) {
+    uint64_t*                  out_token) try {
     if (cb == nullptr || out_token == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -675,105 +661,220 @@ nm_status_t OverlayAndChannels::register_file_overlay(
     entry.user_data = user_data;
     entry.has_path_filter = false;
     overlays_.push_back(std::move(entry));
-    rebuild_index_locked();
+    try {
+        rebuild_index_locked();
+    } catch (...) {
+        overlays_.pop_back();
+        throw;
+    }
     *out_token = token;
     return NM_OK;
+} catch (const std::bad_alloc&) {
+    return NM_ERR_ALLOC_FAILED;
 }
 
 nm_status_t OverlayAndChannels::unregister_file_overlay(uint64_t token) {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = std::remove_if(overlays_.begin(), overlays_.end(),
-                             [token](const OverlayEntry& e) { return e.token == token; });
-    if (it == overlays_.end()) {
-        return NM_ERR_INVALID_ARG;
+    auto it = std::find_if(overlays_.begin(), overlays_.end(), [token](const auto& e) { return e.token == token; });
+    if (it == overlays_.end()) return NM_ERR_INVALID_ARG;
+    overlays_.erase(it);
+    try {
+        rebuild_index_locked();
+    } catch (const std::bad_alloc&) {
+        // The old filter is a safe superset. Never restore a disposed callback.
     }
-    overlays_.erase(it, overlays_.end());
-    rebuild_index_locked();
     return NM_OK;
 }
 
 nm_status_t OverlayAndChannels::set_file_overlay_known_paths(
     uint64_t           token,
     const char* const* paths_utf8,
-    size_t             path_count) {
+    size_t             path_count) try {
     if (path_count > 0 && paths_utf8 == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& entry : overlays_) {
-        if (entry.token == token) {
-            entry.has_path_filter = true;
-            entry.known_paths.clear();
-            entry.known_paths.reserve(path_count);
-            for (size_t i = 0; i < path_count; ++i) {
-                if (paths_utf8[i] != nullptr && paths_utf8[i][0] != '\0') {
-                    const std::string norm = normalize_virtual_path(paths_utf8[i]);
-                    if (!norm.empty()) {
-                        entry.known_paths.insert(norm);
-                    }
-                }
-            }
-            rebuild_index_locked();
-            return NM_OK;
+    // Serialize the entire publication, including normalization of large lists.
+    std::lock_guard<std::mutex> refresh(refresh_mutex_);
+    // Managed reindexing publishes paths even on same-name edits. Serialize walks
+    // without blocking lookups, and never walk environment or API mounts here.
+    std::vector<OverlayDirEntry> updates;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (std::none_of(overlays_.begin(), overlays_.end(), [token](const auto& e) { return e.token == token; })) {
+            return NM_ERR_INVALID_ARG;
+        }
+        for (const auto& dir : overlay_dirs_) {
+            if (!dir.watched_root.empty()) updates.push_back({dir.token, {}, {}, dir.watched_root});
         }
     }
-    return NM_ERR_INVALID_ARG;
+    std::unordered_set<std::string> paths;
+    paths.reserve(path_count);
+    for (size_t i = 0; i < path_count; ++i) {
+        auto norm = normalize_virtual_path(paths_utf8[i]);
+        if (!norm.empty()) paths.insert(std::move(norm));
+    }
+    for (auto& dir : updates) {
+        try {
+            auto scanned = scan_dir(dir.watched_root);
+            dir.files = std::move(scanned.files);
+            dir.hashes = std::move(scanned.hashes);
+        } catch (const std::system_error& error) {
+            logger_logf("WARN", "[OVERLAY] Refresh failed for '%s': %s; retaining its previous index",
+                        dir.watched_root.c_str(), error.what());
+        }
+    }
+    std::erase_if(updates, [](const auto& dir) { return !dir.files; });
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto entry = std::find_if(overlays_.begin(), overlays_.end(), [token](const auto& e) { return e.token == token; });
+    if (entry == overlays_.end()) return NM_ERR_INVALID_ARG;
+    auto swap_updates = [&] {
+        for (auto& update : updates) {
+            auto it = std::find_if(overlay_dirs_.begin(), overlay_dirs_.end(),
+                                   [&](const auto& dir) { return dir.token == update.token; });
+            if (it != overlay_dirs_.end()) std::swap(*it, update);
+        }
+        entry->known_paths.swap(paths);
+    };
+    const bool filtered = entry->has_path_filter;
+    entry->has_path_filter = true;
+    swap_updates();
+    try {
+        rebuild_index_locked();
+    } catch (...) {
+        swap_updates();
+        entry->has_path_filter = filtered;
+        throw;
+    }
+    return NM_OK;
+} catch (const std::bad_alloc&) {
+    // The shim logger itself allocates; keep this failure path allocation-free.
+    std::fputs("[OVERLAY] Allocation failed; managed path filter not updated\n", stderr);
+    return NM_ERR_ALLOC_FAILED;
+} catch (const std::system_error&) {
+    return NM_ERR_INVALID_DATA;
 }
 
-nm_status_t OverlayAndChannels::register_file_overlay_dir(const char* root_dir_utf8, uint64_t* out_token) {
+OverlayAndChannels::OverlayDirEntry OverlayAndChannels::scan_dir(const std::string& root) {
+    auto files = std::make_shared<OverlayIndex::DiskFileMap>();
+    size_t skipped_links = 0;
+    index_disk_directory(root, *files, skipped_links);
+    if (skipped_links != 0) {
+        logger_logf("WARN", "[OVERLAY] '%s': %zu linked entries are not served (symlinks, junctions and other "
+                    "reparse points are skipped)", root.c_str(), skipped_links);
+    }
+    // Build once per root, outside the registry lock. Callback changes reuse the filter.
+    size_t capacity = 64;
+    while (capacity < files->size() * 4u) capacity <<= 1u;
+    auto hashes = std::make_shared<OverlayIndex::DiskFilter>(capacity, 0);
+    const size_t mask = capacity - 1;
+    for (const auto& kv : *files) {
+        const uint64_t h = hash_virtual_path_ci_utf8(kv.first.data(), kv.first.size());
+        size_t slot = h & mask;
+        while ((*hashes)[slot] && (*hashes)[slot] != h) slot = (slot + 1) & mask;
+        (*hashes)[slot] = h;
+    }
+    return {0, std::move(files), std::move(hashes), {}};
+}
+
+nm_status_t OverlayAndChannels::register_file_overlay_dir(
+    const char* root_dir_utf8, uint64_t* out_token, bool watched, size_t* file_count,
+    const std::atomic<bool>* host_ready) try {
+    const auto epoch = lifecycle_.load();
+    if (host_ready && !host_ready->load()) return NM_ERR_NOT_INITIALIZED;
     if (root_dir_utf8 == nullptr || root_dir_utf8[0] == '\0' || out_token == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
+    OverlayDirEntry dir{};
+    try {
+        dir = scan_dir(root_dir_utf8);
+    } catch (const std::system_error& error) {
+        if (!watched) throw;
+        logger_logf("WARN", "[OVERLAY] Initial scan failed for '%s': %s; will retry on refresh",
+                    root_dir_utf8, error.what());
+    }
+    if (watched) dir.watched_root = root_dir_utf8;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (epoch != lifecycle_.load() || (host_ready && !host_ready->load())) return NM_ERR_NOT_INITIALIZED;
     const uint64_t token = next_token_++;
-    overlay_dirs_.push_back(OverlayDirEntry{token, std::string(root_dir_utf8)});
-    rebuild_index_locked();
+    dir.token = token;
+    overlay_dirs_.push_back(std::move(dir));
+    try {
+        rebuild_index_locked();
+    } catch (...) {
+        overlay_dirs_.pop_back();
+        throw;
+    }
+    if (file_count) {
+        const auto& files = overlay_dirs_.back().files;
+        *file_count = files ? files->size() : 0;
+    }
     *out_token = token;
     return NM_OK;
+} catch (const std::system_error&) {
+    return NM_ERR_INVALID_DATA;
+} catch (const std::bad_alloc&) {
+    return NM_ERR_ALLOC_FAILED;
 }
 
 nm_status_t OverlayAndChannels::register_file_overlay_dirs(
     const std::vector<std::string>& root_dirs_utf8,
-    std::vector<uint64_t>*          out_tokens) {
+    std::vector<uint64_t>*          out_tokens) try {
     if (out_tokens != nullptr) {
         out_tokens->clear();
-        out_tokens->reserve(root_dirs_utf8.size());
     }
-    if (root_dirs_utf8.empty()) {
-        return NM_OK;
+    const auto epoch = lifecycle_.load();
+    // Scan outside the registry lock, like register_file_overlay_dir.
+    std::vector<OverlayDirEntry> scanned(root_dirs_utf8.size());
+    std::vector<bool> usable(root_dirs_utf8.size(), false);
+    for (size_t i = 0; i < root_dirs_utf8.size(); ++i) {
+        if (root_dirs_utf8[i].empty()) continue;
+        try {
+            scanned[i] = scan_dir(root_dirs_utf8[i]);
+            usable[i] = true;
+        } catch (const std::system_error& error) {
+            logger_logf("WARN", "[OVERLAY] Scan failed for '%s': %s; not registered",
+                        root_dirs_utf8[i].c_str(), error.what());
+        }
     }
+    std::vector<uint64_t> tokens(root_dirs_utf8.size(), 0u);
     std::lock_guard<std::mutex> lock(mutex_);
-    bool added_any = false;
-    for (const std::string& dir : root_dirs_utf8) {
-        if (dir.empty()) {
-            if (out_tokens != nullptr) {
-                out_tokens->push_back(0u);
-            }
-            continue;
+    if (epoch != lifecycle_.load()) return NM_ERR_NOT_INITIALIZED;
+    const size_t old_count = overlay_dirs_.size();
+    const uint64_t old_next_token = next_token_;
+    try {
+        for (size_t i = 0; i < scanned.size(); ++i) {
+            if (!usable[i]) continue;
+            scanned[i].token = tokens[i] = next_token_++;
+            overlay_dirs_.push_back(std::move(scanned[i]));
         }
-        const uint64_t token = next_token_++;
-        overlay_dirs_.push_back(OverlayDirEntry{token, dir});
-        if (out_tokens != nullptr) {
-            out_tokens->push_back(token);
-        }
-        added_any = true;
+        if (overlay_dirs_.size() != old_count) rebuild_index_locked();
+    } catch (...) {
+        overlay_dirs_.resize(old_count);
+        next_token_ = old_next_token;
+        throw;
     }
-    if (added_any) {
-        rebuild_index_locked();
-    }
+    if (out_tokens != nullptr) out_tokens->swap(tokens);
     return NM_OK;
+} catch (const std::bad_alloc&) {
+    return NM_ERR_ALLOC_FAILED;
 }
 
-nm_status_t OverlayAndChannels::unregister_file_overlay_dir(uint64_t token) {
+nm_status_t OverlayAndChannels::unregister_file_overlay_dir(uint64_t token) try {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = std::remove_if(overlay_dirs_.begin(), overlay_dirs_.end(),
-                             [token](const OverlayDirEntry& e) { return e.token == token; });
-    if (it == overlay_dirs_.end()) {
-        return NM_ERR_INVALID_ARG;
+    auto it = std::find_if(overlay_dirs_.begin(), overlay_dirs_.end(), [token](const auto& e) { return e.token == token; });
+    if (it == overlay_dirs_.end()) return NM_ERR_INVALID_ARG;
+    const auto pos = it - overlay_dirs_.begin();
+    auto removed = std::move(*it);
+    overlay_dirs_.erase(it);
+    try {
+        rebuild_index_locked();
+    } catch (...) {
+        overlay_dirs_.insert(overlay_dirs_.begin() + pos, std::move(removed));
+        throw;
     }
-    overlay_dirs_.erase(it, overlay_dirs_.end());
-    rebuild_index_locked();
     return NM_OK;
+} catch (const std::bad_alloc&) {
+    return NM_ERR_ALLOC_FAILED;
 }
 
 nm_status_t OverlayAndChannels::has_file_overlay(const char* virtual_path_utf8, size_t* out_size) {
@@ -811,6 +912,10 @@ nm_status_t OverlayAndChannels::has_file_overlay(const char* virtual_path_utf8, 
     std::vector<MatchingCallback> matched_cbs;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Match callbacks and disk maps from the same publication.
+        idx_guard = acquire_index();
+        idx = idx_guard.get();
+        if (!idx) return NM_ERR_SYMBOL_NOT_FOUND;
         for (auto it = overlays_.rbegin(); it != overlays_.rend(); ++it) {
             if (!it->has_path_filter || it->known_paths.find(normalized) != it->known_paths.end()) {
                 matched_cbs.push_back(MatchingCallback{it->cb, it->free_cb, it->user_data});
@@ -823,15 +928,14 @@ nm_status_t OverlayAndChannels::has_file_overlay(const char* virtual_path_utf8, 
         uint8_t* data = nullptr;
         size_t size = 0;
         if (cb.cb(normalized.c_str(), &data, &size, cb.user_data) == NM_OK && data != nullptr) {
+            auto release = [&](uint8_t* ptr) { release_overlay_bytes(cb.free_cb, ptr, cb.user_data); };
+            std::unique_ptr<uint8_t, decltype(release)> pending(data, release);
             size_t final_size = size;
             if (out_size) {
                 std::vector<uint8_t> transcoded;
                 if (try_normalize_poe_text(normalized, data, size, transcoded)) {
                     final_size = transcoded.size();
                 }
-            }
-            if (cb.free_cb) {
-                cb.free_cb(data, cb.user_data);
             }
             if (out_size) {
                 *out_size = final_size;
@@ -840,11 +944,12 @@ nm_status_t OverlayAndChannels::has_file_overlay(const char* virtual_path_utf8, 
         }
     }
 
-    // 2. Pre-indexed native disk overlay directories (O(1) map lookup, ZERO disk syscalls!).
-    const auto disk_it = idx->disk_files.find(normalized);
-    if (disk_it != idx->disk_files.end()) {
+    // 2. Only the first text size query needs disk I/O.
+    if (const auto* disk = idx->find_disk_file(normalized)) {
         if (out_size) {
-            *out_size = disk_it->second.served_size;
+            const size_t size = served_size_of(normalized, *disk);
+            if (size == OverlayIndex::kServedSizeUnknown) return NM_ERR_SYMBOL_NOT_FOUND;
+            *out_size = size;
         }
         return NM_OK;
     }
@@ -884,6 +989,10 @@ bool OverlayAndChannels::resolve_file_overlay_owned(const char* virtual_path_utf
     std::vector<MatchingCallback> matched_cbs;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Match callbacks and disk maps from the same publication.
+        idx_guard = acquire_index();
+        idx = idx_guard.get();
+        if (!idx) return false;
         for (auto it = overlays_.rbegin(); it != overlays_.rend(); ++it) {
             if (!it->has_path_filter || it->known_paths.find(normalized) != it->known_paths.end()) {
                 matched_cbs.push_back(MatchingCallback{it->cb, it->free_cb, it->user_data});
@@ -896,20 +1005,17 @@ bool OverlayAndChannels::resolve_file_overlay_owned(const char* virtual_path_utf
         uint8_t* data = nullptr;
         size_t size = 0;
         if (cb.cb(normalized.c_str(), &data, &size, cb.user_data) == NM_OK && data != nullptr) {
+            auto release = [&](uint8_t* ptr) { release_overlay_bytes(cb.free_cb, ptr, cb.user_data); };
+            std::unique_ptr<uint8_t, decltype(release)> pending(data, release);
             out_bytes.assign(data, data + size);
-            if (cb.free_cb) {
-                cb.free_cb(data, cb.user_data);
-            }
             maybe_transcode_poe_text_inplace(normalized, out_bytes);
             return true;
         }
     }
 
     // 2. Pre-indexed native disk overlay directories (LIFO precedence already resolved in index).
-    const auto disk_it = idx->disk_files.find(normalized);
-    if (disk_it != idx->disk_files.end()) {
-        if (read_disk_file(disk_it->second.resolved_path, out_bytes)) {
-            maybe_transcode_poe_text_inplace(normalized, out_bytes);
+    if (const auto* disk = idx->find_disk_file(normalized)) {
+        if (read_disk_file(normalized, *disk, out_bytes)) {
             return true;
         }
     }
@@ -917,7 +1023,100 @@ bool OverlayAndChannels::resolve_file_overlay_owned(const char* virtual_path_utf
     return false;
 }
 
-nm_status_t OverlayAndChannels::resolve_file_overlay(const char* virtual_path_utf8, uint8_t** out_data, size_t* out_size) {
+bool OverlayAndChannels::any_callback_matches_locked(const std::string& normalized) const {
+    for (const auto& entry : overlays_) {
+        if (!entry.has_path_filter || entry.known_paths.find(normalized) != entry.known_paths.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OverlayAndChannels::read_disk_overlay_range(
+    const char* virtual_path_utf8, uint64_t offset, uint64_t count, void* dst, uint64_t* out_copied) {
+    if (virtual_path_utf8 == nullptr || out_copied == nullptr) {
+        return false;
+    }
+    *out_copied = 0;
+    ScopedOverlayIndex idx_guard = acquire_index();
+    const OverlayIndex* idx = idx_guard.get();
+    if (!idx || idx->empty) {
+        return false;
+    }
+    const std::string normalized = normalize_virtual_path(virtual_path_utf8);
+    if (normalized.empty() || !is_safe_relative_virtual_path(normalized)) {
+        return false;
+    }
+    // Texture streaming reads ranges from several threads: take the registry lock only when this publication has a
+    // callback that could claim the path.
+    if (idx->has_unfiltered_callbacks ||
+        idx->callback_hashes.contains(hash_virtual_path_ci_utf8(normalized.data(), normalized.size()))) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Match callbacks and disk maps from the same publication.
+        idx_guard = acquire_index();
+        idx = idx_guard.get();
+        if (!idx) return false;
+        if (any_callback_matches_locked(normalized)) {
+            return false;  // callbacks win over disk and may return anything: whole-file path
+        }
+    }
+    const auto* disk = idx->find_disk_file(normalized);
+    if (!disk || disk->is_utf16_text) {
+        return false;
+    }
+    if (dst == nullptr || count == 0) {
+        return true;
+    }
+#if defined(_WIN32)
+    uint64_t size = 0;
+    HANDLE h = open_indexed_file_win32(disk->resolved_path, size);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    // The file may have been replaced since the scan: later size queries report the size this read saw.
+    disk->served_size.store(static_cast<size_t>(size), std::memory_order_relaxed);
+    LARGE_INTEGER pos{};
+    pos.QuadPart = static_cast<LONGLONG>(offset);
+    bool ok = true;
+    if (offset < size) {
+        ok = SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) != 0;
+        uint64_t want = std::min<uint64_t>(count, size - offset);
+        auto* out = static_cast<uint8_t*>(dst);
+        while (ok && want > 0) {
+            DWORD got = 0;
+            const DWORD chunk = static_cast<DWORD>(std::min<uint64_t>(want, 0x40000000u));
+            if (!ReadFile(h, out + *out_copied, chunk, &got, nullptr) || got == 0) {
+                ok = false;
+                break;
+            }
+            *out_copied += got;
+            want -= got;
+        }
+    }
+    CloseHandle(h);
+    return ok;
+#else
+    std::error_code ec;
+    if (std::filesystem::is_symlink(disk->resolved_path, ec) || ec) return false;
+    std::ifstream ifs(disk->resolved_path, std::ios::binary | std::ios::ate);
+    if (!ifs) return false;
+    const std::streamoff end = ifs.tellg();
+    if (end < 0) return false;
+    const auto size = static_cast<uint64_t>(end);
+    // The file may have been replaced since the scan: later size queries report the size this read saw.
+    disk->served_size.store(static_cast<size_t>(size), std::memory_order_relaxed);
+    if (offset < size) {
+        ifs.seekg(static_cast<std::streamoff>(offset));
+        const auto want = static_cast<std::streamsize>(std::min<uint64_t>(count, size - offset));
+        ifs.read(static_cast<char*>(dst), want);
+        *out_copied = static_cast<uint64_t>(ifs.gcount());
+        if (!ifs) return false;
+    }
+    return true;
+#endif
+}
+
+nm_status_t OverlayAndChannels::resolve_file_overlay(const char* virtual_path_utf8, uint8_t** out_data, size_t* out_size) try {
     if (virtual_path_utf8 == nullptr || out_data == nullptr || out_size == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -950,6 +1149,10 @@ nm_status_t OverlayAndChannels::resolve_file_overlay(const char* virtual_path_ut
     std::vector<MatchingCallback> matched_cbs;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Match callbacks and disk maps from the same publication.
+        idx_guard = acquire_index();
+        idx = idx_guard.get();
+        if (!idx) return NM_ERR_SYMBOL_NOT_FOUND;
         for (auto it = overlays_.rbegin(); it != overlays_.rend(); ++it) {
             if (!it->has_path_filter || it->known_paths.find(normalized) != it->known_paths.end()) {
                 matched_cbs.push_back(MatchingCallback{it->cb, it->free_cb, it->user_data});
@@ -962,20 +1165,11 @@ nm_status_t OverlayAndChannels::resolve_file_overlay(const char* virtual_path_ut
         uint8_t* data = nullptr;
         size_t size = 0;
         if (cb.cb(normalized.c_str(), &data, &size, cb.user_data) == NM_OK && data != nullptr) {
+            auto release = [&](uint8_t* ptr) { release_overlay_bytes(cb.free_cb, ptr, cb.user_data); };
+            std::unique_ptr<uint8_t, decltype(release)> pending(data, release);
             std::vector<uint8_t> transcoded;
             if (try_normalize_poe_text(normalized, data, size, transcoded)) {
-                if (cb.free_cb) {
-                    cb.free_cb(data, cb.user_data);
-                }
-                auto* buf = new uint8_t[std::max<size_t>(1, transcoded.size())];
-                if (!transcoded.empty()) {
-                    std::memcpy(buf, transcoded.data(), transcoded.size());
-                }
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    owned_buffers_[buf] = OwnedBufferRecord{nullptr, nullptr, true};
-                }
-                *out_data = buf;
+                *out_data = allocate_owned_buffer_copy(transcoded.data(), transcoded.size());
                 *out_size = transcoded.size();
                 return NM_OK;
             }
@@ -984,33 +1178,25 @@ nm_status_t OverlayAndChannels::resolve_file_overlay(const char* virtual_path_ut
                 std::lock_guard<std::mutex> lock(mutex_);
                 owned_buffers_[data] = OwnedBufferRecord{cb.free_cb, cb.user_data, false};
             }
-            *out_data = data;
+            *out_data = pending.release();
             *out_size = size;
             return NM_OK;
         }
     }
 
     // Fallback to pre-indexed native disk overlay directories (LIFO).
-    const auto disk_it = idx->disk_files.find(normalized);
-    if (disk_it != idx->disk_files.end()) {
+    if (const auto* disk = idx->find_disk_file(normalized)) {
         std::vector<uint8_t> bytes;
-        if (read_disk_file(disk_it->second.resolved_path, bytes)) {
-            maybe_transcode_poe_text_inplace(normalized, bytes);
-            auto* buf = new uint8_t[std::max<size_t>(1, bytes.size())];
-            if (!bytes.empty()) {
-                std::memcpy(buf, bytes.data(), bytes.size());
-            }
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                owned_buffers_[buf] = OwnedBufferRecord{nullptr, nullptr, true};
-            }
-            *out_data = buf;
+        if (read_disk_file(normalized, *disk, bytes)) {
+            *out_data = allocate_owned_buffer_copy(bytes.data(), bytes.size());
             *out_size = bytes.size();
             return NM_OK;
         }
     }
 
     return NM_ERR_SYMBOL_NOT_FOUND;
+} catch (const std::bad_alloc&) {
+    return NM_ERR_ALLOC_FAILED;
 }
 
 nm_status_t OverlayAndChannels::free_file_overlay_buffer(uint8_t* data) {
@@ -1034,19 +1220,19 @@ nm_status_t OverlayAndChannels::free_file_overlay_buffer(uint8_t* data) {
     if (rec.cpp_delete_array) {
         delete[] data;
     } else if (rec.free_cb) {
-        rec.free_cb(data, rec.user_data);
+        release_overlay_bytes(rec.free_cb, data, rec.user_data);
     }
     return NM_OK;
 }
 
 uint8_t* OverlayAndChannels::allocate_owned_buffer_copy(const uint8_t* data, size_t size) {
-    auto* buf = new uint8_t[std::max<size_t>(1, size)];
+    std::unique_ptr<uint8_t[]> buf(new uint8_t[std::max<size_t>(1, size)]);
     if (size > 0 && data != nullptr) {
-        std::memcpy(buf, data, size);
+        std::memcpy(buf.get(), data, size);
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    owned_buffers_[buf] = OwnedBufferRecord{nullptr, nullptr, true};
-    return buf;
+    owned_buffers_[buf.get()] = OwnedBufferRecord{nullptr, nullptr, true};
+    return buf.release();
 }
 
 nm_status_t OverlayAndChannels::register_ruleset_handler(
@@ -1361,29 +1547,26 @@ nm_status_t OverlayAndChannels::set_tx_override(nm_packet_tx_override_t tx_fn, v
 }
 
 void OverlayAndChannels::clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    decltype(owned_buffers_) buffers;
+    std::unique_lock<std::mutex> lock(mutex_);
     overlays_.clear();
     overlay_dirs_.clear();
-    const OverlayIndex* cur = active_index_.exchange(nullptr, std::memory_order_seq_cst);
-    delete cur;
-    for (OverlayIndex* old : retired_indices_) {
-        delete old;
-    }
-    retired_indices_.clear();
-    retired_count_.store(0, std::memory_order_release);
-    for (auto& kv : owned_buffers_) {
-        if (kv.second.cpp_delete_array) {
-            delete[] kv.first;
-        } else if (kv.second.free_cb) {
-            kv.second.free_cb(kv.first, kv.second.user_data);
-        }
-    }
-    owned_buffers_.clear();
+    lifecycle_.fetch_add(1);
+    active_index_.store(nullptr);
+    buffers.swap(owned_buffers_);
     rulesets_.clear();
     chat_handlers_.clear();
     opcode_groups_.clear();
     tx_override_ = nullptr;
     tx_override_ud_ = nullptr;
+    lock.unlock();
+    for (auto& kv : buffers) {
+        if (kv.second.cpp_delete_array) {
+            delete[] kv.first;
+        } else if (kv.second.free_cb) {
+            release_overlay_bytes(kv.second.free_cb, kv.first, kv.second.user_data);
+        }
+    }
 }
 
 } // namespace nativemods

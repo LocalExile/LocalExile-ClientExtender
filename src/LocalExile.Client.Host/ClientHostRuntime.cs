@@ -361,7 +361,7 @@ public sealed class ClientHostRuntime : IDisposable
         Services = new ServiceRegistry();
         Events = new ModEventBus();
 
-        // t=0: mount Client/Mods/.merged-cache/ BEFORE any mod loads or game .datc64 tables are read!
+        // Mount the managed merged cache before loading mods. Earlier game reads may have used stock tables.
         if (_options.AutoMountMergedCache)
         {
             string? resolvedMergedCache = ResolveMergedCacheDirectory(_options);

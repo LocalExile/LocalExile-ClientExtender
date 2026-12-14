@@ -6,20 +6,25 @@ Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), 
 
 ---
 
-## 1. Route A Universal File Overlays & `t=0` `.merged-cache/` Auto-Mount (`IFileOverlayService`)
+## 1. Route A Universal File Overlays & `.merged-cache/` Auto-Mount (`IFileOverlayService`)
 
-NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.ClientHost.dll` at DLL init (`< 2 ms`, *before* CoreCLR boots and *before* PoE reads `Data/*.datc64`):
+The native shim arms **Route A universal live file overlay hooks** before it indexes the startup folders, and the game's file reads wait until that index is published, so early reads (including tables) see the overlays. A large tree therefore delays game startup by its enumeration time. Restart after changing an environment-defined overlay. For native API registrations, unregister the old token and register the directory again. Publishing managed known paths refreshes auto-discovered mod directories and `.merged-cache`. Each such publication walks those folders again, so put a very large tree in `LECE_OVERLAY_DIR` or an API root, which is scanned once. If a watched root fails enumeration, it retains its previous index while successful scans and the new managed paths still apply. Use ordinary files in trusted, stable roots; native indexing skips linked entries. Avoid case aliases: native matching folds ASCII only and managed layers can choose a different winner.
+
+The native disk overlay accepts up to 32 MiB of input for the 15 extensions it normalizes to UTF-16 (at most 128 MiB plus a BOM after newline expansion). Larger files with those extensions are skipped. Raw files such as `.txt`, binary range reads and managed callbacks do not have this limit.
+
 - Hooked 3.29.3d functions: `files.exists_query` (`0x0e55340`), `files.size_query` (`0x0e557f0`), `files.read_variant_2` (`0x0e55aa0`), `files.read_whole_file` (`0x0e564d0`), and `files.read_variant_5` (`0x0e56af0`).
 - Buffers are allocated from PoE's own slab allocator (`0x2c8cf60`) with 16-byte header + atomic `g_allocatedBytes` (`0x45d36a8`) accounting, bypassing PoE's extension trap for `.ot`, `.ao`, `.dds.header`, `.smd`, `.ast`, and `.datc64`.
 
 ### Overlay Precedence (Highest Wins)
 
+Before the managed host mounts its layers, only the native disk roots below (2-4) participate after hook activation. During host construction the merged cache is also registered as a managed directory at priority `500`, above default virtual files and the environment. Loaded mods can likewise register managed copies of their payloads. Managed priority wins first, then layer kind (virtual file, directory, bundle), then newest registration. Native disk roots are searched newest first, so a runtime API registration can shadow every startup root. Within a native root, if multiple files normalize to the same key, the lexicographically smallest physical path (UTF-8 bytes) wins.
+
 1. Managed `IFileOverlayService`: `VirtualFile` (default priority `100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`).
-2. **`Client/Mods/.merged-cache/` (`t=0` Auto-Mount in `1.0.0`):** Both the native shim (`t=0` before CoreCLR boots) and `ClientHostRuntime` automatically mount `Client/Mods/.merged-cache/` (`Data/*.datc64` and generated `Metadata/StatDescriptions/*_custom_stats.txt`) before any client mod loads, parse `content-row-map.json` onto `context.Game.Content.RowMap` (excluding `content-row-map.json` itself from game file overlays), and advertise `ContentRowMapDigest` in `ClientHandshake`.
-3. `NATIVEMODS_OVERLAY_DIR` environment variable (semicolon-separated directories, e.g., `dist/maxwell-assets;dist/siphon-assets` — active from millisecond 0 before CoreCLR boots).
+2. `LECE_OVERLAY_DIR` (legacy `NATIVEMODS_OVERLAY_DIR`): semicolon-separated directories, last registered wins.
+3. **`Client/Mods/.merged-cache/`:** The shim mounts merged tables and generated stat descriptions at startup. `ClientHostRuntime` also mounts this cache, excluding `content-row-map.json` from its overlay, loads the row map into `context.Game.Content.RowMap` and advertises `ContentRowMapDigest` in `ClientHandshake`.
 4. Auto-discovered `<NATIVEMODS_MODS_DIR>/<mod>/{files,client}` (or `<ClientDir>\Mods\<mod>\{files,client}` directly beside `LocalExile.ClientHost.dll`, with legacy `Mods\Client` fallback).
 
-> **Diagnostic Env Vars:** Set `NATIVEMODS_TRACE_FILES=1` to trace `mods/` and `.dat` lookups in `nativemods-shim.log`, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
+> **Diagnostic Env Vars:** Set `NATIVEMODS_TRACE_FILES=1` to trace `mods/` and `.dat` lookups and the first `[OVERLAY] Found` / `Size` / `Served` line of each overlay path in `nativemods-shim.log`, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
 ```csharp
 IFileOverlayService files = context.Game.Files;
@@ -379,7 +384,7 @@ dotnet run --project src/LocalExile.Client.Cli -- merge \
 
 ### Runtime Row-Map Resolution (`IContentRegistry` & `ServerContentRowMap`)
 
-- **Client side (`LocalExile.Client.Sdk`):** `ClientHostRuntime` mounts `.merged-cache/` at `t=0` and exposes `context.Game.Content.RowMap`, `context.Game.Content.ContentRowMapDigest`, and `context.Game.Content.TryResolveRow(table, key, out ContentRowEntry? entry)`.
+- **Client side (`LocalExile.Client.Sdk`):** `ClientHostRuntime` mounts `.merged-cache/` at host startup and exposes `context.Game.Content.RowMap`, `context.Game.Content.ContentRowMapDigest`, and `context.Game.Content.TryResolveRow(table, key, out ContentRowEntry? entry)`.
 - **Server side (`LocalExile.Client.ServerBridge`):** Call `ServerContentRowMap.TryLoadAndBind(bridge, mergedCacheDir)` to resolve `(table, entryKey) -> { RowIndex, Hash32, Hash16, StockId }` and verify every client's `ClientHandshake.ContentRowMapDigest` automatically (emitting `ClientBridgeHost.ContentRowMapDigestMismatch` on drift).
 - **Waypoint installer (`LocalExile.Client.Waypoint`):** `WaypointModInstaller.Install` / `Uninstall` automatically builds, rebuilds, and cleans up `Client/Mods/.merged-cache/` whenever installed mods declare `nativeClient.datPatches`, recording `DeploymentLedger.MergedCacheDigest`.
 

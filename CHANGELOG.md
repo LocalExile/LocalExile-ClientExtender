@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Large disk overlays:** the shim reuses environment and API directory indexes across callback changes, computes normalized text sizes on demand and reads binary ranges directly when no callback matches. Game file reads still wait for the startup index. Publishing managed known paths refreshes mod folders and `.merged-cache`; restart for changes to `LECE_OVERLAY_DIR` or unregister and re-register API roots. `LECE_OVERLAY_STATS=1` logs approximate totals every 2,000 completed nonempty reads: hits, whole MiB labelled `MB`, hash-filter misses and summed candidate read-attempt time (including failures). It also logs up to 300 uncached miss paths. The startup count includes shadowed paths. Native indexing skips symlinks, junctions and other reparse points (one warning per root with the count) and skips an unreadable subdirectory with a warning. The per-file `[OVERLAY] Found` / `Size` / `Served` lines now need `LECE_TRACE_FILES=1`.
+
 ## [1.7.2] - 2026-12-14
 
 ### Fixed

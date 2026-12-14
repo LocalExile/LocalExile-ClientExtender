@@ -31,7 +31,7 @@
 #   --spin-interval <sec>     Seconds between spin screenshots (default: 0.7)
 #   --soak-seconds <N>        Extra soak seconds after capture before shutdown (default: 10)
 #   --audible                 Route audio to user's default audio sink instead of isolated PipeWire null sink
-#   --trace-files             Enable NATIVEMODS_TRACE_FILES=1 diagnostic tracing
+#   --trace-files             Accepted and ignored: file tracing is always on for the acceptance checks
 #   --no-auto-input           Skip xdotool login/command automation (boot + soak + screenshot only)
 #   --keep-servers            Do not stop LocalExile servers on exit (still stops client & restores Client/)
 #   -h, --help                Show help
@@ -55,7 +55,6 @@ SPIN_FRAMES=5
 SPIN_INTERVAL="0.7"
 SOAK_SECONDS=10
 AUDIBLE=0
-TRACE_FILES=0
 AUTO_INPUT=1
 KEEP_SERVERS=0
 SKIP_ASSET_CHECK=0
@@ -80,7 +79,7 @@ while [[ $# -gt 0 ]]; do
         --spin-interval)  SPIN_INTERVAL="$2"; shift 2 ;;
         --soak-seconds)   SOAK_SECONDS="$2"; shift 2 ;;
         --audible)        AUDIBLE=1; shift ;;
-        --trace-files)    TRACE_FILES=1; shift ;;
+        --trace-files)    shift ;;  # always on; accepted for old command lines
         --no-auto-input)  AUTO_INPUT=0; shift ;;
         --skip-asset-check) SKIP_ASSET_CHECK=1; shift ;;
         --keep-servers)   KEEP_SERVERS=1; shift ;;
@@ -545,9 +544,8 @@ export NATIVEMODS_MAXWELL_ASSETS_DIR='${OVERLAY_DIR_WINE}'
 export NATIVEMODS_LOG_PATH='${LOG_PATH_WINE}'
 EOF
 
-if [[ "${TRACE_FILES}" -eq 1 ]]; then
-    echo "export NATIVEMODS_TRACE_FILES=1" >> "${RUNNER_SCRIPT}"
-fi
+# The acceptance checks below require per-asset Served markers.
+echo "export LECE_TRACE_FILES=1 NATIVEMODS_TRACE_FILES=1" >> "${RUNNER_SCRIPT}"
 
 if [[ -n "${MAXWELL_WINEDEBUG:-}" ]]; then
     echo "export WINEDEBUG='${MAXWELL_WINEDEBUG}'" >> "${RUNNER_SCRIPT}"

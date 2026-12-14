@@ -153,7 +153,7 @@
 | [`ContentTableMap`](#contenttablemap) | `record` | `LocalExile.Client.Sdk.Extend` | Per-table merged row counts, SHA-256 checksum, and symbolic key map recorded in `content-row-map.json`. |
 | [`ContentGeneratedOverlay`](#contentgeneratedoverlay) | `record` | `LocalExile.Client.Sdk.Extend` | Metadata for a generated Route A text overlay (such as `Metadata/StatDescriptions/<mod>_custom_stats.txt`) emitted alongside merged `.datc64` files in `.merged-cache/`. |
 | [`ContentRowMap`](#contentrowmap) | `record` | `LocalExile.Client.Sdk.Extend` | Deterministic `content-row-map.json` manifest shared between the client host (`IContentRegistry`) and `ServerBridge` so both sides resolve identical `(table, entryKey)` row indices, hashes, and handshake digests. |
-| [`IContentRegistry`](#icontentregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes the live `content-row-map.json` mounted at `t=0` from `Client/Mods/.merged-cache/`. |
+| [`IContentRegistry`](#icontentregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes `content-row-map.json` loaded during managed startup from `Client/Mods/.merged-cache/`. |
 | [`CollectibleJsonOptions`](#collectiblejsonoptions) | `record` | `LocalExile.Client.Sdk.Protocol` | Configuration options controlling `CollectibleJsonCodec` serialization and deserialization behavior. |
 | [`CollectibleJsonCodec`](#collectiblejsoncodec) | `class` | `LocalExile.Client.Sdk.Protocol` | Allocation-light, collectible-ALC-safe JSON serializer/deserializer built directly on `Utf8JsonWriter` and `JsonDocument` for types defined inside collectible `AssemblyLoadContext`s. Caches reflection metadata exclusively in a `ConditionalWeakTable<TKey,TValue>` keyed by `Type` without touching `JsonSerializer`'s internal global caches, guaranteeing 100% clean ALC unloading on .NET 10. |
 | [`ModEnvelope`](#modenvelope) | `record` | `LocalExile.Client.Sdk.Protocol` | Self-delimiting cross-side message envelope transported over HostRuleset (`0x2c9`/`0x2ca`), reserved opcodes (`0x2fc+`), or the chat fallback (`##NM` / `/nm`). |
@@ -4255,7 +4255,7 @@ public sealed record ContentRowMap
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Extend` · **Source:** `LocalExile.Client.Sdk/Extend/ExtendRegistries.cs`
 
-Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes the live `content-row-map.json` mounted at `t=0` from `Client/Mods/.merged-cache/`.
+Collects append-only content declarations (dat rows, item bases, world objects, and `.ot`/`.it` overlays) and exposes `content-row-map.json` loaded during managed startup from `Client/Mods/.merged-cache/`.
 
 ```csharp
 public interface IContentRegistry
@@ -4265,7 +4265,7 @@ public interface IContentRegistry
 
 | Property | Summary |
 |---|---|
-| `ContentRowMap? RowMap { get; }` | Live `ContentRowMap` parsed from `Client/Mods/.merged-cache/content-row-map.json` at `t=0`, or `null` if none is mounted. |
+| `ContentRowMap? RowMap { get; }` | `ContentRowMap` parsed from `Client/Mods/.merged-cache/content-row-map.json` during managed startup, or `null` if none is mounted. |
 | `string? ContentRowMapDigest { get; }` | SHA-256 digest of the mounted `RowMap` advertised in `ClientHandshake`, or `null` if no merged cache is mounted. |
 | `IReadOnlyList<DatRowDeclaration> DatRows { get; }` | All declared append-only dat table rows. |
 | `IReadOnlyList<ItemBaseDeclaration> ItemBases { get; }` | All declared item base definitions. |

@@ -656,8 +656,7 @@ nm_status_t Phase5Services::world_create_client_object_ex(
     if (meta_w.empty() || ot_file_w.empty()) return NM_ERR_INVALID_ARG;
 
     // Pre-check virtual FileOverlay outside invoke_guarded (avoids C++ mutex inside VEH/SEH frame).
-    size_t overlay_sz = 0;
-    const bool in_overlay = (nm_has_file_overlay(ot_file_path.c_str(), &overlay_sz) == NM_OK);
+    const bool in_overlay = (nm_has_file_overlay(ot_file_path.c_str(), nullptr) == NM_OK);
 
     struct Ctx {
         nm_build_id_t  bid;
@@ -835,8 +834,7 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
         const std::wstring eff_w = utf8_to_wide_p5(normalized.c_str());
         if (eff_w.empty()) return NM_ERR_INVALID_ARG;
 
-        size_t overlay_sz = 0;
-        const bool in_overlay = (nm_has_file_overlay(normalized.c_str(), &overlay_sz) == NM_OK);
+        const bool in_overlay = (nm_has_file_overlay(normalized.c_str(), nullptr) == NM_OK);
 
         struct AoEffectCtx {
             nm_build_id_t  bid;
