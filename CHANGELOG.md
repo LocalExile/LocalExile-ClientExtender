@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-13
+
+### Added
+- **Appendable `ItemisedVisualEffect` `.datpatch.json` table (37 appendable tables total, PR #77):**
+  - Added built-in 3.29.3d `ItemisedVisualEffect` schema (23 columns, 281-byte stride, `unique: true` on `Mtx` foreign key so duplicate `Mtx` links fail validation cleanly).
+  - Registered `ItemisedVisualEffect` in `DatPatchMerger` and `DualModPackageValidator`, with `MtxTypes` guaranteed to sort before `ItemisedVisualEffect` and `MtxTypeGameSpecific` in Pass 2c topological ordering.
+  - Added unified `MtxTypes.Id` lookup support for `ItemisedVisualEffect` across `cloneFromId`, `modify.id`, and `$lookup:ItemisedVisualEffect:<MtxTypes.Id>` references, and updated `content-row-map.json` `HASH32` allocation to inherit the linked `MtxTypes` row's `HASH32` (including untouched stock `MtxTypes` rows).
+
 ## [1.7.0] - 2026-12-13
 
 ### Added

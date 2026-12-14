@@ -12,7 +12,8 @@ public sealed class AdditionalCoverageTests
 {
     [Theory]
     [InlineData("*", true)]
-    [InlineData("1.7.0", true)]
+    [InlineData("1.7.1", true)]
+    [InlineData(">=1.7.1 <2.0.0", true)]
     [InlineData(">=1.7.0 <2.0.0", true)]
     [InlineData(">=1.6.11 <2.0.0", true)]
     [InlineData(">=1.6.0 <2.0.0", true)]
