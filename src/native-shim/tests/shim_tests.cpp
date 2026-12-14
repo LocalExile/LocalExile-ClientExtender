@@ -1275,6 +1275,10 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
     CHECK(ov.hash_virtual_path_ci_wide(wide.data(), wide.size()) == ov.hash_virtual_path_ci_utf8(utf8.data(), utf8.size()));
     const wchar_t lone[] = {L'a', static_cast<wchar_t>(0xD83D), L'.', L'd'};  // unpaired surrogate -> U+FFFD
     CHECK(ov.hash_virtual_path_ci_wide(lone, 4) == ov.hash_virtual_path_ci_utf8("a\xEF\xBF\xBD.d", 6));
+#if !defined(_WIN32)
+    const wchar_t oob[] = {static_cast<wchar_t>(0x110000), static_cast<wchar_t>(-1)};
+    CHECK(ov.hash_virtual_path_ci_wide(oob, 2) == ov.hash_virtual_path_ci_utf8("\xEF\xBF\xBD\xEF\xBF\xBD", 6));
+#endif
     std::weak_ptr<const nativemods::OverlayIndex> original = ov.acquire_index();
     {
         auto pin = ov.acquire_index();
@@ -1327,10 +1331,59 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
         CHECK(ov.has_file_overlay("Denied/hidden.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
 #ifndef _WIN32
         CHECK(ov.has_file_overlay("ReadOnlyNoExec/hidden2.dds", nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
+        // An untraversable (0400) root directory must fail registration, not mount as an empty overlay.
+        uint64_t ro_root_tok = 0;
+        CHECK(ov.register_file_overlay_dir(read_only_dir.string().c_str(), &ro_root_tok, &files) ==
+              NM_ERR_INVALID_DATA);
+        CHECK(ro_root_tok == 0);
 #endif
         CHECK(ov.unregister_file_overlay_dir(acl_tok) == NM_OK);
     } else {
         std::printf("  [SKIP] inaccessible overlay subdirectory (could not deny access)\n");
+    }
+
+    // Deeply nested subdirectories past kMaxOverlayDirDepth (128) are skipped iteratively without stack overflow.
+    {
+        const fs::path deep_root = root / "deep";
+        fs::path cur = deep_root;
+        std::string deep_rel;
+#ifdef _WIN32
+        const fs::path ext_root = fs::path(L"\\\\?\\" + fs::absolute(deep_root).wstring());
+        cur = ext_root;
+#endif
+        fs::create_directories(cur, ec);
+        if (!ec) {
+            write(cur / "shallow.dds", "OK");
+            for (int depth = 0; depth < 140 && !ec; ++depth) {
+                cur /= "d";
+                fs::create_directory(cur, ec);
+                deep_rel += "d/";
+            }
+            if (!ec) {
+                write(cur / "too_deep.dds", "DEEP");
+                uint64_t deep_tok = 0;
+                size_t deep_files = 0;
+#ifdef _WIN32
+                const std::string reg_root = "\\\\?\\" + fs::absolute(deep_root).string();
+#else
+                const std::string reg_root = deep_root.string();
+#endif
+                CHECK(ov.register_file_overlay_dir(reg_root.c_str(), &deep_tok, &deep_files) == NM_OK);
+                CHECK(deep_files == 1);
+                CHECK(ov.has_file_overlay("shallow.dds", &sz) == NM_OK && sz == 2);
+                CHECK(ov.has_file_overlay((deep_rel + "too_deep.dds").c_str(), nullptr) == NM_ERR_SYMBOL_NOT_FOUND);
+                CHECK(ov.unregister_file_overlay_dir(deep_tok) == NM_OK);
+            }
+            // Remove bottom-up so long paths clean up reliably on Windows without hitting MAX_PATH.
+            std::error_code rm_ec;
+            fs::remove(cur / "too_deep.dds", rm_ec);
+            for (int depth = 0; depth < 140; ++depth) {
+                fs::remove(cur, rm_ec);
+                cur = cur.parent_path();
+            }
+            fs::remove(cur / "shallow.dds", rm_ec);
+            fs::remove(cur, rm_ec);
+        }
     }
     std::printf("  [OK] disk overlay precedence, lazy text size, range read\n");
     ++g_tests_passed;

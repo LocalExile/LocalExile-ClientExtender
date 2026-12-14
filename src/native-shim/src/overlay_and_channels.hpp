@@ -215,7 +215,8 @@ private:
         const std::string&                                            root_dir,
         std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files,
         size_t&                                                       skipped_links,
-        size_t&                                                       skipped_oversized_text);
+        size_t&                                                       skipped_oversized_text,
+        size_t&                                                       skipped_too_deep);
     static bool read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry, std::vector<uint8_t>& out_bytes);
     static size_t served_size_of(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry);
     bool any_callback_matches_locked(const std::string& normalized) const;
