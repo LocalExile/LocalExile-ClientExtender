@@ -1358,9 +1358,9 @@ public sealed class WaypointModInstaller
                 {
                     docs.Add(TextAssetPatchDocument.LoadFromFile(resolved));
                 }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+                catch (Exception ex) when (ex is InvalidDataException or JsonException)
                 {
-                    // Corrupted patch files are surfaced by validation.
+                    // Corrupted patch files are surfaced by validation. A file that cannot be read right now is not skipped.
                 }
             }
         }
