@@ -86,8 +86,6 @@ public:
     // the game's own thread, reads the game's sound-effect volume, so mod sounds can follow the game's volume
     // sliders. True when the slot holds the wrapper, or held it and another hook has since chained onto it.
     static bool  capture_game_studio_system(void* exe_module) noexcept;
-    // Same; a slot value inside [loader_begin, loader_end) is taken for the delay-load thunk (default: the exe image).
-    static bool  capture_game_studio_system(void* exe_module, uintptr_t loader_begin, uintptr_t loader_end) noexcept;
     static void stop_game_studio_capture() noexcept;
     static void* game_studio_system() noexcept;
     // The game's combined sound-effect and master volume read after its latest update, or NaN before the first successful read.

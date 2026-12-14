@@ -9679,7 +9679,7 @@ int test_audio_follows_game_volume() {
     // Slot already bound to the export (outside the image): wrapped, and the wrapper forwards to it.
     CHECK(!LiveAudioManager::capture_game_studio_system(nullptr));
     slots[2] = reinterpret_cast<void*>(&t::fake_other_hook);
-    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_other_hook));
     slots[2] = bound;
     CHECK(LiveAudioManager::capture_game_studio_system(img));
@@ -9716,16 +9716,14 @@ int test_audio_follows_game_volume() {
     t::g_master = 1.0f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_volume_rc = 30; // a failed read keeps the last value
-    // Consecutive VCA failures keep the last gain without resolving the path every update.
-    CHECK(update(&game_studio) == 0 && update(&game_studio) == 0);
-    int lookups = t::g_lookups;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_master = 0.0f;
-    for (int i = 0; i < 119; ++i) {
-        CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
-    }
-    CHECK(t::g_lookups == lookups);
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
     t::g_master = 1.0f;
     t::g_volume_rc = 0;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
     t::g_volume = 0.25f;
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
     t::g_volume = 0.5f;
@@ -9747,17 +9745,20 @@ int test_audio_follows_game_volume() {
     CHECK(t::g_chained_calls == 1 && t::g_update_self == &game_studio);
     LiveAudioManager::stop_game_studio_capture();
     CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_other_hook));
-    lookups = t::g_lookups;
+    const int lookups = t::g_lookups;
     CHECK(update(&game_studio) == 0 && t::g_chained_calls == 2);
     CHECK(t::g_lookups == lookups && std::isnan(LiveAudioManager::game_sfx_volume()));
 
-    // Slot still on the delay-load thunk: called once, it binds the slot, and the wrapper takes the slot back.
+    // Let the game resolve its thunk before the verifier wraps the known export.
     LiveAudioManager::reset_game_studio_capture_for_tests();
     LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume);
     slots[2] = reinterpret_cast<void*>(&t::fake_thunk);
     t::g_thunk_slot = &slots[2];
-    const auto thunk_at = reinterpret_cast<uintptr_t>(&t::fake_thunk);
-    CHECK(LiveAudioManager::capture_game_studio_system(img, thunk_at, thunk_at + 1));
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    audio.tick_update();
+    CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_thunk));
+    CHECK(t::fake_thunk(&game_studio) == 0 && slots[2] == bound);
+    audio.tick_update();
     CHECK(slots[2] == wrapper);
     t::g_update_self = nullptr;
     CHECK(update(&game_studio) == 0);

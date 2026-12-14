@@ -171,8 +171,6 @@ std::mutex          g_studio_patch_mutex;
 std::atomic<void*>  g_game_studio{nullptr};
 void*               g_studio_forward = nullptr;
 void**              g_studio_update_slot = nullptr;
-void*               g_studio_restore_target = nullptr;
-void*               g_studio_thunk = nullptr;
 void*               g_studio_export = nullptr;
 bool                g_studio_follow_enabled = false;
 uint64_t            g_studio_updates = 0;
@@ -180,20 +178,13 @@ uint64_t            g_checked_studio_updates = 0;
 uint64_t            g_studio_samples = 0;
 uint64_t            g_checked_studio_samples = 0;
 unsigned            g_unconfirmed_frames = 0;
-bool                g_studio_sample_pending = false;
 constexpr unsigned  kUnconfirmedFrames = 600;
-constexpr unsigned  kVcaRetryUpdates = 120;
 std::atomic<float>  g_game_sfx_volume{std::numeric_limits<float>::quiet_NaN()};
 LiveAudioManager::StudioGetVcaFn       g_studio_get_vca = nullptr;
 LiveAudioManager::StudioVcaGetVolumeFn g_studio_vca_get_volume = nullptr;
 bool                g_studio_api_from_tests = false;
 bool                g_studio_api_looked_up = false;
 uint64_t            g_studio_sample_generation = 0;
-struct VcaSample {
-    void* handle = nullptr;
-    unsigned retry_updates = 0;
-    bool failed = false;
-};
 
 bool pin_module_at(const void* address) {
     HMODULE module = nullptr;
@@ -223,18 +214,9 @@ bool read_import_slot(void** slot, void*& current) {
 bool exchange_import_slot(void** slot, void* current, void* target) {
     MEMORY_BASIC_INFORMATION mbi{};
     if (!VirtualQuery(slot, &mbi, sizeof(mbi))) return false;
-    const DWORD protect = mbi.Protect;
     constexpr DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    DWORD old_protection = 0;
-    if (!(protect & writable) &&
-        !VirtualProtect(slot, sizeof(*slot), protect == PAGE_EXECUTE_READ ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE,
-                        &old_protection)) return false;
-    const bool exchanged = std::atomic_ref<void*>(*slot).compare_exchange_strong(current, target);
-    if (old_protection) {
-        DWORD ignored = 0;
-        VirtualProtect(slot, sizeof(*slot), old_protection, &ignored);
-    }
-    return exchanged;
+    if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS) || !(mbi.Protect & writable)) return false;
+    return std::atomic_ref<void*>(*slot).compare_exchange_strong(current, target);
 }
 
 void refresh_studio_api() {
@@ -264,26 +246,17 @@ void sample_game_sfx_volume(void* studio_system, uint64_t generation, LiveAudioM
     // The handles belong to the system and capture session updated on this thread.
     thread_local uint64_t sample_generation = 0;
     thread_local void* sample_studio = nullptr;
-    thread_local VcaSample sfx, master_vca;
+    thread_local void* sfx = nullptr;
+    thread_local void* master_vca = nullptr;
     if (sample_studio != studio_system || sample_generation != generation) {
         sample_generation = generation;
         sample_studio = studio_system;
-        sfx = {};
-        master_vca = {};
+        sfx = nullptr;
+        master_vca = nullptr;
     }
-    auto read = [&](VcaSample& sample, const char* path, float* value) {
-        if (sample.retry_updates && --sample.retry_updates) return false;
-        if (LiveAudioManager::read_vca_slider(studio_system, path, &sample.handle, get_vca, get_volume, value)) {
-            sample.failed = false;
-            return true;
-        }
-        sample.retry_updates = sample.failed ? kVcaRetryUpdates : 0;
-        sample.failed = true;
-        return false;
-    };
     float volume = 0.0f, master = 0.0f;
-    const bool read_sfx = read(sfx, kGameSfxVca, &volume);
-    const bool read_master = read(master_vca, kGameMasterVca, &master);
+    const bool read_sfx = LiveAudioManager::read_vca_slider(studio_system, kGameSfxVca, &sfx, get_vca, get_volume, &volume);
+    const bool read_master = LiveAudioManager::read_vca_slider(studio_system, kGameMasterVca, &master_vca, get_vca, get_volume, &master);
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
     if (!g_studio_follow_enabled || generation != g_studio_sample_generation) return;
     if (read_sfx && read_master) {
@@ -299,52 +272,32 @@ int32_t NM_CALL studio_update_wrapper(void* self);
 bool rewrap_studio_slot_locked(void* current) {
     if (!current) return false;
     if (current == reinterpret_cast<void*>(&studio_update_wrapper)) return true;
-    if (current != g_studio_restore_target && current != g_studio_export) {
+    if (current != g_studio_export) {
         return false; // Another hook may already call the wrapper. Never make it the forward target.
     }
-    void* target = current;
-    if (current == g_studio_thunk && g_studio_export) target = g_studio_export;
-    if (!exchange_import_slot(g_studio_update_slot, current, reinterpret_cast<void*>(&studio_update_wrapper))) return false;
-    g_studio_forward = target;
-    g_studio_restore_target = target == g_studio_export ? target : current;
+    void* const wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
+    if (!g_studio_forward && !pin_module_at(wrapper)) return false;
+    if (!exchange_import_slot(g_studio_update_slot, current, wrapper)) return false;
+    g_studio_forward = current;
     return true;
 }
 
 int32_t NM_CALL studio_update_wrapper(void* self) {
-    refresh_studio_api();
     void* target;
     uint64_t generation;
-    bool called_thunk;
     {
         std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
         target = g_studio_forward;
         generation = g_studio_sample_generation;
-        called_thunk = target && target == g_studio_thunk;
-        if (called_thunk) {
-            if (void* bound = g_studio_export) {
-                target = bound;
-                called_thunk = false;
-                g_studio_forward = bound;
-            }
-        }
     }
     if (!target) return 1; // FMOD_ERR_BADCOMMAND
     const int32_t rc = reinterpret_cast<StudioUpdateFn>(target)(self);
-    if (called_thunk) refresh_studio_api();
     LiveAudioManager::StudioGetVcaFn get_vca;
     LiveAudioManager::StudioVcaGetVolumeFn get_volume;
     {
         std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
-        if (called_thunk && g_studio_export) {
-            g_studio_forward = g_studio_export;
-            g_studio_restore_target = g_studio_export;
-        }
         if (!g_studio_follow_enabled || generation != g_studio_sample_generation) return rc;
         ++g_studio_updates;
-        void* current = nullptr;
-        if (called_thunk && read_import_slot(g_studio_update_slot, current)) {
-            rewrap_studio_slot_locked(current);
-        }
         if (rc != 0) return rc;
         g_game_studio.store(self, std::memory_order_release);
         get_vca = g_studio_get_vca;
@@ -383,14 +336,8 @@ void LiveAudioManager::configure(
 }
 
 bool LiveAudioManager::capture_game_studio_system(void* exe_module) noexcept {
-    return capture_game_studio_system(exe_module, 0, 0);
-}
-
-bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t loader_begin,
-                                                  uintptr_t loader_end) noexcept {
 #if defined(_WIN32)
     if (!exe_module) return false;
-    refresh_studio_api();
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
     const auto base = reinterpret_cast<uintptr_t>(exe_module);
     MEMORY_BASIC_INFORMATION mbi{};
@@ -414,11 +361,6 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
         static_cast<uint64_t>(dir.VirtualAddress) + dir.Size > image_size) {
         return false;
     }
-    if (loader_begin == 0 && loader_end == 0) {
-        loader_begin = base;
-        loader_end = base + image_size;
-    }
-
     const auto* descs = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + dir.VirtualAddress);
     const size_t desc_count = dir.Size / sizeof(IMAGE_DELAYLOAD_DESCRIPTOR);
     for (size_t i = 0; i < desc_count; ++i) {
@@ -453,24 +395,18 @@ bool LiveAudioManager::capture_game_studio_system(void* exe_module, uintptr_t lo
             }
             if (g_studio_update_slot) return false;
             void* const wrapper = reinterpret_cast<void*>(&studio_update_wrapper);
-            const auto at = reinterpret_cast<uintptr_t>(current);
-            const bool is_thunk = at >= loader_begin && at < loader_end;
-            // An unknown forwarder may be unloadable or may tear down state independently.
-            if (current == wrapper || (!is_thunk && current != g_studio_export) || !pin_module_at(wrapper)) return false;
-            if (!exchange_import_slot(slot, current, wrapper)) return false;
+            if (current == wrapper) return false;
+            // Let the game resolve its own delay import. The frame verifier retries the
+            // validated slot when it points to the pinned Studio export.
             g_studio_update_slot = slot;
-            g_studio_restore_target = current;
-            g_studio_thunk = is_thunk ? current : nullptr;
-            g_studio_forward = current;
             g_studio_follow_enabled = true;
+            rewrap_studio_slot_locked(current);
             return true;
         }
     }
     return false;
 #else
     (void)exe_module;
-    (void)loader_begin;
-    (void)loader_end;
     return false;
 #endif
 }
@@ -484,13 +420,12 @@ void LiveAudioManager::stop_game_studio_capture() noexcept {
         g_checked_studio_updates = g_studio_updates;
         g_checked_studio_samples = g_studio_samples;
         g_unconfirmed_frames = 0;
-        g_studio_sample_pending = false;
         g_game_studio.store(nullptr, std::memory_order_release);
         g_game_sfx_volume.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);
     }
     void* current = nullptr;
     if (read_import_slot(g_studio_update_slot, current) && current == reinterpret_cast<void*>(&studio_update_wrapper)) {
-        exchange_import_slot(g_studio_update_slot, current, g_studio_restore_target);
+        exchange_import_slot(g_studio_update_slot, current, g_studio_forward);
     }
     // Keep the pinned forwarding target available to callers that already saved the wrapper.
 #endif
@@ -498,6 +433,12 @@ void LiveAudioManager::stop_game_studio_capture() noexcept {
 
 #if defined(_WIN32)
 static void verify_game_studio_capture() {
+    bool refresh = false;
+    {
+        std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
+        refresh = g_studio_follow_enabled && !g_studio_api_looked_up && !g_studio_api_from_tests;
+    }
+    if (refresh) refresh_studio_api();
     const char* info = nullptr;
     bool warn = false;
     {
@@ -508,19 +449,17 @@ static void verify_game_studio_capture() {
         bool installed = false;
         void* current = nullptr;
         if (read_import_slot(g_studio_update_slot, current)) {
-            installed = current == reinterpret_cast<void*>(&studio_update_wrapper);
-            if (!installed) rewrap_studio_slot_locked(current);
+            installed = rewrap_studio_slot_locked(current);
         }
         if (g_checked_studio_samples != g_studio_samples) {
             if (!g_checked_studio_samples || g_unconfirmed_frames == kUnconfirmedFrames) {
                 info = "[AUDIO] Captured both game volume sliders (Master and SoundEffect)";
             }
             g_checked_studio_samples = g_studio_samples;
-            g_studio_sample_pending = false;
             g_unconfirmed_frames = 0;
         } else {
-            g_studio_sample_pending |= observed_update || !installed;
-            warn = g_studio_sample_pending && g_unconfirmed_frames < kUnconfirmedFrames &&
+            warn = (observed_update || !installed) &&
+                   g_unconfirmed_frames < kUnconfirmedFrames &&
                    ++g_unconfirmed_frames == kUnconfirmedFrames;
         }
     }
@@ -601,9 +540,7 @@ void LiveAudioManager::reset_game_studio_capture_for_tests() noexcept {
     stop_game_studio_capture();
     std::lock_guard<std::mutex> lock(g_studio_patch_mutex);
     g_studio_forward = nullptr;
-    g_studio_thunk = nullptr;
     g_studio_update_slot = nullptr;
-    g_studio_restore_target = nullptr;
     g_studio_api_looked_up = false;
     g_studio_get_vca = nullptr;
     g_studio_vca_get_volume = nullptr;
