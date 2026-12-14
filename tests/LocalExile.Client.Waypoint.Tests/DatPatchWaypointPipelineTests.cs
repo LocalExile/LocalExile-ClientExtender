@@ -763,7 +763,31 @@ public sealed class DatPatchWaypointPipelineTests
                 failure = Record.Exception(() => installer.Uninstall(retainedId, installRoot, upgrade));
                 Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
                 Assert.Equal(deployed, Snapshot(installRoot));
+                Assert.Empty(Directory.GetDirectories(installRoot, ".undo-*", SearchOption.AllDirectories));
             }
+
+            // Removing the last area mod clears the cache even though the sprite mod's stock sheet is missing.
+            string sprites = Path.Combine(root, "sprites");
+            Directory.CreateDirectory(Path.Combine(sprites, "client"));
+            File.WriteAllText(Path.Combine(sprites, "mod.json"), """
+                {
+                  "id": "sprite-only", "name": "Sprite only", "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"], "kind": "feature",
+                  "nativeClient": {
+                    "sdkVersionRange": ">=1.0.0 <2.0.0", "payloadDir": "client",
+                    "spritePatches": [
+                      { "name": "Art/2DArt/UIImages/Mods/sprite-only/Gem", "texture": "Art/Textures/Mods/sprite-only/atlas.dds", "x1": 1, "y1": 1, "x2": 64, "y2": 64 }
+                    ]
+                  }
+                }
+                """);
+            var spriteInstall = installer.Install(sprites, installRoot, valid);
+            Assert.True(spriteInstall.Succeeded, spriteInstall.FailureReason);
+            Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            installer.Uninstall(retainedId, installRoot, valid);
+            Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            installer.Uninstall(modId, installRoot, valid);
+            Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
         }
         finally
         {

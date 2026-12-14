@@ -315,7 +315,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     {
         try
         {
-            if (JsonNode.Parse(File.ReadAllText(rowMapPath)) is not JsonObject root) return null;
+            // Same leniency as ContentRowMap.Parse.
+            var lenient = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+            if (JsonNode.Parse(File.ReadAllText(rowMapPath), documentOptions: lenient) is not JsonObject root) return null;
             foreach (string name in root.Select(p => p.Key).Where(k => k.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase)).ToArray())
                 root.Remove(name);
             return ContentRowMap.Parse(root.ToJsonString());

@@ -9347,6 +9347,15 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
     CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
+    // A root registered twice: the later registration owns the frozen table.
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string(), dir_a.string()}, &tokens) == NM_OK);
+    CHECK(tokens.size() == 2u);
+    fs::remove(dir_a / area_path);
+    CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
+    CHECK(ov.unregister_file_overlay_dir(tokens[1]) == NM_OK);
+    CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+    ov.clear();
     fs::remove_all(tmp_root, ec);
 
     ++g_tests_passed;

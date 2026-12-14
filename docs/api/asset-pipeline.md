@@ -2042,6 +2042,7 @@ public sealed record ContentRowMap
 | `public required IReadOnlyDictionary<string, ContentTableRowMap> Tables { get; init; }` | — |
 | `public required IReadOnlyList<GeneratedOverlayEntry> GeneratedOverlays { get; init; }` | — |
 | `public string? AreaRowsDigest { get; init; }` | SHA-256 over the appended `WorldAreas` rows (`AreaRowsDigest`); null without any. |
+| `public string? AreaTableBinding { get; init; }` | SHA-256 of the area digest and WorldAreas table checksum, separated by a newline. |
 
 **Methods:**
 

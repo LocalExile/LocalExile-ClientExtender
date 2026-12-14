@@ -831,14 +831,25 @@ public sealed class ClientHostRuntime : IDisposable
             ],
             ContentRowMapDigest: rowMap?.Digest)
         {
-            AreaRowsDigest = _sentAreaRowsDigest = areaDigest,
+            AreaRowsDigest = areaDigest,
             GameplayContentDigest = rowMap?.GameplayDigest,
             CosmeticContentDigest = rowMap?.CosmeticDigest,
         };
 
         // Sent outside the gate. A remount after the recheck is no different from one after the send: on the
         // native bridge the digest is only ever the one bound to the table the game loaded at startup.
-        _systemChannel.Send(handshake);
+        // Recorded before the send so the reply cannot outrun it; a send that throws leaves the earlier value.
+        string? previousSent = _sentAreaRowsDigest;
+        _sentAreaRowsDigest = areaDigest;
+        try
+        {
+            _systemChannel.Send(handshake);
+        }
+        catch
+        {
+            _sentAreaRowsDigest = previousSent;
+            throw;
+        }
         return handshake;
     }
 
