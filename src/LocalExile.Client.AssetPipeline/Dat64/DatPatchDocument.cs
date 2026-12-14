@@ -191,9 +191,9 @@ public sealed record DatPatchDocument
         }
 
         if (doc.Depends.Any(entry => entry is null) || doc.AllocateDeadStat.Any(entry => entry is null) ||
-            doc.StatDescriptions.Any(entry => entry is null) || doc.VoiceLines.Any(entry => entry is null))
+            doc.StatDescriptions.Any(entry => entry is null))
         {
-            throw new InvalidDataException(".datpatch.json depends, allocateDeadStat, statDescriptions and voiceLines cannot contain null entries.");
+            throw new InvalidDataException(".datpatch.json depends, allocateDeadStat and statDescriptions cannot contain null entries.");
         }
 
         foreach (var (table, patch) in doc.Tables)
