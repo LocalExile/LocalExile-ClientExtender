@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Legacy static meshes:** `PoeFmtWriter.Read`, `Inspect` and `Validate` now read `.fmt` v6–v8 (geometry, shape materials and attachment points; one detail level), so `inspect-mesh`, `export-glb` and `roundtrip-check` handle them, and `inspect-mesh` and `nativemods inspect mesh` check such a mesh against its `.fmt.header`. `Inspect` now parses the whole file: it returns the real shapes and refuses a damaged file, where it used to summarise the first 39 bytes. Lights are not exported: `PoeFmtMesh.LightCount` reports how many the file had and `export-glb` says so. Conversion back writes v9. About one stock legacy file in eight holds only lights or attachment points and has no triangles; `export-glb` refuses those and `roundtrip-check` skips them.
 - **Offline node data:** The standalone DAT merger can append 10 more tables for passive skills, masteries, tattoos, timeless and cluster passives, map device recipes and act map pins. Waypoint rejects node table patches before installation. Graph layout and server gameplay still require separate changes.
 
 ### Changed

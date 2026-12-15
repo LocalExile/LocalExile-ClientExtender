@@ -838,7 +838,7 @@ public static class Program
         {
             case ".fmt":
                 {
-                    FmtValidationInfo info = !string.IsNullOrWhiteSpace(headerPath) && data.Length > 0 && data[0] == PoeFmtWriter.FmtVersion
+                    FmtValidationInfo info = !string.IsNullOrWhiteSpace(headerPath)
                         ? PoeFmtWriter.Validate(data, File.ReadAllBytes(headerPath))
                         : PoeFmtWriter.Inspect(data);
                     Console.WriteLine(

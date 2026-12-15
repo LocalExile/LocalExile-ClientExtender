@@ -2945,6 +2945,7 @@ public sealed record PoeFmtMesh(byte Version, ushort LodVersion, uint Flags, Poe
 | Property | Summary |
 |---|---|
 | `public int LodCount { get; init; }` | — |
+| `public int LightCount { get; init; }` | Light records in a version 6 to 8 file. They are counted, not returned. |
 
 ---
 
@@ -2997,8 +2998,8 @@ public static class PoeFmtWriter
 |---|---|
 | `public static (byte[] FmtBytes, byte[] HeaderBytes) Write(IReadOnlyList<PoeFmtVertex> vertices, IReadOnlyList<uint> indices, IReadOnlyList<PoeFmtShape> shapes, PoeBounds? bounds = null, IReadOnlyList<PoeFmtAttachment>? attachments = null)` | — |
 | `public static PoeBounds ComputeBounds(ReadOnlySpan<PoeFmtVertex> vertices)` | — |
-| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes. Reads the vertices/indices of level `lod` (0 = full detail), shape/material submeshes, optional attachment entries, and bounding box; `LodCount` reports how many levels the file has. |
-| `public static FmtValidationInfo Inspect(ReadOnlySpan<byte> fmtBytes)` | Inspects any PoE 3.29.3d `.fmt` file (both v9 `DOLm` and legacy v6-v8 static meshes). |
+| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes, and for the older versions 6 to 8 that about half of the stock static meshes still use (one level; `LodVersion` is 0 for them). Reads the vertices/indices of level `lod` (0 = full detail), shape/material submeshes, optional attachment entries, and bounding box; `LodCount` reports how many levels the file has. Lights are not returned. |
+| `public static FmtValidationInfo Inspect(ReadOnlySpan<byte> fmtBytes)` | Inspects any PoE 3.29.3d `.fmt` file (v9 `DOLm` and the older v6-v8 static meshes, all read in full). |
 | `public static FmtValidationInfo Validate(ReadOnlySpan<byte> fmtBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and cross-checks a `.fmt` + `.fmt.header` pair against PoE 3.29.3d invariants. |
 
 ---
