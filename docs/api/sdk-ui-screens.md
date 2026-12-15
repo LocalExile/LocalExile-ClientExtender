@@ -1043,6 +1043,8 @@ public interface IUiControl
 | `void SetSize(float width, float height)` | Updates the control's dimensions. |
 | `void SetWidth(float width)` | Updates the control's width (native `Control::SetWidth` vtable slot 17). |
 | `void SetHeight(float height)` | Updates the control's height (native `Control::SetHeight` vtable slot 18). |
+| `bool SetFont(string fontId, float fontSize = 0f)` | Binds a native UI font face to this control's base text style. `fontId` accepts `Fonts.<id>`, `Fonts["Set"].<id>`, or a bare font id declared in the client's `Metadata/UI/UISettings.xml` (including custom `nativeClient.uiFonts` entries). Returns: `true` when the native style was applied (or recorded on a managed-only control); `false` when the font id is unavailable or the native call failed. |
+| `bool SetFontSize(float fontSize)` | Changes the point size of this control's current native font style without changing its font face. Returns: `true` when the native style was updated (or recorded on a managed-only control). |
 | `void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset)` | Updates horizontal and vertical layout anchors and offsets (`Control+0x158..+0x164`). |
 | `void SetAutoWidth(bool enabled)` | Enables or disables automatic width sizing on layout controls and checkboxes. |
 | `void UpdateLayout()` | Triggers a native layout recalculation (`Layout::Update`) for this control's layout container. |

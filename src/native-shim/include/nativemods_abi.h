@@ -2562,6 +2562,16 @@ NM_API nm_status_t NM_CALL nm_ui_create_control_by_name(
     const char* type_name_utf8,
     const char* id_utf8,
     void**      out_control);
+/* Applies a native UI font face and optional point size to a live control (Label/Button/TextBox/...). font_id_utf8
+ * accepts "Fonts.<Font id>", "Fonts[\"Set\"].<Font id>" (including faces inherited from a parent <Props> scope), or a
+ * bare font id from UISettings.xml (including custom nativeClient.uiFonts entries). font_size == 0 keeps the face's
+ * default size. Passing font_id_utf8 NULL/"" with a non-zero font_size changes only the point size on a control whose
+ * style already has a font. Export only, not an ABI table slot: hosts resolve it by name. Returns NM_ERR_NOT_FOUND when
+ * the font id/set is unknown. */
+NM_API nm_status_t NM_CALL nm_ui_set_font(
+    void*       control,
+    const char* font_id_utf8,
+    uint32_t    font_size);
 NM_API nm_status_t NM_CALL nm_ui_picture_set_texture(
     void*       picture_control,
     const char* texture_path_utf8);

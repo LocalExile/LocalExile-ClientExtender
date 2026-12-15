@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -818,6 +819,207 @@ void init_dynamic_control_bounds_unguarded(void* ctrl) {
     // Label enables auto-width/auto-height in its constructor (+0x294 bits 0/1); clear them so explicit
     // Host SetSize is honored instead of the label collapsing back to zero before its text is laid out.
     static_cast<uint8_t*>(ctrl)[0x294u] &= static_cast<uint8_t>(~0x03u);
+}
+
+// --- Runtime control font binding (native .ui Style/font face resolution) ---
+// The game keeps a base Control text style at Control+0x170 (0x48 bytes: wstring font/family name,
+// uint16 font_size at +0x20, ...); Label copies it into its text component when the style is applied.
+struct FontWStringView {
+    const wchar_t* ptr;
+    uint64_t       len;
+};
+static_assert(sizeof(FontWStringView) == 16u, "WStringView must be 16 bytes");
+
+struct UiFontNameParts {
+    std::wstring fontSet;
+    std::wstring face;
+    bool         valid = false;
+};
+
+std::wstring trim_wide_p4(const std::wstring& in) {
+    size_t a = 0;
+    size_t b = in.size();
+    while (a < b && std::iswspace(in[a])) ++a;
+    while (b > a && std::iswspace(in[b - 1])) --b;
+    return in.substr(a, b - a);
+}
+
+bool starts_with_ci_p4(const std::wstring& s, const wchar_t* prefix) {
+    const size_t n = std::wcslen(prefix);
+    if (s.size() < n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (std::towlower(s[i]) != std::towlower(prefix[i])) return false;
+    }
+    return true;
+}
+
+UiFontNameParts parse_font_name_p4(const std::wstring& raw) {
+    UiFontNameParts out;
+    std::wstring s = trim_wide_p4(raw);
+    if (s.empty()) return out;
+    size_t pos = 0;
+    if (starts_with_ci_p4(s, L"Fonts") &&
+        (s.size() == 5 || s[5] == L'.' || s[5] == L'[' || std::iswspace(s[5]))) {
+        pos = 5;
+        while (pos < s.size() && std::iswspace(s[pos])) ++pos;
+        if (pos < s.size() && s[pos] == L'[') {
+            const size_t close = s.find(L']', pos + 1);
+            if (close == std::wstring::npos) return out;
+            std::wstring inner = trim_wide_p4(s.substr(pos + 1, close - pos - 1));
+            if (inner.size() >= 2 && ((inner.front() == L'"' && inner.back() == L'"') ||
+                                      (inner.front() == L'\'' && inner.back() == L'\''))) {
+                inner = inner.substr(1, inner.size() - 2);
+            }
+            if (inner.empty()) return out;
+            out.fontSet = inner;
+            pos = close + 1;
+            while (pos < s.size() && std::iswspace(s[pos])) ++pos;
+        }
+        if (pos >= s.size() || s[pos] != L'.') return out;
+        ++pos;
+        out.face = trim_wide_p4(s.substr(pos));
+        out.valid = !out.face.empty();
+        return out;
+    }
+    out.face = s;
+    out.valid = !out.face.empty();
+    return out;
+}
+
+// Walks a FontSet scope's inheritance chain (+0x120 -> struct{next@+8, map@+0x10}).
+// Returns an explicitly declared face only; the last-resort embedded face at +0x20 is not treated as a hit.
+void* find_inherited_font_face_unguarded(uint64_t map_find_addr, void* chain,
+                                         const FontWStringView& face_view) {
+    using MapFindFn = void*(NM_CALL*)(void*, const FontWStringView*);
+    uint8_t* scope = static_cast<uint8_t*>(chain);
+    for (int depth = 0; scope != nullptr && depth < 64; ++depth) {
+        if (!ptr_readable_p4(scope, 0x20u)) return nullptr;
+        uint8_t* map_obj = scope + 0x10u;
+        void* map_end = nullptr;
+        std::memcpy(&map_end, map_obj, sizeof(map_end));
+        void* node = reinterpret_cast<MapFindFn>(static_cast<uintptr_t>(map_find_addr))(map_obj, &face_view);
+        if (node != nullptr && node != map_end) {
+            void* face = static_cast<uint8_t*>(node) + 0x40u;
+            return ptr_readable_p4(face, 0x30u) ? face : nullptr;
+        }
+        void* next = nullptr;
+        std::memcpy(&next, scope + 0x8u, sizeof(next));
+        scope = static_cast<uint8_t*>(next);
+    }
+    return nullptr;
+}
+
+void* lookup_font_face_unguarded(nm_build_id_t bid, uint64_t base, const UiFontNameParts& parts, bool& found) {
+    found = false;
+    if (!parts.valid || base == 0) return nullptr;
+    const uint64_t font_mgr_addr = sym_addr_p4(bid, base, "ui.font_manager_global");
+    const uint64_t set_map_find_addr = sym_addr_p4(bid, base, "ui.font_set_map_find");
+    const uint64_t map_find_addr = sym_addr_p4(bid, base, "ui.font_face_map_find");
+    if (font_mgr_addr == 0 || set_map_find_addr == 0 || map_find_addr == 0) return nullptr;
+    uint8_t* mgr = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(font_mgr_addr));
+    if (!ptr_readable_p4(mgr, 0x368u)) return nullptr;
+    uint8_t* set_base = mgr;
+    if (!parts.fontSet.empty()) {
+        // Strict named FontSet lookup in FontManager+0x358 (std::map<wstring, FontSet*>):
+        // miss returns the map sentinel; hit stores the node; the value is FontSet* at node+0x40.
+        FontWStringView set_view{parts.fontSet.c_str(), parts.fontSet.size()};
+        uint8_t* set_map = mgr + 0x358u;
+        void* map_end = nullptr;
+        std::memcpy(&map_end, set_map, sizeof(map_end));
+        void* node = nullptr;
+        using SetMapFindFn = void*(NM_CALL*)(void*, void*, const FontWStringView*);
+        reinterpret_cast<SetMapFindFn>(static_cast<uintptr_t>(set_map_find_addr))(set_map, &node, &set_view);
+        if (node == nullptr || node == map_end) return nullptr;
+        void* set_ptr = nullptr;
+        std::memcpy(&set_ptr, static_cast<uint8_t*>(node) + 0x40u, sizeof(set_ptr));
+        if (set_ptr == nullptr) return nullptr;
+        set_base = static_cast<uint8_t*>(set_ptr);
+    }
+    if (!ptr_readable_p4(set_base, 0x140u)) return nullptr;
+    FontWStringView face_view{parts.face.c_str(), parts.face.size()};
+    uint8_t* face_map = set_base + 0x128u;
+    void* face_map_end = nullptr;
+    std::memcpy(&face_map_end, face_map, sizeof(face_map_end));
+    using MapFindFn = void*(NM_CALL*)(void*, const FontWStringView*);
+    void* node = reinterpret_cast<MapFindFn>(static_cast<uintptr_t>(map_find_addr))(face_map, &face_view);
+    if (node != nullptr && node != face_map_end) {
+        void* face = static_cast<uint8_t*>(node) + 0x40u;
+        if (!ptr_readable_p4(face, 0x30u)) return nullptr;
+        found = true;
+        return face;
+    }
+    void* fallback_chain = nullptr;
+    std::memcpy(&fallback_chain, set_base + 0x120u, sizeof(fallback_chain));
+    if (fallback_chain != nullptr) {
+        void* face = find_inherited_font_face_unguarded(map_find_addr, fallback_chain, face_view);
+        if (face != nullptr) {
+            found = true;
+            return face;
+        }
+    }
+    return nullptr;
+}
+
+// Applies a native font style to any Control. `fontSize == 0` keeps the face's default point size.
+bool apply_font_style_unguarded(nm_build_id_t bid, uint64_t base, void* control,
+                                const UiFontNameParts& parts, uint32_t font_size) {
+    if (!control || !ptr_readable_p4(control, 0x280u)) return false;
+    bool found = false;
+    void* face = lookup_font_face_unguarded(bid, base, parts, found);
+    if (!found || face == nullptr) return false;
+    const uint64_t from_face_addr = sym_addr_p4(bid, base, "ui.font_style_from_face");
+    const uint64_t finalize_addr = sym_addr_p4(bid, base, "ui.font_style_finalize");
+    const uint64_t set_style_addr = sym_addr_p4(bid, base, "ui.control_set_style");
+    const uint64_t wstring_dtor = sym_addr_p4(bid, base, "runtime.wstring_destroy");
+    if (from_face_addr == 0 || finalize_addr == 0 || set_style_addr == 0 || wstring_dtor == 0) return false;
+
+    alignas(16) uint8_t raw_style[0x40] = {};
+    // Empty MSVC std::wstring (SSO cap 7) and neutral font scale.
+    const uint64_t sso_cap = 7u;
+    std::memcpy(raw_style + 0x18u, &sso_cap, sizeof(sso_cap));
+    const float scale = 1.0f;
+    std::memcpy(raw_style + 0x28u, &scale, sizeof(scale));
+
+    using FromFaceFn = void*(NM_CALL*)(void*, const void*);
+    reinterpret_cast<FromFaceFn>(static_cast<uintptr_t>(from_face_addr))(raw_style, face);
+    if (font_size > 0u) {
+        const uint16_t size_clamped = static_cast<uint16_t>(std::min<uint32_t>(font_size, 0xFFFFu));
+        std::memcpy(raw_style + 0x20u, &size_clamped, sizeof(size_clamped));
+    }
+
+    alignas(16) uint8_t final_style[0x48] = {};
+    using FinalizeFn = void*(NM_CALL*)(void*, void*);
+    reinterpret_cast<FinalizeFn>(static_cast<uintptr_t>(finalize_addr))(final_style, raw_style);
+
+    using SetStyleFn = void(NM_CALL*)(void*, const void*);
+    reinterpret_cast<SetStyleFn>(static_cast<uintptr_t>(set_style_addr))(control, final_style);
+
+    void* atlas = nullptr;
+    std::memcpy(&atlas, final_style + 0x40u, sizeof(atlas));
+    if (atlas != nullptr) {
+        auto* refcount = reinterpret_cast<int32_t*>(static_cast<uint8_t*>(atlas) + 0x3cu);
+        std::atomic_ref<int32_t>(*refcount).fetch_sub(1, std::memory_order_acq_rel);
+    }
+    using WStringDtorFn = void(NM_CALL*)(void*);
+    reinterpret_cast<WStringDtorFn>(static_cast<uintptr_t>(wstring_dtor))(final_style);
+    return true;
+}
+
+void init_dynamic_label_font_unguarded(nm_build_id_t bid, uint64_t base, void* ctrl) {
+    if (!ctrl || !ptr_readable_p4(ctrl, 0x280u)) return;
+    const uint64_t lbl_vt = sym_addr_p4(bid, base, "ui.vtable_label");
+    void* vt = nullptr;
+    if (lbl_vt == 0 || !read_mem_p4(ctrl, 0, vt) || !vt ||
+        reinterpret_cast<uint64_t>(vt) != lbl_vt) {
+        return;
+    }
+    uint16_t current_size = 0;
+    std::memcpy(&current_size, static_cast<uint8_t*>(ctrl) + 0x190u, sizeof(current_size));
+    if (current_size != 0u) return; // .ui properties or an explicit font already configured the style.
+    UiFontNameParts default_normal;
+    default_normal.face = L"Normal";
+    default_normal.valid = true;
+    (void)apply_font_style_unguarded(bid, base, ctrl, default_normal, 0u);
 }
 
 // Looks up a stock/registered .ui control factory in g_uiControlFactoryMap and invokes its std::function.
@@ -2148,6 +2350,7 @@ nm_status_t Phase4Services::ui_create_control(
         if (c->parent && !already_attached) {
             attach_child_unguarded(c->bid, c->base, c->parent, ctrl);
         }
+        init_dynamic_label_font_unguarded(c->bid, c->base, ctrl);
 
         c->created = ctrl;
         return 0;
@@ -2279,6 +2482,7 @@ nm_status_t Phase4Services::ui_create_control_by_name(
         if (!already_attached) {
             attach_child_unguarded(c->bid, c->base, c->parent, ctrl);
         }
+        init_dynamic_label_font_unguarded(c->bid, c->base, ctrl);
 
         c->created = ctrl;
         return 0;
@@ -2294,6 +2498,64 @@ nm_status_t Phase4Services::ui_create_control_by_name(
     return NM_OK;
 #else
     (void)id_utf8;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_set_font(void* control, const char* font_id_utf8, uint32_t font_size) const {
+    if (!control) return NM_ERR_INVALID_ARG;
+    const bool has_font = font_id_utf8 != nullptr && font_id_utf8[0] != '\0';
+    if (!has_font && font_size == 0u) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+
+    if (!has_font) {
+        const uint64_t set_size_addr = sym_addr_p4(build_id_, image_base_, "ui.control_set_font_size");
+        if (set_size_addr == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+        struct SizeCtx { void* ctrl; uint64_t fn; uint16_t size; } sctx{
+            control,
+            set_size_addr,
+            static_cast<uint16_t>(std::min<uint32_t>(font_size, 0xFFFFu)),
+        };
+        auto sfn = [](void* raw) -> int64_t {
+            auto* c = static_cast<SizeCtx*>(raw);
+            if (!ptr_readable_p4(c->ctrl, 0x280u)) return -1;
+            using SetFontSizeFn = void(NM_CALL*)(void*, uint16_t);
+            reinterpret_cast<SetFontSizeFn>(static_cast<uintptr_t>(c->fn))(c->ctrl, c->size);
+            return 0;
+        };
+        int64_t rc = 0;
+        nm_exception_info_t ex{};
+        const nm_status_t st = invoke_guarded(sfn, &sctx, &rc, &ex);
+        return (st == NM_OK && rc == 0) ? NM_OK : ((st != NM_OK) ? st : NM_ERR_GAME_EXCEPTION);
+    }
+
+    const std::wstring raw_w = utf8_to_wide_p4(font_id_utf8);
+    const UiFontNameParts parts = parse_font_name_p4(raw_w);
+    if (!parts.valid) return NM_ERR_INVALID_ARG;
+
+    struct FontCtx {
+        nm_build_id_t   bid;
+        uint64_t        base;
+        void*           ctrl;
+        UiFontNameParts parts;
+        uint32_t        size;
+        int             result = 0; // 0 ok, -1 not found, -2 exception
+    } fctx{build_id_, image_base_, control, parts, font_size, 0};
+    auto ffn = [](void* raw) -> int64_t {
+        auto* c = static_cast<FontCtx*>(raw);
+        c->result = apply_font_style_unguarded(c->bid, c->base, c->ctrl, c->parts, c->size) ? 0 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(ffn, &fctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || fctx.result != 0) return NM_ERR_NOT_FOUND;
+    return NM_OK;
+#else
+    (void)font_size;
+    (void)font_id_utf8;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }

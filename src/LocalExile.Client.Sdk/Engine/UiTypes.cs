@@ -131,6 +131,23 @@ public interface IUiControl
     /// <summary>Updates the control's height (native <c>Control::SetHeight</c> vtable slot 18).</summary>
     void SetHeight(float height) => SetSize(Rect.Width, height);
 
+    /// <summary>
+    /// Binds a native UI font face to this control's base text style. <paramref name="fontId"/> accepts
+    /// <c>Fonts.&lt;id&gt;</c>, <c>Fonts["Set"].&lt;id&gt;</c>, or a bare font id declared in the client's
+    /// <c>Metadata/UI/UISettings.xml</c> (including custom <c>nativeClient.uiFonts</c> entries).
+    /// </summary>
+    /// <param name="fontId">Font identifier, for example <c>Fonts.Normal</c>, <c>Fonts[ "TextBox" ].Normal</c>, <c>Fonts.UiShowcaseTitle</c>, or <c>Normal</c>.</param>
+    /// <param name="fontSize">Point size in virtual units, or <c>0</c> to keep the font face's declared default size (1–512 otherwise).</param>
+    /// <returns><c>true</c> when the native style was applied (or recorded on a managed-only control); <c>false</c> when the font id is unavailable or the native call failed.</returns>
+    bool SetFont(string fontId, float fontSize = 0f) => false;
+
+    /// <summary>
+    /// Changes the point size of this control's current native font style without changing its font face.
+    /// </summary>
+    /// <param name="fontSize">Point size in virtual units (1–512).</param>
+    /// <returns><c>true</c> when the native style was updated (or recorded on a managed-only control).</returns>
+    bool SetFontSize(float fontSize) => false;
+
     /// <summary>Updates horizontal and vertical layout anchors and offsets (<c>Control+0x158..+0x164</c>).</summary>
     void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset) { }
 

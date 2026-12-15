@@ -188,8 +188,6 @@ public sealed class UiShowcaseClientMod : IClientMod
             _context.TrackDisposable(window);
             _window = window;
 
-            _progressLabel = window.Find("runtime_progress_label") as ILabel;
-            _sliderLabel = window.Find("runtime_slider_label") as ILabel;
             BuildRuntimeContent(window);
 
             _opened = true;
@@ -254,6 +252,12 @@ public sealed class UiShowcaseClientMod : IClientMod
         _context.TrackDisposable(panel);
         PlaceRelative(panel.Root, host, 0f, 0f);
 
+        ILabel title = ui.CreateLabel(panel.Content, "Runtime shapes & widgets", "runtime_title");
+        title.SetFont("Fonts.UiShowcaseTitle", 28f);
+        title.SetForegroundColorRgba(0xF0D08CFFu);
+        title.SetSize(400f, 30f);
+        PlaceRelative(title, panel.Content, 0f, 0f);
+
         IPicture diamond = ui.Shapes.CreatePicture(
             panel.Content,
             new UiShape
@@ -268,6 +272,12 @@ public sealed class UiShowcaseClientMod : IClientMod
             "runtime_diamond");
         PlaceRelative(diamond, panel.Content, 0f, 40f);
 
+        ILabel diamondLabel = ui.CreateLabel(panel.Content, "Rounded panel + DDS diamond", "runtime_shape_label");
+        diamondLabel.SetFont("Fonts[ \"TextBox\" ].Normal", 22f);
+        diamondLabel.SetForegroundColorRgba(0xBEC2CCFFu);
+        diamondLabel.SetSize(360f, 26f);
+        PlaceRelative(diamondLabel, panel.Content, 38f, 40f);
+
         IPicture line = ui.Shapes.CreatePicture(
             panel.Content,
             new UiShape
@@ -280,6 +290,12 @@ public sealed class UiShowcaseClientMod : IClientMod
             },
             "runtime_line");
         PlaceRelative(line, panel.Content, 0f, 82f);
+
+        _progressLabel = ui.CreateLabel(panel.Content, "Runtime progress: 50%", "runtime_progress_label");
+        _progressLabel.SetFontSize(24f);
+        _progressLabel.SetForegroundColorRgba(0xD2CCBEFFu);
+        _progressLabel.SetSize(400f, 26f);
+        PlaceRelative(_progressLabel, panel.Content, 0f, 98f);
 
         _progress = ui.CreateProgressBar(
             panel.Content,
@@ -297,6 +313,12 @@ public sealed class UiShowcaseClientMod : IClientMod
             "runtime_progress");
         _context.TrackDisposable(_progress);
         PlaceRelative(_progress.Root, panel.Content, 0f, 128f);
+
+        _sliderLabel = ui.CreateLabel(panel.Content, "Interactive slider: 45", "runtime_slider_label");
+        _sliderLabel.SetFont("Fonts.NormalSC", 24f);
+        _sliderLabel.SetForegroundColorRgba(0xD2CCBEFFu);
+        _sliderLabel.SetSize(400f, 26f);
+        PlaceRelative(_sliderLabel, panel.Content, 0f, 174f);
 
         _slider = ui.CreateSlider(
             panel.Content,
@@ -343,6 +365,12 @@ public sealed class UiShowcaseClientMod : IClientMod
             },
             "runtime_gradient_chip");
         PlaceRelative(chip, panel.Content, 0f, 278f);
+
+        ILabel chipLabel = ui.CreateLabel(panel.Content, "Runtime gradient shape", "runtime_chip_label");
+        chipLabel.SetFont("Fonts.NormalSC", 22f);
+        chipLabel.SetForegroundColorRgba(0xF0D08CFFu);
+        chipLabel.SetSize(190f, 28f);
+        PlaceRelative(chipLabel, panel.Content, 210f, 284f);
 
         MakeVisibleRecursive(panel.Root, 0);
     }

@@ -1508,6 +1508,14 @@ NM_API nm_status_t NM_CALL nm_ui_create_control_by_name(
     return state().phase4.ui_create_control_by_name(parent_control, type_name_utf8, id_utf8, out_control);
 }
 
+NM_API nm_status_t NM_CALL nm_ui_set_font(
+    void*       control,
+    const char* font_id_utf8,
+    uint32_t    font_size) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_set_font(control, font_id_utf8, font_size);
+}
+
 NM_API nm_status_t NM_CALL nm_ui_picture_set_texture(void* picture_control, const char* texture_path_utf8) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_picture_set_texture(picture_control, texture_path_utf8);

@@ -35,6 +35,7 @@ public:
     // Rich UI Controls (0.5.0 & 0.9.0 extended variants)
     nm_status_t ui_create_control(int32_t kind, void* parent_control, const char* id_utf8, void** out_control) const;
     nm_status_t ui_create_control_by_name(void* parent_control, const char* type_name_utf8, const char* id_utf8, void** out_control) const;
+    nm_status_t ui_set_font(void* control, const char* font_id_utf8, uint32_t font_size) const;
     nm_status_t ui_picture_set_texture(void* picture_control, const char* texture_path_utf8) const;
     nm_status_t ui_picture_set_texture_ex(void* picture_control, const char* texture_path_utf8, int32_t resize_to_image) const;
     nm_status_t ui_scrollable_get_scroll(void* ctrl, float* out_offset, float* out_max) const;

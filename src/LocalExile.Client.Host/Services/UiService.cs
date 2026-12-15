@@ -509,6 +509,66 @@ public class UiControlNode : IUiControl
     }
 
     /// <inheritdoc/>
+    public bool SetFont(string fontId, float fontSize = 0f)
+    {
+        ThrowIfDestroyed();
+        ArgumentException.ThrowIfNullOrWhiteSpace(fontId);
+        uint rounded = NormalizeFontSize(fontSize, allowZero: true);
+        string normalized = fontId.Trim();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiFont(NativeControlHandle, normalized, rounded))
+        {
+            return false;
+        }
+
+        _properties["font"] = normalized;
+        if (rounded > 0u)
+        {
+            _properties["font_size"] = rounded.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            _properties.Remove("font_size");
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SetFontSize(float fontSize)
+    {
+        ThrowIfDestroyed();
+        uint rounded = NormalizeFontSize(fontSize, allowZero: false);
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiFont(NativeControlHandle, string.Empty, rounded))
+        {
+            return false;
+        }
+
+        _properties["font_size"] = rounded.ToString(CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static uint NormalizeFontSize(float fontSize, bool allowZero)
+    {
+        if (!float.IsFinite(fontSize) || fontSize < 0f || fontSize > 512f ||
+            (!allowZero && fontSize <= 0f))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(fontSize),
+                fontSize,
+                "Font size must be between 1 and 512 points (or 0 to use the font's default size).");
+        }
+
+        if (fontSize == 0f)
+        {
+            return 0u;
+        }
+
+        return (uint)Math.Clamp((int)MathF.Round(fontSize, MidpointRounding.AwayFromZero), 1, 512);
+    }
+
+    /// <inheritdoc/>
     public void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset)
     {
         ThrowIfDestroyed();

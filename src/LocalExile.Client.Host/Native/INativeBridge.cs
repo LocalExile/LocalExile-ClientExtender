@@ -242,6 +242,9 @@ public interface INativeBridge : IDisposable
     /// <summary>Sets the size of a live native 3.29 UI control.</summary>
     void SetNativeUiSize(nint control, float width, float height) { }
 
+    /// <summary>Applies a native UI font face and optional point size (0 = face default) to a live 3.29 UI control.</summary>
+    bool SetNativeUiFont(nint control, string fontId, uint fontSize) => false;
+
     /// <summary>Sets the enabled state of a live native 3.29 UI control.</summary>
     void SetNativeUiEnabled(nint control, bool enabled) { }
 
@@ -2490,6 +2493,35 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         if (_table->UiSetSize is not null && control != nint.Zero)
         {
             _table->UiSetSize((void*)control, width, height);
+        }
+    }
+
+    // nm_ui_set_font is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, uint, NmStatus> s_uiSetFont =
+        (delegate* unmanaged[Cdecl]<void*, byte*, uint, NmStatus>)ResolveClientHostExport("nm_ui_set_font");
+
+    internal delegate* unmanaged[Cdecl]<void*, byte*, uint, NmStatus> UiSetFontOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiFont(nint control, string fontId, uint fontSize)
+    {
+        if (control == nint.Zero || (string.IsNullOrWhiteSpace(fontId) && fontSize == 0u))
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, byte*, uint, NmStatus> fn = UiSetFontOverride is not null
+            ? UiSetFontOverride
+            : s_uiSetFont;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        byte[] fontUtf8 = string.IsNullOrWhiteSpace(fontId) ? [0] : ToNullTerminatedUtf8(fontId.Trim());
+        fixed (byte* pFont = fontUtf8)
+        {
+            return fn((void*)control, pFont, fontSize) == NmStatus.Ok;
         }
     }
 

@@ -122,6 +122,16 @@ end
 ```
 
 - **Merge & restart:** only Waypoint applies `uiFonts` (on install, upgrade, uninstall, or `RebuildMergedCache`). It inserts deterministic `<InstalledFont .../>` and `<Font .../>` entries inside the root `<Props id="PathOfExile">` of stock `UISettings.xml` (UTF-16LE BOM + CRLF, declaration/comments preserved). The host mounts `.merged-cache/` before game UI loads, so **restart the game** after installing, changing, or removing a font mod. A mod copied into `Mods/` by hand is not merged until Waypoint rebuilds the cache, and rebuilding fails with a clear `InvalidDataException` if stock `Metadata/UI/UISettings.xml` is unavailable. `UiLayoutLinter.Lint(..., knownFontIds: ...)` (used automatically during package validation) checks custom `Fonts.*` references (`UI025` warning if unknown) while accepting stock PoE font names.
+- **Runtime labels and controls:** labels created with `IUiService.CreateLabel` (and other runtime controls) automatically receive the native default `Fonts.Normal` style after attach, so their text renders immediately. Use `IUiControl.SetFont` / `SetFontSize` to bind any stock or custom `uiFonts` face and size on a live control:
+
+```csharp
+ILabel title = context.Game.Ui.CreateLabel(panel.Content, "Rendered with MyMod Display", "runtime_title");
+title.SetFont("Fonts.MyModDisplay", 42f);
+title.SetForegroundColorRgba(0xF0D08CFFu);
+title.SetFontSize(30f); // resize later without changing the face
+```
+
+See [Runtime Font Binding](ui-styling.md#runtime-font-binding-iuicontrolsetfont--setfontsize).
 
 ---
 

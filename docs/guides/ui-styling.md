@@ -188,6 +188,23 @@ end
 - **Alignment:** stock `text_align` values are `MiddleLeft`, `MiddleCentre`, `MiddleRight`, `TopCentre`.
 - **Font sizing is in virtual UI units** (same coordinate space as `size`/`x`/`y`), so scale font sizes with your mockup conversion in section 8.
 
+### Runtime Font Binding (`IUiControl.SetFont` / `SetFontSize`)
+
+Controls built at runtime with `IUiService.CreateLabel` (and other `Create*` methods) get the native `Fonts.Normal` style automatically when they are attached, so their text renders without a `.ui` definition. Apply any stock or custom native font face to a live control through the base `Control` style:
+
+```csharp
+ILabel title = context.Game.Ui.CreateLabel(parent, "Runtime title", "title");
+title.SetFont("Fonts.UiShowcaseTitle", 28f); // custom nativeClient.uiFonts face + explicit size
+title.SetFont("Fonts.Normal");                // stock face, keep the face's declared size
+title.SetFontSize(24f);                       // resize without changing the face
+title.SetFont("Fonts[ \"TextBox\" ].Normal"); // named font-set form
+```
+
+- **Accepted font ids:** `Fonts.<id>` (stock or a `nativeClient.uiFonts` custom id), `Fonts[ "Set" ].<id>` (named font set such as stock `Fonts[ "TextBox" ].Normal`, including faces inherited from a parent `<Props>` scope), or a bare id declared in `UISettings.xml` (`Normal`, `UiShowcaseTitle`). `nm_ui_set_font(control, font_id_utf8, font_size)` is the C export; the host resolves it by name (no ABI table slot).
+- **Sizes:** `fontSize` is in the same virtual UI units as `.ui` `font_size`, clamped to `1..512`; `SetFont(fontId)` with no size uses the face's declared size from `UISettings.xml` (for example `Fonts.Normal` = 33). `SetFontSize(size)` requires the control to already have a font style (runtime labels always do).
+- **Errors:** `SetFont` returns `false` when the font id / font set is not present in the running client (for example a custom `uiFonts` id from a mod not yet installed through Waypoint or before restart); the control keeps its previous style. `SetFontSize` returns `false` if the native shim is older than the host. Both return `true` on managed-only controls (no native handle) after recording the properties in `GetProperty`.
+- **Native behavior:** the shim looks up the game's font face (`UI::FontManager` / `FontSet`), builds a native base style from it (optionally overriding the point size), and applies it with `Control::SetStyle`, which recomputes line height and the font atlas used by `Label` layout. Rich-text colors and wrappers (`SetForegroundColorRgba`, `foreground_colour`) continue to work on top of the bound face.
+
 ---
 
 ## 6. ARGB Colours

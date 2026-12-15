@@ -215,6 +215,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public List<(nint ChildHandle, ulong UserData)> ListBoxItems { get; } = [];
         public Action<int>? ActiveListBoxSelectionChangedHandler { get; set; }
         public uint? LabelColorRgba { get; set; }
+        public string? FontId { get; set; }
+        public uint FontSize { get; set; }
+        public int SetFontCallCount { get; set; }
         public bool Destroyed { get; set; }
     }
 
@@ -1736,6 +1739,32 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             {
                 ctrl.Rect = ctrl.Rect with { Width = width, Height = height };
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiFont(nint control, string fontId, uint fontSize)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || (string.IsNullOrWhiteSpace(fontId) && fontSize == 0u))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(fontId))
+            {
+                ctrl.FontId = fontId.Trim();
+            }
+
+            ctrl.FontSize = fontSize;
+            ctrl.SetFontCallCount++;
+            return true;
         }
     }
 

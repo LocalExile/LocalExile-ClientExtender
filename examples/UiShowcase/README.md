@@ -3,8 +3,8 @@
 Client-only LECE example that exercises all three native UI extensibility tiers in one panel:
 
 - **Tier 1 — styling & assets:** `client/Art/Textures/Mods/ui-showcase/*.dds` + `.dds.header` pairs generated with `AssetPipeline` `ui-sprite`/`ui-border`; 9-slice `border`, tiled `background`, `Button`/`ImageButton` state art, glow/outline text, sprite diamond and gradient divider; declared in `nativeClient.spritePatches`.
-- **Tier 2 — native custom font:** `nativeClient.uiFonts` merges `OpenSans-Bold.ttf` (with `OpenSans-OFL.txt` license) into `.merged-cache/Metadata/UI/UISettings.xml`; the title label uses `Fonts.UiShowcaseTitle`.
-- **Tier 3 — runtime shapes/widgets + hybrid custom draw:** C# creates a generated-DDS rounded panel with soft shadow (`IUiService.CreatePanel`), diamond/gradient/line pictures (`IUiService.Shapes`), a live progress bar (`CreateProgressBar`), and an interactive drag slider (`CreateSlider`); `ShowcaseGauge` implements `ICustomUiDrawable` to draw vector bars, a polyline/sine wave, diamond and text over a native `ShowcaseGauge` Frame.
+- **Tier 2 — native custom font & runtime binding:** `nativeClient.uiFonts` merges `OpenSans-Bold.ttf` (with `OpenSans-OFL.txt` license) into `.merged-cache/Metadata/UI/UISettings.xml`; the `.ui` title and runtime-created labels bind stock (`Fonts.Normal`, `Fonts.NormalSC`) and custom (`Fonts.UiShowcaseTitle`) faces through `IUiControl.SetFont` / `SetFontSize`.
+- **Tier 3 — runtime shapes/widgets + hybrid custom draw:** C# creates a generated-DDS rounded panel with soft shadow (`IUiService.CreatePanel`), diamond/gradient/line pictures (`IUiService.Shapes`), runtime `Label` captions with native font binding, a live progress bar (`CreateProgressBar`), and an interactive drag slider (`CreateSlider`); `ShowcaseGauge` implements `ICustomUiDrawable` to draw vector bars, a polyline/sine wave, diamond and text over a native `ShowcaseGauge` Frame.
 
 ## Preview
 
@@ -46,5 +46,5 @@ The screenshot is written to `build/ui-showcase-proton-logs/<run>/screenshots/03
 - `client/Metadata/UI/Mods/showcase/Showcase.ui` — UTF-16LE BOM + CRLF native layout.
 - `client/Art/Textures/Mods/ui-showcase/` — generated UI `.dds` + `.dds.header` assets.
 - `client/Art/2DArt/Fonts/Mods/ui-showcase/` — Open Sans Bold font file (OFL, see `OpenSans-OFL.txt`).
-- `Client/UiShowcaseClientMod.cs` — runtime widgets + `ICustomUiDrawable` gauge.
+- `Client/UiShowcaseClientMod.cs` — runtime labels/widgets with native font binding + `ICustomUiDrawable` gauge.
 - `tools/generate_art.py`, `tools/build-assets.sh` — reproducible PNG → DDS asset pipeline.
