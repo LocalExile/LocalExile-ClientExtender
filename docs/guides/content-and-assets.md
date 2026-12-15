@@ -12,12 +12,17 @@ NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.Cli
 - Hooked 3.29.3d functions: `files.exists_query` (`0x0e55340`), `files.size_query` (`0x0e557f0`), `files.read_variant_2` (`0x0e55aa0`), `files.read_whole_file` (`0x0e564d0`), and `files.read_variant_5` (`0x0e56af0`).
 - Buffers are allocated from PoE's own slab allocator (`0x2c8cf60`) with 16-byte header + atomic `g_allocatedBytes` (`0x45d36a8`) accounting, bypassing PoE's extension trap for `.ot`, `.ao`, `.dds.header`, `.smd`, `.ast`, and `.datc64`.
 
-### Overlay Precedence (Highest Wins)
+### Overlay Precedence
 
-1. Managed `IFileOverlayService`: `VirtualFile` (default priority `100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`).
-2. **`Client/Mods/.merged-cache/` (`t=0` Auto-Mount in `1.0.0`):** Both the native shim (`t=0` before CoreCLR boots) and `ClientHostRuntime` automatically mount `Client/Mods/.merged-cache/` (`Data/*.datc64` and generated `Metadata/StatDescriptions/*_custom_stats.txt`) before any client mod loads, parse `content-row-map.json` onto `context.Game.Content.RowMap` (excluding `content-row-map.json` itself from game file overlays), and advertise `ContentRowMapDigest` in `ClientHandshake`.
-3. `NATIVEMODS_OVERLAY_DIR` environment variable (semicolon-separated directories, e.g., `dist/maxwell-assets;dist/siphon-assets` — active from millisecond 0 before CoreCLR boots).
-4. Auto-discovered `<NATIVEMODS_MODS_DIR>/<mod>/{files,client}` (or `<ClientDir>\Mods\<mod>\{files,client}` directly beside `LocalExile.ClientHost.dll`, with legacy `Mods\Client` fallback).
+Managed `IFileOverlayService` layers are asked first and win over every native startup disk overlay. Higher numeric priority wins first (defaults: `VirtualFile` `100`, `LooseDirectory` `0`, `BundleOverlay` `-10`; ties break by kind `VirtualFile` > `LooseDirectory` > `BundleOverlay`, then newest registration; `RegisterTextPatch` and `RegisterSprite` sit above normal layers). Once the host has started via the native shim, it mounts `<managed-mods-root>/.merged-cache` as a managed directory at priority `500` (ignoring `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR`, which only redirect the native startup mount), and each enabled mod with a `mod.json` gets its `payloadDir` (falling back to `files/` if `payloadDir` is omitted or does not exist) registered as a managed directory at priority `0`.
+
+The native startup disk overlays serve every file no managed layer provides: everything requested before the host starts, and every non-dot `<mods-root>/<mod>/{files,client}` folder (including disabled mods and any folder of a manifest mod not mounted as its managed payload). The native mods root is `LECE_MODS_DIR` / `NATIVEMODS_MODS_DIR`, or `Mods/` beside `LocalExile.ClientHost.dll` (see [Importing Assets](importing-assets.md) for the fallbacks). Later registrations win. From highest to lowest:
+
+1. `LECE_OVERLAY_DIR` / `NATIVEMODS_OVERLAY_DIR` (semicolon-separated; later entries win).
+2. Native startup merged cache: `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when configured, otherwise `.merged-cache/` in the native mods root.
+3. Auto-discovered `<mods-root>/<mod>/{files,client}`. For native-only folders (no managed layer), `client/` wins over `files/`; for an enabled mod with `mod.json`, its managed `payloadDir` (or `files/` fallback) wins over its other folder. Don't rely on the order between mods.
+
+The cache carries generated assets such as `Data/*.datc64` and custom stat descriptions. Separately, `ClientHostRuntime` reads `content-row-map.json` into `context.Game.Content.RowMap` and advertises `ContentRowMapDigest` in `ClientHandshake`.
 
 > **Diagnostic Env Vars:** Set `NATIVEMODS_TRACE_FILES=1` to trace `mods/` and `.dat` lookups in `nativemods-shim.log`, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
@@ -57,6 +62,8 @@ context.TrackDisposable(files.RegisterTextPatch("Metadata/UI/InGameState/Charact
 ---
 
 ## 2. 3D Meshes (`.fmt` Static, Multi-Bone `.ast`, Rigged `.smd`), `.dds` Textures & FMOD `.ogg` Audio
+
+For a loose texture overlay you can check in game, see [Importing Assets](importing-assets.md).
 
 ### CLI Commands (`LocalExile.Client.AssetPipeline`)
 
@@ -162,9 +169,10 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   --from attack1 --name zz_attack1_late --contact 0.85 --out mymod/client/Art/Models/MONSTERS/SkeletonSoldier/SkeletonSoldier02 \
   --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs
 
-# 2. PNG/JPEG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (bc1 | bc3 | rgba8)
+# 2. PNG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (examples: bc1 | bc3 | bc7 | rgba8)
+#    JPEG input requires ImageMagick's magick command on PATH.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
-  convert-dds --in /path/to/icon.png --out dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds --format rgba8
+  convert-dds --in '/path/to/icon.png' --out '/path/to/dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds' --format rgba8
 
 # 3. .opus/.mp3/.wav -> 48 kHz stereo Vorbis .ogg (validated OggS + \x01vorbis header)
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
