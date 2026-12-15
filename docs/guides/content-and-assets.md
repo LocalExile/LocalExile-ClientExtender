@@ -6,9 +6,12 @@ Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), 
 
 ---
 
-## 1. Route A Universal File Overlays & `t=0` `.merged-cache/` Auto-Mount (`IFileOverlayService`)
+## 1. Route A Universal File Overlays & `.merged-cache/` Auto-Mount (`IFileOverlayService`)
 
-NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.ClientHost.dll` at DLL init (`< 2 ms`, *before* CoreCLR boots and *before* PoE reads `Data/*.datc64`):
+The native shim arms **Route A universal live file overlay hooks** before it indexes the startup folders, and the game's file reads wait until that index is published, so early reads (including tables) see the overlays. A large tree therefore delays game startup by its enumeration time. Each native disk root (auto-discovered mod folders, `.merged-cache`, `LECE_OVERLAY_DIR`, and native API mounts) is scanned once on registration and reused across managed callback changes. Restart after changing an environment-defined overlay, or unregister the old token and register the directory again for native API mounts. Dynamic edits to mod directories and `.merged-cache` are served by the managed `IFileOverlayService` layers registered above native disk roots; calling `IFileOverlayService.Invalidate(path)` also refreshes the cached size/availability of an already-indexed native disk entry (and if a file disappears before read, native lookup marks it unavailable and falls back to lower layers). Use ordinary files in trusted, stable roots; native indexing skips linked entries. Avoid case aliases: native matching folds ASCII only and managed layers can choose a different winner.
+
+The native disk overlay accepts up to 32 MiB of input for the 15 extensions it normalizes to UTF-16 (at most 128 MiB plus a BOM after newline expansion). Larger files with those extensions are skipped with a warning. Raw files such as `.txt`, binary range reads and managed callbacks do not have this limit.
+
 - Hooked 3.29.3d functions: `files.exists_query` (`0x0e55340`), `files.size_query` (`0x0e557f0`), `files.read_variant_2` (`0x0e55aa0`), `files.read_whole_file` (`0x0e564d0`), and `files.read_variant_5` (`0x0e56af0`).
 - Buffers are allocated from PoE's own slab allocator (`0x2c8cf60`) with 16-byte header + atomic `g_allocatedBytes` (`0x45d36a8`) accounting, bypassing PoE's extension trap for `.ot`, `.ao`, `.dds.header`, `.smd`, `.ast`, and `.datc64`.
 
@@ -16,7 +19,7 @@ NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.Cli
 
 Managed `IFileOverlayService` layers are asked first and win over every native startup disk overlay. Higher numeric priority wins first (defaults: `VirtualFile` `100`, `LooseDirectory` `0`, `BundleOverlay` `-10`; ties break by kind `VirtualFile` > `LooseDirectory` > `BundleOverlay`, then newest registration; `RegisterTextPatch` and `RegisterSprite` sit above normal layers). Once the host has started via the native shim, it mounts `<managed-mods-root>/.merged-cache` as a managed directory at priority `500` (ignoring `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR`, which only redirect the native startup mount), and each enabled mod with a `mod.json` gets its `payloadDir` (falling back to `files/` if `payloadDir` is omitted or does not exist) registered as a managed directory at priority `0`.
 
-The native startup disk overlays serve every file no managed layer provides: everything requested before the host starts, and every non-dot `<mods-root>/<mod>/{files,client}` folder (including disabled mods and any folder of a manifest mod not mounted as its managed payload). The native mods root is `LECE_MODS_DIR` / `NATIVEMODS_MODS_DIR`, or `Mods/` beside `LocalExile.ClientHost.dll` (see [Importing Assets](importing-assets.md) for the fallbacks). Later registrations win. From highest to lowest:
+The native startup disk overlays serve every file no managed layer provides: everything requested before the host starts, and every non-dot `<mods-root>/<mod>/{files,client}` folder (including disabled mods and any folder of a manifest mod not mounted as its managed payload). Native disk roots are searched newest first, so a runtime API registration can shadow every startup root; within a native root, if multiple files normalize to the same key, the lexicographically smallest physical path (UTF-8 bytes) wins. The native mods root is `LECE_MODS_DIR` / `NATIVEMODS_MODS_DIR`, or `Mods/` beside `LocalExile.ClientHost.dll` (see [Importing Assets](importing-assets.md) for the fallbacks). Later registrations win. From highest to lowest:
 
 1. `LECE_OVERLAY_DIR` / `NATIVEMODS_OVERLAY_DIR` (semicolon-separated; later entries win).
 2. Native startup merged cache: `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when configured, otherwise `.merged-cache/` in the native mods root.
@@ -24,7 +27,7 @@ The native startup disk overlays serve every file no managed layer provides: eve
 
 The cache carries generated assets such as `Data/*.datc64` and custom stat descriptions. Separately, `ClientHostRuntime` reads `content-row-map.json` into `context.Game.Content.RowMap` and advertises `ContentRowMapDigest` in `ClientHandshake`.
 
-> **Diagnostic Env Vars:** Set `NATIVEMODS_TRACE_FILES=1` to trace `mods/` and `.dat` lookups in `nativemods-shim.log`, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
+> **Diagnostic Env Vars:** Set `LECE_TRACE_FILES=1` (legacy `NATIVEMODS_TRACE_FILES=1`) to trace `mods/` and `.dat` lookups and the first `[OVERLAY] Found` / `Size` / `Served` line of each overlay path in `nativemods-shim.log`, `LECE_OVERLAY_STATS=1` (legacy `NATIVEMODS_OVERLAY_STATS=1`) to log periodic `[OVERLAY-STATS]` totals (every 2,000 nonempty overlay reads) and up to 300 uncached miss paths, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
 ```csharp
 IFileOverlayService files = context.Game.Files;
@@ -423,7 +426,7 @@ dotnet run --project src/LocalExile.Client.Cli -- merge \
 
 ### Runtime Row-Map Resolution (`IContentRegistry` & `ServerContentRowMap`)
 
-- **Client side (`LocalExile.Client.Sdk`):** `ClientHostRuntime` mounts `.merged-cache/` at `t=0` and exposes `context.Game.Content.RowMap`, `context.Game.Content.ContentRowMapDigest`, and `context.Game.Content.TryResolveRow(table, key, out ContentRowEntry? entry)`.
+- **Client side (`LocalExile.Client.Sdk`):** `ClientHostRuntime` mounts `.merged-cache/` at host startup and exposes `context.Game.Content.RowMap`, `context.Game.Content.ContentRowMapDigest`, and `context.Game.Content.TryResolveRow(table, key, out ContentRowEntry? entry)`.
 - **Server side (`LocalExile.Client.ServerBridge`):** Call `ServerContentRowMap.TryLoadAndBind(bridge, mergedCacheDir)` to resolve `(table, entryKey) -> { RowIndex, Hash32, Hash16, StockId }` and verify every client's `ClientHandshake.ContentRowMapDigest` automatically (emitting `ClientBridgeHost.ContentRowMapDigestMismatch` on drift).
 - **Waypoint installer (`LocalExile.Client.Waypoint`):** `WaypointModInstaller.Install` / `Uninstall` automatically builds, rebuilds, and cleans up `Client/Mods/.merged-cache/` whenever installed mods declare `nativeClient.datPatches`, recording `DeploymentLedger.MergedCacheDigest`.
 

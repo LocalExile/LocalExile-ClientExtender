@@ -94,7 +94,7 @@ mod folder into the active mods directory with the game closed.
    Check this launch's log entries for
    `[OVERLAY] Registered startup mod overlay dir '<mods>\BlueBeach\files'`. That line only
    shows the folder was found. Because the log appends across launches, compare this launch's
-   `[OVERLAY] Pre-indexed N startup disk overlay file(s)` count against the previous launch's
+   `[OVERLAY] Pre-indexed N startup disk overlay entries (including shadowed paths)` count against the previous launch's
    `Pre-indexed` line in the same log (or a baseline launch without the mod): it should increase by 8.
    Visit the Beach map and check both the dry sand and the
    strip along the water. On an isolated local test server with `gm-commands`

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -13,70 +14,56 @@
 
 namespace nativemods {
 
-// Wait-free immutable snapshot of all indexed disk overlays and callback path filters.
+// Immutable snapshot of all indexed disk overlays and callback path filters.
 struct OverlayIndex {
+    static constexpr size_t kServedSizeUnknown = static_cast<size_t>(-1);
+    static constexpr size_t kServedSizeUnavailable = static_cast<size_t>(-2);
+
     struct DiskFileEntry {
         std::string resolved_path;
-        size_t      raw_size = 0;
-        size_t      served_size = 0;
         bool        is_utf16_text = false;
+        // Size after text normalization. For text files it is computed on first use (kServedSizeUnknown until then):
+        // reading every text file at index time made an overlay of the whole client (1.2M files, 360k text) take
+        // over ten minutes to index on a hard disk. Marked kServedSizeUnavailable if a later open fails.
+        mutable std::atomic<size_t> served_size{0};
     };
+    using DiskFileMap = std::unordered_map<std::string, DiskFileEntry>;
 
     uint64_t                                       generation = 0;
     bool                                           empty = true;
     bool                                           has_unfiltered_callbacks = false;
-    uint64_t                                       ci_hash_mask = 0;
-    std::vector<uint64_t>                          ci_hash_table;
-    std::unordered_map<std::string, DiskFileEntry> disk_files;
+    using DiskFilter = std::vector<uint64_t>;
+    std::vector<std::shared_ptr<const DiskFilter>> disk_filters;
+    std::unordered_set<uint64_t> callback_hashes;
+    // Highest precedence first. Each root is scanned once on registration.
+    std::vector<std::shared_ptr<const DiskFileMap>> disk_dirs;
+
+    size_t disk_file_count() const noexcept {
+        size_t n = 0;
+        for (const auto& dir : disk_dirs) {
+            n += dir->size();
+        }
+        return n;
+    }
 
     bool might_contain_ci_hash(uint64_t h) const noexcept {
-        if (ci_hash_table.empty() || h == 0) {
-            return false;
-        }
-        size_t slot = static_cast<size_t>(h & ci_hash_mask);
-        for (;;) {
-            const uint64_t cur = ci_hash_table[slot];
-            if (cur == h) {
-                return true;
+        if (h == 0) return false;
+        if (callback_hashes.contains(h)) return true;
+        for (const auto& filter : disk_filters) {
+            const size_t mask = filter->size() - 1;
+            for (size_t slot = h & mask; (*filter)[slot]; slot = (slot + 1) & mask) {
+                if ((*filter)[slot] == h) return true;
             }
-            if (cur == 0) {
-                return false;
-            }
-            slot = (slot + 1u) & static_cast<size_t>(ci_hash_mask);
         }
+        return false;
     }
 };
 
 class OverlayAndChannels {
 public:
-    class ScopedOverlayIndex {
-    public:
-        ScopedOverlayIndex() = default;
-        ScopedOverlayIndex(const OverlayAndChannels* owner, const OverlayIndex* idx) noexcept
-            : owner_(owner), index_(idx) {}
-        ~ScopedOverlayIndex();
-
-        ScopedOverlayIndex(const ScopedOverlayIndex&) = delete;
-        ScopedOverlayIndex& operator=(const ScopedOverlayIndex&) = delete;
-
-        ScopedOverlayIndex(ScopedOverlayIndex&& other) noexcept
-            : owner_(other.owner_), index_(other.index_) {
-            other.owner_ = nullptr;
-            other.index_ = nullptr;
-        }
-        ScopedOverlayIndex& operator=(ScopedOverlayIndex&&) = delete;
-
-        const OverlayIndex* get() const noexcept { return index_; }
-        const OverlayIndex* operator->() const noexcept { return index_; }
-        explicit operator bool() const noexcept { return index_ != nullptr; }
-
-    private:
-        const OverlayAndChannels* owner_ = nullptr;
-        const OverlayIndex*       index_ = nullptr;
-    };
+    using ScopedOverlayIndex = std::shared_ptr<const OverlayIndex>;
 
     OverlayAndChannels() = default;
-    ~OverlayAndChannels();
 
     OverlayAndChannels(const OverlayAndChannels&) = delete;
     OverlayAndChannels& operator=(const OverlayAndChannels&) = delete;
@@ -93,11 +80,16 @@ public:
         size_t             path_count);
     nm_status_t resolve_file_overlay(const char* virtual_path_utf8, uint8_t** out_data, size_t* out_size);
 
-    nm_status_t register_file_overlay_dir(const char* root_dir_utf8, uint64_t* out_token);
+    nm_status_t register_file_overlay_dir(const char* root_dir_utf8, uint64_t* out_token,
+                                          size_t* file_count = nullptr,
+                                          const std::atomic<bool>* host_ready = nullptr);
+    // Registers several disk roots with one index publication. An empty path or unreadable root gets token 0.
     nm_status_t register_file_overlay_dirs(
         const std::vector<std::string>& root_dirs_utf8,
-        std::vector<uint64_t>*          out_tokens = nullptr);
+        std::vector<uint64_t>*          out_tokens = nullptr,
+        std::vector<size_t>*            out_file_counts = nullptr);
     nm_status_t unregister_file_overlay_dir(uint64_t token);
+    void        invalidate_disk_path(const char* virtual_path_utf8);
     nm_status_t has_file_overlay(const char* virtual_path_utf8, size_t* out_size);
     nm_status_t free_file_overlay_buffer(uint8_t* data);
 
@@ -108,20 +100,24 @@ public:
     // releases any callback-owned buffer via free_cb so live hooks never leak memory.
     bool resolve_file_overlay_owned(const char* virtual_path_utf8, std::vector<uint8_t>& out_bytes);
 
-    // Wait-free RAII reader pin of the current immutable overlay index snapshot.
+    // Copies [offset, offset + count) of a disk overlay file straight from disk, so a chunked reader does not read
+    // the whole file per chunk. On false, fall back only if out_copied is zero: a short I/O read may have
+    // already written a prefix into dst.
+    bool read_disk_overlay_range(
+        const char* virtual_path_utf8, uint64_t offset, uint64_t count, void* dst, uint64_t* out_copied);
+
+    // RAII reader pin of the current immutable overlay index snapshot.
     ScopedOverlayIndex acquire_index() const noexcept;
 
     size_t indexed_disk_file_count() const noexcept {
         ScopedOverlayIndex guard = acquire_index();
-        return guard ? guard->disk_files.size() : 0u;
+        return guard ? guard->disk_file_count() : 0u;
     }
 
     uint64_t index_generation() const noexcept {
         ScopedOverlayIndex guard = acquire_index();
         return guard ? guard->generation : 0u;
     }
-
-    size_t retired_index_count() const noexcept;
 
     nm_status_t register_ruleset_handler(
         uint32_t                 ruleset_id,
@@ -175,8 +171,9 @@ private:
         std::unordered_set<std::string> known_paths;
     };
     struct OverlayDirEntry {
-        uint64_t    token;
-        std::string root_dir;
+        uint64_t                                         token;
+        std::shared_ptr<const OverlayIndex::DiskFileMap> files;
+        std::shared_ptr<const OverlayIndex::DiskFilter>  hashes;
     };
     struct OwnedBufferRecord {
         nm_file_overlay_free_t free_cb;
@@ -202,23 +199,28 @@ private:
         void*               user_data;
     };
 
+    static OverlayDirEntry scan_dir(const std::string& root);
     static void index_disk_directory(
         const std::string&                                            root_dir,
-        std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files);
-    static bool read_disk_file(const std::string& resolved_path, std::vector<uint8_t>& out_bytes);
+        std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files,
+        size_t&                                                       skipped_links,
+        size_t&                                                       skipped_oversized_text,
+        size_t&                                                       skipped_too_deep);
+    static bool read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry, std::vector<uint8_t>& out_bytes);
+    static size_t served_size_of(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry);
+    bool any_callback_matches_locked(const std::string& normalized) const;
 
-    void rebuild_index_locked();
-    void try_reclaim_retired() const;
+    // Publishes a new immutable OverlayIndex and returns the previous snapshot so callers release it outside mutex_.
+    [[nodiscard]] ScopedOverlayIndex rebuild_index_locked();
+    std::atomic<uint64_t> lifecycle_{0};
 
     mutable std::mutex                              mutex_;
+    std::mutex                                      publish_mutex_;
     uint64_t                                        next_token_ = 1;
     uint64_t                                        index_generation_ = 0;
     std::vector<OverlayEntry>                       overlays_;
     std::vector<OverlayDirEntry>                    overlay_dirs_;
-    std::atomic<const OverlayIndex*>                active_index_{nullptr};
-    mutable std::atomic<uint32_t>                   active_readers_{0};
-    mutable std::atomic<uint32_t>                   retired_count_{0};
-    mutable std::vector<OverlayIndex*>              retired_indices_;
+    std::atomic<ScopedOverlayIndex>                 active_index_;
     std::unordered_map<uint8_t*, OwnedBufferRecord> owned_buffers_;
     std::vector<RulesetEntry>                       rulesets_;
     std::vector<ChatEntry>                          chat_handlers_;

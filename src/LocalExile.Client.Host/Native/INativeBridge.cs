@@ -103,8 +103,8 @@ public interface INativeBridge : IDisposable
     IDisposable RegisterFileOverlayResolver(Func<string, byte[]?> resolver);
 
     /// <summary>
-    /// Updates the native shim's lock-free O(1) pre-filter with the exact normalized virtual paths
-    /// currently served by the managed file overlay resolver so stock game files bypass P/Invoke.
+    /// Updates the managed path portion of the native shim's overlay prefilter so requests for
+    /// unrelated stock paths can skip the managed resolver.
     /// </summary>
     void SetFileOverlayKnownPaths(IReadOnlyCollection<string> normalizedPaths) { }
 
@@ -1786,6 +1786,22 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         });
     }
 
+    private void PublishOverlayFilter(ulong token, byte** paths, nuint count)
+    {
+        NmStatus status = _table->SetFileOverlayKnownPaths(token, paths, count);
+        if (status == NmStatus.ErrAllocFailed)
+        {
+            // Retry once after native rollback has released the temporary indexes.
+            status = _table->SetFileOverlayKnownPaths(token, paths, count);
+        }
+
+        // Throwing after insertion would orphan the managed registration.
+        if (status != NmStatus.Ok)
+        {
+            Console.Error.WriteLine($"Native overlay path publication failed ({status}); managed paths may be unavailable until refresh.");
+        }
+    }
+
     /// <inheritdoc/>
     public void SetFileOverlayKnownPaths(IReadOnlyCollection<string> normalizedPaths)
     {
@@ -1799,7 +1815,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         int count = normalizedPaths.Count;
         if (count == 0)
         {
-            _table->SetFileOverlayKnownPaths(token, null, 0);
+            PublishOverlayFilter(token, null, 0);
             return;
         }
 
@@ -1816,7 +1832,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 ptrs[allocated++] = buf;
             }
 
-            _table->SetFileOverlayKnownPaths(token, ptrs, (nuint)allocated);
+            PublishOverlayFilter(token, ptrs, (nuint)allocated);
         }
         finally
         {

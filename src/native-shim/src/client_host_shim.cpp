@@ -35,7 +35,7 @@ namespace {
 
 struct ShimState {
     std::mutex          init_mutex;
-    bool                initialized = false;
+    std::atomic<bool>   initialized{false};
     nm_build_id_t       build_id = NM_BUILD_UNKNOWN;
     uint32_t            flags = NM_HOST_FLAG_NONE;
     uint64_t            image_base = 0;
@@ -517,6 +517,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
+    s.initialized = false;
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -606,6 +607,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
 NM_API nm_status_t NM_CALL nm_shutdown(void) {
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
+    s.initialized = false;
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -627,7 +629,6 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     s.channels.clear();
     s.allocator.reset();
     s.clr.reset();
-    s.initialized = false;
     s.build_id = NM_BUILD_UNKNOWN;
     s.flags = NM_HOST_FLAG_NONE;
     s.image_base = 0;
@@ -871,8 +872,8 @@ NM_API nm_status_t NM_CALL nm_resolve_file_overlay(
 }
 
 NM_API nm_status_t NM_CALL nm_register_file_overlay_dir(const char* root_dir_utf8, uint64_t* out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().channels.register_file_overlay_dir(root_dir_utf8, out_token);
+    auto& s = state();
+    return s.channels.register_file_overlay_dir(root_dir_utf8, out_token, nullptr, &s.initialized);
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_file_overlay_dir(uint64_t token) {
@@ -922,7 +923,9 @@ NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
 
 NM_API nm_status_t NM_CALL nm_files_invalidate(const char* virtual_path_utf8) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().live_hooks.files_invalidate(virtual_path_utf8);
+    auto& s = state();
+    s.channels.invalidate_disk_path(virtual_path_utf8);
+    return s.live_hooks.files_invalidate(virtual_path_utf8);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_play_ogg(
@@ -2612,7 +2615,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     }
 
     // Arm FileSystem hooks FIRST under the startup overlay readiness barrier, scan startup disk
-    // directories in a single batch index rebuild (Client/Mods/*/{files,client} + .merged-cache
+    // directories once each, outside the index lock (Client/Mods/*/{files,client} + .merged-cache
     // + NATIVEMODS_OVERLAY_DIR), release the barrier, then install UI/NET/Phase hooks BEFORE CoreCLR
     // boots so early .datc64/.ot/.ao/.ui reads are always intercepted from millisecond 0!
     {

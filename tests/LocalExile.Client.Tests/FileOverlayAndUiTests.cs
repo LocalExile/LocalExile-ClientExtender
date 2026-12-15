@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk.Engine;
 using Xunit;
 
@@ -56,6 +57,24 @@ public sealed class FileOverlayAndUiTests
             end
         end
         """;
+
+    [Fact]
+    public void FileOverlay_ConcurrentPublicationsKeepAllLivePaths()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var service = new FileOverlayService(bridge);
+        var registrations = new IDisposable[64];
+        Parallel.For(0, registrations.Length, i =>
+        {
+            registrations[i] = service.RegisterVirtualTextFile($"mods/{i}.json", "{}");
+            Assert.Contains($"mods/{i}.json", bridge.KnownOverlayPaths);
+            if (i % 2 == 0) registrations[i].Dispose();
+        });
+        Assert.Equal(Enumerable.Range(0, 32).Select(i => $"mods/{2 * i + 1}.json").Order(StringComparer.Ordinal),
+                     bridge.KnownOverlayPaths.Order(StringComparer.Ordinal));
+        Parallel.ForEach(registrations, registration => registration.Dispose());
+        Assert.Empty(bridge.KnownOverlayPaths);
+    }
 
     [Fact]
     public void FileOverlay_PrecedenceUtf16LeEncodingBundleAndInvalidation()

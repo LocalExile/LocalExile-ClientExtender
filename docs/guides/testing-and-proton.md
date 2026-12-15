@@ -136,7 +136,7 @@ All headless Proton test runners enforce strict isolation and zero-mutation guar
 
 ### Expected `nativemods-shim.log` Live Markers (`1.2.0`)
 
-Verify these lines in `nativemods-shim.log` after a live Proton run:
+The Maxwell runner enables file tracing for its required `Served` markers. For manual runs set `LECE_TRACE_FILES=1`. Check for successful overlay hooks and nonempty reads in `nativemods-shim.log`. The following examples are historical; versions and other hook messages vary by build:
 
 ```text
 [OVERLAY] Armed live FileSystem hooks (exists=OK size=OK read_range=OK read_whole=OK read_v5=OK hash_lookup=OK)
