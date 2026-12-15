@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `162`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `163`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -140,6 +140,7 @@
 | [`ITooltipService`](#itooltipservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Stock item tooltip augmentation (`ui.item_popup_rebuild`) and NativeMods-owned custom anchored tooltip overlay service (`game.Tooltips`). |
 | [`IGealBuiltinRegistry`](#igealbuiltinregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Registers custom GEAL built-in functions callable from `.ot` client scripts. |
 | [`ICustomUiControl`](#icustomuicontrol) | `interface` | `LocalExile.Client.Sdk.Extend` | Contract implemented by custom UI controls registered via `IUiControlRegistry` and instantiated from `.ui` files. |
+| [`ICustomUiDrawable`](#icustomuidrawable) | `interface` | `LocalExile.Client.Sdk.Extend` | Optional extension of `ICustomUiControl` for custom controls that draw rich vector content each frame. |
 | [`IUiControlRegistry`](#iuicontrolregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Registers custom UI control factories usable from `.ui` layouts alongside the client's 47 stock controls. |
 | [`IClientRuleset`](#iclientruleset) | `interface` | `LocalExile.Client.Sdk.Extend` | Custom per-area client ruleset backed by an unused slot in the 3.29 ruleset creator array (`0x00..0xAE`). Receives S→C `0x2c9` updates for its `RulesetId`. |
 | [`IRulesetRegistry`](#irulesetregistry) | `interface` | `LocalExile.Client.Sdk.Extend` | Registers custom per-area client rulesets into empty slots of the 3.29 creator array (`0xaf` slots total). |
@@ -3910,6 +3911,26 @@ public interface ICustomUiControl
 | `void OnPropertyChanged(string propertyName, string value)` | Called whenever a property on the backing control is modified. |
 | `void OnFrame(float deltaSeconds)` | Called once per game frame while the owning window is open. |
 | `void OnDestroy()` | Called when the owning window closes or reloads. |
+
+---
+
+### `ICustomUiDrawable`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Extend` · **Source:** `LocalExile.Client.Sdk/Extend/ExtendRegistries.cs`
+
+Optional extension of `ICustomUiControl` for custom controls that draw rich vector content each frame.
+
+> Controls that do not implement this interface keep their existing native/sprite styling and behavior. Implementing this interface is an opt-in hybrid escape hatch: the native `.ui` control remains a stock `Frame` for native layout, control tree, scaling, and visibility, while `OnDraw` receives an `IUiDrawContext` backed by the LECE DX12/Vulkan overlay screen draw list. Drawing is click-through and requires the overlay to be available; when the overlay is unavailable, or the control/window is hidden or has a zero-sized rect, `OnDraw` is skipped.
+
+```csharp
+public interface ICustomUiDrawable: ICustomUiControl
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void OnDraw(IUiDrawContext context)` | Draws the control's leaf content for the current frame in control-local 1600-high virtual UI units. |
 
 ---
 

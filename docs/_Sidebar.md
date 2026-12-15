@@ -9,6 +9,7 @@
   - [Getting Started](guides/getting-started.md)
   - [Capabilities & Limits](guides/capabilities-and-limits.md)
   - [UI & Stock Screens](guides/ui-and-screens.md)
+  - [Custom Drawn UI Controls](guides/ui-custom-draw.md)
   - [Dear ImGui + ImPlot Overlay](guides/imgui-overlay.md)
   - [Input, Hover & Pre-Game](guides/input-hover-pregame.md)
   - [World, Filter, Stats & Camera](guides/world-filter-stats-camera.md)

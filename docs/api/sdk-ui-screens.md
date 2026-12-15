@@ -3,7 +3,7 @@
 
 # Client SDK — UI, Stock Screens & Toasts
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `35`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `36`
 >
 > Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`).
 
@@ -39,6 +39,7 @@
 | [`ToastSeverity`](#toastseverity) | `enum` | `LocalExile.Client.Sdk.Engine` | Visual severity level for HUD toast notifications displayed by `IToastService`. |
 | [`ToastMessage`](#toastmessage) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an active or queued HUD toast notification. |
 | [`IToastService`](#itoastservice) | `interface` | `LocalExile.Client.Sdk.Engine` | NativeMods-owned HUD toast notification overlay anchored to `HudTopRight`. Supports queued stacking toasts, severity styling, frame-tick auto-dismissal, and clean teardown on unload/disconnect. |
+| [`IUiDrawContext`](#iuidrawcontext) | `interface` | `LocalExile.Client.Sdk.Engine` | Immediate-mode vector draw surface passed to an `ICustomUiDrawable` custom control's `OnDraw` callback while its native `.ui` control is visible. |
 | [`UiRect`](#uirect) | `record struct` | `LocalExile.Client.Sdk.Engine` | Screen-space rectangle describing a UI control's position and dimensions in 3.29 UI coordinates. |
 | [`IClipboardService`](#iclipboardservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Provides UTF-8/UTF-16 clipboard access through the Win32 clipboard (or simulated host buffer). |
 | [`IUiControl`](#iuicontrol) | `interface` | `LocalExile.Client.Sdk.Engine` | Base abstraction for a node in the client's native `.ui` control tree. |
@@ -791,6 +792,42 @@ public interface IToastService
 | `ulong Show(string title, string message, ToastSeverity severity = ToastSeverity.Info, TimeSpan? duration = null)` | Enqueues or displays a toast notification on the HUD overlay. Returns: The monotonic toast identifier. |
 | `bool Dismiss(ulong toastId)` | Dismisses an active or queued toast immediately by id. Returns: `true` if the toast existed and was removed. |
 | `void Clear()` | Dismisses all visible and queued toasts (scoped to the calling mod when accessed via a mod context). |
+
+---
+
+### `IUiDrawContext`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiDrawTypes.cs`
+
+Immediate-mode vector draw surface passed to an `ICustomUiDrawable` custom control's `OnDraw` callback while its native `.ui` control is visible.
+
+> This is an optional hybrid escape hatch for mod-defined native `.ui` controls: the native control keeps its native layout, control tree, scaling, and visibility, while LECE renders its leaf content each frame through the Dear ImGui screen draw list (DX12/Vulkan overlay host). Existing sprite/native-styled custom controls remain unchanged and do not need to implement `ICustomUiDrawable`. All coordinates and sizes are in Path of Exile's 1600-high virtual UI units, relative to the custom control's top-left corner (`Rect` origin). Coordinates and lengths (thickness, radius, rounding) are converted to swapchain pixels by the host using `CameraState` and the overlay display size. Colors use the same packed ABGR (`0xAABBGGRR`, Dear ImGui `ImU32`) convention as `IOverlayDraw` and `OverlayColors` (for example `Rgba`). Values are passed through to the overlay unchanged. Drawing requires the LECE DX12/Vulkan overlay. When the overlay is unavailable, hidden, the window is closed, the control is hidden, or its rect is empty, `OnDraw` is not called (or all methods no-op). Screen draw primitives are click-through and never capture mouse or keyboard input.
+
+```csharp
+public interface IUiDrawContext
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `float Width { get; }` | Width of the custom control in virtual UI units. |
+| `float Height { get; }` | Height of the custom control in virtual UI units. |
+| `float UiScale { get; }` | Client pixel size of one virtual UI unit on the current viewport (`ViewportHeight / 1600`, for example `0.45` at 720p). Useful for sizing text or primitives. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void DrawRect(float x0, float y0, float x1, float y1, uint abgr, bool filled = false, float thickness = 1f, float rounding = 0f)` | Draws a rectangle outline or filled box in control-local virtual UI units. |
+| `void DrawLine(float x0, float y0, float x1, float y1, uint abgr, float thickness = 1f)` | Draws a line segment in control-local virtual UI units. |
+| `void DrawCircle(float cx, float cy, float radius, uint abgr, bool filled = true, float thickness = 1f, int segments = 0)` | Draws a circle outline or filled dot in control-local virtual UI units. |
+| `void DrawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint abgr, bool filled = true, float thickness = 1.5f)` | Draws a triangle outline or filled shape in control-local virtual UI units. |
+| `void DrawPolyline(ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr, float thickness = 1f, bool closed = false)` | Draws an open or closed multi-segment polyline in control-local virtual UI units. |
+| `void DrawConvexPolyFilled(ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr)` | Draws a filled convex polygon (at least 3 vertices) in control-local virtual UI units. |
+| `void DrawBezierCubic(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, uint abgr, float thickness = 1f, int numSegments = 0)` | Draws a cubic Bezier curve in control-local virtual UI units. |
+| `void DrawText(float x, float y, uint abgr, string text, float fontSizeVirtual = 33f)` | Draws text at (`x`, `y`) in control-local virtual UI units. |
+| `void DrawImage(OverlayTextureHandle texture, float x0, float y0, float x1, float y1, uint tintAbgr = 0xFFFFFFFFu, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws an uploaded dynamic RGBA32 overlay texture in control-local virtual UI units. |
 
 ---
 

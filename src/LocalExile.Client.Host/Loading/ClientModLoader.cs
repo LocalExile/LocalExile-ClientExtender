@@ -3462,6 +3462,26 @@ internal sealed class ScopedGameServices : IGameServices
             loader.ExecuteFaultIsolated(modId, inner.OnDestroy);
     }
 
+    private sealed class FaultIsolatedCustomUiDrawableProxy(ICustomUiDrawable inner, ClientModLoader loader, string modId) : ICustomUiDrawable
+    {
+        public string ControlTypeName => inner.ControlTypeName;
+
+        public void OnInitialize(IUiControl hostControl) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnInitialize(hostControl));
+
+        public void OnPropertyChanged(string propertyName, string value) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnPropertyChanged(propertyName, value));
+
+        public void OnFrame(float deltaSeconds) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnFrame(deltaSeconds));
+
+        public void OnDraw(IUiDrawContext context) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnDraw(context));
+
+        public void OnDestroy() =>
+            loader.ExecuteFaultIsolated(modId, inner.OnDestroy);
+    }
+
     private sealed class TrackedGealBuiltinRegistry(IGealBuiltinRegistry inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IGealBuiltinRegistry
     {
         public IReadOnlyCollection<string> RegisteredNames => inner.RegisteredNames;
@@ -3502,7 +3522,13 @@ internal sealed class ScopedGameServices : IGameServices
         public IDisposable Register(string controlTypeName, Func<ICustomUiControl> factory)
         {
             ArgumentNullException.ThrowIfNull(factory);
-            IDisposable d = inner.Register(controlTypeName, () => new FaultIsolatedCustomUiControlProxy(factory(), loader, modId));
+            IDisposable d = inner.Register(controlTypeName, () =>
+            {
+                ICustomUiControl instance = factory();
+                return instance is ICustomUiDrawable drawable
+                    ? new FaultIsolatedCustomUiDrawableProxy(drawable, loader, modId)
+                    : new FaultIsolatedCustomUiControlProxy(instance, loader, modId);
+            });
             track(d);
             return d;
         }

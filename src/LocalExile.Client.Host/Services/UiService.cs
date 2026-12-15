@@ -5,6 +5,8 @@ using LocalExile.Client.Sdk.Extend;
 
 namespace LocalExile.Client.Host.Services;
 
+internal sealed record CustomUiDrawableInstance(ICustomUiDrawable Drawable, UiControlNode HostNode);
+
 /// <summary>
 /// Registry for custom UI control factories usable from <c>.ui</c> layouts, wired live to
 /// 3.29 <c>g_uiControlFactoryMap</c> when running on the native shim.
@@ -144,6 +146,29 @@ public sealed class UiControlRegistry : IUiControlRegistry
         {
             try { inst.Behavior.OnFrame(deltaSeconds); }
             catch { }
+        }
+    }
+
+    /// <summary>Returns a snapshot of live native parser-created custom controls that implement <see cref="ICustomUiDrawable"/>.</summary>
+    internal CustomUiDrawableInstance[] SnapshotNativeDrawables()
+    {
+        lock (_gate)
+        {
+            if (_liveNativeInstances.Count == 0)
+            {
+                return [];
+            }
+
+            List<CustomUiDrawableInstance>? drawables = null;
+            foreach (LiveNativeCustomInstance inst in _liveNativeInstances.Values)
+            {
+                if (inst.Behavior is ICustomUiDrawable drawable)
+                {
+                    (drawables ??= []).Add(new CustomUiDrawableInstance(drawable, inst.HostNode));
+                }
+            }
+
+            return drawables is null ? [] : [.. drawables];
         }
     }
 
@@ -695,9 +720,22 @@ public class UiControlNode : IUiControl
     internal bool IsEffectivelyVisible()
     {
         UiControlNode? cur = this;
-        while (cur is not null)
+        int steps = 0;
+        while (cur is not null && steps++ < 256)
         {
-            if (cur._destroyed || !cur._visible)
+            if (cur._destroyed)
+            {
+                return false;
+            }
+
+            bool visible = cur._visible;
+            if (cur.NativeControlHandle != nint.Zero && cur.NativeBridge is not null &&
+                cur.NativeBridge.TryGetNativeUiVisible(cur.NativeControlHandle, out bool nativeVisible))
+            {
+                visible = nativeVisible;
+            }
+
+            if (!visible)
             {
                 return false;
             }
@@ -2105,6 +2143,214 @@ public sealed class UiService : IUiService
         }
 
         _controlRegistry.TickNativeInstances(deltaSeconds);
+    }
+
+    /// <summary>
+    /// Renders all live custom <c>.ui</c> controls implementing <see cref="ICustomUiDrawable"/> into the active
+    /// overlay screen draw list (foreground, click-through). Called by the host overlay renderer each frame; no-ops
+    /// when the overlay is unavailable, no drawable is visible, or the control/window has an empty rect.
+    /// </summary>
+    /// <param name="ui">Overlay draw writer for the current frame.</param>
+    public void RenderCustomDrawables(IOverlayDraw ui)
+    {
+        if (ui is null)
+        {
+            return;
+        }
+
+        OverlayState overlayState = ui.State;
+        if (!overlayState.IsInitialized || overlayState.DisplayWidth == 0 || overlayState.DisplayHeight == 0)
+        {
+            return;
+        }
+
+        CustomUiDrawableInstance[] nativeDrawables = _controlRegistry.SnapshotNativeDrawables();
+        List<CustomUiDrawableInstance>? managedDrawables = SnapshotManagedDrawables();
+        if (nativeDrawables.Length == 0 && (managedDrawables is null || managedDrawables.Count == 0))
+        {
+            return;
+        }
+
+        var candidates = new List<(ICustomUiDrawable Drawable, UiRect Rect)>(nativeDrawables.Length + (managedDrawables?.Count ?? 0));
+        HashSet<nint>? nativeHandles = nativeDrawables.Length > 0 ? [] : null;
+        foreach (CustomUiDrawableInstance instance in nativeDrawables)
+        {
+            nint handle = instance.HostNode.NativeControlHandle;
+            if (handle != nint.Zero)
+            {
+                nativeHandles!.Add(handle);
+            }
+
+            if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
+            {
+                candidates.Add((instance.Drawable, rect));
+            }
+        }
+
+        if (managedDrawables is not null)
+        {
+            foreach (CustomUiDrawableInstance instance in managedDrawables)
+            {
+                nint handle = instance.HostNode.NativeControlHandle;
+                if (handle != nint.Zero && nativeHandles is not null && nativeHandles.Contains(handle))
+                {
+                    // Native live instance for the same parser-created control is already queued.
+                    continue;
+                }
+
+                if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
+                {
+                    candidates.Add((instance.Drawable, rect));
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return;
+        }
+
+        CameraState camera = GetOverlayCameraState();
+        var target = new OverlayUiDrawTarget(ui);
+        var drawList = new List<(ICustomUiDrawable Drawable, UiOverlayDrawContext Context)>(candidates.Count);
+        foreach ((ICustomUiDrawable drawable, UiRect rect) in candidates)
+        {
+            var context = new UiOverlayDrawContext(target, camera, overlayState.DisplayWidth, overlayState.DisplayHeight, rect);
+            if (context.IsActive)
+            {
+                drawList.Add((drawable, context));
+            }
+        }
+
+        if (drawList.Count == 0)
+        {
+            return;
+        }
+
+        ui.BeginScreenDraw(OverlayDrawLayer.Foreground);
+        try
+        {
+            foreach ((ICustomUiDrawable drawable, UiOverlayDrawContext context) in drawList)
+            {
+                try
+                {
+                    drawable.OnDraw(context);
+                }
+                catch
+                {
+                    // Isolate a faulting custom control so other controls still draw this frame.
+                }
+            }
+        }
+        finally
+        {
+            ui.EndScreenDraw();
+        }
+    }
+
+    private List<CustomUiDrawableInstance>? SnapshotManagedDrawables()
+    {
+        UiWindowNode[]? windows = null;
+        UiWindowNode[]? unnamedWindows = null;
+        lock (_gate)
+        {
+            if (_windows.Count > 0)
+            {
+                windows = [.. _windows.Values];
+            }
+
+            if (_unnamedEmbeddedWindows.Count > 0)
+            {
+                unnamedWindows = [.. _unnamedEmbeddedWindows];
+            }
+        }
+
+        if (windows is null && unnamedWindows is null)
+        {
+            return null;
+        }
+
+        List<CustomUiDrawableInstance>? drawables = null;
+        if (windows is not null)
+        {
+            foreach (UiWindowNode win in windows)
+            {
+                if (win.IsOpen && !win.IsDestroyed)
+                {
+                    CollectManagedDrawables(win, ref drawables, depth: 0);
+                }
+            }
+        }
+
+        if (unnamedWindows is not null)
+        {
+            foreach (UiWindowNode win in unnamedWindows)
+            {
+                if (win.IsOpen && !win.IsDestroyed)
+                {
+                    CollectManagedDrawables(win, ref drawables, depth: 0);
+                }
+            }
+        }
+
+        return drawables;
+    }
+
+    private static void CollectManagedDrawables(UiControlNode node, ref List<CustomUiDrawableInstance>? drawables, int depth)
+    {
+        if (depth > 256 || node.IsDestroyed)
+        {
+            return;
+        }
+
+        if (node.CustomBehavior is ICustomUiDrawable drawable)
+        {
+            (drawables ??= []).Add(new CustomUiDrawableInstance(drawable, node));
+        }
+
+        foreach (UiControlNode child in node.MutableChildren)
+        {
+            CollectManagedDrawables(child, ref drawables, depth + 1);
+        }
+    }
+
+    private static bool TryGetCustomDrawableRect(UiControlNode node, out UiRect rect)
+    {
+        rect = default;
+        try
+        {
+            if (node.IsDestroyed || !node.IsEffectivelyVisible())
+            {
+                return false;
+            }
+
+            UiRect current = node.Rect;
+            if (!float.IsFinite(current.X) || !float.IsFinite(current.Y) ||
+                !float.IsFinite(current.Width) || !float.IsFinite(current.Height) ||
+                current.Width <= 0f || current.Height <= 0f)
+            {
+                return false;
+            }
+
+            rect = current;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private CameraState GetOverlayCameraState()
+    {
+        try
+        {
+            return _camera?.GetState() ?? _bridge?.GetCameraState() ?? CameraState.Invalid;
+        }
+        catch
+        {
+            return CameraState.Invalid;
+        }
     }
 
     private void ReloadInternal(UiWindowNode window)

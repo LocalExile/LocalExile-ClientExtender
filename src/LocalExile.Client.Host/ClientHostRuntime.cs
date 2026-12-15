@@ -132,6 +132,7 @@ public sealed class ClientHostRuntime : IDisposable
     private readonly bool _useBuiltInModSettingsTab;
     private readonly RegistryMcmHostAdapter? _mcmHostAdapter;
     private IDisposable? _mergedCacheOverlayHandle;
+    private IDisposable? _customUiDrawableRenderer;
     private IDisposable? _hotReloadWatcherHandle;
     private IDisposable? _builtInModSettingsTabHandle;
     private bool _started;
@@ -383,6 +384,17 @@ public sealed class ClientHostRuntime : IDisposable
             files: FileOverlayService,
             defaultIniPath: defaultOverlayIniPath);
         FileOverlayService.AssetInvalidated += HandleOverlayTextureInvalidated;
+        _customUiDrawableRenderer = Overlay.RegisterRenderer(
+            "lece.ui.custom_drawables",
+            ui =>
+            {
+                if (ui.State.IsInitialized)
+                {
+                    Ui.RenderCustomDrawables(ui);
+                }
+            },
+            priority: 100,
+            drawWhenHidden: true);
         Loader = new ClientModLoader(this, _options.ShadowCopyRoot, _options.MaxModFaults);
         Mods = new ModRegistryService(Loader);
 
@@ -1230,6 +1242,7 @@ public sealed class ClientHostRuntime : IDisposable
         Interlocked.Exchange(ref _hotReloadWatcherHandle, null)?.Dispose();
         Interlocked.Exchange(ref _builtInModSettingsTabHandle, null)?.Dispose();
         Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
+        Interlocked.Exchange(ref _customUiDrawableRenderer, null)?.Dispose();
         ControlServer?.Dispose();
         ControlServer = null;
         ModConfigMenu?.Dispose();

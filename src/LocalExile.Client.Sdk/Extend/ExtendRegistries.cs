@@ -53,6 +53,26 @@ public interface ICustomUiControl
 }
 
 /// <summary>
+/// Optional extension of <see cref="ICustomUiControl"/> for custom controls that draw rich vector content each frame.
+/// </summary>
+/// <remarks>
+/// Controls that do not implement this interface keep their existing native/sprite styling and behavior.
+/// Implementing this interface is an opt-in hybrid escape hatch: the native <c>.ui</c> control remains a stock
+/// <c>Frame</c> for native layout, control tree, scaling, and visibility, while <see cref="OnDraw"/> receives an
+/// <see cref="IUiDrawContext"/> backed by the LECE DX12/Vulkan overlay screen draw list. Drawing is click-through
+/// and requires the overlay to be available; when the overlay is unavailable, or the control/window is hidden or
+/// has a zero-sized rect, <see cref="OnDraw"/> is skipped.
+/// </remarks>
+public interface ICustomUiDrawable : ICustomUiControl
+{
+    /// <summary>
+    /// Draws the control's leaf content for the current frame in control-local 1600-high virtual UI units.
+    /// </summary>
+    /// <param name="context">Host draw context providing the control's virtual dimensions and overlay primitives.</param>
+    void OnDraw(IUiDrawContext context);
+}
+
+/// <summary>
 /// Registers custom UI control factories usable from <c>.ui</c> layouts alongside the client's 47 stock controls.
 /// </summary>
 public interface IUiControlRegistry

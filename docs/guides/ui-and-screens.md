@@ -236,6 +236,8 @@ public sealed class GrowthGauge : ICustomUiControl
 context.TrackDisposable(context.Game.Ui.RegisterControl<GrowthGauge>("GrowthGauge"));
 ```
 
+For rich hybrid vector rendering inside a native custom control (optional; requires the DX12/Vulkan overlay), implement `ICustomUiDrawable` and draw with `IUiDrawContext` in `OnDraw` — see [Custom Drawn UI Controls](ui-custom-draw.md). Sprite/native styling remains the default; existing `ICustomUiControl` implementations are unchanged.
+
 ---
 
 ## 3.5 Dynamic Rich Controls, `IUiItemGrid`, `ITooltipService` & `IStashAffinityService` (`1.1.0`)
