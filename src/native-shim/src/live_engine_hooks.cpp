@@ -1400,7 +1400,10 @@ void LiveEngineHooks::register_startup_disk_overlays(
             std::string entry = (sep == std::string::npos) ? env_ov.substr(pos) : env_ov.substr(pos, sep - pos);
             while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(entry.begin());
             while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
-            if (!entry.empty() && dir_exists(entry) && !file_exists(entry + "\\.offline-node-dat")) {
+            const std::string entry_marker = (!entry.empty() && (entry.back() == '\\' || entry.back() == '/'))
+                ? (entry + ".offline-node-dat")
+                : (entry + "\\.offline-node-dat");
+            if (!entry.empty() && dir_exists(entry) && !file_exists(entry_marker)) {
                 pending_dirs.push_back(PendingOverlayDir{"NATIVEMODS_OVERLAY_DIR", entry});
             }
             if (sep == std::string::npos) break;
