@@ -684,6 +684,14 @@ void OverlayAndChannels::index_disk_directory(
         throw std::system_error(err, std::system_category());
     }
     if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) throw std::system_error(ERROR_DIRECTORY, std::system_category());
+    std::wstring marker = utf8_to_wide_local(root_dir);
+    if (!marker.empty() && marker.back() != L'\\' && marker.back() != L'/') {
+        marker.push_back(L'\\'); // '/' is not translated in \\?\ paths; avoid double separator on trailing slash
+    }
+    marker += L".offline-node-dat";
+    if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
     walk_dir_win32(root_dir, out_files, skipped_links, skipped_oversized_text, skipped_too_deep);
 #else
     namespace fs = std::filesystem;
@@ -694,6 +702,9 @@ void OverlayAndChannels::index_disk_directory(
     if (ec) throw std::system_error(ec);
     if (st.type() != fs::file_type::directory) {
         throw std::system_error(std::make_error_code(std::errc::not_a_directory));
+    }
+    if (fs::exists(root / ".offline-node-dat", ec)) {
+        return;
     }
     walk_dir_posix(root, out_files, skipped_links, skipped_oversized_text, skipped_too_deep);
 #endif

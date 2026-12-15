@@ -189,22 +189,45 @@ public static class PureImageCodec
         using var idatStream = new MemoryStream();
 
         int pos = 8;
-        while (pos + 12 <= data.Length)
+        bool ended = false;
+        while (data.Length - pos >= 12)
         {
-            int chunkLen = checked((int)BinaryPrimitives.ReadUInt32BigEndian(data.Slice(pos, 4)));
+            uint declaredLen = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(pos, 4));
             ReadOnlySpan<byte> chunkType = data.Slice(pos + 4, 4);
             pos += 8;
 
-            if (chunkLen < 0 || pos + chunkLen + 4 > data.Length)
+            // Compared unsigned against what is left, so a length near 2^32 can neither overflow nor wrap the bound.
+            if (declaredLen > (uint)(data.Length - pos - 4))
             {
                 throw new InvalidDataException($"Truncated PNG chunk at offset {pos - 8}.");
             }
 
+            int chunkLen = (int)declaredLen;
+
             ReadOnlySpan<byte> payload = data.Slice(pos, chunkLen);
-            pos += chunkLen + 4; // skip payload + CRC
+            pos += chunkLen + 4;
+            uint crc = ~UpdateCrc32(UpdateCrc32(uint.MaxValue, chunkType), payload);
+            if (BinaryPrimitives.ReadUInt32BigEndian(data[(pos - 4)..]) != crc)
+            {
+                // Like libpng: a damaged chunk this decoder does not read (tEXt, gAMA, ...) is skipped.
+                if (hasIhdr && !chunkType.SequenceEqual("IHDR"u8) && !chunkType.SequenceEqual("PLTE"u8) && !chunkType.SequenceEqual("tRNS"u8) &&
+                    !chunkType.SequenceEqual("IDAT"u8) && !chunkType.SequenceEqual("IEND"u8))
+                {
+                    continue;
+                }
+
+                string chunkName = new([.. chunkType.ToArray().Select(b => b is >= 0x20 and <= 0x7E ? (char)b : '?')]);
+                throw new InvalidDataException($"PNG {chunkName} CRC mismatch.");
+            }
 
             if (chunkType.SequenceEqual("IHDR"u8))
             {
+                // The spec allows exactly one IHDR, as the first chunk; a later one would change the size after it was checked.
+                if (hasIhdr || pos - chunkLen - 12 != 8)
+                {
+                    throw new InvalidDataException("PNG IHDR must be the first and only header chunk.");
+                }
+
                 if (chunkLen != 13)
                 {
                     throw new InvalidDataException($"Invalid PNG IHDR length {chunkLen}.");
@@ -224,12 +247,26 @@ public static class PureImageCodec
 
                 hasIhdr = true;
             }
+            else if (!hasIhdr)
+            {
+                throw new InvalidDataException("PNG IHDR must be the first and only header chunk.");
+            }
             else if (chunkType.SequenceEqual("PLTE"u8))
             {
+                if (palette is not null || chunkLen is 0 or > 768 || chunkLen % 3 != 0)
+                {
+                    throw new InvalidDataException("Invalid or duplicate PNG PLTE chunk.");
+                }
+
                 palette = payload.ToArray();
             }
             else if (chunkType.SequenceEqual("tRNS"u8))
             {
+                if (trns is not null || chunkLen > 256)
+                {
+                    throw new InvalidDataException("Invalid or duplicate PNG tRNS chunk.");
+                }
+
                 trns = payload.ToArray();
             }
             else if (chunkType.SequenceEqual("IDAT"u8))
@@ -238,6 +275,8 @@ public static class PureImageCodec
             }
             else if (chunkType.SequenceEqual("IEND"u8))
             {
+                // Bytes after IEND (a trailing newline) are ignored, as other PNG readers do.
+                ended = chunkLen == 0;
                 break;
             }
         }
@@ -257,9 +296,10 @@ public static class PureImageCodec
             _ => throw new InvalidDataException($"Unsupported PNG color type {colorType}."),
         };
 
-        if (bitDepth is not (1 or 2 or 4 or 8 or 16))
+        // Only the pairs the PNG spec allows; others would make the scanline shorter than the pixel reads.
+        if (!PngDepthAllowed(colorType, bitDepth))
         {
-            throw new InvalidDataException($"Unsupported PNG bit depth {bitDepth}.");
+            throw new InvalidDataException($"Unsupported PNG bit depth {bitDepth} for color type {colorType}.");
         }
 
         if (colorType == 3 && palette is null)
@@ -267,64 +307,117 @@ public static class PureImageCodec
             throw new InvalidDataException("Indexed PNG (color type 3) missing PLTE chunk.");
         }
 
-        byte[] rawInflated;
+        // Bound the inflate by what the IHDR can need (interlaced passes add at most one filter byte per row per pass),
+        // so a small zlib bomb cannot grow the buffer toward 2 GB.
+        // The RGBA output must fit an array; check it before inflating anything.
+        // A row's bit count must fit an int too (the pass decoder sizes its scanline buffers from it).
+        if ((long)width * height * 4 > Array.MaxLength || (long)width * channels * bitDepth > int.MaxValue)
+        {
+            throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
+        }
+
+        long inflateLimit = PngInflateLimit(width, height, channels, bitDepth);
+        if (inflateLimit > Array.MaxLength)
+        {
+            throw new InvalidDataException($"PNG image {width}x{height} is too large to decode.");
+        }
+
+        // Grow the buffer only as data actually arrives (no 2x MemoryStream growth, no copy), so a header that
+        // promises a huge image costs nothing until its data is there.
+        byte[] rawInflated = [];
+        int inflated = 0;
         idatStream.Position = 0;
         using (var zlib = new ZLibStream(idatStream, CompressionMode.Decompress))
-        using (var outMs = new MemoryStream())
         {
-            zlib.CopyTo(outMs);
-            rawInflated = outMs.ToArray();
-        }
-
-        byte[] rgba = new byte[checked(width * height * 4)];
-        int bytesPerPixel = Math.Max(1, (channels * bitDepth + 7) / 8);
-
-        if (interlace == 0)
-        {
-            DecodePngPass(rawInflated, 0, width, height, 0, 0, 1, 1, width, colorType, bitDepth, channels, bytesPerPixel, palette, trns, rgba);
-        }
-        else
-        {
-            ReadOnlySpan<int> startX = [0, 4, 0, 2, 0, 1, 0];
-            ReadOnlySpan<int> startY = [0, 0, 4, 0, 2, 0, 1];
-            ReadOnlySpan<int> stepX = [8, 8, 4, 4, 2, 2, 1];
-            ReadOnlySpan<int> stepY = [8, 8, 8, 4, 4, 2, 2];
-
-            int rawOffset = 0;
-            for (int pass = 0; pass < 7; pass++)
+            while (true)
             {
-                int passW = (width - startX[pass] + stepX[pass] - 1) / stepX[pass];
-                int passH = (height - startY[pass] + stepY[pass] - 1) / stepY[pass];
-                if (passW <= 0 || passH <= 0)
+                if (inflated == rawInflated.Length)
                 {
-                    continue;
+                    if (inflated == inflateLimit)
+                    {
+                        if (zlib.ReadByte() >= 0)
+                        {
+                            throw new InvalidDataException($"PNG image data inflates past the {inflateLimit} bytes a {width}x{height} image needs.");
+                        }
+
+                        break;
+                    }
+
+                    Array.Resize(ref rawInflated, (int)Math.Min(inflateLimit, Math.Max(65536L, (long)rawInflated.Length * 2)));
                 }
 
-                rawOffset = DecodePngPass(
-                    rawInflated,
-                    rawOffset,
-                    passW,
-                    passH,
-                    startX[pass],
-                    startY[pass],
-                    stepX[pass],
-                    stepY[pass],
-                    width,
-                    colorType,
-                    bitDepth,
-                    channels,
-                    bytesPerPixel,
-                    palette,
-                    trns,
-                    rgba);
+                int read = zlib.Read(rawInflated, inflated, rawInflated.Length - inflated);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                inflated += read;
+            }
+        }
+
+        // Every row needs its filter byte and its pixels; anything shorter is truncated data.
+        ReadOnlySpan<(int X, int Y, int Dx, int Dy)> passes = interlace == 0
+            ? [(0, 0, 1, 1)]
+            : [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+        long rowsNeeded = 0;
+        foreach (var (x, y, dx, dy) in passes)
+        {
+            int passW = (width - x + dx - 1) / dx;
+            int passH = (height - y + dy - 1) / dy;
+            if (passW > 0 && passH > 0)
+            {
+                rowsNeeded += passH * (1 + ((long)passW * channels * bitDepth + 7) / 8);
+            }
+        }
+
+        if (inflated < rowsNeeded)
+        {
+            throw new InvalidDataException($"PNG image data is truncated ({inflated} of {rowsNeeded} bytes for {width}x{height}).");
+        }
+
+        // Read in place (no trimmed copy), so the inflated rows and the RGBA output are the only big buffers.
+        ReadOnlySpan<byte> raw = rawInflated.AsSpan(0, inflated);
+        if (!ended || inflated != rowsNeeded)
+        {
+            throw new InvalidDataException("PNG has no terminal IEND or has extra image data.");
+        }
+
+        byte[] rgba = new byte[width * height * 4];
+
+        int bytesPerPixel = Math.Max(1, (channels * bitDepth + 7) / 8);
+
+        int rawOffset = 0;
+        foreach (var (x, y, dx, dy) in passes)
+        {
+            int passW = (width - x + dx - 1) / dx;
+            int passH = (height - y + dy - 1) / dy;
+            if (passW > 0 && passH > 0)
+            {
+                rawOffset = DecodePngPass(raw, rawOffset, passW, passH, x, y, dx, dy, width,
+                    colorType, bitDepth, channels, bytesPerPixel, palette, trns, rgba);
             }
         }
 
         return new RgbaImage(width, height, rgba);
     }
 
+    /// <summary>Most bytes a PNG of this header can inflate to: every row's filter byte and pixels, plus what Adam7
+    /// passes add (at most one filter byte and one rounded byte per row per pass).</summary>
+    internal static long PngInflateLimit(int width, int height, int channels, int bitDepth) =>
+        checked(((long)height * ((((long)width * channels * bitDepth) + 7) / 8 + 1)) + (7L * ((long)height + 7)) + 64);
+
+    /// <summary>Whether the PNG spec allows this colour type and bit depth together (unknown colour types: false).</summary>
+    internal static bool PngDepthAllowed(int colorType, int bitDepth) => colorType switch
+    {
+        0 => bitDepth is 1 or 2 or 4 or 8 or 16,
+        3 => bitDepth is 1 or 2 or 4 or 8,
+        2 or 4 or 6 => bitDepth is 8 or 16,
+        _ => false,
+    };
+
     private static int DecodePngPass(
-        byte[] raw,
+        ReadOnlySpan<byte> raw,
         int offset,
         int passW,
         int passH,
@@ -341,19 +434,19 @@ public static class PureImageCodec
         byte[]? trns,
         byte[] rgba)
     {
-        int stride = (passW * channels * bitDepth + 7) / 8;
+        int stride = (int)(((long)passW * channels * bitDepth + 7) / 8);
         byte[] prev = new byte[stride];
         byte[] curr = new byte[stride];
 
         for (int y = 0; y < passH; y++)
         {
-            if (offset + 1 + stride > raw.Length)
+            if (stride >= raw.Length - offset)
             {
                 throw new InvalidDataException($"Truncated PNG scanline data at row {y}.");
             }
 
             byte filter = raw[offset++];
-            Buffer.BlockCopy(raw, offset, curr, 0, stride);
+            raw.Slice(offset, stride).CopyTo(curr);
             offset += stride;
 
             UnfilterPngScanline(filter, curr, prev, bpp);
@@ -500,7 +593,7 @@ public static class PureImageCodec
                     }
                     else
                     {
-                        dst[0] = dst[1] = dst[2] = 0;
+                        throw new InvalidDataException($"PNG palette index {idx} is out of range.");
                     }
 
                     dst[3] = trns is not null && idx < trns.Length ? trns[idx] : (byte)255;
@@ -575,7 +668,7 @@ public static class PureImageCodec
         _ => 0,
     };
 
-    private static void WritePngChunk(Stream output, ReadOnlySpan<byte> type4, ReadOnlySpan<byte> data)
+    internal static void WritePngChunk(Stream output, ReadOnlySpan<byte> type4, ReadOnlySpan<byte> data)
     {
         Span<byte> lenBuf = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(lenBuf, data.Length);

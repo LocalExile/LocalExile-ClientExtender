@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Client.AssetPipeline.Dds;
 using LocalExile.Client.AssetPipeline.Mesh;
 using Xunit;
 
@@ -653,7 +654,7 @@ public sealed class Phase5MeshPipelineTests
         return PackGlb(json, binBytes);
     }
 
-    internal static byte[] BuildSyntheticRiggedGlb(bool nonRootFirstJointOrder)
+    internal static byte[] BuildSyntheticRiggedGlb(bool nonRootFirstJointOrder, bool withTexture = false)
     {
         // Nodes:
         //   0: root_joint (T = (0, 0, 0), child = [1])
@@ -728,8 +729,14 @@ public sealed class Phase5MeshPipelineTests
         int bv10Off = (int)bin.Position;
         foreach (float f in new[] { 1f, 1f, 1f, 1.5f, 1.5f, 1.5f }) bw.Write(f);
 
+        int pngOffset = (int)bin.Position;
+        byte[] png = withTexture ? PureImageCodec.EncodePng(RgbaImage.CreateSolid(2, 2, 255, 0, 0, 255)) : [];
+        bw.Write(png);
         bw.Flush();
         byte[] binBytes = Pad4(bin.ToArray(), 0x00);
+        string textureProperties = withTexture ? """" , "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } """" : "";
+        string textureRefs = withTexture ? """" "images": [{ "bufferView": 11, "mimeType": "image/png" }], "textures": [{ "source": 0 }], """" : "";
+        string imageView = withTexture ? $$""" , { "buffer": 0, "byteOffset": {{pngOffset}}, "byteLength": {{png.Length}} } """ : "";
 
         string json = $$"""
         {
@@ -750,8 +757,9 @@ public sealed class Phase5MeshPipelineTests
               "inverseBindMatrices": 6
             }
           ],
+          {{textureRefs}}
           "materials": [
-            { "name": "golem_body", "alphaMode": "OPAQUE" }
+            { "name": "golem_body", "alphaMode": "OPAQUE" {{textureProperties}} }
           ],
           "meshes": [
             {
@@ -799,7 +807,7 @@ public sealed class Phase5MeshPipelineTests
             { "buffer": 0, "byteOffset": {{bv7Off}}, "byteLength": 8 },
             { "buffer": 0, "byteOffset": {{bv8Off}}, "byteLength": 24 },
             { "buffer": 0, "byteOffset": {{bv9Off}}, "byteLength": 32 },
-            { "buffer": 0, "byteOffset": {{bv10Off}}, "byteLength": 24 }
+            { "buffer": 0, "byteOffset": {{bv10Off}}, "byteLength": 24 }{{imageView}}
           ],
           "accessors": [
             { "bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR" },

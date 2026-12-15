@@ -399,7 +399,7 @@ internal static class NativeModsInspectCommands
             case ".fmt":
                 {
                     byte[] data = File.ReadAllBytes(fullPath);
-                    FmtValidationInfo info = !string.IsNullOrWhiteSpace(headerPath) && data.Length > 0 && data[0] == PoeFmtWriter.FmtVersion
+                    FmtValidationInfo info = !string.IsNullOrWhiteSpace(headerPath)
                         ? PoeFmtWriter.Validate(data, File.ReadAllBytes(headerPath))
                         : PoeFmtWriter.Inspect(data);
 

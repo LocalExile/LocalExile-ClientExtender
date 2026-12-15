@@ -1441,6 +1441,11 @@ int test_disk_overlays_audio_and_wire_encoders() {
 
     CHECK(nm_unregister_file_overlay_dir(dir_tok) == NM_OK);
     CHECK(nm_has_file_overlay("Data/Pet.datc64", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
+    std::ofstream(tmp_root / ".offline-node-dat") << "Standalone node DAT output.\n";
+    uint64_t marked_tok = 0;
+    CHECK(nm_register_file_overlay_dir(tmp_root.string().c_str(), &marked_tok) == NM_OK);
+    CHECK(nm_has_file_overlay("Data/Pet.datc64", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(nm_unregister_file_overlay_dir(marked_tok) == NM_OK);
     fs::remove_all(tmp_root, ec);
 
     // Live audio C ABI lifecycle (looping OGG + volume + is_playing + stop + event)

@@ -64,11 +64,14 @@ public static class DdsTextureConverter
     private const int PoeHeaderPrefixSize = 28;
     private const uint PoeHeaderVersion = 3;
 
-    public static DdsOutput ConvertFromRgba(RgbaImage image, PoeDdsFormat format, bool generateMipmaps = true)
+    public static DdsOutput ConvertFromRgba(RgbaImage image, PoeDdsFormat format, bool generateMipmaps = true) =>
+        ConvertFromRgba(image, format, generateMipmaps, weightByAlpha: true);
+
+    internal static DdsOutput ConvertFromRgba(RgbaImage image, PoeDdsFormat format, bool generateMipmaps, bool weightByAlpha)
     {
         ArgumentNullException.ThrowIfNull(image);
 
-        IReadOnlyList<RgbaImage> mips = generateMipmaps ? image.GenerateMipChain() : [image];
+        IReadOnlyList<RgbaImage> mips = generateMipmaps ? image.GenerateMipChain(weightByAlpha) : [image];
         byte[] ddsBytes = BuildDx10Dds(mips, format);
         byte[] headerBytes = BuildPoeDdsHeader(mips, format, ddsBytes.Length);
         return new DdsOutput(ddsBytes, headerBytes, image.Width, image.Height, mips.Count, format);
@@ -282,10 +285,18 @@ public static class DdsTextureConverter
         _ => throw new ArgumentOutOfRangeException(nameof(format)),
     };
 
+    internal static int EncodedBytes(int width, int height, PoeDdsFormat format) => checked(format switch
+    {
+        PoeDdsFormat.Rgba8 or PoeDdsFormat.Rgba8Srgb => width * height * 4,
+        _ => ((width + 3) / 4) * ((height + 3) / 4) *
+            (format is PoeDdsFormat.Bc1 or PoeDdsFormat.Bc1Srgb or PoeDdsFormat.Bc4 ? 8 : 16),
+    });
+
     private static byte[] BuildDx10Dds(IReadOnlyList<RgbaImage> mips, PoeDdsFormat format)
     {
         RgbaImage mip0 = mips[0];
-        using var ms = new MemoryStream();
+        int size = checked(Dx10HeaderSize + mips.Sum(m => EncodedBytes(m.Width, m.Height, format)));
+        using var ms = new MemoryStream(size);
 
         byte[] header = new byte[Dx10HeaderSize];
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0, 4), DdsMagic);
@@ -326,7 +337,7 @@ public static class DdsTextureConverter
             ms.Write(encoded);
         }
 
-        return ms.ToArray();
+        return ms.GetBuffer();
     }
 
     private static byte[] BuildPoeDdsHeader(IReadOnlyList<RgbaImage> mips, PoeDdsFormat format, int fullDdsLength)

@@ -3,6 +3,7 @@ using System.Text;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Extend;
 using LocalExile.Client.Sdk.Protocol;
@@ -15,6 +16,42 @@ namespace LocalExile.Client.Waypoint.Tests;
 
 public sealed class DatPatchWaypointPipelineTests
 {
+    [Fact]
+    public void OfflineNodeOutput_IsRejectedByBothManagedDirectoryEntrypoints()
+    {
+        string directory = Directory.CreateTempSubdirectory("offline-node-overlay-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(directory, "Data"));
+            File.WriteAllBytes(Path.Combine(directory, "Data", "BaseItemTypes.datc64"), [1]);
+            string marker = Path.Combine(directory, ".offline-node-dat");
+            File.WriteAllText(marker, "Standalone output");
+
+            using var bridge = new SimulatedNativeBridge();
+            var overlays = new FileOverlayService(bridge);
+            var content = new ContentRegistry(overlays);
+            content.SetRowMap(new SdkContentRowMap { Digest = "previous-cache" });
+            Assert.False(overlays.MountMergedCache(directory, content).Mounted);
+            Assert.Null(content.ContentRowMapDigest);
+            using var excluded = overlays.RegisterDirectory(directory);
+            Assert.Empty(overlays.GetRegisteredOverlays());
+
+            File.Delete(marker);
+            using var supported = overlays.RegisterDirectory(directory);
+            Assert.Single(overlays.GetRegisteredOverlays());
+            const string asset = "Data/BaseItemTypes.datc64";
+            Assert.Equal(new byte[] { 1 }, overlays.ReadAllBytes(asset));
+
+            File.WriteAllText(marker, "Standalone output");
+            overlays.Invalidate(asset);
+            Assert.Null(overlays.ReadAllBytes(asset));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public void DualModManifest_RoundTripsDatPatchesAndCatalogSummary()
     {
@@ -209,7 +246,8 @@ public sealed class DatPatchWaypointPipelineTests
                         "Id": "Metadata/Items/Currency/Mods/Alpha/AlphaOrb",
                         "Name": "Orb of Alpha",
                         "ItemVisualIdentity": "$ref:ItemVisualIdentity:alpha_visual"
-                      }
+                      },
+                      "arrayOps": { "TagsKeys": null }
                     }
                   ]
                 },
@@ -322,6 +360,60 @@ public sealed class DatPatchWaypointPipelineTests
             Assert.True(alphaReport.Succeeded, alphaReport.ToHumanReadableSummary());
             Assert.False(string.IsNullOrWhiteSpace(alphaReport.MergedCacheDigest));
 
+            string nodeUpgrade = Path.Combine(tempRoot, "pkg-node-upgrade");
+            CreateModPackage(nodeUpgrade, "mod-alpha", """
+            {
+              "schemaVersion": 1,
+              "modId": "mod-alpha",
+              "tables": {
+                "mApCoNnEcTiOnS": { "append": [{ "key": "edge", "fields": { "MapPinsKey0": null } }] }
+              }
+            }
+            """);
+            var before = Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal).ToDictionary(path => path, File.ReadAllBytes);
+            InstallAuditReport rejected = installer.Install(nodeUpgrade, localExileRoot, installOpts);
+            Assert.False(rejected.Succeeded);
+            Assert.Contains("DAT033", rejected.ToHumanReadableSummary(), StringComparison.Ordinal);
+            Assert.Equal(before.Keys, Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+            foreach (var (path, expected) in before)
+            {
+                Assert.Equal(expected, File.ReadAllBytes(path));
+            }
+
+            // Raw node DATs are refused in the flat and the localized layout; other localized tables still install.
+            foreach (string rawDat in new[] { "Data/PassiveSkills.datc64", "Data/English/PassiveSkills.datc64", "Data/French/mappins.datc64" })
+            {
+                string rawPackage = Path.Combine(tempRoot, "pkg-raw-" + Guid.NewGuid().ToString("N"));
+                CreateModPackage(rawPackage, "mod-alpha", File.ReadAllText(Path.Combine(pkgAlphaDir, "client", "Mods", "mod-alpha", "content.datpatch.json")));
+                string rawPath = Path.Combine(rawPackage, "client", Path.Combine(rawDat.Split('/')));
+                Directory.CreateDirectory(Path.GetDirectoryName(rawPath)!);
+                File.WriteAllBytes(rawPath, [0]);
+                InstallAuditReport rawRejected = installer.Install(rawPackage, localExileRoot, installOpts);
+                Assert.False(rawRejected.Succeeded);
+                Assert.Contains(rawRejected.Validation.Diagnostics, d => d.Code == "DAT033" && d.Message.Contains(rawDat));
+                Assert.Equal(before.Keys, Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+                foreach (var (path, expected) in before)
+                {
+                    Assert.Equal(expected, File.ReadAllBytes(path));
+                }
+
+                File.Move(rawPath, Path.Combine(Path.GetDirectoryName(rawPath)!, "Tags.datc64"));
+                Assert.DoesNotContain(installer.AuditPackage(rawPackage, localExileRoot, installOpts).Validation.Diagnostics, d => d.Code == "DAT033");
+            }
+
+            string installedPatch = Assert.Single(before.Keys, path => path.EndsWith("content.datpatch.json", StringComparison.Ordinal));
+            File.Copy(Path.Combine(nodeUpgrade, "client", "Mods", "mod-alpha", "content.datpatch.json"), installedPatch, overwrite: true);
+            var rebuildError = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));
+            Assert.Contains("offline-only table", rebuildError.Message);
+            Assert.Equal(alphaReport.MergedCacheDigest, WaypointModInstaller.ReadLedger(localExileRoot).MergedCacheDigest);
+            foreach (var (path, expected) in before.Where(entry => entry.Key != installedPatch))
+            {
+                Assert.Equal(expected, File.ReadAllBytes(path));
+            }
+
+            File.WriteAllBytes(installedPatch, before[installedPatch]);
+
             // 2. Install mod-beta targeting the EXACT SAME .datc64 tables -> ZERO conflicts, merged cache updated!
             InstallAuditReport betaReport = installer.Install(pkgBetaDir, localExileRoot, installOpts);
             Assert.True(betaReport.Succeeded, betaReport.ToHumanReadableSummary());
@@ -338,6 +430,25 @@ public sealed class DatPatchWaypointPipelineTests
 
             DeploymentLedger ledger = WaypointModInstaller.ReadLedger(localExileRoot);
             Assert.Equal(betaReport.MergedCacheDigest, ledger.MergedCacheDigest);
+
+            File.Copy(Path.Combine(nodeUpgrade, "client", "Mods", "mod-alpha", "content.datpatch.json"), installedPatch, overwrite: true);
+            var beforeBlockedUninstall = Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal).ToDictionary(path => path, File.ReadAllBytes);
+            Assert.False(installer.Uninstall("mod-beta", localExileRoot, installOpts).Succeeded);
+            Assert.Equal(beforeBlockedUninstall.Keys, Directory.EnumerateFiles(localExileRoot, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+            foreach (var (path, expected) in beforeBlockedUninstall)
+            {
+                Assert.Equal(expected, File.ReadAllBytes(path));
+            }
+
+            File.WriteAllBytes(installedPatch, before[installedPatch]);
+            File.AppendAllText(installedPatch, new string(' ', 16 * 1024 * 1024));
+            Assert.Equal(betaReport.MergedCacheDigest, installer.RebuildMergedCache(localExileRoot, stock).Digest);
+
+            File.Delete(installedPatch);
+            Assert.DoesNotContain(installer.AuditPackage(pkgCollisionDir, localExileRoot, installOpts)
+                .Validation.Diagnostics, d => d.Code == "DAT034");
+            File.WriteAllBytes(installedPatch, before[installedPatch]);
 
             // 3. Attempting to install mod-collision with duplicate (BaseItemTypes, alpha_orb) is blocked with CNF007!
             InstallAuditReport collisionReport = installer.Install(pkgCollisionDir, localExileRoot, installOpts);
