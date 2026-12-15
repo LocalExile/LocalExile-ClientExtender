@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -59,10 +61,119 @@ public sealed record DatPatchDocument
     public static DatPatchDocument Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        DatPatchDocument doc = JsonSerializer.Deserialize<DatPatchDocument>(json, ReadOptions)
+        using JsonDocument input = JsonDocument.Parse(json, new JsonDocumentOptions
+        {
+            AllowTrailingCommas = ReadOptions.AllowTrailingCommas,
+            CommentHandling = ReadOptions.ReadCommentHandling,
+        });
+        ValidateNodeJson(input.RootElement);
+        DatPatchDocument doc = input.RootElement.Deserialize<DatPatchDocument>(ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize .datpatch.json: root JSON evaluated to null.");
         ValidateStructure(doc);
         return doc;
+    }
+
+    private static void ValidateNodeJson(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        try
+        {
+            // Version 1 legacy-only patches retain the previous JSON duplicate semantics.
+            foreach (JsonProperty property in root.EnumerateObject())
+            {
+                if (!property.Name.Equals("tables", StringComparison.OrdinalIgnoreCase) ||
+                    property.Value.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                bool hasNodeTable = false;
+                foreach (JsonProperty table in property.Value.EnumerateObject())
+                {
+                    if (!Dat64SchemaRegistry.IsOfflineOnlyTable(table.Name))
+                    {
+                        continue;
+                    }
+
+                    hasNodeTable = true;
+                    // The deserializer drops unknown members, so a misspelled operation would be a silent no-op.
+                    if (table.Value.ValueKind == JsonValueKind.Object && table.Value.EnumerateObject().Any(op =>
+                            !op.Name.Equals("append", StringComparison.OrdinalIgnoreCase) &&
+                            !op.Name.Equals("modify", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        throw new InvalidDataException("Unknown operation in node table patch. Use append or modify.");
+                    }
+                }
+
+                if (hasNodeTable)
+                {
+                    ValidateNodeValue(root);
+                    return;
+                }
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidDataException("Invalid string or property name in .datpatch.json.", ex);
+        }
+    }
+
+    private static void ValidateNodeValue(JsonElement value, bool setIndex = false)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var indices = setIndex ? new HashSet<int>() : null;
+            foreach (JsonProperty property in value.EnumerateObject())
+            {
+                string name = property.Name;
+                if (!names.Add(name) || (setIndex &&
+                    int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) && !indices!.Add(index)))
+                {
+                    throw new InvalidDataException("Duplicate property in node patch.");
+                }
+
+                if (name.Equals("arrayOps", StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.Object)
+                {
+                    // The deserializer drops unknown members, so a misspelled operation would be a silent no-op.
+                    foreach (JsonProperty column in property.Value.EnumerateObject())
+                    {
+                        if (column.Value.ValueKind == JsonValueKind.Object && column.Value.EnumerateObject().Any(op =>
+                                !op.Name.Equals("appendItems", StringComparison.OrdinalIgnoreCase) &&
+                                !op.Name.Equals("removeItems", StringComparison.OrdinalIgnoreCase) &&
+                                !op.Name.Equals("setIndex", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            throw new InvalidDataException("Unknown array operation in node patch arrayOps. Use appendItems, removeItems or setIndex.");
+                        }
+                    }
+                }
+
+                ValidateNodeValue(property.Value, name.Equals("setIndex", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            var indices = setIndex ? new HashSet<int>() : null;
+            foreach (JsonElement item in value.EnumerateArray())
+            {
+                if (setIndex && item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("index", out var indexValue) && indexValue.ValueKind == JsonValueKind.Number &&
+                    indexValue.TryGetInt32(out int index) && !indices!.Add(index))
+                {
+                    throw new InvalidDataException($"Duplicate setIndex entry {index} in node patch.");
+                }
+
+                ValidateNodeValue(item);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.String)
+        {
+            _ = value.GetString();
+        }
     }
 
     public static DatPatchDocument LoadFromFile(string path)
@@ -71,9 +182,59 @@ public sealed record DatPatchDocument
         return Parse(File.ReadAllText(path));
     }
 
+    /// <summary>Reads an author-supplied standalone merge input with bounded, strict decoding.</summary>
+    public static DatPatchDocument LoadStandaloneMergeInput(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        using FileStream file = File.OpenRead(path);
+        long length = file.Length;
+        if (length > MaxPatchSize)
+        {
+            throw new InvalidDataException(".datpatch.json exceeds the 16 MiB input limit.");
+        }
+
+        var bytes = new byte[(int)length];
+        file.ReadExactly(bytes);
+        if (file.ReadByte() >= 0)
+        {
+            throw new IOException(".datpatch.json changed length while being read.");
+        }
+
+        ReadOnlySpan<byte> content = bytes;
+        Encoding encoding = StrictPatchEncodings[^1];
+        foreach (Encoding candidate in StrictPatchEncodings)
+        {
+            if (content.StartsWith(candidate.Preamble))
+            {
+                encoding = candidate;
+                content = content[candidate.Preamble.Length..];
+                break;
+            }
+        }
+
+        try
+        {
+            return Parse(encoding.GetString(content));
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new InvalidDataException(".datpatch.json contains malformed text encoding.", ex);
+        }
+    }
+
+    private const int MaxPatchSize = 16 * 1024 * 1024;
+    private static readonly Encoding[] StrictPatchEncodings =
+    [
+        new UTF32Encoding(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true),
+        new UTF32Encoding(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true),
+        new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true),
+        new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true),
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true),
+    ];
+
     public string ToJson() => JsonSerializer.Serialize(this, WriteOptions);
 
-    private static void ValidateStructure(DatPatchDocument doc)
+    internal static void ValidateStructure(DatPatchDocument doc)
     {
         if (doc.SchemaVersion != CurrentSchemaVersion)
         {
@@ -85,6 +246,47 @@ public sealed record DatPatchDocument
         {
             throw new InvalidDataException(".datpatch.json must declare a non-empty 'modId'.");
         }
+
+        if (doc.Tables is null || doc.Depends is null || doc.AllocateDeadStat is null ||
+            doc.StatDescriptions is null || doc.VoiceLines is null)
+        {
+            throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
+        }
+
+        if (doc.Depends.Any(entry => entry is null) ||
+            doc.AllocateDeadStat.Any(entry => entry?.Fields is null ||
+                (entry.Description is not null && !ValidStatDescription(entry.Description))) ||
+            doc.StatDescriptions.Any(entry => entry is not { Stats: not null, Description: not null } ||
+                entry.Stats.Any(stat => stat is null) || !ValidStatDescription(entry.Description)))
+        {
+            throw new InvalidDataException(".datpatch.json depends, allocateDeadStat and statDescriptions cannot contain null entries or stat collections.");
+        }
+
+        foreach (var (table, patch) in doc.Tables)
+        {
+            if (patch is not null &&
+                (patch.Append is null || patch.Modify is null ||
+                 patch.Append.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table)) ||
+                 patch.Modify.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table))))
+            {
+                throw new InvalidDataException($"Table '{table}' cannot contain null rows or null append, modify, fields, or arrayOps collections.");
+            }
+
+            if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(table.Trim()))
+            {
+                throw new InvalidDataException($"Table '{table}' is read-only and cannot be modified.");
+            }
+        }
+
+        static bool ValidArrayOps(IReadOnlyDictionary<string, DatArrayOperation>? arrayOps, string table) =>
+            arrayOps is not null && (!Dat64SchemaRegistry.IsOfflineOnlyTable(table) ||
+                arrayOps.Values.All(op => op is { AppendItems: not null, RemoveItems: not null, SetIndex: not null }));
+
+        static bool ValidStatDescription(DeadStatDescriptionSpec description) =>
+            description is { AdditionalStats: not null, Handlers: not null, Variants: not null } &&
+            description.AdditionalStats.All(stat => stat is not null) &&
+            // A null condition or handler keeps its earlier meaning: default condition, handler skipped.
+            description.Variants.All(variant => variant is { Text: not null, Handlers: not null });
     }
 }
 
@@ -181,6 +383,9 @@ public sealed record DatArrayOperation
     /// (recognizing <c>appendItems</c>, <c>removeItems</c>, and <c>setIndex</c>).
     /// </summary>
     public static bool TryParseFromJsonObject(JsonElement obj, out DatArrayOperation? operation, out string? error)
+        => TryParseFromJsonObject(obj, out operation, out error, strict: false);
+
+    internal static bool TryParseFromJsonObject(JsonElement obj, out DatArrayOperation? operation, out string? error, bool strict)
     {
         operation = null;
         error = null;
@@ -193,9 +398,16 @@ public sealed record DatArrayOperation
         var remove = new List<JsonElement>();
         var setIdx = new Dictionary<int, JsonElement>();
         bool sawAnyOpProp = false;
+        var properties = strict ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
 
         foreach (JsonProperty prop in obj.EnumerateObject())
         {
+            if (properties is not null && !properties.Add(prop.Name))
+            {
+                error = "Duplicate array operation property.";
+                return true;
+            }
+
             if (prop.Name.Equals("appendItems", StringComparison.OrdinalIgnoreCase))
             {
                 sawAnyOpProp = true;
@@ -237,7 +449,11 @@ public sealed record DatArrayOperation
                             return true;
                         }
 
-                        setIdx[idx] = idxProp.Value.Clone();
+                        if (!AddIndex(idx, idxProp.Value))
+                        {
+                            error = $"Duplicate setIndex entry {idx}.";
+                            return true;
+                        }
                     }
                 }
                 else if (prop.Value.ValueKind == JsonValueKind.Array)
@@ -252,7 +468,11 @@ public sealed record DatArrayOperation
                             return true;
                         }
 
-                        setIdx[idx] = valEl.Clone();
+                        if (!AddIndex(idx, valEl))
+                        {
+                            error = $"Duplicate setIndex entry {idx}.";
+                            return true;
+                        }
                     }
                 }
                 else
@@ -281,6 +501,17 @@ public sealed record DatArrayOperation
             SetIndex = setIdx,
         };
         return true;
+
+        bool AddIndex(int index, JsonElement value)
+        {
+            if (strict)
+            {
+                return setIdx.TryAdd(index, value.Clone());
+            }
+
+            setIdx[index] = value.Clone();
+            return true;
+        }
     }
 }
 

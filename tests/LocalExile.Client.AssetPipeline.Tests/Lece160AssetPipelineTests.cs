@@ -144,6 +144,7 @@ public sealed class Lece160AssetPipelineTests
           ],
           "statDescriptions": [
             {
+              "outputPath": "Metadata/StatDescriptions/league/lookup-demo.txt",
               "stats": [
                 "$ref:Stats:frost_min",
                 "$ref:Stats:frost_max"
@@ -214,7 +215,7 @@ public sealed class Lece160AssetPipelineTests
             mergedBit.ReadUInt64(1, tagsColOff + 8)); // zero variable-section aliasing!
 
         // Verify multi-stat StatDescriptions overlay generated with UTF-16LE BOM + CRLF and "\t2 <s1> <s2>"!
-        Assert.True(result.GeneratedOverlays.TryGetValue("Metadata/StatDescriptions/lookup-demo_custom_stats.txt", out byte[]? descBytes));
+        Assert.True(result.GeneratedOverlays.TryGetValue("Metadata/StatDescriptions/league/lookup-demo.txt", out byte[]? descBytes));
         Assert.True(descBytes!.Length >= 2 && descBytes[0] == 0xFF && descBytes[1] == 0xFE);
         string descText = Encoding.Unicode.GetString(descBytes[2..]);
         Assert.Contains("\r\n", descText, StringComparison.Ordinal);

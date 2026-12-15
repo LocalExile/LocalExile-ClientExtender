@@ -286,6 +286,8 @@ public sealed class DualModManifestAndSemVerTests
         ];
 
         Assert.Equal(37, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.DoesNotContain("PassiveSkills", DualModPackageValidator.AppendableRegistryTables);
+        Assert.DoesNotContain("PassiveJewelSlots", DualModPackageValidator.AppendableRegistryTables);
         foreach (string table in expected)
         {
             Assert.Contains(table, DualModPackageValidator.AppendableRegistryTables, StringComparer.OrdinalIgnoreCase);

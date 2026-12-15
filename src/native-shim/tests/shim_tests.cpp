@@ -1148,6 +1148,11 @@ int test_disk_overlays_audio_and_wire_encoders() {
     CHECK(resolved[0] == 0xFFu && resolved[1] == 0xFEu && resolved[2] == 'v' && resolved[3] == 0x00u);
     CHECK(nm_free_file_overlay_buffer(resolved) == NM_OK);
 
+    std::ofstream(tmp_root / ".offline-node-dat") << "Standalone node DAT output.\n";
+    uint64_t marked_tok = 0;
+    CHECK(nm_register_file_overlay_dir(tmp_root.string().c_str(), &marked_tok) == NM_OK);
+    CHECK(nm_has_file_overlay("Data/Pet.datc64", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
+    CHECK(nm_unregister_file_overlay_dir(marked_tok) == NM_OK);
     CHECK(nm_unregister_file_overlay_dir(dir_tok) == NM_OK);
     CHECK(nm_has_file_overlay("Data/Pet.datc64", &sz) == NM_ERR_SYMBOL_NOT_FOUND);
     fs::remove_all(tmp_root, ec);

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Offline node data:** The standalone DAT merger can append 10 more tables for passive skills, masteries, tattoos, timeless and cluster passives, map device recipes and act map pins. Waypoint rejects node table patches before installation. Graph layout and server gameplay still require separate changes.
+
+### Changed
+- **Waypoint packages:** A package that ships a raw `.datc64` for one of the 21 offline node tables (for example `Data/PassiveSkills.datc64`, also under `Data/<Language>/`) is now refused with `DAT033`; a copy that is already installed keeps loading. Payload files that resolve to the same path are refused with `PAY009`, and zips whose entry paths differ only by case are refused.
+- **Installed DAT patches:** An installed `.datpatch.json` that cannot be read is no longer skipped. Installing another mod reports `DAT034`, uninstalling another mod fails, and `RebuildMergedCache` throws `InvalidDataException`, until that mod is uninstalled or its patch is repaired.
+- **Standalone merge:** `nativemods merge` and `merge-dat-patches` refuse a patch file over 16 MiB or with invalid UTF-8, for every table. A stat description `outputPath` named `.offline-node-dat` is refused.
+
 ## [1.7.2] - 2026-12-14
 
 ### Fixed
