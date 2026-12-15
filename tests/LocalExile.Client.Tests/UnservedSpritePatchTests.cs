@@ -41,7 +41,8 @@ public sealed class UnservedSpritePatchTests
             (string source, string message) = Assert.Single(warnings, w => w.Source == "moda");
             Assert.StartsWith("2 of the 4 sprite(s) in mod.json nativeClient.spritePatches", message, StringComparison.Ordinal);
             Assert.Contains("('Mod/A2', 'Mod/A3')", message, StringComparison.Ordinal);
-            Assert.Contains("re-install the mod with Waypoint, then restart the game.", message, StringComparison.Ordinal);
+            Assert.Contains("nativemods rebuild-cache", message, StringComparison.Ordinal);
+            Assert.Contains("rebuild the merged cache and restart the game.", message, StringComparison.Ordinal);
             Assert.Contains(warnings, w => w.Source == "mode" && w.Message.Contains("('Mod/E1', 'Mod/E2', 'Mod/E3', 'Mod/E4', 'Mod/E5' and 2 more)", StringComparison.Ordinal));
             Assert.Contains(warnings, w => w.Source == "modh" && w.Message.StartsWith("3 of the 3 sprite(s)", StringComparison.Ordinal));
             Assert.DoesNotContain(warnings, w => w.Source is "modb" or "modf");

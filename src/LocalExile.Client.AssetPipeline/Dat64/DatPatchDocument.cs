@@ -1,3 +1,4 @@
+using LocalExile.Client.AssetPipeline.Skills;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -57,6 +58,13 @@ public sealed record DatPatchDocument
     /// New NPC voice lines, expanded at merge time into <c>NPCTextAudio</c> append entries (see <see cref="VoiceLineSpec"/>).
     /// </summary>
     public IReadOnlyList<VoiceLineSpec> VoiceLines { get; init; } = [];
+
+    public IReadOnlyList<SkillGemSpec> SkillGems { get; init; } = [];
+    public IReadOnlyList<SupportGemSpec> SupportGems { get; init; } = [];
+    public IReadOnlyList<ActiveSkillSpec> ActiveSkills { get; init; } = [];
+    public IReadOnlyList<CustomBuffSpec> CustomBuffs { get; init; } = [];
+    public IReadOnlyList<CustomProjectileSpec> CustomProjectiles { get; init; } = [];
+    public IReadOnlyList<SkillStatFilterSpec> StatFilterOverrides { get; init; } = [];
 
     public static DatPatchDocument Parse(string json)
     {
@@ -253,6 +261,14 @@ public sealed record DatPatchDocument
             throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
         }
 
+        if (doc.SkillGems is null || doc.SupportGems is null || doc.ActiveSkills is null || doc.CustomBuffs is null ||
+            doc.CustomProjectiles is null || doc.StatFilterOverrides is null ||
+            doc.StatFilterOverrides.Any(s => s is not { Descriptions: not null, Filters: not null } ||
+                s.Filters.Any(token => token is null) || s.Descriptions.Any(b => b is not { Stats: not null, Description: not null } || b.Stats.Any(stat => stat is null) || !ValidStatDescription(b.Description))))
+        {
+            throw new InvalidDataException("Invalid or null skill collections or stat filter overrides.");
+        }
+
         if (doc.Depends.Any(entry => entry is null) ||
             doc.AllocateDeadStat.Any(entry => entry?.Fields is null ||
                 (entry.Description is not null && !ValidStatDescription(entry.Description))) ||
@@ -272,7 +288,7 @@ public sealed record DatPatchDocument
                 throw new InvalidDataException($"Table '{table}' cannot contain null rows or null append, modify, fields, or arrayOps collections.");
             }
 
-            if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(table.Trim()))
+            if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.IsLookupOnly(table.Trim()))
             {
                 throw new InvalidDataException($"Table '{table}' is read-only and cannot be modified.");
             }
@@ -283,8 +299,9 @@ public sealed record DatPatchDocument
                 arrayOps.Values.All(op => op is { AppendItems: not null, RemoveItems: not null, SetIndex: not null }));
 
         static bool ValidStatDescription(DeadStatDescriptionSpec description) =>
-            description is { AdditionalStats: not null, Handlers: not null, Variants: not null } &&
+            description is { AdditionalStats: not null, Handlers: not null, Variants: not null, Languages: not null } &&
             description.AdditionalStats.All(stat => stat is not null) &&
+            description.Languages.Values.All(v => v is not null && v.All(line => line is { Text: not null, Handlers: not null })) &&
             // A null condition or handler keeps its earlier meaning: default condition, handler skipped.
             description.Variants.All(variant => variant is { Text: not null, Handlers: not null });
     }
@@ -342,6 +359,9 @@ public sealed record DatAppendEntry
 /// </summary>
 public sealed record DatModifyEntry
 {
+    // Generated projectile edits must place the name at the same index as ProjectilesArtVariations.Variant.
+    internal int? ProjectileVariantIndex { get; init; }
+
     /// <summary>Zero-based stock row index to modify (mutually exclusive with <see cref="Id"/>).</summary>
     public int? RowIndex { get; init; }
 
@@ -579,6 +599,9 @@ public sealed record DeadStatDescriptionSpec
     /// paired with this stat to emit a multi-stat block (<c>\t2 &lt;stat1&gt; &lt;stat2&gt;</c>).
     /// </summary>
     public IReadOnlyList<string> AdditionalStats { get; init; } = [];
+
+    public IReadOnlyDictionary<string, IReadOnlyList<DeadStatDescriptionVariant>> Languages { get; init; } =
+        new Dictionary<string, IReadOnlyList<DeadStatDescriptionVariant>>();
 }
 
 /// <summary>
@@ -594,6 +617,8 @@ public sealed record MultiStatDescriptionSpec
     public IReadOnlyList<string> Stats { get; init; } = [];
 
     /// <summary>Display template or conditional variants for this stat group.</summary>
+    public string? Identifier { get; init; }
+
     public required DeadStatDescriptionSpec Description { get; init; }
 
     /// <summary>Optional virtual path for the generated overlay; defaults to <c>Metadata/StatDescriptions/&lt;modId&gt;_custom_stats.txt</c>.</summary>

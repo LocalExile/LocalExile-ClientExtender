@@ -60,6 +60,8 @@ REQUIRED_FILES=(
     "coreclr.dll"
     "LocalExile.Client.Host.dll"
     "LocalExile.Client.Host.runtimeconfig.json"
+    "LocalExile.Client.Waypoint.dll"
+    "LocalExile.Client.AssetPipeline.dll"
     "addresses/3.29.3d.json"
     "addresses/3.29.3c.json"
     "addresses/3.29.3c-328126.json"

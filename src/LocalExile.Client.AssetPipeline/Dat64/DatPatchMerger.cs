@@ -14,6 +14,8 @@ public interface IDat64Source
 {
     bool TryReadTable(string tableName, out byte[] bytes);
 
+    byte[]? ReadStockAsset(string virtualPath) => null;
+
     /// <summary>Localized virtual paths and their stock bytes. Legacy sources expose logical tables only.</summary>
     IEnumerable<KeyValuePair<string, byte[]>> ReadLocalizedSiblings(string tableName) => [];
 }
@@ -30,6 +32,8 @@ public sealed class InMemoryDat64Source : IDat64Source
         ArgumentNullException.ThrowIfNull(tables);
         _tables = new Dictionary<string, byte[]>(tables, StringComparer.OrdinalIgnoreCase);
     }
+
+    public byte[]? ReadStockAsset(string virtualPath) => _tables.GetValueOrDefault(virtualPath);
 
     public IEnumerable<KeyValuePair<string, byte[]>> ReadLocalizedSiblings(string tableName) =>
         _tables.Where(pair => DatPatchMerger.IsLocalizedSibling(pair.Key, tableName));
@@ -162,6 +166,25 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
                 }
             }
         }
+    }
+
+    public byte[]? ReadStockAsset(string virtualPath)
+    {
+        string path = Text.TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(virtualPath);
+        string root = Path.GetFileName(Path.TrimEndingDirectorySeparator(_rootDir)).Equals("Data", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetFullPath(Path.Combine(_rootDir, "..")) : _rootDir;
+        string[] parts = path.Split('/');
+        string? dir = root;
+        foreach (string part in parts[..^1])
+        {
+            dir = FindLooseEntry(dir, part, directories: true);
+            if (dir is null) break;
+        }
+        if (dir is not null && FindLooseEntry(dir, parts[^1]) is { } file) return File.ReadAllBytes(file);
+        string ggpk = File.Exists(root) ? root : Path.Combine(root, "Content.ggpk");
+        if (File.Exists(ggpk)) _archive ??= GgpkReader.Open(ggpk);
+        else if (File.Exists(Path.Combine(root, "Bundles2", "_.index.bin"))) _archive ??= Bundles2Reader.Open(root);
+        return _archive is not null && _archive.TryReadFile(path, out var bytes) ? bytes : null;
     }
 
     private static string? FindLooseEntry(string directory, string name, bool directories = false)
@@ -405,8 +428,9 @@ public static partial class DatPatchMerger
         }
 
         // 1. Deterministic topological sort by Declared Depends + OrdinalIgnoreCase ModId tie-breaker,
-        //    then expand declarative voiceLines into NPCTextAudio appends.
-        List<DatPatchDocument> orderedMods = [.. SortModsDeterministically(patches).Select(p => VoiceLineExpander.Expand(p, source, registry))];
+        //    then lower skill and voice declarations before reserving cross-table references.
+        List<DatPatchDocument> orderedMods = [.. SortModsDeterministically(patches)
+            .Select(Skills.SkillPatchExpander.Expand).Select(p => VoiceLineExpander.Expand(p, source, registry))];
 
         // 2. Policy & schema pre-validation across all mods before touching any bytes.
         var touchedTableNames = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -810,9 +834,13 @@ public static partial class DatPatchMerger
                         }
                     }
 
+                    if (modEntry.ProjectileVariantIndex is int index)
+                        AlignProjectileVariant(state, rowBytes, index, mod.ModId);
+                    fieldOffsets.UnionWith(opOffsets);
+                    ApplySkillRules(state, rowBytes, fieldOffsets, lookupContext, mod.ModId, ctx, append: false);
                     state.Patcher.UpdateRow(targetRow, rowBytes);
                     state.ModifiedRows.Add(targetRow);
-                    var columns = schema.Columns.Where(c => fieldOffsets.Contains(c.Offset) || opOffsets.Contains(c.Offset))
+                    var columns = schema.Columns.Where(c => fieldOffsets.Contains(c.Offset))
                         .Select(c => c.Name).ToArray();
                     state.Edits.Add(new(mod.ModId, targetRow, modEntry.Id, columns));
                     if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
@@ -823,7 +851,6 @@ public static partial class DatPatchMerger
                         }
 
                         modified.UnionWith(fieldOffsets);
-                        modified.UnionWith(opOffsets);
                     }
                 }
             }
@@ -908,6 +935,7 @@ public static partial class DatPatchMerger
                 CheckNodeColumnOverlap(state.Schema.Name, explicitlyWrittenOffsets, arrayOpOffsets, mod.ModId, ctx);
             }
             explicitlyWrittenOffsets.UnionWith(arrayOpOffsets);
+            ApplySkillRules(state, rowBytes, explicitlyWrittenOffsets, lookupContext, mod.ModId, ctx, append: true);
             ValidateMapConnection(state, rowBytes, explicitlyWrittenOffsets, stockTemplateRow, mod.ModId, ctx, lookupContext);
 
             if (state.PassiveGraphIdColumn is { } graphId)
@@ -1133,6 +1161,16 @@ public static partial class DatPatchMerger
             byte[] overlayBytes = BuildMultiStatDescriptionsOverlayBytes(blocks);
             generatedOverlays[virtualPath] = overlayBytes;
         }
+        if (orderedMods.Any(m => m.StatFilterOverrides.Count > 0))
+        {
+            var stock = source.ReadStockAsset(Text.StatDescriptionsMerger.FilterPath)
+                ?? throw new FileNotFoundException($"Missing stock {Text.StatDescriptionsMerger.FilterPath}. Refusing to replace it with a partial filter.");
+            foreach (var (path, data) in Text.StatDescriptionsMerger.Merge(stock, orderedMods,
+                (mod, stat) => ResolveStatDescriptionStatId(stat, mod, "statFilterOverrides", reservedSymbols)))
+            {
+                if (!generatedOverlays.TryAdd(path, data)) throw new InvalidOperationException($"Duplicate stat overlay '{path}'.");
+            }
+        }
         if (options?.AdditionalOverlays is { } extra)
         {
             foreach (var (path, bytes) in extra)
@@ -1247,24 +1285,8 @@ public static partial class DatPatchMerger
             }
 
             sb.Append("\r\n");
-            sb.Append('\t').Append(variants.Count.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
-
-            string defaultCond = BuildDefaultCondition(statIds.Count);
-            foreach (DeadStatDescriptionVariant variant in variants)
-            {
-                string cond = string.IsNullOrWhiteSpace(variant.Condition) ? defaultCond : variant.Condition.Trim();
-                string escapedText = variant.Text.Replace("\"", "\\\"", StringComparison.Ordinal);
-                sb.Append("\t\t").Append(cond).Append(" \"").Append(escapedText).Append('"');
-                foreach (string handler in variant.Handlers)
-                {
-                    if (!string.IsNullOrWhiteSpace(handler))
-                    {
-                        sb.Append(' ').Append(handler.Trim());
-                    }
-                }
-
-                sb.Append("\r\n");
-            }
+            Text.StatDescriptionsMerger.AppendVariants(sb, variants, statIds.Count);
+            Text.StatDescriptionsMerger.AppendLanguages(sb, spec, statIds.Count);
         }
 
         byte[] payload = Encoding.Unicode.GetBytes(sb.ToString());
@@ -3291,7 +3313,7 @@ public static partial class DatPatchMerger
         }
     }
 
-    private static IReadOnlyList<DeadStatDescriptionVariant> ResolveDescriptionVariants(DeadStatDescriptionSpec spec, int statCount)
+    internal static IReadOnlyList<DeadStatDescriptionVariant> ResolveDescriptionVariants(DeadStatDescriptionSpec spec, int statCount)
     {
         if (spec.Variants.Count > 0)
         {

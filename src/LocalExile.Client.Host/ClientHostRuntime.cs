@@ -50,6 +50,9 @@ public sealed record ClientHostOptions
     /// <summary>Whether to automatically mount <c>.merged-cache/</c> at <c>t=0</c> during runtime construction (default <c>true</c>).</summary>
     public bool AutoMountMergedCache { get; init; } = true;
 
+    /// <summary>Whether to automatically rebuild a stale <c>.merged-cache/</c> when stock client archives are present (default <c>true</c>).</summary>
+    public bool AutoRebuildMergedCache { get; init; } = true;
+
     /// <summary>Optional structured log sink <c>(level, source, message)</c>.</summary>
     public Action<string, string, string>? LogSink { get; init; }
 
@@ -361,9 +364,39 @@ public sealed class ClientHostRuntime : IDisposable
         Services = new ServiceRegistry();
         Events = new ModEventBus();
 
-        // Mount the managed merged cache before loading mods. Earlier game reads may have used stock tables.
+        // Ensure .merged-cache/ reflects installed mods when stock archives are present, then mount before loading mods.
         if (_options.AutoMountMergedCache)
         {
+            if (_options.AutoRebuildMergedCache &&
+                !string.IsNullOrWhiteSpace(_options.ModsRootDirectory) &&
+                Directory.Exists(_options.ModsRootDirectory))
+            {
+                string? clientDir = Directory.GetParent(Path.GetFullPath(_options.ModsRootDirectory))?.FullName;
+                if (!string.IsNullOrWhiteSpace(clientDir) &&
+                    (File.Exists(Path.Combine(clientDir, "Content.ggpk")) ||
+                     File.Exists(Path.Combine(clientDir, "Bundles2", "_.index.bin"))))
+                {
+                    try
+                    {
+                        var rebuilt = LocalExile.Client.Waypoint.LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, _options.ModsRootDirectory);
+                        if (rebuilt is { Ok: true, Rebuilt: true })
+                        {
+                            Log("INFO", "content",
+                                $"LECE rebuilt .merged-cache/ automatically ({rebuilt.MergedTables.Count} table(s), {rebuilt.GeneratedOverlays.Count} overlay(s), digest={rebuilt.ContentRowMapDigest ?? "none"}). " +
+                                "Restart the game once if newly merged .datc64 tables were added after t=0.");
+                        }
+                        else if (rebuilt is { Ok: false, Error: not null })
+                        {
+                            Log("WARN", "content", $"LECE automatic .merged-cache/ rebuild skipped: {rebuilt.Error}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("WARN", "content", $"LECE automatic .merged-cache/ check failed: {ex.Message}");
+                    }
+                }
+            }
+
             string? resolvedMergedCache = ResolveMergedCacheDirectory(_options);
             if (!string.IsNullOrWhiteSpace(resolvedMergedCache) && Directory.Exists(resolvedMergedCache))
             {

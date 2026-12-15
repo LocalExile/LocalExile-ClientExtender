@@ -60,6 +60,9 @@ public static class NativeModsCliApp
             return command switch
             {
                 "new" => RunNew(rest, stdout, stderr),
+                "rebuild-cache" => RunRebuildCache(rest, stdout, stderr),
+                "validate-skills" => RunValidateSkills(rest, stdout, stderr),
+                "inspect-skill-tables" => InspectSkillTables(rest, stdout),
                 "validate" => RunValidate(rest, stdout, stderr),
                 "merge" => RunMerge(rest, stdout, stderr),
                 "build" => RunBuild(rest, stdout, stderr),
@@ -84,6 +87,102 @@ public static class NativeModsCliApp
             stderr.WriteLine($"Error: {ex.Message}");
             return ExitFailure;
         }
+    }
+
+    private static int RunRebuildCache(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? rootDir = null, clientDir = null, modsDir = null, stockDir = null, serverExportDir = null;
+        List<string>? enabledMods = null;
+        bool checkOnly = false, cleanOnly = false, jsonOutput = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--root" when i + 1 < args.Length: rootDir = args[++i]; break;
+                case "--client-dir" when i + 1 < args.Length: clientDir = args[++i]; break;
+                case "--mods-dir" when i + 1 < args.Length: modsDir = args[++i]; break;
+                case "--stock" when i + 1 < args.Length: stockDir = args[++i]; break;
+                case "--server-export-dir" when i + 1 < args.Length: serverExportDir = args[++i]; break;
+                case "--enabled-mods" when i + 1 < args.Length:
+                    enabledMods = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+                    break;
+                case "--check": checkOnly = true; break;
+                case "--clean": cleanOnly = true; break;
+                case "--json": jsonOutput = true; break;
+                default:
+                    throw new CliUsageException(
+                        "Usage: nativemods rebuild-cache [--root <dir>] [--client-dir <dir>] [--mods-dir <dir>] [--stock <dir>] [--server-export-dir <dir>] [--enabled-mods a,b] [--check|--clean] [--json]");
+            }
+        }
+
+        string action = cleanOnly ? "clean-cache" : checkOnly ? "check-cache" : "rebuild-cache";
+        var response = LeceCacheBridge.Execute(new LeceCacheBridge.BridgeRequest
+        {
+            Action = action,
+            RootDirectory = rootDir,
+            ClientDirectory = clientDir,
+            ModsDirectory = modsDir,
+            StockClientDirectory = stockDir,
+            ServerExportDirectory = serverExportDir,
+            EnabledModIds = enabledMods,
+        });
+
+        if (jsonOutput)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(response, JsonOutputOptions));
+        }
+        else if (!response.Ok)
+        {
+            stderr.WriteLine($"Error: {response.Error}");
+        }
+        else
+        {
+            stdout.WriteLine($"{action}: ok={response.Ok} current={response.IsCurrent} rebuilt={response.Rebuilt} tables={response.MergedTables.Count} overlays={response.GeneratedOverlays.Count} digest={response.ContentRowMapDigest ?? "none"}");
+        }
+
+        return response.Ok && (!checkOnly || response.IsCurrent) ? ExitSuccess : ExitFailure;
+    }
+
+    private static int RunValidateSkills(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length is not (1 or 3) || (args.Length == 3 && args[1] != "--stock"))
+            throw new CliUsageException("Usage: nativemods validate-skills <patchOrModDir> [--stock <stockDir>]");
+        var files = ResolvePatchInputPaths([args[0]]);
+        if (files.Count == 0) throw new InvalidDataException("No .datpatch.json files found.");
+        using var stock = args.Length == 3 ? new DirectoryDat64Source(ResolveStockRootDirectory(args[2])) : null;
+        var result = DatPatchValidator.ValidateFiles(files, combineModFiles: true, stock: stock);
+        foreach (var d in result.Diagnostics)
+            (d.Severity == DiagnosticSeverity.Error ? stderr : stdout).WriteLine($"{d.Code} {d.FilePath} {d.Message}");
+        foreach (var conflict in result.Conflicts) stderr.WriteLine(conflict.Message);
+        if (!result.IsValid) return ExitFailure;
+        if (stock is not null)
+        {
+            DatPatchMerger.Merge(stock, result.ParsedDocuments, options: new() { SynchronizeLocalizedSiblings = false });
+        }
+        stdout.WriteLine($"Validated {files.Count} skill patch file(s).");
+        return ExitSuccess;
+    }
+
+    private static int InspectSkillTables(string[] args, TextWriter stdout)
+    {
+        if (args.Length != 0) throw new CliUsageException("Usage: nativemods inspect-skill-tables");
+        var registry = Dat64SchemaRegistry.LoadDefault329();
+        foreach (var name in Dat64SchemaRegistry.SkillTables.Concat(["BaseItemTypes", "BuffDefinitions", "BuffVisuals",
+                     "Projectiles", "MtxTypes", "MtxTypeGameSpecific", "ItemisedVisualEffect", "ActionTypes",
+                     "GemTags", "CostTypes", "ActiveSkillType"]).Order(StringComparer.Ordinal))
+        {
+            var table = registry.GetRequiredTable(name);
+            var policy = table.Policy;
+            string access = Dat64SchemaRegistry.CanAppend(table) ? "append" : "reference-only";
+            var details = new List<string> { $"{name} {access}", $"stride={table.RowStride}", $"rows={policy.MaxTotalRows}",
+                policy.RowIndexWidth.ToString(), $"HASH32={policy.Hash32}", $"HASH16={policy.Hash16}" };
+            if (policy.CompositeUniqueColumns.Count > 0) details.Add($"key=({string.Join(", ", policy.CompositeUniqueColumns)})");
+            if (policy.EnumColumn is not null) details.Add($"{policy.EnumColumn} {policy.EnumBounds}");
+            details.AddRange(policy.ArrayMaxLengths.Select(p => $"{p.Key}<={p.Value}"));
+            if (name == "SkillArtVariations") details.Add("__col7=Hash16ActionFold(Variants)");
+            stdout.WriteLine(string.Join(' ', details));
+        }
+        return ExitSuccess;
     }
 
     private static int RunNew(string[] args, TextWriter stdout, TextWriter stderr)
@@ -1162,6 +1261,8 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods new dual <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new content <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new overlay <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
+        writer.WriteLine("  nativemods validate-skills <patchOrModDir> [--stock <stockDir>]");
+        writer.WriteLine("  nativemods inspect-skill-tables");
         writer.WriteLine("  nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
         writer.WriteLine("  nativemods build [modDir] [--configuration <Release|Debug>] [--output <dir>] [--skip-validate] [--json]");

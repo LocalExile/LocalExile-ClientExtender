@@ -944,7 +944,7 @@ public sealed class ClientModLoader : IDisposable
                 "WARN",
                 modId,
                 $"{missing.Count} of the {declared.Count} sprite(s) in mod.json nativeClient.spritePatches are not in any sprite list the game reads at startup ({shown}), so they show blank. "
-                + "Only Waypoint merges spritePatches (into Mods/.merged-cache when it installs the mod): install or re-install the mod with Waypoint, then restart the game.");
+                + "LECE merges spritePatches into Client/Mods/.merged-cache via `nativemods rebuild-cache` (or automatically at host startup): rebuild the merged cache and restart the game.");
         }
         catch (Exception ex)
         {

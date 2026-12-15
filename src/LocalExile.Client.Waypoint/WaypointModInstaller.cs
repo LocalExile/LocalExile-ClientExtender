@@ -24,6 +24,15 @@ public sealed record InstallOptions
     /// <summary>Whether to also deploy loose UTF-16LE BOM CRLF text overlays under <c>Client/Mods/&lt;id&gt;/files/</c>.</summary>
     public bool DeployLooseOverlays { get; init; } = true;
 
+    /// <summary>Disable when the launcher deploys the server half separately.</summary>
+    public bool DeployServerFiles { get; init; } = true;
+
+    /// <summary>Disable when the launcher manages the server's mod-state.txt.</summary>
+    public bool UpdateModState { get; init; } = true;
+
+    // A staged launcher install has a copy of the ledger but reads existing patches from the active checkout.
+    internal string? InstalledPatchRoot { get; init; }
+
     /// <summary>When false, cross-mod conflicts abort installation rather than warning.</summary>
     public bool AllowConflicts { get; init; }
 
@@ -307,7 +316,7 @@ public sealed class WaypointModInstaller
 
             try
             {
-                if (TryLoadInstalledModDatPatch(localExileRoot, installed) is { } installedPatch)
+                if (TryLoadInstalledModDatPatch(options.InstalledPatchRoot ?? localExileRoot, installed) is { } installedPatch)
                 {
                     allDatPatches.Add(installedPatch);
                 }
@@ -465,67 +474,70 @@ public sealed class WaypointModInstaller
         if (clientTarget is not null)
             EnsureWithinDirectory(clientTarget, clientRoot);
 
-        // Preserve existing user settings.json (and any settings.user.json override file) during an upgrade.
-        // Never allow an upgraded package's default settings.json to overwrite customized user values!
-        string? preservedSettings = null;
-        string? preservedUserOverrides = null;
-        string existingSettingsPath = Path.Combine(serverTarget, "settings.json");
-        string existingUserOverridesPath = Path.Combine(serverTarget, "settings.user.json");
-        if (audit.IsUpgrade)
-        {
-            if (File.Exists(existingSettingsPath))
-                preservedSettings = File.ReadAllText(existingSettingsPath);
-            if (File.Exists(existingUserOverridesPath))
-                preservedUserOverrides = File.ReadAllText(existingUserOverridesPath);
-        }
-
-        Directory.CreateDirectory(serverRoot);
         var deployedFiles = new List<DeployedFileRecord>();
-
-        // 1. Deploy server half cleanly into Mods/Binaries/<id>/
-        string serverStaging = Path.Combine(serverRoot, $".staging-{manifest.Id}-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(serverStaging);
-        try
+        if (options.DeployServerFiles)
         {
-            DeployServerFiles(packageDir, manifest, serverStaging);
-
-            string stagedSettingsPath = Path.Combine(serverStaging, "settings.json");
-            var utf8NoBom = new UTF8Encoding(false);
-            if (File.Exists(stagedSettingsPath))
+            // Preserve existing user settings.json (and any settings.user.json override file) during an upgrade.
+            // Never allow an upgraded package's default settings.json to overwrite customized user values!
+            string? preservedSettings = null;
+            string? preservedUserOverrides = null;
+            string existingSettingsPath = Path.Combine(serverTarget, "settings.json");
+            string existingUserOverridesPath = Path.Combine(serverTarget, "settings.user.json");
+            if (audit.IsUpgrade)
             {
-                string incomingDefaults = File.ReadAllText(stagedSettingsPath);
-                // Persist pristine package defaults separately so tools can inspect/reset defaults without clobbering user settings.
-                File.WriteAllText(Path.Combine(serverStaging, "settings.defaults.json"), incomingDefaults, utf8NoBom);
+                if (File.Exists(existingSettingsPath))
+                    preservedSettings = File.ReadAllText(existingSettingsPath);
+                if (File.Exists(existingUserOverridesPath))
+                    preservedUserOverrides = File.ReadAllText(existingUserOverridesPath);
+            }
 
-                if (preservedSettings is not null)
+            Directory.CreateDirectory(serverRoot);
+
+            // 1. Deploy server half cleanly into Mods/Binaries/<id>/
+            string serverStaging = Path.Combine(serverRoot, $".staging-{manifest.Id}-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(serverStaging);
+            try
+            {
+                DeployServerFiles(packageDir, manifest, serverStaging);
+
+                string stagedSettingsPath = Path.Combine(serverStaging, "settings.json");
+                var utf8NoBom = new UTF8Encoding(false);
+                if (File.Exists(stagedSettingsPath))
                 {
-                    string mergedSettings = MergeUserSettingsOnUpgrade(preservedSettings, incomingDefaults);
-                    File.WriteAllText(stagedSettingsPath, mergedSettings, utf8NoBom);
+                    string incomingDefaults = File.ReadAllText(stagedSettingsPath);
+                    // Persist pristine package defaults separately so tools can inspect/reset defaults without clobbering user settings.
+                    File.WriteAllText(Path.Combine(serverStaging, "settings.defaults.json"), incomingDefaults, utf8NoBom);
+
+                    if (preservedSettings is not null)
+                    {
+                        string mergedSettings = MergeUserSettingsOnUpgrade(preservedSettings, incomingDefaults);
+                        File.WriteAllText(stagedSettingsPath, mergedSettings, utf8NoBom);
+                    }
+                }
+                else if (preservedSettings is not null)
+                {
+                    File.WriteAllText(stagedSettingsPath, preservedSettings, utf8NoBom);
+                }
+
+                if (preservedUserOverrides is not null)
+                {
+                    File.WriteAllText(Path.Combine(serverStaging, "settings.user.json"), preservedUserOverrides, utf8NoBom);
+                }
+
+                SwapDirectoryAtomically(serverStaging, serverTarget);
+
+                foreach (string file in Directory.EnumerateFiles(serverTarget, "*", SearchOption.AllDirectories)
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    string rel = DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(serverTarget, file));
+                    deployedFiles.Add(new(rel, "server", DualModPackageValidator.ComputeFileSha256(file), new FileInfo(file).Length));
                 }
             }
-            else if (preservedSettings is not null)
+            finally
             {
-                File.WriteAllText(stagedSettingsPath, preservedSettings, utf8NoBom);
+                if (Directory.Exists(serverStaging))
+                    try { Directory.Delete(serverStaging, recursive: true); } catch { }
             }
-
-            if (preservedUserOverrides is not null)
-            {
-                File.WriteAllText(Path.Combine(serverStaging, "settings.user.json"), preservedUserOverrides, utf8NoBom);
-            }
-
-            SwapDirectoryAtomically(serverStaging, serverTarget);
-
-            foreach (string file in Directory.EnumerateFiles(serverTarget, "*", SearchOption.AllDirectories)
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
-            {
-                string rel = DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(serverTarget, file));
-                deployedFiles.Add(new(rel, "server", DualModPackageValidator.ComputeFileSha256(file), new FileInfo(file).Length));
-            }
-        }
-        finally
-        {
-            if (Directory.Exists(serverStaging))
-                try { Directory.Delete(serverStaging, recursive: true); } catch { }
         }
 
         // 2. Deploy client half cleanly into Client/Mods/<id>/ (never touching stock Client/ game files)
@@ -562,8 +574,8 @@ public sealed class WaypointModInstaller
         }
 
         // 3. Update Waypoint-compatible Mods/Binaries/mod-state.txt
-        bool enableState = options.EnableOnInstall ?? manifest.Enabled;
-        WriteModStateChoice(serverRoot, manifest.Id, enableState);
+        if (options.UpdateModState)
+            WriteModStateChoice(serverRoot, manifest.Id, options.EnableOnInstall ?? manifest.Enabled);
 
         // 4. Persist deployment ledger
         var ledger = ReadLedger(localExileRoot);
@@ -1378,10 +1390,11 @@ public sealed class WaypointModInstaller
         return ConsolidateModDatPatches(manifest.Id, manifest.Depends, docs);
     }
 
-    private static DatPatchDocument? ConsolidateModDatPatches(
+    /// <summary>Combine a single mod's ordered patch files before cross-table reservation.</summary>
+    public static DatPatchDocument? ConsolidateModDatPatches(
         string modId,
         IReadOnlyList<string> manifestDepends,
-        List<DatPatchDocument> docs)
+        IReadOnlyList<DatPatchDocument> docs)
     {
         if (docs.Count == 0)
         {
@@ -1463,6 +1476,12 @@ public sealed class WaypointModInstaller
             AllocateDeadStat = mergedDeadStats,
             StatDescriptions = mergedStatDescriptions,
             VoiceLines = mergedVoiceLines,
+            SkillGems = docs.SelectMany(d => d.SkillGems).ToArray(),
+            SupportGems = docs.SelectMany(d => d.SupportGems).ToArray(),
+            ActiveSkills = docs.SelectMany(d => d.ActiveSkills).ToArray(),
+            CustomBuffs = docs.SelectMany(d => d.CustomBuffs).ToArray(),
+            CustomProjectiles = docs.SelectMany(d => d.CustomProjectiles).ToArray(),
+            StatFilterOverrides = docs.SelectMany(d => d.StatFilterOverrides).ToArray(),
         };
     }
 

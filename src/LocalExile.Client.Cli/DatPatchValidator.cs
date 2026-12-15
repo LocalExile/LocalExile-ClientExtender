@@ -1,3 +1,4 @@
+using LocalExile.Client.AssetPipeline.Skills;
 using System.Globalization;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Dat64;
@@ -40,7 +41,9 @@ public static class DatPatchValidator
     public static DatPatchValidationResult ValidateFiles(
         IReadOnlyList<string> primaryPatchFiles,
         IReadOnlyList<string>? companionPatchFiles = null,
-        Dat64SchemaRegistry? schemaRegistry = null)
+        Dat64SchemaRegistry? schemaRegistry = null,
+        bool combineModFiles = false,
+        IDat64Source? stock = null)
     {
         ArgumentNullException.ThrowIfNull(primaryPatchFiles);
 
@@ -68,6 +71,16 @@ public static class DatPatchValidator
                     parsedAll.Add((file, doc, false));
                 }
             }
+        }
+
+        if (combineModFiles)
+        {
+            var combined = parsedPrimary.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase)
+                .Select(group => (FilePath: group.First().FilePath, Doc: WaypointModInstaller.ConsolidateModDatPatches(
+                    group.Key, [], group.Select(p => p.Doc).ToArray())!)).ToList();
+            parsedPrimary = combined;
+            parsedAll.RemoveAll(p => p.IsPrimary);
+            parsedAll.InsertRange(0, combined.Select(p => (p.FilePath, p.Doc, true)));
         }
 
         // First pass: register every symbolic (Table, EntryKey) across the combined set and detect cross-mod collisions.
@@ -399,12 +412,37 @@ public static class DatPatchValidator
             }
         }
 
+        var filterOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, doc, _) in parsedAll)
+        foreach (var filter in doc.StatFilterOverrides)
+        {
+            if (!string.IsNullOrWhiteSpace(filter.SkillId) && !filterOwners.TryAdd(filter.SkillId, doc.ModId))
+                conflicts.Add(new("DPF007", "StatFilter", filter.SkillId, filterOwners[filter.SkillId], doc.ModId,
+                    $"Conflicting stat filter overrides for '{filter.SkillId}'."));
+        }
+
         // Check dependency cycles across parsed documents.
         ValidateDependencyGraph(parsedAll, diagnostics, conflicts);
 
         // Second pass: validate per-entry columns, forbidden Stats edits, and symbolic $ref targets on primary docs.
         foreach (var (filePath, doc) in parsedPrimary)
         {
+            string root = Path.GetDirectoryName(Path.GetFullPath(filePath))!;
+            for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "mod.json")))
+                {
+                    root = dir.FullName;
+                    break;
+                }
+                if (!dir.Name.Equals("client", StringComparison.OrdinalIgnoreCase)) continue;
+                root = dir.FullName;
+                break;
+            }
+            bool HasAsset(string path) => File.Exists(Path.Combine(root, path)) ||
+                File.Exists(Path.Combine(root, "client", path)) || File.Exists(Path.Combine(root, path.ToLowerInvariant()));
+            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock))
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);
         }
 
@@ -428,7 +466,7 @@ public static class DatPatchValidator
 
         try
         {
-            doc = DatPatchDocument.LoadFromFile(filePath);
+            doc = SkillPatchExpander.Expand(DatPatchDocument.LoadFromFile(filePath));
             return true;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
@@ -481,7 +519,7 @@ public static class DatPatchValidator
             }
         }
 
-        foreach (MultiStatDescriptionSpec multiSpec in doc.StatDescriptions)
+        foreach (MultiStatDescriptionSpec multiSpec in doc.StatDescriptions.Concat(doc.StatFilterOverrides.SelectMany(f => f.Descriptions)))
         {
             if (multiSpec.Stats.Count == 0)
             {
@@ -494,6 +532,14 @@ public static class DatPatchValidator
                 foreach (string statRef in multiSpec.Stats)
                 {
                     ValidateStatDescriptionReference(filePath, doc.ModId, "statDescriptions", statRef, symbolOwners, diagnostics);
+                }
+            }
+
+            if (multiSpec.Description is { AdditionalStats.Count: > 0 })
+            {
+                foreach (string extraRef in multiSpec.Description.AdditionalStats)
+                {
+                    ValidateStatDescriptionReference(filePath, doc.ModId, "statDescriptions.additionalStats", extraRef, symbolOwners, diagnostics);
                 }
             }
 

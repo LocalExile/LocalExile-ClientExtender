@@ -1,3 +1,4 @@
+using LocalExile.Client.AssetPipeline.Skills;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Dat64;
@@ -472,7 +473,7 @@ public static class DualModPackageValidator
             try
             {
                 DatPatchDocument? doc = ValidateDatPatchJsonCore(
-                    () => DatPatchDocument.LoadFromFile(fullPatchPath), manifest.Id, patchPath, diagnostics);
+                    () => DatPatchDocument.LoadFromFile(fullPatchPath), manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey);
                 if (doc is not null)
                 {
                     parsedModPatches.Add(doc);
@@ -720,11 +721,27 @@ public static class DualModPackageValidator
         int totalDeadStats = 0;
         string? firstDeadStatMod = null;
 
-        foreach (DatPatchDocument patch in patches)
+        var filterOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DatPatchDocument input in patches)
         {
-            if (patch is null)
+            if (input is null)
             {
                 continue;
+            }
+
+            DatPatchDocument patch;
+            try { patch = SkillPatchExpander.Expand(input); }
+            catch (InvalidDataException ex)
+            {
+                conflicts.Add(new("CNF013", "InvalidDatPatch", input.ModId, input.ModId, input.ModId, ex.Message));
+                continue;
+            }
+            foreach (var filter in patch.StatFilterOverrides)
+            {
+                if (string.IsNullOrWhiteSpace(filter.SkillId)) continue;
+                if (!filterOwners.TryAdd(filter.SkillId, patch.ModId))
+                    conflicts.Add(new("CNF012", "StatFilter", filter.SkillId, filterOwners[filter.SkillId], patch.ModId,
+                        $"Conflicting stat filter overrides for '{filter.SkillId}'."));
             }
 
             foreach (var (rawTableName, tablePatch) in patch.Tables)
@@ -898,12 +915,13 @@ public static class DualModPackageValidator
         string? expectedModId,
         string? filePath,
         List<ValidationDiagnostic> diagnostics,
-        Dat64SchemaRegistry? schemaRegistryOverride = null)
+        Dat64SchemaRegistry? schemaRegistryOverride = null,
+        Func<string, bool>? hasAsset = null)
     {
         DatPatchDocument doc;
         try
         {
-            doc = readPatch();
+            doc = SkillPatchExpander.Expand(readPatch());
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException)
         {
@@ -926,6 +944,9 @@ public static class DualModPackageValidator
         }
 
         Dat64SchemaRegistry schemaRegistry = schemaRegistryOverride ?? Dat64SchemaRegistry.LoadDefault329();
+        foreach (var error in SkillPatchValidator.Validate(doc, schemaRegistry, hasAsset))
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
+
         var seenEntries = new HashSet<(string Table, string Key)>(TableKeyComparer.Instance);
         var usedPreferredSlots = new HashSet<int>();
 

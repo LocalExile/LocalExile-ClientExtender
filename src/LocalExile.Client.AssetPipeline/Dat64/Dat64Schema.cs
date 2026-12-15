@@ -139,6 +139,11 @@ public sealed class Dat64TableSchema
             }
         }
 
+        if (name.Equals("BuffDefinitions", StringComparison.OrdinalIgnoreCase) && columns.Count > 7)
+        {
+            _byName.TryAdd("MergeMode", columns[7]);
+        }
+
         // Some community layouts leave the verified Variant field unnamed. Named fields take precedence.
         int variant = name.ToUpperInvariant() switch
         {
@@ -247,8 +252,53 @@ public sealed class Dat64SchemaRegistry
     {
         "PassiveJewelSlots", "PassiveSkillOverrideTypes", "AlternatePassiveAdditions", "AlternateTreeVersions",
         "PassiveTreeExpansionJewels", "PassiveTreeExpansionSpecialSkills", "PassiveTreeExpansionJewelSizes",
-        "BrequelPassiveSubTrees", "BrequelTreeSlots", "BrequelGrafts", "AtlasVoidstoneSlots",
+        "BrequelPassiveSubTrees", "BrequelTreeSlots", "BrequelGrafts", "AtlasVoidstoneSlots", "CostTypes",
     };
+
+    public static IReadOnlySet<string> SkillTables { get; } = new[]
+    {
+        "GrantedEffectsPerLevel",
+        "GrantedEffectStatSetsPerLevel",
+        "SkillGems",
+        "GemEffects",
+        "GrantedEffects",
+        "GrantedEffectStatSets",
+        "GrantedEffectQualityStats",
+        "ActiveSkills",
+        "ActiveSkillRequirements",
+        "ActiveSkillRequirementIcons",
+        "SkillGemInfo",
+        "ItemExperienceTypes",
+        "ItemExperiencePerLevel",
+        "SkillArtVariations",
+        "ProjectilesArtVariations",
+        "MiscAnimatedArtVariations",
+        "MiscEffectPacks",
+        "MiscEffectPacksArtVariations",
+        "MiscBeamsArtVariations",
+        "MiscObjectsArtVariations",
+        "MonsterVarietiesArtVariations",
+        "BuffVisualsArtVariations",
+        "BuffTemplates",
+        "BuffVisualOrbs",
+        "BuffVisualOrbArt",
+        "BuffVisualOrbTypes",
+        "BuffVisualSetEntries",
+        "SkillTrapVariations",
+        "SkillTotemVariations",
+        "SkillMineVariations",
+        "SkillMorphDisplay",
+        "SkillSurgeEffects",
+        "SkillWeaponEffects",
+        "GeometryAttack",
+        "GeometryProjectiles",
+        "GeometryChannel",
+        "GeometryTrigger",
+        "MicrotransactionPortalVariations",
+        "ClientStrings2",
+        "IndexableSkillGems",
+        "IndexableSupportGems",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The registry tables admitted for append by the bundled 3.29 schemas.
@@ -257,10 +307,8 @@ public sealed class Dat64SchemaRegistry
     /// Closed tables (<c>Stats</c> fixed 23,362 rows, <c>ItemClasses</c> 103-entry enum) and PoE 2-only tables
     /// (<c>CraftableModTypes</c>) are strictly excluded.
     /// </summary>
-    public static IReadOnlySet<string> AppendableRegistryTables { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    public static IReadOnlySet<string> AppendableRegistryTables { get; } = new HashSet<string>(SkillTables, StringComparer.OrdinalIgnoreCase)
     {
-        "GrantedEffectsPerLevel",
-        "GrantedEffectStatSetsPerLevel",
         "BaseItemTypes",
         "ItemVisualIdentity",
         "CurrencyItems",
@@ -328,6 +376,11 @@ public sealed class Dat64SchemaRegistry
              schema.Policy.Hash16 != Dat64Hash16Policy.None);
     }
 
+    internal static bool IsLookupOnly(string tableName) => ReferenceOnlyTables.Contains(tableName) ||
+        tableName.Equals("ActionTypes", StringComparison.OrdinalIgnoreCase) ||
+        tableName.Equals("ActiveSkillType", StringComparison.OrdinalIgnoreCase) ||
+        tableName.Equals("GemTags", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Whether a table is available for offline node-data tooling only.</summary>
     public static bool IsOfflineOnlyTable(string tableName) =>
         DatPatchMerger.IsNodeTable(tableName.Trim()) || ReferenceOnlyTables.Contains(tableName.Trim());
@@ -339,6 +392,7 @@ public sealed class Dat64SchemaRegistry
     public static IReadOnlyDictionary<string, string> RestrictedTables { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
+            ["ActionTypes"] = "Appending ActionTypes requires native action registration (LECE-PR3). Reference an existing stock action instead.",
             ["Animation"] = "Actor uses the compiled ANIMATION_NONE sentinel 0xB3 (179) at 0x141e9e8d0 and 0x141e957f0.",
             ["Stats"] = "Fixed at 23,362 rows (compiled StatId::INVALID = 0x5b43). Use allocateDeadStat for the 30 verified dead slots, never row 464.",
             ["ItemClasses"] = "Compiled 103-entry enum and index checks.",
