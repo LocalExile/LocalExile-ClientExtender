@@ -553,6 +553,10 @@ public sealed class UiFontsTests
                   { "name": "Art/2DArt/UIImages/Mods/sprite-mod/Icon", "texture": "Art/Textures/Mods/sprite-mod/icon.dds", "x1": 1, "y1": 1, "x2": 32, "y2": 32 }
                 ]
                 """);
+            string spriteTextureDir = Path.Combine(packageDir, "client", "Art", "Textures", "Mods", "sprite-mod");
+            Directory.CreateDirectory(spriteTextureDir);
+            File.WriteAllBytes(Path.Combine(spriteTextureDir, "icon.dds"), [0x44, 0x44, 0x53, 0x20]);
+            File.WriteAllBytes(Path.Combine(spriteTextureDir, "icon.dds.header"), [0x00, 0x01, 0x02, 0x03]);
 
             var installer = new WaypointModInstaller();
             InstallAuditReport report = installer.Install(packageDir, localExileRoot, new InstallOptions

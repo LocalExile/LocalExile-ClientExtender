@@ -657,3 +657,4 @@ LECE `1.6.0` ships two built-in host UX services that give players immediate vis
 - [`IScreensService`, `ScreenSlot`, `GamePanel`, `StashTabInfo`, `IToastService`](../api/sdk-ui-screens.md)
 - [`IUiItemGrid`, `ITooltipService`, `IStashAffinityService`, `IUiControlRegistry`](../api/sdk-net-files-raw-extend.md)
 - [`UiLayoutLinter`](../api/waypoint.md#uilayoutlinter)
+- [UI Styling Cookbook](ui-styling.md) for stock control properties, 9-slice borders, button state art, text glow/outline/fonts, DDS + `.dds.header` + `spritePatches`, and `ui-sprite`

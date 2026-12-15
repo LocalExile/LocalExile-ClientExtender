@@ -528,6 +528,57 @@ public static class DualModPackageValidator
             actualPayloadFiles.Keys.Select(k => k.ToLowerInvariant()),
             StringComparer.Ordinal);
 
+        var declaredSpriteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (SpritePatchDeclaration sprite in nc.SpritePatches)
+        {
+            if (!string.IsNullOrWhiteSpace(sprite.Name))
+                declaredSpriteNames.Add(sprite.Name.Trim());
+        }
+
+        // Validate declared spritePatches textures that point at mod payload assets (stock paths are not
+        // required to be shipped by the mod, so only mod-scoped or payload-present paths are checked).
+        foreach (SpritePatchDeclaration sprite in nc.SpritePatches)
+        {
+            if (string.IsNullOrWhiteSpace(sprite.Texture) || !IsSafeRelativeVirtualPath(sprite.Texture))
+                continue;
+
+            string normalizedTexture = NormalizeVirtualPath(sprite.Texture);
+            bool inPayload = actualPayloadFiles.ContainsKey(normalizedTexture);
+            bool modScoped = ContainsModsSegment(normalizedTexture);
+            if (!inPayload && !modScoped)
+                continue;
+
+            string lowerTexture = normalizedTexture.ToLowerInvariant();
+            if (!lowerAssetSet.Contains(lowerTexture))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI025",
+                    $"Sprite patch '{sprite.Name}' references texture '{normalizedTexture}', which is not present in the mod's payload directory '{payloadDirRel}/'.",
+                    normalizedTexture));
+                continue;
+            }
+
+            if (!lowerTexture.EndsWith(".dds", StringComparison.Ordinal))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI027",
+                    $"Sprite patch '{sprite.Name}' texture '{normalizedTexture}' is not a .dds file. PoE 3.29 UI sprites require a .dds + .dds.header pair.",
+                    normalizedTexture));
+                continue;
+            }
+
+            if (!lowerAssetSet.Contains(lowerTexture + ".header"))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI026",
+                    $"Sprite patch '{sprite.Name}' texture '{normalizedTexture}' is missing its streaming header '{normalizedTexture}.header' in the mod's payload.",
+                    normalizedTexture));
+            }
+        }
+
         foreach (var (virtualPath, fullPath) in actualPayloadFiles.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
             if (virtualPath.EndsWith(".sm", StringComparison.OrdinalIgnoreCase)
@@ -578,12 +629,17 @@ public static class DualModPackageValidator
                 nc.CustomControls,
                 lowerAssetSet,
                 requireStrictPoeEncoding: options.RequireStrictUiEncoding,
+                knownSprites: declaredSpriteNames,
                 knownFontIds: knownFontIds.Length > 0 ? knownFontIds : null);
             diagnostics.AddRange(uiDiagnostics);
         }
 
         return new ValidationReport(diagnostics);
     }
+
+    private static bool ContainsModsSegment(string normalizedPath) =>
+        normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => segment.Equals("mods", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Detects collisions across a set of dual-side mods (duplicate IDs, overlapping replaced/overlay paths,

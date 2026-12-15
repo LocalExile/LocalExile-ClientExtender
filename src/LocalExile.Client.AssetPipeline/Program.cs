@@ -7,6 +7,7 @@ using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Dds;
 using LocalExile.Client.AssetPipeline.Mesh;
 using LocalExile.Client.AssetPipeline.Minimap;
+using LocalExile.Client.AssetPipeline.UI;
 
 namespace LocalExile.Client.AssetPipeline;
 
@@ -37,6 +38,8 @@ public static class Program
                 "verify-siphon" => RunVerifySiphon(opts),
                 "build-currency" => RunBuildCurrency(opts),
                 "convert-dds" => RunConvertDds(opts),
+                "ui-sprite" => RunUiSprite(opts),
+                "ui-border" => RunUiBorder(opts),
                 "build-minimap" => RunBuildMinimap(opts),
                 "convert-glb" => RunConvertGlb(opts),
                 "convert-glb-fmt" => RunConvertGlbFmt(opts),
@@ -509,6 +512,108 @@ public static class Program
         DdsTextureConverter.WritePair(output, dds);
         Console.WriteLine($"Wrote {output} + .header ({dds.Width}x{dds.Height}, {dds.MipCount} mips, {fmt}).");
         return 0;
+    }
+
+    private static int RunUiSprite(Dictionary<string, string> opts)
+    {
+        string input = RequireOption(opts, "--in");
+        string output = RequireOption(opts, "--out");
+        string texture = RequireOption(opts, "--texture");
+        string name = RequireOption(opts, "--name");
+        PoeDdsFormat format = ParseUiSpriteFormat(opts.GetValueOrDefault("--format", "rgba8"));
+        string? jsonOut = opts.GetValueOrDefault("--json-out");
+
+        if (opts.ContainsKey("--border-slice"))
+        {
+            UiBorderBuildResult border = UiSpriteBuilder.BuildBorderFromGridFile(input, texture, name, format);
+            WriteUiBorderOutputs(output, border, format, jsonOut);
+            return 0;
+        }
+
+        UiSpriteBuildResult result = UiSpriteBuilder.BuildSpriteFile(input, texture, name, format);
+        DdsTextureConverter.WritePair(output, result.Dds);
+        Console.WriteLine($"Wrote {output} + .header ({result.Dds.Width}x{result.Dds.Height}, {result.Dds.MipCount} mips, {format}).");
+        string json = UiSpriteBuilder.SerializePatchEntry(result.Patch);
+        Console.WriteLine("nativeClient.spritePatches entry:");
+        Console.WriteLine(json);
+        if (!string.IsNullOrWhiteSpace(jsonOut))
+        {
+            WriteJsonFile(jsonOut, json);
+        }
+
+        return 0;
+    }
+
+    private static int RunUiBorder(Dictionary<string, string> opts)
+    {
+        string input = RequireOption(opts, "--in");
+        string output = RequireOption(opts, "--out");
+        string texture = RequireOption(opts, "--texture");
+        string name = RequireOption(opts, "--name");
+        PoeDdsFormat format = ParseUiSpriteFormat(opts.GetValueOrDefault("--format", "rgba8"));
+        string? jsonOut = opts.GetValueOrDefault("--json-out");
+
+        UiBorderBuildResult border;
+        if (File.Exists(input))
+        {
+            border = UiSpriteBuilder.BuildBorderFromGridFile(input, texture, name, format);
+        }
+        else
+        {
+            string[] paths = input.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (paths.Length != 8)
+            {
+                throw new FileNotFoundException(
+                    $"Border input '{input}' is neither an existing 3x3 grid image nor a comma-separated list of 8 border slot images.",
+                    input);
+            }
+
+            border = UiSpriteBuilder.BuildBorderFromFiles(paths, texture, name, format);
+        }
+
+        WriteUiBorderOutputs(output, border, format, jsonOut);
+        return 0;
+    }
+
+    private static void WriteUiBorderOutputs(string output, UiBorderBuildResult border, PoeDdsFormat format, string? jsonOut)
+    {
+        DdsTextureConverter.WritePair(output, border.Dds);
+        Console.WriteLine($"Wrote {output} + .header ({border.Dds.Width}x{border.Dds.Height}, {border.Dds.MipCount} mips, {format}).");
+        string json = UiSpriteBuilder.SerializePatches(border.Patches);
+        Console.WriteLine("nativeClient.spritePatches entries:");
+        Console.WriteLine(json);
+        Console.WriteLine("border snippet:");
+        Console.WriteLine(border.BorderSnippet);
+        if (!string.IsNullOrWhiteSpace(jsonOut))
+        {
+            WriteJsonFile(jsonOut, json);
+        }
+    }
+
+    private static void WriteJsonFile(string path, string json)
+    {
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllText(path, json + Environment.NewLine);
+    }
+
+    private static PoeDdsFormat ParseUiSpriteFormat(string format)
+    {
+        string fmtStr = format.ToLowerInvariant();
+        return fmtStr switch
+        {
+            "rgba8" or "rgba" => PoeDdsFormat.Rgba8,
+            "rgba8-srgb" or "rgba-srgb" => PoeDdsFormat.Rgba8Srgb,
+            "bc3" or "dxt5" => PoeDdsFormat.Bc3,
+            "bc3-srgb" or "dxt5-srgb" => PoeDdsFormat.Bc3Srgb,
+            "bc7" => PoeDdsFormat.Bc7,
+            "bc7-srgb" => PoeDdsFormat.Bc7Srgb,
+            _ => throw new ArgumentException($"Unsupported UI sprite DDS format '{format}' (use rgba8 (default) | bc3 | bc7, optionally with -srgb)."),
+        };
     }
 
     private static int RunBuildMinimap(Dictionary<string, string> opts)
@@ -1772,6 +1877,7 @@ public static class Program
         "--textures",
         "--center",
         "--no-ao",
+        "--border-slice",
     };
 
     private static Dictionary<string, string> ParseOptions(string[] args)
@@ -1849,7 +1955,9 @@ public static class Program
         Console.WriteLine("  copy-clip          --ast <rig.ast> --amd <rig.amd> --from <clip> --name <new clip> --contact <fraction> --out <outDir> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
-        Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|rgba8]");
+        Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|bc7|rgba8]");
+        Console.WriteLine("  ui-sprite          --in <image> --out <file.dds> --texture <virtual/path.dds> --name <spriteName> [--format rgba8|bc3|bc7] [--json-out <file.json>] [--border-slice (3x3 grid; --name is prefix)]");
+        Console.WriteLine("  ui-border          --in <grid.png | tl.png,t.png,tr.png,l.png,r.png,bl.png,b.png,br.png> --out <file.dds> --texture <virtual/path.dds> --name <spriteNamePrefix> [--format rgba8|bc3|bc7] [--json-out <file.json>]");
         Console.WriteLine("  build-minimap      --manifest <tiles.json> --out <outDir>   (minimap images of new .tdt tiles -> Minimap/*.mtp + pages)");
         Console.WriteLine("  convert-audio      --in <audio> --out <file.ogg>");
     }

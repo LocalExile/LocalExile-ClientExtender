@@ -207,6 +207,14 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-dds --in '/path/to/icon.png' --out '/path/to/dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds' --format rgba8
 
+# 2b. UI sprite -> PoE DX10 .dds + .dds.header pair + ready-to-paste nativeClient.spritePatches JSON entry
+#     Default format is rgba8 (lossless alpha; bc3/bc7 optional). --border-slice treats --in as a 3x3 grid
+#     and emits 8 border sprites + a multipart border = normal, ...; snippet. ui-border accepts a grid or 8 PNGs.
+dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
+  ui-sprite --in '/path/to/button.png' --out 'dist/my-assets/Art/Textures/Mods/MyMod/Button.dds' \
+  --texture 'Art/Textures/Mods/MyMod/Button.dds' --name 'Art/2DArt/UIImages/Mods/MyMod/Button' \
+  --format rgba8 --json-out button.sprite.json
+
 # 3. .opus/.mp3/.wav -> 48 kHz stereo Vorbis .ogg (validated OggS + \x01vorbis header)
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-audio --in /path/to/theme.opus --out dist/my-assets/Audio/Mods/MyMod/theme.ogg

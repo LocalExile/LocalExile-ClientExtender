@@ -772,8 +772,10 @@ public static partial class UiLayoutLinter
 
 | Method | Summary |
 |---|---|
-| `public static IReadOnlyList<ValidationDiagnostic> LintBytes(ReadOnlySpan<byte> rawBytes, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null, bool requireStrictPoeEncoding = true)` | Lints raw `.ui` file bytes, validating PoE 3.29 UTF-16LE BOM (`FF FE`) and CRLF line-ending rules in addition to all syntax, control, `$const`, color, and layout-hazard rules. |
+| `public static IReadOnlyList<ValidationDiagnostic> LintBytes(ReadOnlySpan<byte> rawBytes, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null, bool requireStrictPoeEncoding = true)` | Lints raw `.ui` file bytes, validating PoE 3.29 UTF-16LE BOM (`FF FE`) and CRLF line-ending rules in addition to all syntax, control, `$const`, color, asset, border, and layout-hazard rules. |
+| `public static IReadOnlyList<ValidationDiagnostic> LintBytes(ReadOnlySpan<byte> rawBytes, string? filePath, IEnumerable<string>? customControls, IReadOnlySet<string>? knownModAssets, bool requireStrictPoeEncoding, IReadOnlySet<string>? knownSprites)` | Lints raw `.ui` file bytes with an additional set of declared mod sprite names (`nativeClient.spritePatches`) accepted by image-reference validation. |
 | `public static IReadOnlyList<ValidationDiagnostic> Lint(string content, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null)` | Lints a `.ui` layout text and returns all findings. |
+| `public static IReadOnlyList<ValidationDiagnostic> Lint(string content, string? filePath, IEnumerable<string>? customControls, IReadOnlySet<string>? knownModAssets, IReadOnlySet<string>? knownSprites)` | Lints a `.ui` layout text and returns all findings, recognizing declared mod sprite names. |
 
 ---
 

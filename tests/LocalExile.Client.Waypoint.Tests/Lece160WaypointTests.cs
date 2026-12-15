@@ -435,6 +435,7 @@ public sealed class Lece160WaypointTests
               ]
             }
             """);
+            WriteSpriteTexturePair(modADir, "Art/Textures/Mods/mod-sprite-a/atlas.dds");
 
             // Mod B declares a second non-conflicting spritePatch
             Directory.CreateDirectory(Path.Combine(modBDir, "client"));
@@ -457,6 +458,7 @@ public sealed class Lece160WaypointTests
               }
             }
             """);
+            WriteSpriteTexturePair(modBDir, "Art/Textures/Mods/mod-sprite-b/atlas.dds");
 
             var installer = new WaypointModInstaller();
             var opts = new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0), StockClientDirectory = stockClient };
@@ -562,6 +564,7 @@ public sealed class Lece160WaypointTests
               }
             }
             """);
+            WriteSpriteTexturePair(spriteOnlyPkgDir, "Art/Textures/Mods/sprite-only/atlas.dds");
 
             var installer = new WaypointModInstaller();
             var res = installer.Install(spriteOnlyPkgDir, localExileRoot, new InstallOptions { CurrentSdkVersion = new SemVer(1, 6, 0) });
@@ -896,6 +899,14 @@ public sealed class Lece160WaypointTests
         }
         """);
         File.WriteAllText(Path.Combine(dir, "settings.json"), settingsJson);
+    }
+
+    private static void WriteSpriteTexturePair(string packageDir, string virtualPath)
+    {
+        string full = Path.Combine(packageDir, "client", Path.Combine(virtualPath.Split('/')));
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllBytes(full, "DDS "u8.ToArray());
+        File.WriteAllBytes(full + ".header", "header"u8.ToArray());
     }
 
     private static string CreateTempDir(string suffix)
