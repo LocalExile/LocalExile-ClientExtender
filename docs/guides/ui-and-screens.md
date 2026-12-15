@@ -85,6 +85,44 @@ end
 - **Content Sizing:** Windows auto-size to content; explicit root sizes may be overridden by child `StackLayout` bounds.
 - **Explicit Unique IDs:** Give every ancestor `Frame`/`StackLayout` and every sibling control an explicit unique `id` (`UI016`).
 
+### Custom UI Fonts (`nativeClient.uiFonts`)
+
+Path of Exile 3.29 loads UI fonts from `Metadata/UI/UISettings.xml`. A mod can add a `.ttf`/`.otf` through its normal client payload and declare a named `Fonts.<id>` reference in `mod.json`; Waypoint merges it into `.merged-cache/Metadata/UI/UISettings.xml` and the game renders it through its own font renderer and scaling (no renderer hooks or stock file replacement).
+
+```json
+"nativeClient": {
+  "uiFonts": [
+    {
+      "id": "MyModDisplay",
+      "typeface": "MyMod Display",
+      "file": "Art/2DArt/Fonts/Mods/my-mod/MyModDisplay.ttf",
+      "size": 33,
+      "style": "bold",
+      "bold": true,
+      "italic": false,
+      "typefaceId": "MyModDisplayInstalled"
+    }
+  ]
+}
+```
+
+- **Where the font file goes:** ship it inside the payload (default `client/`) under a namespaced path matching the mod id, e.g. `client/Art/2DArt/Fonts/Mods/my-mod/MyModDisplay.ttf`. The `file` value is the virtual path relative to the payload (`Art/2DArt/Fonts/Mods/my-mod/MyModDisplay.ttf`), must be `.ttf` or `.otf`, and must contain a `Mods/<mod-id>/` segment. The font remains an opaque binary overlay in the mod's `files/`/bundle; Waypoint never edits stock `Client/` files.
+- **Fields:** `id` (ASCII identifier, no XML-breaking characters) becomes both `<Font id="...">` and `Fonts.<id>`; `typeface` is the font family name written to `<InstalledFont typeface="...">` and `<Font typeface="...">`; `size` is `1..512` (default `33`); `style` is optional (`""`, `"bold"`, or `"italic"`, written on `<InstalledFont style="...">`); optional `bold`/`italic` booleans write `bold="true"`/`italic="true"` on `<Font>`; optional `typefaceId` sets the `<InstalledFont id="...">` (defaults to `id`). Add multiple flat entries for regular/bold/italic variants; ids and installed `typefaceId`s must be unique within a mod and across mods (`FNT001`–`FNT005`, cross-mod `CNF012`).
+- **Using it in `.ui`:** reference the declared id as `font = Fonts.MyModDisplay;` (the linter also accepts stock nested-scope forms such as `Fonts[ "TextBox" ].Normal`) and optionally override inline with the stock `font_size`, `font_bold`, and `font_italic` properties:
+
+```text
+begin Label
+	id = my_font_label;
+	font = Fonts.MyModDisplay;
+	font_size = 42;
+	font_bold = true;
+	font_italic = false;
+	text = "Rendered with MyMod Display";
+end
+```
+
+- **Merge & restart:** only Waypoint applies `uiFonts` (on install, upgrade, uninstall, or `RebuildMergedCache`). It inserts deterministic `<InstalledFont .../>` and `<Font .../>` entries inside the root `<Props id="PathOfExile">` of stock `UISettings.xml` (UTF-16LE BOM + CRLF, declaration/comments preserved). The host mounts `.merged-cache/` before game UI loads, so **restart the game** after installing, changing, or removing a font mod. A mod copied into `Mods/` by hand is not merged until Waypoint rebuilds the cache, and rebuilding fails with a clear `InvalidDataException` if stock `Metadata/UI/UISettings.xml` is unavailable. `UiLayoutLinter.Lint(..., knownFontIds: ...)` (used automatically during package validation) checks custom `Fonts.*` references (`UI025` warning if unknown) while accepting stock PoE font names.
+
 ---
 
 ## 2. Loading Windows, Typed Controls & Clipboard (`IUiService`)

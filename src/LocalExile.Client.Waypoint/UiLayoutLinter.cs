@@ -155,8 +155,55 @@ public static partial class UiLayoutLinter
         "video_path", "map_properties", "play_when_fully_visible", "loop"
     };
 
+    /// <summary>
+    /// Stock 3.29.3d font identifiers from <c>Metadata/UI/UISettings.xml</c> (root <c>&lt;Font id&gt;</c>
+    /// entries plus nested <c>&lt;Props id&gt;</c> scopes used by <c>Fonts["Scope"].Variant</c>).
+    /// Used only to avoid warning on stock references when <c>knownFontIds</c> is supplied.
+    /// </summary>
+    private static readonly HashSet<string> KnownStockFontIdentifiers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AncestralPopupLabel", "BestiaryTabCapturedMonsterName", "BestiaryTabCreaturePageFlavour",
+        "BestiaryTabCreaturePageTitle", "BetrayalChoiceDetails", "DescriptionFont", "ExpeditionMapPinModLabel",
+        "ExpeditionMapPinNameLabel", "ExpeditionMapPinSubNameLabel", "ExpeditionWindowSection",
+        "ExpeditionWindowSectionHeader", "HarvestCraftingOptionCost", "HarvestCraftingOptionDescription",
+        "HarvestCraftingOptionLevel", "HarvestCraftingOptionQuantity", "HarvestMonsterLabel",
+        "HeistRoguePanelStats", "HeistRoguePanelStatsHeader", "IgnoreListPageAccountNameFont",
+        "IgnoreListPagePaginationFont", "InfoFont", "ItemPopupTitle", "ItemStackCountLabel",
+        "ItemStackCountLabelQuad", "ItemStackCountLabelSmall", "ItemStackLevelLabel",
+        "ItemStackLevelLabelQuad", "KiracMissionDescription", "KiracMissionNPCHeader",
+        "LabyrinthEnchantingDescription", "LabyrinthEnchantingLevel", "LabyrinthEnchantingRemaining",
+        "LabyrinthSelectCost", "LabyrinthSelectLevel", "LabyrinthSelectName", "LabyrinthSelectNameSmall",
+        "Large", "LargeMediumSC", "LargeMediumSCOP", "LargeNormal", "LargeNormalSC", "LargeNormalSCOP",
+        "LargeSC", "LargeSCOP", "Marketing", "Normal", "NormalSC", "NormalSCOP", "PriceLabel",
+        "ProgressBarTitle", "ProphecyTabNameLabel", "ProphecyTabSealButton", "PurchaseButtonLabel",
+        "QuikhandLarge", "QuikhandLargeNormal", "QuikhandNormal", "QuikhandSmall", "QuikhandSmallNormal",
+        "Reminder", "RewardClaimedLabel", "SearchBarFont", "SearchBottomButtonFont",
+        "SearchPageAddStatGroupComboBoxFont", "SearchPageFilterAndStatEmptyMessageFont",
+        "SearchPageFilterAndStatGeneralFont", "SearchPageGroupTitleFont", "SearchPageOnlineStatusFont",
+        "SearchResultItemExtendedInfoLabelFont", "SearchResultItemListingInfoLabelFont",
+        "SearchResultItemListingPriceInfoLabelFont", "SearchResultPageCountLabelFont",
+        "SearchResultPageLoadingFont", "SearchResultPageTitleFont", "SharpNormal", "SharpSmall", "Small",
+        "SmallNormal", "SmallNormalSC", "SmallNormalSCOP", "SmallSC", "SmallSCOP", "TabButtonLabelFont",
+        "Tiny", "TinySC", "TinySmall", "TinySmallSC", "TinySmallSCOP", "Title", "TitleFont",
+        "TrackNameTitle", "UltimatumChooseASide", "UltimatumFail", "UltimatumLabel", "UltimatumPopupLabel",
+        "UltimatumProgressBarLabel", "UltimatumReturnToRingLabel", "UltimatumRewardCount",
+        "UltimatumTimerLabel", "UltimatumTitle", "UltimatumVoteCountLabel", "UnifiedCraftingOptionCost",
+        "UnifiedCraftingOptionError", "UnifiedCraftingOptionLevel", "UnifiedCraftingOptionName",
+        "WarpToVaultButtonLabel", "WorldItemDescriptionLabel",
+        "AchievementCompleteDisplay", "BattlePassRewardReceivedModal", "BattlePassWindow", "Button",
+        "ComboBox", "ETradeMarketPanel", "ETradeMarketSearchStatLabelStyle", "HUDQuestDisplay",
+        "ImportantMessage", "MarkupColours", "MarkupImages", "Panel", "PathOfExile", "TextBox",
+        "WorldQuestObjectiveDescription"
+    };
+
     [GeneratedRegex(@"\Abegin\s+(?<type>[A-Za-z0-9_:]+)(?:\s+based\s+on\s+(?<base>[A-Za-z0-9_.:-]+))?\s*\z", RegexOptions.CultureInvariant)]
     private static partial Regex BeginBlockRegex();
+
+    [GeneratedRegex(@"\AFonts\s*\.\s*(?<id>[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?<variant>[A-Za-z_][A-Za-z0-9_]*))?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FontDotRefRegex();
+
+    [GeneratedRegex(@"\AFonts\s*\[\s*[""'](?<id>[^""'\]]+)[""']\s*\]\s*\.\s*(?<variant>[A-Za-z_][A-Za-z0-9_]*)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FontBracketRefRegex();
 
     [GeneratedRegex(@"\Aconst\s+\$(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<val>.*)\z", RegexOptions.CultureInvariant)]
     private static partial Regex ConstDeclRegex();
@@ -195,12 +242,18 @@ public static partial class UiLayoutLinter
     /// When <see langword="true"/> (default), emits <c>ENC002</c>/<c>ENC003</c> errors if the file is not UTF-16LE BOM + CRLF.
     /// When <see langword="false"/>, allows UTF-8 source files while still flagging malformed UTF-16LE files missing BOM or CRLF.
     /// </param>
+    /// <param name="knownFontIds">
+    /// Optional custom <c>Fonts.&lt;id&gt;</c> names declared by <c>nativeClient.uiFonts</c>. When supplied,
+    /// <c>font = Fonts.X</c> and <c>Fonts[ "X" ].Y</c> references are checked as warnings (<c>UI025</c>) while
+    /// all stock 3.29 font identifiers remain accepted.
+    /// </param>
     public static IReadOnlyList<ValidationDiagnostic> LintBytes(
         ReadOnlySpan<byte> rawBytes,
         string? filePath = null,
         IEnumerable<string>? customControls = null,
         IReadOnlySet<string>? knownModAssets = null,
-        bool requireStrictPoeEncoding = true)
+        bool requireStrictPoeEncoding = true,
+        IEnumerable<string>? knownFontIds = null)
     {
         var diagnostics = new List<ValidationDiagnostic>();
         if (rawBytes.IsEmpty)
@@ -294,7 +347,7 @@ public static partial class UiLayoutLinter
             }
         }
 
-        diagnostics.AddRange(Lint(decoded, filePath, customControls, knownModAssets));
+        diagnostics.AddRange(Lint(decoded, filePath, customControls, knownModAssets, knownFontIds));
         return diagnostics;
     }
 
@@ -305,11 +358,13 @@ public static partial class UiLayoutLinter
     /// <param name="filePath">Optional file path for diagnostic attribution.</param>
     /// <param name="customControls">Optional custom UI control type names registered by the mod.</param>
     /// <param name="knownModAssets">Optional set of virtual paths shipped in the mod's payload (lower-case, forward-slash).</param>
+    /// <param name="knownFontIds">Optional custom <c>Fonts.&lt;id&gt;</c> names declared by <c>nativeClient.uiFonts</c>.</param>
     public static IReadOnlyList<ValidationDiagnostic> Lint(
         string content,
         string? filePath = null,
         IEnumerable<string>? customControls = null,
-        IReadOnlySet<string>? knownModAssets = null)
+        IReadOnlySet<string>? knownModAssets = null,
+        IEnumerable<string>? knownFontIds = null)
     {
         var diagnostics = new List<ValidationDiagnostic>();
         if (string.IsNullOrWhiteSpace(content))
@@ -341,6 +396,17 @@ public static partial class UiLayoutLinter
             {
                 if (!string.IsNullOrWhiteSpace(c))
                     allowedControls.Add(c.Trim());
+            }
+        }
+
+        HashSet<string>? allowedCustomFontIds = null;
+        if (knownFontIds is not null)
+        {
+            allowedCustomFontIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string fontId in knownFontIds)
+            {
+                if (!string.IsNullOrWhiteSpace(fontId))
+                    allowedCustomFontIds.Add(fontId.Trim());
             }
         }
 
@@ -550,7 +616,7 @@ public static partial class UiLayoutLinter
                 string valWithoutSemi = propVal.TrimEnd(';').Trim();
                 ValidateConstReferences(valWithoutSemi, declaredConsts, filePath, lineNo, diagnostics);
                 ValidateColorSyntax(valWithoutSemi, IsColorProperty(propName), declaredConsts, filePath, lineNo, diagnostics);
-                HandleCompletedProperty(stack, topLevelIds, allDefinedIds, propName, valWithoutSemi, filePath, lineNo, knownModAssets, diagnostics);
+                HandleCompletedProperty(stack, topLevelIds, allDefinedIds, propName, valWithoutSemi, filePath, lineNo, knownModAssets, allowedCustomFontIds, diagnostics);
             }
         }
 
@@ -587,6 +653,7 @@ public static partial class UiLayoutLinter
         string? filePath,
         int lineNo,
         IReadOnlySet<string>? knownModAssets,
+        HashSet<string>? allowedCustomFontIds,
         List<ValidationDiagnostic> diagnostics)
     {
         var current = stack.Peek();
@@ -658,6 +725,11 @@ public static partial class UiLayoutLinter
             current.HasMargin = true;
             current.MarginLine = lineNo;
         }
+        else if (allowedCustomFontIds is not null &&
+                 propName.Equals("font", StringComparison.OrdinalIgnoreCase))
+        {
+            ValidateFontReference(value, allowedCustomFontIds, filePath, lineNo, diagnostics);
+        }
         else if (knownModAssets is not null &&
                  (propName.Equals("source", StringComparison.OrdinalIgnoreCase) ||
                   propName.Equals("image", StringComparison.OrdinalIgnoreCase)))
@@ -681,6 +753,44 @@ public static partial class UiLayoutLinter
                 }
             }
         }
+    }
+
+    private static void ValidateFontReference(
+        string expression,
+        HashSet<string> allowedCustomFontIds,
+        string? filePath,
+        int lineNo,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        string trimmed = expression.Trim();
+        string? fontId = null;
+        Match dotMatch = FontDotRefRegex().Match(trimmed);
+        if (dotMatch.Success)
+        {
+            fontId = dotMatch.Groups["id"].Value;
+        }
+        else
+        {
+            Match bracketMatch = FontBracketRefRegex().Match(trimmed);
+            if (bracketMatch.Success)
+            {
+                fontId = bracketMatch.Groups["id"].Value;
+            }
+        }
+
+        if (string.IsNullOrEmpty(fontId) ||
+            allowedCustomFontIds.Contains(fontId) ||
+            KnownStockFontIdentifiers.Contains(fontId))
+        {
+            return;
+        }
+
+        diagnostics.Add(new(
+            DiagnosticSeverity.Warning,
+            "UI025",
+            $"Referenced font '{trimmed}' is not a stock 3.29 Fonts.* entry or declared in nativeClient.uiFonts. Declare it in nativeClient.uiFonts or use a stock font.",
+            filePath,
+            lineNo));
     }
 
     private static bool IsColorProperty(string propName) =>

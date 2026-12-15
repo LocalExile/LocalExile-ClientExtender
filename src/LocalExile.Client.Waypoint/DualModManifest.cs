@@ -24,6 +24,29 @@ public sealed record CustomOpcodeDeclaration(
     [property: JsonPropertyName("direction")] OpcodeDirection Direction = OpcodeDirection.Bidirectional);
 
 /// <summary>
+/// Declares a custom UI font installed through <c>Metadata/UI/UISettings.xml</c>:
+/// an <c>&lt;InstalledFont .../&gt;</c> entry pointing at a payload <c>.ttf</c>/<c>.otf</c> file plus a
+/// named <c>&lt;Font id="&lt;id&gt;" .../&gt;</c> entry referenced from <c>.ui</c> layouts as <c>Fonts.&lt;id&gt;</c>.
+/// </summary>
+public sealed record UiFontDeclaration(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("typeface")] string Typeface,
+    [property: JsonPropertyName("file")] string File,
+    [property: JsonPropertyName("size")] int Size = 33,
+    [property: JsonPropertyName("style")] string? Style = null,
+    [property: JsonPropertyName("bold")] bool Bold = false,
+    [property: JsonPropertyName("italic")] bool Italic = false,
+    [property: JsonPropertyName("typefaceId")] string? TypefaceId = null)
+{
+    /// <summary>
+    /// Identifier written to <c>&lt;InstalledFont id="..."/&gt;</c>; defaults to <see cref="Id"/> when omitted.
+    /// </summary>
+    [JsonIgnore]
+    public string EffectiveTypefaceId =>
+        string.IsNullOrWhiteSpace(TypefaceId) ? (Id ?? string.Empty).Trim() : TypefaceId.Trim();
+}
+
+/// <summary>
 /// Declares a custom UI sprite entry merged into <c>.merged-cache/art/uiimages1.txt</c>
 /// (No-BOM UTF-16LE CRLF: <c>"&lt;Name&gt;" "&lt;Texture&gt;" &lt;X1&gt; &lt;Y1&gt; &lt;X2&gt; &lt;Y2&gt;</c>).
 /// </summary>
@@ -108,6 +131,14 @@ public sealed record NativeClientManifest
     /// </summary>
     [JsonPropertyName("spritePatches")]
     public IReadOnlyList<SpritePatchDeclaration> SpritePatches { get; init; } = [];
+
+    /// <summary>
+    /// Declarative custom UI fonts merged into <c>Client/Mods/.merged-cache/Metadata/UI/UISettings.xml</c>
+    /// (UTF-16LE BOM CRLF), adding both an <c>&lt;InstalledFont/&gt;</c> file binding and a named
+    /// <c>&lt;Font id="..."/&gt;</c> referenced from <c>.ui</c> as <c>Fonts.&lt;id&gt;</c>.
+    /// </summary>
+    [JsonPropertyName("uiFonts")]
+    public IReadOnlyList<UiFontDeclaration> UiFonts { get; init; } = [];
 
     /// <summary>
     /// Relative paths under <see cref="PayloadDir"/> to structural anchor-based <c>.textpatch.json</c> files

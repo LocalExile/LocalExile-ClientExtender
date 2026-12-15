@@ -339,10 +339,10 @@ public static class DualModPackageValidator
                 }
             }
         }
-        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0)
+        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.UiFonts is { Count: > 0 })
         {
             diagnostics.Add(new(DiagnosticSeverity.Error, "PAY002",
-                $"Manifest declares overlays/replaces/datPatches/textPatches but payload directory '{payloadDirRel}/' does not exist."));
+                $"Manifest declares overlays/replaces/datPatches/textPatches/uiFonts but payload directory '{payloadDirRel}/' does not exist."));
         }
 
         var declaredReplaces = new HashSet<string>(
@@ -459,6 +459,31 @@ public static class DualModPackageValidator
             }
         }
 
+        // Check declared uiFonts payload files exist under payloadDir/ (structure/path rules were checked by ValidateManifest).
+        foreach (UiFontDeclaration font in nc.UiFonts ?? [])
+        {
+            if (font is null)
+            {
+                continue;
+            }
+
+            string rawFontPath = font.File ?? string.Empty;
+            if (!IsSafeRelativeVirtualPath(rawFontPath))
+            {
+                continue;
+            }
+
+            string normalizedFontPath = NormalizeVirtualPath(rawFontPath);
+            if (!actualPayloadFiles.ContainsKey(normalizedFontPath))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "FNT003",
+                    $"Declared nativeClient.uiFonts file '{rawFontPath}' for font '{font.Id}' was not found under '{payloadDirRel}/'.",
+                    normalizedFontPath));
+            }
+        }
+
         // Check declared datPatches exist in client/ and validate their JSON syntax, schema tables, & dead-stat slots.
         var parsedModPatches = new List<DatPatchDocument>();
         foreach (string patchPath in declaredDatPatches.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
@@ -543,12 +568,17 @@ public static class DualModPackageValidator
                 continue;
 
             byte[] uiBytes = File.ReadAllBytes(fullPath);
+            string[] knownFontIds = (nc.UiFonts ?? [])
+                .Where(f => f is not null && !string.IsNullOrWhiteSpace(f.Id))
+                .Select(f => f.Id)
+                .ToArray();
             var uiDiagnostics = UiLayoutLinter.LintBytes(
                 uiBytes,
                 virtualPath,
                 nc.CustomControls,
                 lowerAssetSet,
-                requireStrictPoeEncoding: options.RequireStrictUiEncoding);
+                requireStrictPoeEncoding: options.RequireStrictUiEncoding,
+                knownFontIds: knownFontIds.Length > 0 ? knownFontIds : null);
             diagnostics.AddRange(uiDiagnostics);
         }
 
@@ -571,6 +601,8 @@ public static class DualModPackageValidator
         var controlOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var registryOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var spriteOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var uiFontOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var installedFontOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var mod in list)
         {
@@ -673,6 +705,52 @@ public static class DualModPackageValidator
                 else
                 {
                     spriteOwners[spriteKey] = mod.Id;
+                }
+            }
+
+            foreach (UiFontDeclaration font in nc.UiFonts ?? [])
+            {
+                if (font is null)
+                {
+                    continue;
+                }
+
+                string fontId = (font.Id ?? string.Empty).Trim();
+                bool fontIdCollisionReported = false;
+                string? fontIdExistingMod = null;
+                if (fontId.Length > 0)
+                {
+                    if (uiFontOwners.TryGetValue(fontId, out string? existing))
+                    {
+                        fontIdCollisionReported = true;
+                        fontIdExistingMod = existing;
+                        conflicts.Add(new("CNF012", "UiFont", $"Fonts.{fontId}", existing, mod.Id,
+                            $"UI font id 'Fonts.{fontId}' is declared by both '{existing}' and '{mod.Id}'."));
+                    }
+                    else
+                    {
+                        uiFontOwners[fontId] = mod.Id;
+                    }
+                }
+
+                string typefaceId = font.EffectiveTypefaceId;
+                if (typefaceId.Length > 0)
+                {
+                    if (installedFontOwners.TryGetValue(typefaceId, out string? existing))
+                    {
+                        bool sameLogicalId = fontIdCollisionReported &&
+                            string.Equals(fontId, typefaceId, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(fontIdExistingMod, existing, StringComparison.OrdinalIgnoreCase);
+                        if (!sameLogicalId)
+                        {
+                            conflicts.Add(new("CNF012", "UiFont", $"InstalledFont.{typefaceId}", existing, mod.Id,
+                                $"UI InstalledFont id '{typefaceId}' is declared by both '{existing}' and '{mod.Id}'."));
+                        }
+                    }
+                    else
+                    {
+                        installedFontOwners[typefaceId] = mod.Id;
+                    }
                 }
             }
         }
@@ -1539,6 +1617,8 @@ public static class DualModPackageValidator
             }
         }
 
+        ValidateUiFontDeclarations(manifest, nc, diagnostics);
+
         var seenOpcodes = new HashSet<ushort>();
         foreach (var op in nc.CustomOpcodes)
         {
@@ -1602,6 +1682,151 @@ public static class DualModPackageValidator
             if (!SemVer.TryParse(sh.MinVersion, out _))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC021", $"Invalid serverHalf.minVersion '{sh.MinVersion}'."));
         }
+    }
+
+    /// <summary>
+    /// Validates declarative <c>nativeClient.uiFonts</c> declarations (without disk access).
+    /// Diagnostics: <c>FNT001</c> invalid id/typefaceId/typeface, <c>FNT002</c> unsafe/unescaped or
+    /// wrong-extension/out-of-namespace file path, <c>FNT004</c> invalid size/style, and <c>FNT005</c>
+    /// duplicate font id or InstalledFont id within the same mod. Missing payload files emit <c>FNT003</c>
+    /// in <see cref="ValidatePackageDirectory(string, SemVer?, PackageValidationOptions?)"/>.
+    /// </summary>
+    private static void ValidateUiFontDeclarations(
+        DualModManifest manifest,
+        NativeClientManifest nc,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        var seenFontIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenInstalledFontIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (UiFontDeclaration font in nc.UiFonts ?? [])
+        {
+            if (font is null)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT001",
+                    "nativeClient.uiFonts entries must be JSON objects with 'id', 'typeface', and 'file'."));
+                continue;
+            }
+
+            string rawId = font.Id ?? string.Empty;
+            string rawTypefaceId = font.TypefaceId ?? string.Empty;
+            bool validId = IsSafeUiFontIdentifier(rawId);
+            bool validTypefaceId = rawTypefaceId.Length == 0 || IsSafeUiFontIdentifier(rawTypefaceId);
+            if (!validId)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT001",
+                    $"Invalid nativeClient.uiFonts id '{rawId}' for mod '{manifest.Id}': must be a non-empty ASCII identifier (letters, digits, underscore; not starting with a digit) and contain no XML-breaking characters."));
+            }
+            else if (!seenFontIds.Add(rawId.Trim()))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT005",
+                    $"Duplicate nativeClient.uiFonts id 'Fonts.{rawId.Trim()}' within mod '{manifest.Id}'."));
+            }
+
+            if (!validTypefaceId)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT001",
+                    $"Invalid nativeClient.uiFonts typefaceId '{rawTypefaceId}' for font '{rawId}': must be a non-empty ASCII identifier and contain no XML-breaking characters."));
+            }
+            else if (rawTypefaceId.Length > 0 || validId)
+            {
+                string effectiveTypefaceId = font.EffectiveTypefaceId;
+                if (effectiveTypefaceId.Length > 0 && !seenInstalledFontIds.Add(effectiveTypefaceId))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "FNT005",
+                        $"Duplicate nativeClient.uiFonts InstalledFont id '{effectiveTypefaceId}' within mod '{manifest.Id}'."));
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(font.Typeface) || ContainsXmlUnsafeChars(font.Typeface))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT001",
+                    $"Invalid nativeClient.uiFonts typeface '{font.Typeface}' for font '{rawId}': must be non-empty and contain no XML-breaking characters (< > & \" ')."));
+            }
+
+            string rawFile = font.File ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawFile) ||
+                !IsSafeRelativeVirtualPath(rawFile) ||
+                rawFile.Any(c => c < 0x20 || c == 0x7F || c is '<' or '>' or '&' or '"' or '\''))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT002",
+                    $"Invalid nativeClient.uiFonts file path '{rawFile}' for font '{rawId}': must be a safe relative virtual path."));
+            }
+            else
+            {
+                string normalizedFile = NormalizeVirtualPath(rawFile);
+                string ext = Path.GetExtension(normalizedFile);
+                if (!ext.Equals(".ttf", StringComparison.OrdinalIgnoreCase) &&
+                    !ext.Equals(".otf", StringComparison.OrdinalIgnoreCase))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "FNT002",
+                        $"Invalid nativeClient.uiFonts file '{rawFile}' for font '{rawId}': expected a '.ttf' or '.otf' font file."));
+                }
+                else if (!IsModNamespacedPath(normalizedFile, manifest.Id))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "FNT002",
+                        $"nativeClient.uiFonts file '{rawFile}' for font '{rawId}' must live under a 'Mods/<namespace>/' segment matching mod '{manifest.Id}' (e.g. Art/2DArt/Fonts/Mods/{manifest.Id}/{Path.GetFileName(normalizedFile)})."));
+                }
+            }
+
+            if (font.Size < 1 || font.Size > 512)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT004",
+                    $"Invalid nativeClient.uiFonts size {font.Size} for font '{rawId}': expected 1..512."));
+            }
+
+            string style = font.Style?.Trim() ?? string.Empty;
+            if (style.Length > 0 &&
+                !style.Equals("bold", StringComparison.OrdinalIgnoreCase) &&
+                !style.Equals("italic", StringComparison.OrdinalIgnoreCase))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "FNT004",
+                    $"Invalid nativeClient.uiFonts style '{font.Style}' for font '{rawId}': expected '', 'bold', or 'italic'."));
+            }
+        }
+    }
+
+    private static bool IsSafeUiFontIdentifier(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        string trimmed = value.Trim();
+        if (trimmed.Length != value.Length || trimmed.Length > 128)
+        {
+            return false;
+        }
+
+        if (!char.IsAsciiLetter(trimmed[0]) && trimmed[0] != '_')
+        {
+            return false;
+        }
+
+        for (int i = 1; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ContainsXmlUnsafeChars(string value)
+    {
+        foreach (char c in value)
+        {
+            if (c < 0x20 || c == 0x7F || c is '<' or '>' or '&' or '"' or '\'')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void VerifyFileHash(string fullPath, string expectedSha256, string displayPath, string code, List<ValidationDiagnostic> diagnostics)

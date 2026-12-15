@@ -34,8 +34,10 @@ public sealed record InstallOptions
     public bool? EnableOnInstall { get; init; }
 
     /// <summary>
-    /// Optional stock PoE 3.29 client or <c>Data/</c> directory used by <see cref="DatPatchMerger"/>
-    /// to build <c>Client/Mods/.merged-cache/</c> when installed mods declare <c>nativeClient.datPatches</c>.
+    /// Optional stock PoE 3.29 client or <c>Data/</c> directory used by <see cref="DatPatchMerger"/>,
+    /// <c>SpriteSheetMerger</c>, <c>TextAssetPatcher</c>, and <c>UiFontSettingsPatcher</c> to build
+    /// <c>Client/Mods/.merged-cache/</c> when installed mods declare <c>nativeClient.datPatches</c>,
+    /// <c>spritePatches</c>, <c>textPatches</c>, or <c>uiFonts</c>.
     /// When omitted, <see cref="WaypointModInstaller"/> checks <c>&lt;localExileRoot&gt;/Client</c> automatically.
     /// </summary>
     public string? StockClientDirectory { get; init; }
@@ -643,7 +645,7 @@ public sealed class WaypointModInstaller
 
     /// <summary>
     /// Deterministically rebuilds <c>Client/Mods/.merged-cache/</c> from all currently installed mods'
-    /// declared <c>datPatches</c>, <c>spritePatches</c>, and <c>textPatches</c> using stock tables/assets in
+    /// declared <c>datPatches</c>, <c>spritePatches</c>, <c>textPatches</c>, and <c>uiFonts</c> using stock tables/assets in
     /// <paramref name="stockClientDirectory"/> and updates the ledger.
     /// </summary>
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Uniform instance service API for Waypoint DI/composition.")]
@@ -1026,9 +1028,10 @@ public sealed class WaypointModInstaller
         var patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         var spritePatches = CollectInstalledModSpritePatches(installedMods);
         var textPatches = CollectInstalledModTextPatches(localExileRoot, installedMods);
+        var uiFonts = CollectInstalledModUiFonts(installedMods);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
 
-        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0)
+        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0)
         {
             if (Directory.Exists(mergedCacheDir))
             {
@@ -1040,11 +1043,18 @@ public sealed class WaypointModInstaller
 
         string? stockDir = ResolveStockClientDirectory(localExileRoot, options.StockClientDirectory);
 
+        if (uiFonts.Count > 0 && stockDir is null)
+        {
+            throw new InvalidDataException(
+                "Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: no stock client directory containing Metadata/UI/UISettings.xml was found. " +
+                "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
+        }
+
         if (patches.Count > 0)
         {
             if (options.Dat64Source is not null)
             {
-                return BuildMergedCacheCore(localExileRoot, installedMods, options.Dat64Source, patches, spritePatches, textPatches, stockDir);
+                return BuildMergedCacheCore(localExileRoot, installedMods, options.Dat64Source, patches, spritePatches, textPatches, stockDir, uiFonts);
             }
 
             if (stockDir is null)
@@ -1053,11 +1063,11 @@ public sealed class WaypointModInstaller
             }
 
             using var dirSource = new DirectoryDat64Source(stockDir);
-            return BuildMergedCacheCore(localExileRoot, installedMods, dirSource, patches, spritePatches, textPatches, stockDir);
+            return BuildMergedCacheCore(localExileRoot, installedMods, dirSource, patches, spritePatches, textPatches, stockDir, uiFonts);
         }
 
-        // Sprite-only or text-patch-only merged cache (no .datc64 source required).
-        return BuildMergedCacheCore(localExileRoot, installedMods, source: null, patches, spritePatches, textPatches, stockDir);
+        // Sprite-only, text-patch-only, or uiFonts-only merged cache (no .datc64 source required).
+        return BuildMergedCacheCore(localExileRoot, installedMods, source: null, patches, spritePatches, textPatches, stockDir, uiFonts);
     }
 
     private static MergedCacheBuildResult? BuildMergedCacheCore(
@@ -1067,16 +1077,18 @@ public sealed class WaypointModInstaller
         List<DatPatchDocument>? preloadedPatches = null,
         List<ModSpriteSheetPatch>? preloadedSpritePatches = null,
         List<TextAssetPatchDocument>? preloadedTextPatches = null,
-        string? stockClientDir = null)
+        string? stockClientDir = null,
+        List<UiFontSettingsEntry>? preloadedUiFonts = null)
     {
         List<DatPatchDocument> patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         List<ModSpriteSheetPatch> spritePatches = preloadedSpritePatches ?? CollectInstalledModSpritePatches(installedMods);
         List<TextAssetPatchDocument> textPatches = preloadedTextPatches ?? CollectInstalledModTextPatches(localExileRoot, installedMods);
+        List<UiFontSettingsEntry> uiFonts = preloadedUiFonts ?? CollectInstalledModUiFonts(installedMods);
         string clientRoot = GetClientModsRoot(localExileRoot);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
         EnsureWithinDirectory(mergedCacheDir, clientRoot);
 
-        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0)
+        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0)
         {
             if (Directory.Exists(mergedCacheDir))
             {
@@ -1085,6 +1097,16 @@ public sealed class WaypointModInstaller
 
             return new MergedCacheBuildResult(false, mergedCacheDir, null, [], [], []);
         }
+
+        if (uiFonts.Count > 0 &&
+            textPatches.Any(t => DualModPackageValidator.NormalizeVirtualPath(t.TargetPath)
+                .Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidDataException(
+                $"Cannot combine nativeClient.uiFonts with a nativeClient.textPatches document targeting '{UiFontSettingsPatcher.UiSettingsVirtualPath}'.");
+        }
+
+        string? effectiveStockDir = stockClientDir ?? ResolveStockClientDirectory(localExileRoot, configuredStockDir: null);
 
         Directory.CreateDirectory(clientRoot);
         string stagingDir = Path.Combine(clientRoot, $".staging-merged-cache-{Guid.NewGuid():N}");
@@ -1110,7 +1132,7 @@ public sealed class WaypointModInstaller
             if (spritePatches.Count > 0)
             {
                 // Never fall back to empty stock bytes — doing so would wipe out all ~19,500 stock PoE UI sprites!
-                byte[]? stockUiImages = TryReadStockAsset(stockClientDir, SpriteSheetMerger.UiImagesVirtualPath);
+                byte[]? stockUiImages = TryReadStockAsset(effectiveStockDir, SpriteSheetMerger.UiImagesVirtualPath);
                 if (stockUiImages is not null)
                 {
                     SpriteSheetMergeResult spriteResult = SpriteSheetMerger.Merge(
@@ -1134,7 +1156,7 @@ public sealed class WaypointModInstaller
                         continue;
                     }
 
-                    byte[]? stockBytes = TryReadStockAsset(stockClientDir, group.Key);
+                    byte[]? stockBytes = TryReadStockAsset(effectiveStockDir, group.Key);
                     if (stockBytes is null)
                     {
                         continue;
@@ -1146,6 +1168,29 @@ public sealed class WaypointModInstaller
                     digest ??= txtRes.Sha256;
                     wroteAnyOutput = true;
                 }
+            }
+
+            if (uiFonts.Count > 0)
+            {
+                byte[]? stockUiSettings = TryReadStockAsset(effectiveStockDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
+                if (stockUiSettings is null)
+                {
+                    string reason = string.IsNullOrWhiteSpace(effectiveStockDir)
+                        ? "no stock client directory containing Metadata/UI/UISettings.xml was found"
+                        : $"stock client directory '{effectiveStockDir}' does not contain a readable Metadata/UI/UISettings.xml";
+                    throw new InvalidDataException(
+                        $"Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: {reason}. " +
+                        "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
+                }
+
+                UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(
+                    stockUiSettings,
+                    uiFonts,
+                    outputMergedCacheDir: stagingDir);
+                foreach (UiFontSettingsEntry entry in uiFonts) includedMods.Add(entry.ModId);
+                generatedOverlays.Add(UiFontSettingsPatcher.UiSettingsVirtualPath);
+                digest ??= fontResult.Sha256;
+                wroteAnyOutput = true;
             }
 
             if (!wroteAnyOutput)
@@ -1230,6 +1275,40 @@ public sealed class WaypointModInstaller
         return docs;
     }
 
+    private static List<UiFontSettingsEntry> CollectInstalledModUiFonts(IReadOnlyList<InstalledDualModRecord> installedMods)
+    {
+        var entries = new List<UiFontSettingsEntry>();
+        foreach (InstalledDualModRecord installed in installedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            IReadOnlyList<UiFontDeclaration>? fonts = installed.Manifest.NativeClient?.UiFonts;
+            if (fonts is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            foreach (UiFontDeclaration font in fonts)
+            {
+                if (font is null)
+                {
+                    continue;
+                }
+
+                entries.Add(new UiFontSettingsEntry(
+                    installed.Id,
+                    font.Id,
+                    font.Typeface,
+                    font.File,
+                    font.Size,
+                    font.Style,
+                    font.Bold,
+                    font.Italic,
+                    font.TypefaceId));
+            }
+        }
+
+        return entries;
+    }
+
     private static byte[]? TryReadStockAsset(string? stockClientDir, string virtualPath)
     {
         if (string.IsNullOrWhiteSpace(stockClientDir) || !Directory.Exists(stockClientDir))
@@ -1284,7 +1363,9 @@ public sealed class WaypointModInstaller
         string defaultClientDir = Path.Combine(localExileRoot, "Client");
         if (Directory.Exists(defaultClientDir) &&
             (File.Exists(Path.Combine(defaultClientDir, "Bundles2", "_.index.bin")) ||
-             Directory.Exists(Path.Combine(defaultClientDir, "Data"))))
+             Directory.Exists(Path.Combine(defaultClientDir, "Data")) ||
+             File.Exists(Path.Combine(defaultClientDir, "Metadata", "UI", "UISettings.xml")) ||
+             File.Exists(Path.Combine(defaultClientDir, "metadata", "ui", "uisettings.xml"))))
         {
             return defaultClientDir;
         }
