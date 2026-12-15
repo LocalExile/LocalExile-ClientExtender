@@ -89,6 +89,16 @@ internal abstract class UiWidgetBase : IDisposable
     {
     }
 
+    /// <summary>Places <paramref name="child"/> at (x, y) relative to its parent's current top-left corner.</summary>
+    protected static void PlaceRelative(IUiControl child, IUiControl parent, float x, float y)
+    {
+        UiRect bounds = parent.Rect;
+        if (!child.MoveTo(bounds.X + x, bounds.Y + y))
+        {
+            child.SetPosition(x, y);
+        }
+    }
+
     protected static float RequirePositive(float value, string name)
     {
         if (!float.IsFinite(value) || value <= 0f)
@@ -182,14 +192,14 @@ internal sealed class UiPanelWidget : UiWidgetBase, IUiPanelWidget
     private void ApplyVisuals()
     {
         Ui.Shapes.ApplyShape(_background, BuildBackgroundShape(_style), resize: true);
-        _background.SetPosition(0f, 0f);
+        PlaceRelative(_background, RootNode, 0f, 0f);
         _background.Visible = true;
 
         if (_style.Shadow)
         {
             int padding = UiShapeRasterizer.ComputeShadowPadding(_style.ShadowBlur);
             Ui.Shapes.ApplyShape(_shadow, BuildShadowShape(_style), resize: true);
-            _shadow.SetPosition(-padding + _style.ShadowOffsetX, -padding + _style.ShadowOffsetY);
+            PlaceRelative(_shadow, RootNode, -padding + _style.ShadowOffsetX, -padding + _style.ShadowOffsetY);
             _shadow.Visible = true;
         }
         else
@@ -197,8 +207,8 @@ internal sealed class UiPanelWidget : UiWidgetBase, IUiPanelWidget
             _shadow.Visible = false;
         }
 
-        _content.SetPosition(_padding, _padding);
         _content.SetSize(MathF.Max(0f, _width - (2f * _padding)), MathF.Max(0f, _height - (2f * _padding)));
+        PlaceRelative(_content, RootNode, _padding, _padding);
     }
 
     private UiShape BuildBackgroundShape(UiPanelStyle style) => new()
@@ -308,7 +318,7 @@ internal sealed class UiProgressBarWidget : UiWidgetBase, IUiProgressBarWidget
         if (updateTrack)
         {
             Ui.Shapes.ApplyShape(_track, BuildTrackShape(), resize: true);
-            _track.SetPosition(0f, 0f);
+            PlaceRelative(_track, RootNode, 0f, 0f);
         }
 
         float padding = MathF.Min(_options.Padding, MathF.Max(0f, (MathF.Min(_width, _height) * 0.5f) - 0.5f));
@@ -318,7 +328,6 @@ internal sealed class UiProgressBarWidget : UiWidgetBase, IUiProgressBarWidget
             ? 0
             : Math.Max(1, (int)Math.Round(innerWidth * _value, MidpointRounding.AwayFromZero));
 
-        _fill.SetPosition(padding, padding);
         if (fillWidth < 1 || innerHeight < 1)
         {
             _fill.Visible = false;
@@ -332,6 +341,8 @@ internal sealed class UiProgressBarWidget : UiWidgetBase, IUiProgressBarWidget
             _lastFillWidth = fillWidth;
             _lastFillHeight = innerHeight;
         }
+
+        PlaceRelative(_fill, RootNode, padding, padding);
     }
 
     private UiShape BuildTrackShape() => new()
@@ -520,7 +531,7 @@ internal sealed class UiSliderWidget : UiWidgetBase, IUiSliderWidget
     private void ApplyStaticVisuals()
     {
         Ui.Shapes.ApplyShape(_track, BuildTrackShape(), resize: true);
-        _track.SetPosition(0f, (_pixelHeight - _trackPixels) * 0.5f);
+        PlaceRelative(_track, RootNode, 0f, (_pixelHeight - _trackPixels) * 0.5f);
         Ui.Shapes.ApplyShape(_knob, BuildKnobShape(), resize: true);
         UpdateValueVisuals(forceFill: true);
     }
@@ -533,16 +544,16 @@ internal sealed class UiSliderWidget : UiWidgetBase, IUiSliderWidget
         float knobCenter = knobRadius + (t * (_pixelWidth - _knobPixels));
         float knobLeft = knobCenter - knobRadius;
         float trackY = (_pixelHeight - _trackPixels) * 0.5f;
-        _knob.SetPosition(MathF.Round(knobLeft), (_pixelHeight - _knobPixels) * 0.5f);
-
         int fillWidth = Math.Max(1, (int)MathF.Round(knobCenter, MidpointRounding.AwayFromZero));
-        _fill.SetPosition(0f, trackY);
         _fill.Visible = true;
         if (forceFill || fillWidth != _lastFillWidth)
         {
             Ui.Shapes.ApplyShape(_fill, BuildFillShape(fillWidth), resize: true);
             _lastFillWidth = fillWidth;
         }
+
+        PlaceRelative(_fill, RootNode, 0f, trackY);
+        PlaceRelative(_knob, RootNode, MathF.Round(knobLeft), (_pixelHeight - _knobPixels) * 0.5f);
     }
 
     private UiShape BuildTrackShape() => new()

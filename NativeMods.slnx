@@ -36,6 +36,7 @@
     <Project Path="examples/RawAccess.TextureUploadMeter/Client/RawAccess.TextureUploadMeter.Client.csproj" />
     <Project Path="examples/RawAccess.UiQuadCounter/Client/RawAccess.UiQuadCounter.Client.csproj" />
     <Project Path="examples/RawAccess.ProjectileHitCounter/Client/RawAccess.ProjectileHitCounter.Client.csproj" />
+    <Project Path="examples/UiShowcase/Client/UiShowcase.Client.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/LocalExile.Client.Tests/LocalExile.Client.Tests.csproj" />

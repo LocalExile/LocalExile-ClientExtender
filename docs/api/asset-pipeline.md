@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `150`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `153`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -150,6 +150,9 @@
 | [`TextAssetPatchDocument`](#textassetpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative `.textpatch.json` document describing anchor-based structural patches for a stock PoE text asset. |
 | [`TextAssetPatchResult`](#textassetpatchresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Output of applying one or more `TextAssetPatchDocument` patches to a PoE text asset. |
 | [`TextAssetPatcher`](#textassetpatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance. |
+| [`UiFontSettingsEntry`](#uifontsettingsentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | One declarative UI font contribution merged into `Metadata/UI/UISettings.xml`: an `<InstalledFont id="..." typeface="..." value="..."/>` binding and a named `<Font id="..." typeface="..." size="..."/>` referenced as `Fonts.<id>`. |
+| [`UiFontSettingsMergeResult`](#uifontsettingsmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Deterministic result of merging mod UI font declarations into stock `Metadata/UI/UISettings.xml`. |
+| [`UiFontSettingsPatcher`](#uifontsettingspatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Multi-mod declarative UI font merger for Path of Exile 3.29's `Metadata/UI/UISettings.xml`. Preserves the stock XML document, inserts deterministic `<InstalledFont/>` and `<Font/>` entries inside the root `<Props id="PathOfExile">` element, and always emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings. |
 | [`UiSpritePatchEntry`](#uispritepatchentry) | `record` | `LocalExile.Client.AssetPipeline.UI` | One `nativeClient.spritePatches` entry serialized for a mod's `mod.json`: `"<name>" "<texture>" <x1> <y1> <x2> <y2>`. |
 | [`UiSpriteBuildResult`](#uispritebuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of converting one UI image into a PoE 3.29 `.dds` + `.dds.header` pair and sprite entry. |
 | [`UiBorderBuildResult`](#uiborderbuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of building an eight-sprite 9-slice border atlas for PoE 3.29 UI `border = normal, ...;`. |
@@ -3816,6 +3819,84 @@ public static class TextAssetPatcher
 | `public static string ApplyText(string virtualPath, string stockText, IReadOnlyList<TextPatchOperation> operations)` | Applies operations directly to decoded text (normalized to CRLF on output). |
 | `public static (byte[] Bytes, bool HasBom) EncodeForPoEPath(string virtualPath, string text)` | Encodes text strictly according to Path of Exile 3.29's 12 BOM+CRLF vs 3+1 No-BOM+CRLF rules. |
 | `public static string ValidateAndNormalizeSafeVirtualPath(string virtualPath)` | Validates and normalizes a relative PoE virtual path, rejecting rooted paths, drive specifiers, control characters, and `..`/`.` traversal segments. |
+
+---
+
+### `UiFontSettingsEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/UiFontSettingsPatcher.cs`
+
+One declarative UI font contribution merged into `Metadata/UI/UISettings.xml`: an `<InstalledFont id="..." typeface="..." value="..."/>` binding and a named `<Font id="..." typeface="..." size="..."/>` referenced as `Fonts.<id>`.
+
+```csharp
+public sealed record UiFontSettingsEntry(string ModId, string Id, string Typeface, string File, int Size = 33, string? Style = null, bool Bold = false, bool Italic = false, string? TypefaceId = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ModId` | — |
+| `string Id` | — |
+| `string Typeface` | — |
+| `string File` | — |
+| `int Size = 33` | — |
+| `string? Style = null` | — |
+| `bool Bold = false` | — |
+| `bool Italic = false` | — |
+| `string? TypefaceId = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string EffectiveTypefaceId { get; }` | Identifier written to `<InstalledFont id="..."/>`; defaults to `Id` when omitted. |
+
+---
+
+### `UiFontSettingsMergeResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/UiFontSettingsPatcher.cs`
+
+Deterministic result of merging mod UI font declarations into stock `Metadata/UI/UISettings.xml`.
+
+```csharp
+public sealed record UiFontSettingsMergeResult(byte[] EncodedBytes, IReadOnlyList<UiFontSettingsEntry> Entries, string Sha256)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte[] EncodedBytes` | — |
+| `IReadOnlyList<UiFontSettingsEntry> Entries` | — |
+| `string Sha256` | — |
+
+---
+
+### `UiFontSettingsPatcher`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/UiFontSettingsPatcher.cs`
+
+Multi-mod declarative UI font merger for Path of Exile 3.29's `Metadata/UI/UISettings.xml`. Preserves the stock XML document, inserts deterministic `<InstalledFont/>` and `<Font/>` entries inside the root `<Props id="PathOfExile">` element, and always emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings.
+
+```csharp
+public static class UiFontSettingsPatcher
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string UiSettingsVirtualPath = "Metadata/UI/UISettings.xml"` | Canonical virtual path of PoE 3.29's UI settings and font declaration file. |
+| `public const int MinFontSize = 1` | Minimum allowed UI font point size. |
+| `public const int MaxFontSize = 512` | Maximum allowed UI font point size. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static UiFontSettingsMergeResult Merge(ReadOnlySpan<byte> stockUiSettingsBytes, IReadOnlyList<UiFontSettingsEntry> entries, string? outputMergedCacheDir = null)` | Merges one or more mods' UI font declarations into stock `UISettings.xml` bytes, validating XML safety, sorting entries deterministically by mod id then font id, rejecting duplicate font ids, and optionally writing `<outputMergedCacheDir>/Metadata/UI/UISettings.xml`. |
 
 ---
 

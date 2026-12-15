@@ -804,6 +804,22 @@ void attach_child_unguarded(nm_build_id_t bid, uint64_t base, void* parent, void
         static_cast<uint8_t*>(parent) + children_off, count, child);
 }
 
+// Factory-created controls (Label, Picture, Button, ...) on 3.29.3d leave Control::max_size at (0, 0),
+// so Control::SetSize clamps every requested size to 0. Frame's constructor initializes max_size to FLT_MAX;
+// do the same for dynamically created factory controls so Host CreateControl/SetSize works.
+void init_dynamic_control_bounds_unguarded(void* ctrl) {
+    if (!ctrl || !ptr_readable_p4(ctrl, 0x280u)) return;
+    constexpr uint32_t kFloatMaxBits = 0x7f7fffffu;
+    constexpr uint32_t kZero = 0u;
+    std::memcpy(static_cast<uint8_t*>(ctrl) + 0x278u, &kFloatMaxBits, sizeof(kFloatMaxBits));
+    std::memcpy(static_cast<uint8_t*>(ctrl) + 0x27cu, &kFloatMaxBits, sizeof(kFloatMaxBits));
+    std::memcpy(static_cast<uint8_t*>(ctrl) + 0x270u, &kZero, sizeof(kZero));
+    std::memcpy(static_cast<uint8_t*>(ctrl) + 0x274u, &kZero, sizeof(kZero));
+    // Label enables auto-width/auto-height in its constructor (+0x294 bits 0/1); clear them so explicit
+    // Host SetSize is honored instead of the label collapsing back to zero before its text is laid out.
+    static_cast<uint8_t*>(ctrl)[0x294u] &= static_cast<uint8_t>(~0x03u);
+}
+
 // Looks up a stock/registered .ui control factory in g_uiControlFactoryMap and invokes its std::function.
 // Returns nullptr when the map/function symbols are missing, the entry has no implementation, or the factory
 // returns nullptr (type not registered, or construction failed).
@@ -2117,6 +2133,7 @@ nm_status_t Phase4Services::ui_create_control(
                 return -1;
         }
         if (!ctrl) return -2;
+        init_dynamic_control_bounds_unguarded(ctrl);
 
         if (!c->id_w.empty()) {
             const size_t id_off = off_or_p4(c->bid, "ui.control.id", 0x1B8u);
@@ -2247,6 +2264,7 @@ nm_status_t Phase4Services::ui_create_control_by_name(
             c->not_found = true;
             return -2;
         }
+        init_dynamic_control_bounds_unguarded(ctrl);
 
         if (!c->id_w.empty()) {
             const size_t id_off = off_or_p4(c->bid, "ui.control.id", 0x1B8u);
@@ -2291,35 +2309,52 @@ nm_status_t Phase4Services::ui_picture_set_texture_ex(
     if (!picture_control || !texture_path_utf8 || texture_path_utf8[0] == '\0') return NM_ERR_INVALID_ARG;
 #if defined(_WIN32)
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const uint64_t load_source_addr = sym_addr_p4(build_id_, image_base_, "ui.picture_load_source_image");
     const uint64_t from_path_addr = sym_addr_p4(build_id_, image_base_, "ui.image_handle_from_path");
     const uint64_t set_img_addr   = sym_addr_p4(build_id_, image_base_, "ui.picture_set_image");
     const uint64_t rel_addr       = sym_addr_p4(build_id_, image_base_, "ui.image_handle_release");
     const uint64_t img_vt         = sym_addr_p4(build_id_, image_base_, "ui.vtable_image_handle");
     if (from_path_addr == 0 || set_img_addr == 0 || img_vt == 0) return NM_ERR_SYMBOL_NOT_FOUND;
 
+    const std::string path_utf8(texture_path_utf8);
+    const bool has_dds_ext = path_utf8.size() >= 4u &&
+        (path_utf8.compare(path_utf8.size() - 4u, 4u, ".dds") == 0 ||
+         path_utf8.compare(path_utf8.size() - 4u, 4u, ".DDS") == 0);
+
     struct Ctx {
         void*        pic;
         size_t       iface_off;
+        uint64_t     load_source;
         uint64_t     from_path;
         uint64_t     set_img;
         uint64_t     rel_img;
         uint64_t     img_vt;
         std::wstring path_w;
         uint8_t      resize_flag;
+        bool         use_source;
     } ctx{
         picture_control,
         off_or_p4(build_id_, "ui.picture.image_iface", 0x220u),
+        load_source_addr,
         from_path_addr,
         set_img_addr,
         rel_addr,
         img_vt,
         utf8_to_wide_p4(texture_path_utf8),
         static_cast<uint8_t>(resize_to_image ? 1u : 0u),
+        has_dds_ext && load_source_addr != 0,
     };
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<Ctx*>(raw);
         if (!ptr_readable_p4(static_cast<const uint8_t*>(c->pic) + c->iface_off, sizeof(void*))) return -1;
+        if (c->use_source) {
+            struct WStringView16 { const wchar_t* ptr; size_t len; } view{c->path_w.c_str(), c->path_w.size()};
+            using LoadSourceFn = void(NM_CALL*)(void*, const WStringView16*, uint8_t, uint8_t);
+            reinterpret_cast<LoadSourceFn>(static_cast<uintptr_t>(c->load_source))(
+                static_cast<uint8_t*>(c->pic) + c->iface_off, &view, c->resize_flag, 1u);
+            return 0;
+        }
         ImageHandle16 h{c->img_vt, nullptr};
         using FromPathFn = ImageHandle16*(NM_CALL*)(ImageHandle16*, const wchar_t*);
         using SetImgFn   = void(NM_CALL*)(void*, ImageHandle16*, uint8_t);

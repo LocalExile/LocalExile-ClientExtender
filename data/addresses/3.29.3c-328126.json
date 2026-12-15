@@ -5269,6 +5269,19 @@
       "source": "Phase 4 RE #129/#131/#132"
     },
     {
+      "name": "ui.picture_load_source_image",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x18b8f60",
+      "va": "0x1418b8f60",
+      "expectedBytes": "48895c241055565741564157488d6c24c9",
+      "status": "code_shared_3_29_3c",
+      "callingConvention": "win64",
+      "signature": "void Picture::LoadSourceImage(void* image_iface, const WStringView* path, uint8_t resize_to_image, uint8_t source_texture)",
+      "notes": "Loads a source_texture image path via the direct/resolved texture loader and assigns it to Picture's image interface.",
+      "source": "LECE UI Tier 3 live verification (3.29.3d Game.exe)"
+    },
+    {
       "name": "ui.picture_set_image_fade",
       "category": "ui",
       "kind": "code",

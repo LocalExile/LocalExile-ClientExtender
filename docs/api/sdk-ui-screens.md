@@ -3,7 +3,7 @@
 
 # Client SDK — UI, Stock Screens & Toasts
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `36`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `49`
 >
 > Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`).
 
@@ -13,8 +13,9 @@
 
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
-| [`UiControlKind`](#uicontrolkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Built-in 3.29 native UI control kinds supported for programmatic creation via `CreateControl`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`. |
+| [`UiControlKind`](#uicontrolkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Built-in 3.29 native UI control kinds supported for programmatic creation via `IUiService.CreateControl(IUiControl, UiControlKind, string?)`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`. |
 | [`IPicture`](#ipicture) | `interface` | `LocalExile.Client.Sdk.Engine` | Native image/texture display control (`Picture` in `.ui`). Supports loading any stock or Route-A overlaid `.dds` / `Art/2DArt/UIImages/...` texture path. |
+| [`IImageButton`](#iimagebutton) | `interface` | `LocalExile.Client.Sdk.Engine` | Stock image button control (`ImageButton` in `.ui`), a Button-derived clickable control. Dynamically created instances expose `Clicked` on the game thread and support programmatic `Click`. |
 | [`IScrollableFrame`](#iscrollableframe) | `interface` | `LocalExile.Client.Sdk.Engine` | Scrollable viewport frame (`ScrollableFrame` in `.ui`). |
 | [`ITabContainer`](#itabcontainer) | `interface` | `LocalExile.Client.Sdk.Engine` | Multi-tab container control (`TabContainer` in `.ui`). |
 | [`IComboBox`](#icombobox) | `interface` | `LocalExile.Client.Sdk.Engine` | Dropdown selection combo box control (`ComboBox` in `.ui`). |
@@ -40,15 +41,27 @@
 | [`ToastMessage`](#toastmessage) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an active or queued HUD toast notification. |
 | [`IToastService`](#itoastservice) | `interface` | `LocalExile.Client.Sdk.Engine` | NativeMods-owned HUD toast notification overlay anchored to `HudTopRight`. Supports queued stacking toasts, severity styling, frame-tick auto-dismissal, and clean teardown on unload/disconnect. |
 | [`IUiDrawContext`](#iuidrawcontext) | `interface` | `LocalExile.Client.Sdk.Engine` | Immediate-mode vector draw surface passed to an `ICustomUiDrawable` custom control's `OnDraw` callback while its native `.ui` control is visible. |
+| [`UiShapeKind`](#uishapekind) | `enum` | `LocalExile.Client.Sdk.Engine` | Geometry rendered by `IUiShapeService` into a native `Picture` texture. |
+| [`UiShape`](#uishape) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable description of a generated RGBA8 texture shape for native Path of Exile `Picture` controls. |
+| [`IUiShapeService`](#iuishapeservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Rasterizes `UiShape` descriptions into generated DDS textures registered in the virtual file overlay and applies them to native `IPicture` controls. |
+| [`NullUiShapeService`](#nulluishapeservice) | `class` | `LocalExile.Client.Sdk.Engine` | Default no-op `IUiShapeService` returned by `Shapes` when a custom `IUiService` implementation does not provide shape rendering. |
 | [`UiRect`](#uirect) | `record struct` | `LocalExile.Client.Sdk.Engine` | Screen-space rectangle describing a UI control's position and dimensions in 3.29 UI coordinates. |
 | [`IClipboardService`](#iclipboardservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Provides UTF-8/UTF-16 clipboard access through the Win32 clipboard (or simulated host buffer). |
 | [`IUiControl`](#iuicontrol) | `interface` | `LocalExile.Client.Sdk.Engine` | Base abstraction for a node in the client's native `.ui` control tree. |
+| [`IClickableControl`](#iclickablecontrol) | `interface` | `LocalExile.Client.Sdk.Engine` | Contract for native UI controls that raise a click event (`Button` and button-like stock controls such as `BasicButton`, `GreenButton`, `ImageButton`, and `IconLabelButton`). |
 | [`IButton`](#ibutton) | `interface` | `LocalExile.Client.Sdk.Engine` | Interactive push button control (`Button` in `.ui`). |
 | [`ILabel`](#ilabel) | `interface` | `LocalExile.Client.Sdk.Engine` | Text display control (`Label` in `.ui`). |
 | [`ITextBox`](#itextbox) | `interface` | `LocalExile.Client.Sdk.Engine` | Editable text input control (`TextBox` in `.ui`). |
 | [`ICheckBox`](#icheckbox) | `interface` | `LocalExile.Client.Sdk.Engine` | Toggleable check box control (`CheckBox` in `.ui`). |
 | [`IUiWindow`](#iuiwindow) | `interface` | `LocalExile.Client.Sdk.Engine` | A top-level mod window loaded from a `.ui` layout file. |
 | [`IUiService`](#iuiservice) | `interface` | `LocalExile.Client.Sdk.Engine` | High-level service for loading `.ui` layouts, managing mod windows, and registering custom UI control types. |
+| [`UiPanelStyle`](#uipanelstyle) | `record` | `LocalExile.Client.Sdk.Engine` | Visual style for a composite `IUiPanelWidget` background. |
+| [`UiPanelOptions`](#uipaneloptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for creating a composite `IUiPanelWidget`. |
+| [`IUiPanelWidget`](#iuipanelwidget) | `interface` | `LocalExile.Client.Sdk.Engine` | Composite native panel widget built from a `Frame` root, generated shadow/background `Picture` controls, and a child `Content` `Frame` for arbitrary child controls. Disposing or destroying the root cleans up the widget. |
+| [`UiProgressBarOptions`](#uiprogressbaroptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for creating a composite `IUiProgressBarWidget`. |
+| [`IUiProgressBarWidget`](#iuiprogressbarwidget) | `interface` | `LocalExile.Client.Sdk.Engine` | Composite native progress bar built from a `Frame` root, a rounded track `Picture`, and a gradient fill `Picture` whose generated texture width tracks `Value`. |
+| [`UiSliderOptions`](#uislideroptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for creating a composite interactive `IUiSliderWidget`. |
+| [`IUiSliderWidget`](#iuisliderwidget) | `interface` | `LocalExile.Client.Sdk.Engine` | Composite native horizontal slider built from a `Frame` root, generated track/fill/knob `Picture` controls, and a low-level mouse handler that maps client pixel coordinates through the camera's virtual UI transform while dragging. |
 
 ## Namespace `LocalExile.Client.Sdk.Engine`
 
@@ -56,7 +69,7 @@
 
 **Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/RichUiTypes.cs`
 
-Built-in 3.29 native UI control kinds supported for programmatic creation via `CreateControl`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`.
+Built-in 3.29 native UI control kinds supported for programmatic creation via `IUiService.CreateControl(IUiControl, UiControlKind, string?)`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`.
 
 ```csharp
 public enum UiControlKind
@@ -107,6 +120,18 @@ public interface IPicture: IUiControl
 | Method | Summary |
 |---|---|
 | `void SetTexture(string texturePath, bool resizeToImage = false)` | Binds a stock or overlaid virtual texture path to this picture control. |
+
+---
+
+### `IImageButton`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/RichUiTypes.cs`
+
+Stock image button control (`ImageButton` in `.ui`), a Button-derived clickable control. Dynamically created instances expose `Clicked` on the game thread and support programmatic `Click`.
+
+```csharp
+public interface IImageButton: IClickableControl
+```
 
 ---
 
@@ -831,6 +856,115 @@ public interface IUiDrawContext
 
 ---
 
+### `UiShapeKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Geometry rendered by `IUiShapeService` into a native `Picture` texture.
+
+```csharp
+public enum UiShapeKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Solid = 0` | Sharp-cornered rectangle filling the entire texture with `FillRgba`. |
+| `RoundedRect = 1` | Rounded rectangle with optional fill, inside border, and corner radius. |
+| `Diamond = 2` | Rhombus whose vertices touch the midpoints of the texture's four edges. |
+| `LineHorizontal = 3` | Horizontal line filling the texture width; texture height is the line thickness. |
+| `LineVertical = 4` | Vertical line filling the texture height; texture width is the line thickness. |
+| `GradientLinear = 5` | Linear gradient filling the texture (optionally rounded and bordered). |
+| `Shadow = 6` | Soft blurred rounded-rectangle shadow using `ShadowRgba` and `ShadowBlur`. |
+
+---
+
+### `UiShape`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Immutable description of a generated RGBA8 texture shape for native Path of Exile `Picture` controls.
+
+> `Width` and `Height` are texture dimensions in pixels. At Path of Exile's typical 1600-high virtual UI coordinate space one texture pixel maps to roughly one virtual UI unit, so sizing a `Picture` with `SetSize(shape.Width, shape.Height)` displays the texture 1:1 on 1600p layouts. All colors use the SDK's packed `0xRRGGBBAA` convention (red in bits 31..24, green in 23..16, blue in 15..8, alpha in 7..0), matching `SetForegroundColorRgba` and `RgbaColor`. Pixels are stored as straight-alpha RGBA8 with top-left origin. Fill and border colors composite source-over: the fill covers the full geometry (including under the border), then the border is drawn inside the geometry's edge with thickness `BorderWidth`. For `LineHorizontal` and `LineVertical`, a gradient/fade along the line is used when `GradientStartRgba` or `GradientEndRgba` is non-zero; otherwise `FillRgba` is used. For `GradientLinear`, `GradientStartRgba` and `GradientEndRgba` define the two ends of the gradient. For `Shadow`, the blurred rounded rectangle core is the texture bounds inset by `ceil(ShadowBlur / 2) + 1` pixels on each side when `ShadowBlur` is positive (no inset for a hard shadow), then shifted by `ShadowOffsetX`/`ShadowOffsetY`; `ShadowRgba` supplies the shadow color. Add matching margins to the texture dimensions when the offset would otherwise clip.
+
+```csharp
+public sealed record UiShape
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public UiShapeKind Kind { get; init; }` | Geometry to render. Defaults to `RoundedRect`. |
+| `public int Width { get; init; }` | Output texture width in pixels (1..2048). |
+| `public int Height { get; init; }` | Output texture height in pixels (1..2048). |
+| `public uint FillRgba { get; init; }` | Fill color packed as `0xRRGGBBAA`. Ignored by `Shadow`. |
+| `public uint BorderRgba { get; init; }` | Border color packed as `0xRRGGBBAA`. A zero alpha (the default `0x00000000`) disables the border. |
+| `public float BorderWidth { get; init; }` | Inside border thickness in pixels; non-negative, and `0` (the default) disables the border. |
+| `public float CornerRadius { get; init; }` | Corner radius in pixels for `RoundedRect`, `GradientLinear`, and `Shadow`. |
+| `public uint GradientStartRgba { get; init; }` | Gradient/fade start color packed as `0xRRGGBBAA` (top or left end); set explicitly for gradients. |
+| `public uint GradientEndRgba { get; init; }` | Gradient/fade end color packed as `0xRRGGBBAA` (bottom or right end); default is fully transparent. |
+| `public bool GradientHorizontal { get; init; }` | `true` for a left-to-right gradient; `false` (the default) for a top-to-bottom gradient. |
+| `public float ShadowBlur { get; init; }` | Shadow feather width in pixels for `Shadow`; non-negative. |
+| `public float ShadowOffsetX { get; init; }` | Horizontal shift of a `Shadow` core rect within the texture, in pixels. |
+| `public float ShadowOffsetY { get; init; }` | Vertical shift of a `Shadow` core rect within the texture, in pixels. |
+| `public uint ShadowRgba { get; init; }` | Shadow color packed as `0xRRGGBBAA` for `Shadow`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static uint PackRgba(byte red, byte green, byte blue, byte alpha = 255)` | Packs 8-bit red, green, blue, and alpha components into the SDK's `0xRRGGBBAA` color convention. Returns: Packed `0xRRGGBBAA` color value. |
+
+---
+
+### `IUiShapeService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Rasterizes `UiShape` descriptions into generated DDS textures registered in the virtual file overlay and applies them to native `IPicture` controls.
+
+```csharp
+public interface IUiShapeService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `string GetOrCreateTexture(UiShape shape)` | Returns the virtual `.dds` path for `shape`, generating, rasterizing, and registering both the `.dds` and `.dds.header` virtual files on first use. Results are cached by shape and shared across mods using the same host runtime. Returns: Virtual texture path (ending in `.dds`) suitable for `SetTexture`. |
+| `IPicture CreatePicture(IUiControl parent, UiShape shape, string? id = null)` | Creates a native `Picture` under `parent`, binds the shape's generated texture, and sets the control size to the shape's pixel dimensions. Returns: The created picture control. |
+| `void ApplyShape(IPicture picture, UiShape shape, bool resize = true)` | Applies `shape` to an existing picture control, updating its texture and (when `resize` is `true`) resizing it to the shape's pixel dimensions. |
+
+---
+
+### `NullUiShapeService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Default no-op `IUiShapeService` returned by `Shapes` when a custom `IUiService` implementation does not provide shape rendering.
+
+```csharp
+public sealed class NullUiShapeService: IUiShapeService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullUiShapeService Instance { get; }` | Shared singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public string GetOrCreateTexture(UiShape shape)` | — |
+| `public IPicture CreatePicture(IUiControl parent, UiShape shape, string? id = null)` | — |
+| `public void ApplyShape(IPicture picture, UiShape shape, bool resize = true)` | — |
+
+---
+
 ### `UiRect`
 
 **Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
@@ -922,6 +1056,36 @@ public interface IUiControl
 | `IUiControl? Find(string idPath)` | Finds a descendant control by dotted id path (for example `body.buttons.plant`) or direct id. |
 | `T? Find<T>(string idPath) where T: class, IUiControl` | Finds a descendant control by dotted id path and casts it to `T`. |
 | `T Require<T>(string idPath) where T: class, IUiControl` | Finds a descendant control by dotted id path or throws `KeyNotFoundException` if absent or wrong type. |
+
+---
+
+### `IClickableControl`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Contract for native UI controls that raise a click event (`Button` and button-like stock controls such as `BasicButton`, `GreenButton`, `ImageButton`, and `IconLabelButton`).
+
+```csharp
+public interface IClickableControl: IUiControl
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool Enabled { get; set; }` | Gets or sets whether the control responds to clicks. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action? Clicked` | Raised on the game thread when the player clicks the control. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void Click()` | Programmatically triggers the control's click event if enabled and visible. |
 
 ---
 
@@ -1082,6 +1246,7 @@ public interface IUiService
 | Property | Summary |
 |---|---|
 | `IReadOnlyCollection<IUiWindow> OpenWindows { get; }` | Currently open mod windows. |
+| `IUiShapeService Shapes { get; }` | Runtime shape and generated-texture service for rendering rounded rectangles, diamonds, lines, gradients, and soft shadows through native `Picture` controls. |
 | `bool IsCompactSocketsEnabled { get; }` | Gets whether 6-socket compact icon scaling on small items (such as 2×2 helmets/gloves/boots or 1×3 weapons with 5–6 sockets) is currently enabled. Defaults to `false` and resets automatically when owning mods unload or disconnect. |
 
 **Methods:**
@@ -1098,6 +1263,13 @@ public interface IUiService
 | `IDisposable RegisterControl<TControl>(string controlTypeName) where TControl: class, ICustomUiControl, new ()` | Registers a custom UI control type usable in `.ui` layouts. |
 | `IDisposable RegisterControl(string controlTypeName, Func<ICustomUiControl> factory)` | Registers a custom UI control factory usable in `.ui` layouts. |
 | `IUiControl CreateControl(IUiControl parent, UiControlKind kind, string? id = null)` | Dynamically creates a slab-pooled native UI control of `kind` and attaches it under `parent`. |
+| `IUiControl CreateControl(IUiControl parent, string controlTypeName, string? id = null)` | Dynamically creates a native UI control from a stock or registered control type name (for example `ImageButton`, `BasicButton`, `GreenButton`, `IconLabelButton`, `FlowLayout`, `CollapsableFrame`, `Table`, or `ScrollBar`) and attaches it under `parent`. Stock names may be unqualified (`ImageButton`) or namespace-qualified (`Standard::ImageButton`). Returns: The created control wrapper; button-like stock controls implement `IClickableControl`. |
+| `IImageButton CreateImageButton(IUiControl parent, string? id = null)` | Dynamically creates an `ImageButton` under `parent`. Returns: The created clickable image button wrapper. |
+| `IUiControl CreateFlowLayout(IUiControl parent, string? id = null)` | Dynamically creates a `FlowLayout` container under `parent`. Returns: The created flow layout wrapper. |
+| `IUiControl CreateStackLayout(IUiControl parent, string? id = null)` | Dynamically creates a `StackLayout` container under `parent`. Returns: The created stack layout wrapper. |
+| `IUiControl CreateCollapsableFrame(IUiControl parent, string? id = null)` | Dynamically creates a `CollapsableFrame` container under `parent`. Returns: The created collapsable frame wrapper. |
+| `IUiControl CreateTable(IUiControl parent, string? id = null)` | Dynamically creates a `Table` control under `parent`. Returns: The created table wrapper. |
+| `IUiControl CreateScrollBar(IUiControl parent, string? id = null)` | Dynamically creates a `ScrollBar` control under `parent`. Returns: The created scroll bar wrapper. |
 | `IUiControl CreateFrame(IUiControl parent, string? id = null)` | Dynamically creates a `Frame` container under `parent`. |
 | `ILabel CreateLabel(IUiControl parent, string text = "", string? id = null)` | Dynamically creates a `Label` under `parent` with optional initial `text`. |
 | `IButton CreateButton(IUiControl parent, string text = "", string? id = null)` | Dynamically creates a `Button` under `parent` with optional initial `text`. |
@@ -1106,8 +1278,220 @@ public interface IUiService
 | `ITabContainer CreateTabContainer(IUiControl parent, string? id = null)` | Dynamically creates a `TabContainer` under `parent`. |
 | `IComboBox CreateComboBox(IUiControl parent, string? id = null)` | Dynamically creates a `ComboBox` under `parent`. |
 | `IListBox CreateListBox(IUiControl parent, string? id = null)` | Dynamically creates a `ControlListBox` under `parent`. |
+| `IUiPanelWidget CreatePanel(IUiControl parent, UiPanelOptions options, string? id = null)` | Creates a slab-safe composite panel widget with a styled generated background and shadow under a child content frame. Returns: The created panel widget handle. |
+| `IUiProgressBarWidget CreateProgressBar(IUiControl parent, UiProgressBarOptions options, string? id = null)` | Creates a slab-safe composite progress bar widget built from generated track and fill pictures. Returns: The created progress bar widget handle. |
+| `IUiSliderWidget CreateSlider(IUiControl parent, UiSliderOptions options, string? id = null)` | Creates a slab-safe composite interactive horizontal slider widget with mouse dragging. Returns: The created slider widget handle. |
 | `IUiItemGrid CreateItemGrid(IUiControl parent, UiItemGridOptions options, string? id = null)` | Creates a slab-safe composite `IUiItemGrid` attached under `parent`. |
 | `IUiItemGrid CreateItemGrid(IUiControl parent, int columns, int rows, float cellSize = 48f, string? id = null)` | Creates a slab-safe composite `IUiItemGrid` with the specified dimensions and cell size. |
 | `void SetCompactSocketsEnabled(bool enabled)` | Enables or disables 6-socket compact icon scaling on `SocketOverlay` so 5–6 sockets fit cleanly inside 2×2 and 1×3 item rects without overflowing adjacent inventory cells. Automatically disabled when the owning mod unloads. |
+
+---
+
+### `UiPanelStyle`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Visual style for a composite `IUiPanelWidget` background.
+
+> Colors use the SDK's packed `0xRRGGBBAA` convention. Keep `ShadowBlur` and `ShadowOffsetX`/`ShadowOffsetY` within reasonable bounds relative to the panel size; the shadow is rendered by a native `Picture` extending beyond the panel frame.
+
+```csharp
+public sealed record UiPanelStyle
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint FillRgba { get; init; }` | Panel background fill color packed as `0xRRGGBBAA`. |
+| `public uint BorderRgba { get; init; }` | Panel border color packed as `0xRRGGBBAA`; zero alpha disables the border. |
+| `public float BorderWidth { get; init; }` | Border thickness in pixels. |
+| `public float CornerRadius { get; init; }` | Corner radius in pixels. |
+| `public bool Shadow { get; init; }` | Whether to render a soft drop shadow behind the panel. |
+| `public float ShadowBlur { get; init; }` | Shadow feather width in pixels. |
+| `public float ShadowOffsetX { get; init; }` | Horizontal shadow offset in pixels; `0` by default. |
+| `public float ShadowOffsetY { get; init; }` | Vertical shadow offset in pixels. |
+| `public uint ShadowRgba { get; init; }` | Shadow color packed as `0xRRGGBBAA`. |
+
+---
+
+### `UiPanelOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Options for creating a composite `IUiPanelWidget`.
+
+```csharp
+public sealed record UiPanelOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Panel width in virtual UI units / pixels (must be positive). |
+| `public float Height { get; init; }` | Panel height in virtual UI units / pixels (must be positive). |
+| `public float Padding { get; init; }` | Inner padding in pixels between the panel edge and `Content`. |
+| `public UiPanelStyle Style { get; init; }` | Background, border, corner, and shadow styling. |
+
+---
+
+### `IUiPanelWidget`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Composite native panel widget built from a `Frame` root, generated shadow/background `Picture` controls, and a child `Content` `Frame` for arbitrary child controls. Disposing or destroying the root cleans up the widget.
+
+```csharp
+public interface IUiPanelWidget: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the panel. |
+| `IUiControl Content { get; }` | Inner `Frame` positioned inside the panel padding where content controls are attached. |
+| `bool Visible { get; set; }` | Gets or sets whether the whole panel is visible. |
+| `UiRect Rect { get; }` | Current screen-space rectangle of `Root`. |
+| `UiPanelStyle Style { get; }` | Current visual style. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetStyle(UiPanelStyle style)` | Updates the panel style, regenerating and resizing the background and shadow pictures in place. |
+| `void SetSize(float width, float height)` | Resizes the panel root, regenerating background/shadow pictures and resizing `Content`. |
+
+---
+
+### `UiProgressBarOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Options for creating a composite `IUiProgressBarWidget`.
+
+```csharp
+public sealed record UiProgressBarOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Bar width in virtual UI units / pixels (must be positive). |
+| `public float Height { get; init; }` | Bar height in virtual UI units / pixels (must be positive). |
+| `public double Value { get; init; }` | Initial normalized progress value in `[0, 1]` (default `0`). |
+| `public uint TrackRgba { get; init; }` | Track fill color packed as `0xRRGGBBAA`. |
+| `public uint TrackBorderRgba { get; init; }` | Track border color packed as `0xRRGGBBAA`; zero alpha disables the border. |
+| `public float TrackBorderWidth { get; init; }` | Track border thickness in pixels. |
+| `public uint FillStartRgba { get; init; }` | Fill gradient start color (left) packed as `0xRRGGBBAA`. |
+| `public uint FillEndRgba { get; init; }` | Fill gradient end color (right) packed as `0xRRGGBBAA`. |
+| `public float CornerRadius { get; init; }` | Corner radius in pixels. |
+| `public float Padding { get; init; }` | Inset in pixels between the track and the fill. |
+
+---
+
+### `IUiProgressBarWidget`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Composite native progress bar built from a `Frame` root, a rounded track `Picture`, and a gradient fill `Picture` whose generated texture width tracks `Value`.
+
+```csharp
+public interface IUiProgressBarWidget: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the progress bar. |
+| `double Value { get; set; }` | Normalized progress value in `[0, 1]`; setting updates the fill picture size and texture. |
+| `bool Visible { get; set; }` | Gets or sets whether the progress bar is visible. |
+| `UiRect Rect { get; }` | Current screen-space rectangle of `Root`. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<double>? ValueChanged` | Raised when `Value` changes (after clamping to `[0, 1]`). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetValue(double value)` | Sets the normalized progress value (clamped to `[0, 1]`). |
+| `void SetSize(float width, float height)` | Resizes the progress bar and regenerates its track/fill pictures. |
+
+---
+
+### `UiSliderOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Options for creating a composite interactive `IUiSliderWidget`.
+
+```csharp
+public sealed record UiSliderOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Slider width in virtual UI units / pixels (must be positive). |
+| `public float Height { get; init; }` | Slider height in virtual UI units / pixels (must be positive). |
+| `public double Minimum { get; init; }` | Minimum value (inclusive); `0` by default. |
+| `public double Maximum { get; init; }` | Maximum value (inclusive); must be greater than `Minimum`. |
+| `public double Value { get; init; }` | Initial value, clamped to `[Minimum, Maximum]` and snapped to `Step` (default `0`). |
+| `public double Step { get; init; }` | Snap increment relative to `Minimum`; `0` (or negative) disables snapping. |
+| `public float TrackThickness { get; init; }` | Track line thickness in pixels. |
+| `public float KnobSize { get; init; }` | Square knob size in pixels. |
+| `public uint TrackRgba { get; init; }` | Track fill color packed as `0xRRGGBBAA`. |
+| `public uint TrackBorderRgba { get; init; }` | Track border color packed as `0xRRGGBBAA`; zero alpha disables the border. |
+| `public float TrackBorderWidth { get; init; }` | Track border thickness in pixels. |
+| `public uint FillStartRgba { get; init; }` | Fill gradient start color (left) packed as `0xRRGGBBAA`. |
+| `public uint FillEndRgba { get; init; }` | Fill gradient end color (right) packed as `0xRRGGBBAA`. |
+| `public uint KnobRgba { get; init; }` | Knob fill color packed as `0xRRGGBBAA`. |
+| `public uint KnobBorderRgba { get; init; }` | Knob border color packed as `0xRRGGBBAA`. |
+| `public float KnobBorderWidth { get; init; }` | Knob border thickness in pixels. |
+
+---
+
+### `IUiSliderWidget`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Composite native horizontal slider built from a `Frame` root, generated track/fill/knob `Picture` controls, and a low-level mouse handler that maps client pixel coordinates through the camera's virtual UI transform while dragging.
+
+```csharp
+public interface IUiSliderWidget: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the slider interaction rectangle. |
+| `double Minimum { get; }` | Minimum slider value. |
+| `double Maximum { get; }` | Maximum slider value. |
+| `double Step { get; }` | Snap increment; `0` means continuous movement. |
+| `double Value { get; set; }` | Current value, clamped to `[Minimum, Maximum]` and snapped to `Step` when set. |
+| `bool Visible { get; set; }` | Gets or sets whether the slider is visible and interactive. |
+| `UiRect Rect { get; }` | Current screen-space rectangle of `Root` used for mouse hit testing. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<double>? ValueChanged` | Raised when `Value` changes from user dragging or programmatic updates. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetValue(double value)` | Sets the current value, clamping to `[Minimum, Maximum]` and snapping to `Step`. |
+| `void SetSize(float width, float height)` | Resizes the slider and regenerates its track/fill/knob pictures. |
 
 ---
