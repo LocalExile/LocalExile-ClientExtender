@@ -233,6 +233,31 @@ public sealed class WaypointInstallerAndExtenderTests
     }
 
     [Fact]
+    public void Installer_RejectsDuplicateZipPayloadPaths()
+    {
+        string workspace = Directory.CreateTempSubdirectory("nm-duplicate-path-").FullName;
+        try
+        {
+            string zip = Path.Combine(workspace, "mod.zip");
+            string installRoot = Path.Combine(workspace, "install");
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                archive.CreateEntry("wrap/client/readme.txt");
+                archive.CreateEntry(@"wrap\CLIENT\README.TXT");
+            }
+
+            var installer = new WaypointModInstaller();
+            var error = Assert.Throws<InvalidDataException>(() => installer.InstallFromZip(zip, installRoot));
+            Assert.Contains("duplicate entry path", error.Message);
+            Assert.False(Directory.Exists(installRoot));
+        }
+        finally
+        {
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Installer_RejectsZipSlipTraversalAndAuditsDeclaredStockReplaces()
     {
         string workspace = Path.Combine(Path.GetTempPath(), "nm-sec-test-" + Guid.NewGuid().ToString("N"));

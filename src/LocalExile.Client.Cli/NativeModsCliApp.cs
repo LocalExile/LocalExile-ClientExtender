@@ -398,7 +398,7 @@ public static class NativeModsCliApp
 
         if (string.IsNullOrWhiteSpace(outDir))
         {
-            throw new CliUsageException("Missing required '--out <mergedCacheDir>' option.");
+            throw new CliUsageException("Missing required '--out <outputDir>' option.");
         }
 
         if (inputs.Count == 0)
@@ -412,7 +412,7 @@ public static class NativeModsCliApp
             throw new InvalidOperationException("No *.datpatch.json files were found in the supplied input path(s).");
         }
 
-        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadFromFile).ToList();
+        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadStandaloneMergeInput).ToList();
         Dat64SchemaRegistry schema = string.IsNullOrWhiteSpace(schemaPath)
             ? Dat64SchemaRegistry.LoadDefault329()
             : Dat64SchemaRegistry.LoadFromFile(schemaPath);
@@ -1163,7 +1163,7 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods new content <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new overlay <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
-        writer.WriteLine("  nativemods merge --stock <stockDir> --out <mergedCacheDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
+        writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
         writer.WriteLine("  nativemods build [modDir] [--configuration <Release|Debug>] [--output <dir>] [--skip-validate] [--json]");
         writer.WriteLine("  nativemods pack [modDir] [--out <dirOrZip>] [--compression <stored|deflate|brotli>] [--zip] [--no-bundle] [--json]");
         writer.WriteLine("  nativemods deploy <modDirOrZip> --target <localExileRoot> [--stock <stockDir>] [--compression <mode>] [--json]");
@@ -1183,7 +1183,8 @@ public static class NativeModsCliApp
 
     private static void PrintMergeUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: nativemods merge --stock <stockDir> --out <mergedCacheDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
+        writer.WriteLine("Usage: nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
+        writer.WriteLine("Offline node DAT patches require a new or empty standalone output directory outside .merged-cache.");
     }
 
     private static void PrintBuildUsage(TextWriter writer)

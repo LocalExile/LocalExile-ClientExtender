@@ -46,7 +46,7 @@ public static class Program
                 _ => UnknownCommand(cmd),
             };
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException or JsonException)
         {
             Console.Error.WriteLine($"ERROR: {ex.Message}");
             return 2;
@@ -951,7 +951,7 @@ public static class Program
             throw new InvalidOperationException($"No .datpatch.json files found in '{patchesArg}'.");
         }
 
-        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadFromFile).ToList();
+        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadStandaloneMergeInput).ToList();
         Dat64SchemaRegistry schema = string.IsNullOrWhiteSpace(schemaPath)
             ? Dat64SchemaRegistry.LoadDefault329()
             : Dat64SchemaRegistry.LoadFromFile(schemaPath);

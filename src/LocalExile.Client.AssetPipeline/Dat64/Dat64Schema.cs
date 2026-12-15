@@ -124,7 +124,10 @@ public sealed class Dat64TableSchema
                 hash32 = col;
             }
 
-            if (hash16 is null && !col.IsArray && col.Type == Dat64ColumnType.U16 &&
+            // PassiveSkillOverrides stores a 16-bit wire identity in a four-byte DAT field.
+            if (hash16 is null && !col.IsArray &&
+                (col.Type == Dat64ColumnType.U16 ||
+                 (col.Type == Dat64ColumnType.I32 && Name.Equals("PassiveSkillOverrides", StringComparison.OrdinalIgnoreCase))) &&
                 col.Name.Equals("HASH16", StringComparison.OrdinalIgnoreCase))
             {
                 hash16 = col;
@@ -212,10 +215,17 @@ public sealed class Dat64SchemaRegistry
 
     private const string EmbeddedSchemaResourceName = "LocalExile.Client.AssetPipeline.Schemas.poe-3.29-dat-schema.json";
 
+    internal static readonly IReadOnlySet<string> ReferenceOnlyTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "PassiveJewelSlots", "PassiveSkillOverrideTypes", "AlternatePassiveAdditions", "AlternateTreeVersions",
+        "PassiveTreeExpansionJewels", "PassiveTreeExpansionSpecialSkills", "PassiveTreeExpansionJewelSizes",
+        "BrequelPassiveSubTrees", "BrequelTreeSlots", "BrequelGrafts", "AtlasVoidstoneSlots",
+    };
+
     /// <summary>
-    /// The 37 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d
-    /// (mirrors <c>DualModPackageValidator.AppendableRegistryTables</c>).
-    /// Every entry has been verified against live 3.29.3d <c>.datc64</c> row strides with zero compiled enum caps.
+    /// The registry tables admitted for append by the bundled 3.29 schemas.
+    /// Includes offline-only node tables that Waypoint does not install.
+    /// Admission covers table merging; runtime behavior depends on the consuming game data.
     /// Closed tables (<c>Stats</c> fixed 23,362 rows, <c>ItemClasses</c> 103-entry enum) and PoE 2-only tables
     /// (<c>CraftableModTypes</c>) are strictly excluded.
     /// </summary>
@@ -265,7 +275,22 @@ public sealed class Dat64SchemaRegistry
         "Topologies",
         // Live-verified 3.29.3d: 281 B, 4,545 stock rows (links MtxTypeGameSpecific to visual identities/effects/slots).
         "ItemisedVisualEffect",
+        // Passive graph data, Atlas recipes and act map pins.
+        "PassiveSkills",
+        "PassiveSkillMasteryGroups",
+        "PassiveSkillMasteryEffects",
+        "PassiveSkillOverrides",
+        "PassiveSkillTattoos",
+        "AlternatePassiveSkills",
+        "PassiveTreeExpansionSkills",
+        "MapDeviceRecipes",
+        "MapPins",
+        "MapConnections",
     };
+
+    /// <summary>Whether a table is available for offline node-data tooling only.</summary>
+    public static bool IsOfflineOnlyTable(string tableName) =>
+        DatPatchMerger.IsNodeTable(tableName.Trim()) || ReferenceOnlyTables.Contains(tableName.Trim());
 
     /// <summary>
     /// Closed tables that MUST NEVER accept appended rows in 3.29.3d
