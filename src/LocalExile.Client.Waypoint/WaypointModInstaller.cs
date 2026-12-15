@@ -1091,21 +1091,8 @@ public sealed class WaypointModInstaller
         Directory.CreateDirectory(stagingDir);
         try
         {
-            string? digest = null;
             var includedMods = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-            var mergedTables = new List<string>();
-            var generatedOverlays = new List<string>();
-            bool wroteAnyOutput = false;
-
-            if (patches.Count > 0 && source is not null)
-            {
-                DatPatchMergeResult mergeResult = DatPatchMerger.Merge(source, patches, outputDirectory: stagingDir);
-                digest = mergeResult.RowMap.Digest;
-                foreach (string m in mergeResult.RowMap.Mods) includedMods.Add(m);
-                mergedTables.AddRange(mergeResult.MergedTables.Keys.OrderBy(k => k, StringComparer.Ordinal));
-                generatedOverlays.AddRange(mergeResult.GeneratedOverlays.Keys.OrderBy(k => k, StringComparer.Ordinal));
-                wroteAnyOutput = true;
-            }
+            var overlays = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
             if (spritePatches.Count > 0)
             {
@@ -1116,12 +1103,9 @@ public sealed class WaypointModInstaller
                     SpriteSheetMergeResult spriteResult = SpriteSheetMerger.Merge(
                         stockUiImages,
                         spritePatches,
-                        allowOverrideStock: false,
-                        outputMergedCacheDir: stagingDir);
+                        allowOverrideStock: false);
                     foreach (ModSpriteSheetPatch sp in spritePatches) includedMods.Add(sp.ModId);
-                    generatedOverlays.Add(SpriteSheetMerger.UiImagesVirtualPath);
-                    digest ??= spriteResult.Sha256;
-                    wroteAnyOutput = true;
+                    overlays.Add(SpriteSheetMerger.UiImagesVirtualPath, spriteResult.EncodedBytes);
                 }
             }
 
@@ -1140,28 +1124,30 @@ public sealed class WaypointModInstaller
                         continue;
                     }
 
-                    TextAssetPatchResult txtRes = TextAssetPatcher.Apply(group.Key, stockBytes, group.ToList(), stagingDir);
+                    TextAssetPatchResult txtRes = TextAssetPatcher.Apply(group.Key, stockBytes, group.ToList());
                     foreach (TextAssetPatchDocument doc in group) includedMods.Add(doc.ModId);
-                    generatedOverlays.Add(txtRes.VirtualPath);
-                    digest ??= txtRes.Sha256;
-                    wroteAnyOutput = true;
+                    overlays[txtRes.VirtualPath] = txtRes.EncodedBytes;
                 }
             }
 
-            if (!wroteAnyOutput)
+            if ((patches.Count == 0 || source is null) && overlays.Count == 0)
             {
                 return null;
             }
 
+            // Publish all generated assets together so the manifest also covers text and sprite edits.
+            var options = new MergeOptions { AdditionalOverlays = overlays, OverlayMods = includedMods.ToArray() };
+            var result = DatPatchMerger.Merge(source ?? new InMemoryDat64Source(new Dictionary<string, byte[]>()),
+                source is null ? [] : patches, outputDirectory: stagingDir, options: options);
             SwapDirectoryAtomically(stagingDir, mergedCacheDir);
 
             return new MergedCacheBuildResult(
                 Built: true,
                 MergedCacheDirectory: mergedCacheDir,
-                Digest: digest,
-                IncludedMods: includedMods.ToArray(),
-                MergedTables: mergedTables.ToArray(),
-                GeneratedOverlays: generatedOverlays.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(k => k, StringComparer.Ordinal).ToArray());
+                Digest: result.RowMap.Digest,
+                IncludedMods: result.RowMap.Mods.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+                MergedTables: result.MergedTables.Keys.Order(StringComparer.Ordinal).ToArray(),
+                GeneratedOverlays: result.GeneratedOverlays.Keys.Order(StringComparer.Ordinal).ToArray());
         }
         finally
         {

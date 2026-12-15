@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+using System.Security.Cryptography;
 using System.Reflection;
 using System.Text.Json;
 
@@ -64,6 +66,8 @@ public sealed class Dat64TableSchema
     public int RowStride { get; }
     public IReadOnlyList<Dat64ColumnSchema> Columns { get; }
 
+    public Dat64TablePolicy Policy { get; }
+    public IReadOnlyList<string> CompositeUniqueColumns => Policy.CompositeUniqueColumns;
     public Dat64ColumnSchema? PrimaryIdColumn { get; }
     public Dat64ColumnSchema? Hash32Column { get; }
     public Dat64ColumnSchema? Hash16Column { get; }
@@ -77,6 +81,7 @@ public sealed class Dat64TableSchema
         ArgumentNullException.ThrowIfNull(columns);
 
         Name = name;
+        Policy = Dat64TablePolicy.ForTable(name);
         ValidFor = validFor;
         Columns = columns;
 
@@ -134,15 +139,26 @@ public sealed class Dat64TableSchema
             }
         }
 
-        // Fallback for tables whose Id string column is not marked unique in community schema.
-        primaryId ??= columns.FirstOrDefault(c =>
-            !c.IsArray && c.Type == Dat64ColumnType.String &&
-            (c.Name.Equals("Id", StringComparison.OrdinalIgnoreCase) ||
-             c.Name.Equals("Name", StringComparison.OrdinalIgnoreCase) ||
-             c.Name.Equals("Text", StringComparison.OrdinalIgnoreCase)));
+        // Some community layouts leave the verified Variant field unnamed. Named fields take precedence.
+        int variant = name.ToUpperInvariant() switch
+        {
+            "MISCBEAMSARTVARIATIONS" or "MISCOBJECTSARTVARIATIONS" => 3,
+            "MISCEFFECTPACKSARTVARIATIONS" => 2,
+            "MONSTERVARIETIESARTVARIATIONS" => 1,
+            _ => -1,
+        };
+        if (variant >= 0 && variant < columns.Count && columns[variant].Name == $"__col{variant}" &&
+            columns[variant] is { Type: Dat64ColumnType.I32, IsArray: false })
+        {
+            _byName.TryAdd("Variant", columns[variant]);
+        }
+
+        // Several 3.29 schemas omit the uniqueness flag on Id. Display strings are not identities.
+        primaryId ??= columns.FirstOrDefault(c => !c.IsArray && c.Type == Dat64ColumnType.String &&
+            c.Name.Equals("Id", StringComparison.OrdinalIgnoreCase));
 
         RowStride = stride;
-        PrimaryIdColumn = primaryId;
+        PrimaryIdColumn = CompositeUniqueColumns.Count == 0 ? primaryId : null;
         Hash32Column = hash32;
         Hash16Column = hash16;
         UniqueColumns = uniqueCols;
@@ -208,7 +224,19 @@ public sealed class Dat64TableSchema
 /// </summary>
 public sealed class Dat64SchemaRegistry
 {
-    public const int MaxTotalRows = 65_535;
+    public const int MaxTotalRows = ushort.MaxValue;
+
+    public static int GetMaxTotalRows(string tableName) => Dat64TablePolicy.ForTable(tableName).MaxTotalRows;
+
+    private static readonly Lazy<string> Fingerprint = new(() =>
+    {
+        using Stream stream = typeof(Dat64SchemaRegistry).Assembly.GetManifestResourceStream(EmbeddedSchemaResourceName)
+            ?? throw new InvalidOperationException($"Missing embedded schema {EmbeddedSchemaResourceName}.");
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
+    });
+
+    public static string SchemaFingerprint => Fingerprint.Value;
+
     public const int StockStatsRowCount329 = 23_362;
     public const int ForbiddenDummyStatRow = 464;
     public const int MtxTypesShortIdOffset = 137;
@@ -231,6 +259,8 @@ public sealed class Dat64SchemaRegistry
     /// </summary>
     public static IReadOnlySet<string> AppendableRegistryTables { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
+        "GrantedEffectsPerLevel",
+        "GrantedEffectStatSetsPerLevel",
         "BaseItemTypes",
         "ItemVisualIdentity",
         "CurrencyItems",
@@ -288,6 +318,16 @@ public sealed class Dat64SchemaRegistry
         "MapConnections",
     };
 
+    // Additional policy targets can be supplied by a full 3.29 schema before their layouts are bundled.
+    public static bool CanAppend(Dat64TableSchema schema)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        return !ClosedRegistryTables.Contains(schema.Name) && !ReferenceOnlyTables.Contains(schema.Name) &&
+            (AppendableRegistryTables.Contains(schema.Name) || schema.CompositeUniqueColumns.Count > 0 ||
+             schema.Policy.ArrayMaxLengths.Count > 0 || schema.Policy.Hash32 != Dat64Hash32Policy.None ||
+             schema.Policy.Hash16 != Dat64Hash16Policy.None);
+    }
+
     /// <summary>Whether a table is available for offline node-data tooling only.</summary>
     public static bool IsOfflineOnlyTable(string tableName) =>
         DatPatchMerger.IsNodeTable(tableName.Trim()) || ReferenceOnlyTables.Contains(tableName.Trim());
@@ -296,11 +336,19 @@ public sealed class Dat64SchemaRegistry
     /// Closed tables that MUST NEVER accept appended rows in 3.29.3d
     /// (<c>ItemClasses</c> compiled 103-entry enum; <c>Stats</c> fixed 23,362 / 0x5b42 rows).
     /// </summary>
-    public static IReadOnlySet<string> ClosedRegistryTables { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "ItemClasses",
-        "Stats",
-    };
+    public static IReadOnlyDictionary<string, string> RestrictedTables { get; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Animation"] = "Actor uses the compiled ANIMATION_NONE sentinel 0xB3 (179) at 0x141e9e8d0 and 0x141e957f0.",
+            ["Stats"] = "Fixed at 23,362 rows (compiled StatId::INVALID = 0x5b43). Use allocateDeadStat for the 30 verified dead slots, never row 464.",
+            ["ItemClasses"] = "Compiled 103-entry enum and index checks.",
+            ["ActiveSkillType"] = "Compiled active skill type index checks.",
+            ["GemTags"] = "Compiled gem tag index checks.",
+            ["MicrotransactionSkillGemEffectSlotTypes"] = "Compiled skill gem effect slot index checks.",
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    public static IReadOnlySet<string> ClosedRegistryTables { get; } =
+        RestrictedTables.Keys.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The 30 live-verified dead <c>Stats.datc64</c> stock rows (<c>old_do_not_use_*</c> / <c>currently_unused_*</c>)
@@ -326,6 +374,32 @@ public sealed class Dat64SchemaRegistry
     {
         ArgumentNullException.ThrowIfNull(tables);
         _tables = new Dictionary<string, Dat64TableSchema>(tables, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private string? _computedFingerprint;
+
+    /// <summary>Deterministic SHA-256 fingerprint of this registry's table schemas and policies.</summary>
+    public string ComputeFingerprint()
+    {
+        if (_computedFingerprint is not null)
+        {
+            return _computedFingerprint;
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Feed(string value) => hash.AppendData(System.Text.Encoding.UTF8.GetBytes(value + "\n"));
+        foreach (string name in _tables.Keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            Dat64TableSchema t = _tables[name];
+            Feed($"T:{t.Name}:{t.ValidFor}:{t.RowStride}:{t.Policy.RowIndexWidth}:{t.Policy.Hash32}:{t.Policy.Hash16}:{t.Policy.Hash32SourceColumn}:{t.Policy.Hash16SourceColumn}");
+            foreach (Dat64ColumnSchema c in t.Columns)
+            {
+                Feed($"C:{c.Index}:{c.Name}:{c.Type}:{c.IsArray}:{c.IsInterval}:{c.Offset}:{c.Size}:{c.ReferenceTable}");
+            }
+        }
+
+        _computedFingerprint = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return _computedFingerprint;
     }
 
     public static Dat64SchemaRegistry LoadDefault329() => Default329Instance.Value;

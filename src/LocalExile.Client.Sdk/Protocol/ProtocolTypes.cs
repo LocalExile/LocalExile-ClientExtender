@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using LocalExile.Client.Sdk.Addresses;
 using LocalExile.Client.Sdk.Engine;
@@ -52,6 +53,14 @@ public sealed record ClientHandshake(
 {
     /// <summary>Optional SHA-256 digest of the appended WorldAreas rows.</summary>
     public string? AreaRowsDigest { get; init; }
+
+    /// <summary>Optional gameplay SHA-256 reported by the client.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GameplayContentDigest { get; init; }
+
+    /// <summary>Optional client presentation SHA-256.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CosmeticContentDigest { get; init; }
 }
 
 /// <summary>
@@ -69,6 +78,10 @@ public sealed record ServerHandshake(
 {
     /// <summary>Optional SHA-256 digest of the appended WorldAreas rows.</summary>
     public string? ExpectedAreaRowsDigest { get; init; }
+
+    /// <summary>Gameplay SHA-256 expected by the server, when configured.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedGameplayContentDigest { get; init; }
 }
 
 /// <summary>

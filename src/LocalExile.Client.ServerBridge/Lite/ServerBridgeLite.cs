@@ -45,6 +45,12 @@ public sealed record LiteClientHandshake(
     /// <summary>Optional SHA-256 digest of the client's appended WorldAreas rows.</summary>
     public string? AreaRowsDigest { get; init; }
 
+    /// <summary>Optional gameplay SHA-256 reported by the client.</summary>
+    public string? GameplayContentDigest { get; init; }
+
+    /// <summary>Optional client presentation SHA-256.</summary>
+    public string? CosmeticContentDigest { get; init; }
+
     /// <summary>Returns <c>true</c> if <paramref name="modId"/> (and optional matching <paramref name="expectedPayloadHash"/>) is installed.</summary>
     public bool HasMod(string modId, string? expectedPayloadHash = null)
     {
@@ -111,6 +117,9 @@ public sealed record LiteBridgeOptions
 
     /// <summary>Optional SHA-256 digest of the server's appended WorldAreas rows.</summary>
     public string? ExpectedAreaRowsDigest { get; init; }
+
+    /// <summary>Gameplay SHA-256 expected by the server, when configured.</summary>
+    public string? ExpectedGameplayContentDigest { get; init; }
 
     /// <summary>Shared <see cref="AppDomain.CurrentDomain"/> slot key for cross-ALC GatewayBus coexistence.</summary>
     public string GatewayBusDomainKey { get; init; } = LiteWireCodec.DefaultGatewayBusDomainKey;
@@ -1342,6 +1351,8 @@ public static class LiteWireCodec
             return new LiteClientHandshake(extenderVersion, sdkVersion, build, buildVersion, protocolVersion, mods, caps, digest)
             {
                 AreaRowsDigest = GetString(root, "areaRowsDigest"),
+                GameplayContentDigest = GetString(root, "gameplayContentDigest"),
+                CosmeticContentDigest = GetString(root, "cosmeticContentDigest"),
             };
         }
         catch (JsonException)
@@ -1392,6 +1403,11 @@ public static class LiteWireCodec
             else
             {
                 w.WriteNull("expectedContentRowMapDigest");
+            }
+
+            if (options.ExpectedGameplayContentDigest is not null)
+            {
+                w.WriteString("expectedGameplayContentDigest", options.ExpectedGameplayContentDigest);
             }
 
             if (options.ExpectedAreaRowsDigest is not null)

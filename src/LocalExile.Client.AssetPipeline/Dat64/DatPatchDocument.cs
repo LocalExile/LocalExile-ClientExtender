@@ -322,7 +322,9 @@ public sealed record DatAppendEntry
     /// <summary>
     /// Field overrides keyed by schema column name (e.g. <c>"Name"</c>, <c>"__col18"</c>) or byte offset (<c>"@137"</c> / <c>"offset:137"</c>).
     /// Values may use symbolic cross-table references <c>"$ref:TableName:EntryKey"</c>, stock ID lookups
-    /// <c>"$lookup:TableName:RowId"</c>, or inline array operation objects (<c>appendItems</c>/<c>removeItems</c>/<c>setIndex</c>).
+    /// <c>"$lookup:TableName:RowId"</c>, named predicates such as
+    /// <c>"$lookup:GrantedEffectsPerLevel:GrantedEffect=$ref:GrantedEffects:key&amp;Level=1"</c>,
+    /// or inline array operation objects (<c>appendItems</c>/<c>removeItems</c>/<c>setIndex</c>).
     /// </summary>
     public IReadOnlyDictionary<string, JsonElement> Fields { get; init; } =
         new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);

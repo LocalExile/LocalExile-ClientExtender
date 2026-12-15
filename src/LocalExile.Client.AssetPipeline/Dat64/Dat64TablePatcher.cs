@@ -189,7 +189,7 @@ public sealed class Dat64TablePatcher
         return ReadStringAtOffset(BinaryPrimitives.ReadUInt64LittleEndian(row.Slice(columnOffset, 8)));
     }
 
-    private ReadOnlySpan<byte> GetFixedRowSpan(int rowIndex)
+    internal ReadOnlySpan<byte> GetFixedRowSpan(int rowIndex)
     {
         if ((uint)rowIndex >= (uint)_rowCount)
         {
@@ -1176,5 +1176,57 @@ public sealed class Dat64TablePatcher
         }
 
         return roundTripped;
+    }
+
+    private readonly record struct ArrayRange(ulong Start, ulong End, int Row, string Column, bool Check);
+
+    /// <summary>Check all typed array columns together, preserving existing sharing between untouched stock rows.</summary>
+    public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount,
+        IReadOnlySet<int>? modifiedRows = null)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        ArgumentNullException.ThrowIfNull(table);
+        var ranges = new List<ArrayRange>();
+        foreach (var column in schema.VariableSectionColumns)
+        {
+            if (!column.IsArray || column.IsOpaqueArray)
+            {
+                continue;
+            }
+            ulong width = (ulong)column.ElementSize * (column.IsInterval ? 2UL : 1UL);
+            for (int row = 0; row < table.RowCount; row++)
+            {
+                ulong count = table.ReadUInt64(row, column.Offset);
+                ulong start = table.ReadUInt64(row, column.Offset + 8);
+                if (count == 0 || start is 0xFEFEFEFE or 0xFEFEFEFEFEFEFEFE)
+                {
+                    continue;
+                }
+                if (width == 0 || start > (ulong)table.VariableSection.Length ||
+                    count > ((ulong)table.VariableSection.Length - start) / width)
+                {
+                    throw new InvalidDataException($"Invalid range in {schema.Name}[{row}].{column.Name}.");
+                }
+
+                bool check = row >= stockRowCount || ((column.IsForeignRowArray || column.IsRowArray) &&
+                    modifiedRows?.Contains(row) == true);
+                ranges.Add(new(start, start + count * width, row, column.Name, check));
+            }
+        }
+
+        ranges.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+        // Sweep by start. Only the furthest-reaching interval in each group can extend past the next start.
+        ArrayRange furthest = default, checkedRange = default;
+        foreach (ArrayRange current in ranges)
+        {
+            ArrayRange other = current.Check ? furthest : checkedRange;
+            if (other.End > current.Start)
+            {
+                throw new InvalidDataException(
+                    $"{schema.Name}[{current.Row}].{current.Column} aliases {schema.Name}[{other.Row}].{other.Column} at variable offset 0x{current.Start:X}.");
+            }
+            if (current.End > furthest.End) furthest = current;
+            if (current.Check && current.End > checkedRange.End) checkedRange = current;
+        }
     }
 }

@@ -193,6 +193,16 @@ public static class DatPatchValidator
                     continue;
                 }
 
+                if (tablePatch.Append.Count > 0 && Dat64SchemaRegistry.RestrictedTables.TryGetValue(rawTableName.Trim(), out string? reason))
+                {
+                    if (isPrimary)
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT010",
+                            $"Mod '{doc.ModId}' cannot append rows to closed table '{rawTableName}'. {reason}", filePath));
+                    }
+                    continue;
+                }
+
                 if (!registry.TryGetTable(rawTableName, out Dat64TableSchema? schema) || schema is null)
                 {
                     if (isPrimary)
@@ -209,23 +219,10 @@ public static class DatPatchValidator
 
                 if (tablePatch.Append.Count > 0)
                 {
-                    if (Dat64SchemaRegistry.ClosedRegistryTables.Contains(canonicalName))
+                    if (!Dat64SchemaRegistry.CanAppend(schema) && isPrimary)
                     {
-                        if (isPrimary)
-                        {
-                            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT010",
-                                $"Mod '{doc.ModId}' cannot append rows to closed table '{canonicalName}'.",
-                                filePath));
-                        }
-                    }
-                    else if (!Dat64SchemaRegistry.AppendableRegistryTables.Contains(canonicalName))
-                    {
-                        if (isPrimary)
-                        {
-                            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT011",
-                                $"Mod '{doc.ModId}' cannot append rows to non-appendable table '{canonicalName}'.",
-                                filePath));
-                        }
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT011",
+                            $"Mod '{doc.ModId}' cannot append rows to non-appendable table '{canonicalName}'.", filePath));
                     }
 
                     foreach (DatAppendEntry entry in tablePatch.Append)

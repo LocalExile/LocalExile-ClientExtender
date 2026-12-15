@@ -17,6 +17,18 @@ public sealed class ServerContentRowMap
     /// <summary>Deterministic SHA-256 digest of <see cref="RowMap"/> matching <see cref="Sdk.Protocol.ClientHandshake.ContentRowMapDigest"/>.</summary>
     public string Digest => RowMap.Digest;
 
+    /// <summary>Client version targeted by the merger.</summary>
+    public string? ClientBuild => RowMap.ClientBuild;
+
+    /// <summary>SHA-256 of the embedded schema.</summary>
+    public string? SchemaFingerprint => RowMap.SchemaFingerprint;
+
+    /// <summary>SHA-256 of gameplay content.</summary>
+    public string? GameplayDigest => RowMap.GameplayDigest;
+
+    /// <summary>SHA-256 of client presentation content.</summary>
+    public string? CosmeticDigest => RowMap.CosmeticDigest;
+
     /// <summary>Deterministically ordered mod identifiers included in this merged cache.</summary>
     public IReadOnlyList<string> Mods => RowMap.Mods;
 
@@ -110,6 +122,17 @@ public sealed class ServerContentRowMap
     /// <summary>Resolves the merged row index for <c>(tableName, entryKey)</c>.</summary>
     public int RequireRowIndex(string tableName, string entryKey) =>
         RequireRow(tableName, entryKey).RowIndex;
+
+    /// <summary>Returns false if the index cannot be represented by a 16-bit field.</summary>
+    public bool TryGetUInt16RowIndex(string tableName, string entryKey, out ushort index)
+    {
+        index = default;
+        return TryResolveRow(tableName, entryKey, out var entry) && entry.TryGetUInt16RowIndex(out index);
+    }
+
+    /// <summary>Returns the row index or throws if it exceeds the width of a 16-bit field.</summary>
+    public ushort RequireUInt16RowIndex(string tableName, string entryKey) =>
+        RequireRow(tableName, entryKey).RequireUInt16RowIndex();
 
     /// <summary>Resolves the computed <c>HASH32</c> for <c>(tableName, entryKey)</c>.</summary>
     public uint RequireHash32(string tableName, string entryKey)

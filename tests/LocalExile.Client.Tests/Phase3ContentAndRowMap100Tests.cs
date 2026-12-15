@@ -66,6 +66,8 @@ public sealed class Phase3ContentAndRowMap100Tests
             {
                 Digest = SampleDigestA,
                 AreaRowsDigest = SampleDigestB,
+                GameplayDigest = SampleDigestB,
+                CosmeticDigest = SampleDigestA,
                 Mods = ["mod-alpha", "mod-beta"],
                 Tables = new Dictionary<string, ContentTableMap>
                 {
@@ -118,6 +120,8 @@ public sealed class Phase3ContentAndRowMap100Tests
             ClientHandshake handshake = runtime.SendHandshake();
             Assert.Equal(SampleDigestA, handshake.ContentRowMapDigest);
             Assert.Equal(SampleDigestB, handshake.AreaRowsDigest);
+            Assert.Equal(SampleDigestB, handshake.GameplayContentDigest);
+            Assert.Equal(SampleDigestA, handshake.CosmeticContentDigest);
 
             // Overlay bytes are live immediately via FileOverlayService and native known paths.
             Assert.Equal(fakeBitDat, runtime.FileOverlayService.ReadAllBytes("Data/BaseItemTypes.datc64"));
@@ -252,6 +256,44 @@ public sealed class Phase3ContentAndRowMap100Tests
         Assert.Equal(SampleDigestA, client!.AreaRowsDigest);
         using var reply = JsonDocument.Parse(LiteWireCodec.SerializeServerHandshakeJson(options with { ExpectedAreaRowsDigest = SampleDigestB }));
         Assert.Equal(SampleDigestB, reply.RootElement.GetProperty("expectedAreaRowsDigest").GetString());
+    }
+
+    [Fact]
+    public async Task GameplayHandshakeIgnoresCosmeticMismatchAndPreservesLegacyFallback()
+    {
+        var sink = new RecordingSink();
+        using var bridge = new ClientBridgeHost(sink, new ClientBridgeOptions
+        {
+            ExpectedContentRowMapDigest = SampleDigestA,
+            ExpectedGameplayContentDigest = SampleDigestB,
+        });
+        var errors = new List<ContentRowMapDigestMismatchEventArgs>();
+        bridge.ContentRowMapDigestMismatch += errors.Add;
+        var hello = new ClientHandshake("1", "1", ClientBuildId.Build3293d, "3.29.3d", SdkVersion.ProtocolVersion,
+            [], [], SampleDigestB) { GameplayContentDigest = SampleDigestB, CosmeticContentDigest = SampleDigestA };
+        var envelope = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, hello);
+        var lite = LiteWireCodec.TryParseClientHandshake(envelope.PayloadJson);
+        Assert.Equal(SampleDigestB, lite!.GameplayContentDigest);
+        Assert.Equal(SampleDigestA, lite.CosmeticContentDigest);
+        await bridge.HandleIncomingEnvelopeAsync("match", envelope);
+        Assert.True(bridge.For("match").IsGameplayContentDigestMatched);
+        Assert.Empty(errors);
+        Assert.True(MessageCodec.TryDecodeRulesetBody(Assert.Single(sink.SentPackets).Payload, out _, out var body));
+        Assert.Equal(SampleDigestB, MessageCodec.DeserializePayload<ServerHandshake>(MessageCodec.DecodeEnvelope(body.Span)).ExpectedGameplayContentDigest);
+
+        var options = new LiteBridgeOptions { Channel = "gameplay", ExpectedGameplayContentDigest = SampleDigestB };
+        using var reply = JsonDocument.Parse(LiteWireCodec.SerializeServerHandshakeJson(options));
+        Assert.Equal(SampleDigestB, reply.RootElement.GetProperty("expectedGameplayContentDigest").GetString());
+        await bridge.HandleIncomingEnvelopeAsync("mismatch", MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel,
+            hello with { GameplayContentDigest = SampleDigestA, ContentRowMapDigest = SampleDigestA }));
+        Assert.False(bridge.For("mismatch").IsGameplayContentDigestMatched);
+        Assert.Equal(SampleDigestB, Assert.Single(errors).ExpectedDigest);
+
+        var legacy = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel,
+            hello with { GameplayContentDigest = null, CosmeticContentDigest = null, ContentRowMapDigest = SampleDigestA });
+        Assert.DoesNotContain("gameplayContentDigest", legacy.PayloadJson, StringComparison.OrdinalIgnoreCase);
+        await bridge.HandleIncomingEnvelopeAsync("legacy", legacy);
+        Assert.Single(errors);
     }
 
     [Fact]

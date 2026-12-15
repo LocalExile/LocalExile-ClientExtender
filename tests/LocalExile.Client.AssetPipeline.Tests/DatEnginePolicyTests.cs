@@ -1,0 +1,367 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text.Json;
+using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Client.ServerBridge;
+using Xunit;
+
+namespace LocalExile.Client.AssetPipeline.Tests;
+
+public sealed class DatEnginePolicyTests
+{
+    private static Dat64SchemaRegistry Default => Dat64SchemaRegistry.LoadDefault329();
+
+    private static byte[] Table(int stride, int count = 1, Action<byte[], int>? fill = null)
+    {
+        byte[] rows = new byte[stride * count];
+        for (int i = 0; i < count; i++) fill?.Invoke(rows, i * stride);
+        byte[] variable = new byte[12];
+        BinaryPrimitives.WriteUInt64LittleEndian(variable, Dat64Table.Sentinel);
+        return new Dat64Table(count, stride, rows, variable).Serialize();
+    }
+
+    private static InMemoryDat64Source Source(string name, byte[] bytes) =>
+        new(new Dictionary<string, byte[]> { [name] = bytes });
+
+    private static DatPatchDocument Patch(string name, object operations, string mod = "test") =>
+        DatPatchDocument.Parse(JsonSerializer.Serialize(new { modId = mod, tables = new Dictionary<string, object> { [name] = operations } }));
+
+    private static DatPatchDocument Append(string name, object fields, string key = "a", string mod = "test") =>
+        Patch(name, new { append = new[] { new { key, fields } } }, mod);
+
+    [Fact]
+    public void U16FinalSlotIsUsableButNextAppendIsRejected()
+    {
+        const string name = "BuffDefinitions";
+        var schema = Dat64SchemaRegistry.LoadFromJson("""{"tables":[{"name":"BuffDefinitions","columns":[{"name":"Level","type":"i32"}]}]}""");
+        var patch = Append(name, new { Level = 1 });
+        var result = DatPatchMerger.Merge(Source(name, Table(4, 65534)), [patch], schema);
+        Assert.Equal(65535, result.RowMap.Tables[name].MergedRowCount);
+        Assert.Equal(65534, result.RowMap.Tables[name].Entries["a"].RequireUInt16RowIndex());
+        Assert.Equal(65535, Dat64SchemaRegistry.GetMaxTotalRows("Unknown"));
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(Source(name, result.MergedTables[name]), [patch], schema));
+        Assert.Contains("65535", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("GrantedEffectsPerLevel", "GrantedEffect", "Level")]
+    [InlineData("GrantedEffectStatSetsPerLevel", "StatSet", "GemLevel")]
+    public void U32RowsRetainStockOrderAndRoundTripAcrossServer(string name, string foreign, string level)
+    {
+        var schema = Default.GetRequiredTable(name);
+        Assert.Equal(int.MaxValue, Dat64SchemaRegistry.GetMaxTotalRows(name));
+        Assert.Equal(Dat64RowIndexWidth.U32, schema.Policy.RowIndexWidth);
+        const int count = 80600;
+        var stock = Table(schema.RowStride, count, (bytes, offset) =>
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), (ulong)(count - offset / schema.RowStride)));
+        var patch = Append(name, new Dictionary<string, int> { [foreign] = 0, [level] = 2 });
+        var result = DatPatchMerger.Merge(Source(name, stock), [patch]);
+        var output = Dat64Table.Parse(result.MergedTables[name]);
+        Assert.Equal(count + 1, output.RowCount);
+        Assert.True(output.FixedRows.Span[..(count * schema.RowStride)].SequenceEqual(stock.AsSpan(4, count * schema.RowStride)));
+        var server = ServerContentRowMap.Parse(result.RowMapJson);
+        Assert.Equal(count, server.RequireRowIndex(name, "a"));
+        Assert.False(server.TryGetUInt16RowIndex(name, "a", out _));
+        Assert.Throws<InvalidOperationException>(() => server.RequireUInt16RowIndex(name, "a"));
+        Assert.Equal(count, ContentRowMap.Parse(result.RowMapJson).Tables[name].Entries["a"].RowIndex);
+    }
+
+    [LiveClientFact]
+    public void Live329_WideTablesAppendInPlace()
+    {
+        using var source = new DirectoryDat64Source(LiveClientFactAttribute.ClientDir!);
+        var result = DatPatchMerger.Merge(source, [
+            Append("GrantedEffectsPerLevel", new { GrantedEffect = 1, Level = 12345 }),
+            Append("GrantedEffectStatSetsPerLevel", new { StatSet = 1, GemLevel = 12345 }, mod: "second"),
+        ]);
+        Assert.Equal(80601, result.RowMap.Tables["GrantedEffectsPerLevel"].MergedRowCount);
+        Assert.Equal(79928, result.RowMap.Tables["GrantedEffectStatSetsPerLevel"].MergedRowCount);
+    }
+
+    [Theory]
+    [InlineData("Animation", "0xB3 (179)")]
+    [InlineData("Stats", "allocateDeadStat")]
+    [InlineData("ItemClasses", "103-entry")]
+    [InlineData("ActiveSkillType", "Compiled")]
+    [InlineData("GemTags", "Compiled")]
+    [InlineData("MicrotransactionSkillGemEffectSlotTypes", "Compiled")]
+    public void ClosedTablesExplainTheCompiledConstraintBeforeLoadingStock(string table, string reason)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(Source(table, []), [Append(table, new { })]));
+        Assert.Contains(reason, ex.Message);
+    }
+
+    [Fact]
+    public void CompositeConflictsNameStockAndBothModsIncludingEdits()
+    {
+        const string name = "GrantedEffectsPerLevel";
+        int stride = Default.GetRequiredTable(name).RowStride;
+        var stock = Source(name, Table(stride, 2, (b, off) => BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(off + 16), off == 0 ? 1 : 2)));
+        var a = Append(name, new { GrantedEffect = 0, Level = 1 }, "a", "alpha");
+        var error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [a]));
+        Assert.Contains("GrantedEffect=0, Level=1", error.Message);
+        Assert.Contains("stock", error.Message);
+        Assert.Contains("alpha", error.Message);
+        var next = new { GrantedEffect = 0, Level = 3 };
+        var b = Append(name, next, "b", "beta");
+        foreach (var other in new[] { Append(name, next, "a", "alpha"),
+            Patch(name, new { modify = new[] { new { rowIndex = 0, fields = next } } }, "alpha") })
+        {
+            error = Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [b, other]));
+            Assert.Contains("alpha", error.Message);
+            Assert.Contains("beta", error.Message);
+        }
+    }
+
+    [Fact]
+    public void CompositeAndNamedLookupsSupportStringsIntegersAndSymbolicForeignRows()
+    {
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[
+              {"name":"Tags","columns":[{"name":"Id","type":"string"}]},
+              {"name":"ProjectilesArtVariations","columns":[{"name":"Id","type":"string"},{"name":"Variant","type":"i32"},
+                {"name":"Tag","type":"foreignrow","references":{"table":"Tags"}}]},
+              {"name":"BuffDefinitions","columns":[{"name":"Single","type":"i32"},{"name":"Composite","type":"i32"},{"name":"Foreign","type":"i32"}]}
+            ]}
+            """);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["Tags"] = Table(8), ["ProjectilesArtVariations"] = Table(28), ["BuffDefinitions"] = Table(12),
+        });
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{
+              "Tags":{"append":[{"key":"tag","fields":{"Id":"TestTag"}}]},
+              "ProjectilesArtVariations":{"append":[
+                {"key":"one","fields":{"Id":"same","Variant":1}},
+                {"key":"two","fields":{"Id":"same","Variant":2,"Tag":"$ref:Tags:tag"}}]},
+              "BuffDefinitions":{"append":[{"key":"word","fields":{
+                "Single":"$lookup:Tags:Id=TestTag",
+                "Composite":"$lookup:ProjectilesArtVariations:Id=same&Variant=2",
+                "Foreign":"$lookup:ProjectilesArtVariations:Tag=$ref:Tags:tag&Variant=2"}}]}
+            }}
+            """);
+        var words = Dat64Table.Parse(DatPatchMerger.Merge(source, [patch], registry).MergedTables["BuffDefinitions"]);
+        Assert.Equal(1, words.ReadInt32(1, 0));
+        Assert.Equal(2, words.ReadInt32(1, 4));
+        Assert.Equal(2, words.ReadInt32(1, 8));
+    }
+
+    [Fact]
+    public void IntervalCheckFindsCrossColumnOverlapAndIgnoresEmptyOrNullHeaders()
+    {
+        var schema = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"Test","columns":[{"type":"foreignrow","array":true},{"type":"i32","array":true}]}]}
+            """).GetRequiredTable("Test");
+        byte[] fixedRows = new byte[64];
+        byte[] variable = new byte[64];
+        BinaryPrimitives.WriteUInt64LittleEndian(variable, Dat64Table.Sentinel);
+        var table = new Dat64Table(2, 32, fixedRows, variable);
+        void Check() => DatPatchMerger.VerifyNoPointerArrayAliasing(schema, table, 1);
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRows, 2);
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(8), 8);
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(56), 36);
+        Check();
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(48), 1);
+        Assert.Throws<InvalidDataException>(Check);
+        foreach (ulong start in new[] { 40UL, 0xFEFEFEFEUL, 0xFEFEFEFEFEFEFEFEUL })
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(56), start);
+            Check();
+        }
+    }
+
+    [Fact]
+    public void ArrayLimitsAndParityAreEnforcedOnFinalRows()
+    {
+        const string name = "GrantedEffectsPerLevel";
+        var stock = Source(name, Table(Default.GetRequiredTable(name).RowStride));
+        var bad = Append(name, new { GrantedEffect = 1, Level = 2, CostAmounts = (int[])[7] });
+        Assert.Contains("CostTypes", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [bad])).Message);
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"SkillArtVariations","columns":[{"name":"ProjectileArt","type":"foreignrow","array":true}]}]}
+            """);
+        var edit = Patch("SkillArtVariations", new { modify = new[] { new { rowIndex = 0, fields = new { ProjectileArt = (int[])[0, 1, 2, 3, 4] } } } });
+        Assert.Contains("maximum length 4", Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(Source("SkillArtVariations", Table(16)), [edit], registry)).Message);
+    }
+
+    [Fact]
+    public void ManifestSeparatesChangesInTheSameTableAndReadsLegacyMaps()
+    {
+        const string name = "BaseItemTypes";
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"BaseItemTypes","columns":[{"name":"Id","type":"string"},{"name":"Name","type":"string"},{"name":"Width","type":"i32"}]}]}
+            """);
+        var stock = Source(name, Table(20));
+        DatPatchMergeResult Merge(string title, int width) => DatPatchMerger.Merge(stock, [Patch(name, new
+        {
+            modify = new[] { new { rowIndex = 0, fields = new { Name = title, Width = width } } },
+            append = new[] { new { key = "a", fields = new { Id = "appended" } } },
+        })], registry);
+        var original = Merge("Title", 1);
+        var cosmetic = Merge("A much longer name", 1).RowMap;
+        var gameplay = Merge("Title", 2).RowMap;
+        var map = ServerContentRowMap.Parse(original.RowMapJson);
+        Assert.Equal(1, map.RowMap.SchemaVersion);
+        Assert.Equal("3.29.3d", map.ClientBuild);
+        Assert.Equal(registry.ComputeFingerprint(), map.SchemaFingerprint);
+        Assert.NotEqual(Dat64SchemaRegistry.LoadDefault329().ComputeFingerprint(), map.SchemaFingerprint);
+        Assert.Matches("^[a-f0-9]{64}$", map.GameplayDigest);
+        Assert.Matches("^[a-f0-9]{64}$", map.CosmeticDigest);
+        Assert.Equal(map.GameplayDigest, cosmetic.GameplayDigest);
+        Assert.NotEqual(map.CosmeticDigest, cosmetic.CosmeticDigest);
+        Assert.NotEqual(map.GameplayDigest, gameplay.GameplayDigest);
+        Assert.Equal(map.CosmeticDigest, gameplay.CosmeticDigest);
+        Assert.Equal("Data/BaseItemTypes.datc64", map.RowMap.Tables[name].RelativePath);
+        var modified = Assert.Single(map.RowMap.Tables[name].ModifiedRows!);
+        Assert.Equal(["Name", "Width"], modified.Columns);
+        Assert.Equal("test", modified.ModId);
+        // Append-only table MUST emit an explicit empty modifiedRows array ([]) so LocalExile preserves SQL fixes.
+        var appendOnly = DatPatchMerger.Merge(stock, [Append(name, new { Id = "only_appended" })], registry);
+        Assert.NotNull(appendOnly.RowMap.Tables[name].ModifiedRows);
+        Assert.Empty(appendOnly.RowMap.Tables[name].ModifiedRows!);
+        Assert.Contains("\"modifiedRows\": []", appendOnly.RowMapJson);
+        var legacy = ServerContentRowMap.Parse("""{"schemaVersion":1,"digest":"legacy","mods":[],"tables":{},"generatedOverlays":[]}""");
+        Assert.Null(legacy.GameplayDigest);
+        Assert.Null(legacy.CosmeticDigest);
+    }
+
+    [Fact]
+    public void RegisteredHashesUseResolvedInputsAndProbeModifiedAndAppendedValues()
+    {
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[
+              {"name":"ActionTypes","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u16"}]},
+              {"name":"Pet","columns":[{"name":"Id","type":"string"},{"name":"HASH32","type":"u32"},{"name":"HASH16","type":"u16"}]},
+              {"name":"MiscObjects","columns":[{"name":"Id","type":"string"},{"name":"EffectVirtualPath","type":"string"},
+                {"name":"EffectHASH32","type":"u32"},{"name":"ObjectHASH32","type":"u32"}]},
+              {"name":"Mods","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u16"},{"name":"HASH32","type":"u32"}]}
+            ]}
+            """);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["ActionTypes"] = Table(10), ["Pet"] = Table(14), ["MiscObjects"] = Table(24), ["Mods"] = Table(14),
+        });
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{
+              "ActionTypes":{"append":[{"key":"action","fields":{"Id":"Sweep"}}]},
+              "Pet":{"append":[{"key":"first","fields":{"Id":"First","HASH32":1230318748}},
+                               {"key":"second","fields":{"Id":"Strength1"}}]},
+              "MiscObjects":{"append":[{"key":"object","fields":{"Id":"LegacyWaypointEffect","EffectVirtualPath":"Sweep"}}]},
+              "Mods":{"modify":[{"rowIndex":0,"fields":{"HASH16":22100}}],
+                      "append":[{"key":"mod","fields":{"Id":"Strength1"}}]}
+            }}
+            """);
+        var result = DatPatchMerger.Merge(source, [patch], registry);
+        var pet = result.RowMap.Tables["Pet"].Entries["second"];
+        Assert.Equal(1230318749u, pet.Hash32);
+        Assert.Equal(PoeHashing.FoldHash16(1230318749u), pet.Hash16);
+        Assert.Equal((ushort)36657, result.RowMap.Tables["ActionTypes"].Entries["action"].Hash16);
+        Assert.Equal((ushort)22101, result.RowMap.Tables["Mods"].Entries["mod"].Hash16);
+        Assert.Equal(3406667097u, result.RowMap.Tables["Mods"].Entries["mod"].Hash32);
+        var misc = Dat64Table.Parse(result.MergedTables["MiscObjects"]);
+        Assert.Equal(1307584850u, misc.ReadUInt32(1, 16));
+        Assert.Equal(1418994860u, misc.ReadUInt32(1, 20));
+    }
+
+    [Fact]
+    public void MissingHashPolicyFailsBeforeStockRead()
+    {
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"BuffDefinitions","columns":[{"name":"HASH32","type":"u32"}]}]}
+            """);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(Source("BuffDefinitions", []), [Append("BuffDefinitions", new { })], registry));
+        Assert.Contains("No verified HASH32 policy", error.Message);
+    }
+
+    [Fact]
+    public void CosmeticOnlyModsAndOverlaysDoNotChangeGameplayDigest()
+    {
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"BaseItemTypes","columns":[{"name":"Name","type":"string"}]},
+                       {"name":"ClientStrings","columns":[{"name":"Id","type":"string"}]}]}
+            """);
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]> { ["BaseItemTypes"] = Table(8), ["ClientStrings"] = Table(8) });
+        var baseline = DatPatchMerger.Merge(stock, [], registry).RowMap;
+        var cosmetic = DatPatchMerger.Merge(stock, [
+            Patch("BaseItemTypes", new { modify = new[] { new { rowIndex = 0, fields = new { Name = "New name" } } } }),
+            Append("ClientStrings", new { Id = "Text" }, mod: "text"),
+        ], registry).RowMap;
+        Assert.Null(baseline.GameplayDigest);
+        Assert.Null(baseline.CosmeticDigest);
+        Assert.Null(cosmetic.GameplayDigest);
+        Assert.Matches("^[a-f0-9]{64}$", cosmetic.CosmeticDigest);
+        ContentRowMap Overlay(string path) => DatPatchMerger.Merge(stock, [], registry, options: new()
+        {
+            AdditionalOverlays = new Dictionary<string, byte[]> { [path] = [1, 2, 3] },
+        }).RowMap;
+        var art = Overlay("Art/uiimages1.txt");
+        var obj = Overlay("Metadata/Objects/Test.ot");
+        Assert.Null(art.GameplayDigest);
+        Assert.NotNull(art.CosmeticDigest);
+        Assert.NotNull(obj.GameplayDigest);
+        Assert.Null(obj.CosmeticDigest);
+        // MiscObjects and MiscAnimated are server-spawnable world-object carriers and MUST affect GameplayDigest.
+        Assert.False(Dat64TableClassification.IsCosmeticOnlyTable("MiscObjects"));
+        Assert.False(Dat64TableClassification.IsCosmeticOnlyTable("MiscAnimated"));
+    }
+
+    [LiveClientFact]
+    public void Live329_LocalizedClientStringsHaveTheSameAppendedIndex()
+    {
+        using var source = new DirectoryDat64Source(LiveClientFactAttribute.ClientDir!);
+        var result = DatPatchMerger.Merge(source, [Append("ClientStrings", new { Id = "TestClientString", Text = "Custom text" })]);
+        int index = result.RowMap.Tables["ClientStrings"].Entries["a"].RowIndex;
+        Assert.NotEmpty(result.GeneratedOverlays);
+        foreach (byte[] bytes in result.GeneratedOverlays.Values)
+        {
+            var sibling = Dat64Table.Parse(bytes);
+            Assert.Equal(index + 1, sibling.RowCount);
+            Assert.Equal("TestClientString", sibling.ReadString(index, 0));
+            Assert.Equal("Custom text", sibling.ReadString(index, 8));
+        }
+    }
+
+    [Fact]
+    public void LocalizationPreservesTranslatedStockAndRebasesNewStrings()
+    {
+        const string name = "ClientStrings";
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"ClientStrings","columns":[{"name":"Id","type":"string"},{"name":"Text","type":"string"},{"name":"HASH32","type":"u32"}]}]}
+            """);
+        byte[] stock = Table(20);
+        var localized = new Dat64TablePatcher(Dat64Table.Parse(stock));
+        var row = localized.CloneRow(0);
+        localized.SetStringFresh(row, 8, "Übersetzung");
+        localized.UpdateRow(0, row);
+        byte[] translated = localized.BuildAndVerify().Serialize();
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "Data", "German"));
+            File.WriteAllBytes(Path.Combine(root, "Data", "clientstrings.datc64"), stock);
+            File.WriteAllBytes(Path.Combine(root, "Data", "German", "clientstrings.datc64"), translated);
+            File.WriteAllBytes(Path.Combine(root, "Data", "clientstrings.datcl64"), translated);
+            using var source = new DirectoryDat64Source(root);
+            var patch = Append(name, new { Id = "NewId", Text = "NewText" });
+            var merged = DatPatchMerger.Merge(source, [patch], registry, Path.Combine(root, "output"));
+            Assert.Equal(2, merged.GeneratedOverlays.Count);
+            foreach (var (path, data) in merged.GeneratedOverlays)
+            {
+                Assert.Equal(data, File.ReadAllBytes(Path.Combine(root, "output", path)));
+                var table = Dat64Table.Parse(data);
+                Assert.Equal(2, table.RowCount);
+                Assert.Equal("Übersetzung", table.ReadString(0, 8));
+                Assert.Equal("NewText", table.ReadString(1, 8));
+                Assert.Equal(PoeHashing.Hash32Content("NewId"), table.ReadUInt32(1, 16));
+            }
+            var skipped = DatPatchMerger.Merge(source, [patch], registry, options: new() { SynchronizeLocalizedSiblings = false });
+            Assert.Equal(2, skipped.Warnings.Count);
+            Assert.Equal(merged.RowMap.GameplayDigest, skipped.RowMap.GameplayDigest);
+            Assert.NotEqual(merged.RowMap.CosmeticDigest, skipped.RowMap.CosmeticDigest);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+}

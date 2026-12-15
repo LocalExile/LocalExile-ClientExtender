@@ -64,11 +64,7 @@ public static class DualModPackageValidator
     /// (<c>ItemClasses</c> compiled 103-entry enum; <c>Stats</c> fixed 23,362 / 0x5b42 rows where 0x5b43 is
     /// compiled <c>StatId::INVALID</c> across 35+ sites and 4 fixed-size tables OOB on <c>statId &gt;= 0x5b43</c>).
     /// </summary>
-    public static readonly IReadOnlySet<string> ClosedRegistryTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "ItemClasses",
-        "Stats"
-    };
+    public static readonly IReadOnlySet<string> ClosedRegistryTables = Dat64SchemaRegistry.ClosedRegistryTables;
 
     /// <summary>
     /// Validates a <see cref="DualModManifest"/> without inspecting disk files.
@@ -947,6 +943,12 @@ public static class DualModPackageValidator
                 continue;
             }
 
+            if (tablePatch.Append.Count > 0 && Dat64SchemaRegistry.RestrictedTables.TryGetValue(rawTableName.Trim(), out string? reason))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT004", $"Table '{rawTableName}' is closed. {reason}", filePath));
+                continue;
+            }
+
             if (!schemaRegistry.TryGetTable(rawTableName, out Dat64TableSchema? tableSchema) || tableSchema is null)
             {
                 diagnostics.Add(new(
@@ -961,14 +963,12 @@ public static class DualModPackageValidator
 
             if (tablePatch.Append.Count > 0)
             {
-                if (ClosedRegistryTables.Contains(canonicalName))
+                if (tablePatch.Append.Count > tableSchema.Policy.MaxTotalRows)
                 {
-                    string closedMessage = canonicalName.Equals("Stats", StringComparison.OrdinalIgnoreCase)
-                        ? "Table 'Stats' is closed in 3.29 (fixed 23,362 / 0x5b42 rows) and cannot accept 'append' entries. Use 'allocateDeadStat' (30 verified dead stock rows) or high-ID StatsComponent instead."
-                        : $"Table '{canonicalName}' is closed (compiled enum in 3.29) and cannot accept 'append' entries.";
-                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT004", closedMessage, filePath));
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT004",
+                        $"Table '{canonicalName}' exceeds its {tableSchema.Policy.MaxTotalRows} row limit.", filePath));
                 }
-                else if (!AppendableRegistryTables.Contains(canonicalName))
+                else if (!Dat64SchemaRegistry.CanAppend(tableSchema))
                 {
                     diagnostics.Add(new(
                         DiagnosticSeverity.Error,
@@ -1579,7 +1579,7 @@ public static class DualModPackageValidator
                 string closedMessage = reg.Table.Equals("Stats", StringComparison.OrdinalIgnoreCase)
                     ? "Content registry table 'Stats' is closed in 3.29 (row count must remain 23,362 / 0x5b42 because 0x5b43 is compiled StatId::INVALID across 35+ sites and 4 fixed-size tables OOB on statId >= 0x5b43). " +
                       "Use in-place non-ID column edits, Phase 3 dead-slot allocation (30 unused old_do_not_use_*/currently_unused_* stock rows keeping stock Id + Route A Metadata/StatDescriptions/*.txt overlays), or unbounded high-ID StatsComponent (0x1b3 varint) entity stats instead."
-                    : $"Content registry table '{reg.Table}' is closed (compiled enum in 3.29 binary) and cannot accept appended rows.";
+                    : $"Content registry table '{reg.Table}' is closed. {Dat64SchemaRegistry.RestrictedTables[reg.Table]}";
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC016", closedMessage));
             }
             else if (!AppendableRegistryTables.Contains(reg.Table))
