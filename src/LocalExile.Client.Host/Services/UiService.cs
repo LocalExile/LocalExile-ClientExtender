@@ -1530,6 +1530,7 @@ public sealed class UiService : IUiService
     private readonly IFileOverlayService _files;
     private readonly UiControlRegistry _controlRegistry;
     private readonly Native.INativeBridge? _bridge;
+    private readonly UiShapeService _shapes;
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
     // Windows created with CreateWindowInto under the InGameUI, with that InGameUI: the game frees them with it.
     private readonly Dictionary<UiWindowNode, nint> _inGameUiWindows = [];
@@ -1552,7 +1553,11 @@ public sealed class UiService : IUiService
         _files = files;
         _controlRegistry = controlRegistry;
         _bridge = bridge;
+        _shapes = new UiShapeService(this, files);
     }
+
+    /// <inheritdoc/>
+    public IUiShapeService Shapes => _shapes;
 
     internal void AttachPhase4Services(TooltipService? tooltips, InputService? input, CameraService? camera = null)
     {
@@ -1947,6 +1952,97 @@ public sealed class UiService : IUiService
     /// <inheritdoc/>
     public IListBox CreateListBox(IUiControl parent, string? id = null) =>
         (IListBox)CreateControl(parent, UiControlKind.ListBox, id);
+
+    internal UiWidgetRootNode CreateWidgetRoot(IUiControl parent, string idPrefix, string? id)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        if (parent is not UiControlNode parentNode)
+        {
+            throw new ArgumentException("Parent control must be created by UiService.", nameof(parent));
+        }
+
+        ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
+        string resolvedId = !string.IsNullOrWhiteSpace(id)
+            ? id.Trim()
+            : $"{idPrefix}_{Interlocked.Increment(ref _nextDynamicControlId)}";
+        var root = new UiWidgetRootNode(resolvedId, parentNode)
+        {
+            OwningUiService = this,
+            NativeBridge = _bridge,
+        };
+
+        if (_bridge is not null && parentNode.NativeControlHandle != nint.Zero)
+        {
+            nint nativeHandle = _bridge.CreateNativeUiControl(parentNode.NativeControlHandle, UiControlKind.Frame, resolvedId);
+            if (nativeHandle != nint.Zero)
+            {
+                root.NativeControlHandle = nativeHandle;
+            }
+        }
+
+        parentNode.AddChild(root);
+        return root;
+    }
+
+    /// <inheritdoc/>
+    public IUiPanelWidget CreatePanel(IUiControl parent, UiPanelOptions options, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "panel", id);
+        try
+        {
+            return new UiPanelWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed)
+            {
+                root.Destroy();
+            }
+
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiProgressBarWidget CreateProgressBar(IUiControl parent, UiProgressBarOptions options, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "progress_bar", id);
+        try
+        {
+            return new UiProgressBarWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed)
+            {
+                root.Destroy();
+            }
+
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiSliderWidget CreateSlider(IUiControl parent, UiSliderOptions options, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "slider", id);
+        try
+        {
+            return new UiSliderWidget(this, root, options, _input, _camera);
+        }
+        catch
+        {
+            if (!root.IsDestroyed)
+            {
+                root.Destroy();
+            }
+
+            throw;
+        }
+    }
 
     /// <inheritdoc/>
     public IUiItemGrid CreateItemGrid(IUiControl parent, UiItemGridOptions options, string? id = null)

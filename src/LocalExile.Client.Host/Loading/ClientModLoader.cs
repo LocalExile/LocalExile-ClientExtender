@@ -2569,8 +2569,10 @@ internal sealed class ScopedGameServices : IGameServices
     private sealed class TrackedUiService(UiService inner, string modId, Action<IDisposable> track) : IUiService, IDisposable
     {
         private bool _disposed;
+        private readonly TrackedUiShapeService _shapes = new(inner.Shapes, track);
 
         public IReadOnlyCollection<IUiWindow> OpenWindows => inner.OpenWindows;
+        public IUiShapeService Shapes => _shapes;
         public bool IsCompactSocketsEnabled => inner.IsCompactSocketsEnabled;
         public void SetCompactSocketsEnabled(bool enabled)
         {
@@ -2664,11 +2666,47 @@ internal sealed class ScopedGameServices : IGameServices
             return ctrl;
         }
 
+        public IUiPanelWidget CreatePanel(IUiControl parent, UiPanelOptions options, string? id = null)
+        {
+            IUiPanelWidget widget = inner.CreatePanel(parent, options, id);
+            track(widget);
+            return widget;
+        }
+
+        public IUiProgressBarWidget CreateProgressBar(IUiControl parent, UiProgressBarOptions options, string? id = null)
+        {
+            IUiProgressBarWidget widget = inner.CreateProgressBar(parent, options, id);
+            track(widget);
+            return widget;
+        }
+
+        public IUiSliderWidget CreateSlider(IUiControl parent, UiSliderOptions options, string? id = null)
+        {
+            IUiSliderWidget widget = inner.CreateSlider(parent, options, id);
+            track(widget);
+            return widget;
+        }
+
         public IUiItemGrid CreateItemGrid(IUiControl parent, UiItemGridOptions options, string? id = null)
         {
             IUiItemGrid grid = inner.CreateItemGrid(parent, options, id);
             track(grid);
             return grid;
+        }
+
+        private sealed class TrackedUiShapeService(IUiShapeService innerShapes, Action<IDisposable> track) : IUiShapeService
+        {
+            public string GetOrCreateTexture(UiShape shape) => innerShapes.GetOrCreateTexture(shape);
+
+            public IPicture CreatePicture(IUiControl parent, UiShape shape, string? id = null)
+            {
+                IPicture picture = innerShapes.CreatePicture(parent, shape, id);
+                track(new ActionDisposable(picture.Destroy));
+                return picture;
+            }
+
+            public void ApplyShape(IPicture picture, UiShape shape, bool resize = true) =>
+                innerShapes.ApplyShape(picture, shape, resize);
         }
     }
 

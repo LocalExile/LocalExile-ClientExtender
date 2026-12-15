@@ -347,6 +347,36 @@ public interface IUiService
     /// <summary>Dynamically creates a <c>ControlListBox</c> under <paramref name="parent"/>.</summary>
     IListBox CreateListBox(IUiControl parent, string? id = null);
 
+    /// <summary>
+    /// Runtime shape and generated-texture service for rendering rounded rectangles, diamonds, lines, gradients,
+    /// and soft shadows through native <c>Picture</c> controls.
+    /// </summary>
+    IUiShapeService Shapes => NullUiShapeService.Instance;
+
+    /// <summary>Creates a slab-safe composite panel widget with a styled generated background and shadow under a child content frame.</summary>
+    /// <param name="parent">Parent control receiving the panel root frame.</param>
+    /// <param name="options">Panel dimensions, padding, and visual style.</param>
+    /// <param name="id">Optional root control identifier.</param>
+    /// <returns>The created panel widget handle.</returns>
+    IUiPanelWidget CreatePanel(IUiControl parent, UiPanelOptions options, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreatePanel.");
+
+    /// <summary>Creates a slab-safe composite progress bar widget built from generated track and fill pictures.</summary>
+    /// <param name="parent">Parent control receiving the progress bar root frame.</param>
+    /// <param name="options">Bar dimensions, colors, and initial value.</param>
+    /// <param name="id">Optional root control identifier.</param>
+    /// <returns>The created progress bar widget handle.</returns>
+    IUiProgressBarWidget CreateProgressBar(IUiControl parent, UiProgressBarOptions options, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateProgressBar.");
+
+    /// <summary>Creates a slab-safe composite interactive horizontal slider widget with mouse dragging.</summary>
+    /// <param name="parent">Parent control receiving the slider root frame.</param>
+    /// <param name="options">Slider dimensions, range, step, and colors.</param>
+    /// <param name="id">Optional root control identifier.</param>
+    /// <returns>The created slider widget handle.</returns>
+    IUiSliderWidget CreateSlider(IUiControl parent, UiSliderOptions options, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateSlider.");
+
     /// <summary>Creates a slab-safe composite <see cref="IUiItemGrid"/> attached under <paramref name="parent"/>.</summary>
     /// <param name="parent">Parent control receiving the item grid.</param>
     /// <param name="options">Grid dimensions, cell size, and tooltip behavior options.</param>
