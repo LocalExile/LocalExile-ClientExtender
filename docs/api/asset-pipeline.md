@@ -733,7 +733,7 @@ public sealed class Dat64SchemaRegistry
 
 | Property | Summary |
 |---|---|
-| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The 37 live-verified appendable registry tables in Path of Exile 3.29.3c/3.29.3d (mirrors `DualModPackageValidator.AppendableRegistryTables`). Every entry has been verified against live 3.29.3d `.datc64` row strides with zero compiled enum caps. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
+| `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The registry tables admitted for append by the bundled 3.29 schemas. Includes offline-only node tables that Waypoint does not install. Admission covers table merging; runtime behavior depends on the consuming game data. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
 | `public static IReadOnlySet<string> ClosedRegistryTables { get; }` | Closed tables that MUST NEVER accept appended rows in 3.29.3d (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows). |
 | `public static IReadOnlyList<int> DeadStatSlots { get; }` | The 30 live-verified dead `Stats.datc64` stock rows (`old_do_not_use_*` / `currently_unused_*`) with zero references in `Mods.sql`, `LocalExile`, and `Game.exe`'s virtual stat graph. Row `464` (`dummy_stat_display_nothing`, 375 stock refs) is strictly excluded. |
 | `public static IReadOnlySet<int> DeadStatSlotSet { get; }` | — |
@@ -743,6 +743,7 @@ public sealed class Dat64SchemaRegistry
 
 | Method | Summary |
 |---|---|
+| `public static bool IsOfflineOnlyTable(string tableName)` | Whether a table is available for offline node-data tooling only. |
 | `public static Dat64SchemaRegistry LoadDefault329()` | — |
 | `public static Dat64SchemaRegistry LoadFromFile(string path)` | — |
 | `public static Dat64SchemaRegistry LoadFromJson(string json)` | — |
@@ -996,6 +997,7 @@ public sealed record DatPatchDocument
 |---|---|
 | `public static DatPatchDocument Parse(string json)` | — |
 | `public static DatPatchDocument LoadFromFile(string path)` | — |
+| `public static DatPatchDocument LoadStandaloneMergeInput(string path)` | Reads an author-supplied standalone merge input with bounded, strict decoding. |
 | `public string ToJson()` | — |
 
 ---
@@ -1378,7 +1380,7 @@ public static class DatPatchMerger
 
 | Method | Summary |
 |---|---|
-| `public static DatPatchMergeResult Merge(IDat64Source source, IReadOnlyList<DatPatchDocument> patches, Dat64SchemaRegistry? schemaRegistry = null, string? outputDirectory = null)` | Merges an ordered/unordered set of `DatPatchDocument` patches against stock `.datc64` tables and optionally writes the `Client/Mods/.merged-cache/` output directory layout. |
+| `public static DatPatchMergeResult Merge(IDat64Source source, IReadOnlyList<DatPatchDocument> patches, Dat64SchemaRegistry? schemaRegistry = null, string? outputDirectory = null)` | Merges an ordered/unordered set of `DatPatchDocument` patches against stock `.datc64` tables and optionally writes the output directory. Node DAT outputs require a new or empty standalone directory and cannot be mounted as a runtime `Client/Mods/.merged-cache/`. |
 | `public static byte[] BuildStatDescriptionsOverlayBytes(IReadOnlyList<(string StockId, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes mapping single-stat display templates onto stock dead-slot `Stats[row].Id` identifiers. |
 | `public static byte[] BuildMultiStatDescriptionsOverlayBytes(IReadOnlyList<(IReadOnlyList<string> StatIds, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes supporting both single-stat (`\t1 <stat>`) and multi-stat (`\t2 <stat1> <stat2>`) min/max range templates. |
 | `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row shares a non-empty variable-section offset on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`), and that no appended row shares any other array (`string[]`, `i32[]`, ...) with another row (a shared `WorldAreas.LoadingScreens` crashes 3.29.3d on area entry). |
@@ -3014,6 +3016,7 @@ public sealed record PoeFmtMesh(byte Version, ushort LodVersion, uint Flags, Poe
 | Property | Summary |
 |---|---|
 | `public int LodCount { get; init; }` | — |
+| `public int LightCount { get; init; }` | Light records in a version 6 to 8 file. They are counted, not returned. |
 
 ---
 
@@ -3066,8 +3069,8 @@ public static class PoeFmtWriter
 |---|---|
 | `public static (byte[] FmtBytes, byte[] HeaderBytes) Write(IReadOnlyList<PoeFmtVertex> vertices, IReadOnlyList<uint> indices, IReadOnlyList<PoeFmtShape> shapes, PoeBounds? bounds = null, IReadOnlyList<PoeFmtAttachment>? attachments = null)` | — |
 | `public static PoeBounds ComputeBounds(ReadOnlySpan<PoeFmtVertex> vertices)` | — |
-| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes. Reads the vertices/indices of level `lod` (0 = full detail), shape/material submeshes, optional attachment entries, and bounding box; `LodCount` reports how many levels the file has. |
-| `public static FmtValidationInfo Inspect(ReadOnlySpan<byte> fmtBytes)` | Inspects any PoE 3.29.3d `.fmt` file (both v9 `DOLm` and legacy v6-v8 static meshes). |
+| `public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)` | Full binary reader for PoE 3.29.3d version 9 `DOLm` `.fmt` static meshes, and for the older versions 6 to 8 that about half of the stock static meshes still use (one level; `LodVersion` is 0 for them). Reads the vertices/indices of level `lod` (0 = full detail), shape/material submeshes, optional attachment entries, and bounding box; `LodCount` reports how many levels the file has. Lights are not returned. |
+| `public static FmtValidationInfo Inspect(ReadOnlySpan<byte> fmtBytes)` | Inspects any PoE 3.29.3d `.fmt` file (v9 `DOLm` and the older v6-v8 static meshes, all read in full). |
 | `public static FmtValidationInfo Validate(ReadOnlySpan<byte> fmtBytes, ReadOnlySpan<byte> headerBytes)` | Round-trip parses and cross-checks a `.fmt` + `.fmt.header` pair against PoE 3.29.3d invariants. |
 
 ---

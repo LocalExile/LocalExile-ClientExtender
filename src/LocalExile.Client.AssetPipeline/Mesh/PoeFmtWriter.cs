@@ -33,6 +33,9 @@ public sealed record PoeFmtMesh(
     IReadOnlyList<PoeFmtAttachment> Attachments)
 {
     public int LodCount { get; init; } = 1;
+
+    /// <summary>Light records in a version 6 to 8 file. They are counted, not returned.</summary>
+    public int LightCount { get; init; }
 }
 
 public sealed record FmtValidationInfo(
@@ -155,12 +158,18 @@ public static class PoeFmtWriter
     }
 
     /// <summary>
-    /// Full binary reader for PoE 3.29.3d version 9 <c>DOLm</c> <c>.fmt</c> static meshes.
+    /// Full binary reader for PoE 3.29.3d version 9 <c>DOLm</c> <c>.fmt</c> static meshes, and for the older versions 6 to 8
+    /// that about half of the stock static meshes still use (one level; <see cref="PoeFmtMesh.LodVersion"/> is 0 for them).
     /// Reads the vertices/indices of level <paramref name="lod"/> (0 = full detail), shape/material submeshes, optional attachment entries,
-    /// and bounding box; <see cref="PoeFmtMesh.LodCount"/> reports how many levels the file has.
+    /// and bounding box; <see cref="PoeFmtMesh.LodCount"/> reports how many levels the file has. Lights are not returned.
     /// </summary>
     public static PoeFmtMesh Read(ReadOnlySpan<byte> fmtBytes, int lod = 0)
     {
+        if (!fmtBytes.IsEmpty && fmtBytes[0] is >= 6 and <= 8)
+        {
+            return ReadLegacy(fmtBytes, lod);
+        }
+
         if (fmtBytes.Length < 44)
         {
             throw new InvalidDataException($"FMT file too short ({fmtBytes.Length} bytes).");
@@ -169,7 +178,7 @@ public static class PoeFmtWriter
         byte version = fmtBytes[0];
         if (version != FmtVersion)
         {
-            throw new InvalidDataException($"PoeFmtWriter.Read supports FMT v{FmtVersion} (DOLm); got v{version}. Use Inspect() for legacy v6-v8 headers.");
+            throw new InvalidDataException($"PoeFmtWriter.Read supports FMT v6 to v{FmtVersion}; got v{version}.");
         }
 
         ushort shapeCount = BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(1, 2));
@@ -354,8 +363,8 @@ public static class PoeFmtWriter
         var shapes = new List<PoeFmtShape>(shapeCount);
         for (int s = 0; s < shapeCount; s++)
         {
-            string shapeName = ReadNullTerminatedString(stringTable, checked((int)shapeOffsets[s].NameOff));
-            string matPath = ReadNullTerminatedString(stringTable, checked((int)shapeOffsets[s].MatOff));
+            string shapeName = ReadNullTerminatedString(stringTable, shapeOffsets[s].NameOff);
+            string matPath = ReadNullTerminatedString(stringTable, shapeOffsets[s].MatOff);
             (uint fi, uint ic) = levels > 0 ? lodRanges[s] : (0u, 0u);
             shapes.Add(new PoeFmtShape(shapeName, matPath, fi, ic));
         }
@@ -363,7 +372,7 @@ public static class PoeFmtWriter
         var attachments = new List<PoeFmtAttachment>(d0Count);
         for (int i = 0; i < d0Count; i++)
         {
-            string attName = ReadNullTerminatedString(stringTable, checked((int)d0Headers[i].NameOff));
+            string attName = ReadNullTerminatedString(stringTable, d0Headers[i].NameOff);
             attachments.Add(new PoeFmtAttachment(d0Headers[i].Flags, attName, d0PointLists[i]));
         }
 
@@ -382,7 +391,7 @@ public static class PoeFmtWriter
     }
 
     /// <summary>
-    /// Inspects any PoE 3.29.3d <c>.fmt</c> file (both v9 <c>DOLm</c> and legacy v6-v8 static meshes).
+    /// Inspects any PoE 3.29.3d <c>.fmt</c> file (v9 <c>DOLm</c> and the older v6-v8 static meshes, all read in full).
     /// </summary>
     public static FmtValidationInfo Inspect(ReadOnlySpan<byte> fmtBytes)
     {
@@ -392,7 +401,7 @@ public static class PoeFmtWriter
         }
 
         byte version = fmtBytes[0];
-        if (version == FmtVersion)
+        if (version is >= 6 and <= FmtVersion)
         {
             PoeFmtMesh mesh = Read(fmtBytes);
             return new FmtValidationInfo(
@@ -406,30 +415,182 @@ public static class PoeFmtWriter
                 mesh.Attachments.Count);
         }
 
-        if (version is >= 6 and <= 8)
+        throw new InvalidDataException($"Unsupported FMT version {version}.");
+    }
+
+    // Versions 6 to 8 (checked on all 18,849 stock v6-v8 files of 3.29.3d): version(1), triangles(4), vertices(4), shapes(2),
+    // attachment groups(1), attachment points(2), lights(1), bounds[6](24); v8 only: extra vertex flags(4), observed 0 or 1;
+    // per shape (name offset(4), material offset(4), first triangle(4)); per group (flags(1), point count(1), name offset(4));
+    // indices (u16, u32 above 65535 vertices); vertices (flags 0x238 before v8: 24 bytes); points; lights (0x53 bytes in v6,
+    // 0x57 after); the UTF-16 string table. Shapes run from their first triangle to the next shape's.
+    // Normal and tangent bytes are v9's with the top bit flipped (128 is zero; the handedness byte is 1 / 255 where v9 has
+    // 129 / 127): on 900 stock v6-v8 files decoded that way the normals are unit length (median 1.0, 1.08 read as v9).
+    private static PoeFmtMesh ReadLegacy(ReadOnlySpan<byte> fmtBytes, int lod)
+    {
+        if (lod != 0)
         {
-            int tris = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(1, 4)));
-            int verts = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(5, 4)));
-            int shapeCount = BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(9, 2));
-            byte d0Count = fmtBytes[11];
-            var bounds = new PoeBounds(
-                BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(15, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(19, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(23, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(27, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(31, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(35, 4)));
-
-            var shapes = new List<PoeFmtShape>(shapeCount);
-            for (int i = 0; i < shapeCount; i++)
-            {
-                shapes.Add(new PoeFmtShape($"shape_{i}", string.Empty, 0u, 0u));
-            }
-
-            return new FmtValidationInfo(version, 0, DefaultVertexFlags, verts, tris, shapes, bounds, d0Count);
+            throw new ArgumentOutOfRangeException(nameof(lod), lod, "FMT has 1 LOD level(s).");
         }
 
-        throw new InvalidDataException($"Unsupported FMT version {version}.");
+        byte version = fmtBytes[0];
+        EnsureAvailable(fmtBytes, 0, 39, $"FMT v{version} header");
+        uint rawTris = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(1, 4));
+        uint rawVerts = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(5, 4));
+        // Bounds the counts so the byte-size products below fit in an int; EnsureAvailable then checks them against the file.
+        if (rawTris > int.MaxValue / 12 || rawVerts > int.MaxValue / 64)
+        {
+            throw new InvalidDataException($"FMT v{version} counts out of range ({rawTris} triangles, {rawVerts} vertices).");
+        }
+
+        int triCount = (int)rawTris;
+        int vertCount = (int)rawVerts;
+        int shapeCount = BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(9, 2));
+        byte groupCount = fmtBytes[11];
+        int pointCount = BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(12, 2));
+        byte lightCount = fmtBytes[14];
+        var bounds = new PoeBounds(
+            BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(15, 4)),
+            BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(19, 4)),
+            BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(23, 4)),
+            BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(27, 4)),
+            BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(31, 4)),
+            BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(35, 4)));
+
+        int pos = 39;
+        uint flags = vertCount == 0 ? 0u : DefaultVertexFlags;
+        if (version == 8)
+        {
+            EnsureAvailable(fmtBytes, pos, 4, "FMT v8 vertex flags");
+            uint extra = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos, 4));
+            if (extra > 1)
+            {
+                throw new InvalidDataException($"Unsupported FMT v8 vertex flags 0x{extra:X}.");
+            }
+
+            flags |= extra;
+            pos += 4;
+        }
+
+        EnsureAvailable(fmtBytes, pos, shapeCount * 12, $"FMT v{version} shape table");
+        var shapeRows = new (uint NameOff, uint MatOff, uint FirstTri)[shapeCount];
+        for (int s = 0; s < shapeCount; s++)
+        {
+            uint first = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos + 8, 4));
+            if (first > (uint)triCount || (s == 0 ? first != 0 : first < shapeRows[s - 1].FirstTri))
+            {
+                throw new InvalidDataException($"FMT v{version} shape {s} starts at triangle {first}: the first shape must start at 0, the others at or after the previous one and at most {triCount}.");
+            }
+
+            shapeRows[s] = (BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos, 4)), BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos + 4, 4)), first);
+            pos += 12;
+        }
+
+        if (shapeCount == 0 && triCount != 0)
+        {
+            throw new InvalidDataException($"FMT v{version} has {triCount} triangles and no shape.");
+        }
+
+        EnsureAvailable(fmtBytes, pos, groupCount * 6, $"FMT v{version} attachment headers");
+        var groups = new (byte Flags, byte PointCount, uint NameOff)[groupCount];
+        int countedPoints = 0;
+        for (int i = 0; i < groupCount; i++)
+        {
+            groups[i] = (fmtBytes[pos], fmtBytes[pos + 1], BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos + 2, 4)));
+            countedPoints += groups[i].PointCount;
+            pos += 6;
+        }
+
+        if (countedPoints != pointCount)
+        {
+            throw new InvalidDataException($"FMT attachment point sum ({countedPoints}) != header point count ({pointCount}).");
+        }
+
+        int idxWidth = vertCount > 0xFFFF ? 4 : 2;
+        int indexCount = triCount * 3;
+        EnsureAvailable(fmtBytes, pos, indexCount * idxWidth, $"FMT v{version} indices");
+        uint[] indices = new uint[indexCount];
+        for (int i = 0; i < indexCount; i++)
+        {
+            uint idx = idxWidth == 2
+                ? BinaryPrimitives.ReadUInt16LittleEndian(fmtBytes.Slice(pos + (i * 2), 2))
+                : BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos + (i * 4), 4));
+            if (idx >= (uint)vertCount)
+            {
+                throw new InvalidDataException($"FMT index {idx} out of range for {vertCount} vertices.");
+            }
+
+            indices[i] = idx;
+        }
+
+        pos += indexCount * idxWidth;
+        int stride = ComputeVertexStride(flags);
+        EnsureAvailable(fmtBytes, pos, vertCount * stride, $"FMT v{version} vertices");
+        byte[] vertexBytes = fmtBytes.Slice(pos, vertCount * stride).ToArray();
+        for (int o = 0; o < vertexBytes.Length; o += stride)
+        {
+            for (int k = 12; k < 20; k++)
+            {
+                vertexBytes[o + k] ^= 0x80; // normal and tangent, laid out right after the position (flags 0x238 always set)
+            }
+        }
+
+        PoeFmtVertex[] vertices = DecodeVertices(vertexBytes, vertCount, flags, stride);
+        pos += vertCount * stride;
+
+        EnsureAvailable(fmtBytes, pos, pointCount * 12, "FMT attachment points");
+        var pointLists = new Vector3[groupCount][];
+        for (int i = 0; i < groupCount; i++)
+        {
+            var pts = new Vector3[groups[i].PointCount];
+            for (int p = 0; p < pts.Length; p++)
+            {
+                pts[p] = new Vector3(
+                    BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(pos, 4)),
+                    BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(pos + 4, 4)),
+                    BinaryPrimitives.ReadSingleLittleEndian(fmtBytes.Slice(pos + 8, 4)));
+                pos += 12;
+            }
+
+            pointLists[i] = pts;
+        }
+
+        int lightBytes = lightCount * (version == 6 ? 0x53 : 0x57);
+        EnsureAvailable(fmtBytes, pos, lightBytes, $"FMT v{version} lights");
+        pos += lightBytes;
+
+        EnsureAvailable(fmtBytes, pos, 4, "FMT string table length");
+        uint stringChars = BinaryPrimitives.ReadUInt32LittleEndian(fmtBytes.Slice(pos, 4));
+        pos += 4;
+        if (stringChars > (uint)(fmtBytes.Length - pos) / 2)
+        {
+            throw new InvalidDataException($"Truncated data in FMT string table payload (need {stringChars} UTF-16 units at {pos}, length={fmtBytes.Length}).");
+        }
+
+        string stringTable = Encoding.Unicode.GetString(fmtBytes.Slice(pos, (int)stringChars * 2));
+        pos += (int)stringChars * 2;
+        if (pos != fmtBytes.Length)
+        {
+            throw new InvalidDataException($"FMT trailing bytes mismatch: consumed {pos} of {fmtBytes.Length} bytes.");
+        }
+
+        var shapes = new List<PoeFmtShape>(shapeCount);
+        for (int s = 0; s < shapeCount; s++)
+        {
+            uint end = s + 1 < shapeCount ? shapeRows[s + 1].FirstTri : (uint)triCount;
+            shapes.Add(new PoeFmtShape(
+                ReadNullTerminatedString(stringTable, shapeRows[s].NameOff),
+                ReadNullTerminatedString(stringTable, shapeRows[s].MatOff),
+                shapeRows[s].FirstTri * 3,
+                (end - shapeRows[s].FirstTri) * 3));
+        }
+
+        var attachments = new List<PoeFmtAttachment>(groupCount);
+        for (int i = 0; i < groupCount; i++)
+        {
+            attachments.Add(new PoeFmtAttachment(groups[i].Flags, ReadNullTerminatedString(stringTable, groups[i].NameOff), pointLists[i]));
+        }
+
+        return new PoeFmtMesh(version, 0, flags, bounds, vertices, indices, shapes, attachments) { LightCount = lightCount };
     }
 
     /// <summary>
@@ -438,7 +599,7 @@ public static class PoeFmtWriter
     public static FmtValidationInfo Validate(ReadOnlySpan<byte> fmtBytes, ReadOnlySpan<byte> headerBytes)
     {
         PoeFmtMesh mesh = Read(fmtBytes);
-        ValidateHeader(mesh, headerBytes);
+        ValidateHeader(mesh, headerBytes, mesh.Version < FmtVersion ? mesh.LightCount : null);
 
         return new FmtValidationInfo(
             mesh.Version,
@@ -451,7 +612,7 @@ public static class PoeFmtWriter
             mesh.Attachments.Count);
     }
 
-    private static void ValidateHeader(PoeFmtMesh mesh, ReadOnlySpan<byte> headerBytes)
+    private static void ValidateHeader(PoeFmtMesh mesh, ReadOnlySpan<byte> headerBytes, int? legacyLightCount)
     {
         if (headerBytes.Length < 77)
         {
@@ -465,7 +626,7 @@ public static class PoeFmtWriter
         uint hdrIdxStride = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(49, 4));
         ulong hdrD0Count = BinaryPrimitives.ReadUInt64LittleEndian(headerBytes.Slice(53, 8));
 
-        uint expectedFlags = mesh.Flags | 0x200u;
+        uint expectedFlags = legacyLightCount.HasValue ? mesh.Flags : mesh.Flags | 0x200u;
         uint expectedIdxStride = mesh.Vertices.Count == 0 ? 0u : (mesh.Vertices.Count > 0xFFFF ? 4u : 2u);
         if (hdrVerts != (uint)mesh.Vertices.Count ||
             hdrIdxs != (uint)mesh.Indices.Count ||
@@ -482,21 +643,24 @@ public static class PoeFmtWriter
         int pos = 61;
         for (ulong i = 0; i < hdrD0Count; i++)
         {
-            EnsureAvailable(headerBytes, pos, 8, ".fmt.header attachment name length");
-            int nameLen = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(headerBytes.Slice(pos, 8)));
-            pos += 8;
-            EnsureAvailable(headerBytes, pos, nameLen + 8, ".fmt.header attachment name & point count");
-            pos += nameLen;
-            int ptCount = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(headerBytes.Slice(pos, 8)));
-            pos += 8;
-            int ptBytes = checked(ptCount * 12);
-            EnsureAvailable(headerBytes, pos, ptBytes, ".fmt.header attachment points");
-            pos += ptBytes;
+            SkipHeaderBlock(headerBytes, ref pos, 1, ".fmt.header attachment name");
+            SkipHeaderBlock(headerBytes, ref pos, 12, ".fmt.header attachment points");
         }
 
-        // 8 zero bytes + u64 drawEntryCount
-        EnsureAvailable(headerBytes, pos, 16, ".fmt.header draw entry count");
+        EnsureAvailable(headerBytes, pos, 8, ".fmt.header light count");
+        if (legacyLightCount is int lights)
+        {
+            if (BinaryPrimitives.ReadUInt64LittleEndian(headerBytes[pos..]) != (ulong)lights)
+            {
+                throw new InvalidDataException(".fmt.header light count mismatch.");
+            }
+
+            // Headers use 87 bytes per light even when the v6 mesh stores 83.
+            pos += lights * 87;
+        }
+
         pos += 8;
+        EnsureAvailable(headerBytes, pos, 8, ".fmt.header draw entry count");
         ulong drawEntries = BinaryPrimitives.ReadUInt64LittleEndian(headerBytes.Slice(pos, 8));
         pos += 8;
 
@@ -514,20 +678,24 @@ public static class PoeFmtWriter
             drawIndexSum += idxCount;
             pos += 8;
 
-            int matLen = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(headerBytes.Slice(pos, 8)));
-            pos += 8;
-            EnsureAvailable(headerBytes, pos, matLen + 8, ".fmt.header material path & shape name length");
-            pos += matLen;
-
-            int shapeLen = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(headerBytes.Slice(pos, 8)));
-            pos += 8;
-            EnsureAvailable(headerBytes, pos, shapeLen, ".fmt.header shape name");
-            pos += shapeLen;
+            SkipHeaderBlock(headerBytes, ref pos, 1, ".fmt.header material path");
+            SkipHeaderBlock(headerBytes, ref pos, 1, ".fmt.header shape name");
         }
 
         if (drawEntries > 0 && drawIndexSum != hdrIdxs)
         {
             throw new InvalidDataException($".fmt.header draw entry index sum ({drawIndexSum}) != total indices ({hdrIdxs}).");
+        }
+
+        // Stock legacy headers shorter than 128 bytes are zero-padded to that minimum.
+        if (legacyLightCount.HasValue && pos < 128)
+        {
+            if (headerBytes.Length != 128 || headerBytes[pos..].ContainsAnyExcept((byte)0))
+            {
+                throw new InvalidDataException($".fmt.header for FMT v{mesh.Version} must be zero-padded to 128 bytes (content ends at {pos}, length={headerBytes.Length}).");
+            }
+
+            return;
         }
 
         if (pos != headerBytes.Length)
@@ -831,20 +999,35 @@ public static class PoeFmtWriter
         return result;
     }
 
-    private static string ReadNullTerminatedString(string table, int charOffset)
+    // Steps over a 64-bit count at pos and the count items of unit bytes that follow it.
+    private static void SkipHeaderBlock(ReadOnlySpan<byte> header, ref int pos, int unit, string context)
     {
-        if ((uint)charOffset >= (uint)table.Length)
+        EnsureAvailable(header, pos, 8, context + " length");
+        ulong count = BinaryPrimitives.ReadUInt64LittleEndian(header.Slice(pos, 8));
+        pos += 8;
+        if (count > (ulong)(header.Length - pos) / (ulong)unit)
         {
-            throw new InvalidDataException($"FMT string table offset {charOffset} out of bounds (len={table.Length}).");
+            throw new InvalidDataException($"Truncated data in {context} (need {count} x {unit} bytes at {pos}, length={header.Length}).");
         }
 
+        pos += (int)count * unit;
+    }
+
+    private static string ReadNullTerminatedString(string table, uint rawOffset)
+    {
+        if (rawOffset >= (uint)table.Length)
+        {
+            throw new InvalidDataException($"FMT string table offset {rawOffset} out of bounds (len={table.Length}).");
+        }
+
+        int charOffset = (int)rawOffset;
         int nul = table.IndexOf('\0', charOffset);
         return nul < 0 ? table[charOffset..] : table[charOffset..nul];
     }
 
     private static void EnsureAvailable(ReadOnlySpan<byte> data, int offset, int needed, string context)
     {
-        if (offset < 0 || needed < 0 || offset + needed > data.Length)
+        if (offset < 0 || needed < 0 || needed > data.Length - offset)
         {
             throw new InvalidDataException($"Truncated data in {context} (need {needed} bytes at {offset}, length={data.Length}).");
         }

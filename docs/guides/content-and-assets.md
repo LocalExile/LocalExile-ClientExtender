@@ -1,6 +1,6 @@
 # Brand-New Content, Assets, Overlays, Audio & Packaging
 
-Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **36 verified appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
+Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **47 appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
 
 [← Documentation Home](../README.md) · [AssetPipeline API Reference](../api/asset-pipeline.md) · [Waypoint API Reference](../api/waypoint.md) · [Capabilities & Limits](capabilities-and-limits.md)
 
@@ -12,12 +12,17 @@ NativeMods arms **Route A universal live file overlay hooks** in `LocalExile.Cli
 - Hooked 3.29.3d functions: `files.exists_query` (`0x0e55340`), `files.size_query` (`0x0e557f0`), `files.read_variant_2` (`0x0e55aa0`), `files.read_whole_file` (`0x0e564d0`), and `files.read_variant_5` (`0x0e56af0`).
 - Buffers are allocated from PoE's own slab allocator (`0x2c8cf60`) with 16-byte header + atomic `g_allocatedBytes` (`0x45d36a8`) accounting, bypassing PoE's extension trap for `.ot`, `.ao`, `.dds.header`, `.smd`, `.ast`, and `.datc64`.
 
-### Overlay Precedence (Highest Wins)
+### Overlay Precedence
 
-1. Managed `IFileOverlayService`: `VirtualFile` (default priority `100`) > `LooseDirectory` (`0`) > `BundleOverlay` (`-10`).
-2. **`Client/Mods/.merged-cache/` (`t=0` Auto-Mount in `1.0.0`):** Both the native shim (`t=0` before CoreCLR boots) and `ClientHostRuntime` automatically mount `Client/Mods/.merged-cache/` (`Data/*.datc64` and generated `Metadata/StatDescriptions/*_custom_stats.txt`) before any client mod loads, parse `content-row-map.json` onto `context.Game.Content.RowMap` (excluding `content-row-map.json` itself from game file overlays), and advertise `ContentRowMapDigest` in `ClientHandshake`.
-3. `NATIVEMODS_OVERLAY_DIR` environment variable (semicolon-separated directories, e.g., `dist/maxwell-assets;dist/siphon-assets` — active from millisecond 0 before CoreCLR boots).
-4. Auto-discovered `<NATIVEMODS_MODS_DIR>/<mod>/{files,client}` (or `<ClientDir>\Mods\<mod>\{files,client}` directly beside `LocalExile.ClientHost.dll`, with legacy `Mods\Client` fallback).
+Managed `IFileOverlayService` layers are asked first and win over every native startup disk overlay. Higher numeric priority wins first (defaults: `VirtualFile` `100`, `LooseDirectory` `0`, `BundleOverlay` `-10`; ties break by kind `VirtualFile` > `LooseDirectory` > `BundleOverlay`, then newest registration; `RegisterTextPatch` and `RegisterSprite` sit above normal layers). Once the host has started via the native shim, it mounts `<managed-mods-root>/.merged-cache` as a managed directory at priority `500` (ignoring `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR`, which only redirect the native startup mount), and each enabled mod with a `mod.json` gets its `payloadDir` (falling back to `files/` if `payloadDir` is omitted or does not exist) registered as a managed directory at priority `0`.
+
+The native startup disk overlays serve every file no managed layer provides: everything requested before the host starts, and every non-dot `<mods-root>/<mod>/{files,client}` folder (including disabled mods and any folder of a manifest mod not mounted as its managed payload). The native mods root is `LECE_MODS_DIR` / `NATIVEMODS_MODS_DIR`, or `Mods/` beside `LocalExile.ClientHost.dll` (see [Importing Assets](importing-assets.md) for the fallbacks). Later registrations win. From highest to lowest:
+
+1. `LECE_OVERLAY_DIR` / `NATIVEMODS_OVERLAY_DIR` (semicolon-separated; later entries win).
+2. Native startup merged cache: `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when configured, otherwise `.merged-cache/` in the native mods root.
+3. Auto-discovered `<mods-root>/<mod>/{files,client}`. For native-only folders (no managed layer), `client/` wins over `files/`; for an enabled mod with `mod.json`, its managed `payloadDir` (or `files/` fallback) wins over its other folder. Don't rely on the order between mods.
+
+The cache carries generated assets such as `Data/*.datc64` and custom stat descriptions. Separately, `ClientHostRuntime` reads `content-row-map.json` into `context.Game.Content.RowMap` and advertises `ContentRowMapDigest` in `ClientHandshake`.
 
 > **Diagnostic Env Vars:** Set `NATIVEMODS_TRACE_FILES=1` to trace `mods/` and `.dat` lookups in `nativemods-shim.log`, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
@@ -57,6 +62,8 @@ context.TrackDisposable(files.RegisterTextPatch("Metadata/UI/InGameState/Charact
 ---
 
 ## 2. 3D Meshes (`.fmt` Static, Multi-Bone `.ast`, Rigged `.smd`), `.dds` Textures & FMOD `.ogg` Audio
+
+For a loose texture overlay you can check in game, see [Importing Assets](importing-assets.md).
 
 ### CLI Commands (`LocalExile.Client.AssetPipeline`)
 
@@ -134,6 +141,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb-smd --in /path/to/creature.glb --out dist/my-assets --name MyCreature --span 96 --clips clips.json
 
 # 1d. Binary round-trip inspector for stock or generated .fmt, .smd, and .ast (v7..v12) files
+#     Static meshes: .fmt v6–v9, each checked against its .fmt.header when one is given or lies next to it.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   inspect-mesh --in dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt --header dist/my-assets/Art/Models/Mods/MyMod/MyProp.fmt.header
 
@@ -155,6 +163,9 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     suffix in glTF (re-import adds it back), tangents, other LODs, .ast lights, bone flags, and second clip names.
 #     Both .smd versions the stock files use are read: v3 and the older v1 (many stock monsters, one LOD); v2 is not.
 #     convert-glb-smd always writes v3.
+#     Static meshes: .fmt v6–v9 are read. Versions 6–8 have one LOD; their lights are not exported (export-glb says
+#     how many it left out), and a file without triangles holds only lights or attachment points and is refused.
+#     convert-glb-fmt always writes v9.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   export-glb --in extracted/Art/Models/Pet/Cat/GreyCat.sm --ast extracted/Art/Models/Pet/Cat/Rig.ast \
   --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs --out cat.glb
@@ -166,7 +177,7 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     paths, clip playback mode, per-clip fps when clips differ, lower-cased shape names and numbered repeats of a
 #     shape name in some v1 files) produce warnings. A bare .smd uses a unique sibling .sm that names it, as in export-glb.
 #     Missing or ambiguous material sources and unreadable textures produce warnings, as does a mesh-only check when
-#     there is no sibling rig.ast. Unsupported versions (.smd v2) and
+#     there is no sibling rig.ast. Unsupported versions (.smd v2), .fmt v6–v8 without triangles and
 #     light animation tracks are SKIP; rigs whose tracks need an Oodle decoder are SKIP with their own count when
 #     --ooz is not given (the ooz worker folder needs its node_modules installed). Exit 1 on any FAIL or when nothing
 #     passed. The same check runs in the test suite when LECE_STOCK_CORPUS points at such a folder; the test has no --ooz, so it prints how many rigs it could not check.
@@ -188,9 +199,10 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   --from attack1 --name zz_attack1_late --contact 0.85 --out mymod/client/Art/Models/MONSTERS/SkeletonSoldier/SkeletonSoldier02 \
   --ooz ../LocalExile/Tools/ooz/ooz_worker.mjs
 
-# 2. PNG/JPEG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (bc1 | bc3 | rgba8)
+# 2. PNG/TGA -> PoE DX10 .dds + exact 3.29.3d .dds.header (examples: bc1 | bc3 | bc7 | rgba8)
+#    JPEG input requires ImageMagick's magick command on PATH.
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
-  convert-dds --in /path/to/icon.png --out dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds --format rgba8
+  convert-dds --in '/path/to/icon.png' --out '/path/to/dist/my-assets/Art/2DItems/Pets/Mods/MyMod/MyPet.dds' --format rgba8
 
 # 3. .opus/.mp3/.wav -> 48 kHz stereo Vorbis .ogg (validated OggS + \x01vorbis header)
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
@@ -324,9 +336,11 @@ Instead of shipping conflicting whole-file `.datc64` binaries or overriding stoc
 
 ### What `.datpatch.json` Supports (`1.6.0`)
 
+Waypoint and `nativemods deploy` support 37 appendable tables. The ten additional [node tables](#node-tables) are supported only by standalone merge commands.
+
 | Operation / Feature | Semantics & Automatic Safety Invariants |
 |---|---|
-| **`append`** | Appends rows to any of the **37 verified appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), and `ItemisedVisualEffect` for cosmetic visual/slot links) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling. Hard-rejects closed `Stats`/`ItemClasses` appends. |
+| **`append`** | Appends rows to any of the **47 appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), `ItemisedVisualEffect` for cosmetic visual/slot links, and the [node tables](#node-tables)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling. Hard-rejects closed `Stats`/`ItemClasses` appends. |
 | **`modify` & `arrayOps`** | In-place column updates by `rowIndex` or `id` (e.g., raising currency `StackSize` / `CurrencyTab_StackSize` to `65535`, or safe non-ID edits on existing `Mods` / `Stats` rows), plus **`1.6.0` incremental array operations** (`DatArrayOperation`: `appendItems`, `removeItems`, `setIndex` inline in `fields` or via `arrayOps`, preserving `IsInterval` 2-element pairs and zero `foreignrow[]` aliasing). Protects `Stats.Id` and `Stats.HASH32` from mutation. Cross-mod collisions on `(Table, Row/Id, Column)` are caught at validation (`CNF010` / `DPF006`). |
 | **`allocateDeadStat` & Multi-Stat `StatDescriptions`** | Allocates a deterministic slot from the **30 verified dead stock `Stats` rows** (`old_do_not_use_*` / `currently_unused_*`, strictly excluding row `464`), **preserves each row's stock `Stats[row].Id` & `HASH32`**, wires `$ref:Stats:<key>` into `Mods.datc64`, and emits UTF-16LE BOM+CRLF **`Metadata/StatDescriptions/<mod>_custom_stats.txt`** overlays — including **`1.6.0` multi-stat templates** (`\t2 <stat1> <stat2>` min/max ranges via `statDescriptions` and `allocateDeadStat.additionalStats`). |
 | **Upfront Type & Range Validation (`1.6.0`)** | `DatPatchValidator` catches field type mismatches (`DAT027`), numeric overflow/underflow (`DAT028`), invalid `$lookup` syntax/table mismatches (`DAT029`), `arrayOps`/`IsInterval` errors (`DAT030`), `statDescriptions` errors (`DAT031`) and malformed `voiceLines` (`DAT032`) at `nativemods validate` time. |
@@ -449,6 +463,16 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 - Append area rows with `cloneFromId` / `cloneFromRow`; a blank row (no clone source) has no tileset, topology or level and is not verified in the client. `Maps` has no string `Id`: clone it with `cloneFromRow`.
 - `Maps` and `AtlasNode` rows can point at the new area with `"$ref:WorldAreas:<key>"`. `Maps.BaseItemTypesKey` is unique, so a map row needs its own base item. Atlas placement and unlocks also need server support.
 
+### Node tables
+
+Node DAT patches are offline-only. Use `nativemods merge --stock <stock> --out <new-directory> <patch>` or AssetPipeline's `merge-dat-patches` to validate against stock and write the offline output. Use a new or empty standalone output directory. Each standalone patch file is limited to 16 MiB. Edit each column of a stock node row at most once per merge; combine its array changes in a single `arrayOps` entry. Custom schemas may add lookup tables; the bundled node layouts must be preserved. The output is marked as offline and is not a runtime cache. The ClientExtender Waypoint library and `nativemods deploy` reject these declarations, and packages that ship a raw `.datc64` for a node table or one of its reference tables (`DAT033`), before installation; their deployable set still contains 37 appendable tables.
+
+`append` accepts `PassiveSkills`, `PassiveSkillMasteryGroups`, `PassiveSkillMasteryEffects`, `PassiveSkillOverrides`, `PassiveSkillTattoos`, `AlternatePassiveSkills`, `PassiveTreeExpansionSkills`, `MapDeviceRecipes`, `MapPins` and `MapConnections`. Use `$ref` for links between appended rows, such as a mastery group and its effects. Integer row references must point at stock rows of a known target table. Preserve `PassiveSkills.SkillType` and `AlternatePassiveSkills.PassiveType` by cloning: their engine enum values are not validated as row indices. Use `null` for an absent reference where the game permits it. A `MapConnections` row needs two map-pin references; cloning a row with a populated opaque array is rejected.
+
+Use 3.29.3d stock data for these layouts; other builds have not been qualified for offline node merging. An appended `PassiveSkills` row needs an explicit, unused nonzero `PassiveSkillGraphId`. For a static character or Atlas tree, this ID must match its separately supplied `.psg` entry. Expansion rows also depend on the appropriate table-driven cluster behavior and server support. Graph-enabled multiplayer is outside this offline workflow; the content row-map digest does not verify the mounted graph or jewel-distance data. `PassiveJewelSlots` is read-only.
+
+Named `$lookup` requires a schema for the target table. The bundled schema cannot look up names in `Ascendancy`, `QuestFlags`, `PassiveSkillTattooTargetSets`, or `GrantedEffectsPerLevel`. Clone a row with a suitable stock link, use a verified stock row index, or supply a custom schema via `--schema`.
+
 ### Mod Layouts (`Topologies`)
 
 A mod area can use a layout of its own: its own `.dgr` graph, the `.tsi` tile set the graph names, `.arm` rooms and tiles, all served as new paths from the mod's `files/` folder. Append a `Topologies` row for the graph and point the area at it:
@@ -504,9 +528,9 @@ uint petHash32   = PoeContentHash.MurmurHash2("Metadata/Pet/Mods/Maxwell/Maxwell
 ushort petHash16 = PoeContentHash.FoldHash16(petHash32);                                 // 0xAE20
 ```
 
-### Generic `Dat64TablePatcher` (36 Verified Appendable Tables)
+### Generic `Dat64TablePatcher`
 
-See [Capabilities & Limits](capabilities-and-limits.md#what-you-can-do-vs-what-you-cannot-do) for all 36 verified appendable tables vs. closed `ItemClasses` & `Stats`.
+See [Capabilities & Limits](capabilities-and-limits.md#what-you-can-do-vs-what-you-cannot-do) for appendable tables and the closed `ItemClasses` and `Stats` registries.
 
 > **Critical `foreignrow[]` Deep-Copy Rule:** PoE resolves `foreignrow[]` entries in-place inside the variable-data section. **Never** leave a cloned row pointing at the template row's `foreignrow[]` variable-section offset (causes a `+0x129838` crash on town entry). Always use `DatPatchMerger` (`CloneRowDeep`) or deep-copy/clear every `foreignrow[]` array column via `SetForeignRowArray(...)`.
 

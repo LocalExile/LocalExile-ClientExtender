@@ -92,6 +92,11 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
         string full = Path.GetFullPath(rootDirectory);
+        if (IsOfflineNodeOutput(full))
+        {
+            return new ActionDisposable(() => { });
+        }
+
         Dictionary<string, string> indexed = IndexDirectory(full, excludedNormalizedPaths);
         long id = Interlocked.Increment(ref _nextLayerId);
         var layer = new DirectoryLayer(id, full, ownerModId, priority, indexed, excludedNormalizedPaths);
@@ -117,6 +122,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         });
     }
 
+    private static bool IsOfflineNodeOutput(string directory) =>
+        File.Exists(Path.Combine(directory, ".offline-node-dat"));
+
     /// <summary>
     /// Detects and mounts a <c>Client/Mods/.merged-cache/</c> directory at <c>t=0</c>: registers all merged
     /// <c>.datc64</c> tables and Route A <c>Metadata/StatDescriptions/*.txt</c> overlays (excluding metadata
@@ -133,6 +141,13 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         string fullDir = Path.GetFullPath(mergedCacheDirectory);
         if (!Directory.Exists(fullDir))
         {
+            return new MergedCacheMountResult(false, fullDir, [], null, null);
+        }
+
+        if (IsOfflineNodeOutput(fullDir))
+        {
+            contentRegistry?.SetRowMap(null); // The caller has already dropped the previous cache's overlay.
+            log?.Invoke("WARN", "content", $"'{fullDir}' is standalone node DAT output and cannot be mounted as a merged cache.");
             return new MergedCacheMountResult(false, fullDir, [], null, null);
         }
 
@@ -729,7 +744,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         IReadOnlySet<string>? excludedNormalizedPaths = null)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!Directory.Exists(rootDirectory))
+        if (!Directory.Exists(rootDirectory) || IsOfflineNodeOutput(rootDirectory))
         {
             return map;
         }

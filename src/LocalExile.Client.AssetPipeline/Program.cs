@@ -51,7 +51,7 @@ public static class Program
                 _ => UnknownCommand(cmd),
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or NotSupportedException or JsonException)
         {
             Report(Console.Error, $"ERROR: {ex.Message}");
             return 2;
@@ -949,7 +949,7 @@ public static class Program
         {
             case ".fmt":
                 {
-                    FmtValidationInfo info = !string.IsNullOrWhiteSpace(headerPath) && data.Length > 0 && data[0] == PoeFmtWriter.FmtVersion
+                    FmtValidationInfo info = !string.IsNullOrWhiteSpace(headerPath)
                         ? PoeFmtWriter.Validate(data, File.ReadAllBytes(headerPath))
                         : PoeFmtWriter.Inspect(data);
                     Console.WriteLine(
@@ -1062,7 +1062,7 @@ public static class Program
             throw new InvalidOperationException($"No .datpatch.json files found in '{patchesArg}'.");
         }
 
-        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadFromFile).ToList();
+        List<DatPatchDocument> docs = patchFiles.Select(DatPatchDocument.LoadStandaloneMergeInput).ToList();
         Dat64SchemaRegistry schema = string.IsNullOrWhiteSpace(schemaPath)
             ? Dat64SchemaRegistry.LoadDefault329()
             : Dat64SchemaRegistry.LoadFromFile(schemaPath);

@@ -536,6 +536,19 @@ public sealed class Lece160CliTests
                 Assert.Equal(1, md.RootElement.GetProperty("triangleCount").GetInt32());
             }
 
+            // An older (v6) mesh is checked against its header too: here one with no geometry and its padded header.
+            string oldFmtPath = Path.Combine(tempRoot, "old.fmt");
+            byte[] oldFmt = new byte[43];
+            oldFmt[0] = 6;
+            byte[] oldHdr = new byte[128];
+            oldHdr[36] = 1;
+            File.WriteAllBytes(oldFmtPath, oldFmt);
+            File.WriteAllBytes(oldFmtPath + ".header", oldHdr);
+            Assert.Equal(0, RunCli("inspect", "mesh", oldFmtPath).ExitCode);
+            oldHdr[^1] = 1;
+            File.WriteAllBytes(oldFmtPath + ".header", oldHdr);
+            Assert.NotEqual(0, RunCli("inspect", "mesh", oldFmtPath).ExitCode);
+
             // 4. inspect bank
             string bankPath = Path.Combine(tempRoot, "Sample.bank");
             Guid bankGuid = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
