@@ -116,20 +116,24 @@ public sealed class RgbaImage
     /// <summary>
     /// Generates a full box-filtered mipmap chain from mip 0 down to 1x1.
     /// </summary>
-    public IReadOnlyList<RgbaImage> GenerateMipChain()
+    public IReadOnlyList<RgbaImage> GenerateMipChain() => GenerateMipChain(weightByAlpha: true);
+
+    internal IReadOnlyList<RgbaImage> GenerateMipChain(bool weightByAlpha)
     {
         var mips = new List<RgbaImage> { this };
         RgbaImage current = this;
         while (current.Width > 1 || current.Height > 1)
         {
-            current = current.DownsampleHalf();
+            current = current.DownsampleHalf(weightByAlpha);
             mips.Add(current);
         }
 
         return mips;
     }
 
-    public RgbaImage DownsampleHalf()
+    public RgbaImage DownsampleHalf() => DownsampleHalf(weightByAlpha: true);
+
+    private RgbaImage DownsampleHalf(bool weightByAlpha)
     {
         int nextW = Math.Max(1, Width >> 1);
         int nextH = Math.Max(1, Height >> 1);
@@ -138,52 +142,32 @@ public sealed class RgbaImage
         for (int y = 0; y < nextH; y++)
         {
             int sy0 = Math.Min(y * 2, Height - 1);
-            int sy1 = Math.Min((y * 2) + 1, Height - 1);
+            int syEnd = y == nextH - 1 ? Height : sy0 + 2;
             for (int x = 0; x < nextW; x++)
             {
                 int sx0 = Math.Min(x * 2, Width - 1);
-                int sx1 = Math.Min((x * 2) + 1, Width - 1);
-
-                int p00 = ((sy0 * Width) + sx0) * 4;
-                int p10 = ((sy0 * Width) + sx1) * 4;
-                int p01 = ((sy1 * Width) + sx0) * 4;
-                int p11 = ((sy1 * Width) + sx1) * 4;
-
-                int a00 = Pixels[p00 + 3];
-                int a10 = Pixels[p10 + 3];
-                int a01 = Pixels[p01 + 3];
-                int a11 = Pixels[p11 + 3];
-                int sumA = a00 + a10 + a01 + a11;
-
+                int sxEnd = x == nextW - 1 ? Width : sx0 + 2;
+                int count = (syEnd - sy0) * (sxEnd - sx0);
+                int sumA = 0, sumR = 0, sumG = 0, sumB = 0;
+                for (int sy = sy0; sy < syEnd; sy++)
+                {
+                    for (int sx = sx0; sx < sxEnd; sx++)
+                    {
+                        int p = (sy * Width + sx) * 4;
+                        int alpha = Pixels[p + 3];
+                        int weight = weightByAlpha ? alpha : 1;
+                        sumA += alpha;
+                        sumR += Pixels[p] * weight;
+                        sumG += Pixels[p + 1] * weight;
+                        sumB += Pixels[p + 2] * weight;
+                    }
+                }
                 int di = ((y * nextW) + x) * 4;
-                if (sumA == 0)
-                {
-                    dst[di] = 0;
-                    dst[di + 1] = 0;
-                    dst[di + 2] = 0;
-                    dst[di + 3] = 0;
-                }
-                else if (a00 == 255 && a10 == 255 && a01 == 255 && a11 == 255)
-                {
-                    for (int c = 0; c < 3; c++)
-                    {
-                        int sum = Pixels[p00 + c] + Pixels[p10 + c] + Pixels[p01 + c] + Pixels[p11 + c];
-                        dst[di + c] = (byte)((sum + 2) >> 2);
-                    }
-
-                    dst[di + 3] = 255;
-                }
-                else
-                {
-                    // Alpha-weighted RGB averaging prevents transparent black background pixels from bleeding dark fringes into mipmaps.
-                    for (int c = 0; c < 3; c++)
-                    {
-                        int wSum = (Pixels[p00 + c] * a00) + (Pixels[p10 + c] * a10) + (Pixels[p01 + c] * a01) + (Pixels[p11 + c] * a11);
-                        dst[di + c] = (byte)Math.Clamp((wSum + (sumA >> 1)) / sumA, 0, 255);
-                    }
-
-                    dst[di + 3] = (byte)((sumA + 2) >> 2);
-                }
+                int divisor = weightByAlpha ? Math.Max(1, sumA) : count;
+                dst[di] = (byte)((sumR + divisor / 2) / divisor);
+                dst[di + 1] = (byte)((sumG + divisor / 2) / divisor);
+                dst[di + 2] = (byte)((sumB + divisor / 2) / divisor);
+                dst[di + 3] = (byte)((sumA + count / 2) / count);
             }
         }
 

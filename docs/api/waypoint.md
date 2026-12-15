@@ -693,6 +693,20 @@ Evaluates SemVer range expressions such as `>=1.0.0 <2.0.0`, `^1.2.0`, `~1.2.0`,
 public sealed class SemVerRange
 ```
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Expression { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool IsSatisfiedBy(SemVer version)` | — |
+| `public static bool TryParse(string? expression, out SemVerRange? range)` | — |
+| `public static SemVerRange Parse(string expression)` | — |
+
 ---
 
 ### `DiagnosticSeverity`

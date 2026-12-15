@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `144`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `146`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -79,6 +79,8 @@
 | [`GlbPrimitive`](#glbprimitive) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbScene`](#glbscene) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbParser`](#glbparser) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Pure-C# glTF 2.0 binary (`.glb`) parser supporting JSON + BIN chunks, hierarchical node transforms (both `matrix` and `translation`/`rotation`/`scale`), meshes, materials, embedded images, skeletal `skins` (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`), and keyframe `animations`. |
+| [`GlbTextureSet`](#glbtextureset) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Result of `BuildMaterialTextures`. |
+| [`GlbTextureWriter`](#glbtexturewriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process after checking the PNG header. See `Warnings` for skipped images, including partial packs that use default channels, and for materials whose texture mapping (another UV set, `KHR_texture_transform`) or `baseColorFactor` is not applied. Only unwritten paths appear in `Missing`. |
 | [`GlbToAstOptions`](#glbtoastoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbClipSettings`](#glbclipsettings) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Settings for one glTF animation clip. |
 | [`GlbClipEvent`](#glbclipevent) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One timed event of a glTF animation clip, for `GlbClipSettings`. |
@@ -384,6 +386,30 @@ public sealed class Bundles2Reader: IGameArchiveReader
 | Member | Summary |
 |---|---|
 | `public const long DefaultBundleCacheBudgetBytes = 256L * 1024 * 1024` | Default compressed-bundle LRU cache budget (256 MiB). |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int FileCount { get; }` | — |
+| `public int BundleCount { get; }` | Number of `.bundle.bin` files registered in `_.index.bin`. |
+| `public int CachedBundleCount { get; }` | Number of compressed bundle files currently held in the LRU cache. |
+| `public long CachedBundleBytes { get; }` | Total compressed bytes currently held in the bundle LRU cache. |
+| `public long BundleDiskReads { get; }` | Total number of bundle cache misses loaded from disk / backing loader. |
+| `public long BundleCacheHits { get; }` | Total number of bundle reads satisfied directly from the LRU cache. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static Bundles2Reader Open(string clientDirectory, string? oozWorkerScript = null, long bundleCacheBudgetBytes = DefaultBundleCacheBudgetBytes)` | Opens a Steam PoE 3.29 client directory containing `Bundles2/_.index.bin`. |
+| `public static Bundles2Reader OpenFromLoader(ReadOnlySpan<byte> indexBundleBytes, Func<string, byte[]?> bundleLoader, string? oozWorkerScript = null, long bundleCacheBudgetBytes = DefaultBundleCacheBudgetBytes)` | Opens a `Bundles2Reader` from raw `_.index.bin` bytes and an arbitrary bundle-file loader (used by `GgpkReader` for standalone `Content.ggpk` and by unit tests). |
+| `public bool FileExists(string virtualPath)` | — |
+| `public bool TryReadFile(string virtualPath, out byte[] data)` | — |
+| `public byte[] ReadFile(string virtualPath)` | — |
+| `public IReadOnlyList<string> ListPaths(string? prefix = null)` | — |
+| `public void ClearCache()` | Clears all cached compressed bundles and decompressed chunks. |
+| `public void Dispose()` | — |
 
 ---
 
@@ -2067,6 +2093,51 @@ public static class GlbParser
 |---|---|
 | `public static GlbScene ParseFile(string glbPath)` | — |
 | `public static GlbScene Parse(ReadOnlySpan<byte> glbBytes)` | — |
+
+---
+
+### `GlbTextureSet`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbTextureWriter.cs`
+
+Result of `BuildMaterialTextures`.
+
+```csharp
+public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>> Files, IReadOnlyList<string> Missing, IReadOnlyList<string> Warnings)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<KeyValuePair<string, DdsOutput>> Files` | Virtual path of each `.dds` to write, with its converted data (write the `.dds.header` too). |
+| `IReadOnlyList<string> Missing` | Virtual paths a `.mat` names but the GLB has no usable embedded image for (nothing built). |
+| `IReadOnlyList<string> Warnings` | Skipped or partial images (for example JPEG/WebP or missing pack channels) and unapplied material mappings or factors (`TEXCOORD_1+`, `KHR_texture_transform`, non-default `baseColorFactor`). |
+
+---
+
+### `GlbTextureWriter`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbTextureWriter.cs`
+
+Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process after checking the PNG header. See `Warnings` for skipped images, including partial packs that use default channels, and for materials whose texture mapping (another UV set, `KHR_texture_transform`) or `baseColorFactor` is not applied. Only unwritten paths appear in `Missing`.
+
+```csharp
+public static class GlbTextureWriter
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly int MaxImageDimension = 8192` | Largest width or height accepted for an embedded image. |
+| `public static readonly long DefaultMaxTotalPixels = 5L * 8192 * 8192` | Default budget for `BuildMaterialTextures`: the pixels of every decoded image, resized and packed map and converted texture of one call together (about 4 bytes of memory each; a converted texture is charged for its mip chain, compression scratch space and encoded output). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath, long maxTotalPixels = 0)` | — |
 
 ---
 
@@ -3781,7 +3852,7 @@ public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyL
 Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file.
 
 ```csharp
-public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IReadOnlyList<KeyValuePair<string, string >> Properties)
+public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IReadOnlyList<KeyValuePair<string, string>> Properties)
 ```
 
 **Parameters / Properties:**
@@ -3790,7 +3861,7 @@ public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IR
 |---|---|
 | `string EmitterType` | — |
 | `string MaterialPath` | — |
-| `IReadOnlyList<KeyValuePair<string, string >> Properties` | — |
+| `IReadOnlyList<KeyValuePair<string, string>> Properties` | — |
 
 ---
 
@@ -3891,7 +3962,7 @@ public sealed record EpkDocument(string HeaderKeyword, IReadOnlyList<EpkRenderPa
 Represents one trail block inside a Path of Exile 3.29 `.trl` ribbon/trail definition.
 
 ```csharp
-public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePair<string, string >> Properties)
+public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePair<string, string>> Properties)
 ```
 
 **Parameters / Properties:**
@@ -3899,7 +3970,7 @@ public sealed record TrlTrailBlock(string MaterialPath, IReadOnlyList<KeyValuePa
 | Parameter | Description |
 |---|---|
 | `string MaterialPath` | — |
-| `IReadOnlyList<KeyValuePair<string, string >> Properties` | — |
+| `IReadOnlyList<KeyValuePair<string, string>> Properties` | — |
 
 ---
 

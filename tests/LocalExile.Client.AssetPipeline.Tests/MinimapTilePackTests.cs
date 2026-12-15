@@ -6,6 +6,7 @@ using Xunit.Abstractions;
 
 namespace LocalExile.Client.AssetPipeline.Tests;
 
+[Collection("Console.Error")]
 public sealed class MinimapTilePackTests(ITestOutputHelper output)
 {
     /// <summary>A file shaped like stock <c>metadata_terrain_dreadnought_tiles.mtp</c>: two pages, the second page's name

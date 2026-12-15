@@ -79,7 +79,37 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     (stock: Metadata/Terrain/Hideouts/BeaconOfSalvation/Objects/HangingqwBrazier.ao).
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
   convert-glb-fmt --in /path/to/prop.glb --out dist/my-assets --name MyProp \
-  --art-base Art/Models/Mods/MyMod --meta-base Metadata/MiscellaneousObjects/Mods/MyMod --span 84 --center
+  --art-base Art/Models/Mods/MyMod --meta-base Metadata/MiscellaneousObjects/Mods/MyMod --span 84 --center --textures
+
+#     --textures (convert-glb-fmt and convert-glb-smd) also writes a .dds + .dds.header pair for each usable
+#     embedded image the .mat files name, plus the shared flat normal when one is needed (GlbTextureWriter): albedo BC1 (RGBA8 for alpha MASK/BLEND materials), NormalGlossAO packed
+#     from normal + metallic-roughness (G = roughness x roughnessFactor) + occlusion (1 + strength x (sample - 1)), or a shared flat
+#     normal when the material has none of those maps; metallic-roughness RGBA8, occlusion BC4, emissive BC1.
+#     Without it no .dds is written: the .mat files still name the paths, and you supply each .dds and its
+#     .dds.header yourself. A material that samples through TEXCOORD_1+ or KHR_texture_transform, or has a
+#     baseColorFactor other than 1, gets a WARNING: the mesh keeps only TEXCOORD_0 and the factor is not
+#     applied, so bake both into the GLB. --name and --object-name are single file names (no separators or "..").
+#     Only PNGs in BIN buffer views are decoded (in process). File and data URIs, JPEG and WebP are skipped
+#     with a WARNING. Check warnings even with exit code 0 and "0 missing": missing counts only unwritten
+#     paths, and a packed map may use defaults for skipped channels. Untextured materials also name an albedo.
+#     A PNG whose bytes are not a PNG, or whose
+#     header says over 8192 px, fails before decoding; so does a GLB whose images, resized maps and converted
+#     textures (plus the decoder's buffers while a PNG decodes) together pass 5 x 8192^2 pixels. Every texture is
+#     converted before any file is written. On error (exit 2) the converter attempts to restore replaced files.
+#     If interrupted or rollback fails, check the staging folder: use manifest.txt to restore each old-<n> to
+#     its original path before retrying. Windows read-only targets, links below --out, paths with control
+#     characters and conflicting material names are rejected. Omit --textures to skip DDS writes.
+#     Commands that replace several files (convert-glb-fmt, convert-glb-smd, build-maxwell, the currency and minimap icon
+#     pairs) lock the output folder (a per-user lece-staging-<hash>.lock in local app data, falling back to a per-user temp folder; stale locks older than 7 days are pruned automatically and are safe to delete when idle). Use one output path; don't concurrently edit it or use nested folders, drive aliases,
+#     short names, different users or separate temp/data directories to write to the same tree. Maps packed
+#     into one normal must have about the same shape (not 8192x1 with 1x8192). Virtual output paths cannot contain
+#     traversal segments, and every resolved destination must stay under --out (the CLI rejects links below it;
+#     the verify commands use the same check for the texture paths a .mat names). The shared flat normal is now
+#     "<name>_flat-normal.dds" (was "_flat_normal"), with or without --textures; a "_flat_normal.dds" left in the
+#     output folder gets a WARNING if unused by this bundle. Check retained materials too before moving files.
+#     If a .mat expects the shared flat normal, copy both the .dds and its .dds.header to the new names,
+#     or regenerate both with --textures.
+#     (A material named "flat" with its own maps keeps "<name>_flat_normal.dds" as its own normal; no warning then.)
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \

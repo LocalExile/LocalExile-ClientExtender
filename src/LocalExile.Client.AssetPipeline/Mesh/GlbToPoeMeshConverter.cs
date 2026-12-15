@@ -55,9 +55,18 @@ public static class GlbToPoeMeshConverter
             }
         }
 
+        if (!float.IsFinite(options.TargetLongestHorizontalSpan) || options.TargetLongestHorizontalSpan <= 0f)
+        {
+            throw new InvalidDataException("TargetLongestHorizontalSpan must be a positive finite number.");
+        }
+
         Vector3 gltfCenter = new((gltfMin.X + gltfMax.X) * 0.5f, gltfMin.Y, (gltfMin.Z + gltfMax.Z) * 0.5f);
         float maxHorizSpan = MathF.Max(gltfMax.X - gltfMin.X, gltfMax.Z - gltfMin.Z);
         float scale = maxHorizSpan > 1e-5f ? options.TargetLongestHorizontalSpan / maxHorizSpan : 1f;
+        if (!float.IsFinite(scale) || scale <= 0f || !float.IsFinite(gltfCenter.X) || !float.IsFinite(gltfCenter.Y) || !float.IsFinite(gltfCenter.Z))
+        {
+            throw new InvalidDataException("Invalid GLB scale or center.");
+        }
 
         var allVertices = new List<PoeVertex>();
         var allIndices = new List<uint>();
@@ -69,8 +78,10 @@ public static class GlbToPoeMeshConverter
         var materialBindings = new List<PoeMaterialTextureBinding>();
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
+        // Kept as "_flat_normal": shipped pet packs name this file (the fmt/smd converters moved to "_flat-normal").
         string flatNormalPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_flat_normal.dds";
 
+        var materialOwners = new Dictionary<string, GlbMaterial>(StringComparer.OrdinalIgnoreCase);
         for (int pIdx = 0; pIdx < scene.Primitives.Count; pIdx++)
         {
             GlbPrimitive prim = scene.Primitives[pIdx];
@@ -89,6 +100,10 @@ public static class GlbToPoeMeshConverter
             for (int i = 0; i < prim.Positions.Length; i++)
             {
                 Vector3 shifted = (prim.Positions[i] - gltfCenter) * scale;
+                if (!float.IsFinite(shifted.X) || !float.IsFinite(shifted.Y) || !float.IsFinite(shifted.Z))
+                {
+                    throw new InvalidDataException($"Non-finite transformed vertex {i} of primitive {pIdx}.");
+                }
                 poePositions[i] = GltfToPoeAxes(shifted);
                 Vector3 n = GltfToPoeAxes(prim.Normals[i]);
                 poeNormals[i] = n.LengthSquared() > 1e-12f ? Vector3.Normalize(n) : new Vector3(0f, 0f, -1f);
@@ -149,9 +164,22 @@ public static class GlbToPoeMeshConverter
             string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
             string albedoPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}.mat";
-            string normalPath = (mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue)
+            if (!materialOwners.TryAdd(matPath, mat) && materialOwners[matPath] != mat)
+            {
+                throw new InvalidDataException($"Different materials resolve to '{matPath}'; give them distinct names.");
+            }
+
+            bool ownNormal = mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue;
+            string normalPath = ownNormal
                 ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_normal.dds"
                 : flatNormalPath;
+            // A material named "flat" with its own normal would get the shared flat normal's file name and render flat;
+            // give it another name ('-' never survives SanitizeIdentifier, so no material name can produce this one).
+            if (ownNormal && string.Equals(normalPath, flatNormalPath, StringComparison.OrdinalIgnoreCase))
+            {
+                normalPath = $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_own-normal.dds";
+            }
+
             string? mrPath = mat.MetallicRoughnessImageIndex.HasValue
                 ? $"{options.ArtBasePath}/textures/{options.ModelBaseName}_{cleanName}_mr.dds"
                 : null;

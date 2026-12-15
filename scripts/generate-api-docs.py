@@ -330,6 +330,7 @@ class Token:
     kind: str  # "IDENT" | "SYM" | "STR" | "DOC" | "PP"
     value: str
     line: int
+    joined: bool = False  # a ">" or ">=" right after a ">" in the source (a shift, not a generic close)
 
 
 def tokenize_cs(source: str) -> List[Token]:
@@ -496,12 +497,14 @@ def tokenize_cs(source: str) -> List[Token]:
 
         # Multi-character symbols
         two = source[i:i + 2]
-        if two in ("=>", "<<", ">>", "==", "!=", "<=", ">=", "&&", "||", "??", "::", ".."):
-            tokens.append(Token("SYM", two, line))
+        # No ">>": like the C# lexer, leave it as two ">" so nested generics (List<KeyValuePair<A, B>>) close both.
+        after_gt = ch == ">" and i > 0 and source[i - 1] == ">"
+        if two in ("=>", "<<", "==", "!=", "<=", ">=", "&&", "||", "??", "::", ".."):
+            tokens.append(Token("SYM", two, line, joined=after_gt))
             i += 2
             continue
 
-        tokens.append(Token("SYM", ch, line))
+        tokens.append(Token("SYM", ch, line, joined=after_gt))
         i += 1
 
     return tokens
@@ -533,6 +536,9 @@ def _format_tokens(toks: Sequence[Token]) -> str:
         # Decide whether to insert space
         need_space = True
         if v in no_space_before:
+            need_space = False
+        elif t.joined and angle_depth == 0:
+            # The second half of ">>" or ">>=" outside a generic: keep the operator whole.
             need_space = False
         elif pv in no_space_after:
             need_space = False
@@ -1616,6 +1622,15 @@ def generate_all(xml_dir: Optional[Path] = None) -> Dict[Path, str]:
     return outputs
 
 
+def _selftest() -> None:
+    def render(src: str) -> str:
+        return _format_tokens(tokenize_cs(src))
+
+    for src in ("List<KeyValuePair<A, B>> Map", "const int X = A >> 2", "x >>= 3", "Dictionary<string, List<int>> D = A >> 1"):
+        got = render(src)
+        assert got == src, (src, got)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Generate deterministic Markdown API docs for NativeMods.")
     parser.add_argument(
@@ -1624,12 +1639,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Check whether docs/api/*.md are up-to-date without modifying files; exit non-zero on drift.",
     )
     parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="Run the tokenizer/renderer self-check and exit.",
+    )
+    parser.add_argument(
         "--xml-dir",
         type=Path,
         default=None,
         help="Optional directory to search for compiled LocalExile.Client.*.xml documentation files.",
     )
     args = parser.parse_args(argv)
+    if args.selftest or args.check:
+        _selftest()
+        print("selftest OK")
+    if args.selftest and not args.check:
+        return 0
 
     expected = generate_all(xml_dir=args.xml_dir)
 

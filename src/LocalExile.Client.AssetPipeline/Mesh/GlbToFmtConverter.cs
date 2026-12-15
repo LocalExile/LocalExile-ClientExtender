@@ -131,7 +131,8 @@ public static class GlbToFmtConverter
 
         string artBase = options.ArtBasePath.TrimEnd('/');
         string metaBase = options.MetadataBasePath.TrimEnd('/');
-        string flatNormalPath = $"{artBase}/textures/{options.ModelBaseName}_flat_normal.dds";
+        // '-' never survives SanitizeIdentifier, so no material's own "{name}_normal.dds" can equal this path.
+        string flatNormalPath = $"{artBase}/textures/{options.ModelBaseName}_flat-normal.dds";
 
         (Vector3 gltfCenter, float scale) = ComputeTransform(scene.Primitives, options.TargetLongestHorizontalSpan, options.CenterBase);
 
@@ -146,6 +147,7 @@ public static class GlbToFmtConverter
         var usedShapeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
+        var materialOwners = new Dictionary<string, GlbMaterial>(StringComparer.OrdinalIgnoreCase);
         for (int pIdx = 0; pIdx < scene.Primitives.Count; pIdx++)
         {
             GlbPrimitive prim = scene.Primitives[pIdx];
@@ -162,6 +164,10 @@ public static class GlbToFmtConverter
             for (int i = 0; i < prim.Positions.Length; i++)
             {
                 Vector3 shifted = (prim.Positions[i] - gltfCenter) * scale;
+                if (!float.IsFinite(shifted.X) || !float.IsFinite(shifted.Y) || !float.IsFinite(shifted.Z))
+                {
+                    throw new InvalidDataException($"Non-finite transformed vertex {i} of primitive {pIdx}.");
+                }
                 poePositions[i] = GlbToPoeMeshConverter.GltfToPoeAxes(shifted);
                 Vector3 n = GlbToPoeMeshConverter.GltfToPoeAxes(prim.Normals[i]);
                 poeNormals[i] = n.LengthSquared() > 1e-12f ? Vector3.Normalize(n) : new Vector3(0f, 0f, -1f);
@@ -213,6 +219,11 @@ public static class GlbToFmtConverter
             string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
             string albedoPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}.mat";
+            if (!materialOwners.TryAdd(matPath, mat) && materialOwners[matPath] != mat)
+            {
+                throw new InvalidDataException($"Different materials resolve to '{matPath}'; give them distinct names.");
+            }
+
             string normalPath = (mat.NormalImageIndex.HasValue || mat.MetallicRoughnessImageIndex.HasValue || mat.OcclusionImageIndex.HasValue)
                 ? $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_normal.dds"
                 : flatNormalPath;
@@ -428,6 +439,11 @@ public static class GlbToFmtConverter
             }
         }
 
+        if (targetLongestHorizontalSpan.HasValue && (!float.IsFinite(targetLongestHorizontalSpan.Value) || targetLongestHorizontalSpan.Value <= 0f))
+        {
+            throw new InvalidDataException("TargetLongestHorizontalSpan must be a positive finite number.");
+        }
+
         if (!float.IsFinite(min.X))
         {
             return (Vector3.Zero, 1f);
@@ -445,6 +461,11 @@ public static class GlbToFmtConverter
             {
                 scale = targetLongestHorizontalSpan.Value / maxHoriz;
             }
+        }
+
+        if (!float.IsFinite(scale) || scale <= 0 || !float.IsFinite(center.X) || !float.IsFinite(center.Y) || !float.IsFinite(center.Z))
+        {
+            throw new InvalidDataException("Invalid GLB scale or center.");
         }
 
         return (center, scale);
@@ -525,12 +546,22 @@ public static class PoeMeshHelpers
             new { filename = spec.AlbedoPath, format = spec.AlbedoFormat, count = 1 },
         };
 
-        if (MathF.Abs(spec.NormalScale - 1f) > 1e-4f)
+        float normalScale = ClampFinite(spec.NormalScale, 0f, 16f, 1f);
+        float metallicFactor = ClampFinite(spec.MetallicFactor, 0f, 1f, 1f);
+        float roughnessFactor = ClampFinite(spec.RoughnessFactor, 0f, 1f, 1f);
+        float occlusionStrength = ClampFinite(spec.OcclusionStrength, 0f, 1f, 1f);
+        float alphaCutoff = ClampFinite(spec.AlphaCutoff, 0f, 1f, 0.5f);
+        var emissiveFactor = new Vector3(
+            ClampFinite(spec.EmissiveFactor.X, 0f, 16f, 0f),
+            ClampFinite(spec.EmissiveFactor.Y, 0f, 16f, 0f),
+            ClampFinite(spec.EmissiveFactor.Z, 0f, 16f, 0f));
+
+        if (MathF.Abs(normalScale - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "NormalScale",
-                parameters = new object[] { new { value = spec.NormalScale } },
+                parameters = new object[] { new { value = normalScale } },
             });
         }
 
@@ -548,21 +579,21 @@ public static class PoeMeshHelpers
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(spec.MetallicFactor - 1f) > 1e-4f)
+        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(metallicFactor - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "MetallicFactor",
-                parameters = new object[] { new { value = spec.MetallicFactor } },
+                parameters = new object[] { new { value = metallicFactor } },
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(spec.RoughnessFactor - 1f) > 1e-4f)
+        if (!string.IsNullOrWhiteSpace(spec.MetallicRoughnessPath) || MathF.Abs(roughnessFactor - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "RoughnessFactor",
-                parameters = new object[] { new { value = spec.RoughnessFactor } },
+                parameters = new object[] { new { value = roughnessFactor } },
             });
         }
 
@@ -580,12 +611,12 @@ public static class PoeMeshHelpers
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.OcclusionPath) || MathF.Abs(spec.OcclusionStrength - 1f) > 1e-4f)
+        if (!string.IsNullOrWhiteSpace(spec.OcclusionPath) || MathF.Abs(occlusionStrength - 1f) > 1e-4f)
         {
             customParams.Add(new
             {
                 name = "OcclusionStrength",
-                parameters = new object[] { new { value = spec.OcclusionStrength } },
+                parameters = new object[] { new { value = occlusionStrength } },
             });
         }
 
@@ -603,14 +634,14 @@ public static class PoeMeshHelpers
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.EmissivePath) || spec.EmissiveFactor.LengthSquared() > 1e-6f)
+        if (!string.IsNullOrWhiteSpace(spec.EmissivePath) || emissiveFactor.LengthSquared() > 1e-6f)
         {
             customParams.Add(new
             {
                 name = "EmissiveFactor",
                 parameters = new object[]
                 {
-                    new { value = new[] { spec.EmissiveFactor.X, spec.EmissiveFactor.Y, spec.EmissiveFactor.Z } },
+                    new { value = new[] { emissiveFactor.X, emissiveFactor.Y, emissiveFactor.Z } },
                 },
             });
         }
@@ -620,7 +651,7 @@ public static class PoeMeshHelpers
             customParams.Add(new
             {
                 name = "AlphaCutoff",
-                parameters = new object[] { new { value = spec.AlphaCutoff } },
+                parameters = new object[] { new { value = alphaCutoff } },
             });
         }
 
@@ -645,7 +676,7 @@ public static class PoeMeshHelpers
         object defaultGraph = isAlphaBlend
             ? new { version = 3, shader_group = new[] { "Material" } }
             : isAlphaMask
-                ? new { version = 3, overriden_blend_mode = "AlphaTest", alpha_cutoff = spec.AlphaCutoff }
+                ? new { version = 3, overriden_blend_mode = "AlphaTest", alpha_cutoff = alphaCutoff }
                 : new { version = 3, overriden_blend_mode = "Opaque" };
 
         var matObj = new
@@ -659,6 +690,9 @@ public static class PoeMeshHelpers
         string json = JsonSerializer.Serialize(matObj) + "\r\n";
         return WriteUtf16LeNoBom(json);
     }
+
+    private static float ClampFinite(float value, float min, float max, float fallback) =>
+        float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
     public static (Vector3[] Tangents, float[] Handedness) ComputeTangents(
         Vector3[] positions,
