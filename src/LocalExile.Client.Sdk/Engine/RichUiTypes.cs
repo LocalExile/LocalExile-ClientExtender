@@ -1,7 +1,7 @@
 namespace LocalExile.Client.Sdk.Engine;
 
 /// <summary>
-/// Built-in 3.29 native UI control kinds supported for programmatic creation via <see cref="IUiService.CreateControl"/>.
+/// Built-in 3.29 native UI control kinds supported for programmatic creation via <see cref="IUiService.CreateControl(IUiControl, UiControlKind, string?)"/>.
 /// All controls are allocated through the engine's slab-pooled factories so <see cref="IUiControl.Destroy"/>
 /// releases them safely through <c>Control::ReleaseOrDestroy</c>.
 /// </summary>
@@ -74,6 +74,15 @@ public interface IPicture : IUiControl
     /// <param name="texturePath">Virtual texture path (for example <c>Art/2DArt/UIImages/InGame/Icon.dds</c>).</param>
     /// <param name="resizeToImage">When <c>true</c>, resizes the control to match the loaded texture's native dimensions.</param>
     void SetTexture(string texturePath, bool resizeToImage = false);
+}
+
+/// <summary>
+/// Stock image button control (<c>ImageButton</c> in <c>.ui</c>), a Button-derived clickable control.
+/// Dynamically created instances expose <see cref="IClickableControl.Clicked"/> on the game thread and support
+/// programmatic <see cref="IClickableControl.Click"/>.
+/// </summary>
+public interface IImageButton : IClickableControl
+{
 }
 
 /// <summary>

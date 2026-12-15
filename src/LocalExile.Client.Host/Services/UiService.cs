@@ -708,14 +708,27 @@ public class UiControlNode : IUiControl
             && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out b);
     }
 
-    internal static bool SupportsNativeButtonCaption(string controlType) =>
-        string.Equals(controlType, "Button", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(controlType, "GreenButton", StringComparison.OrdinalIgnoreCase);
+    internal static string GetShortControlTypeName(string controlType)
+    {
+        int ns = controlType.LastIndexOf("::", StringComparison.Ordinal);
+        return ns >= 0 ? controlType[(ns + 2)..] : controlType;
+    }
 
-    internal static bool IsClickableButtonControl(string controlType) =>
-        SupportsNativeButtonCaption(controlType) ||
-        string.Equals(controlType, "BasicButton", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(controlType, "ImageButton", StringComparison.OrdinalIgnoreCase);
+    internal static bool SupportsNativeButtonCaption(string controlType)
+    {
+        string shortName = GetShortControlTypeName(controlType);
+        return string.Equals(shortName, "Button", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(shortName, "GreenButton", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsClickableButtonControl(string controlType)
+    {
+        string shortName = GetShortControlTypeName(controlType);
+        return SupportsNativeButtonCaption(shortName) ||
+            string.Equals(shortName, "BasicButton", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(shortName, "ImageButton", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(shortName, "IconLabelButton", StringComparison.OrdinalIgnoreCase);
+    }
 
     internal bool IsEffectivelyVisible()
     {
@@ -1065,7 +1078,33 @@ public class UiControlNode : IUiControl
 
 /// <summary>Managed <see cref="IButton"/> implementation.</summary>
 public sealed class UiButtonNode(string id, UiControlNode? parent, string controlType = "Button")
-    : UiControlNode(id, controlType, parent), IButton
+    : UiControlNode(id, controlType, parent), IButton, IClickableControl
+{
+    /// <inheritdoc/>
+    public bool Enabled
+    {
+        get => IsEnabled;
+        set => IsEnabled = value;
+    }
+
+    /// <inheritdoc/>
+    public event Action? Clicked;
+
+    /// <inheritdoc/>
+    public void Click()
+    {
+        ThrowIfDestroyed();
+        if (IsEnabled && IsEffectivelyVisible())
+        {
+            Clicked?.Invoke();
+        }
+    }
+}
+
+/// <summary>Managed <see cref="IClickableControl"/> implementation for dynamically created button-like stock controls
+/// (<c>BasicButton</c>, <c>GreenButton</c>, <c>ImageButton</c>, <c>IconLabelButton</c>).</summary>
+public sealed class UiClickableControlNode(string id, UiControlNode? parent, string controlType)
+    : UiControlNode(id, controlType, parent), IButton, IImageButton
 {
     /// <inheritdoc/>
     public bool Enabled
@@ -1898,6 +1937,125 @@ public sealed class UiService : IUiService
     }
 
     /// <inheritdoc/>
+    public IUiControl CreateControl(IUiControl parent, string controlTypeName, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        ArgumentException.ThrowIfNullOrWhiteSpace(controlTypeName);
+        if (parent is not UiControlNode parentNode)
+        {
+            throw new ArgumentException("Parent control must be created by UiService.", nameof(parent));
+        }
+
+        ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
+        string resolvedTypeName = ResolveCanonicalControlTypeName(controlTypeName);
+        string resolvedId = !string.IsNullOrWhiteSpace(id)
+            ? id.Trim()
+            : $"{UiControlNode.GetShortControlTypeName(resolvedTypeName).ToLowerInvariant()}_{Interlocked.Increment(ref _nextDynamicControlId)}";
+
+        UiControlNode node = InstantiateNamedControl(resolvedId, resolvedTypeName, parentNode);
+        node.OwningUiService = this;
+        node.NativeBridge = _bridge;
+
+        if (_bridge is not null && parentNode.NativeControlHandle != nint.Zero)
+        {
+            nint nativeHandle = _bridge.CreateNativeUiControlByName(parentNode.NativeControlHandle, resolvedTypeName, resolvedId);
+            if (nativeHandle != nint.Zero)
+            {
+                node.NativeControlHandle = nativeHandle;
+                WireDynamicControlNativeEvents(node, parentNode);
+            }
+        }
+
+        parentNode.AddChild(node);
+        return node;
+    }
+
+    /// <inheritdoc/>
+    public IImageButton CreateImageButton(IUiControl parent, string? id = null) =>
+        (IImageButton)CreateControl(parent, "ImageButton", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateFlowLayout(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "FlowLayout", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateStackLayout(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "StackLayout", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateCollapsableFrame(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "CollapsableFrame", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateTable(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "Table", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateScrollBar(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "ScrollBar", id);
+
+    private static string ResolveCanonicalControlTypeName(string controlTypeName)
+    {
+        string requested = controlTypeName.Trim();
+        string shortName = UiControlNode.GetShortControlTypeName(requested);
+        return shortName.ToLowerInvariant() switch
+        {
+            "frame" => "Frame",
+            "label" => "Label",
+            "scalabletextlabel" => "ScalableTextLabel",
+            "button" => "Button",
+            "basicbutton" => "BasicButton",
+            "greenbutton" => "GreenButton",
+            "imagebutton" => "ImageButton",
+            "iconlabelbutton" => "IconLabelButton",
+            "textbox" => "TextBox",
+            "checkbox" => "CheckBox",
+            "picture" => "Picture",
+            "creditspicture" => "CreditsPicture",
+            "stacklayout" => "StackLayout",
+            "flowlayout" => "FlowLayout",
+            "scrollableframe" => "ScrollableFrame",
+            "collapsableframe" => "CollapsableFrame",
+            "tabcontainer" => "TabContainer",
+            "table" => "Table",
+            "scrollbar" => "ScrollBar",
+            "progressbar" => "ProgressBar",
+            "combobox" => "ComboBox",
+            "controllistbox" or "listbox" => "ControlListBox",
+            "contextmenu" => "ContextMenu",
+            "popup" => "Popup",
+            "videodisplay" => "VideoDisplay",
+            "itempopup" => "ItemPopup",
+            "tooltipbubble" => "TooltipBubble",
+            "worlditemlabel" => "WorldItemLabel",
+            _ => requested,
+        };
+    }
+
+    private static UiControlNode InstantiateNamedControl(string resolvedId, string controlTypeName, UiControlNode parentNode)
+    {
+        if (UiControlNode.IsClickableButtonControl(controlTypeName))
+        {
+            return string.Equals(UiControlNode.GetShortControlTypeName(controlTypeName), "Button", StringComparison.OrdinalIgnoreCase)
+                ? new UiButtonNode(resolvedId, parentNode, "Button")
+                : new UiClickableControlNode(resolvedId, parentNode, controlTypeName);
+        }
+
+        return controlTypeName.ToLowerInvariant() switch
+        {
+            "label" => new UiLabelNode(resolvedId, parentNode),
+            "textbox" => new UiTextBoxNode(resolvedId, parentNode),
+            "checkbox" => new UiCheckBoxNode(resolvedId, parentNode),
+            "picture" => new UiPictureNode(resolvedId, parentNode),
+            "scrollableframe" => new UiScrollableFrameNode(resolvedId, parentNode),
+            "tabcontainer" => new UiTabContainerNode(resolvedId, parentNode),
+            "combobox" => new UiComboBoxNode(resolvedId, parentNode),
+            "controllistbox" or "listbox" => new UiListBoxNode(resolvedId, parentNode),
+            _ => new UiControlNode(resolvedId, controlTypeName, parentNode),
+        };
+    }
+
+    /// <inheritdoc/>
     public IUiControl CreateFrame(IUiControl parent, string? id = null) =>
         CreateControl(parent, UiControlKind.Frame, id);
 
@@ -2183,9 +2341,9 @@ public sealed class UiService : IUiService
             return;
         }
 
-        if (node is UiButtonNode btn)
+        if (node is IClickableControl clickable)
         {
-            IDisposable sub = _bridge.SubscribeNativeUiClick(node.NativeControlHandle, btn.Click);
+            IDisposable sub = _bridge.SubscribeNativeUiClick(node.NativeControlHandle, clickable.Click);
             node.TrackNodeNativeSubscription(sub);
         }
         else if (node is UiTextBoxNode tb)

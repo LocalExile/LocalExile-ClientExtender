@@ -5147,6 +5147,20 @@ int test_phase4_rich_ui_tooltips_and_stash_affinity() {
     CHECK(nm_ui_create_control(NM_UI_CTRL_FRAME, nullptr, "f", nullptr) == NM_ERR_INVALID_ARG);
     CHECK(nm_ui_create_control(NM_UI_CTRL_TAB_CONTAINER, nullptr, "tabs", &ctrl) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
 
+    // Generic by-name creation export (plain export, no ABI table slot): validation & synthetic guard
+    uint8_t fake_parent[64] = {};
+    void* named_ctrl = reinterpret_cast<void*>(0x1);
+    CHECK(nm_ui_create_control_by_name(nullptr, "ImageButton", "img", &named_ctrl) == NM_ERR_INVALID_ARG);
+    CHECK(named_ctrl == nullptr);
+    named_ctrl = reinterpret_cast<void*>(0x1);
+    CHECK(nm_ui_create_control_by_name(fake_parent, nullptr, "img", &named_ctrl) == NM_ERR_INVALID_ARG);
+    CHECK(named_ctrl == nullptr);
+    CHECK(nm_ui_create_control_by_name(fake_parent, "", "img", &named_ctrl) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_create_control_by_name(fake_parent, "   ", "img", &named_ctrl) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_create_control_by_name(fake_parent, "ImageButton", "img", nullptr) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_create_control_by_name(fake_parent, "ImageButton", "img", &named_ctrl) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(named_ctrl == nullptr);
+
     uint8_t fake_scroll[64] = {};
     void* scroll_content = nullptr;
     CHECK(nm_ui_scrollable_get_content(fake_scroll, &scroll_content) == NM_OK);

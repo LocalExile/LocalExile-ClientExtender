@@ -200,6 +200,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public Action? ActiveSubmittedHandler { get; set; }
         public Action? ActiveCheckedChangedHandler { get; set; }
         public UiControlKind? ControlKind { get; set; }
+        public string? ControlTypeName { get; set; }
         public string? TexturePath { get; set; }
         public float ScrollOffset { get; set; }
         public float MaxScrollOffset { get; set; }
@@ -3622,12 +3623,184 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
                 ParentHandle = parentControl,
                 Key = key,
                 ControlKind = kind,
+                ControlTypeName = kind == UiControlKind.ListBox ? "ControlListBox" : kind.ToString(),
                 Visible = true,
                 Enabled = true,
             };
             _nativeUiControls[handle] = ctrl;
             _nativeUiChildren[(parentControl, key)] = handle;
             return handle;
+        }
+    }
+
+    /// <inheritdoc/>
+    public nint CreateNativeUiControlByName(nint parentControl, string controlTypeName, string? id = null)
+    {
+        if (!EnableSimulatedNativeUi || parentControl == nint.Zero || string.IsNullOrWhiteSpace(controlTypeName))
+        {
+            return nint.Zero;
+        }
+
+        string requested = controlTypeName.Trim();
+        string shortName = requested;
+        int ns = requested.LastIndexOf("::", StringComparison.Ordinal);
+        if (ns >= 0)
+        {
+            shortName = requested[(ns + 2)..];
+        }
+
+        bool knownStock = TryMapSimulatedControlKind(shortName, out UiControlKind? kind);
+        Action<nint>? customOnCreated = null;
+        string? customKind = null;
+        nint handle;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(parentControl, out SimulatedNativeUiControl? parent) || parent.Destroyed)
+            {
+                return nint.Zero;
+            }
+
+            if (!knownStock)
+            {
+                if (_nativeCustomUiKinds.TryGetValue(requested, out var requestedKind))
+                {
+                    customKind = requested;
+                    customOnCreated = requestedKind.OnCreated;
+                }
+                else if (_nativeCustomUiKinds.TryGetValue(shortName, out var shortKind))
+                {
+                    customKind = shortName;
+                    customOnCreated = shortKind.OnCreated;
+                }
+                else
+                {
+                    return nint.Zero;
+                }
+            }
+
+            handle = (nint)Interlocked.Increment(ref _nextNativeUiHandle);
+            string typeName = knownStock ? shortName : customKind!;
+            string key = !string.IsNullOrWhiteSpace(id) ? id.Trim() : $"{typeName}_{handle:X}";
+            var ctrl = new SimulatedNativeUiControl
+            {
+                Handle = handle,
+                ParentHandle = parentControl,
+                Key = key,
+                ControlKind = knownStock ? kind : null,
+                ControlTypeName = typeName,
+                Visible = true,
+                Enabled = true,
+            };
+            _nativeUiControls[handle] = ctrl;
+            _nativeUiChildren[(parentControl, key)] = handle;
+            if (!knownStock)
+            {
+                _nativeCustomUiInstanceKinds[handle] = typeName;
+            }
+        }
+
+        if (customOnCreated is not null)
+        {
+            using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
+            customOnCreated(handle);
+        }
+
+        return handle;
+    }
+
+    private static bool TryMapSimulatedControlKind(string shortName, out UiControlKind? kind)
+    {
+        switch (shortName.ToLowerInvariant())
+        {
+            case "frame":
+                kind = UiControlKind.Frame;
+                return true;
+            case "label":
+            case "scalabletextlabel":
+                kind = UiControlKind.Label;
+                return true;
+            case "button":
+            case "basicbutton":
+            case "greenbutton":
+            case "imagebutton":
+            case "iconlabelbutton":
+                kind = UiControlKind.Button;
+                return true;
+            case "textbox":
+                kind = UiControlKind.TextBox;
+                return true;
+            case "checkbox":
+                kind = UiControlKind.CheckBox;
+                return true;
+            case "picture":
+            case "creditspicture":
+                kind = UiControlKind.Picture;
+                return true;
+            case "stacklayout":
+                kind = UiControlKind.StackLayout;
+                return true;
+            case "flowlayout":
+                kind = UiControlKind.FlowLayout;
+                return true;
+            case "scrollableframe":
+                kind = UiControlKind.ScrollableFrame;
+                return true;
+            case "tabcontainer":
+                kind = UiControlKind.TabContainer;
+                return true;
+            case "combobox":
+                kind = UiControlKind.ComboBox;
+                return true;
+            case "controllistbox":
+            case "listbox":
+                kind = UiControlKind.ListBox;
+                return true;
+            case "scrollbar":
+                kind = UiControlKind.ScrollBar;
+                return true;
+            case "itempopup":
+                kind = UiControlKind.ItemPopup;
+                return true;
+            case "tooltipbubble":
+                kind = UiControlKind.TooltipBubble;
+                return true;
+            case "worlditemlabel":
+                kind = UiControlKind.WorldItemLabel;
+                return true;
+            case "collapsableframe":
+            case "table":
+            case "progressbar":
+            case "contextmenu":
+            case "popup":
+            case "videodisplay":
+            case "buffdisplay":
+            case "clock":
+            case "exertedattackdisplay":
+            case "experiencebar":
+            case "flaskbar":
+            case "flaskbar_console":
+            case "mapview":
+            case "microtransactioncontextmenu":
+            case "miniondisplay":
+            case "motddisplay":
+            case "orb":
+            case "pbrpanel":
+            case "playershield":
+            case "sigildisplay":
+            case "skillbinder_console":
+            case "skillsbar":
+            case "skillsbar_console":
+            case "skillslist":
+            case "trinitysupporthuddisplay":
+            case "tutorialarticle":
+            case "unholytrinitysupporthuddisplay":
+            case "ancestraltrialrespawntotemhealthdisplay":
+            case "skillicon":
+                kind = null;
+                return true;
+            default:
+                kind = null;
+                return false;
         }
     }
 

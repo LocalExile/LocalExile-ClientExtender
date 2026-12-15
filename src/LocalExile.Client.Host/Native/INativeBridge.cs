@@ -486,6 +486,12 @@ public interface INativeBridge : IDisposable
     /// <summary>Dynamically creates a slab-pooled native UI control of <paramref name="kind"/> under <paramref name="parentControl"/>.</summary>
     nint CreateNativeUiControl(nint parentControl, UiControlKind kind, string? id = null) => nint.Zero;
 
+    /// <summary>
+    /// Dynamically creates a stock or registered native UI control by type name (resolving the plain
+    /// <c>nm_ui_create_control_by_name</c> export at runtime; a shim without the export returns zero).
+    /// </summary>
+    nint CreateNativeUiControlByName(nint parentControl, string controlTypeName, string? id = null) => nint.Zero;
+
     /// <summary>Loads and binds a virtual texture path onto a native <c>Picture</c> control.</summary>
     void SetNativeUiPictureTexture(nint pictureControl, string texturePath, bool resizeToImage = false) { }
 
@@ -4367,6 +4373,44 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         fixed (byte* pId = idUtf8)
         {
             if (_table->UiCreateControl((int)kind, (void*)parentControl, pId, &outCtrl) == NmStatus.Ok)
+            {
+                return (nint)outCtrl;
+            }
+        }
+
+        return nint.Zero;
+    }
+
+    // nm_ui_create_control_by_name is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus> s_uiCreateControlByName =
+        (delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus>)ResolveClientHostExport("nm_ui_create_control_by_name");
+
+    // Internal test seam so unit tests can drive named creation without the native shim DLL.
+    internal delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus> UiCreateControlByNameOverride { get; set; }
+
+    /// <inheritdoc/>
+    public nint CreateNativeUiControlByName(nint parentControl, string controlTypeName, string? id = null)
+    {
+        if (parentControl == nint.Zero || string.IsNullOrWhiteSpace(controlTypeName))
+        {
+            return nint.Zero;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, byte*, byte*, void**, NmStatus> fn = UiCreateControlByNameOverride is not null
+            ? UiCreateControlByNameOverride
+            : s_uiCreateControlByName;
+        if (fn is null)
+        {
+            return nint.Zero;
+        }
+
+        byte[] typeUtf8 = ToNullTerminatedUtf8(controlTypeName.Trim());
+        byte[]? idUtf8 = string.IsNullOrWhiteSpace(id) ? null : ToNullTerminatedUtf8(id.Trim());
+        void* outCtrl = null;
+        fixed (byte* pType = typeUtf8)
+        fixed (byte* pId = idUtf8)
+        {
+            if (fn((void*)parentControl, pType, pId, &outCtrl) == NmStatus.Ok)
             {
                 return (nint)outCtrl;
             }

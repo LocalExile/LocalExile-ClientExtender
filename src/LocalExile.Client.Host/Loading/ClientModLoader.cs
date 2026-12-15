@@ -2610,6 +2610,55 @@ internal sealed class ScopedGameServices : IGameServices
             return ctrl;
         }
 
+        public IUiControl CreateControl(IUiControl parent, string controlTypeName, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateControl(parent, controlTypeName, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IImageButton CreateImageButton(IUiControl parent, string? id = null)
+        {
+            IImageButton ctrl = inner.CreateImageButton(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateFlowLayout(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateFlowLayout(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateStackLayout(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateStackLayout(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateCollapsableFrame(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateCollapsableFrame(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateTable(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateTable(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateScrollBar(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateScrollBar(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
         public IUiControl CreateFrame(IUiControl parent, string? id = null)
         {
             IUiControl ctrl = inner.CreateFrame(parent, id);

@@ -804,6 +804,31 @@ void attach_child_unguarded(nm_build_id_t bid, uint64_t base, void* parent, void
         static_cast<uint8_t*>(parent) + children_off, count, child);
 }
 
+// Looks up a stock/registered .ui control factory in g_uiControlFactoryMap and invokes its std::function.
+// Returns nullptr when the map/function symbols are missing, the entry has no implementation, or the factory
+// returns nullptr (type not registered, or construction failed).
+void* call_map_factory_unguarded(nm_build_id_t bid, uint64_t base, const wchar_t* type_name) {
+    if (!type_name || type_name[0] == L'\0') return nullptr;
+    const uint64_t get_map = sym_addr_p4(bid, base, "ui.control_factory_map_get");
+    const uint64_t idx_fn  = sym_addr_p4(bid, base, "ui.control_factory_map_index");
+    if (get_map == 0 || idx_fn == 0) return nullptr;
+    using PoolFn     = void*(NM_CALL*)();
+    using MapIdxFn   = MsvcStdFunc64*(NM_CALL*)(void*, const void*);
+    using Create1Fn  = void*(NM_CALL*)(void*);
+    void* map = reinterpret_cast<PoolFn>(static_cast<uintptr_t>(get_map))();
+    if (!map) return nullptr;
+    alignas(16) MsvcWString key{};
+    init_msvc_ws_unguarded(bid, base, key, std::wstring(type_name));
+    MsvcStdFunc64* fn_slot = reinterpret_cast<MapIdxFn>(static_cast<uintptr_t>(idx_fn))(map, &key);
+    destroy_msvc_ws_unguarded(bid, base, key);
+    if (!fn_slot || !ptr_readable_p4(fn_slot, sizeof(MsvcStdFunc64)) || !fn_slot->impl) return nullptr;
+    void** vtbl = nullptr;
+    if (!read_mem_p4(fn_slot->impl, 0, vtbl) || !vtbl || !ptr_readable_p4(vtbl, 3 * sizeof(void*)) || !vtbl[2]) {
+        return nullptr;
+    }
+    return reinterpret_cast<Create1Fn>(vtbl[2])(fn_slot->impl);
+}
+
 std::string json_escape_str(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 2);
@@ -2033,22 +2058,7 @@ nm_status_t Phase4Services::ui_create_control(
         };
 
         auto call_map_factory = [&](const wchar_t* type_name) -> void* {
-            const uint64_t get_map = sym_addr_p4(c->bid, c->base, "ui.control_factory_map_get");
-            const uint64_t idx_fn  = sym_addr_p4(c->bid, c->base, "ui.control_factory_map_index");
-            if (get_map == 0 || idx_fn == 0) return nullptr;
-            void* map = reinterpret_cast<PoolFn>(static_cast<uintptr_t>(get_map))();
-            if (!map) return nullptr;
-            alignas(16) MsvcWString key{};
-            init_msvc_ws_unguarded(c->bid, c->base, key, std::wstring(type_name));
-            using MapIdxFn = MsvcStdFunc64*(NM_CALL*)(void*, const void*);
-            MsvcStdFunc64* fn_slot = reinterpret_cast<MapIdxFn>(static_cast<uintptr_t>(idx_fn))(map, &key);
-            destroy_msvc_ws_unguarded(c->bid, c->base, key);
-            if (!fn_slot || !ptr_readable_p4(fn_slot, sizeof(MsvcStdFunc64)) || !fn_slot->impl) return nullptr;
-            void** vtbl = nullptr;
-            if (!read_mem_p4(fn_slot->impl, 0, vtbl) || !vtbl || !ptr_readable_p4(vtbl, 3 * sizeof(void*)) || !vtbl[2]) {
-                return nullptr;
-            }
-            return reinterpret_cast<Create1Fn>(vtbl[2])(fn_slot->impl);
+            return call_map_factory_unguarded(c->bid, c->base, type_name);
         };
 
         bool already_attached = false;
@@ -2134,6 +2144,137 @@ nm_status_t Phase4Services::ui_create_control(
     return NM_OK;
 #else
     (void)parent_control;
+    (void)id_utf8;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+// Plain export (no ABI table slot): create any stock or registered .ui control by its factory-map type name.
+// Uses g_uiControlFactoryMap (ui.control_factory_map_get + ui.control_factory_map_index) and falls back to the
+// dedicated CheckBox child constructor when the map has no CheckBox factory (ui_create_control's CheckBox path).
+nm_status_t Phase4Services::ui_create_control_by_name(
+    void*       parent_control,
+    const char* type_name_utf8,
+    const char* id_utf8,
+    void**      out_control) const {
+    if (out_control) *out_control = nullptr;
+    if (!out_control || !parent_control || !type_name_utf8) return NM_ERR_INVALID_ARG;
+    bool all_space = true;
+    for (const char* p = type_name_utf8; *p != '\0'; ++p) {
+        if (!std::isspace(static_cast<unsigned char>(*p))) {
+            all_space = false;
+            break;
+        }
+    }
+    if (all_space) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+
+    std::size_t t_first = 0;
+    while (type_name_utf8[t_first] != '\0' &&
+           std::isspace(static_cast<unsigned char>(type_name_utf8[t_first]))) {
+        ++t_first;
+    }
+    std::size_t t_last = std::strlen(type_name_utf8);
+    while (t_last > t_first &&
+           std::isspace(static_cast<unsigned char>(type_name_utf8[t_last - 1]))) {
+        --t_last;
+    }
+    const std::string type_utf8(type_name_utf8 + t_first, t_last - t_first);
+    const std::size_t ns_pos = type_utf8.rfind("::");
+    std::string short_lower = (ns_pos == std::string::npos) ? type_utf8 : type_utf8.substr(ns_pos + 2);
+    for (char& ch : short_lower) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    const bool is_checkbox = (short_lower == "checkbox");
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         parent;
+        std::wstring  type_w;
+        std::wstring  id_w;
+        bool          is_checkbox;
+        void*         created = nullptr;
+        bool          not_found = false;
+    } ctx{
+        build_id_,
+        image_base_,
+        parent_control,
+        utf8_to_wide_p4(type_utf8.c_str()),
+        id_utf8 ? utf8_to_wide_p4(id_utf8) : std::wstring{},
+        is_checkbox,
+        nullptr,
+        false,
+    };
+    if (ctx.type_w.empty()) return NM_ERR_INVALID_ARG;
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        using Create1Fn = void*(NM_CALL*)(void*);
+
+        // The factory map may key stock controls by short name or namespace-qualified name
+        // (Standard:: / Layout:: / SkillControls:: / InGame::); try the exact input first, then common aliases.
+        std::vector<std::wstring> candidates;
+        candidates.push_back(c->type_w);
+        const std::size_t sep = c->type_w.rfind(L"::");
+        if (sep == std::wstring::npos) {
+            candidates.push_back(L"Standard::" + c->type_w);
+            candidates.push_back(L"Layout::" + c->type_w);
+            candidates.push_back(L"SkillControls::" + c->type_w);
+            candidates.push_back(L"InGame::" + c->type_w);
+        } else {
+            candidates.push_back(c->type_w.substr(sep + 2));
+        }
+
+        bool already_attached = false;
+        void* ctrl = nullptr;
+        for (const std::wstring& candidate : candidates) {
+            ctrl = call_map_factory_unguarded(c->bid, c->base, candidate.c_str());
+            if (ctrl) break;
+        }
+
+        if (!ctrl && c->is_checkbox && c->parent) {
+            const uint64_t cb_addr = sym_addr_p4(c->bid, c->base, "ui.checkbox_create_child");
+            if (cb_addr != 0) {
+                const size_t ch_off = off_or_p4(c->bid, "ui.control.children_container", 0xB8u);
+                ctrl = reinterpret_cast<Create1Fn>(static_cast<uintptr_t>(cb_addr))(
+                    static_cast<uint8_t*>(c->parent) + ch_off);
+                already_attached = (ctrl != nullptr);
+            }
+        }
+        if (!ctrl) {
+            c->not_found = true;
+            return -2;
+        }
+
+        if (!c->id_w.empty()) {
+            const size_t id_off = off_or_p4(c->bid, "ui.control.id", 0x1B8u);
+            const uint64_t assign_addr = sym_addr_p4(c->bid, c->base, "runtime.wstring_assign");
+            if (assign_addr != 0 && ptr_readable_p4(static_cast<uint8_t*>(ctrl) + id_off, sizeof(MsvcWString))) {
+                using AssignFn = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
+                reinterpret_cast<AssignFn>(static_cast<uintptr_t>(assign_addr))(
+                    static_cast<uint8_t*>(ctrl) + id_off, c->id_w.c_str(), static_cast<uint64_t>(c->id_w.size()));
+            }
+        }
+
+        if (!already_attached) {
+            attach_child_unguarded(c->bid, c->base, c->parent, ctrl);
+        }
+
+        c->created = ctrl;
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (ctx.not_found) return NM_ERR_NOT_FOUND;
+    if (rc != 0 || !ctx.created) return NM_ERR_GAME_EXCEPTION;
+    *out_control = ctx.created;
+    return NM_OK;
+#else
     (void)id_utf8;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif

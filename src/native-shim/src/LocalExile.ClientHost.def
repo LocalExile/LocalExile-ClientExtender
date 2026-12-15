@@ -122,6 +122,7 @@ EXPORTS
     nm_dispatch_area_event
     nm_dispatch_filter_reloaded
     nm_ui_create_control
+    nm_ui_create_control_by_name
     nm_ui_picture_set_texture
     nm_ui_scrollable_get_scroll
     nm_ui_scrollable_set_scroll

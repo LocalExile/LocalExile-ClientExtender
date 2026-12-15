@@ -2548,6 +2548,20 @@ NM_API nm_status_t NM_CALL nm_ui_create_control(
     void*       parent_control,
     const char* id_utf8,
     void**      out_control);
+/* Dynamically creates a stock or registered .ui control by its g_uiControlFactoryMap type name (for example
+ * "ImageButton", "FlowLayout", "CollapsableFrame", "Table", or a custom type registered via
+ * nm_ui_register_custom_control_kind), assigns id_utf8 (when non-NULL/non-empty), and attaches it under
+ * parent_control via ui.add_child. Export only, not an ABI table slot: hosts resolve it by name and treat a
+ * missing export as unsupported (zero handle). type_name_utf8 must be non-empty, parent_control and out_control
+ * must be non-NULL; otherwise NM_ERR_INVALID_ARG. On synthetic or non-Windows builds returns
+ * NM_ERR_NOT_SUPPORTED_ON_PLATFORM. Returns NM_ERR_NOT_FOUND when no factory exists for the name and
+ * NM_ERR_GAME_EXCEPTION when game code throws/faults. CheckBox uses the map factory path here; the dedicated
+ * CheckBox child constructor used by ui_create_control is only used as a fallback if the map has no factory. */
+NM_API nm_status_t NM_CALL nm_ui_create_control_by_name(
+    void*       parent_control,
+    const char* type_name_utf8,
+    const char* id_utf8,
+    void**      out_control);
 NM_API nm_status_t NM_CALL nm_ui_picture_set_texture(
     void*       picture_control,
     const char* texture_path_utf8);

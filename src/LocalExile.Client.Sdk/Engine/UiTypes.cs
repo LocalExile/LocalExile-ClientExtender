@@ -185,6 +185,22 @@ public interface IUiControl
 }
 
 /// <summary>
+/// Contract for native UI controls that raise a click event (<c>Button</c> and button-like stock controls
+/// such as <c>BasicButton</c>, <c>GreenButton</c>, <c>ImageButton</c>, and <c>IconLabelButton</c>).
+/// </summary>
+public interface IClickableControl : IUiControl
+{
+    /// <summary>Gets or sets whether the control responds to clicks.</summary>
+    bool Enabled { get; set; }
+
+    /// <summary>Raised on the game thread when the player clicks the control.</summary>
+    event Action? Clicked;
+
+    /// <summary>Programmatically triggers the control's click event if enabled and visible.</summary>
+    void Click();
+}
+
+/// <summary>
 /// Interactive push button control (<c>Button</c> in <c>.ui</c>).
 /// </summary>
 public interface IButton : IUiControl
@@ -322,6 +338,96 @@ public interface IUiService
     /// <param name="kind">Built-in 3.29 control kind to instantiate.</param>
     /// <param name="id">Optional control identifier.</param>
     IUiControl CreateControl(IUiControl parent, UiControlKind kind, string? id = null);
+
+    /// <summary>
+    /// Dynamically creates a native UI control from a stock or registered control type name (for example
+    /// <c>ImageButton</c>, <c>BasicButton</c>, <c>GreenButton</c>, <c>IconLabelButton</c>, <c>FlowLayout</c>,
+    /// <c>CollapsableFrame</c>, <c>Table</c>, or <c>ScrollBar</c>) and attaches it under <paramref name="parent"/>.
+    /// Stock names may be unqualified (<c>ImageButton</c>) or namespace-qualified (<c>Standard::ImageButton</c>).
+    /// </summary>
+    /// <param name="parent">Parent control receiving the newly created child.</param>
+    /// <param name="controlTypeName">Stock or registered control type name to instantiate.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created control wrapper; button-like stock controls implement <see cref="IClickableControl"/>.</returns>
+    /// <remarks>
+    /// When the host is older than this method or the native shim lacks the named-creation export, the control is
+    /// still returned as a managed-only wrapper when supported by the host; otherwise a
+    /// <see cref="NotSupportedException"/> may be thrown by the default interface implementation.
+    /// </remarks>
+    IUiControl CreateControl(IUiControl parent, string controlTypeName, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        ArgumentException.ThrowIfNullOrWhiteSpace(controlTypeName);
+        string shortName = controlTypeName.Trim();
+        int ns = shortName.LastIndexOf("::", StringComparison.Ordinal);
+        if (ns >= 0)
+        {
+            shortName = shortName[(ns + 2)..];
+        }
+
+        return shortName.ToLowerInvariant() switch
+        {
+            "frame" => CreateControl(parent, UiControlKind.Frame, id),
+            "label" => CreateControl(parent, UiControlKind.Label, id),
+            "button" => CreateControl(parent, UiControlKind.Button, id),
+            "textbox" => CreateControl(parent, UiControlKind.TextBox, id),
+            "checkbox" => CreateControl(parent, UiControlKind.CheckBox, id),
+            "picture" => CreateControl(parent, UiControlKind.Picture, id),
+            "stacklayout" => CreateControl(parent, UiControlKind.StackLayout, id),
+            "scrollableframe" => CreateControl(parent, UiControlKind.ScrollableFrame, id),
+            "tabcontainer" => CreateControl(parent, UiControlKind.TabContainer, id),
+            "combobox" => CreateControl(parent, UiControlKind.ComboBox, id),
+            "controllistbox" or "listbox" => CreateControl(parent, UiControlKind.ListBox, id),
+            "scrollbar" => CreateControl(parent, UiControlKind.ScrollBar, id),
+            "flowlayout" => CreateControl(parent, UiControlKind.FlowLayout, id),
+            "itempopup" => CreateControl(parent, UiControlKind.ItemPopup, id),
+            "tooltipbubble" => CreateControl(parent, UiControlKind.TooltipBubble, id),
+            "worlditemlabel" => CreateControl(parent, UiControlKind.WorldItemLabel, id),
+            _ => throw new NotSupportedException($"Host does not support creating UI control type '{controlTypeName}'."),
+        };
+    }
+
+    /// <summary>Dynamically creates an <c>ImageButton</c> under <paramref name="parent"/>.</summary>
+    /// <param name="parent">Parent control receiving the newly created child.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created clickable image button wrapper.</returns>
+    IImageButton CreateImageButton(IUiControl parent, string? id = null) =>
+        (IImageButton)CreateControl(parent, "ImageButton", id);
+
+    /// <summary>Dynamically creates a <c>FlowLayout</c> container under <paramref name="parent"/>.</summary>
+    /// <param name="parent">Parent control receiving the newly created child.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created flow layout wrapper.</returns>
+    IUiControl CreateFlowLayout(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "FlowLayout", id);
+
+    /// <summary>Dynamically creates a <c>StackLayout</c> container under <paramref name="parent"/>.</summary>
+    /// <param name="parent">Parent control receiving the newly created child.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created stack layout wrapper.</returns>
+    IUiControl CreateStackLayout(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "StackLayout", id);
+
+    /// <summary>Dynamically creates a <c>CollapsableFrame</c> container under <paramref name="parent"/>.</summary>
+    /// <param name="parent">Parent control receiving the newly created child.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created collapsable frame wrapper.</returns>
+    IUiControl CreateCollapsableFrame(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "CollapsableFrame", id);
+
+    /// <summary>Dynamically creates a <c>Table</c> control under <paramref name="parent"/>.</summary>
+    /// <param name="parent">Parent control receiving the newly created child.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created table wrapper.</returns>
+    IUiControl CreateTable(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "Table", id);
+
+    /// <summary>Dynamically creates a <c>ScrollBar</c> control under <paramref name="parent"/>.</summary>
+    /// <param name="parent">Parent control receiving the newly created child.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created scroll bar wrapper.</returns>
+    IUiControl CreateScrollBar(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "ScrollBar", id);
 
     /// <summary>Dynamically creates a <c>Frame</c> container under <paramref name="parent"/>.</summary>
     IUiControl CreateFrame(IUiControl parent, string? id = null);
