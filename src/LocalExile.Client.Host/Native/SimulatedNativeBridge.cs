@@ -181,6 +181,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public uint Tag { get; set; }
         public bool IsStockControl { get; set; }
         public bool AutoWidth { get; set; }
+        public bool AutoHeight { get; set; }
+        public int SetAutoSizeCallCount { get; set; }
         public byte XAnchor { get; set; }
         public float XAnchorOffset { get; set; }
         public byte YAnchor { get; set; }
@@ -220,6 +222,13 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public int SetFontCallCount { get; set; }
         public uint? BackgroundColorRgba { get; set; }
         public uint? BorderColorRgba { get; set; }
+        public uint? ForegroundColorRgba { get; set; }
+        public uint? OutlineColorRgba { get; set; }
+        public uint? GlowColorRgba { get; set; }
+        public string? BackgroundTexture { get; set; }
+        public List<string>? BorderSprites { get; set; }
+        public string? EmptyText { get; set; }
+        public int SetEmptyTextCallCount { get; set; }
         public LocalExile.Client.Sdk.Engine.UiTextAlign? TextAlign { get; set; }
         public int SetTextAlignCallCount { get; set; }
         public string? NormalImage { get; set; }
@@ -1796,6 +1805,112 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         {
             if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
             ctrl.BorderColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiForegroundColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.ForegroundColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiOutlineColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.OutlineColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiGlowColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.GlowColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBackgroundTexture(nint control, string texturePath)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            string normalized = (texturePath ?? string.Empty).Trim();
+            ctrl.BackgroundTexture = normalized.Length == 0 ? null : normalized;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBorderSprites(nint control, IReadOnlyList<string> texturePaths)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || texturePaths is null) return false;
+        int count = texturePaths.Count;
+        if (count is not (0 or 1 or 8)) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            if (count == 0)
+            {
+                ctrl.BorderSprites = null;
+                return true;
+            }
+            var normalized = new List<string>(8);
+            for (int i = 0; i < 8; i++)
+            {
+                string raw = count == 1 ? texturePaths[0] ?? string.Empty : texturePaths[i] ?? string.Empty;
+                normalized.Add(raw.Trim());
+            }
+            ctrl.BorderSprites = normalized;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiAutoSize(nint control, bool autoWidth, bool autoHeight)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.AutoWidth = autoWidth;
+            ctrl.AutoHeight = autoHeight;
+            ctrl.SetAutoSizeCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiTextBoxEmptyText(nint control, string text)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            if (ctrl.ControlKind is not (null or LocalExile.Client.Sdk.Engine.UiControlKind.TextBox))
+            {
+                return false;
+            }
+            string normalized = text ?? string.Empty;
+            ctrl.EmptyText = normalized.Length == 0 ? null : normalized;
+            ctrl.SetEmptyTextCallCount++;
             return true;
         }
     }

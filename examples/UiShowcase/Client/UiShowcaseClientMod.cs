@@ -96,6 +96,7 @@ public sealed class UiShowcaseClientMod : IClientMod
     private IUiSliderWidget? _slider;
     private ILabel? _progressLabel;
     private ILabel? _sliderLabel;
+    private ILabel? _extrasStatus;
     private float _elapsed;
     private bool _opening;
     private bool _opened;
@@ -130,6 +131,7 @@ public sealed class UiShowcaseClientMod : IClientMod
         _slider = null;
         _progressLabel = null;
         _sliderLabel = null;
+        _extrasStatus = null;
         _context = null;
     }
 
@@ -211,6 +213,7 @@ public sealed class UiShowcaseClientMod : IClientMod
         _slider = null;
         _progressLabel = null;
         _sliderLabel = null;
+        _extrasStatus = null;
         _inGameFrames = 0;
     }
 
@@ -227,6 +230,51 @@ public sealed class UiShowcaseClientMod : IClientMod
         {
             _context.Logger.Warn("UiShowcase: dynamic_host control was not found.");
             return;
+        }
+
+        // Custom window chrome replaces the static header title/diamond while keeping the .ui subtitle.
+        IUiControl? staticTitle = window.Find("showcase_title");
+        if (staticTitle is not null)
+        {
+            staticTitle.Visible = false;
+        }
+
+        IUiControl? staticDiamond = window.Find("title_diamond");
+        if (staticDiamond is not null)
+        {
+            staticDiamond.Visible = false;
+        }
+
+        IUiWindowChrome chrome = ui.CreateWindowChrome(
+            window,
+            new UiWindowChromeOptions
+            {
+                Height = 48f,
+                Title = "Native UI Showcase",
+                FontId = "Fonts.UiShowcaseTitle",
+                FontSize = 30f,
+                BackgroundRgba = 0x141923F0u,
+                BorderRgba = 0x8A7A5AFFu,
+                TextRgba = 0xF0D08CFFu,
+                BackgroundTexture = "Art/2DArt/UIImages/Mods/ui-showcase/PanelTile",
+                CloseGlyph = "X",
+            },
+            "runtime_chrome");
+        _context.TrackDisposable(chrome);
+
+        ITextBox? search = window.Find<ITextBox>("showcase_search");
+        if (search is not null)
+        {
+            search.Placeholder = "Search showcase...";
+            search.TextChanged += text =>
+            {
+                if (_extrasStatus is not null)
+                {
+                    _extrasStatus.Text = string.IsNullOrEmpty(text) ? "Search: (all)" : $"Search: {text}";
+                }
+
+                _context?.Logger.Info($"UiShowcase search: {text}");
+            };
         }
 
         IUiPanelWidget panel = ui.CreatePanel(
@@ -255,7 +303,7 @@ public sealed class UiShowcaseClientMod : IClientMod
         ILabel title = ui.CreateLabel(panel.Content, "Runtime shapes & widgets", "runtime_title");
         title.SetFont("Fonts.UiShowcaseTitle", 28f);
         title.SetForegroundColorRgba(0xF0D08CFFu);
-        title.SetSize(400f, 30f);
+        title.SetSize(350f, 30f);
         PlaceRelative(title, panel.Content, 0f, 0f);
 
         IPicture diamond = ui.Shapes.CreatePicture(
@@ -271,6 +319,38 @@ public sealed class UiShowcaseClientMod : IClientMod
             },
             "runtime_diamond");
         PlaceRelative(diamond, panel.Content, 0f, 40f);
+
+        IUiItemPreview itemPreview = ui.CreateItemPreview(
+            panel.Content,
+            "Metadata/Items/Currency/CurrencyRerollRare",
+            new UiItemPreviewOptions
+            {
+                Size = 32f,
+                BackgroundRgba = 0x0C1017D8u,
+                BorderRgba = 0x8A7A5AFFu,
+            },
+            "runtime_item_preview");
+        _context.TrackDisposable(itemPreview);
+        PlaceRelative(itemPreview.Root, panel.Content, 368f, 0f);
+
+        IUiControl spriteSwatch = ui.CreateFrame(panel.Content, "runtime_sprite_swap");
+        spriteSwatch.SetSize(44f, 44f);
+        spriteSwatch.SetBackgroundColorRgba(0x141A24FFu);
+        spriteSwatch.SetBorderColorRgba(0x8A7A5AFFu);
+        spriteSwatch.SetBackgroundTexture("Art/2DArt/UIImages/Mods/ui-showcase/PanelTile");
+        spriteSwatch.SetBorderSprites(
+        [
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderTopLeft",
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderTop",
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderTopRight",
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderLeft",
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderRight",
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderBottomLeft",
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderBottom",
+            "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderBottomRight",
+        ]);
+        spriteSwatch.SetAutoSize(false, false);
+        PlaceRelative(spriteSwatch, panel.Content, 356f, 36f);
 
         ILabel diamondLabel = ui.CreateLabel(panel.Content, "Rounded panel + DDS diamond", "runtime_shape_label");
         diamondLabel.SetFont("Fonts[ \"TextBox\" ].Normal", 22f);
@@ -364,13 +444,13 @@ public sealed class UiShowcaseClientMod : IClientMod
                 GradientHorizontal = true,
             },
             "runtime_gradient_chip");
-        PlaceRelative(chip, panel.Content, 0f, 278f);
+        PlaceRelative(chip, panel.Content, 0f, 244f);
 
         ILabel chipLabel = ui.CreateLabel(panel.Content, "Runtime gradient shape", "runtime_chip_label");
         chipLabel.SetFont("Fonts.NormalSC", 22f);
         chipLabel.SetForegroundColorRgba(0xF0D08CFFu);
         chipLabel.SetSize(190f, 28f);
-        PlaceRelative(chipLabel, panel.Content, 210f, 284f);
+        PlaceRelative(chipLabel, panel.Content, 210f, 250f);
 
         ILabel richLine = ui.CreateLabel(panel.Content, string.Empty, "runtime_rich_label");
         richLine.SetFont("Fonts.Normal", 20f);
@@ -380,7 +460,224 @@ public sealed class UiShowcaseClientMod : IClientMod
             new UiTextRun("  ·  Quality: ", ColorRgba: 0xA8A69EFFu),
             new UiTextRun("+0%", ColorRgba: 0x7FB2FFFFu));
         richLine.SetSize(400f, 24f);
-        PlaceRelative(richLine, panel.Content, 0f, 332f);
+        PlaceRelative(richLine, panel.Content, 0f, 288f);
+
+        IUiRichTextWidget interactiveRich = ui.CreateRichText(
+            panel.Content,
+            new UiRichTextOptions
+            {
+                FontId = "Fonts.Normal",
+                FontSize = 18f,
+                Width = 400f,
+                Wrap = false,
+                RunGap = 4f,
+                HoverBackgroundRgba = 0x4A6A8A88u,
+            },
+            "runtime_rich_interactive");
+        _context.TrackDisposable(interactiveRich);
+        interactiveRich.SetRuns(
+            new UiTextRun("Hover/click: ") { Id = "prompt" },
+            new UiTextRun("[tag]")
+            {
+                Id = "tag",
+                HoverBackgroundRgba = 0x6A552488u,
+                OnClick = () => title.Text = "Runtime shapes · tag clicked",
+                OnRightClick = () => title.Text = "Runtime shapes · tag right-clicked",
+            },
+            new UiTextRun("  "),
+            new UiTextRun("[reset]")
+            {
+                Id = "reset",
+                HoverBackgroundRgba = 0x385A4088u,
+                OnClick = () => title.Text = "Runtime shapes & widgets",
+            });
+        interactiveRich.RunClicked += e =>
+        {
+            if (_extrasStatus is not null)
+            {
+                _extrasStatus.Text = $"Rich run: {e.Run.Id}";
+            }
+
+            _context?.Logger.Info($"UiShowcase rich run: {e.Run.Id}");
+        };
+        PlaceRelative(interactiveRich.Root, panel.Content, 0f, 316f);
+
+        // Runtime extensibility strip: styled 4-tab strip, custom select/checkboxes, wrapped rich text.
+        IUiPanelWidget extras = ui.CreatePanel(
+            window,
+            new UiPanelOptions
+            {
+                Width = 908f,
+                Height = 198f,
+                Padding = 14f,
+                Style = new UiPanelStyle
+                {
+                    FillRgba = UiShape.PackRgba(20, 18, 24, 238),
+                    BorderRgba = UiShape.PackRgba(132, 98, 56, 255),
+                    BorderWidth = 2f,
+                    CornerRadius = 10f,
+                    Shadow = true,
+                    ShadowBlur = 10f,
+                    ShadowOffsetY = 3f,
+                    ShadowRgba = UiShape.PackRgba(0, 0, 0, 140),
+                },
+            },
+            "runtime_extras_panel");
+        _context.TrackDisposable(extras);
+        PlaceRelative(extras.Root, window, 36f, 728f);
+
+        var theme = new UiControlTheme
+        {
+            BackgroundRgba = 0x141A24F2u,
+            HoverBackgroundRgba = 0x232D3BFFu,
+            PressedBackgroundRgba = 0x0D1118FFu,
+            ActiveBackgroundRgba = 0x3A3222FFu,
+            BorderRgba = 0x8A7A5AFFu,
+            TextRgba = 0xE8D9B0FFu,
+            MutedTextRgba = 0x9A9080FFu,
+            NormalImage = "Art/2DArt/UIImages/Mods/ui-showcase/ButtonNormal",
+            HoverImage = "Art/2DArt/UIImages/Mods/ui-showcase/ButtonHover",
+            PressedImage = "Art/2DArt/UIImages/Mods/ui-showcase/ButtonPressed",
+            FontId = "Fonts.Normal",
+            FontSize = 18f,
+            PaddingX = 6f,
+            Gap = 2f,
+        };
+
+        IUiTabStrip tabs = ui.CreateTabStrip(
+            extras.Content,
+            new UiTabStripOptions
+            {
+                Width = 380f,
+                Height = 170f,
+                TabHeight = 28f,
+                Theme = theme,
+            },
+            "runtime_tabs");
+        _context.TrackDisposable(tabs);
+        PlaceRelative(tabs.Root, extras.Content, 0f, 0f);
+        string[] tabTitles = ["Overview", "Tags", "Items", "Settings"];
+        string[] tabCaptions =
+        [
+            "Custom-styled 4-tab strip",
+            "Independent tab pages",
+            "Themeable hover/pressed art",
+            "Click a tab to switch",
+        ];
+        for (int i = 0; i < tabTitles.Length; i++)
+        {
+            IUiControl page = tabs.AddTab(tabTitles[i]);
+            ILabel caption = ui.CreateLabel(page, tabCaptions[i], $"runtime_tab_caption_{i}");
+            caption.SetFont("Fonts.Normal", 18f);
+            caption.SetForegroundColorRgba(0xD8D2C2FFu);
+            caption.SetSize(344f, 26f);
+            PlaceRelative(caption, page, 8f, 8f);
+        }
+
+        IUiSelect select = ui.CreateSelect(
+            extras.Content,
+            new UiSelectOptions
+            {
+                Width = 230f,
+                Height = 26f,
+                DropDownHeight = 104f,
+                Placeholder = "Select item art...",
+                Theme = theme,
+            },
+            "runtime_select");
+        _context.TrackDisposable(select);
+        select.AddItem("Chaos Orb");
+        select.AddItem("Divine Orb");
+        select.AddItem("Exalted Orb");
+        select.AddItem("Mirror of Kalandra");
+        PlaceRelative(select.Root, extras.Content, 400f, 4f);
+
+        IUiStyledCheckBox hoverToggle = ui.CreateStyledCheckBox(
+            extras.Content,
+            new UiStyledCheckBoxOptions
+            {
+                Text = "Interactive rich runs",
+                Width = 230f,
+                Height = 24f,
+                IsChecked = true,
+                Theme = theme,
+            },
+            "runtime_hover_toggle");
+        _context.TrackDisposable(hoverToggle);
+        hoverToggle.CheckedChanged += value =>
+        {
+            interactiveRich.Visible = value;
+            _context?.Logger.Info($"UiShowcase checkbox hover: {value}");
+        };
+        PlaceRelative(hoverToggle.Root, extras.Content, 400f, 42f);
+
+        IUiStyledCheckBox previewToggle = ui.CreateStyledCheckBox(
+            extras.Content,
+            new UiStyledCheckBoxOptions
+            {
+                Text = "Item art preview",
+                Width = 230f,
+                Height = 24f,
+                IsChecked = true,
+                Theme = theme,
+            },
+            "runtime_preview_toggle");
+        _context.TrackDisposable(previewToggle);
+        previewToggle.CheckedChanged += value =>
+        {
+            itemPreview.Visible = value;
+            _context?.Logger.Info($"UiShowcase checkbox preview: {value}");
+        };
+        PlaceRelative(previewToggle.Root, extras.Content, 400f, 74f);
+
+        _extrasStatus = ui.CreateLabel(extras.Content, "Tabs · select · checkboxes", "runtime_extras_status");
+        _extrasStatus.SetFont("Fonts.Normal", 18f);
+        _extrasStatus.SetForegroundColorRgba(0xBEC2CCFFu);
+        _extrasStatus.SetSize(240f, 24f);
+        PlaceRelative(_extrasStatus, extras.Content, 400f, 108f);
+
+        tabs.ActiveTabChanged += index =>
+        {
+            if (_extrasStatus is not null && index >= 0 && index < tabTitles.Length)
+            {
+                _extrasStatus.Text = $"Tab: {tabTitles[index]}";
+            }
+
+            if (index >= 0 && index < tabTitles.Length)
+            {
+                _context?.Logger.Info($"UiShowcase tab: {tabTitles[index]}");
+            }
+        };
+        select.SelectionChanged += index =>
+        {
+            if (_extrasStatus is not null)
+            {
+                _extrasStatus.Text = index >= 0 ? $"Select: {select.SelectedText}" : "Select: (none)";
+            }
+
+            _context?.Logger.Info($"UiShowcase select: {select.SelectedText ?? "(none)"}");
+        };
+
+        IUiRichTextWidget wrappedRich = ui.CreateRichText(
+            extras.Content,
+            new UiRichTextOptions
+            {
+                FontId = "Fonts.Normal",
+                FontSize = 18f,
+                Width = 218f,
+                Wrap = true,
+                LineSpacing = 5f,
+                RunGap = 3f,
+            },
+            "runtime_rich_wrapped");
+        _context.TrackDisposable(wrappedRich);
+        wrappedRich.SetRuns(
+            new UiTextRun("Wrapped rich text: "),
+            new UiTextRun("inline", ColorRgba: 0xF0D08CFFu),
+            new UiTextRun(" measured "),
+            new UiTextRun("segments", ColorRgba: 0x7FB2FFFFu),
+            new UiTextRun(" with custom line spacing."));
+        PlaceRelative(wrappedRich.Root, extras.Content, 650f, 4f);
 
         MakeVisibleRecursive(panel.Root, 0);
     }

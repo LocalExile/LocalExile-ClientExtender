@@ -251,6 +251,27 @@ public interface INativeBridge : IDisposable
     /// <summary>Sets a live native 3.29 UI control's pixel border style color (SDK 0xRRGGBBAA).</summary>
     bool SetNativeUiBorderColor(nint control, uint rgba) => false;
 
+    /// <summary>Sets a live native 3.29 UI control's foreground/text style color (SDK 0xRRGGBBAA).</summary>
+    bool SetNativeUiForegroundColor(nint control, uint rgba) => false;
+
+    /// <summary>Sets a live native 3.29 UI control's outline style color (SDK 0xRRGGBBAA).</summary>
+    bool SetNativeUiOutlineColor(nint control, uint rgba) => false;
+
+    /// <summary>Sets a live native 3.29 UI control's glow style color (SDK 0xRRGGBBAA).</summary>
+    bool SetNativeUiGlowColor(nint control, uint rgba) => false;
+
+    /// <summary>Sets or clears a live native 3.29 UI control's background sprite path.</summary>
+    bool SetNativeUiBackgroundTexture(nint control, string texturePath) => false;
+
+    /// <summary>Sets or clears a live native 3.29 UI control's eight border sprite paths.</summary>
+    bool SetNativeUiBorderSprites(nint control, IReadOnlyList<string> texturePaths) => false;
+
+    /// <summary>Sets the .ui auto_size layout flags on a live native 3.29 UI control.</summary>
+    bool SetNativeUiAutoSize(nint control, bool autoWidth, bool autoHeight) => false;
+
+    /// <summary>Sets the .ui empty_text placeholder on a live native 3.29 TextBox.</summary>
+    bool SetNativeUiTextBoxEmptyText(nint control, string text) => false;
+
     /// <summary>Sets a live native 3.29 Label's text alignment.</summary>
     bool SetNativeUiTextAlign(nint control, UiTextAlign align) => false;
 
@@ -2560,6 +2581,120 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     /// <inheritdoc/>
     public bool SetNativeUiBorderColor(nint control, uint rgba) => SetNativeUiStyleColor(control, 1, rgba);
+
+    /// <inheritdoc/>
+    public bool SetNativeUiForegroundColor(nint control, uint rgba) => SetNativeUiStyleColor(control, 2, rgba);
+
+    /// <inheritdoc/>
+    public bool SetNativeUiOutlineColor(nint control, uint rgba) => SetNativeUiStyleColor(control, 3, rgba);
+
+    /// <inheritdoc/>
+    public bool SetNativeUiGlowColor(nint control, uint rgba) => SetNativeUiStyleColor(control, 4, rgba);
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, NmStatus> s_uiSetBackgroundTexture =
+        (delegate* unmanaged[Cdecl]<void*, byte*, NmStatus>)ResolveClientHostExport("nm_ui_set_background_texture");
+
+    internal delegate* unmanaged[Cdecl]<void*, byte*, NmStatus> UiSetBackgroundTextureOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBackgroundTexture(nint control, string texturePath)
+    {
+        if (control == nint.Zero) return false;
+        delegate* unmanaged[Cdecl]<void*, byte*, NmStatus> fn = UiSetBackgroundTextureOverride is not null
+            ? UiSetBackgroundTextureOverride
+            : s_uiSetBackgroundTexture;
+        if (fn is null) return false;
+        string normalized = (texturePath ?? string.Empty).Trim();
+        byte[] pathUtf8 = normalized.Length == 0 ? [0] : ToNullTerminatedUtf8(normalized);
+        fixed (byte* pPath = pathUtf8)
+        {
+            return fn((void*)control, pPath) == NmStatus.Ok;
+        }
+    }
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte**, uint, NmStatus> s_uiSetBorderSprites =
+        (delegate* unmanaged[Cdecl]<void*, byte**, uint, NmStatus>)ResolveClientHostExport("nm_ui_set_border_sprites");
+
+    internal delegate* unmanaged[Cdecl]<void*, byte**, uint, NmStatus> UiSetBorderSpritesOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBorderSprites(nint control, IReadOnlyList<string> texturePaths)
+    {
+        if (control == nint.Zero || texturePaths is null) return false;
+        delegate* unmanaged[Cdecl]<void*, byte**, uint, NmStatus> fn = UiSetBorderSpritesOverride is not null
+            ? UiSetBorderSpritesOverride
+            : s_uiSetBorderSprites;
+        if (fn is null) return false;
+        int count = texturePaths.Count;
+        if (count is not (0 or 1 or 8)) return false;
+        if (count == 0)
+        {
+            return fn((void*)control, null, 0u) == NmStatus.Ok;
+        }
+
+        GCHandle[] handles = new GCHandle[count];
+        nint[] pointers = new nint[count];
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                string normalized = (texturePaths[i] ?? string.Empty).Trim();
+                byte[] utf8 = normalized.Length == 0 ? [0] : ToNullTerminatedUtf8(normalized);
+                handles[i] = GCHandle.Alloc(utf8, GCHandleType.Pinned);
+                pointers[i] = handles[i].AddrOfPinnedObject();
+            }
+
+            fixed (nint* pPaths = pointers)
+            {
+                return fn((void*)control, (byte**)pPaths, (uint)count) == NmStatus.Ok;
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (handles[i].IsAllocated)
+                {
+                    handles[i].Free();
+                }
+            }
+        }
+    }
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, int, int, NmStatus> s_uiSetAutoSize =
+        (delegate* unmanaged[Cdecl]<void*, int, int, NmStatus>)ResolveClientHostExport("nm_ui_set_auto_size");
+
+    internal delegate* unmanaged[Cdecl]<void*, int, int, NmStatus> UiSetAutoSizeOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiAutoSize(nint control, bool autoWidth, bool autoHeight)
+    {
+        if (control == nint.Zero) return false;
+        delegate* unmanaged[Cdecl]<void*, int, int, NmStatus> fn = UiSetAutoSizeOverride is not null
+            ? UiSetAutoSizeOverride
+            : s_uiSetAutoSize;
+        return fn is not null && fn((void*)control, autoWidth ? 1 : 0, autoHeight ? 1 : 0) == NmStatus.Ok;
+    }
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, NmStatus> s_uiTextBoxSetEmptyText =
+        (delegate* unmanaged[Cdecl]<void*, byte*, NmStatus>)ResolveClientHostExport("nm_ui_textbox_set_empty_text");
+
+    internal delegate* unmanaged[Cdecl]<void*, byte*, NmStatus> UiSetTextBoxEmptyTextOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiTextBoxEmptyText(nint control, string text)
+    {
+        if (control == nint.Zero) return false;
+        delegate* unmanaged[Cdecl]<void*, byte*, NmStatus> fn = UiSetTextBoxEmptyTextOverride is not null
+            ? UiSetTextBoxEmptyTextOverride
+            : s_uiTextBoxSetEmptyText;
+        if (fn is null) return false;
+        byte[] utf8 = ToNullTerminatedUtf8(text ?? string.Empty);
+        fixed (byte* pText = utf8)
+        {
+            return fn((void*)control, pText) == NmStatus.Ok;
+        }
+    }
 
     private static readonly delegate* unmanaged[Cdecl]<void*, int, NmStatus> s_uiSetTextAlign =
         (delegate* unmanaged[Cdecl]<void*, int, NmStatus>)ResolveClientHostExport("nm_ui_set_text_align");

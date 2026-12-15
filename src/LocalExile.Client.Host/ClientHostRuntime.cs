@@ -342,7 +342,7 @@ public sealed class ClientHostRuntime : IDisposable
         Tooltips.AttachLog(Log);
         Tooltips.AttachCameraService(Camera);
         Screens.AttachTooltipService(Tooltips);
-        Ui.AttachPhase4Services(Tooltips, Input, Camera);
+        Ui.AttachPhase4Services(Tooltips, Input, Camera, DatTables);
         StashAffinity = new StashAffinityService(_bridge);
         StackExtension = new StackExtensionService(_bridge);
         Toasts = new ToastService(Ui, FileOverlayService, Screens);
@@ -1262,6 +1262,7 @@ public sealed class ClientHostRuntime : IDisposable
         World.Dispose();
         Stats.Dispose();
         Toasts.Dispose();
+        Ui.ShutdownRuntime();
         Screens.Dispose();
         _inputOptionsRows?.Dispose();
         Input.Dispose();

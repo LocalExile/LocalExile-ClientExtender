@@ -128,6 +128,10 @@ EXPORTS
     nm_ui_measure_text
     nm_ui_set_text_align
     nm_ui_set_button_state_image
+    nm_ui_set_background_texture
+    nm_ui_set_border_sprites
+    nm_ui_set_auto_size
+    nm_ui_textbox_set_empty_text
     nm_ui_picture_set_texture
     nm_ui_scrollable_get_scroll
     nm_ui_scrollable_set_scroll

@@ -5399,6 +5399,58 @@
       "source": "LECE runtime UI text measurement (3.29.3d Game.exe)"
     },
     {
+      "name": "ui.style_set_background_image",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x1906e20",
+      "va": "0x141906e20",
+      "expectedBytes": "40534883ec20488b4208488bd948394110741f4883c108e8",
+      "status": "code_shared_3_29_3c",
+      "callingConvention": "win64",
+      "signature": "void ControlStyle::SetBackgroundImage(void* style, ImageHandle16* handle)",
+      "notes": "Control visual style vtable +0x58: replaces background image handle at style+0x08, releases the previous handle and notifies Control vtable +0x348.",
+      "source": "LECE runtime background texture (3.29.3d Game.exe)"
+    },
+    {
+      "name": "ui.style_set_border_images",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x1906f20",
+      "va": "0x141906f20",
+      "expectedBytes": "488bc4488958084889681048897018488978204154415641574881ecd0000000",
+      "status": "code_shared_3_29_3c",
+      "callingConvention": "win64",
+      "signature": "void ControlStyle::SetBorderImages(void* style, BorderImages8* descriptor)",
+      "notes": "Control visual style vtable +0x90: builds the eight-sprite border descriptor at style+0x18 from the .ui border array.",
+      "source": "LECE runtime border sprites (3.29.3d Game.exe)"
+    },
+    {
+      "name": "ui.layout_set_auto_size",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x1907500",
+      "va": "0x141907500",
+      "expectedBytes": "440fb649744c8bd1410fb6c124013ac2750d410fb6c1d0e8",
+      "status": "code_shared_3_29_3c",
+      "callingConvention": "win64",
+      "signature": "void Layout::SetAutoSize(void* layout, uint8_t autoWidth, uint8_t autoHeight)",
+      "notes": "Control layout interface vtable +0x18: sets the auto-size width/height bits in layout+0x74 (same path as .ui auto_size).",
+      "source": "LECE runtime auto size (3.29.3d Game.exe)"
+    },
+    {
+      "name": "ui.textbox_set_empty_text",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x18947f0",
+      "va": "0x1418947f0",
+      "expectedBytes": "40534883ec400f100233c0488bda0f104a10488942104883",
+      "status": "code_shared_3_29_3c",
+      "callingConvention": "win64",
+      "signature": "void TextBox::SetEmptyText(void* textInputIface, void* wstringByValue)",
+      "notes": "TextBox text-input interface at Control+0x6B8 vtable +0x48: sets the .ui empty_text placeholder string (moves/destroys the wstring argument).",
+      "source": "LECE runtime TextBox placeholder (3.29.3d Game.exe)"
+    },
+    {
       "name": "ui.label_set_text_align",
       "category": "ui",
       "kind": "code",

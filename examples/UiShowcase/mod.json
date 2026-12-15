@@ -1,7 +1,7 @@
 {
   "id": "ui-showcase",
   "name": "Native UI Showcase",
-  "description": "Demonstrates LECE native .ui styling, custom DDS sprites, 9-slice borders, native custom fonts, runtime shape/widget APIs, and hybrid custom drawables.",
+  "description": "Demonstrates LECE native .ui styling, custom DDS sprites, 9-slice borders, native custom fonts, runtime shape/widget APIs, window chrome, styled controls, rich text, item art, and hybrid custom drawables.",
   "author": "LocalExile Contributors",
   "version": "1.0.0",
   "kind": "feature",

@@ -174,6 +174,57 @@ public sealed class UiRuntimeTextAndStyleTests
         return s_status;
     }
 
+    private static nint s_bgControl;
+    private static string? s_bgPath;
+    private static nint s_borderControl;
+    private static string[] s_borderPaths = [];
+    private static readonly string[] s_expectedBorderPaths = ["Art/a", "Art/b", "", "Art/d", "Art/e", "Art/f", "Art/g", "Art/h"];
+    private static uint s_borderCount;
+    private static nint s_autoControl;
+    private static int s_autoWidth;
+    private static int s_autoHeight;
+    private static nint s_emptyControl;
+    private static string? s_emptyText;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockSetBackgroundTexture(void* control, byte* pathUtf8)
+    {
+        s_bgControl = (nint)control;
+        s_bgPath = pathUtf8 is null ? null : Marshal.PtrToStringUTF8((nint)pathUtf8);
+        return s_status;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockSetBorderSprites(void* control, byte** pathsUtf8, uint count)
+    {
+        s_borderControl = (nint)control;
+        s_borderCount = count;
+        s_borderPaths = new string[count];
+        for (uint i = 0; i < count; i++)
+        {
+            s_borderPaths[i] = pathsUtf8[i] is null ? string.Empty : Marshal.PtrToStringUTF8((nint)pathsUtf8[i]) ?? string.Empty;
+        }
+
+        return s_status;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockSetAutoSize(void* control, int autoWidth, int autoHeight)
+    {
+        s_autoControl = (nint)control;
+        s_autoWidth = autoWidth;
+        s_autoHeight = autoHeight;
+        return s_status;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockSetTextBoxEmptyText(void* control, byte* textUtf8)
+    {
+        s_emptyControl = (nint)control;
+        s_emptyText = textUtf8 is null ? null : Marshal.PtrToStringUTF8((nint)textUtf8);
+        return s_status;
+    }
+
     [Fact]
     public unsafe void NativeShimBridge_ResolvesPlainExportsAndMarshalsNewUiCalls()
     {
@@ -189,6 +240,13 @@ public sealed class UiRuntimeTextAndStyleTests
         Assert.False(bridge.SetNativeUiTextAlign(0x1000, UiTextAlign.MiddleRight));
         Assert.False(bridge.SetNativeUiButtonImage(0x2000, UiButtonImageState.Hover, "img"));
         Assert.False(bridge.TryMeasureNativeUiText(0x3000, "text", out _, out _));
+        Assert.False(bridge.SetNativeUiForegroundColor(0x1000, 0x11223344u));
+        Assert.False(bridge.SetNativeUiOutlineColor(0x1000, 0x11223344u));
+        Assert.False(bridge.SetNativeUiGlowColor(0x1000, 0x11223344u));
+        Assert.False(bridge.SetNativeUiBackgroundTexture(0x1000, "Art/bg"));
+        Assert.False(bridge.SetNativeUiBorderSprites(0x1000, ["Art/b"]));
+        Assert.False(bridge.SetNativeUiAutoSize(0x1000, true, true));
+        Assert.False(bridge.SetNativeUiTextBoxEmptyText(0x1000, "placeholder"));
 
         s_status = NmStatus.Ok;
         bridge.UiSetControlColorOverride = &MockSetControlColor;
@@ -199,8 +257,62 @@ public sealed class UiRuntimeTextAndStyleTests
         Assert.True(bridge.SetNativeUiBorderColor(0x1000, 0x55667788u));
         Assert.Equal(1, s_colorSlot);
         Assert.Equal(0x55667788u, s_colorRgba);
+        Assert.True(bridge.SetNativeUiForegroundColor(0x1000, 0xAABBCCDDu));
+        Assert.Equal(2, s_colorSlot);
+        Assert.Equal(0xAABBCCDDu, s_colorRgba);
+        Assert.True(bridge.SetNativeUiOutlineColor(0x1000, 0x01020304u));
+        Assert.Equal(3, s_colorSlot);
+        Assert.Equal(0x01020304u, s_colorRgba);
+        Assert.True(bridge.SetNativeUiGlowColor(0x1000, 0x05060708u));
+        Assert.Equal(4, s_colorSlot);
+        Assert.Equal(0x05060708u, s_colorRgba);
         s_status = NmStatus.ErrInvalidArg;
         Assert.False(bridge.SetNativeUiBorderColor(0x1000, 0x55667788u));
+
+        s_status = NmStatus.Ok;
+        bridge.UiSetBackgroundTextureOverride = &MockSetBackgroundTexture;
+        Assert.True(bridge.SetNativeUiBackgroundTexture(0x1000, " Art/bg.dds "));
+        Assert.Equal((nint)0x1000, s_bgControl);
+        Assert.Equal("Art/bg.dds", s_bgPath);
+        Assert.True(bridge.SetNativeUiBackgroundTexture(0x1000, "   "));
+        Assert.Equal("", s_bgPath);
+        s_status = NmStatus.ErrInvalidArg;
+        Assert.False(bridge.SetNativeUiBackgroundTexture(0x1000, "Art/bg"));
+        Assert.False(bridge.SetNativeUiBackgroundTexture(nint.Zero, "Art/bg"));
+
+        s_status = NmStatus.Ok;
+        bridge.UiSetBorderSpritesOverride = &MockSetBorderSprites;
+        Assert.True(bridge.SetNativeUiBorderSprites(0x1000, [" Art/a ", "Art/b", "", "Art/d", "Art/e", "Art/f", "Art/g", "Art/h"]));
+        Assert.Equal((nint)0x1000, s_borderControl);
+        Assert.Equal(8u, s_borderCount);
+        Assert.Equal(s_expectedBorderPaths, s_borderPaths);
+        Assert.True(bridge.SetNativeUiBorderSprites(0x1000, []));
+        Assert.Equal(0u, s_borderCount);
+        Assert.False(bridge.SetNativeUiBorderSprites(0x1000, ["a", "b", "c"]));
+        Assert.False(bridge.SetNativeUiBorderSprites(nint.Zero, ["a"]));
+        s_status = NmStatus.ErrInvalidArg;
+        Assert.False(bridge.SetNativeUiBorderSprites(0x1000, ["a"]));
+
+        s_status = NmStatus.Ok;
+        bridge.UiSetAutoSizeOverride = &MockSetAutoSize;
+        Assert.True(bridge.SetNativeUiAutoSize(0x1000, true, false));
+        Assert.Equal((nint)0x1000, s_autoControl);
+        Assert.Equal(1, s_autoWidth);
+        Assert.Equal(0, s_autoHeight);
+        s_status = NmStatus.ErrInvalidArg;
+        Assert.False(bridge.SetNativeUiAutoSize(0x1000, false, true));
+        Assert.False(bridge.SetNativeUiAutoSize(nint.Zero, true, true));
+
+        s_status = NmStatus.Ok;
+        bridge.UiSetTextBoxEmptyTextOverride = &MockSetTextBoxEmptyText;
+        Assert.True(bridge.SetNativeUiTextBoxEmptyText(0x1000, " Search... "));
+        Assert.Equal((nint)0x1000, s_emptyControl);
+        Assert.Equal(" Search... ", s_emptyText);
+        Assert.True(bridge.SetNativeUiTextBoxEmptyText(0x1000, ""));
+        Assert.Equal("", s_emptyText);
+        s_status = NmStatus.ErrInvalidArg;
+        Assert.False(bridge.SetNativeUiTextBoxEmptyText(0x1000, "x"));
+        Assert.False(bridge.SetNativeUiTextBoxEmptyText(nint.Zero, "x"));
 
         s_status = NmStatus.Ok;
         bridge.UiSetTextAlignOverride = &MockSetTextAlign;

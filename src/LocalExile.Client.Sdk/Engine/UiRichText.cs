@@ -21,7 +21,26 @@ public readonly record struct UiTextRun(
     bool Bold = false,
     bool Italic = false,
     uint? BackgroundRgba = null,
-    uint? OutlineRgba = null);
+    uint? OutlineRgba = null)
+{
+    /// <summary>Optional stable identifier reported when an interactive rich-text run is clicked or hovered.</summary>
+    public string? Id { get; init; }
+
+    /// <summary>Optional left-click callback invoked by an <see cref="IUiRichTextWidget"/> when this run is clicked.</summary>
+    public Action? OnClick { get; init; }
+
+    /// <summary>Optional right-click callback invoked by an <see cref="IUiRichTextWidget"/> when this run is right-clicked.</summary>
+    public Action? OnRightClick { get; init; }
+
+    /// <summary>Optional run background colour (SDK <c>0xRRGGBBAA</c>) shown while the pointer hovers the run in an <see cref="IUiRichTextWidget"/>.</summary>
+    public uint? HoverBackgroundRgba { get; init; }
+
+    /// <summary>Optional caller payload associated with an interactive run.</summary>
+    public object? Tag { get; init; }
+
+    /// <summary>Whether the run requests pointer consumption and hover feedback in an <see cref="IUiRichTextWidget"/>.</summary>
+    public bool Interactive => OnClick is not null || OnRightClick is not null || HoverBackgroundRgba.HasValue;
+}
 
 /// <summary>
 /// Builds Path of Exile's native rich-text label markup for multi-colour/multi-style lines. One native

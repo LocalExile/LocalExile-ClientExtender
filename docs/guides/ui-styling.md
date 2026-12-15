@@ -246,8 +246,140 @@ tab.SetButtonImage(UiButtonImageState.Hover, "Art/2DArt/UIImages/Mods/my-mod/Tab
 tab.SetButtonImage(UiButtonImageState.Pressed, "Art/2DArt/UIImages/Mods/my-mod/TabActive");
 ```
 
-  `IPicture.SetTexture` remains the way to swap arbitrary DDS textures on a `Picture` (`IUiService.Shapes` can generate textures for dynamic states). Runtime `Frame` background 9-slice/border **sprite** swap is not currently exposed; use a `Picture` background or a `Button`/`ImageButton` state art for runtime texture changes.
-- **Measuring native text:** `UiSize size = label.MeasureText(text)` measures UTF-8/UTF-16 text with the control's current native font style (face, point size, bold/italic, scale) and returns width/height in virtual UI units. Rich-text markup is interpreted. Use it to place a tag right after a prefix or right-align columns without guessing glyph widths:
+  `IPicture.SetTexture` remains the way to swap arbitrary DDS textures on a `Picture` (`IUiService.Shapes` can generate textures for dynamic states).
+
+- **Runtime background / border sprites & auto-size:** `IUiControl.SetBackgroundTexture(path)` / `ClearBackgroundTexture()` replaces or clears the control's native style background sprite (the same setter as `.ui` `background`; pass a stock sprite name or Route-A `.dds` path). `SetBorderSprites(paths)` replaces the eight border sprites: pass zero paths to clear, one path to repeat for all eight slots, or eight paths in `.ui` border order (`top-left`, `top`, `top-right`, `left`, `right`, `bottom-left`, `bottom`, `bottom-right`). `SetBorderTexture(path)` / `ClearBorderSprites()` are convenience helpers. `SetAutoSize(bool autoWidth, bool autoHeight)` sets the native layout auto-size flags (the `.ui` `auto_size` property, including one-axis forms):
+
+```csharp
+frame.SetBackgroundTexture("Art/2DArt/UIImages/Mods/my-mod/PanelTile");
+frame.SetBorderSprites(
+[
+    "Art/2DArt/UIImages/Mods/my-mod/BorderTL", "Art/2DArt/UIImages/Mods/my-mod/BorderT",
+    "Art/2DArt/UIImages/Mods/my-mod/BorderTR", "Art/2DArt/UIImages/Mods/my-mod/BorderL",
+    "Art/2DArt/UIImages/Mods/my-mod/BorderR",  "Art/2DArt/UIImages/Mods/my-mod/BorderBL",
+    "Art/2DArt/UIImages/Mods/my-mod/BorderB",  "Art/2DArt/UIImages/Mods/my-mod/BorderBR",
+]);
+frame.ClearBackgroundTexture();
+frame.ClearBorderSprites();
+frame.SetAutoSize(false, true);
+```
+
+  Runtime background/border colour setters also cover `SetForegroundColorRgba`, `SetOutlineColorRgba`, and `SetGlowColorRgba` (same style fields as `.ui` `foreground_colour`, `outline_colour`, and `glow`; the legacy `ILabel.SetForegroundColorRgba` setter now also updates the native style foreground field in addition to the ABI label colour slot). These calls fail safely (`false`) on older shims or controls without a style/layout interface.
+
+### `.ui` TextBox Placeholder
+
+`ITextBox.Placeholder` (alias `EmptyText`) sets the native `empty_text` hint shown while a `.ui`-loaded or runtime TextBox is empty; an empty string clears it:
+
+```csharp
+ITextBox search = window.Require<ITextBox>("filter_box");
+search.Placeholder = "Search items...";
+```
+
+This uses the game's own placeholder setter (`nm_ui_textbox_set_empty_text`, export-only, no ABI bump), so no overlaid label or focus handling is needed. The setter is silent on older shims; read `TextChanged` / `Submitted` as usual for edits.
+
+### Pointer Interactions on Any Control
+
+`IUiService.AttachInteractions(control, consumePointerEvents)` returns a disposable `IUiControlInteractions` for plain `Frame` rows and any other control, without wrapping it in a native Button:
+
+```csharp
+using IUiControlInteractions row = context.Game.Ui.AttachInteractions(rowFrame, consumePointerEvents: true);
+row.MouseEnter += _ => rowFrame.SetBackgroundColorRgba(0x232D3BFFu);
+row.MouseLeave += _ => rowFrame.SetBackgroundColorRgba(0x141A24F2u);
+row.Clicked += e => Select(e.Control.Id);
+row.RightClicked += e => OpenContextMenu(e.Control);
+row.Wheel += e => { ScrollBy(e.WheelDelta); e.Handled = true; };
+```
+
+- Events: `MouseEnter`, `MouseLeave`, `PointerDown`, `PointerUp`, `Clicked`, `RightClicked`, `DoubleClicked`, `Wheel`, and optional drag events (`DragEnabled`, `DragThreshold`, `DragStarted`, `DragMoved`, `DragEnded`). Coordinates are in 1600-high virtual UI units; `LocalX`/`LocalY` are relative to the control's rect.
+- A shared game-thread pointer router hit-tests live control rects (`IUiControl.Rect`, including ancestor visibility and enabled state) and selects the highest-priority target. When `ConsumePointerEvents` is true (default) the game does not receive the click; the router still observes the release on frame callbacks because the client's input layer suppresses the paired Up after a consumed Down. Tests should simulate `Down` + `Up` and tick a frame to observe consumed clicks.
+- Set `UiPointerEventArgs.Handled = true` inside `PointerDown`/`PointerUp`/`Wheel` to consume an event even on a non-consuming target. Pointer events are dispatched on the game thread; callbacks should be fast and fault-isolated by the router.
+
+### Custom Window Chrome & Drag-to-Move
+
+`CreateWindowChrome(window, options)` attaches a styled draggable title bar (native `Frame` + title `Label` + optional close `Button`) to a window or composite panel; `EnableWindowDrag(target, dragHandle, options)` wires dragging to any existing control pair:
+
+```csharp
+using IUiWindowChrome chrome = ui.CreateWindowChrome(window, new UiWindowChromeOptions
+{
+    Height = 40f,
+    Title = "My Tool",
+    FontId = "Fonts.Normal",
+    BackgroundTexture = "Art/2DArt/UIImages/Mods/my-mod/PanelTile",
+    ShowCloseButton = true,
+    Draggable = true,
+    CloseWindowOnClick = true,
+});
+chrome.CloseRequested += () => SaveState();
+chrome.SyncLayout(); // after a resize; or chrome.SetSize(width)
+```
+
+Drag moves the target with `IUiControl.MoveTo` (clamped to the viewport by default; use `ClampToViewport = false` plus optional `MinX`/`MinY`/`MaxX`/`MaxY`). `Title`, `Draggable`, `Visible`, `TitleLabel`, `CloseButton`, and `Moved` (on `IUiWindowDragHandle`) are available at runtime. The chrome is a managed composite of native controls, so it can use runtime background/border textures and button state art.
+
+### Measured Interactive Rich Text Widget
+
+For separately clickable/hoverable inline segments, wrapping, and custom line spacing, use `IUiRichTextWidget` (`CreateRichText`) instead of one native Label. Each run is laid out as its own native `Label` measured with `MeasureText`:
+
+```csharp
+using IUiRichTextWidget line = ui.CreateRichText(parent, new UiRichTextOptions
+{
+    FontId = "Fonts.Normal",
+    FontSize = 18f,
+    Width = 360f,
+    Wrap = true,
+    LineSpacing = 4f,
+    RunGap = 3f,
+    HoverBackgroundRgba = 0x4A6A8A88u,
+}, "item_tags");
+line.SetRuns(
+    new UiTextRun("Tags: "),
+    new UiTextRun("[sale]") { Id = "sale", OnClick = () => Search("sale"), HoverBackgroundRgba = 0x6A552488u },
+    new UiTextRun(" "),
+    new UiTextRun("[new]") { Id = "new", OnRightClick = () => ToggleNewFilter() });
+line.RunClicked += e => Log($"clicked {e.Run.Id}");
+```
+
+- `Wrap` wraps at `Width`; `Width = 0` auto-sizes the root width to the longest line and `Height` always reports the measured laid-out height. `LineSpacing` adds vertical spacing between lines, `RunGap` inserts horizontal space between runs. `Clear`, `Width`, `Wrap`, `LineSpacing`, `SetPosition`, and `SetFont` rebuild the layout.
+- Only runs with `OnClick`, `OnRightClick`, or `HoverBackgroundRgba` (i.e. `UiTextRun.Interactive`) become pointer targets, so non-interactive text passes clicks through to a surrounding row interaction. `RunHovered` / `RunHoverLeft` / `RunClicked` / `RunRightClicked` report `RunIndex`, the run (including `Id`, `Tag`, `Text`), and modifiers. Use `SetRuns(UiTextRun[])` for multi-style single-label markup or `UiRichText.Format` directly on a `Label` when you do not need per-run interaction.
+- `SetAutoSize` remains available on a single `Label`/`Frame` layout; the rich-text widget measures its own children height automatically.
+
+### Stock Item-Art Preview
+
+`IUiService.TryResolveItemArt(itemIdOrName, out UiItemArt?)` resolves stock item metadata and inventory icon paths from the client's `BaseItemTypes` → `ItemVisualIdentity.DDSFile` tables, or unique item names through `UniqueStashLayout` → `Words`. `CreateItemPreview(parent, itemIdOrName, options)` builds a `Frame` + `Picture` preview:
+
+```csharp
+using IUiItemPreview preview = ui.CreateItemPreview(parent, "Metadata/Items/Currency/CurrencyRerollRare",
+    new UiItemPreviewOptions { Size = 48f });
+// or: "Chaos Orb" (localized base/unique name), or "Art/2DItems/Weapons/..." direct icon path
+if (ui.TryResolveItemArt("Star of Wraeclast", out UiItemArt? art) && art is not null)
+{
+    log($"unique {art.Name}: {art.Width}x{art.Height}, {art.IconPath}");
+}
+```
+
+- Accepted input: `BaseItemTypes.Id` metadata path, localized `BaseItemTypes.Name`, unique item name (`Words.Text`/`Text2`), or a direct `Art/...` / `.dds` svg/dds path. Relative icons (`2DItems/...` or bare filenames) are normalized under `Art/2DItems/` with `.dds` appended.
+- `UiItemArt` reports `BaseItemTypeId`, `Name`, `Width`, `Height`, `DropLevel`, `VisualIdentityId`, `IconPath`, and `IsUnique`. `preview.TrySetItem(...)` updates the displayed icon; `SetIconOverride(path)` forces a texture path; `SetSize(size)` resizes the square preview. Resolution uses the live `IDatTableService` tables and refreshes after `.merged-cache` or overlay invalidation; on older hosts/tables without rows the preview hides its icon and returns `false`.
+
+### Custom Styled Widgets: Tab Strip, Select & Check Box
+
+`UiControlTheme` bundles colours (`BackgroundRgba`, `HoverBackgroundRgba`, `PressedBackgroundRgba`, `ActiveBackgroundRgba`, `BorderRgba`, `TextRgba`, `MutedTextRgba`), optional state images (`NormalImage`, `HoverImage`, `PressedImage`), font, and spacing. It styles three composite widgets built from native `Frame`/`ImageButton`/`Label` controls and the shared pointer router:
+
+- **`CreateTabStrip(parent, UiTabStripOptions)` → `IUiTabStrip`:** `AddTab(title, iconPath, hidden)` returns a content `Frame` positioned below the tab row; `SelectTab(index)`, `ClearTabs()`, `SetSize(w,h)`, `ActiveTabIndex`, `TabCount`, `ActiveTabChanged`. Hidden tabs stay hidden and are skipped by layout; tabs share width evenly unless `TabWidth > 0`.
+- **`CreateSelect(parent, UiSelectOptions)` → `IUiSelect`:** `AddItem(text, enabled, tag)`, `SelectedIndex`/`SelectedText`, `OpenDropDown()`/`CloseDropDown()`, `CloseDropDown()` outside clicks, wheel scrolling within `DropDownHeight`, disabled items, `Visible`/`Enabled`, `SelectionChanged`, `DropDownChanged`. The header/rows use theme colours, state images, hover/pressed/selected states, and the `ArrowGlyph`/`Placeholder`.
+- **`CreateStyledCheckBox(parent, UiStyledCheckBoxOptions)` → `IUiStyledCheckBox`:** `IsChecked`, `Text`, `Enabled`, `Visible`, `Theme`, `CheckedChanged`, `SetSize(w,h)`; renders a themeable box, `CheckedGlyph`/`UncheckedGlyph` (`"x"`/empty by default), state images, and aligned caption.
+
+```csharp
+using IUiTabStrip tabs = ui.CreateTabStrip(parent, new UiTabStripOptions { Width = 360f, Height = 220f });
+IUiControl overview = tabs.AddTab("Overview");
+ui.CreateLabel(overview, "Summary", "summary_label");
+using IUiSelect filter = ui.CreateSelect(parent, new UiSelectOptions { Placeholder = "Filter..." });
+filter.AddItem("Rare", enabled: true, tag: 1); filter.AddItem("Unique", enabled: true, tag: 2);
+using IUiStyledCheckBox toggle = ui.CreateStyledCheckBox(parent, new UiStyledCheckBoxOptions { Text = "Show details" });
+toggle.CheckedChanged += on => detailsFrame.Visible = on;
+```
+
+Widgets are disposed cleanly with the mod/window; changing `Theme` restyles existing controls. For a radio group, compose `CreateStyledCheckBox` entries and clear the other entries in `CheckedChanged`.
+
+- **Measuring native text:** `UiSize size = label.MeasureText(text)` measures UTF-8/UTF-16 text with the control's current native font style (face, point size, bold/italic, scale) and returns width/height in virtual UI units. It measures the supplied text literally (to size a styled run, measure its plain text; `IUiRichTextWidget` does this automatically). Use it to place a tag right after a prefix or right-align columns without guessing glyph widths:
 
 ```csharp
 UiSize prefixSize = prefixLabel.MeasureText("+41–48% to Cold Resistance");

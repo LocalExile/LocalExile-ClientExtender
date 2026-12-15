@@ -203,6 +203,60 @@ public interface IUiControl
     /// <returns><c>true</c> when applied (or recorded on a managed-only control); <c>false</c> when the native shim is older than the host or the control cannot be styled.</returns>
     bool SetBorderColorRgba(uint rgba) => false;
 
+    /// <summary>Changes the control's native foreground/text style colour at runtime (the same field as <c>.ui</c> <c>foreground_colour</c>).</summary>
+    /// <param name="rgba">Packed colour in <c>0xRRGGBBAA</c>.</param>
+    /// <returns><c>true</c> when applied or recorded on a managed-only control.</returns>
+    bool SetForegroundColorRgba(uint rgba) => false;
+
+    /// <summary>Changes the control's native outline style colour at runtime (the same field as <c>.ui</c> <c>outline_colour</c>).</summary>
+    /// <param name="rgba">Packed colour in <c>0xRRGGBBAA</c>.</param>
+    /// <returns><c>true</c> when applied or recorded on a managed-only control.</returns>
+    bool SetOutlineColorRgba(uint rgba) => false;
+
+    /// <summary>Changes the control's native glow style colour at runtime (the same field as <c>.ui</c> <c>glow_colour</c>).</summary>
+    /// <param name="rgba">Packed colour in <c>0xRRGGBBAA</c>.</param>
+    /// <returns><c>true</c> when applied or recorded on a managed-only control.</returns>
+    bool SetGlowColorRgba(uint rgba) => false;
+
+    /// <summary>
+    /// Replaces the control's style background sprite at runtime (the same image setter as the <c>.ui</c>
+    /// <c>background</c> property). An empty path clears the background sprite.
+    /// </summary>
+    /// <param name="texturePath">Virtual image/sprite path accepted by <c>.ui</c> backgrounds, or empty to clear.</param>
+    /// <returns><c>true</c> when applied or recorded on a managed-only control; <c>false</c> when the control has no background style interface or the shim is older.</returns>
+    bool SetBackgroundTexture(string texturePath) => false;
+
+    /// <summary>Clears the control's runtime background sprite (equivalent to <see cref="SetBackgroundTexture"/> with an empty path).</summary>
+    /// <returns><c>true</c> when cleared.</returns>
+    bool ClearBackgroundTexture() => SetBackgroundTexture(string.Empty);
+
+    /// <summary>
+    /// Replaces the control's eight border sprites at runtime (the same image descriptor as the <c>.ui</c>
+    /// <c>border = [ "tl", "t", "tr", "l", "r", "bl", "b", "br" ]</c> property). Pass one path to repeat it for all
+    /// eight slots, or eight paths in that order. An empty list clears the border sprites.
+    /// </summary>
+    /// <param name="texturePaths">One or eight virtual image/sprite paths, or an empty list to clear the border.</param>
+    /// <returns><c>true</c> when applied or recorded on a managed-only control.</returns>
+    bool SetBorderSprites(IReadOnlyList<string> texturePaths) => false;
+
+    /// <summary>Replaces all eight runtime border sprites with one virtual image/sprite path (pass an empty path to clear).</summary>
+    /// <param name="texturePath">Virtual image/sprite path, or empty to clear.</param>
+    /// <returns><c>true</c> when applied.</returns>
+    bool SetBorderTexture(string texturePath) => SetBorderSprites([texturePath]);
+
+    /// <summary>Clears all runtime border sprites set by <see cref="SetBorderSprites"/>.</summary>
+    /// <returns><c>true</c> when cleared.</returns>
+    bool ClearBorderSprites() => SetBorderSprites([]);
+
+    /// <summary>
+    /// Sets the control layout's automatic width/height sizing flags (the same flags as the <c>.ui</c>
+    /// <c>auto_size = width, height</c> property).
+    /// </summary>
+    /// <param name="autoWidth">Whether the layout may size the control width automatically.</param>
+    /// <param name="autoHeight">Whether the layout may size the control height automatically.</param>
+    /// <returns><c>true</c> when applied or recorded on a managed-only control.</returns>
+    bool SetAutoSize(bool autoWidth, bool autoHeight) => false;
+
     /// <summary>
     /// Replaces one native image state (normal/hover/pressed) of a live <c>Button</c> or <c>ImageButton</c> with the
     /// given virtual image path, using the same loader as the <c>.ui</c> state-image properties. An empty path clears
@@ -215,9 +269,10 @@ public interface IUiControl
 
     /// <summary>
     /// Measures <paramref name="text"/> using this control's current native text style (font face, point size,
-    /// bold/italic, scale) and returns the layout size in 1600-high virtual UI units. Supports PoE rich-text markup.
+    /// bold/italic, scale) and returns the layout size in 1600-high virtual UI units. Measures the supplied text as
+    /// plain text; rich-text markup tags are measured literally, so measure plain run text when laying out markup.
     /// </summary>
-    /// <param name="text">Text to measure (UTF-16 string; rich-text markup is interpreted natively).</param>
+    /// <param name="text">Plain text to measure.</param>
     /// <returns>Measured size, or <c>(0, 0)</c> when measurement is unavailable (managed-only control or older native shim).</returns>
     UiSize MeasureText(string text) => default;
 
@@ -325,7 +380,7 @@ public interface ILabel : IUiControl
     string? ForegroundColor { get; set; }
 
     /// <summary>Sets the label's foreground text color using a packed <c>0xRRGGBBAA</c> value (SDK 1.6.0+).</summary>
-    void SetForegroundColorRgba(uint rgba) { }
+    new void SetForegroundColorRgba(uint rgba) { }
 
     /// <summary>Sets the label to multiple inline colored/styled runs in one line (native rich-text markup).</summary>
     /// <param name="runs">Styled runs, in display order.</param>
@@ -349,6 +404,19 @@ public interface ITextBox : IUiControl
 {
     /// <summary>Gets or sets the maximum character length allowed, or 0 for unlimited.</summary>
     int MaxLength { get; set; }
+
+    /// <summary>
+    /// Gets or sets the placeholder/hint text shown while the text box is empty (the <c>.ui</c> <c>empty_text</c>
+    /// property). An empty string clears it.
+    /// </summary>
+    string Placeholder { get => string.Empty; set { } }
+
+    /// <summary>Alias for <see cref="Placeholder"/> matching the <c>.ui</c> property name.</summary>
+    string EmptyText
+    {
+        get => Placeholder;
+        set => Placeholder = value;
+    }
 
     /// <summary>Raised when the text box content changes.</summary>
     event Action<string>? TextChanged;
@@ -607,6 +675,85 @@ public interface IUiService
     /// <summary>Creates a slab-safe composite <see cref="IUiItemGrid"/> with the specified dimensions and cell size.</summary>
     IUiItemGrid CreateItemGrid(IUiControl parent, int columns, int rows, float cellSize = 48f, string? id = null) =>
         CreateItemGrid(parent, new UiItemGridOptions(columns, rows, cellSize), id);
+    /// <summary>Resolves stock item art for a BaseItemTypes id/metadata path, localized base type name, or unique item name.</summary>
+    /// <param name="itemIdOrName">Base item metadata path (for example <c>Metadata/Items/Currency/CurrencyRerollRare</c>), localized base/unique name, or a direct <c>Art/2DItems/...</c> icon path.</param>
+    /// <param name="art">Resolved item art on success; <c>null</c> otherwise.</param>
+    /// <returns><c>true</c> when item dimensions and/or an icon path were resolved.</returns>
+    bool TryResolveItemArt(string itemIdOrName, out UiItemArt? art) { art = null; return false; }
+
+    /// <summary>Creates a composite native item-art preview under <paramref name="parent"/>.</summary>
+    /// <param name="parent">Parent control receiving the preview widget.</param>
+    /// <param name="itemIdOrName">Item metadata path, localized base/unique name, or icon path accepted by <see cref="TryResolveItemArt"/>.</param>
+    /// <param name="options">Preview size and styling options.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created preview widget.</returns>
+    IUiItemPreview CreateItemPreview(IUiControl parent, string itemIdOrName, UiItemPreviewOptions? options = null, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateItemPreview.");
+
+    /// <summary>
+    /// Attaches pointer enter/leave, click, right-click, double-click and drag events to any control (for example a
+    /// plain <c>Frame</c> row). The implementation hit-tests the control's <see cref="IUiControl.Rect"/> on the game
+    /// thread through the low-level input service.
+    /// </summary>
+    /// <param name="control">Control to observe.</param>
+    /// <param name="consumePointerEvents"><c>true</c> to suppress the game's click handling while the pointer is over the control.</param>
+    /// <returns>A disposable interaction handle owning the subscriptions.</returns>
+    IUiControlInteractions AttachInteractions(IUiControl control, bool consumePointerEvents = true) =>
+        throw new NotSupportedException("This IUiService implementation does not support AttachInteractions.");
+
+    /// <summary>Makes <paramref name="dragHandle"/> drag <paramref name="target"/> around the UI tree when the mouse is dragged.</summary>
+    /// <param name="target">Control to move (often a window root <c>Frame</c>).</param>
+    /// <param name="dragHandle">Control that receives the drag gesture (often a title bar or header control).</param>
+    /// <param name="options">Drag threshold, pointer consumption, and optional bounds options.</param>
+    /// <returns>A disposable drag handle.</returns>
+    IUiWindowDragHandle EnableWindowDrag(IUiControl target, IUiControl dragHandle, UiDragMoveOptions? options = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support EnableWindowDrag.");
+
+    /// <summary>
+    /// Creates a custom draggable title-bar/chrome widget attached to <paramref name="window"/>: a styled bar with a
+    /// title label, optional close button, optional background/border sprites, and drag-to-move behaviour.
+    /// </summary>
+    /// <param name="window">Window or frame root to chrome and drag.</param>
+    /// <param name="options">Chrome styling and behaviour options.</param>
+    /// <param name="id">Optional chrome root control identifier.</param>
+    /// <returns>The created chrome handle.</returns>
+    IUiWindowChrome CreateWindowChrome(IUiControl window, UiWindowChromeOptions? options = null, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateWindowChrome.");
+
+    /// <summary>
+    /// Creates a rich-text widget that lays out styled runs as native <c>Label</c> controls with per-run measurement,
+    /// line wrapping, custom line spacing, auto-size, hover feedback, and independent click/right-click callbacks.
+    /// </summary>
+    /// <param name="parent">Parent control receiving the widget root.</param>
+    /// <param name="options">Font, wrapping, spacing, alignment, and width options.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created rich-text widget.</returns>
+    IUiRichTextWidget CreateRichText(IUiControl parent, UiRichTextOptions? options = null, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateRichText.");
+
+    /// <summary>Creates a custom-styled tab strip with themeable tab buttons and per-tab content containers.</summary>
+    /// <param name="parent">Parent control receiving the widget root.</param>
+    /// <param name="options">Dimensions and visual theme.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created tab strip widget.</returns>
+    IUiTabStrip CreateTabStrip(IUiControl parent, UiTabStripOptions? options = null, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateTabStrip.");
+
+    /// <summary>Creates a custom-styled dropdown selection control (a dark-skinned combo box) with themeable header and rows.</summary>
+    /// <param name="parent">Parent control receiving the widget root.</param>
+    /// <param name="options">Dimensions, dropdown height, and visual theme.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created select widget.</returns>
+    IUiSelect CreateSelect(IUiControl parent, UiSelectOptions? options = null, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateSelect.");
+
+    /// <summary>Creates a custom-styled check box/toggle row with a themeable box, check glyph, and caption.</summary>
+    /// <param name="parent">Parent control receiving the widget root.</param>
+    /// <param name="options">Caption, initial state, dimensions, and visual theme.</param>
+    /// <param name="id">Optional control identifier.</param>
+    /// <returns>The created styled check box widget.</returns>
+    IUiStyledCheckBox CreateStyledCheckBox(IUiControl parent, UiStyledCheckBoxOptions? options = null, string? id = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateStyledCheckBox.");
 
     /// <summary>
     /// Gets whether 6-socket compact icon scaling on small items (such as 2×2 helmets/gloves/boots or 1×3 weapons with 5–6 sockets)

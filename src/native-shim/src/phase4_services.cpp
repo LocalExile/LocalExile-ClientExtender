@@ -1104,6 +1104,144 @@ bool set_text_align_unguarded(nm_build_id_t bid, uint64_t base, void* control, i
     return true;
 }
 
+bool set_style_image_slot_unguarded(nm_build_id_t bid, uint64_t base, void* control,
+                                    size_t vtable_slot, const char* expected_symbol,
+                                    const std::wstring& path_w, bool clear) {
+    if (!control || !ptr_readable_p4(control, 0x10u)) return false;
+    void* ctrl_vt = nullptr;
+    if (!read_mem_p4(control, 0, ctrl_vt) || !ctrl_vt || !ptr_readable_p4(ctrl_vt, 0x18u)) return false;
+    uint64_t get_style_addr = 0;
+    std::memcpy(&get_style_addr, static_cast<uint8_t*>(ctrl_vt) + 0x10u, sizeof(get_style_addr));
+    if (!get_style_addr) return false;
+    using GetStyleFn = void*(NM_CALL*)(void*);
+    void* style = reinterpret_cast<GetStyleFn>(static_cast<uintptr_t>(get_style_addr))(control);
+    if (!style || !ptr_readable_p4(style, 0x10u)) return false;
+    void* style_vt = nullptr;
+    if (!read_mem_p4(style, 0, style_vt) || !style_vt || !ptr_readable_p4(style_vt, vtable_slot + sizeof(void*))) {
+        return false;
+    }
+    uint64_t setter_addr = 0;
+    std::memcpy(&setter_addr, static_cast<uint8_t*>(style_vt) + vtable_slot, sizeof(setter_addr));
+    const uint64_t expected_addr = sym_addr_p4(bid, base, expected_symbol);
+    if (expected_addr == 0 || setter_addr != expected_addr) return false;
+
+    if (vtable_slot == 0x58u) {
+        const uint64_t from_path_addr = sym_addr_p4(bid, base, "ui.image_handle_from_path");
+        const uint64_t rel_addr = sym_addr_p4(bid, base, "ui.image_handle_release");
+        const uint64_t img_vt = sym_addr_p4(bid, base, "ui.vtable_image_handle");
+        if (from_path_addr == 0 || rel_addr == 0 || img_vt == 0) return false;
+        ImageHandle16 h{img_vt, nullptr};
+        if (!clear) {
+            using FromPathFn = ImageHandle16*(NM_CALL*)(ImageHandle16*, const wchar_t*);
+            reinterpret_cast<FromPathFn>(static_cast<uintptr_t>(from_path_addr))(&h, path_w.c_str());
+        }
+        using SetImageFn = void(NM_CALL*)(void*, ImageHandle16*);
+        reinterpret_cast<SetImageFn>(static_cast<uintptr_t>(setter_addr))(style, &h);
+        if (h.img_obj != nullptr) {
+            using ReleaseFn = void(NM_CALL*)(void*);
+            reinterpret_cast<ReleaseFn>(static_cast<uintptr_t>(rel_addr))(h.img_obj);
+        }
+        return true;
+    }
+    return false;
+}
+
+struct alignas(16) BorderImages8 {
+    ImageHandle16 images[8];
+    float param0;
+    float param1;
+    uint8_t flag;
+    uint8_t pad[7];
+};
+static_assert(sizeof(BorderImages8) == 0x90u, "BorderImages8 layout must match the engine border descriptor");
+
+bool set_border_sprites_unguarded(nm_build_id_t bid, uint64_t base, void* control,
+                                  const std::vector<std::wstring>&paths, bool clear_all) {
+    if (!control || !ptr_readable_p4(control, 0x10u)) return false;
+    void* ctrl_vt = nullptr;
+    if (!read_mem_p4(control, 0, ctrl_vt) || !ctrl_vt || !ptr_readable_p4(ctrl_vt, 0x18u)) return false;
+    uint64_t get_style_addr = 0;
+    std::memcpy(&get_style_addr, static_cast<uint8_t*>(ctrl_vt) + 0x10u, sizeof(get_style_addr));
+    if (!get_style_addr) return false;
+    using GetStyleFn = void*(NM_CALL*)(void*);
+    void* style = reinterpret_cast<GetStyleFn>(static_cast<uintptr_t>(get_style_addr))(control);
+    if (!style || !ptr_readable_p4(style, 0x10u)) return false;
+    void* style_vt = nullptr;
+    if (!read_mem_p4(style, 0, style_vt) || !style_vt || !ptr_readable_p4(style_vt, 0x98u)) return false;
+    uint64_t setter_addr = 0;
+    std::memcpy(&setter_addr, static_cast<uint8_t*>(style_vt) + 0x90u, sizeof(setter_addr));
+    const uint64_t expected_addr = sym_addr_p4(bid, base, "ui.style_set_border_images");
+    if (expected_addr == 0 || setter_addr != expected_addr) return false;
+
+    const uint64_t from_path_addr = sym_addr_p4(bid, base, "ui.image_handle_from_path");
+    const uint64_t rel_addr = sym_addr_p4(bid, base, "ui.image_handle_release");
+    const uint64_t img_vt = sym_addr_p4(bid, base, "ui.vtable_image_handle");
+    if (from_path_addr == 0 || rel_addr == 0 || img_vt == 0) return false;
+
+    BorderImages8 desc{};
+    desc.param0 = 0.0f;
+    desc.param1 = 0.0f;
+    desc.flag = 0u;
+    for (size_t i = 0; i < 8u; ++i) desc.images[i] = ImageHandle16{img_vt, nullptr};
+    if (!clear_all) {
+        using FromPathFn = ImageHandle16*(NM_CALL*)(ImageHandle16*, const wchar_t*);
+        for (size_t i = 0; i < 8u; ++i) {
+            const size_t src_index = paths.size() == 1u ? 0u : i;
+            if (src_index >= paths.size() || paths[src_index].empty()) continue;
+            reinterpret_cast<FromPathFn>(static_cast<uintptr_t>(from_path_addr))(
+                &desc.images[i], paths[src_index].c_str());
+        }
+    }
+    using SetBorderFn = void(NM_CALL*)(void*, BorderImages8*);
+    reinterpret_cast<SetBorderFn>(static_cast<uintptr_t>(setter_addr))(style, &desc);
+    using ReleaseFn = void(NM_CALL*)(void*);
+    for (size_t i = 0; i < 8u; ++i) {
+        if (desc.images[i].img_obj != nullptr) {
+            reinterpret_cast<ReleaseFn>(static_cast<uintptr_t>(rel_addr))(desc.images[i].img_obj);
+            desc.images[i].img_obj = nullptr;
+        }
+    }
+    return true;
+}
+
+bool set_auto_size_unguarded(nm_build_id_t bid, uint64_t base, void* control, bool auto_w, bool auto_h) {
+    if (!control || !ptr_readable_p4(control, 0x10u)) return false;
+    const size_t layout_off = off_or_p4(bid, "ui.control.layout", 0x220u);
+    void* layout = static_cast<uint8_t*>(control) + layout_off;
+    if (!ptr_readable_p4(layout, sizeof(void*))) return false;
+    void* layout_vt = nullptr;
+    if (!read_mem_p4(layout, 0, layout_vt) || !layout_vt || !ptr_readable_p4(layout_vt, 0x20u)) return false;
+    uint64_t setter_addr = 0;
+    std::memcpy(&setter_addr, static_cast<uint8_t*>(layout_vt) + 0x18u, sizeof(setter_addr));
+    const uint64_t expected_addr = sym_addr_p4(bid, base, "ui.layout_set_auto_size");
+    if (expected_addr == 0 || setter_addr != expected_addr) return false;
+    using SetAutoSizeFn = void(NM_CALL*)(void*, uint8_t, uint8_t);
+    reinterpret_cast<SetAutoSizeFn>(static_cast<uintptr_t>(setter_addr))(
+        layout, static_cast<uint8_t>(auto_w ? 1u : 0u), static_cast<uint8_t>(auto_h ? 1u : 0u));
+    return true;
+}
+
+bool textbox_set_empty_text_unguarded(nm_build_id_t bid, uint64_t base, void* control, const std::wstring& text_w) {
+    if (!control || !ptr_readable_p4(control, 0x710u)) return false;
+    const size_t input_off = off_or_p4(bid, "ui.textbox.text_input_interface", 0x6b8u);
+    void* iface = static_cast<uint8_t*>(control) + input_off;
+    void* iface_vt = nullptr;
+    if (!read_mem_p4(iface, 0, iface_vt) || !iface_vt || !ptr_readable_p4(iface_vt, 0x50u)) return false;
+    uint64_t setter_addr = 0;
+    std::memcpy(&setter_addr, static_cast<uint8_t*>(iface_vt) + 0x48u, sizeof(setter_addr));
+    const uint64_t expected_addr = sym_addr_p4(bid, base, "ui.textbox_set_empty_text");
+    if (expected_addr == 0 || setter_addr != expected_addr) return false;
+    const uint64_t assign_addr = sym_addr_p4(bid, base, "runtime.wstring_assign");
+    if (assign_addr == 0) return false;
+    MsvcWString ws{};
+    ws.cap = 7u;
+    using AssignFn = void*(NM_CALL*)(MsvcWString*, const wchar_t*, uint64_t);
+    reinterpret_cast<AssignFn>(static_cast<uintptr_t>(assign_addr))( &ws, text_w.c_str(), static_cast<uint64_t>(text_w.size()));
+    using SetEmptyFn = void(NM_CALL*)(void*, MsvcWString*);
+    reinterpret_cast<SetEmptyFn>(static_cast<uintptr_t>(setter_addr))(iface, &ws);
+    return true;
+}
+
 bool measure_text_unguarded(nm_build_id_t bid, uint64_t base, void* control,
                             const std::wstring& text_w, float& out_w, float& out_h) {
     if (!control || !ptr_readable_p4(control, 0x1e0u)) return false;
@@ -2807,6 +2945,138 @@ nm_status_t Phase4Services::ui_set_button_state_image(void* control, int32_t sta
     return NM_OK;
 #else
     (void)texture_path_utf8;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_set_background_texture(void* control, const char* texture_path_utf8) const {
+    if (!control || !texture_path_utf8) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    if (sym_addr_p4(build_id_, image_base_, "ui.style_set_background_image") == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         ctrl;
+        std::wstring  path;
+        bool          clear;
+        int           result = 0;
+    } ctx{build_id_, image_base_, control, utf8_to_wide_p4(texture_path_utf8),
+          texture_path_utf8[0] == '\0', 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = set_style_image_slot_unguarded(
+            c->bid, c->base, c->ctrl, 0x58u, "ui.style_set_background_image", c->path, c->clear) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    return NM_OK;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_set_border_sprites(void* control, const char* const* paths_utf8, uint32_t count) const {
+    if (!control || count > 8u || (count > 0u && paths_utf8 == nullptr)) return NM_ERR_INVALID_ARG;
+    if (count != 0u && count != 1u && count != 8u) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    if (sym_addr_p4(build_id_, image_base_, "ui.style_set_border_images") == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx {
+        nm_build_id_t        bid;
+        uint64_t             base;
+        void*                ctrl;
+        std::vector<std::wstring> paths;
+        bool                 clear;
+        int                  result = 0;
+    } ctx{build_id_, image_base_, control, {}, count == 0u, 0};
+    for (uint32_t i = 0; i < count; ++i) {
+        ctx.paths.emplace_back(paths_utf8[i] ? utf8_to_wide_p4(paths_utf8[i]) : std::wstring{});
+    }
+    bool all_empty = ctx.paths.empty();
+    if (!all_empty) {
+        all_empty = true;
+        for (const auto& p : ctx.paths) {
+            if (!p.empty()) { all_empty = false; break; }
+        }
+    }
+    ctx.clear = all_empty;
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = set_border_sprites_unguarded(c->bid, c->base, c->ctrl, c->paths, c->clear) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    return NM_OK;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_set_auto_size(void* control, int32_t auto_width, int32_t auto_height) const {
+    if (!control) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    if (sym_addr_p4(build_id_, image_base_, "ui.layout_set_auto_size") == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         ctrl;
+        bool          aw;
+        bool          ah;
+        int           result = 0;
+    } ctx{build_id_, image_base_, control, auto_width != 0, auto_height != 0, 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = set_auto_size_unguarded(c->bid, c->base, c->ctrl, c->aw, c->ah) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    return NM_OK;
+#else
+    (void)auto_width;
+    (void)auto_height;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_textbox_set_empty_text(void* control, const char* text_utf8) const {
+    if (!control || !text_utf8) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    if (sym_addr_p4(build_id_, image_base_, "ui.textbox_set_empty_text") == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    if (sym_addr_p4(build_id_, image_base_, "runtime.wstring_assign") == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         ctrl;
+        std::wstring  text;
+        int           result = 0;
+    } ctx{build_id_, image_base_, control, utf8_to_wide_p4(text_utf8), 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = textbox_set_empty_text_unguarded(c->bid, c->base, c->ctrl, c->text) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    return NM_OK;
+#else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }

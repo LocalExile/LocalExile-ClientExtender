@@ -2635,6 +2635,35 @@ NM_API nm_status_t NM_CALL nm_ui_set_button_state_image(
     void*       control,
     int32_t     state,
     const char* texture_path_utf8);
+/* Sets or clears a control's runtime background nine-slice/background sprite through the same style image setter
+ * the .ui `background` property uses. Empty texture_path_utf8 clears it. Export only, not an ABI table slot.
+ * Returns NM_ERR_INVALID_ARG when the control has no background style interface; NM_ERR_SYMBOL_NOT_FOUND when the
+ * runtime helper is unavailable. */
+NM_API nm_status_t NM_CALL nm_ui_set_background_texture(
+    void*       control,
+    const char* texture_path_utf8);
+
+/* Sets or clears the eight runtime border sprites (`border = [ "tl", "t", "tr", "l", "r", "bl", "b", "br" ]` in
+ * .ui) of a control. count == 0 clears all; count == 1 repeats paths_utf8[0] for all eight slots; count == 8 assigns
+ * each slot in the .ui border order. An empty/NULL path in a slot clears that slot. Export only, not an ABI table
+ * slot. Returns NM_ERR_INVALID_ARG for an invalid control/count or missing path array. */
+NM_API nm_status_t NM_CALL nm_ui_set_border_sprites(
+    void*              control,
+    const char* const* paths_utf8,
+    uint32_t           count);
+
+/* Sets runtime auto-size flags on a control's layout object (the .ui `auto_size = width, height` property).
+ * Export only, not an ABI table slot. */
+NM_API nm_status_t NM_CALL nm_ui_set_auto_size(
+    void*   control,
+    int32_t auto_width,
+    int32_t auto_height);
+
+/* Sets the empty-text placeholder of a live native TextBox (the .ui `empty_text` property). Empty text clears it.
+ * Export only, not an ABI table slot. Returns NM_ERR_INVALID_ARG when the control has no TextBox text-input interface. */
+NM_API nm_status_t NM_CALL nm_ui_textbox_set_empty_text(
+    void*       textbox_control,
+    const char* text_utf8);
 
 NM_API nm_status_t NM_CALL nm_ui_picture_set_texture(
     void*       picture_control,

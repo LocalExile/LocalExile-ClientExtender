@@ -1548,6 +1548,36 @@ NM_API nm_status_t NM_CALL nm_ui_set_button_state_image(
     return state().phase4.ui_set_button_state_image(control, image_state, texture_path_utf8);
 }
 
+NM_API nm_status_t NM_CALL nm_ui_set_background_texture(
+    void*       control,
+    const char* texture_path_utf8) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_set_background_texture(control, texture_path_utf8);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_set_border_sprites(
+    void*              control,
+    const char* const* paths_utf8,
+    uint32_t           count) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_set_border_sprites(control, paths_utf8, count);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_set_auto_size(
+    void*   control,
+    int32_t auto_width,
+    int32_t auto_height) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_set_auto_size(control, auto_width, auto_height);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_textbox_set_empty_text(
+    void*       textbox_control,
+    const char* text_utf8) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_textbox_set_empty_text(textbox_control, text_utf8);
+}
+
 NM_API nm_status_t NM_CALL nm_ui_picture_set_texture(void* picture_control, const char* texture_path_utf8) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_picture_set_texture(picture_control, texture_path_utf8);

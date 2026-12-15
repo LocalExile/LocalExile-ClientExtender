@@ -2743,6 +2743,65 @@ internal sealed class ScopedGameServices : IGameServices
             return grid;
         }
 
+        public bool TryResolveItemArt(string itemIdOrName, out UiItemArt? art) =>
+            inner.TryResolveItemArt(itemIdOrName, out art);
+
+        public IUiItemPreview CreateItemPreview(IUiControl parent, string itemIdOrName, UiItemPreviewOptions? options = null, string? id = null)
+        {
+            IUiItemPreview preview = inner.CreateItemPreview(parent, itemIdOrName, options, id);
+            track(preview);
+            return preview;
+        }
+
+        public IUiControlInteractions AttachInteractions(IUiControl control, bool consumePointerEvents = true)
+        {
+            IUiControlInteractions interactions = inner.AttachInteractions(control, consumePointerEvents);
+            track(interactions);
+            return interactions;
+        }
+
+        public IUiWindowDragHandle EnableWindowDrag(IUiControl target, IUiControl dragHandle, UiDragMoveOptions? options = null)
+        {
+            IUiWindowDragHandle drag = inner.EnableWindowDrag(target, dragHandle, options);
+            track(drag);
+            return drag;
+        }
+
+        public IUiWindowChrome CreateWindowChrome(IUiControl window, UiWindowChromeOptions? options = null, string? id = null)
+        {
+            IUiWindowChrome chrome = inner.CreateWindowChrome(window, options, id);
+            track(chrome);
+            return chrome;
+        }
+
+        public IUiRichTextWidget CreateRichText(IUiControl parent, UiRichTextOptions? options = null, string? id = null)
+        {
+            IUiRichTextWidget rich = inner.CreateRichText(parent, options, id);
+            track(rich);
+            return rich;
+        }
+
+        public IUiTabStrip CreateTabStrip(IUiControl parent, UiTabStripOptions? options = null, string? id = null)
+        {
+            IUiTabStrip tabs = inner.CreateTabStrip(parent, options, id);
+            track(tabs);
+            return tabs;
+        }
+
+        public IUiSelect CreateSelect(IUiControl parent, UiSelectOptions? options = null, string? id = null)
+        {
+            IUiSelect select = inner.CreateSelect(parent, options, id);
+            track(select);
+            return select;
+        }
+
+        public IUiStyledCheckBox CreateStyledCheckBox(IUiControl parent, UiStyledCheckBoxOptions? options = null, string? id = null)
+        {
+            IUiStyledCheckBox check = inner.CreateStyledCheckBox(parent, options, id);
+            track(check);
+            return check;
+        }
+
         private sealed class TrackedUiShapeService(IUiShapeService innerShapes, Action<IDisposable> track) : IUiShapeService
         {
             public string GetOrCreateTexture(UiShape shape) => innerShapes.GetOrCreateTexture(shape);

@@ -353,7 +353,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 540u);
+    CHECK(host.symbol_count == 544u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -522,7 +522,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 540u);
+    CHECK(host.symbol_count == 544u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -573,7 +573,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 540u);
+    CHECK(host.symbol_count == 544u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -582,7 +582,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 540u);
+        CHECK(tbl != nullptr && cnt == 544u);
         for (uint32_t i = 0; i < cnt; ++i) {
             if (tbl[i].kind == NM_SYM_CODE) {
                 CHECK(tbl[i].status != NM_SYM_STATUS_UNVERIFIED && tbl[i].rva != 0ull);
@@ -5192,6 +5192,24 @@ int test_phase4_rich_ui_tooltips_and_stash_affinity() {
     CHECK(nm_ui_set_text_align(fake_parent, 9) == NM_ERR_INVALID_ARG);
     CHECK(nm_ui_set_text_align(fake_parent, NM_UI_TEXT_ALIGN_MIDDLE_RIGHT) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
 
+    // Runtime background/border sprites, auto-size, and TextBox placeholder exports: validation & synthetic guards
+    CHECK(nm_ui_set_background_texture(nullptr, "Art/x") == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_set_background_texture(fake_parent, nullptr) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_set_background_texture(fake_parent, "") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_ui_set_background_texture(fake_parent, "Art/2DArt/UIImages/Mods/bg") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    const char* fake_border_paths[1] = {"Art/2DArt/UIImages/Mods/border"};
+    CHECK(nm_ui_set_border_sprites(nullptr, fake_border_paths, 1) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_set_border_sprites(fake_parent, nullptr, 1) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_set_border_sprites(fake_parent, fake_border_paths, 3) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_set_border_sprites(fake_parent, fake_border_paths, 9) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_set_border_sprites(fake_parent, nullptr, 0) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_ui_set_border_sprites(fake_parent, fake_border_paths, 1) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_ui_set_auto_size(nullptr, 1, 1) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_set_auto_size(fake_parent, 1, 0) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_ui_textbox_set_empty_text(nullptr, "Search") == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_textbox_set_empty_text(fake_parent, nullptr) == NM_ERR_INVALID_ARG);
+    CHECK(nm_ui_textbox_set_empty_text(fake_parent, "Search") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+
     uint8_t fake_scroll[64] = {};
     void* scroll_content = nullptr;
     CHECK(nm_ui_scrollable_get_content(fake_scroll, &scroll_content) == NM_OK);
@@ -5678,7 +5696,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 540u);
+    CHECK(host.symbol_count == 544u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -5778,7 +5796,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 540u);
+    CHECK(host.symbol_count == 544u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);

@@ -38,7 +38,7 @@ public enum UiShapeKind
 /// </para>
 /// <para>
 /// All colors use the SDK's packed <c>0xRRGGBBAA</c> convention (red in bits 31..24, green in 23..16,
-/// blue in 15..8, alpha in 7..0), matching <see cref="ILabel.SetForegroundColorRgba"/> and
+/// blue in 15..8, alpha in 7..0), matching <see cref="IUiControl.SetForegroundColorRgba"/> and
 /// <see cref="TooltipLine.RgbaColor"/>. Pixels are stored as straight-alpha RGBA8 with top-left origin.
 /// </para>
 /// <para>
