@@ -354,7 +354,7 @@ public sealed class LocalExileGatewayHostOptions
     /// <summary>Whether to prefer <c>global::Client.OnRuleset</c> / <c>OnCommand</c> when available (default <c>true</c>).</summary>
     public bool UseCoreClientChannel { get; set; } = true;
 
-    /// <summary>Whether to remove closed player sessions on <c>PlayerLeaving</c> (default <c>true</c>).</summary>
+    /// <summary>Whether to remove player sessions on <c>PlayerLeaving</c> (disconnect or area transition; default <c>true</c>).</summary>
     public bool RemoveSessionOnDisconnect { get; set; } = true;
 
     /// <summary>Optional callback invoked when any <see cref="GatewayBridgeBus"/> participant throws.</summary>
@@ -881,6 +881,11 @@ public sealed class LocalExileGatewayHost : IDisposable
         TrackSubscription(_adapter.SubscribePlayerEntered(OwnerId, async player =>
         {
             GatewayPlayerContext ctx = TrackAndBuildContext(player);
+            if (_options.RemoveSessionOnDisconnect)
+            {
+                await PruneClosedPlayersAsync(excludeConnectionId: ctx.ConnectionId).ConfigureAwait(false);
+            }
+
             if (_options.OnPlayerEntered is not null)
             {
                 await _options.OnPlayerEntered(ctx).ConfigureAwait(false);
@@ -899,10 +904,19 @@ public sealed class LocalExileGatewayHost : IDisposable
             }
             finally
             {
-                if (_options.RemoveSessionOnDisconnect && _adapter.IsPlayerClosed(player))
+                if (_options.RemoveSessionOnDisconnect)
                 {
-                    _players.TryRemove(ctx.ConnectionId, out _);
-                    await Bridge.RemoveSessionAsync(ctx.ConnectionId).ConfigureAwait(false);
+                    // Gateway fires PlayerLeaving("left the area") before closing the old socket, and skips
+                    // firing it again on socket close when LeavingArea is set; evict unconditionally so area
+                    // transitions do not leave stale sessions behind in Bridge.Sessions. Skip Bridge eviction
+                    // only if a newer player instance has already replaced this ConnectionId.
+                    bool removedOrAbsent = _players.TryRemove(new KeyValuePair<string, object>(ctx.ConnectionId, player))
+                        || !_players.TryGetValue(ctx.ConnectionId, out object? current)
+                        || ReferenceEquals(current, player);
+                    if (removedOrAbsent)
+                    {
+                        await Bridge.RemoveSessionAsync(ctx.ConnectionId).ConfigureAwait(false);
+                    }
                 }
             }
         }));
@@ -949,6 +963,29 @@ public sealed class LocalExileGatewayHost : IDisposable
         GatewayPlayerContext ctx = BuildContext(player);
         _players[ctx.ConnectionId] = player;
         return ctx;
+    }
+
+    private async Task PruneClosedPlayersAsync(string excludeConnectionId)
+    {
+        foreach (KeyValuePair<string, object> entry in _players.ToArray())
+        {
+            if (string.Equals(entry.Key, excludeConnectionId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (_adapter.IsPlayerClosed(entry.Value) && _players.TryRemove(entry))
+                {
+                    await Bridge.RemoveSessionAsync(entry.Key).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                _options.Log?.Invoke($"[gateway-host] Failed to prune stale session '{entry.Key}': {ex.Message}");
+            }
+        }
     }
 
     private GatewayPlayerContext BuildContext(object player)

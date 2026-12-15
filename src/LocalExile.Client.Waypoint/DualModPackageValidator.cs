@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.AssetPipeline.Animation;
 using LocalExile.Client.AssetPipeline.Skills;
@@ -42,6 +43,13 @@ public sealed record PackageValidationOptions(
 
     /// <summary>Optional companion mod DAT patches available in dependency order during action-alias validation.</summary>
     internal IReadOnlyList<DatPatchDocument>? CompanionPatches { get; init; }
+
+    /// <summary>
+    /// Optional set of valid <c>Animation.dat</c> action keys (case-sensitive, e.g. loaded via
+    /// <see cref="AnimationDatReader.TryLoadValidActionKeys(string)"/>). When non-null, every <c>.act</c> file
+    /// in the mod payload has its action keys checked against this set (<c>ACT001</c>).
+    /// </summary>
+    public IReadOnlySet<string>? ValidAnimationKeys { get; init; }
 }
 
 /// <summary>
@@ -539,6 +547,14 @@ public static class DualModPackageValidator
             actualPayloadFiles.Keys.Select(k => k.ToLowerInvariant()),
             StringComparer.Ordinal);
 
+        IReadOnlySet<string>? ordinalAnimationKeys = options.ValidAnimationKeys switch
+        {
+            null => null,
+            HashSet<string> hs when ReferenceEquals(hs.Comparer, StringComparer.Ordinal) => hs,
+            FrozenSet<string> fs when ReferenceEquals(fs.Comparer, StringComparer.Ordinal) => fs,
+            var other => new HashSet<string>(other, StringComparer.Ordinal),
+        };
+
         foreach (var (virtualPath, fullPath) in actualPayloadFiles.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
             if (virtualPath.EndsWith(".sm", StringComparison.OrdinalIgnoreCase)
@@ -572,6 +588,12 @@ public static class DualModPackageValidator
             if (IsVfxFile(virtualPath))
             {
                 ValidateVfxPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, diagnostics);
+                continue;
+            }
+
+            if (virtualPath.EndsWith(".act", StringComparison.OrdinalIgnoreCase) && ordinalAnimationKeys is not null)
+            {
+                ValidateActPayloadFile(virtualPath, fullPath, ordinalAnimationKeys, diagnostics);
                 continue;
             }
 
@@ -1401,6 +1423,241 @@ public static class DualModPackageValidator
     public static List<CrossModConflict> DetectAnimationConflicts(IEnumerable<AnimationPatchInput> inputs) =>
         AnimationPatchMerger.Conflicts(inputs).Select(c => new CrossModConflict("CNF015", "Animation", c.Resource,
             c.First, c.Second, $"Duplicate animation '{c.Resource}' in '{c.First}' and '{c.Second}'.")).ToList();
+
+    private static readonly FrozenSet<string> ActNonActionKeywords = new[]
+    {
+        "then", "if", "else", "elif", "when", "while", "for"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Extracts <c>&lt;ActionKey&gt; = ...</c> assignments inside <c>{ ... }</c> blocks of a PoE <c>.act</c> file,
+    /// ignoring comments, string literals, directives without <c>=</c>, and top-level metadata outside braces.
+    /// </summary>
+    public static IReadOnlyList<(string Key, int LineNumber)> ExtractActActionKeys(string actText)
+    {
+        ArgumentNullException.ThrowIfNull(actText);
+        var keys = new List<(string Key, int LineNumber)>();
+        int braceDepth = 0;
+        int line = 1;
+        int i = 0;
+        int len = actText.Length;
+
+        string? stmtFirstIdent = null;
+        int stmtFirstLine = 0;
+        bool stmtHasNonIdentFirst = false;
+        bool stmtAssigned = false;
+
+        void ResetStatement()
+        {
+            stmtFirstIdent = null;
+            stmtFirstLine = 0;
+            stmtHasNonIdentFirst = false;
+            stmtAssigned = false;
+        }
+
+        while (i < len)
+        {
+            char c = actText[i];
+
+            if (c == '\r')
+            {
+                if (i + 1 < len && actText[i + 1] == '\n') i++;
+                if (stmtAssigned) ResetStatement();
+                line++;
+                i++;
+                continue;
+            }
+            if (c == '\n')
+            {
+                if (stmtAssigned) ResetStatement();
+                line++;
+                i++;
+                continue;
+            }
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+                continue;
+            }
+
+            // Line comment: // ...
+            if (c == '/' && i + 1 < len && actText[i + 1] == '/')
+            {
+                i += 2;
+                while (i < len && actText[i] != '\n' && actText[i] != '\r') i++;
+                continue;
+            }
+
+            // Block comment: /* ... */
+            if (c == '/' && i + 1 < len && actText[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < len && !(actText[i] == '*' && actText[i + 1] == '/'))
+                {
+                    if (actText[i] == '\r')
+                    {
+                        if (i + 1 < len && actText[i + 1] == '\n') i++;
+                        line++;
+                    }
+                    else if (actText[i] == '\n')
+                    {
+                        line++;
+                    }
+                    i++;
+                }
+                i = Math.Min(i + 2, len);
+                continue;
+            }
+
+            // Quoted string literal
+            if (c == '"')
+            {
+                if (braceDepth > 0 && !stmtAssigned) stmtHasNonIdentFirst = true;
+                i++;
+                while (i < len)
+                {
+                    char sc = actText[i];
+                    if (sc == '\\' && i + 1 < len)
+                    {
+                        i += 2;
+                        continue;
+                    }
+                    if (sc == '\r')
+                    {
+                        if (i + 1 < len && actText[i + 1] == '\n') i++;
+                        line++;
+                        i++;
+                        continue;
+                    }
+                    if (sc == '\n')
+                    {
+                        line++;
+                        i++;
+                        continue;
+                    }
+                    i++;
+                    if (sc == '"') break;
+                }
+                continue;
+            }
+
+            if (c == '{')
+            {
+                braceDepth++;
+                ResetStatement();
+                i++;
+                continue;
+            }
+
+            if (c == '}')
+            {
+                if (braceDepth > 0) braceDepth--;
+                ResetStatement();
+                i++;
+                continue;
+            }
+
+            if (c == ';')
+            {
+                ResetStatement();
+                i++;
+                continue;
+            }
+
+            if (c == '=')
+            {
+                bool isDoubleEquals = i + 1 < len && actText[i + 1] == '=';
+                if (isDoubleEquals)
+                {
+                    if (braceDepth > 0 && !stmtAssigned) stmtHasNonIdentFirst = true;
+                    i += 2;
+                    continue;
+                }
+
+                if (braceDepth > 0 && !stmtAssigned && !stmtHasNonIdentFirst && stmtFirstIdent is not null)
+                {
+                    if (!ActNonActionKeywords.Contains(stmtFirstIdent))
+                    {
+                        keys.Add((stmtFirstIdent, stmtFirstLine));
+                    }
+                    stmtAssigned = true;
+                }
+                i++;
+                continue;
+            }
+
+            if (char.IsLetter(c) || c == '_')
+            {
+                int start = i;
+                int identLine = line;
+                i++;
+                while (i < len && (char.IsLetterOrDigit(actText[i]) || actText[i] == '_')) i++;
+                if (braceDepth > 0 && !stmtAssigned)
+                {
+                    if (stmtFirstIdent is null && !stmtHasNonIdentFirst)
+                    {
+                        stmtFirstIdent = actText[start..i];
+                        stmtFirstLine = identLine;
+                    }
+                    else
+                    {
+                        // A second identifier before '=' means this is a directive (e.g. "timeline_variation Foo ..."),
+                        // not an action assignment "<Key> = ...".
+                        stmtHasNonIdentFirst = true;
+                    }
+                }
+                continue;
+            }
+
+            if (braceDepth > 0 && !stmtAssigned)
+            {
+                stmtHasNonIdentFirst = true;
+            }
+            i++;
+        }
+
+        return keys;
+    }
+
+    private static void ValidateActPayloadFile(
+        string virtualPath,
+        string fullPath,
+        IReadOnlySet<string> validAnimationKeys,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        string text;
+        try
+        {
+            text = ReadTextAutoEncoding(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "ACT001", $"Cannot read ACT file '{virtualPath}': {ex.Message}", virtualPath));
+            return;
+        }
+
+        foreach (var (key, lineNumber) in ExtractActActionKeys(text))
+        {
+            if (validAnimationKeys.Contains(key))
+            {
+                continue;
+            }
+
+            string? caseMatch = validAnimationKeys.FirstOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+            string hint = caseMatch is not null
+                ? $" Did you mean '{caseMatch}'?"
+                : string.Equals(key, "Walk", StringComparison.OrdinalIgnoreCase) && validAnimationKeys.Contains("Run")
+                    ? " Path of Exile uses 'Run' for movement animations."
+                    : string.Empty;
+
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "ACT001",
+                $"ACT file '{virtualPath}' line {lineNumber} uses unknown animation key '{key}' (not in Animation.dat).{hint}",
+                virtualPath,
+                lineNumber));
+        }
+    }
 
     public static string NormalizeVirtualPath(string path) =>
         path.Replace('\\', '/').Trim().TrimStart('/');

@@ -277,6 +277,7 @@ public static class NativeModsCliApp
 
         string? modDir = null;
         var againstDirs = new List<string>();
+        string? stockDir = null;
         string? schemaPath = null;
         string? sdkVersionArg = null;
         bool jsonOutput = false;
@@ -291,6 +292,10 @@ public static class NativeModsCliApp
                 {
                     againstDirs.Add(item);
                 }
+            }
+            else if (arg is "--stock" or "--client")
+            {
+                stockDir = RequireValue(args, ref i, arg);
             }
             else if (arg is "--schema")
             {
@@ -320,7 +325,7 @@ public static class NativeModsCliApp
 
         if (string.IsNullOrWhiteSpace(modDir))
         {
-            throw new CliUsageException("Usage: nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+            throw new CliUsageException("Usage: nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--stock <stockDir>] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         }
 
         SemVer currentSdk = SemVer.Parse(SdkVersion.Current);
@@ -374,13 +379,33 @@ public static class NativeModsCliApp
             companionPatchFiles.AddRange(ResolveValidationInputs(fullOther));
         }
 
-        // 1. Package & manifest & payload .ui validation via DualModPackageValidator.
+        // 1. Package & manifest & payload .ui/.act validation via DualModPackageValidator.
         bool standalone = File.Exists(fullModDir) && fullModDir.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase);
-        PackageValidationOptions? pkgOptions = !standalone && companionPatchFiles.Count > 0
-            ? new PackageValidationOptions { CompanionPatches = DatPatchValidator.LoadCompanionDocuments(companionPatchFiles) }
+        var preDiagnostics = new List<ValidationDiagnostic>();
+        HashSet<string>? validAnimationKeys = null;
+        if (!standalone && !string.IsNullOrWhiteSpace(stockDir))
+        {
+            string resolvedStock = ResolveStockRootDirectory(stockDir);
+            validAnimationKeys = AnimationDatReader.TryLoadValidActionKeys(resolvedStock);
+            if (validAnimationKeys is null)
+            {
+                preDiagnostics.Add(new ValidationDiagnostic(
+                    DiagnosticSeverity.Warning,
+                    "ACT002",
+                    $"Stock directory '{stockDir}' does not contain Data/Animation.datc64; skipping .act animation key cross-check."));
+            }
+        }
+
+        PackageValidationOptions? pkgOptions = !standalone && (companionPatchFiles.Count > 0 || validAnimationKeys is not null)
+            ? new PackageValidationOptions
+            {
+                CompanionPatches = companionPatchFiles.Count > 0 ? DatPatchValidator.LoadCompanionDocuments(companionPatchFiles) : null,
+                ValidAnimationKeys = validAnimationKeys,
+            }
             : null;
         ValidationReport pkgReport = standalone ? new([]) : DualModPackageValidator.ValidatePackageDirectory(fullModDir, currentSdk, pkgOptions);
-        var allDiagnostics = new List<ValidationDiagnostic>(pkgReport.Diagnostics);
+        var allDiagnostics = new List<ValidationDiagnostic>(preDiagnostics);
+        allDiagnostics.AddRange(pkgReport.Diagnostics);
         var allConflicts = new List<CrossModConflict>();
 
         // 2. Lint any stray .ui files outside payloadDir that DualModPackageValidator did not inspect.
@@ -1316,7 +1341,7 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods new overlay <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods validate-skills <patchOrModDir> [--stock <stockDir>] [--against <patchOrModDir>...]");
         writer.WriteLine("  nativemods inspect-skill-tables");
-        writer.WriteLine("  nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+        writer.WriteLine("  nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--stock <stockDir>] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
         writer.WriteLine("  nativemods build [modDir] [--configuration <Release|Debug>] [--output <dir>] [--skip-validate] [--json]");
         writer.WriteLine("  nativemods pack [modDir] [--out <dirOrZip>] [--compression <stored|deflate|brotli>] [--zip] [--no-bundle] [--json]");
@@ -1332,7 +1357,7 @@ public static class NativeModsCliApp
 
     private static void PrintValidateUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+        writer.WriteLine("Usage: nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--stock <stockDir>] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
     }
 
     private static void PrintMergeUsage(TextWriter writer)
