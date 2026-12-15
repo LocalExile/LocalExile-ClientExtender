@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Legacy static meshes:** `PoeFmtWriter.Read`, `Inspect` and `Validate` now read `.fmt` v6–v8 (geometry, shape materials and attachment points; one detail level), so `inspect-mesh`, `export-glb` and `roundtrip-check` handle them, and `inspect-mesh` and `nativemods inspect mesh` check such a mesh against its `.fmt.header`. `Inspect` now parses the whole file: it returns the real shapes and refuses a damaged file, where it used to summarise the first 39 bytes. Lights are not exported: `PoeFmtMesh.LightCount` reports how many the file had and `export-glb` says so. Conversion back writes v9. About one stock legacy file in eight holds only lights or attachment points and has no triangles; `export-glb` refuses those and `roundtrip-check` skips them.
+- **Offline node data:** The standalone DAT merger can append 10 more tables for passive skills, masteries, tattoos, timeless and cluster passives, map device recipes and act map pins. Waypoint rejects node table patches before installation. Graph layout and server gameplay still require separate changes.
+
+### Changed
+- **Waypoint packages:** A package that ships a raw `.datc64` for one of the 21 offline node tables (for example `Data/PassiveSkills.datc64`, also under `Data/<Language>/`) is now refused with `DAT033`; a copy that is already installed keeps loading. Payload files that resolve to the same path are refused with `PAY009`, and zips whose entry paths differ only by case are refused.
+- **Installed DAT patches:** An installed `.datpatch.json` that cannot be read is no longer skipped. Installing another mod reports `DAT034`, uninstalling another mod fails, and `RebuildMergedCache` throws `InvalidDataException`, until that mod is uninstalled or its patch is repaired.
+- **Standalone merge:** `nativemods merge` and `merge-dat-patches` refuse a patch file over 16 MiB or with invalid UTF-8, for every table. A stat description `outputPath` named `.offline-node-dat` is refused.
+
 ## [1.7.2] - 2026-12-14
 
 ### Fixed

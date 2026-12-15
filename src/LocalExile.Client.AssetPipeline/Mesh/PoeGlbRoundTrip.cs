@@ -78,10 +78,9 @@ public static class PoeGlbRoundTrip
             }
 
             byte[] data = File.ReadAllBytes(file);
-            int supportedVersion = isSmd ? 3 : PoeFmtWriter.FmtVersion;
-            if (data.Length == 0 || (data[0] != supportedVersion && !(isSmd && data[0] == 1)))
+            if (data.Length == 0 || !(isSmd ? data[0] is 1 or 3 : data[0] is >= 6 and <= PoeFmtWriter.FmtVersion))
             {
-                return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only {(isSmd ? "v1 and v3" : $"v{supportedVersion}")}).");
+                return new PoeGlbRoundTripReport(file, "SKIP", $"{(isSmd ? "SMD" : "FMT")} v{(data.Length > 0 ? data[0] : 0)} is not readable (only {(isSmd ? "v1 and v3" : "v6 to v9")}).");
             }
 
             string? ast = isSmd ? FindSiblingRigAst(file) : null;
@@ -99,6 +98,11 @@ public static class PoeGlbRoundTrip
             {
                 // e.g. light animation tracks: export-glb refuses them, so there is nothing to round-trip.
                 return new PoeGlbRoundTripReport(file, "SKIP", $"unsupported: {ex.Message}");
+            }
+
+            if (isFmt && data[0] < PoeFmtWriter.FmtVersion && source.Mesh.Indices.Count == 0)
+            {
+                return new PoeGlbRoundTripReport(file, "SKIP", "Legacy FMT has no triangles.");
             }
 
             return Check(file, source);
