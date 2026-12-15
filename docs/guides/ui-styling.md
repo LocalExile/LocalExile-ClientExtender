@@ -205,6 +205,58 @@ title.SetFont("Fonts[ \"TextBox\" ].Normal"); // named font-set form
 - **Errors:** `SetFont` returns `false` when the font id / font set is not present in the running client (for example a custom `uiFonts` id from a mod not yet installed through Waypoint or before restart); the control keeps its previous style. `SetFontSize` returns `false` if the native shim is older than the host. Both return `true` on managed-only controls (no native handle) after recording the properties in `GetProperty`.
 - **Native behavior:** the shim looks up the game's font face (`UI::FontManager` / `FontSet`), builds a native base style from it (optionally overriding the point size), and applies it with `Control::SetStyle`, which recomputes line height and the font atlas used by `Label` layout. Rich-text colors and wrappers (`SetForegroundColorRgba`, `foreground_colour`) continue to work on top of the bound face.
 
+### Rich Text: Multiple Colours & Styles in One Label
+
+A single native `Label` can render multiple colour/style spans in one line. Use `UiTextRun` and `UiRichText.Format`, or set raw PoE markup through `Text` / `setRuns`:
+
+```csharp
+ILabel line = context.Game.Ui.CreateLabel(parent, string.Empty, "item_summary");
+line.SetFont("Fonts.Normal", 22f);
+line.SetRuns(
+    new UiTextRun("Item Level: ", ColorRgba: 0xA8A69EFFu),
+    new UiTextRun("86", ColorRgba: 0xF0D08CFFu, Bold: true),
+    new UiTextRun("  ·  Quality: ", ColorRgba: 0xA8A69EFFu),
+    new UiTextRun("+0%", ColorRgba: 0x7FB2FFFFu));
+
+// Or write the native markup directly (same syntax stock .ui labels use):
+line.Text = "<rgb(240, 208, 140)>{Unique} <rgb(136, 136, 255)>{Death's Door}";
+line.RichText = UiRichText.Color("Gold", 0xF0D08CFFu);
+```
+
+- Supported run styling: `ColorRgba` (`<rgb(r, g, b)>{}`), `FontSize` (`<size:N>{}`), `Bold` (`<bold>{}`), `Italic` (`<italic>{}`), `BackgroundRgba` (`<bg:argb(a, r, g, b)>{}`), and `OutlineRgba` (`<outlinecolour:argb(a, r, g, b)>{}`). Markup nests like stock PoE labels (`<rgb(...)>{<bold>{text}}`).
+- Colours are the SDK's packed `0xRRGGBBAA` convention (same as `UiShape.PackRgba`). `UiRichText.Escape` / `Format` replace literal `{`/`}` inside run text with parentheses so text cannot break markup nesting.
+- Multiple colours are handled by the game's native rich-text renderer; one Label is enough for lines such as `/item <item> [count]`, tags (`Prefix`/`Suffix`), or `Item Level: 86 · Quality: +0%`. Use separate controls for independently clickable/hoverable segments.
+
+### Runtime Style Colours, Button State Art & Text Measurement
+
+- **Background / border colour:** `IUiControl.SetBackgroundColorRgba(uint)` and `SetBorderColorRgba(uint)` write the native Control style fields used by `.ui` `background_colour` and `pixel_border_colour` (same setters as the parser). They work on runtime and `.ui` Frames, Labels, Buttons, TextBoxes, CheckBoxes, etc. — useful for selected rows, active tabs, and toggles:
+
+```csharp
+row.SetBackgroundColorRgba(0xB42B23FFu); // selected row fill
+row.SetBorderColorRgba(0xE05A4AFFu);     // selected row border
+inactiveTab.SetBackgroundColorRgba(0x16141AFFu);
+```
+
+- **Button / ImageButton state art:** `IUiControl.SetButtonImage(UiButtonImageState.Normal | Hover | Pressed, texturePath)` assigns the same normal/hover/pressed image slots as `.ui` `normal_image`/`hover_image`/`pressed_image` at runtime (empty path clears the slot). It uses the game's image loader, so stock sprites and Route-A overlaid mod sprite paths work:
+
+```csharp
+IImageButton tab = context.Game.Ui.CreateImageButton(tabBar, "tab_item_creator");
+tab.SetButtonImage(UiButtonImageState.Normal, "Art/2DArt/UIImages/Mods/my-mod/TabIdle");
+tab.SetButtonImage(UiButtonImageState.Hover, "Art/2DArt/UIImages/Mods/my-mod/TabHover");
+tab.SetButtonImage(UiButtonImageState.Pressed, "Art/2DArt/UIImages/Mods/my-mod/TabActive");
+```
+
+  `IPicture.SetTexture` remains the way to swap arbitrary DDS textures on a `Picture` (`IUiService.Shapes` can generate textures for dynamic states). Runtime `Frame` background 9-slice/border **sprite** swap is not currently exposed; use a `Picture` background or a `Button`/`ImageButton` state art for runtime texture changes.
+- **Measuring native text:** `UiSize size = label.MeasureText(text)` measures UTF-8/UTF-16 text with the control's current native font style (face, point size, bold/italic, scale) and returns width/height in virtual UI units. Rich-text markup is interpreted. Use it to place a tag right after a prefix or right-align columns without guessing glyph widths:
+
+```csharp
+UiSize prefixSize = prefixLabel.MeasureText("+41–48% to Cold Resistance");
+tagLabel.MoveTo(prefixLabel.Rect.X + prefixSize.Width + 6f, prefixLabel.Rect.Y);
+```
+
+  Call `MeasureText` on the game thread (UI event, key handler, or frame callback); it allocates and releases a temporary label internally, so cache results if measuring many times per frame. It works on `Label` controls (or any control with a configured text style); non-native/older-shim controls return `(0, 0)`.
+- **Runtime text alignment:** `label.SetTextAlign(UiTextAlign.MiddleRight)` applies the same alignment field/setter as the `.ui` `text_align` property (`TopLeft`, `TopCentre`, `TopRight`, `MiddleLeft`, `MiddleCentre`, `MiddleRight`, `BottomLeft`, `BottomCentre`, `BottomRight`), so code-created rows, right-aligned table columns, and centred titles no longer need `.ui` label templates.
+
 ---
 
 ## 6. ARGB Colours

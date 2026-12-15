@@ -133,6 +133,9 @@ title.SetFontSize(30f); // resize later without changing the face
 
 See [Runtime Font Binding](ui-styling.md#runtime-font-binding-iuicontrolsetfont--setfontsize).
 
+- **Rich text, runtime colours, alignment & measurement:** one label can mix colours/styles with `UiTextRun` + `UiRichText.Format` (`SetRuns`), `SetBackgroundColorRgba`/`SetBorderColorRgba` restyle rows/tabs/switches at runtime, `SetButtonImage` swaps Button/ImageButton normal/hover/pressed textures, `SetTextAlign` aligns runtime Labels, and `MeasureText` returns native layout width/height for aligned tags and columns. See [UI Styling Guide](ui-styling.md).
+- **TextBox vtable compatibility:** live `ITextBox.Text` reads/writes and `TextChanged`/`Submitted` subscriptions accept both the stock TextBox vtable and the adjacent `.ui` TextBox-family vtable (`ui.vtable_textbox_alt`, 3.29.3d `+0x30321C0`) instead of rejecting `.ui`-loaded boxes.
+
 ---
 
 ## 2. Loading Windows, Typed Controls & Clipboard (`IUiService`)

@@ -1516,6 +1516,38 @@ NM_API nm_status_t NM_CALL nm_ui_set_font(
     return state().phase4.ui_set_font(control, font_id_utf8, font_size);
 }
 
+NM_API nm_status_t NM_CALL nm_ui_set_control_color(
+    void*    control,
+    int32_t  color_slot,
+    uint32_t rgba) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_set_control_color(control, color_slot, rgba);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_measure_text(
+    void*       control,
+    const char* text_utf8,
+    float*      out_width,
+    float*      out_height) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_measure_text(control, text_utf8, out_width, out_height);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_set_text_align(
+    void*   control,
+    int32_t align) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_set_text_align(control, align);
+}
+
+NM_API nm_status_t NM_CALL nm_ui_set_button_state_image(
+    void*       control,
+    int32_t     image_state,
+    const char* texture_path_utf8) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_set_button_state_image(control, image_state, texture_path_utf8);
+}
+
 NM_API nm_status_t NM_CALL nm_ui_picture_set_texture(void* picture_control, const char* texture_path_utf8) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_picture_set_texture(picture_control, texture_path_utf8);

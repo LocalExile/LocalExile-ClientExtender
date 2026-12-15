@@ -218,6 +218,14 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public string? FontId { get; set; }
         public uint FontSize { get; set; }
         public int SetFontCallCount { get; set; }
+        public uint? BackgroundColorRgba { get; set; }
+        public uint? BorderColorRgba { get; set; }
+        public LocalExile.Client.Sdk.Engine.UiTextAlign? TextAlign { get; set; }
+        public int SetTextAlignCallCount { get; set; }
+        public string? NormalImage { get; set; }
+        public string? HoverImage { get; set; }
+        public string? PressedImage { get; set; }
+        public int SetButtonImageCallCount { get; set; }
         public bool Destroyed { get; set; }
     }
 
@@ -1764,6 +1772,79 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
 
             ctrl.FontSize = fontSize;
             ctrl.SetFontCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBackgroundColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.BackgroundColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBorderColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.BorderColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiTextAlign(nint control, LocalExile.Client.Sdk.Engine.UiTextAlign align)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.TextAlign = align;
+            ctrl.SetTextAlignCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiButtonImage(nint control, LocalExile.Client.Sdk.Engine.UiButtonImageState state, string texturePath)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            string normalized = (texturePath ?? string.Empty).Trim();
+            string? stored = normalized.Length == 0 ? null : normalized;
+            switch (state)
+            {
+                case LocalExile.Client.Sdk.Engine.UiButtonImageState.Normal: ctrl.NormalImage = stored; break;
+                case LocalExile.Client.Sdk.Engine.UiButtonImageState.Hover: ctrl.HoverImage = stored; break;
+                case LocalExile.Client.Sdk.Engine.UiButtonImageState.Pressed: ctrl.PressedImage = stored; break;
+                default: return false;
+            }
+            ctrl.SetButtonImageCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TryMeasureNativeUiText(nint control, string text, out float width, out float height)
+    {
+        width = 0f;
+        height = 0f;
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            width = (text ?? string.Empty).Length * 8f;
+            height = ctrl.FontSize > 0u ? ctrl.FontSize : 20f;
             return true;
         }
     }

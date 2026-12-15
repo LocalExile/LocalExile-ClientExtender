@@ -282,6 +282,46 @@ nm_status_t verify_control_vtable_guarded(void* control, uint64_t expected_vt) {
     return (rc == 0) ? NM_OK : NM_ERR_GAME_EXCEPTION;
 }
 
+bool is_textbox_control_vtable(nm_build_id_t build_id, uint64_t image_base, uint64_t actual_vt) {
+    if (!actual_vt) return false;
+    const uint64_t expected = resolve_vtable_addr(build_id, image_base, "ui.vtable_textbox");
+    const uint64_t alt = resolve_vtable_addr(build_id, image_base, "ui.vtable_textbox_alt");
+    if ((expected && actual_vt == expected) || (alt && actual_vt == alt)) return true;
+    const auto* vt_bytes = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(actual_vt));
+    if (ptr_readable_cached(vt_bytes, 7 * sizeof(void*))) {
+        const EmbeddedSymbol* as_text = find_symbol(build_id, "ui.textbox_as_text_input");
+        if (as_text && as_text->rva != 0) {
+            uint64_t fn = 0;
+            std::memcpy(&fn, vt_bytes + 6 * sizeof(void*), sizeof(fn));
+            if (fn == image_base + as_text->rva) return true;
+        }
+    }
+    return false;
+}
+
+bool is_textbox_control(nm_build_id_t build_id, uint64_t image_base, void* control) {
+    if (!control || !ptr_readable_cached(control, sizeof(void*))) return false;
+    uint64_t actual = 0;
+    std::memcpy(&actual, control, sizeof(actual));
+    return is_textbox_control_vtable(build_id, image_base, actual);
+}
+
+// A hookable TextBox vtable must have the stock TextBox slot layout (slot 17 SetWidth, slot 18 SetHeight) so we
+// never install a detour into an unrelated table when an alternate/derived vtable shares only the get/set layout.
+bool is_hookable_textbox_vtable(nm_build_id_t build_id, uint64_t image_base, uint64_t vt_addr) {
+    if (!vt_addr || !image_base) return false;
+    const EmbeddedSymbol* sw = find_symbol(build_id, "ui.control_set_width");
+    const EmbeddedSymbol* sh = find_symbol(build_id, "ui.control_set_height");
+    if (!sw || !sh || sw->rva == 0 || sh->rva == 0) return false;
+    const auto* vt_bytes = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(vt_addr));
+    if (!ptr_readable_cached(vt_bytes, 130 * sizeof(void*))) return false;
+    uint64_t slot17 = 0;
+    uint64_t slot18 = 0;
+    std::memcpy(&slot17, vt_bytes + 17 * sizeof(void*), sizeof(slot17));
+    std::memcpy(&slot18, vt_bytes + 18 * sizeof(void*), sizeof(slot18));
+    return slot17 == image_base + sw->rva && slot18 == image_base + sh->rva;
+}
+
 std::string wview_to_utf8(const wchar_t* ptr, size_t len) {
     if (!ptr || len == 0 || len > 4096) return {};
     const int needed = WideCharToMultiByte(CP_UTF8, 0, ptr, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
@@ -835,7 +875,9 @@ std::unordered_map<void*, UiClickHandlerRecord*>                g_ui_checkbox_sl
 std::unordered_map<void*, UiClickHandlerRecord*>                g_ui_tb_changed_slots;
 std::unordered_map<void*, UiClickHandlerRecord*>                g_ui_tb_submitted_slots;
 nm_hook_handle_t                                                g_tb_changed_vt_hook = NM_HOOK_INVALID;
+nm_hook_handle_t                                                g_tb_changed_vt_hook_alt = NM_HOOK_INVALID;
 nm_hook_handle_t                                                g_tb_submitted_vt_hook = NM_HOOK_INVALID;
+nm_hook_handle_t                                                g_tb_submitted_vt_hook_alt = NM_HOOK_INVALID;
 std::mutex                                                      g_ui_windows_mutex;
 void*                                                           g_ui_windows_root = nullptr;
 struct UiLoadedWindow {
@@ -1644,9 +1686,17 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
             (void)hooks->remove(g_tb_changed_vt_hook);
             g_tb_changed_vt_hook = NM_HOOK_INVALID;
         }
+        if (g_tb_changed_vt_hook_alt != NM_HOOK_INVALID) {
+            (void)hooks->remove(g_tb_changed_vt_hook_alt);
+            g_tb_changed_vt_hook_alt = NM_HOOK_INVALID;
+        }
         if (g_tb_submitted_vt_hook != NM_HOOK_INVALID) {
             (void)hooks->remove(g_tb_submitted_vt_hook);
             g_tb_submitted_vt_hook = NM_HOOK_INVALID;
+        }
+        if (g_tb_submitted_vt_hook_alt != NM_HOOK_INVALID) {
+            (void)hooks->remove(g_tb_submitted_vt_hook_alt);
+            g_tb_submitted_vt_hook_alt = NM_HOOK_INVALID;
         }
 #endif
     }
@@ -3041,22 +3091,19 @@ nm_status_t LiveEngineHooks::ui_textbox_get_text(void* textbox_control, char* ou
 #if defined(_WIN32)
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 
-    const uint64_t expected_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox");
     const size_t content_off = resolve_offset_or(build_id_, "ui.textbox.content", 0x338u);
     struct GetTextCtx {
         void*       ctrl;
-        uint64_t    expected_vt;
+        nm_build_id_t bid;
+        uint64_t    base;
         size_t      content_off;
         std::string text;
-    } ctx{textbox_control, expected_vt, content_off, {}};
+    } ctx{textbox_control, build_id_, image_base_, content_off, {}};
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<GetTextCtx*>(raw);
         if (!ptr_readable_cached(c->ctrl, sizeof(void*))) return -1;
-        if (c->expected_vt != 0) {
-            const uint64_t actual_vt = reinterpret_cast<uint64_t>(*reinterpret_cast<void* const*>(c->ctrl));
-            if (actual_vt != c->expected_vt) return -10;
-        }
+        if (!is_textbox_control(c->bid, c->base, c->ctrl)) return -10;
         if (!ptr_readable_cached(static_cast<const uint8_t*>(c->ctrl) + c->content_off, sizeof(MsvcWString))) return -1;
         c->text = read_msvc_wstring_utf8(static_cast<const uint8_t*>(c->ctrl) + c->content_off);
         return 0;
@@ -3088,23 +3135,20 @@ nm_status_t LiveEngineHooks::ui_textbox_set_text(void* textbox_control, const ch
     const EmbeddedSymbol* sym_assign = find_symbol(build_id_, "runtime.wstring_assign");
     if (!sym_assign || sym_assign->rva == 0) return NM_ERR_SYMBOL_NOT_FOUND;
 
-    const uint64_t expected_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox");
     const size_t ti_off = resolve_offset_or(build_id_, "ui.textbox.text_interface", 0x298u);
     struct SetTextCtx {
         void*        ctrl;
-        uint64_t     expected_vt;
+        nm_build_id_t bid;
+        uint64_t     base;
         size_t       ti_off;
         uint64_t     assign_addr;
         std::wstring wide;
-    } ctx{textbox_control, expected_vt, ti_off, image_base_ + sym_assign->rva, utf8_to_wide_hooks(text_utf8)};
+    } ctx{textbox_control, build_id_, image_base_, ti_off, image_base_ + sym_assign->rva, utf8_to_wide_hooks(text_utf8)};
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<SetTextCtx*>(raw);
         if (!ptr_readable_cached(c->ctrl, sizeof(void*))) return -1;
-        if (c->expected_vt != 0) {
-            const uint64_t actual_vt = reinterpret_cast<uint64_t>(*reinterpret_cast<void* const*>(c->ctrl));
-            if (actual_vt != c->expected_vt) return -10;
-        }
+        if (!is_textbox_control(c->bid, c->base, c->ctrl)) return -10;
         void* sub = static_cast<uint8_t*>(c->ctrl) + c->ti_off;
         if (!ptr_readable_cached(sub, sizeof(void*))) return -1;
         void** vtbl = *reinterpret_cast<void***>(sub);
@@ -3146,20 +3190,31 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0 || !hooks_) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     const EmbeddedSymbol* sym_vt = find_symbol(build_id_, "ui.vtable_textbox");
     if (!sym_vt || sym_vt->rva == 0) return NM_ERR_SYMBOL_NOT_FOUND;
-    const nm_status_t vtst = verify_control_vtable_guarded(textbox_control, image_base_ + sym_vt->rva);
-    if (vtst != NM_OK) return vtst;
+    if (!is_textbox_control(build_id_, image_base_, textbox_control)) return NM_ERR_INVALID_ARG;
 
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         if (g_tb_changed_vt_hook == NM_HOOK_INVALID) {
             // The detour reads g_orig_tb_text_changed; the engine stores the original there before the hook goes live.
+            const uint64_t main_vt = image_base_ + sym_vt->rva;
             const nm_status_t hst = hooks_->install_vtable(
-                reinterpret_cast<void*>(static_cast<uintptr_t>(image_base_ + sym_vt->rva)),
+                reinterpret_cast<void*>(static_cast<uintptr_t>(main_vt)),
                 129u,
                 reinterpret_cast<void*>(&detour_tb_text_changed),
                 g_orig_tb_text_changed.slot(),
                 &g_tb_changed_vt_hook);
             if (hst != NM_OK) return hst;
+            const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
+            if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
+                nm_hook_handle_t alt_hook = NM_HOOK_INVALID;
+                const nm_status_t ahst = hooks_->install_vtable(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(alt_vt)),
+                    129u,
+                    reinterpret_cast<void*>(&detour_tb_text_changed),
+                    g_orig_tb_text_changed.slot(),
+                    &alt_hook);
+                if (ahst == NM_OK) g_tb_changed_vt_hook_alt = alt_hook;
+            }
         }
 
         auto it = g_ui_tb_changed_slots.find(textbox_control);
@@ -3196,20 +3251,31 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0 || !hooks_) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     const EmbeddedSymbol* sym_vt = find_symbol(build_id_, "ui.vtable_textbox");
     if (!sym_vt || sym_vt->rva == 0) return NM_ERR_SYMBOL_NOT_FOUND;
-    const nm_status_t vtst = verify_control_vtable_guarded(textbox_control, image_base_ + sym_vt->rva);
-    if (vtst != NM_OK) return vtst;
+    if (!is_textbox_control(build_id_, image_base_, textbox_control)) return NM_ERR_INVALID_ARG;
 
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
         if (g_tb_submitted_vt_hook == NM_HOOK_INVALID) {
             // The detour reads g_orig_tb_key_down; the engine stores the original there before the hook goes live.
+            const uint64_t main_vt = image_base_ + sym_vt->rva;
             const nm_status_t hst = hooks_->install_vtable(
-                reinterpret_cast<void*>(static_cast<uintptr_t>(image_base_ + sym_vt->rva)),
+                reinterpret_cast<void*>(static_cast<uintptr_t>(main_vt)),
                 72u,
                 reinterpret_cast<void*>(&detour_tb_key_down),
                 g_orig_tb_key_down.slot(),
                 &g_tb_submitted_vt_hook);
             if (hst != NM_OK) return hst;
+            const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
+            if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
+                nm_hook_handle_t alt_hook = NM_HOOK_INVALID;
+                const nm_status_t ahst = hooks_->install_vtable(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(alt_vt)),
+                    72u,
+                    reinterpret_cast<void*>(&detour_tb_key_down),
+                    g_orig_tb_key_down.slot(),
+                    &alt_hook);
+                if (ahst == NM_OK) g_tb_submitted_vt_hook_alt = alt_hook;
+            }
         }
 
         auto it = g_ui_tb_submitted_slots.find(textbox_control);

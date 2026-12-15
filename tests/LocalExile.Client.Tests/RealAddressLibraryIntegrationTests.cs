@@ -80,7 +80,7 @@ public sealed class RealAddressLibraryIntegrationTests
             Assert.True(lib.MatchesExecutableSha256(expectedSha));
             Assert.False(lib.MatchesExecutableSha256(otherSha));
 
-            Assert.Equal(536, lib.Entries.Count);
+            Assert.Equal(540, lib.Entries.Count);
             AddressEntry[] unverified = lib.Entries.Where(static e => !e.IsVerified).ToArray();
             Assert.Equal(12, unverified.Length);
             Assert.All(unverified, static e =>
@@ -95,7 +95,7 @@ public sealed class RealAddressLibraryIntegrationTests
                 Assert.True(lib.TryResolveRva(entry.Name, out ulong rva));
                 Assert.True(rva > 0);
             }
-            Assert.Equal(524, lib.Entries.Count(static e => e.IsVerified));
+            Assert.Equal(528, lib.Entries.Count(static e => e.IsVerified));
         }
 
         Assert.True(lib327984.TryResolveRva("rulesets.creator_table", out ulong rt79));
@@ -230,8 +230,8 @@ public sealed class RealAddressLibraryIntegrationTests
             }
             else
             {
-                // 3.29.3c verifies 524/536 symbols (all code + ported tables); 12 new 1.6.0 P2 vtables remain intentionally unverified (null RVA).
-                Assert.Equal(524, loaded.Entries.Count(static e => e.IsVerified));
+                // 3.29.3c verifies 528/540 symbols (all code + ported tables); 12 new 1.6.0 P2 vtables remain intentionally unverified (null RVA).
+                Assert.Equal(528, loaded.Entries.Count(static e => e.IsVerified));
                 Assert.All(loaded.Entries.Where(static e => !e.IsVerified), static e =>
                 {
                     Assert.Equal("unverified_3_29_3c", e.Status);

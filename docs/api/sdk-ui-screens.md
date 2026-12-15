@@ -3,7 +3,7 @@
 
 # Client SDK — UI, Stock Screens & Toasts
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `49`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `54`
 >
 > Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`).
 
@@ -41,11 +41,16 @@
 | [`ToastMessage`](#toastmessage) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an active or queued HUD toast notification. |
 | [`IToastService`](#itoastservice) | `interface` | `LocalExile.Client.Sdk.Engine` | NativeMods-owned HUD toast notification overlay anchored to `HudTopRight`. Supports queued stacking toasts, severity styling, frame-tick auto-dismissal, and clean teardown on unload/disconnect. |
 | [`IUiDrawContext`](#iuidrawcontext) | `interface` | `LocalExile.Client.Sdk.Engine` | Immediate-mode vector draw surface passed to an `ICustomUiDrawable` custom control's `OnDraw` callback while its native `.ui` control is visible. |
+| [`UiTextRun`](#uitextrun) | `record struct` | `LocalExile.Client.Sdk.Engine` | One inline run of native Path of Exile rich-text markup, produced by `Format` and applied through `Text` (or `SetRichText`). |
+| [`UiRichText`](#uirichtext) | `class` | `LocalExile.Client.Sdk.Engine` | Builds Path of Exile's native rich-text label markup for multi-colour/multi-style lines. One native `Label` can contain several colour spans, sizes, bold/italic runs, backgrounds, and outlines; spacing and layout are computed by the game's own text renderer. |
 | [`UiShapeKind`](#uishapekind) | `enum` | `LocalExile.Client.Sdk.Engine` | Geometry rendered by `IUiShapeService` into a native `Picture` texture. |
 | [`UiShape`](#uishape) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable description of a generated RGBA8 texture shape for native Path of Exile `Picture` controls. |
 | [`IUiShapeService`](#iuishapeservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Rasterizes `UiShape` descriptions into generated DDS textures registered in the virtual file overlay and applies them to native `IPicture` controls. |
 | [`NullUiShapeService`](#nulluishapeservice) | `class` | `LocalExile.Client.Sdk.Engine` | Default no-op `IUiShapeService` returned by `Shapes` when a custom `IUiService` implementation does not provide shape rendering. |
 | [`UiRect`](#uirect) | `record struct` | `LocalExile.Client.Sdk.Engine` | Screen-space rectangle describing a UI control's position and dimensions in 3.29 UI coordinates. |
+| [`UiSize`](#uisize) | `record struct` | `LocalExile.Client.Sdk.Engine` | Width and height in 1600-high virtual UI units, for example a measured native text size. |
+| [`UiTextAlign`](#uitextalign) | `enum` | `LocalExile.Client.Sdk.Engine` | Native label text alignment values matching the `.ui` `text_align` property. |
+| [`UiButtonImageState`](#uibuttonimagestate) | `enum` | `LocalExile.Client.Sdk.Engine` | Button state art slot used by `SetButtonImage`. |
 | [`IClipboardService`](#iclipboardservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Provides UTF-8/UTF-16 clipboard access through the Win32 clipboard (or simulated host buffer). |
 | [`IUiControl`](#iuicontrol) | `interface` | `LocalExile.Client.Sdk.Engine` | Base abstraction for a node in the client's native `.ui` control tree. |
 | [`IClickableControl`](#iclickablecontrol) | `interface` | `LocalExile.Client.Sdk.Engine` | Contract for native UI controls that raise a click event (`Button` and button-like stock controls such as `BasicButton`, `GreenButton`, `ImageButton`, and `IconLabelButton`). |
@@ -856,6 +861,50 @@ public interface IUiDrawContext
 
 ---
 
+### `UiTextRun`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiRichText.cs`
+
+One inline run of native Path of Exile rich-text markup, produced by `Format` and applied through `Text` (or `SetRichText`).
+
+```csharp
+public readonly record struct UiTextRun(string Text, uint? ColorRgba = null, float? FontSize = null, bool Bold = false, bool Italic = false, uint? BackgroundRgba = null, uint? OutlineRgba = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Text` | Run text content. |
+| `uint? ColorRgba = null` | Optional foreground color in the SDK's `0xRRGGBBAA` convention. |
+| `float? FontSize = null` | Optional native point size in virtual units (1..512). |
+| `bool Bold = false` | Whether the run is bold. |
+| `bool Italic = false` | Whether the run is italic. |
+| `uint? BackgroundRgba = null` | Optional background color in `0xRRGGBBAA`. |
+| `uint? OutlineRgba = null` | Optional outline color in `0xRRGGBBAA`. |
+
+---
+
+### `UiRichText`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiRichText.cs`
+
+Builds Path of Exile's native rich-text label markup for multi-colour/multi-style lines. One native `Label` can contain several colour spans, sizes, bold/italic runs, backgrounds, and outlines; spacing and layout are computed by the game's own text renderer.
+
+```csharp
+public static class UiRichText
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string Escape(string text)` | Escapes literal text for use inside a label markup span (replaces grouping braces with parentheses). Returns: Text safe to embed inside a markup span. |
+| `public static string Color(string text, uint rgbaColor)` | Wraps `text` in a native foreground colour span. Returns: Rich-text markup string. |
+| `public static string Format(IEnumerable<UiTextRun> runs)` | Formats a sequence of styled runs into one native rich-text markup string. Returns: Markup suitable for `Text`. |
+
+---
+
 ### `UiShapeKind`
 
 **Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
@@ -986,6 +1035,71 @@ public readonly record struct UiRect(float X, float Y, float Width, float Height
 
 ---
 
+### `UiSize`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Width and height in 1600-high virtual UI units, for example a measured native text size.
+
+```csharp
+public readonly record struct UiSize(float Width, float Height)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float Width` | Measured width. |
+| `float Height` | Measured height. |
+
+---
+
+### `UiTextAlign`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Native label text alignment values matching the `.ui` `text_align` property.
+
+```csharp
+public enum UiTextAlign
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `TopLeft = 0` | Top-left aligned text. |
+| `TopCentre = 1` | Top-centre aligned text. |
+| `TopRight = 2` | Top-right aligned text. |
+| `MiddleLeft = 3` | Middle-left aligned text (default for most PoE labels). |
+| `MiddleCentre = 4` | Middle-centre aligned text. |
+| `MiddleRight = 5` | Middle-right aligned text. |
+| `BottomLeft = 6` | Bottom-left aligned text. |
+| `BottomCentre = 7` | Bottom-centre aligned text. |
+| `BottomRight = 8` | Bottom-right aligned text. |
+
+---
+
+### `UiButtonImageState`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Button state art slot used by `SetButtonImage`.
+
+```csharp
+public enum UiButtonImageState
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Normal = 0` | Normal (idle) state image; equivalent to the `.ui` `normal_image` property. |
+| `Hover = 1` | Hovered state image; equivalent to `.ui` `hover_image`. |
+| `Pressed = 2` | Pressed state image; equivalent to `.ui` `pressed_image`. |
+
+---
+
 ### `IClipboardService`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
@@ -1045,6 +1159,12 @@ public interface IUiControl
 | `void SetHeight(float height)` | Updates the control's height (native `Control::SetHeight` vtable slot 18). |
 | `bool SetFont(string fontId, float fontSize = 0f)` | Binds a native UI font face to this control's base text style. `fontId` accepts `Fonts.<id>`, `Fonts["Set"].<id>`, or a bare font id declared in the client's `Metadata/UI/UISettings.xml` (including custom `nativeClient.uiFonts` entries). Returns: `true` when the native style was applied (or recorded on a managed-only control); `false` when the font id is unavailable or the native call failed. |
 | `bool SetFontSize(float fontSize)` | Changes the point size of this control's current native font style without changing its font face. Returns: `true` when the native style was updated (or recorded on a managed-only control). |
+| `bool SetBackgroundColorRgba(uint rgba)` | Changes the control's native background colour at runtime (the same style field as `.ui` `background_colour`), useful for selected rows, active tabs, and toggles. Returns: `true` when applied (or recorded on a managed-only control); `false` when the native shim is older than the host or the control cannot be styled. |
+| `bool SetBorderColorRgba(uint rgba)` | Changes the control's native pixel border colour at runtime (the same style field as `.ui` `pixel_border_colour`). Returns: `true` when applied (or recorded on a managed-only control); `false` when the native shim is older than the host or the control cannot be styled. |
+| `bool SetButtonImage(UiButtonImageState state, string texturePath)` | Replaces one native image state (normal/hover/pressed) of a live `Button` or `ImageButton` with the given virtual image path, using the same loader as the `.ui` state-image properties. An empty path clears that state image. Returns: `true` when applied (or recorded on a managed-only control); `false` when the control has no button image interface or the native shim is older than the host. |
+| `UiSize MeasureText(string text)` | Measures `text` using this control's current native text style (font face, point size, bold/italic, scale) and returns the layout size in 1600-high virtual UI units. Supports PoE rich-text markup. Returns: Measured size, or `(0, 0)` when measurement is unavailable (managed-only control or older native shim). |
+| `bool SetTextAlign(UiTextAlign align)` | Sets native label text alignment at runtime (same field/setter as the `.ui` `text_align` property). Applies to `Label` controls; returns `false` for other control types or an older native shim. |
+| `void SetRichText(params UiTextRun[] runs)` | Sets `Text` to formatted native rich-text markup built from `runs`. |
 | `void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset)` | Updates horizontal and vertical layout anchors and offsets (`Control+0x158..+0x164`). |
 | `void SetAutoWidth(bool enabled)` | Enables or disables automatic width sizing on layout controls and checkboxes. |
 | `void UpdateLayout()` | Triggers a native layout recalculation (`Layout::Update`) for this control's layout container. |
@@ -1136,12 +1256,14 @@ public interface ILabel: IUiControl
 | Property | Summary |
 |---|---|
 | `string? ForegroundColor { get; set; }` | Gets or sets the label's foreground color expression (for example `Colours.White` or `rgb(164, 221, 124)`). |
+| `string RichText { get; set; }` | Gets or sets the label text as raw native rich-text markup. `Text` already accepts markup; this alias documents intent when storing multi-colour strings. |
 
 **Methods:**
 
 | Method | Summary |
 |---|---|
 | `void SetForegroundColorRgba(uint rgba)` | Sets the label's foreground text color using a packed `0xRRGGBBAA` value (SDK 1.6.0+). |
+| `void SetRuns(params UiTextRun[] runs)` | Sets the label to multiple inline colored/styled runs in one line (native rich-text markup). |
 
 ---
 

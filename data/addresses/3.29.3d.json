@@ -5360,6 +5360,58 @@
       "source": "LECE native UI font binding (3.29.3d Game.exe)"
     },
     {
+      "name": "ui.vtable_textbox_alt",
+      "category": "ui",
+      "kind": "vtable",
+      "rva": "0x30321c0",
+      "va": "0x1430321c0",
+      "expectedBytes": null,
+      "status": "static_verified",
+      "callingConvention": "none",
+      "signature": "vtable UI::Controls::TextBox (alternate/derived)",
+      "notes": "Second TextBox-family vtable at +0x20 from ui.vtable_textbox (reported for .ui-loaded TextBoxes); accepted as TextBox by native text get/set/classify and event hooks.",
+      "source": "Author report (All The Commands, 3.29.3d); Game.exe 3.29.3d"
+    },
+    {
+      "name": "ui.button_style_set_image",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x18c12f0",
+      "va": "0x1418c12f0",
+      "expectedBytes": "488bc448895808488968104889702057",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void Button::SetStateImage(void* styleIface, uint8_t state, const WStringView* path)",
+      "notes": "Button/ImageButton style interface slot +0x8: resolves the image path and assigns normal(0)/hover(1)/pressed(2) texture state.",
+      "source": "LECE runtime UI styling additions (3.29.3d Game.exe)"
+    },
+    {
+      "name": "ui.label_update_layout",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x18c3ba0",
+      "va": "0x1418c3ba0",
+      "expectedBytes": "48895c24104889742418574883ec5048",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void Label::UpdateLayout(void* label)",
+      "notes": "Label vtable slot +0x3b0: syncs style, rebuilds rich-text layout metrics at label+0x670/+0x674, and updates layout state.",
+      "source": "LECE runtime UI text measurement (3.29.3d Game.exe)"
+    },
+    {
+      "name": "ui.label_set_text_align",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x18c3600",
+      "va": "0x1418c3600",
+      "expectedBytes": "3891e703000074128891e70300004881",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void Label::SetTextAlign(void* textIface, uint8_t align)",
+      "notes": "Label text-interface slot +0x18: stores text_align enum at Label+0x67f and re-lays text (0=TopLeft,1=TopCentre,2=TopRight,3=MiddleLeft,4=MiddleCentre,5=MiddleRight,6=BottomLeft,7=BottomCentre,8=BottomRight).",
+      "source": "LECE runtime UI alignment (3.29.3d Game.exe)"
+    },
+    {
       "name": "ui.picture_load_source_image",
       "category": "ui",
       "kind": "code",

@@ -1022,6 +1022,130 @@ void init_dynamic_label_font_unguarded(nm_build_id_t bid, uint64_t base, void* c
     (void)apply_font_style_unguarded(bid, base, ctrl, default_normal, 0u);
 }
 
+// --- Runtime styling helpers (colors, button state images, native text measurement) ---
+bool set_style_color_unguarded(nm_build_id_t bid, uint64_t base, void* control,
+                               int32_t color_slot, uint32_t rgba_0xrrggbbaa) {
+    if (!control || !ptr_readable_p4(control, 0x10u)) return false;
+    size_t vtable_slot = 0;
+    switch (color_slot) {
+        case NM_UI_COLOR_BACKGROUND: vtable_slot = 0x08u; break;
+        case NM_UI_COLOR_BORDER:     vtable_slot = 0x20u; break;
+        case NM_UI_COLOR_FOREGROUND: vtable_slot = 0x18u; break;
+        case NM_UI_COLOR_OUTLINE:    vtable_slot = 0x48u; break;
+        case NM_UI_COLOR_GLOW:       vtable_slot = 0x38u; break;
+        default: return false;
+    }
+    (void)bid;
+    (void)base;
+    void* ctrl_vt = nullptr;
+    if (!read_mem_p4(control, 0, ctrl_vt) || !ctrl_vt || !ptr_readable_p4(ctrl_vt, 0x18u)) return false;
+    uint64_t get_style_addr = 0;
+    std::memcpy(&get_style_addr, static_cast<uint8_t*>(ctrl_vt) + 0x10u, sizeof(get_style_addr));
+    if (!get_style_addr) return false;
+    using GetStyleFn = void*(NM_CALL*)(void*);
+    void* style = reinterpret_cast<GetStyleFn>(static_cast<uintptr_t>(get_style_addr))(control);
+    if (!style || !ptr_readable_p4(style, 0x10u)) return false;
+    void* style_vt = nullptr;
+    if (!read_mem_p4(style, 0, style_vt) || !style_vt || !ptr_readable_p4(style_vt, vtable_slot + sizeof(void*))) {
+        return false;
+    }
+    uint64_t setter_addr = 0;
+    std::memcpy(&setter_addr, static_cast<uint8_t*>(style_vt) + vtable_slot, sizeof(setter_addr));
+    if (!setter_addr) return false;
+    // Engine .ui colors are packed 0xAARRGGBB; the SDK uses 0xRRGGBBAA.
+    const uint32_t native_color = (rgba_0xrrggbbaa << 24) | (rgba_0xrrggbbaa >> 8);
+    using SetColorFn = void(NM_CALL*)(void*, uint32_t);
+    reinterpret_cast<SetColorFn>(static_cast<uintptr_t>(setter_addr))(style, native_color);
+    return true;
+}
+
+bool set_button_state_image_unguarded(nm_build_id_t bid, uint64_t base, void* control,
+                                      int32_t state, const std::wstring& path_w) {
+    if (!control || state < 0 || state > 2) return false;
+    void* ctrl_vt = nullptr;
+    if (!read_mem_p4(control, 0, ctrl_vt) || !ctrl_vt || !ptr_readable_p4(ctrl_vt, 0x10u)) return false;
+    uint64_t get_iface_addr = 0;
+    std::memcpy(&get_iface_addr, ctrl_vt, sizeof(get_iface_addr));
+    if (!get_iface_addr) return false;
+    using GetIfaceFn = void*(NM_CALL*)(void*);
+    void* iface = reinterpret_cast<GetIfaceFn>(static_cast<uintptr_t>(get_iface_addr))(control);
+    if (!iface || !ptr_readable_p4(iface, 0x10u)) return false;
+    void* iface_vt = nullptr;
+    if (!read_mem_p4(iface, 0, iface_vt) || !iface_vt || !ptr_readable_p4(iface_vt, 0x10u)) return false;
+    uint64_t set_image_addr = 0;
+    std::memcpy(&set_image_addr, static_cast<uint8_t*>(iface_vt) + 0x08u, sizeof(set_image_addr));
+    const uint64_t expected_addr = sym_addr_p4(bid, base, "ui.button_style_set_image");
+    if (expected_addr == 0 || set_image_addr != expected_addr) return false;
+    FontWStringView view{path_w.c_str(), path_w.size()};
+    using SetImageFn = void(NM_CALL*)(void*, uint8_t, const FontWStringView*);
+    reinterpret_cast<SetImageFn>(static_cast<uintptr_t>(set_image_addr))(
+        iface, static_cast<uint8_t>(state), &view);
+    return true;
+}
+
+bool set_text_align_unguarded(nm_build_id_t bid, uint64_t base, void* control, int32_t align) {
+    if (!control || align < 0 || align > 8) return false;
+    void* ctrl_vt = nullptr;
+    if (!read_mem_p4(control, 0, ctrl_vt) || !ctrl_vt || !ptr_readable_p4(ctrl_vt, 0x30u)) return false;
+    uint64_t get_iface_addr = 0;
+    std::memcpy(&get_iface_addr, static_cast<uint8_t*>(ctrl_vt) + 0x28u, sizeof(get_iface_addr));
+    if (!get_iface_addr) return false;
+    using GetIfaceFn = void*(NM_CALL*)(void*);
+    void* iface = reinterpret_cast<GetIfaceFn>(static_cast<uintptr_t>(get_iface_addr))(control);
+    if (!iface || !ptr_readable_p4(iface, 0x10u)) return false;
+    void* iface_vt = nullptr;
+    if (!read_mem_p4(iface, 0, iface_vt) || !iface_vt || !ptr_readable_p4(iface_vt, 0x20u)) return false;
+    uint64_t setter_addr = 0;
+    std::memcpy(&setter_addr, static_cast<uint8_t*>(iface_vt) + 0x18u, sizeof(setter_addr));
+    const uint64_t expected_addr = sym_addr_p4(bid, base, "ui.label_set_text_align");
+    if (expected_addr == 0 || setter_addr != expected_addr) return false;
+    using SetAlignFn = void(NM_CALL*)(void*, uint8_t);
+    reinterpret_cast<SetAlignFn>(static_cast<uintptr_t>(setter_addr))(iface, static_cast<uint8_t>(align));
+    return true;
+}
+
+bool measure_text_unguarded(nm_build_id_t bid, uint64_t base, void* control,
+                            const std::wstring& text_w, float& out_w, float& out_h) {
+    if (!control || !ptr_readable_p4(control, 0x1e0u)) return false;
+    if (!ptr_readable_p4(static_cast<uint8_t*>(control) + 0x170u, 0x48u)) return false;
+    const uint64_t factory_addr = sym_addr_p4(bid, base, "ui.label_factory");
+    const uint64_t set_style_addr = sym_addr_p4(bid, base, "ui.control_set_style");
+    const uint64_t update_addr = sym_addr_p4(bid, base, "ui.label_update_layout");
+    const uint64_t release_addr = sym_addr_p4(bid, base, "ui.control_release_or_destroy");
+    if (factory_addr == 0 || set_style_addr == 0 || update_addr == 0 || release_addr == 0) return false;
+    using FactoryFn = void*(NM_CALL*)(void*);
+    void* temp = reinterpret_cast<FactoryFn>(static_cast<uintptr_t>(factory_addr))(nullptr);
+    if (!temp) return false;
+    bool ok = false;
+    if (ptr_readable_p4(temp, 0x6b8u)) {
+        using SetStyleFn = void(NM_CALL*)(void*, const void*);
+        reinterpret_cast<SetStyleFn>(static_cast<uintptr_t>(set_style_addr))(
+            temp, static_cast<const uint8_t*>(control) + 0x170u);
+        uint8_t* sub = static_cast<uint8_t*>(temp) + 0x298u;
+        void** svt = nullptr;
+        if (read_mem_p4(sub, 0, svt) && svt && ptr_readable_p4(svt, 3u * sizeof(void*)) && svt[2]) {
+            MsvcWString ws{};
+            init_msvc_ws_unguarded(bid, base, ws, text_w);
+            using SetTextFn = void(NM_CALL*)(void*, void*);
+            // Label text interface SetText takes std::wstring by value and destroys ws internally.
+            reinterpret_cast<SetTextFn>(svt[2])(sub, &ws);
+            using UpdateLayoutFn = void(NM_CALL*)(void*);
+            reinterpret_cast<UpdateLayoutFn>(static_cast<uintptr_t>(update_addr))(temp);
+            float w = 0.0f;
+            float h = 0.0f;
+            if (read_mem_p4(temp, 0x670u, w) && read_mem_p4(temp, 0x674u, h) &&
+                std::isfinite(w) && std::isfinite(h) && w >= 0.0f && h >= 0.0f) {
+                out_w = w;
+                out_h = h;
+                ok = true;
+            }
+        }
+    }
+    using ReleaseFn = void(NM_CALL*)(void*);
+    reinterpret_cast<ReleaseFn>(static_cast<uintptr_t>(release_addr))(temp);
+    return ok;
+}
+
 // Looks up a stock/registered .ui control factory in g_uiControlFactoryMap and invokes its std::function.
 // Returns nullptr when the map/function symbols are missing, the entry has no implementation, or the factory
 // returns nullptr (type not registered, or construction failed).
@@ -2556,6 +2680,133 @@ nm_status_t Phase4Services::ui_set_font(void* control, const char* font_id_utf8,
 #else
     (void)font_size;
     (void)font_id_utf8;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_set_control_color(void* control, int32_t color_slot, uint32_t rgba) const {
+    if (!control) return NM_ERR_INVALID_ARG;
+    if (color_slot < NM_UI_COLOR_BACKGROUND || color_slot > NM_UI_COLOR_GLOW) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         ctrl;
+        int32_t       slot;
+        uint32_t      rgba;
+        int           result = 0;
+    } ctx{build_id_, image_base_, control, color_slot, rgba, 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = set_style_color_unguarded(c->bid, c->base, c->ctrl, c->slot, c->rgba) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    return NM_OK;
+#else
+    (void)rgba;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_measure_text(void* control, const char* text_utf8,
+                                            float* out_width, float* out_height) const {
+    if (!control || !text_utf8 || !out_width || !out_height) return NM_ERR_INVALID_ARG;
+    *out_width = 0.0f;
+    *out_height = 0.0f;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    if (sym_addr_p4(build_id_, image_base_, "ui.label_factory") == 0 ||
+        sym_addr_p4(build_id_, image_base_, "ui.control_set_style") == 0 ||
+        sym_addr_p4(build_id_, image_base_, "ui.label_update_layout") == 0 ||
+        sym_addr_p4(build_id_, image_base_, "ui.control_release_or_destroy") == 0) {
+        return NM_ERR_SYMBOL_NOT_FOUND;
+    }
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         ctrl;
+        std::wstring  text;
+        float         width = 0.0f;
+        float         height = 0.0f;
+        int           result = 0;
+    } ctx{build_id_, image_base_, control, utf8_to_wide_p4(text_utf8), 0.0f, 0.0f, 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = measure_text_unguarded(c->bid, c->base, c->ctrl, c->text, c->width, c->height) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    *out_width = ctx.width;
+    *out_height = ctx.height;
+    return NM_OK;
+#else
+    (void)text_utf8;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_set_text_align(void* control, int32_t align) const {
+    if (!control || align < 0 || align > 8) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    if (sym_addr_p4(build_id_, image_base_, "ui.label_set_text_align") == 0) return NM_ERR_SYMBOL_NOT_FOUND;
+    struct Ctx { nm_build_id_t bid; uint64_t base; void* ctrl; int32_t align; int result = 0; }
+        ctx{build_id_, image_base_, control, align, 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = set_text_align_unguarded(c->bid, c->base, c->ctrl, c->align) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    return NM_OK;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase4Services::ui_set_button_state_image(void* control, int32_t state,
+                                                      const char* texture_path_utf8) const {
+    if (!control || !texture_path_utf8 || state < 0 || state > 2) return NM_ERR_INVALID_ARG;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    if (sym_addr_p4(build_id_, image_base_, "ui.button_style_set_image") == 0) {
+        return NM_ERR_SYMBOL_NOT_FOUND;
+    }
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         ctrl;
+        int32_t       state;
+        std::wstring  path;
+        int           result = 0;
+    } ctx{build_id_, image_base_, control, state, utf8_to_wide_p4(texture_path_utf8), 0};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        c->result = set_button_state_image_unguarded(c->bid, c->base, c->ctrl, c->state, c->path) ? 1 : -1;
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0 || ctx.result != 1) return NM_ERR_INVALID_ARG;
+    return NM_OK;
+#else
+    (void)texture_path_utf8;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }

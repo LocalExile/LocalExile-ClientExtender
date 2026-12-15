@@ -11,6 +11,45 @@ namespace LocalExile.Client.Sdk.Engine;
 /// <param name="Height">Control height.</param>
 public readonly record struct UiRect(float X, float Y, float Width, float Height);
 
+/// <summary>Width and height in 1600-high virtual UI units, for example a measured native text size.</summary>
+/// <param name="Width">Measured width.</param>
+/// <param name="Height">Measured height.</param>
+public readonly record struct UiSize(float Width, float Height);
+
+/// <summary>Native label text alignment values matching the <c>.ui</c> <c>text_align</c> property.</summary>
+public enum UiTextAlign
+{
+    /// <summary>Top-left aligned text.</summary>
+    TopLeft = 0,
+    /// <summary>Top-centre aligned text.</summary>
+    TopCentre = 1,
+    /// <summary>Top-right aligned text.</summary>
+    TopRight = 2,
+    /// <summary>Middle-left aligned text (default for most PoE labels).</summary>
+    MiddleLeft = 3,
+    /// <summary>Middle-centre aligned text.</summary>
+    MiddleCentre = 4,
+    /// <summary>Middle-right aligned text.</summary>
+    MiddleRight = 5,
+    /// <summary>Bottom-left aligned text.</summary>
+    BottomLeft = 6,
+    /// <summary>Bottom-centre aligned text.</summary>
+    BottomCentre = 7,
+    /// <summary>Bottom-right aligned text.</summary>
+    BottomRight = 8,
+}
+
+/// <summary>Button state art slot used by <see cref="IUiControl.SetButtonImage"/>.</summary>
+public enum UiButtonImageState
+{
+    /// <summary>Normal (idle) state image; equivalent to the <c>.ui</c> <c>normal_image</c> property.</summary>
+    Normal = 0,
+    /// <summary>Hovered state image; equivalent to <c>.ui</c> <c>hover_image</c>.</summary>
+    Hover = 1,
+    /// <summary>Pressed state image; equivalent to <c>.ui</c> <c>pressed_image</c>.</summary>
+    Pressed = 2,
+}
+
 /// <summary>
 /// Provides UTF-8/UTF-16 clipboard access through the Win32 clipboard (or simulated host buffer).
 /// </summary>
@@ -148,6 +187,51 @@ public interface IUiControl
     /// <returns><c>true</c> when the native style was updated (or recorded on a managed-only control).</returns>
     bool SetFontSize(float fontSize) => false;
 
+    /// <summary>
+    /// Changes the control's native background colour at runtime (the same style field as <c>.ui</c>
+    /// <c>background_colour</c>), useful for selected rows, active tabs, and toggles.
+    /// </summary>
+    /// <param name="rgba">Packed colour in the SDK's <c>0xRRGGBBAA</c> convention (see <see cref="UiShape.PackRgba"/>).</param>
+    /// <returns><c>true</c> when applied (or recorded on a managed-only control); <c>false</c> when the native shim is older than the host or the control cannot be styled.</returns>
+    bool SetBackgroundColorRgba(uint rgba) => false;
+
+    /// <summary>
+    /// Changes the control's native pixel border colour at runtime (the same style field as <c>.ui</c>
+    /// <c>pixel_border_colour</c>).
+    /// </summary>
+    /// <param name="rgba">Packed colour in the SDK's <c>0xRRGGBBAA</c> convention.</param>
+    /// <returns><c>true</c> when applied (or recorded on a managed-only control); <c>false</c> when the native shim is older than the host or the control cannot be styled.</returns>
+    bool SetBorderColorRgba(uint rgba) => false;
+
+    /// <summary>
+    /// Replaces one native image state (normal/hover/pressed) of a live <c>Button</c> or <c>ImageButton</c> with the
+    /// given virtual image path, using the same loader as the <c>.ui</c> state-image properties. An empty path clears
+    /// that state image.
+    /// </summary>
+    /// <param name="state">Button state slot to replace.</param>
+    /// <param name="texturePath">Virtual sprite/image path accepted by <c>.ui</c> state images, or empty to clear.</param>
+    /// <returns><c>true</c> when applied (or recorded on a managed-only control); <c>false</c> when the control has no button image interface or the native shim is older than the host.</returns>
+    bool SetButtonImage(UiButtonImageState state, string texturePath) => false;
+
+    /// <summary>
+    /// Measures <paramref name="text"/> using this control's current native text style (font face, point size,
+    /// bold/italic, scale) and returns the layout size in 1600-high virtual UI units. Supports PoE rich-text markup.
+    /// </summary>
+    /// <param name="text">Text to measure (UTF-16 string; rich-text markup is interpreted natively).</param>
+    /// <returns>Measured size, or <c>(0, 0)</c> when measurement is unavailable (managed-only control or older native shim).</returns>
+    UiSize MeasureText(string text) => default;
+
+    /// <summary>
+    /// Sets native label text alignment at runtime (same field/setter as the <c>.ui</c> <c>text_align</c> property).
+    /// Applies to <c>Label</c> controls; returns <c>false</c> for other control types or an older native shim.
+    /// </summary>
+    /// <param name="align">Text alignment.</param>
+    bool SetTextAlign(UiTextAlign align) => false;
+
+    /// <summary>Sets <see cref="Text"/> to formatted native rich-text markup built from <paramref name="runs"/>.</summary>
+    /// <param name="runs">Styled inline runs.</param>
+    void SetRichText(params UiTextRun[] runs) => Text = UiRichText.Format(runs);
+
     /// <summary>Updates horizontal and vertical layout anchors and offsets (<c>Control+0x158..+0x164</c>).</summary>
     void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset) { }
 
@@ -242,6 +326,20 @@ public interface ILabel : IUiControl
 
     /// <summary>Sets the label's foreground text color using a packed <c>0xRRGGBBAA</c> value (SDK 1.6.0+).</summary>
     void SetForegroundColorRgba(uint rgba) { }
+
+    /// <summary>Sets the label to multiple inline colored/styled runs in one line (native rich-text markup).</summary>
+    /// <param name="runs">Styled runs, in display order.</param>
+    void SetRuns(params UiTextRun[] runs) => Text = UiRichText.Format(runs);
+
+    /// <summary>
+    /// Gets or sets the label text as raw native rich-text markup. <see cref="IUiControl.Text"/> already accepts
+    /// markup; this alias documents intent when storing multi-colour strings.
+    /// </summary>
+    string RichText
+    {
+        get => Text;
+        set => Text = value;
+    }
 }
 
 /// <summary>

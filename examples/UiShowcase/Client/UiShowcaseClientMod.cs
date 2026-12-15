@@ -372,6 +372,16 @@ public sealed class UiShowcaseClientMod : IClientMod
         chipLabel.SetSize(190f, 28f);
         PlaceRelative(chipLabel, panel.Content, 210f, 284f);
 
+        ILabel richLine = ui.CreateLabel(panel.Content, string.Empty, "runtime_rich_label");
+        richLine.SetFont("Fonts.Normal", 20f);
+        richLine.SetRuns(
+            new UiTextRun("Item Level: ", ColorRgba: 0xA8A69EFFu),
+            new UiTextRun("86", ColorRgba: 0xF0D08CFFu, Bold: true),
+            new UiTextRun("  ·  Quality: ", ColorRgba: 0xA8A69EFFu),
+            new UiTextRun("+0%", ColorRgba: 0x7FB2FFFFu));
+        richLine.SetSize(400f, 24f);
+        PlaceRelative(richLine, panel.Content, 0f, 332f);
+
         MakeVisibleRecursive(panel.Root, 0);
     }
 

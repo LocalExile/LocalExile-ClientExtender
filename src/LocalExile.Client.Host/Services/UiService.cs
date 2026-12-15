@@ -569,6 +569,102 @@ public class UiControlNode : IUiControl
     }
 
     /// <inheritdoc/>
+    public bool SetBackgroundColorRgba(uint rgba) => SetStyleColor("background_colour", 0, rgba);
+
+    /// <inheritdoc/>
+    public bool SetBorderColorRgba(uint rgba) => SetStyleColor("pixel_border_colour", 1, rgba);
+
+    private bool SetStyleColor(string propertyName, int nativeSlot, uint rgba)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null)
+        {
+            bool applied = nativeSlot == 0
+                ? NativeBridge.SetNativeUiBackgroundColor(NativeControlHandle, rgba)
+                : NativeBridge.SetNativeUiBorderColor(NativeControlHandle, rgba);
+            if (!applied)
+            {
+                return false;
+            }
+        }
+
+        _properties[propertyName] = FormatStyleColor(rgba);
+        return true;
+    }
+
+    private static string FormatStyleColor(uint rgba)
+    {
+        uint r = (rgba >> 24) & 0xFFu;
+        uint g = (rgba >> 16) & 0xFFu;
+        uint b = (rgba >> 8) & 0xFFu;
+        uint a = rgba & 0xFFu;
+        return string.Create(CultureInfo.InvariantCulture, $"argb( {a}, {r}, {g}, {b} )");
+    }
+
+    /// <inheritdoc/>
+    public bool SetTextAlign(UiTextAlign align)
+    {
+        ThrowIfDestroyed();
+        if (align < UiTextAlign.TopLeft || align > UiTextAlign.BottomRight)
+        {
+            throw new ArgumentOutOfRangeException(nameof(align), align, "Unknown text alignment.");
+        }
+
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiTextAlign(NativeControlHandle, align))
+        {
+            return false;
+        }
+
+        _properties["text_align"] = align.ToString();
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SetButtonImage(UiButtonImageState state, string texturePath)
+    {
+        ThrowIfDestroyed();
+        ArgumentNullException.ThrowIfNull(texturePath);
+        string normalized = texturePath.Trim();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiButtonImage(NativeControlHandle, state, normalized))
+        {
+            return false;
+        }
+
+        string propertyName = state switch
+        {
+            UiButtonImageState.Normal => "normal_image",
+            UiButtonImageState.Hover => "hover_image",
+            UiButtonImageState.Pressed => "pressed_image",
+            _ => throw new ArgumentOutOfRangeException(nameof(state), state, "Unknown button image state."),
+        };
+        if (normalized.Length == 0)
+        {
+            _properties.Remove(propertyName);
+        }
+        else
+        {
+            _properties[propertyName] = normalized;
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public UiSize MeasureText(string text)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            NativeBridge.TryMeasureNativeUiText(NativeControlHandle, text ?? string.Empty, out float width, out float height))
+        {
+            return new UiSize(width, height);
+        }
+
+        return default;
+    }
+
+    /// <inheritdoc/>
     public void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset)
     {
         ThrowIfDestroyed();

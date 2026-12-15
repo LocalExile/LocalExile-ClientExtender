@@ -245,6 +245,21 @@ public interface INativeBridge : IDisposable
     /// <summary>Applies a native UI font face and optional point size (0 = face default) to a live 3.29 UI control.</summary>
     bool SetNativeUiFont(nint control, string fontId, uint fontSize) => false;
 
+    /// <summary>Sets a live native 3.29 UI control's background style color (SDK 0xRRGGBBAA).</summary>
+    bool SetNativeUiBackgroundColor(nint control, uint rgba) => false;
+
+    /// <summary>Sets a live native 3.29 UI control's pixel border style color (SDK 0xRRGGBBAA).</summary>
+    bool SetNativeUiBorderColor(nint control, uint rgba) => false;
+
+    /// <summary>Sets a live native 3.29 Label's text alignment.</summary>
+    bool SetNativeUiTextAlign(nint control, UiTextAlign align) => false;
+
+    /// <summary>Replaces a live native 3.29 Button/ImageButton state image from a virtual image path.</summary>
+    bool SetNativeUiButtonImage(nint control, UiButtonImageState state, string texturePath) => false;
+
+    /// <summary>Measures UTF-8 text with a live native 3.29 control's current text style.</summary>
+    bool TryMeasureNativeUiText(nint control, string text, out float width, out float height) { width = 0f; height = 0f; return false; }
+
     /// <summary>Sets the enabled state of a live native 3.29 UI control.</summary>
     void SetNativeUiEnabled(nint control, bool enabled) { }
 
@@ -2522,6 +2537,90 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         fixed (byte* pFont = fontUtf8)
         {
             return fn((void*)control, pFont, fontSize) == NmStatus.Ok;
+        }
+    }
+
+    // nm_ui_set_control_color / nm_ui_measure_text / nm_ui_set_button_state_image are plain exports (no ABI slot).
+    private static readonly delegate* unmanaged[Cdecl]<void*, int, uint, NmStatus> s_uiSetControlColor =
+        (delegate* unmanaged[Cdecl]<void*, int, uint, NmStatus>)ResolveClientHostExport("nm_ui_set_control_color");
+
+    internal delegate* unmanaged[Cdecl]<void*, int, uint, NmStatus> UiSetControlColorOverride { get; set; }
+
+    private bool SetNativeUiStyleColor(nint control, int colorSlot, uint rgba)
+    {
+        if (control == nint.Zero) return false;
+        delegate* unmanaged[Cdecl]<void*, int, uint, NmStatus> fn = UiSetControlColorOverride is not null
+            ? UiSetControlColorOverride
+            : s_uiSetControlColor;
+        return fn is not null && fn((void*)control, colorSlot, rgba) == NmStatus.Ok;
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBackgroundColor(nint control, uint rgba) => SetNativeUiStyleColor(control, 0, rgba);
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBorderColor(nint control, uint rgba) => SetNativeUiStyleColor(control, 1, rgba);
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, int, NmStatus> s_uiSetTextAlign =
+        (delegate* unmanaged[Cdecl]<void*, int, NmStatus>)ResolveClientHostExport("nm_ui_set_text_align");
+
+    internal delegate* unmanaged[Cdecl]<void*, int, NmStatus> UiSetTextAlignOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiTextAlign(nint control, UiTextAlign align)
+    {
+        if (control == nint.Zero) return false;
+        delegate* unmanaged[Cdecl]<void*, int, NmStatus> fn = UiSetTextAlignOverride is not null
+            ? UiSetTextAlignOverride
+            : s_uiSetTextAlign;
+        return fn is not null && fn((void*)control, (int)align) == NmStatus.Ok;
+    }
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, int, byte*, NmStatus> s_uiSetButtonStateImage =
+        (delegate* unmanaged[Cdecl]<void*, int, byte*, NmStatus>)ResolveClientHostExport("nm_ui_set_button_state_image");
+
+    internal delegate* unmanaged[Cdecl]<void*, int, byte*, NmStatus> UiSetButtonStateImageOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiButtonImage(nint control, UiButtonImageState state, string texturePath)
+    {
+        if (control == nint.Zero) return false;
+        delegate* unmanaged[Cdecl]<void*, int, byte*, NmStatus> fn = UiSetButtonStateImageOverride is not null
+            ? UiSetButtonStateImageOverride
+            : s_uiSetButtonStateImage;
+        if (fn is null) return false;
+        string normalized = (texturePath ?? string.Empty).Trim();
+        byte[] pathUtf8 = normalized.Length == 0 ? [0] : ToNullTerminatedUtf8(normalized);
+        fixed (byte* pPath = pathUtf8)
+        {
+            return fn((void*)control, (int)state, pPath) == NmStatus.Ok;
+        }
+    }
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, float*, float*, NmStatus> s_uiMeasureText =
+        (delegate* unmanaged[Cdecl]<void*, byte*, float*, float*, NmStatus>)ResolveClientHostExport("nm_ui_measure_text");
+
+    internal delegate* unmanaged[Cdecl]<void*, byte*, float*, float*, NmStatus> UiMeasureTextOverride { get; set; }
+
+    /// <inheritdoc/>
+    public bool TryMeasureNativeUiText(nint control, string text, out float width, out float height)
+    {
+        width = 0f;
+        height = 0f;
+        if (control == nint.Zero) return false;
+        delegate* unmanaged[Cdecl]<void*, byte*, float*, float*, NmStatus> fn = UiMeasureTextOverride is not null
+            ? UiMeasureTextOverride
+            : s_uiMeasureText;
+        if (fn is null) return false;
+        byte[] textUtf8 = ToNullTerminatedUtf8(text ?? string.Empty);
+        fixed (byte* pText = textUtf8)
+        {
+            float w = 0f;
+            float h = 0f;
+            if (fn((void*)control, pText, &w, &h) != NmStatus.Ok) return false;
+            width = w;
+            height = h;
+            return true;
         }
     }
 

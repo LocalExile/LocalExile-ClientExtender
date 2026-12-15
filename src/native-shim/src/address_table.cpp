@@ -24,7 +24,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
-constexpr std::array<EmbeddedSymbol, 536> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 540> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -436,6 +436,10 @@ constexpr std::array<EmbeddedSymbol, 536> kSymbols3293d = {{
     {"ui.font_style_finalize",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x186aa10ull,  "488954241048894c2408535556574883"},
     {"ui.control_set_style",               "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b3340ull,  "40534883ec20488b4240488bd9483981"},
     {"ui.control_set_font_size",           "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b53b0ull,  "48895c24104889742418574883ec700f"},
+    {"ui.vtable_textbox_alt",              "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x30321c0ull,  nullptr},
+    {"ui.button_style_set_image",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18c12f0ull,  "488bc448895808488968104889702057"},
+    {"ui.label_update_layout",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18c3ba0ull,  "48895c24104889742418574883ec5048"},
+    {"ui.label_set_text_align",            "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18c3600ull,  "3891e703000074128891e70300004881"},
     {"ui.picture_load_source_image",       "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b8f60ull,  "48895c241055565741564157488d6c24c9"},
     {"ui.picture_set_image_fade",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18c84f0ull,  "48895c241848896c2420488954241056"},
     {"ui.image_handle_from_path",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x00f2c70ull,  "48895c24084889742418574881ec9000"},
@@ -563,7 +567,7 @@ constexpr std::array<EmbeddedSymbol, 536> kSymbols3293d = {{
     {"items.config_store_set_string",      "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x192a340ull,  "488bc448895808488968104889701848"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 536> kSymbols3293c327984 = {{
+constexpr std::array<EmbeddedSymbol, 540> kSymbols3293c327984 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -975,6 +979,10 @@ constexpr std::array<EmbeddedSymbol, 536> kSymbols3293c327984 = {{
     {"ui.font_style_finalize",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x186aa10ull,  "488954241048894c2408535556574883"},
     {"ui.control_set_style",               "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18b3340ull,  "40534883ec20488b4240488bd9483981"},
     {"ui.control_set_font_size",           "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18b53b0ull,  "48895c24104889742418574883ec700f"},
+    {"ui.vtable_textbox_alt",              "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x30321c0ull,  nullptr},
+    {"ui.button_style_set_image",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18c12f0ull,  "488bc448895808488968104889702057"},
+    {"ui.label_update_layout",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18c3ba0ull,  "48895c24104889742418574883ec5048"},
+    {"ui.label_set_text_align",            "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18c3600ull,  "3891e703000074128891e70300004881"},
     {"ui.picture_load_source_image",       "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18b8f60ull,  "48895c241055565741564157488d6c24c9"},
     {"ui.picture_set_image_fade",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18c84f0ull,  "48895c241848896c2420488954241056"},
     {"ui.image_handle_from_path",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x00f2c70ull,  "48895c24084889742418574881ec9000"},
@@ -1102,7 +1110,7 @@ constexpr std::array<EmbeddedSymbol, 536> kSymbols3293c327984 = {{
     {"items.config_store_set_string",      "items",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x192a340ull,  "488bc448895808488968104889701848"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 536> kSymbols3293c328126 = {{
+constexpr std::array<EmbeddedSymbol, 540> kSymbols3293c328126 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1514,6 +1522,10 @@ constexpr std::array<EmbeddedSymbol, 536> kSymbols3293c328126 = {{
     {"ui.font_style_finalize",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x186aa10ull,  "488954241048894c2408535556574883"},
     {"ui.control_set_style",               "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18b3340ull,  "40534883ec20488b4240488bd9483981"},
     {"ui.control_set_font_size",           "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18b53b0ull,  "48895c24104889742418574883ec700f"},
+    {"ui.vtable_textbox_alt",              "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x30321c0ull,  nullptr},
+    {"ui.button_style_set_image",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18c12f0ull,  "488bc448895808488968104889702057"},
+    {"ui.label_update_layout",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18c3ba0ull,  "48895c24104889742418574883ec5048"},
+    {"ui.label_set_text_align",            "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18c3600ull,  "3891e703000074128891e70300004881"},
     {"ui.picture_load_source_image",       "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x18b8f60ull,  "48895c241055565741564157488d6c24c9"},
     {"ui.picture_set_image_fade",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18c84f0ull,  "48895c241848896c2420488954241056"},
     {"ui.image_handle_from_path",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x00f2c70ull,  "48895c24084889742418574881ec9000"},
