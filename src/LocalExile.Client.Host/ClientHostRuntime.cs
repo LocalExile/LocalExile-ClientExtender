@@ -371,7 +371,7 @@ public sealed class ClientHostRuntime : IDisposable
                 !string.IsNullOrWhiteSpace(_options.ModsRootDirectory) &&
                 Directory.Exists(_options.ModsRootDirectory))
             {
-                string? clientDir = Directory.GetParent(Path.GetFullPath(_options.ModsRootDirectory))?.FullName;
+                string? clientDir = Directory.GetParent(Path.TrimEndingDirectorySeparator(Path.GetFullPath(_options.ModsRootDirectory)))?.FullName;
                 if (!string.IsNullOrWhiteSpace(clientDir) &&
                     (File.Exists(Path.Combine(clientDir, "Content.ggpk")) ||
                      File.Exists(Path.Combine(clientDir, "Bundles2", "_.index.bin"))))
