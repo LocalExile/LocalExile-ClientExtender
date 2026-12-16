@@ -12,6 +12,7 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
 {
     private readonly INativeBridge _bridge;
     private readonly Action<string, string, string>? _log;
+    private readonly object _lifecycleLock = new();
     private readonly ConcurrentDictionary<uint, Action?> _clickHandlers = new();
     private readonly IDisposable _clickSubscription;
     private int _disposed;
@@ -32,30 +33,33 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         ValidateFiniteOffsets(options.OffsetX, options.OffsetY);
-        if (Volatile.Read(ref _disposed) != 0 || !_bridge.SupportsAtlasWidgets)
+        lock (_lifecycleLock)
         {
-            return NullAtlasWidgetService.Instance.RegisterBeacon(options);
+            if (Volatile.Read(ref _disposed) != 0 || !_bridge.SupportsAtlasWidgets)
+            {
+                return NullAtlasWidgetService.Instance.RegisterBeacon(options);
+            }
+
+            uint id = _bridge.RegisterAtlasWidget(
+                AtlasWidgetKind.Beacon,
+                title: options.Title ?? string.Empty,
+                text: null,
+                tooltip: options.Tooltip ?? string.Empty,
+                activeTooltip: options.ActiveTooltip,
+                progress: Math.Max(0, options.Progress),
+                maxProgress: Math.Max(0, options.MaxProgress),
+                isActive: options.IsActive,
+                offsetX: options.OffsetX,
+                offsetY: options.OffsetY);
+
+            if (id == 0)
+            {
+                return NullAtlasWidgetService.Instance.RegisterBeacon(options);
+            }
+
+            _clickHandlers[id] = options.OnClick;
+            return new AtlasWidgetHandle(this, id, AtlasWidgetKind.Beacon);
         }
-
-        uint id = _bridge.RegisterAtlasWidget(
-            AtlasWidgetKind.Beacon,
-            title: options.Title ?? string.Empty,
-            text: null,
-            tooltip: options.Tooltip ?? string.Empty,
-            activeTooltip: options.ActiveTooltip,
-            progress: Math.Max(0, options.Progress),
-            maxProgress: Math.Max(0, options.MaxProgress),
-            isActive: options.IsActive,
-            offsetX: options.OffsetX,
-            offsetY: options.OffsetY);
-
-        if (id == 0)
-        {
-            return NullAtlasWidgetService.Instance.RegisterBeacon(options);
-        }
-
-        _clickHandlers[id] = options.OnClick;
-        return new AtlasWidgetHandle(this, id, AtlasWidgetKind.Beacon);
     }
 
     /// <inheritdoc />
@@ -63,88 +67,107 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         ValidateFiniteOffsets(options.OffsetX, options.OffsetY);
-        if (Volatile.Read(ref _disposed) != 0 || !_bridge.SupportsAtlasWidgets)
+        lock (_lifecycleLock)
         {
-            return NullAtlasWidgetService.Instance.RegisterCounter(options);
+            if (Volatile.Read(ref _disposed) != 0 || !_bridge.SupportsAtlasWidgets)
+            {
+                return NullAtlasWidgetService.Instance.RegisterCounter(options);
+            }
+
+            uint id = _bridge.RegisterAtlasWidget(
+                AtlasWidgetKind.Counter,
+                title: null,
+                text: options.Text ?? string.Empty,
+                tooltip: options.Tooltip,
+                activeTooltip: null,
+                progress: 0,
+                maxProgress: 0,
+                isActive: false,
+                offsetX: options.OffsetX,
+                offsetY: options.OffsetY);
+
+            if (id == 0)
+            {
+                return NullAtlasWidgetService.Instance.RegisterCounter(options);
+            }
+
+            _clickHandlers[id] = options.OnClick;
+            return new AtlasWidgetHandle(this, id, AtlasWidgetKind.Counter);
         }
-
-        uint id = _bridge.RegisterAtlasWidget(
-            AtlasWidgetKind.Counter,
-            title: null,
-            text: options.Text ?? string.Empty,
-            tooltip: options.Tooltip,
-            activeTooltip: null,
-            progress: 0,
-            maxProgress: 0,
-            isActive: false,
-            offsetX: options.OffsetX,
-            offsetY: options.OffsetY);
-
-        if (id == 0)
-        {
-            return NullAtlasWidgetService.Instance.RegisterCounter(options);
-        }
-
-        _clickHandlers[id] = options.OnClick;
-        return new AtlasWidgetHandle(this, id, AtlasWidgetKind.Counter);
     }
 
     internal bool UpdateBeaconInternal(uint widgetId, AtlasBeaconOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ValidateFiniteOffsets(options.OffsetX, options.OffsetY);
-        if (Volatile.Read(ref _disposed) != 0 || widgetId == 0)
+        if (widgetId == 0)
         {
             return false;
         }
 
-        bool ok = _bridge.UpdateAtlasWidget(
-            widgetId,
-            AtlasWidgetKind.Beacon,
-            title: options.Title ?? string.Empty,
-            text: null,
-            tooltip: options.Tooltip ?? string.Empty,
-            activeTooltip: options.ActiveTooltip,
-            progress: Math.Max(0, options.Progress),
-            maxProgress: Math.Max(0, options.MaxProgress),
-            isActive: options.IsActive,
-            offsetX: options.OffsetX,
-            offsetY: options.OffsetY);
-        if (ok)
+        lock (_lifecycleLock)
         {
-            _clickHandlers[widgetId] = options.OnClick;
-        }
+            if (Volatile.Read(ref _disposed) != 0 || !_clickHandlers.ContainsKey(widgetId))
+            {
+                return false;
+            }
 
-        return ok;
+            bool ok = _bridge.UpdateAtlasWidget(
+                widgetId,
+                AtlasWidgetKind.Beacon,
+                title: options.Title ?? string.Empty,
+                text: null,
+                tooltip: options.Tooltip ?? string.Empty,
+                activeTooltip: options.ActiveTooltip,
+                progress: Math.Max(0, options.Progress),
+                maxProgress: Math.Max(0, options.MaxProgress),
+                isActive: options.IsActive,
+                offsetX: options.OffsetX,
+                offsetY: options.OffsetY);
+            if (ok)
+            {
+                _clickHandlers[widgetId] = options.OnClick;
+            }
+
+            return ok;
+        }
     }
 
     internal bool UpdateCounterInternal(uint widgetId, AtlasCounterOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ValidateFiniteOffsets(options.OffsetX, options.OffsetY);
-        if (Volatile.Read(ref _disposed) != 0 || widgetId == 0)
+        if (widgetId == 0)
         {
             return false;
         }
 
-        bool ok = _bridge.UpdateAtlasWidget(
-            widgetId,
-            AtlasWidgetKind.Counter,
-            title: null,
-            text: options.Text ?? string.Empty,
-            tooltip: options.Tooltip,
-            activeTooltip: null,
-            progress: 0,
-            maxProgress: 0,
-            isActive: false,
-            offsetX: options.OffsetX,
-            offsetY: options.OffsetY);
-        if (ok)
+        lock (_lifecycleLock)
         {
-            _clickHandlers[widgetId] = options.OnClick;
-        }
+            if (Volatile.Read(ref _disposed) != 0 || !_clickHandlers.ContainsKey(widgetId))
+            {
+                return false;
+            }
 
-        return ok;
+            bool ok = _bridge.UpdateAtlasWidget(
+                widgetId,
+                AtlasWidgetKind.Counter,
+                title: null,
+                text: options.Text ?? string.Empty,
+                tooltip: options.Tooltip,
+                activeTooltip: null,
+                progress: 0,
+                maxProgress: 0,
+                isActive: false,
+                offsetX: options.OffsetX,
+                offsetY: options.OffsetY);
+            if (ok)
+            {
+                _clickHandlers[widgetId] = options.OnClick;
+            }
+
+            return ok;
+        }
     }
 
     internal void UnregisterInternal(uint widgetId)
@@ -154,8 +177,11 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
             return;
         }
 
-        _clickHandlers.TryRemove(widgetId, out _);
-        _bridge.UnregisterAtlasWidget(widgetId);
+        lock (_lifecycleLock)
+        {
+            _clickHandlers.TryRemove(widgetId, out _);
+            _bridge.UnregisterAtlasWidget(widgetId);
+        }
     }
 
     private void DispatchClick(uint widgetId)
@@ -193,14 +219,17 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        lock (_lifecycleLock)
         {
-            return;
-        }
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
 
-        _clickHandlers.Clear();
-        _clickSubscription.Dispose();
-        _bridge.ClearAtlasWidgets();
+            _clickHandlers.Clear();
+            _clickSubscription.Dispose();
+            _bridge.ClearAtlasWidgets();
+        }
     }
 
     private sealed class AtlasWidgetHandle(AtlasWidgetService owner, uint widgetId, AtlasWidgetKind kind) : IAtlasWidgetHandle

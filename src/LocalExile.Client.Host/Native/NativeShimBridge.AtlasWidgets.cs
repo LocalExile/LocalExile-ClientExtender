@@ -19,6 +19,7 @@ public sealed unsafe partial class NativeShimBridge
     private static delegate* unmanaged[Cdecl]<uint, NmStatus> s_atlasWidgetUnregister;
     private static delegate* unmanaged[Cdecl]<NmStatus> s_atlasWidgetClearAll;
     private static delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<uint, void*, void>, void*, NmStatus> s_atlasWidgetSetClickCallback;
+    private static delegate* unmanaged[Cdecl]<byte> s_atlasWidgetsIsReady;
 
     // Never-reused monotonic tokens for native click callbacks so an in-flight
     // native call after unregister/dispose cannot dereference a freed GCHandle.
@@ -40,12 +41,14 @@ public sealed unsafe partial class NativeShimBridge
         nint unreg = ResolveClientHostExport("nm_atlas_widget_unregister");
         nint clr = ResolveClientHostExport("nm_atlas_widget_clear_all");
         nint cb = ResolveClientHostExport("nm_atlas_widget_set_click_callback");
+        nint ready = ResolveClientHostExport("nm_atlas_widgets_is_ready");
 
         s_atlasWidgetRegister = (delegate* unmanaged[Cdecl]<NmAtlasWidgetDesc*, uint*, NmStatus>)reg;
         s_atlasWidgetUpdate = (delegate* unmanaged[Cdecl]<uint, NmAtlasWidgetDesc*, NmStatus>)upd;
         s_atlasWidgetUnregister = (delegate* unmanaged[Cdecl]<uint, NmStatus>)unreg;
         s_atlasWidgetClearAll = (delegate* unmanaged[Cdecl]<NmStatus>)clr;
         s_atlasWidgetSetClickCallback = (delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<uint, void*, void>, void*, NmStatus>)cb;
+        s_atlasWidgetsIsReady = (delegate* unmanaged[Cdecl]<byte>)ready;
 
         Volatile.Write(ref s_atlasWidgetExportsResolved, 1);
     }
@@ -54,12 +57,19 @@ public sealed unsafe partial class NativeShimBridge
     {
         get
         {
+            if (Volatile.Read(ref _disposed) || _table is null)
+            {
+                return false;
+            }
+
             EnsureAtlasWidgetExportsResolved();
             return s_atlasWidgetRegister is not null
                 && s_atlasWidgetUpdate is not null
                 && s_atlasWidgetUnregister is not null
                 && s_atlasWidgetClearAll is not null
-                && s_atlasWidgetSetClickCallback is not null;
+                && s_atlasWidgetSetClickCallback is not null
+                && s_atlasWidgetsIsReady is not null
+                && s_atlasWidgetsIsReady() != 0;
         }
     }
 

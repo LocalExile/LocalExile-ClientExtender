@@ -1125,8 +1125,26 @@ public sealed partial class SimulatedNativeBridge
         float OffsetX,
         float OffsetY);
 
+    private const int MaxSimulatedAtlasWidgets = 16;
+    private const float MaxSimulatedAtlasWidgetOffset = 10_000f;
+
+    /// <summary>Controls whether simulated Central Atlas widget support is advertised.</summary>
+    public bool EnableSimulatedAtlasWidgets { get; set; } = true;
+
     /// <inheritdoc/>
-    public bool SupportsAtlasWidgets => true;
+    public bool SupportsAtlasWidgets => !Volatile.Read(ref _disposed) && EnableSimulatedAtlasWidgets;
+
+    private static bool IsValidSimulatedAtlasWidgetArgs(
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        int progress,
+        int maxProgress,
+        float offsetX,
+        float offsetY) =>
+        (kind == LocalExile.Client.Sdk.AtlasWidgetKind.Beacon || kind == LocalExile.Client.Sdk.AtlasWidgetKind.Counter)
+        && progress >= 0
+        && maxProgress >= 0
+        && float.IsFinite(offsetX) && MathF.Abs(offsetX) <= MaxSimulatedAtlasWidgetOffset
+        && float.IsFinite(offsetY) && MathF.Abs(offsetY) <= MaxSimulatedAtlasWidgetOffset;
 
     /// <inheritdoc/>
     public uint RegisterAtlasWidget(
@@ -1141,8 +1159,19 @@ public sealed partial class SimulatedNativeBridge
         float offsetX,
         float offsetY)
     {
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasWidgets
+            || !IsValidSimulatedAtlasWidgetArgs(kind, progress, maxProgress, offsetX, offsetY))
+        {
+            return 0;
+        }
+
         lock (_gate)
         {
+            if (_simAtlasWidgets.Count >= MaxSimulatedAtlasWidgets)
+            {
+                return 0;
+            }
+
             uint id = _nextSimAtlasWidgetId++;
             _simAtlasWidgets[id] = new SimulatedAtlasWidget(
                 id,
@@ -1174,6 +1203,12 @@ public sealed partial class SimulatedNativeBridge
         float offsetX,
         float offsetY)
     {
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasWidgets
+            || !IsValidSimulatedAtlasWidgetArgs(kind, progress, maxProgress, offsetX, offsetY))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             if (!_simAtlasWidgets.ContainsKey(widgetId))
@@ -1200,6 +1235,11 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public bool UnregisterAtlasWidget(uint widgetId)
     {
+        if (Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             return _simAtlasWidgets.Remove(widgetId);
@@ -1209,6 +1249,11 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public void ClearAtlasWidgets()
     {
+        if (Volatile.Read(ref _disposed))
+        {
+            return;
+        }
+
         lock (_gate)
         {
             _simAtlasWidgets.Clear();

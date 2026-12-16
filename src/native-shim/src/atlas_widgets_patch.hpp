@@ -12,19 +12,31 @@ namespace nativemods {
 class HookEngine;
 
 // Code offsets inside PoE's .text section for the 3.29.3d Central Atlas Widget hooks
-// (beacons + counter plaques cloned from Maven's PrimordialBossTracker template).
+// (beacons + counter plaques materialized via native PrimordialBossTracker & UITextElement).
 struct AtlasWidgetsPatchLocations {
-    size_t atlas_screen_ctor_offset           = 0;
-    size_t atlas_screen_update_offset         = 0;
-    size_t tracker_refresh_offset             = 0;
-    size_t tracker_update_progress_offset     = 0;
-    size_t get_primordial_tooltip_offset      = 0;
-    size_t tracker_onclick_offset             = 0;
-    size_t ui_element_clone_offset            = 0;
-    size_t ui_element_add_child_offset        = 0;
-    size_t label_set_alignment_offset         = 0;
-    size_t tracker_set_progress_text_offset   = 0;
-    size_t wstring_assign_offset              = 0;
+    // Hooked entry points
+    size_t atlas_screen_ctor_offset             = 0;
+    size_t atlas_screen_update_offset           = 0;
+    size_t tracker_ctor_offset                  = 0;
+    size_t tracker_refresh_offset               = 0;
+    size_t tracker_update_progress_offset       = 0;
+    size_t tracker_update_tooltip_offset        = 0;
+    size_t get_primordial_tooltip_offset        = 0;
+    size_t tracker_onclick_offset               = 0;
+    size_t tracker_update_opacity_scale_offset  = 0;
+
+    // Decoded helper targets (relative to .text start)
+    size_t ui_allocator_get_offset              = 0;
+    size_t ui_allocator_alloc_slot_offset       = 0;
+    size_t ui_text_element_ctor_offset          = 0;
+    size_t ui_element_ctor_offset               = 0;
+    size_t ui_element_add_child_offset          = 0;
+    size_t ui_element_set_position_offset       = 0;
+    size_t ui_element_set_visible_offset        = 0;
+    size_t ui_element_set_interactive_offset    = 0;
+    size_t ui_image_path_from_wstr_offset       = 0;
+    size_t ui_image_path_dtor_offset            = 0;
+    size_t game_wstring_assign_offset           = 0;
 };
 
 // Pure, platform-independent snapshot of a registered Central Atlas widget.
@@ -65,6 +77,7 @@ std::vector<AtlasWidgetRecord> atlas_widget_registry_snapshot();
 bool                           atlas_widget_dispatch_click(uint32_t widget_id) noexcept;
 
 // Live Win64 hook lifecycle (fail-closed, gated on NM_BUILD_3_29_3D_328228).
+bool atlas_widgets_is_ready() noexcept;
 bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) noexcept;
 void uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept;
 

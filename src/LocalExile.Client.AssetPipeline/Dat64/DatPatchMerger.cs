@@ -931,6 +931,18 @@ public static partial class DatPatchMerger
                                 }
                             }
                         }
+                        else if (explicitH32 && schema.Name.Equals("BaseItemTypes", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // The client resolves item bases by Murmur(Id); reject mismatched explicit HASH32 on modify as well as append.
+                            string srcName = schema.Policy.Hash32SourceColumn ?? schema.PrimaryIdColumn?.Name ?? "Id";
+                            uint expected = ComputeStringHash(schema.Policy.Hash32, ReadHashSource(state, rowBytes, srcName));
+                            uint actualH32 = BinaryPrimitives.ReadUInt32LittleEndian(rowBytes.AsSpan(modH32.Offset, 4));
+                            if (actualH32 != expected)
+                            {
+                                throw new InvalidOperationException(
+                                    $"BaseItemTypes.HASH32 0x{actualH32:X8} on row {targetRow} in mod '{mod.ModId}' does not match Murmur(Id) 0x{expected:X8}; omit HASH32 to auto-compute it.");
+                            }
+                        }
                         else if (!explicitH32 &&
                             schema.Policy.Hash32 is Dat64Hash32Policy.Murmur2Utf8Seed0 or Dat64Hash32Policy.Murmur2Utf8SeedC58F1A7B)
                         {

@@ -41,6 +41,14 @@ bool atlas_can_refund_cluster_node(
     uint16_t                      target_id,
     const AtlasClusterNeighborFn& get_neighbors);
 
+// Returns true iff an allocated static Atlas node can be refunded without disconnecting any other
+// allocated static Atlas node from the Atlas root (anchor nodes are those adjacent to the root node).
+using AtlasStaticNeighborFn = std::function<void(uint16_t node_id, std::vector<uint16_t>& out_neighbors, bool& out_adjacent_to_root)>;
+bool atlas_can_refund_static_node(
+    const std::vector<uint16_t>& static_allocated,
+    uint16_t                     target_id,
+    const AtlasStaticNeighborFn& get_neighbors);
+
 // Returns true iff refunding a normal Atlas node must be blocked because it is a jewel socket
 // that currently has an expanded cluster jewel attached.
 bool atlas_should_block_socket_refund(bool is_jewel_socket, bool has_cluster_neighbor) noexcept;

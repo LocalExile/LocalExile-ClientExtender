@@ -211,6 +211,44 @@ public sealed class PassiveJewelDistanceBuilderTests
     }
 
     [Fact]
+    public void Rebuild_ComputesEntriesForExcludedClusterSubSocketFromAllNodePositions()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema psSchema = schema.GetRequiredTable("PassiveSkills");
+        Dat64TableSchema slotSchema = schema.GetRequiredTable("PassiveJewelSlots");
+        int gidOff = psSchema.TryResolveColumn("PassiveSkillGraphId", out var gidCol) ? gidCol!.Offset : throw new InvalidOperationException();
+        int slotOff = slotSchema.TryResolveColumn("Slot", out var slotCol) ? slotCol!.Offset : throw new InvalidOperationException();
+
+        byte[] stockPjd = PassiveJewelDistanceBuilder.Serialize(new PassiveJewelDistanceDocument(
+            1, 0, [new PassiveJewelDistanceList(100, [new PassiveJewelDistanceEntry(0f, 100)])]));
+
+        // Node 100 = stock socket at (0,0), Node 200 = cluster sub-socket (excluded from targets via IsExpansion) at (20,0).
+        Dat64Table mergedPs = BuildTable(psSchema.RowStride, 2, (row, buf) =>
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(gidOff, 2), row == 0 ? (ushort)100 : (ushort)200));
+        Dat64Table stockSlots = BuildTable(slotSchema.RowStride, 1, (_, buf) =>
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(slotOff, 8), 0UL));
+        Dat64Table mergedSlots = BuildTable(slotSchema.RowStride, 2, (row, buf) =>
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(slotOff, 8), (ulong)row));
+
+        var allPos = new Dictionary<uint, (double, double)> { [100] = (0, 0), [200] = (20, 0) };
+        var excluded = new HashSet<uint> { 200 };
+
+        byte[] rebuiltBytes = PassiveJewelDistanceBuilder.Rebuild(
+            stockPjd, allPos, [200u], excluded, null, mergedPs, psSchema, stockSlots, mergedSlots, slotSchema);
+        PassiveJewelDistanceDocument rebuilt = PassiveJewelDistanceBuilder.Parse(rebuiltBytes);
+
+        // Cluster sub-socket 200 must still find regular node 100 at distance 20 (without including excluded self 200).
+        Assert.Single(rebuilt.Lists[1].Entries);
+        Assert.Equal((ushort)100, rebuilt.Lists[1].Entries[0].PassiveSkillGraphId);
+        Assert.Equal(20f, rebuilt.Lists[1].Entries[0].Distance);
+
+        // Non-finite coordinates on an excluded socket in allNodePositions must still be rejected.
+        var badPos = new Dictionary<uint, (double, double)> { [100] = (0, 0), [200] = (double.NaN, 0) };
+        Assert.Throws<InvalidDataException>(() => PassiveJewelDistanceBuilder.Rebuild(
+            stockPjd, badPos, [200u], excluded, null, mergedPs, psSchema, stockSlots, mergedSlots, slotSchema));
+    }
+
+    [Fact]
     public void ParseSerializeAndAscendancy_RejectInvalidInputs()
     {
         var validDoc = new PassiveJewelDistanceDocument(

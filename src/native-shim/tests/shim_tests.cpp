@@ -10673,12 +10673,30 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(utf8_to_u16_bounded("abcdefgh", 4u) == u"abcd");
 
     // Fail-closed build gate & empty pattern check.
+    CHECK(nm_atlas_widgets_is_ready() == 0u);
     AtlasWidgetsPatchLocations loc{};
     CHECK(!find_atlas_widgets_patch_locations(nullptr, 0, loc));
     HookEngine engine;
     CHECK(!install_atlas_widgets_patch(NM_BUILD_UNKNOWN, 0x140000000ULL, engine));
     CHECK(!install_atlas_widgets_patch(NM_BUILD_3_29_3D_328228, 0, engine));
+    CHECK(nm_atlas_widgets_is_ready() == 0u);
     uninstall_atlas_widgets_patch(&engine);
+
+    // Non-mutating static Atlas refund connectivity (used when cluster nodes are allocated).
+    {
+        // Graph: root <-> 10 <-> 20 <-> 30; leaf 30 refundable, bridge 20 not refundable, root-adj 10 not refundable.
+        const std::vector<uint16_t> static_alloc = {10u, 20u, 30u};
+        auto get_nb = [](uint16_t id, std::vector<uint16_t>& out, bool& adj_root) {
+            adj_root = (id == 10u);
+            if (id == 10u) { out.push_back(20u); }
+            else if (id == 20u) { out.push_back(10u); out.push_back(30u); }
+            else if (id == 30u) { out.push_back(20u); }
+        };
+        CHECK(atlas_can_refund_static_node(static_alloc, 30u, get_nb));
+        CHECK(!atlas_can_refund_static_node(static_alloc, 20u, get_nb));
+        CHECK(!atlas_can_refund_static_node(static_alloc, 10u, get_nb));
+        CHECK(!atlas_can_refund_static_node(static_alloc, 99u, get_nb));
+    }
 
     // Hardening: compute_ascendancy_mastery_popup_pos rejects NaN/Infinity;
     // atlas_can_allocate_cluster_node honors ignore_already_allocated.

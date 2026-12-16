@@ -702,16 +702,15 @@ public sealed class DatPatchMergerTests
             ("MapDeviceRecipes", 154), ("MapPins", 140), ("MapConnections", 120),
             ("MemoryLineType", 118), ("DelveRooms", 40),
             ("LabyrinthSection", 40), ("LabyrinthSectionLayout", 108),
+            ("PantheonPanelLayout", 286), ("VillageShippingPorts", 82),
+            ("DeepwaterRooms", 142), ("SanctumRoomTypes", 101),
+            ("SanctumRooms", 72), ("IncursionRooms", 188),
+            ("DelveFeatures", 212),
         ];
         foreach (var (nodeTable, stride) in nodeTables)
         {
             Assert.Contains(nodeTable, Dat64SchemaRegistry.AppendableRegistryTables);
             Assert.Equal(stride, schema.GetRequiredTable(nodeTable).RowStride);
-        }
-        foreach (string extraNodeTable in new[] { "PantheonPanelLayout", "VillageShippingPorts", "DeepwaterRooms", "SanctumRoomTypes", "SanctumRooms", "IncursionRooms", "DelveFeatures" })
-        {
-            Assert.Contains(extraNodeTable, Dat64SchemaRegistry.AppendableRegistryTables);
-            Assert.True(schema.GetRequiredTable(extraNodeTable).RowStride > 0);
         }
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
@@ -1302,6 +1301,131 @@ public sealed class DatPatchMergerTests
 
         uint good = PoeHashing.Hash32("Metadata/Items/Currency/HashCheck");
         DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(Doc(good.ToString(CultureInfo.InvariantCulture)))]);
+
+        string modifyBadDoc = """
+        {
+          "schemaVersion": 1,
+          "modId": "hash-check-modify",
+          "tables": {
+            "BaseItemTypes": {
+              "modify": [ { "rowIndex": 0, "fields": { "HASH32": 516848240 } } ]
+            }
+          }
+        }
+        """;
+        InvalidOperationException modEx = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(modifyBadDoc)]));
+        Assert.Contains("does not match Murmur(Id)", modEx.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Merge_AppendsMemoryLineTypeWithAutoHash16AndValidatesPantheonParallelArrays()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema memSchema = schema.GetRequiredTable("MemoryLineType");
+        Dat64TableSchema panSchema = schema.GetRequiredTable("PantheonPanelLayout");
+        int memIdOff = memSchema.TryResolveColumn("Id", out var c1) ? c1!.Offset : throw new InvalidOperationException();
+        int memHashOff = memSchema.TryResolveColumn("HASH16", out var c2) ? c2!.Offset : throw new InvalidOperationException();
+        int panIdOff = panSchema.TryResolveColumn("Id", out var c3) ? c3!.Offset : throw new InvalidOperationException();
+
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MemoryLineType"] = BuildMinimalTableBytes(memSchema, rowCount: 1, (row, buf, data) =>
+            {
+                long idOff = data.AddString("StockMemoryLine");
+                BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(memIdOff, 8), idOff);
+                BinaryPrimitives.WriteUInt16LittleEndian(
+                    buf.AsSpan(memHashOff, 2),
+                    PoeHashing.Hash16Content("StockMemoryLine"));
+            }),
+            ["PantheonPanelLayout"] = BuildMinimalTableBytes(panSchema, rowCount: 1, (row, buf, data) =>
+            {
+                long idOff = data.AddString("StockPantheon");
+                BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(panIdOff, 8), idOff);
+            }),
+        });
+
+        string memPatch = """
+        {
+          "schemaVersion": 1,
+          "modId": "memory-line-test",
+          "tables": {
+            "MemoryLineType": {
+              "append": [ { "key": "custom-mem", "cloneFromIndex": 0, "fields": { "Id": "CustomMemoryLine" } } ]
+            }
+          }
+        }
+        """;
+        DatPatchMergeResult merged = DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(memPatch)]);
+        Assert.True(merged.MergedTables.TryGetValue("MemoryLineType", out byte[]? memBytes));
+        Dat64Table parsedMem = Dat64Table.Parse(memBytes!);
+        Assert.Equal(2, parsedMem.RowCount);
+        ushort expectedHash16 = PoeHashing.Hash16Content("CustomMemoryLine");
+        Assert.Equal(expectedHash16, parsedMem.ReadUInt16(1, memHashOff));
+
+        // PantheonPanelLayout must reject mismatched Effect1_StatsKeys / Effect1_Values lengths.
+        string badPantheon = """
+        {
+          "schemaVersion": 1,
+          "modId": "pantheon-mismatch",
+          "tables": {
+            "PantheonPanelLayout": {
+              "append": [ { "key": "bad-pan", "cloneFromIndex": 0, "fields": {
+                "Id": "CustomPantheon",
+                "Effect1_StatsKeys": [0, 1],
+                "Effect1_Values": [10]
+              } } ]
+            }
+          }
+        }
+        """;
+        InvalidOperationException panEx = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(badPantheon)]));
+        Assert.Contains("Effect1_StatsKeys", panEx.Message, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildMinimalTableBytes(
+        Dat64TableSchema schema,
+        int rowCount,
+        Action<int, byte[], SyntheticDataSection> fillRow)
+    {
+        var data = new SyntheticDataSection();
+        byte[] rows = new byte[schema.RowStride * rowCount];
+        for (int r = 0; r < rowCount; r++)
+        {
+            byte[] rowBuf = new byte[schema.RowStride];
+            fillRow(r, rowBuf, data);
+            Buffer.BlockCopy(rowBuf, 0, rows, r * schema.RowStride, schema.RowStride);
+        }
+
+        byte[] dataBytes = data.ToBytes();
+        byte[] full = new byte[4 + rows.Length + 8 + dataBytes.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(full.AsSpan(0, 4), rowCount);
+        Buffer.BlockCopy(rows, 0, full, 4, rows.Length);
+        for (int i = 0; i < 8; i++)
+        {
+            full[4 + rows.Length + i] = 0xBB;
+        }
+        Buffer.BlockCopy(dataBytes, 0, full, 4 + rows.Length + 8, dataBytes.Length);
+        return full;
+    }
+
+    private sealed class SyntheticDataSection
+    {
+        private readonly List<byte> _bytes = [0, 0, 0, 0, 0, 0, 0, 0];
+
+        public long AddString(string value)
+        {
+            long offset = _bytes.Count;
+            _bytes.AddRange(System.Text.Encoding.Unicode.GetBytes(value));
+            _bytes.Add(0);
+            _bytes.Add(0);
+            _bytes.Add(0);
+            _bytes.Add(0);
+            return offset;
+        }
+
+        public byte[] ToBytes() => [.. _bytes];
     }
 
     [Fact]

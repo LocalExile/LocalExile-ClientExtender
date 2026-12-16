@@ -2543,7 +2543,7 @@ internal sealed class ScopedGameServices : IGameServices
         track(player);
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
-        AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, track);
+        AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, loader, mod.Manifest.Id, track);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2640,22 +2640,89 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedAtlasWidgetService(IAtlasWidgetService inner, Action<IDisposable> track) : IAtlasWidgetService
+    private sealed class TrackedAtlasWidgetService(
+        IAtlasWidgetService inner,
+        ClientModLoader loader,
+        string modId,
+        Action<IDisposable> track) : IAtlasWidgetService
     {
         public bool IsAvailable => inner.IsAvailable;
 
         public IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)
         {
-            IAtlasWidgetHandle handle = inner.RegisterBeacon(options);
-            track(handle);
-            return handle;
+            ArgumentNullException.ThrowIfNull(options);
+            IAtlasWidgetHandle handle = inner.RegisterBeacon(WrapBeaconOptions(options));
+            IAtlasWidgetHandle tracked = new FaultIsolatedAtlasWidgetHandle(handle, loader, modId);
+            track(tracked);
+            return tracked;
         }
 
         public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)
         {
-            IAtlasWidgetHandle handle = inner.RegisterCounter(options);
-            track(handle);
-            return handle;
+            ArgumentNullException.ThrowIfNull(options);
+            IAtlasWidgetHandle handle = inner.RegisterCounter(WrapCounterOptions(options));
+            IAtlasWidgetHandle tracked = new FaultIsolatedAtlasWidgetHandle(handle, loader, modId);
+            track(tracked);
+            return tracked;
+        }
+
+        private AtlasBeaconOptions WrapBeaconOptions(AtlasBeaconOptions options)
+        {
+            if (options.OnClick is null)
+            {
+                return options;
+            }
+
+            Action onClick = options.OnClick;
+            return options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
+        }
+
+        private AtlasCounterOptions WrapCounterOptions(AtlasCounterOptions options)
+        {
+            if (options.OnClick is null)
+            {
+                return options;
+            }
+
+            Action onClick = options.OnClick;
+            return options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
+        }
+
+        private sealed class FaultIsolatedAtlasWidgetHandle(
+            IAtlasWidgetHandle innerHandle,
+            ClientModLoader loader,
+            string modId) : IAtlasWidgetHandle
+        {
+            public uint WidgetId => innerHandle.WidgetId;
+            public AtlasWidgetKind Kind => innerHandle.Kind;
+            public bool IsRegistered => innerHandle.IsRegistered;
+
+            public void UpdateBeacon(AtlasBeaconOptions options)
+            {
+                ArgumentNullException.ThrowIfNull(options);
+                if (options.OnClick is not null)
+                {
+                    Action onClick = options.OnClick;
+                    options = options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
+                }
+
+                innerHandle.UpdateBeacon(options);
+            }
+
+            public void UpdateCounter(AtlasCounterOptions options)
+            {
+                ArgumentNullException.ThrowIfNull(options);
+                if (options.OnClick is not null)
+                {
+                    Action onClick = options.OnClick;
+                    options = options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
+                }
+
+                innerHandle.UpdateCounter(options);
+            }
+
+            public void Unregister() => innerHandle.Unregister();
+            public void Dispose() => innerHandle.Dispose();
         }
     }
 

@@ -284,7 +284,7 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Character and Atlas passive skill tree allocation and search service (SDK 1.6.0+).</summary>
     public PassiveTreeService PassiveTree { get; }
 
-    /// <summary>Custom Central Atlas beacons and counter plaques service (SDK 1.6.0+).</summary>
+    /// <summary>Custom Central Atlas beacons and counter plaques service (SDK 1.7.2+).</summary>
     public AtlasWidgetService AtlasWidgets { get; }
 
     /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>

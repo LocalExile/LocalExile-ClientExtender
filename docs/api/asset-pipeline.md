@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `201`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `205`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -86,6 +86,10 @@
 | [`PetMtxPatchSpec`](#petmtxpatchspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Spec for appending a brand-new Pet MTX entry across the three 3.29.3d tables: `Data/MtxTypes.datc64`, `Data/MtxTypeGameSpecific.datc64`, and `Data/Pet.datc64`. |
 | [`PatchedPetMtxResult`](#patchedpetmtxresult) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`MaxwellDatPatcher`](#maxwelldatpatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Appends a brand-new Pet MTX row cleanly across `MtxTypes.datc64`, `MtxTypeGameSpecific.datc64`, and `Pet.datc64` (verified column offsets against 3.29.3d `schema.min.json` and stock tables). Never modifies or replaces any stock pet row. |
+| [`PassiveJewelDistanceEntry`](#passivejeweldistanceentry) | `record struct` | `LocalExile.Client.AssetPipeline.Dat64` | A single passive node entry within a jewel socket's distance list in `Data/PassiveJewelDistanceList.pjd`. |
+| [`PassiveJewelDistanceList`](#passivejeweldistancelist) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A single socket or Maven distance list in `Data/PassiveJewelDistanceList.pjd`. |
+| [`PassiveJewelDistanceDocument`](#passivejeweldistancedocument) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Parsed representation of `Data/PassiveJewelDistanceList.pjd`. |
+| [`PassiveJewelDistanceBuilder`](#passivejeweldistancebuilder) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Parser, serializer, and rebuilder for Path of Exile's `Data/PassiveJewelDistanceList.pjd` binary table. |
 | [`PoeHashing`](#poehashing) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Path of Exile 3.29 hashing functions verified against `Game.exe` and stock `.datc64` / `Bundles2`. |
 | [`VoiceLineSpec`](#voicelinespec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A new voice line for an existing NPC, declared in a `.datpatch.json` `voiceLines` list. It becomes one `NPCTextAudio` row whose content-row-map key is `Id`; the server plays it with `InstanceNpcs.TextAudio` (0x01c7) using that row index. |
 | [`VoiceLineExpander`](#voicelineexpander) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Expands `VoiceLines` into `NPCTextAudio` appends cloned from a stock line of the same NPC. |
@@ -2316,6 +2320,98 @@ public static class MaxwellDatPatcher
 |---|---|
 | `public static PatchedPetMtxResult AppendPetMtx(ReadOnlySpan<byte> stockMtxTypes, ReadOnlySpan<byte> stockMtxTypeGameSpecific, ReadOnlySpan<byte> stockPet, PetMtxPatchSpec? spec = null)` | — |
 | `public static void VerifyAppendedPetMtx(Dat64Table mtxTypes, Dat64Table mtxGs, Dat64Table pet, PetMtxPatchSpec spec, int expectedMtxRow, int expectedGsRow, int expectedPetRow)` | — |
+
+---
+
+### `PassiveJewelDistanceEntry`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/PassiveJewelDistanceBuilder.cs`
+
+A single passive node entry within a jewel socket's distance list in `Data/PassiveJewelDistanceList.pjd`.
+
+```csharp
+public readonly record struct PassiveJewelDistanceEntry(float Distance, ushort PassiveSkillGraphId)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float Distance` | — |
+| `ushort PassiveSkillGraphId` | — |
+
+---
+
+### `PassiveJewelDistanceList`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/PassiveJewelDistanceBuilder.cs`
+
+A single socket or Maven distance list in `Data/PassiveJewelDistanceList.pjd`.
+
+```csharp
+public sealed record PassiveJewelDistanceList(ushort SocketGraphId, IReadOnlyList<PassiveJewelDistanceEntry> Entries)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ushort SocketGraphId` | — |
+| `IReadOnlyList<PassiveJewelDistanceEntry> Entries` | — |
+
+---
+
+### `PassiveJewelDistanceDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/PassiveJewelDistanceBuilder.cs`
+
+Parsed representation of `Data/PassiveJewelDistanceList.pjd`.
+
+```csharp
+public sealed record PassiveJewelDistanceDocument(ushort SocketListCount, ushort MavenListCount, IReadOnlyList<PassiveJewelDistanceList> Lists)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ushort SocketListCount` | — |
+| `ushort MavenListCount` | — |
+| `IReadOnlyList<PassiveJewelDistanceList> Lists` | — |
+
+---
+
+### `PassiveJewelDistanceBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/PassiveJewelDistanceBuilder.cs`
+
+Parser, serializer, and rebuilder for Path of Exile's `Data/PassiveJewelDistanceList.pjd` binary table.
+
+> Binary layout: 6-byte header: `u16 socketLists`, `u16 mavenLists`, `u16 totalEntries`. `(socketLists + mavenLists)` list headers, 6 bytes each: `u16 socketGraphId`, `u16 firstEntry`, `u16 entryCount`. `totalEntries` entries, 8 bytes each: `f32 distance`, `u16 passiveSkillGraphId`, `u16 0`, sorted ascending by distance. The client selects socket list `N` for `PassiveJewelSlots` row `N`; lists after the stock slot rows are per-slot extras addressed as `rowCount + k`, so mod-appended socket lists are inserted immediately after the stock slot rows and before the extras. Maven lists are indexed relative to `socketLists`.
+
+```csharp
+public static class PassiveJewelDistanceBuilder
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const double DefaultReach = 2880.0` | Maximum Euclidean reach (in passive-tree world units) included in stock `.pjd` lists. The furthest stock entry is 2879.9 (list 61); no stock list exceeds 2880. |
+| `public const double StandardAscendancyPanelWidth = 1300.0` | Standard Ascendancy panel width for non-Scion classes (placed inward along `-classStart / \|classStart\|`). |
+| `public const double ScionAscendancyPanelWidth = 1530.0` | Scion Ascendancy panel width (placed downward along `(0, +1)` from origin). |
+| `public const double AscendancyPanelMargin = 270.0` | Fixed radial margin added to `panelWidth * 0.5` when placing an Ascendancy panel on the main tree. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static PassiveJewelDistanceDocument Parse(ReadOnlySpan<byte> data)` | Parses a `Data/PassiveJewelDistanceList.pjd` binary buffer. |
+| `public static byte[] Serialize(PassiveJewelDistanceDocument document)` | Serializes a `PassiveJewelDistanceDocument` back into the binary `.pjd` wire format. |
+| `public static (double X, double Y) ComputeAscendancySocketMainTreePosition((double X, double Y) classStartPos, (double X, double Y) ascendancyStartPos, (double X, double Y) socketPsgPos)` | Computes the main-tree world position of an Ascendancy jewel socket. |
+| `public static HashSet<uint> CollectExcludedTargetNodes(Dat64Table passiveSkills, Dat64TableSchema passiveSkillsSchema)` | Collects the set of `PassiveSkillGraphId` values that are never valid targets in a socket's `.pjd` list: masteries (`IsJustIcon`), anoint-only nodes (`IsAnointmentOnly`), proxies (`IsProxyPassive`), Ascendancy passives (`AscendancyKey != NullForeignRow`), and cluster expansion nodes (`IsExpansion && DescendancyKey == NullForeignRow`; Bloodline/Descendancy nodes are kept). |
+| `public static Dictionary<uint, (double X, double Y)> ComputeAscendancySocketWorldPositions(IReadOnlyDictionary<uint, (double X, double Y)> allNodePositions, IReadOnlyCollection<uint> newSocketGraphIds, Dat64Table passiveSkills, Dat64TableSchema passiveSkillsSchema, Dat64Table ascendancyTable, int ascendancyCharacterColumnOffset = 12)` | Computes main-tree world-position overrides for any Ascendancy jewel sockets in `newSocketGraphIds`. |
+| `public static byte[] Rebuild(ReadOnlySpan<byte> stockPjdBytes, IReadOnlyDictionary<uint, (double X, double Y)> allNodePositions, IReadOnlyList<uint> newSocketGraphIds, IReadOnlySet<uint> excludedTargetGraphIds, IReadOnlyDictionary<uint, (double X, double Y)>? socketWorldPositionOverrides, Dat64Table mergedPassiveSkills, Dat64TableSchema passiveSkillsSchema, Dat64Table stockPassiveJewelSlots, Dat64Table mergedPassiveJewelSlots, Dat64TableSchema passiveJewelSlotsSchema, IReadOnlySet<uint>? stockGraphIdsForSelfCheck = null, double reach = DefaultReach)` | Rebuilds `Data/PassiveJewelDistanceList.pjd` by inserting distance lists for mod-appended `PassiveJewelSlots` rows immediately after the stock socket rows (and before per-slot extras and Maven lists). Stock socket lists, per-slot extras, and Maven lists are preserved verbatim so stock socket reach stays bit-identical. |
 
 ---
 

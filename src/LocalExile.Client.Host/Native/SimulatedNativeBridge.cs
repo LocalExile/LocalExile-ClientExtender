@@ -4847,6 +4847,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             }
 
             _simGameAllocs.Clear();
+            _simAtlasWidgets.Clear();
+            _simAtlasWidgetClickCallback = null;
         }
     }
 

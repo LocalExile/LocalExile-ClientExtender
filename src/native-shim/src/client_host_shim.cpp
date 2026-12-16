@@ -2586,6 +2586,11 @@ NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
     return NM_OK;
 }
 
+NM_API uint8_t NM_CALL nm_atlas_widgets_is_ready(void) {
+    if (!state().initialized) return 0u;
+    return atlas_widgets_is_ready() ? 1u : 0u;
+}
+
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,
     const char* runtimeconfig_path_utf8,

@@ -12,9 +12,9 @@ This guide documents every passive-tree, Atlas, and generated/league node system
 |---|---|---|---|---|
 | **1. Character Passive Tree** | `PassiveSkills`, `PassiveSkillMasteryGroups`, `PassiveSkillMasteryEffects`, `PassiveSkillOverrides`, `PassiveSkillTattoos`, `AlternatePassiveSkills`, `PassiveJewelSlots`, `PassiveTreeExpansionSkills` | `Metadata/PassiveSkillGraph.psg`, `Data/PassiveJewelDistanceList.pjd` | `passive_tree_patch` (`FindConnectedNodes` Bug 1 + Bug 2) | Standard nodes/notables/keystones/masteries/jewels work out-of-the-box; >6 large cluster sockets & non-contiguous `PassiveSkills` row indices require `passive_tree_patch`; jewel radius requires `.pjd` rebuild (`PassiveJewelDistanceBuilder`). |
 | **2. Ascendancy & Bloodline Trees** | `PassiveSkills` (`AscendancyKey`, `IsAscendancyStartingNode`, `DescendancyKey`), `PassiveSkillMasteryGroups`, `PassiveJewelSlots` | `Metadata/PassiveSkillGraph.psg`, `Data/PassiveJewelDistanceList.pjd` | `passive_tree_patch` (Ascendancy mastery popup + Ascendancy jewel radius pass) | Ascendancy & Bloodline nodes render out-of-the-box; Ascendancy mastery popup positioning and main-tree jewel radius rendering use `passive_tree_patch` + `.pjd` world-position projection. |
-| **3. Atlas Passive Tree** | `PassiveSkills` (`SkillType=1`, `AtlasSubTree`), `PassiveJewelSlots`, `PassiveTreeExpansionSkills` | `Metadata/AtlasPassiveSkillGraph.psg` | `passive_tree_patch` (`AtlasPassiveTreeMasteryClick` null-guard, `GetMainPassiveTreeState`/`IsAllocated` redirect) + `atlas_cluster_jewels` (11 hooks) | Normal/notable/keystone/gateway nodes work out-of-the-box; Atlas jewel sockets and Atlas Cluster Jewels require `passive_tree_patch` + `atlas_cluster_jewels`. |
-| **4. Genesis / Brequel Tree** | `PassiveSkills` (`SkillType=2`), `PassiveJewelSlots` | `Metadata/BrequelPassiveSkillGraph.psg` | `passive_tree_patch` (lazy `SetClientData`, Wombgift virtual cursor bypass, `IsAllocated`/`GetMainPassiveTreeState` redirect) | Standard Genesis nodes & `Forsaken Technique`-style choice hubs work out-of-the-box; Genesis jewel sockets require `passive_tree_patch`. |
-| **5. Atlas of Worlds** | `AtlasNode`, `MapPins`, `MapConnections`, `MapDeviceRecipes` | `Data/AtlasNode.datc64`, `Data/MapPins.datc64`, `Data/MapConnections.datc64` | `atlas_widgets_patch` (6 hooks, dynamic zero-default registry) | Map nodes, links, and completion tracking work via DAT + server; custom central Atlas beacons & counter plaques use `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). |
+| **3. Atlas Passive Tree** | `PassiveSkills` (`SkillType=1`, `AtlasGroup`), `PassiveJewelSlots`, `PassiveTreeExpansionSkills` | `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` | `passive_tree_patch` (`AtlasPassiveTreeMasteryClick` null-guard, `GetMainPassiveTreeState`/`IsAllocated` redirect) + `atlas_cluster_jewels` (11 hooks) | Normal/notable/keystone/gateway nodes work out-of-the-box; Atlas jewel sockets and Atlas Cluster Jewels require `passive_tree_patch` + `atlas_cluster_jewels`. |
+| **4. Genesis / Brequel Tree** | `PassiveSkills` (`SkillType=2`), `PassiveJewelSlots` | `Metadata/LeagueSkillGraphs/ChayulaTreePassiveSkillGraph.psg` | `passive_tree_patch` (lazy `SetClientData`, Wombgift virtual cursor bypass, `IsAllocated`/`GetMainPassiveTreeState` redirect) | Standard Genesis nodes & `Forsaken Technique`-style choice hubs work out-of-the-box; Genesis jewel sockets require `passive_tree_patch`. |
+| **5. Atlas of Worlds** | `AtlasNode`, `MapPins`, `MapConnections`, `MapDeviceRecipes` | `Data/AtlasNode.datc64`, `Data/MapPins.datc64`, `Data/MapConnections.datc64` | `atlas_widgets_patch` (8 hooks, dynamic zero-default registry) | Map nodes, links, and completion tracking work via DAT + server; custom central Atlas beacons & counter plaques use `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). |
 | **6. Generated & League Node Systems** | `IncursionRooms`, `DelveFeatures`, `DelveRooms`, `LabyrinthSection`, `LabyrinthSectionLayout`, `SanctumRoomTypes`, `SanctumRooms`, `DeepwaterRooms`, `VillageShippingPorts` (+ `VillageBaseStats` read-only), `PantheonPanelLayout`, `MemoryLineType` | Respective `Data/*.datc64` tables | None (data-driven) | All listed tables are appendable in `DatPatchMerger` (offline node tables); gameplay generation/rewards remain server-authoritative in LocalExile. |
 
 ---
@@ -39,7 +39,7 @@ This guide documents every passive-tree, Atlas, and generated/league node system
   - **`.pjd` Rebuilding (`PassiveJewelDistanceBuilder`):** The client reads `Data/PassiveJewelDistanceList.pjd` to determine which nodes fall inside Small / Medium / Large / Very Large jewel radii (up to `DefaultReach = 2880.0` world units). Use `LocalExile.Client.AssetPipeline.Dat64.PassiveJewelDistanceBuilder.Rebuild(...)` after modifying `.psg` or `PassiveJewelSlots` to regenerate `.pjd`.
     - `PassiveJewelDistanceBuilder.CollectExcludedTargetNodes(...)` automatically excludes `IsJustIcon`, `IsAnointmentOnly`, `IsProxyPassive`, Ascendancy nodes (`AscendancyKey != NullForeignRow`), and cluster expansion nodes (`IsExpansion && DescendancyKey == NullForeignRow`), matching stock client semantics.
 - **Large / Medium / Small Cluster Jewel Sockets (`PassiveJewelSlots` + `PassiveTreeExpansionSkills`):**
-  - Set `IsExpansion = true` and link `PassiveJewelSlots.ClusterJewelSize` (`Large` / `Medium` / `Small`), `StartIndices`, `Proxy` (`IsProxyPassive = true` proxy node), and `ParentSlot` for sub-sockets.
+  - Set `IsExpansion = true` and link `PassiveJewelSlots.ClusterJewelSize` (`Large` / `Medium` / `Small`), `StartIndices`, `ProxySlot` (`IsProxyPassive = true` proxy node), and `ReplacesSlot` for sub-sockets.
 
 ### Native-Shim Fixes (`passive_tree_patch`)
 On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs that break custom cluster sockets:
@@ -85,13 +85,13 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 ## 3. Atlas Passive Tree
 
 ### Tables & Assets
-- **Tables:** `PassiveSkills` (`SkillType = 1`, optional `AtlasSubTree` reference), `PassiveJewelSlots`, `PassiveTreeExpansionSkills`.
-- **Graph file:** `Metadata/AtlasPassiveSkillGraph.psg`.
+- **Tables:** `PassiveSkills` (`SkillType = 1`, optional `AtlasGroup` reference), `PassiveJewelSlots`, `PassiveTreeExpansionSkills`.
+- **Graph file:** `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg`.
 
 ### Node Types & Required Fields
-- **Normal / Notable / Keystone:** Standard `PassiveSkills` rows with `SkillType = 1` and unique `PassiveSkillGraphId` in `AtlasPassiveSkillGraph.psg`.
+- **Normal / Notable / Keystone:** Standard `PassiveSkills` rows with `SkillType = 1` and unique `PassiveSkillGraphId` in `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg`.
 - **Gateways & Stat Descriptions:**
-  - Gateway nodes link distant sectors of the Atlas tree via `PassiveSkills` + `AtlasPassiveSkillGraph.psg` edges; stat descriptions resolve through `StatDescriptions` (`atlas_stat_descriptions.txt`) and `Stats`.
+  - Gateway nodes link distant sectors of the Atlas tree via `PassiveSkills` + `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` edges; stat descriptions resolve through `StatDescriptions` (`atlas_stat_descriptions.txt`) and `Stats`.
 - **Atlas Mastery / `IsJustIcon = 1` Nodes (Defensive Null-Guard):**
   - On stock `3.29.3d`, clicking an `IsJustIcon = 1` node on the Atlas tree whose `AtlasSubTree` foreign key is null passes a null table pointer (`+0xd4`) into `dat_ensure_loaded` and crashes.
   - **Hook (`passive_tree_patch`):** Patches `AtlasPassiveTreeMasteryClick` with a fail-closed null guard on `row->AtlasSubTree_table_ptr`.
@@ -114,11 +114,11 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 
 ### Tables & Assets
 - **Tables:** `PassiveSkills` (`SkillType = 2`), `PassiveJewelSlots`.
-- **Graph file:** `Metadata/BrequelPassiveSkillGraph.psg`.
+- **Graph file:** `Metadata/LeagueSkillGraphs/ChayulaTreePassiveSkillGraph.psg`.
 
 ### Node Types & Hooks
 - **Standard Genesis Nodes & Choice Hubs (`Forsaken Technique`-style):**
-  - Authored in `PassiveSkills` (`SkillType = 2`) and `Metadata/BrequelPassiveSkillGraph.psg`. Choice hubs use mutually exclusive child branches wired in `.psg` and enforced by server allocation rules; they render out-of-the-box.
+  - Authored in `PassiveSkills` (`SkillType = 2`) and `Metadata/LeagueSkillGraphs/ChayulaTreePassiveSkillGraph.psg`. Choice hubs use mutually exclusive child branches wired in `.psg` and enforced by server allocation rules; they render out-of-the-box.
 - **Genesis Jewel Sockets (`passive_tree_patch`):**
   - Stock `3.29.3d` omits `SetClientData` initialization for Genesis jewel socket UI controls and routes cursor clicks through the Wombgift virtual cursor path, preventing normal jewel slotting.
   - **Hooks (`passive_tree_patch`):**
@@ -144,10 +144,10 @@ LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas 
 - **Zero hardcoded widgets:** No beacons or counter plaques are registered by default. When no mod registers widgets, the native hooks take a lock-free fast-path no-op.
 - **Thread-safe & automatic cleanup:** Widgets are registered through `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). Every returned `IAtlasWidgetHandle` is tracked per mod by `ClientModLoader` and automatically unregistered when the mod unloads or the host shuts down.
 - **Native rendering details (`atlas_widgets_patch`):**
-  - 6 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`).
+  - 8 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `PrimordialBossTracker::UpdateTooltip`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`, `PrimordialBossTracker::UpdateOpacityAndScale`).
   - Strings are written into PoE-heap `GameWString` buffers via `fn_wstring_assign` (no cross-allocator frees).
-  - Counter plaques use `SetAlignment(4)` for centered text and check `UIManager::hovered` so tooltips only display while actually hovered.
-  - Up to `64` simultaneous custom widgets across all loaded mods; offsets must be finite (`float.IsFinite`).
+  - Counter plaques check `UIManager::hovered` so tooltips only display while actually hovered.
+  - Up to `16` simultaneous custom widgets across all loaded mods; offsets must be finite and within `[-10000, 10000]`.
 
 #### C# SDK Usage Example
 
@@ -161,7 +161,7 @@ public sealed class MyAtlasMod : IClientMod
     private int _witnessed;
     private bool _active;
 
-    public void Initialize(IModContext context)
+    public void Load(IClientContext context)
     {
         if (!context.Game.AtlasWidgets.IsAvailable)
         {
@@ -201,7 +201,7 @@ public sealed class MyAtlasMod : IClientMod
             OnClick: ToggleBeacon));
     }
 
-    public void Dispose()
+    public void Unload()
     {
         _beacon?.Dispose();
         _counter?.Dispose();
@@ -216,6 +216,7 @@ For native / low-level callers, `LocalExile.ClientHost.dll` exports:
 - `nm_atlas_widget_unregister(uint32_t widget_id)`
 - `nm_atlas_widget_clear_all(void)`
 - `nm_atlas_widget_set_click_callback(nm_atlas_widget_click_fn cb, void* user_data)`
+- `nm_atlas_widgets_is_ready(void)`
 
 ---
 
@@ -225,15 +226,15 @@ All tables below are defined in `data/schemas/poe-3.29-dat-schema.json`, marked 
 
 | System | Appendable Table(s) | Read-Only Companion | Key Fields & References | Client vs. Server Notes |
 |---|---|---|---|---|
-| **Incursion Temple Rooms** | `IncursionRooms` | — | `Id`, `Name`, `Tier`, `MinLevel`, `RoomUpgrade_IncursionRoomsKey`, `PresentFix_IncursionRoomsKey`, `ModsKey`, `UIIcon`, `FlavourText`, `Description` | Client renders temple room grid, upgrade arrows, and tooltips from `IncursionRooms.datc64`; server rolls incursion rooms and applies `ModsKey` to the temple area. |
-| **Delve Cavities & Rooms** | `DelveFeatures`, `DelveRooms` | — | `DelveFeatures`: `Id`, `Name`, `SpawnWeight`, `WorldAreasKey`, `Image`, `Achievements`, `MinTier`; `DelveRooms`: `DelveBiomesKey`, `DelveFeaturesKey`, `ARMFiles` | Client renders subterranean chart icons/labels from `DelveFeatures`; server generates the infinite grid and picks `ARMFiles` from `DelveRooms`. |
-| **Labyrinth Layout** | `LabyrinthSection`, `LabyrinthSectionLayout` | — | `LabyrinthSection`: `Id`, `LabyrinthSectionLayoutKey`; `LabyrinthSectionLayout`: `LabyrinthSectionKey`, `LabyrinthSecretsKey0`/`1`, `WorldAreasKeys`, `LabyrinthNodeOverridesKeys`, `Float0`, `Float1` | Client renders the Izaro/plaque map chart from `LabyrinthSectionLayout`; server generates daily layouts and room transitions. |
+| **Incursion Temple Rooms** | `IncursionRooms` | — | `Id`, `Name`, `Tier`, `MinLevel`, `RoomUpgrade_IncursionRoomsKey`, `RoomUpgradeFrom_IncursionRoomsKey`, `Mods`, `PresentARMFile`, `PastARMFile`, `HASH16`, `UIIcon`, `FlavourText`, `Description` | Client renders temple room grid, upgrade arrows, and tooltips from `IncursionRooms.datc64`; server rolls incursion rooms and applies `Mods` to the temple area. |
+| **Delve Cavities & Rooms** | `DelveFeatures`, `DelveRooms` | — | `DelveFeatures`: `Id`, `Name`, `SpawnWeight`, `WorldAreasKey`, `Image`, `AchievementItemsKeys`, `MinDepth`, `Description`; `DelveRooms`: `DelveBiomesKey`, `DelveFeaturesKey`, `ARMFile` | Client renders subterranean chart icons/labels from `DelveFeatures`; server generates the infinite grid and picks `ARMFile` from `DelveRooms`. |
+| **Labyrinth Layout** | `LabyrinthSection`, `LabyrinthSectionLayout` | — | `LabyrinthSection`: `Id`, `ExclusionGroup`; `LabyrinthSectionLayout`: `LabyrinthSectionKey`, `LabyrinthSectionLayoutKeys`, `LabyrinthSecretsKey0`/`1`, `LabyrinthAreasKey`, `LabyrinthNodeOverridesKeys`, `Float0`, `Float1` | Client renders the Izaro/plaque map chart from `LabyrinthSectionLayout`; server generates daily layouts and room transitions. |
 | **Blight Topologies & Towers** | *(stock `.datc64` / `.arm` topology assets via file overlay)* | — | Blight lane topologies and tower foundations are driven by `BlightTowers` / `BlightEncounter` / area `.arm` graphs and server lane generation | Override lane/tower visuals via `IFileOverlayService`; tower placement and wave spawning are server-authoritative. |
-| **Sanctum Encounters & Rewards** | `SanctumRoomTypes`, `SanctumRooms` | — | `SanctumRoomTypes`: `Id`, `Icon`, `Name`, `Description`, `IsBossRoom`, `IsRewardRoom`; `SanctumRooms`: `Id`, `ARMFile`, `SanctumRoomTypesKey`, `SanctumFloorsKey`, `Script` | Client renders the Forbidden Sanctum floor map icons and room tooltips; server rolls floor graphs, afflictions, boons, and rewards. |
-| **Deepwater Voyage Rooms** | `DeepwaterRooms` | — | `Id`, `Name`, `Description`, `Icon`, `WorldAreasKey`, `Weight` | Client displays voyage room nodes/icons; server runs encounter generation and room transitions. |
-| **Settlers Shipping Ports** | `VillageShippingPorts` | `VillageBaseStats` | `VillageShippingPorts`: `Id`, `Name`, `Description`, `MapIcon`, `X`, `Y`, `Distance`, `Risk`, `QuotaResources` | Client renders the Kingsmarch shipping map pins and port metadata; server computes shipment timers, quotas, and rewards. `VillageBaseStats` is read-only (`ReferenceOnlyTables`). |
-| **Pantheon Panel Layout** | `PantheonPanelLayout` | — | `Id`, `X`, `Y`, `PantheonSoulsKey`, `IsMajorGod`, `CoverImage`, `GodName2`, `SelectionImage`, `Effect1_StatsKeys`..`Effect4_StatsKeys`, `Effect1_Values`..`Effect4_Values` | Client positions god portraits and soul upgrade slots on the Pantheon panel; server tracks captured souls and applies active god stats. |
-| **Memory Lines** | `MemoryLineType` | — | `Id`, `Name`, `Suffix`, `WorldAreasKeys`, `MemoryIcon`, `Description` | Client renders Atlas memory chain overlays and tooltips; server generates memory chains across Atlas nodes. |
+| **Sanctum Encounters & Rewards** | `SanctumRoomTypes`, `SanctumRooms` | — | `SanctumRoomTypes`: `Id`, `QuestFlagEnter`, `QuestFlagComplete`, `Icon`, `Description`, `Rooms`; `SanctumRooms`: `Id`, `ArmFile`, `RoomType`, `Script`, `Floor`, `Area` | Client renders the Forbidden Sanctum floor map icons and room tooltips; server rolls floor graphs, afflictions, boons, and rewards. |
+| **Deepwater Voyage Rooms** | `DeepwaterRooms` | — | `Id`, `ArmFiles`, `Name`, `Biome`, `Stats`, `StatValues`, `Special`, `AchievementItems` | Client displays voyage room nodes/icons; server runs encounter generation and room transitions. |
+| **Settlers Shipping Ports** | `VillageShippingPorts` | `VillageBaseStats` | `VillageShippingPorts`: `Id`, `Name`, `FlagArt`, `MapLineArt`, `ReturnMessage`, `PositionX`, `PositionY`, `DistanceFromPort`, `RiskMultiplier` | Client renders the Kingsmarch shipping map pins and port metadata; server computes shipment timers, quotas, and rewards. `VillageBaseStats` is read-only (`ReferenceOnlyTables`). |
+| **Pantheon Panel Layout** | `PantheonPanelLayout` | — | `Id`, `X`, `Y`, `IsMajorGod`, `CoverImage`, `GodName1`..`GodName3`, `SelectionImage`, `Effect1_StatsKeys`..`Effect4_StatsKeys`, `Effect1_Values`..`Effect4_Values`, `QuestFlag`, `IsDisabled` | Client positions god portraits and soul upgrade slots on the Pantheon panel; server tracks captured souls and applies active god stats. |
+| **Memory Lines** | `MemoryLineType` | — | `Id`, `MemoryLine`, `HASH16`, `Stats`, `StatValues`, `Suffix`, `FinalAtlasNode`, `Tier`, `CurrencyItem` | Client renders Atlas memory chain overlays and tooltips; server generates memory chains across Atlas nodes. |
 
 ### `BaseItemTypes.HASH32` Validation Note
 When patching `BaseItemTypes` alongside custom jewels, maps, or league items, `DatPatchMerger` enforces that any explicit `HASH32` value matches the Murmur2 hash of `Id` (matching the game client's item lookup table). Omit `HASH32` to let `DatPatchMerger` compute it automatically, or supply the exact Murmur hash.

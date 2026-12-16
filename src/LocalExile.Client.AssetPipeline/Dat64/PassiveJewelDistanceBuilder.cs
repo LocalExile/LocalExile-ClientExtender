@@ -341,6 +341,7 @@ public static class PassiveJewelDistanceBuilder
     /// <summary>
     /// Rebuilds <c>Data/PassiveJewelDistanceList.pjd</c> by inserting distance lists for mod-appended
     /// <c>PassiveJewelSlots</c> rows immediately after the stock socket rows (and before per-slot extras and Maven lists).
+    /// Stock socket lists, per-slot extras, and Maven lists are preserved verbatim so stock socket reach stays bit-identical.
     /// </summary>
     public static byte[] Rebuild(
         ReadOnlySpan<byte> stockPjdBytes,
@@ -432,7 +433,17 @@ public static class PassiveJewelDistanceBuilder
             }
             else if (!targetPositions.TryGetValue(socketId, out centre))
             {
-                return [];
+                // Cluster jewel sub-sockets (IsExpansion=true) are excluded from targetPositions as targets,
+                // but still need their own world position as the centre of their distance list.
+                if (!allNodePositions.TryGetValue(socketId, out centre))
+                {
+                    return [];
+                }
+
+                if (!double.IsFinite(centre.X) || !double.IsFinite(centre.Y))
+                {
+                    throw new InvalidDataException($"Socket {socketId} has non-finite coordinates ({centre.X}, {centre.Y}).");
+                }
             }
 
             var list = new List<PassiveJewelDistanceEntry>();

@@ -3274,6 +3274,7 @@ NM_API nm_status_t NM_CALL nm_atlas_widget_clear_all(void);
 NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
     nm_atlas_widget_click_fn callback,
     void*                    user_data);
+NM_API uint8_t NM_CALL nm_atlas_widgets_is_ready(void);
 
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
