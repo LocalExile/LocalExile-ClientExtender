@@ -71,9 +71,19 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
 
     internal static string? ResolveOozWorker(string? directory)
     {
-        if (Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER") is { Length: > 0 } configured) return configured;
-        if (string.IsNullOrWhiteSpace(directory)) return null;
-        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (string.IsNullOrWhiteSpace(directory))
+            return Bundles2Reader.DiscoverOozWorker(string.Empty);
+        string root;
+        try
+        {
+            root = Path.GetFullPath(directory);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return Bundles2Reader.DiscoverOozWorker(string.Empty);
+        }
+        while (Path.TrimEndingDirectorySeparator(root) is { } trimmed && trimmed.Length < root.Length)
+            root = trimmed;
         if (File.Exists(root)) root = Path.GetDirectoryName(root) ?? root;
         string name = Path.GetFileName(root);
         if (name.Equals("Data", StringComparison.OrdinalIgnoreCase) || name.Equals("Bundles2", StringComparison.OrdinalIgnoreCase))

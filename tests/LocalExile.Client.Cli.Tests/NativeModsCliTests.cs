@@ -411,7 +411,7 @@ public sealed class NativeModsCliTests
     private static string FormatDiagnostics(IReadOnlyList<ValidationDiagnostic> diags) =>
         string.Join(Environment.NewLine, diags.Select(d => $"{d.Severity} {d.Code} ({d.FilePath}): {d.Message}"));
 
-    private static void WriteSyntheticStockDirectory(string stockDir)
+    internal static void WriteSyntheticStockDirectory(string stockDir)
     {
         string dataDir = Path.Combine(stockDir, "Data");
         Directory.CreateDirectory(dataDir);

@@ -21,54 +21,119 @@ public static class AudioTranscoder
         int channels = DefaultChannels,
         int quality = 5)
     {
-        ArgumentException.ThrowIfNullOrEmpty(inputPath);
-        ArgumentException.ThrowIfNullOrEmpty(outputOggPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputOggPath);
 
-        if (!File.Exists(inputPath))
+        if (sampleRate < 8000 || sampleRate > 192000)
         {
-            throw new FileNotFoundException($"Source audio file not found: '{inputPath}'.", inputPath);
+            throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, "Sample rate must be between 8000 and 192000 Hz.");
         }
 
-        string? outDir = Path.GetDirectoryName(outputOggPath);
-        if (!string.IsNullOrEmpty(outDir))
+        if (channels is not (1 or 2))
         {
-            Directory.CreateDirectory(outDir);
+            throw new ArgumentOutOfRangeException(nameof(channels), channels, "Channels must be 1 (mono) or 2 (stereo).");
         }
 
-        var psi = new ProcessStartInfo
+        if (quality < 0 || quality > 10)
         {
-            FileName = "ffmpeg",
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("-y");
-        psi.ArgumentList.Add("-v");
-        psi.ArgumentList.Add("error");
-        psi.ArgumentList.Add("-i");
-        psi.ArgumentList.Add(inputPath);
-        psi.ArgumentList.Add("-vn");
-        psi.ArgumentList.Add("-ar");
-        psi.ArgumentList.Add(sampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        psi.ArgumentList.Add("-ac");
-        psi.ArgumentList.Add(channels.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        psi.ArgumentList.Add("-c:a");
-        psi.ArgumentList.Add("libvorbis");
-        psi.ArgumentList.Add("-q:a");
-        psi.ArgumentList.Add(quality.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        psi.ArgumentList.Add(outputOggPath);
-
-        using Process process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch ffmpeg.");
-        string stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0)
-        {
-            throw new InvalidOperationException($"ffmpeg exited with code {process.ExitCode}: {stderr}");
+            throw new ArgumentOutOfRangeException(nameof(quality), quality, "Vorbis quality must be between 0 and 10.");
         }
 
-        byte[] oggBytes = File.ReadAllBytes(outputOggPath);
-        return ValidateOggVorbis(oggBytes);
+        string fullIn = Path.GetFullPath(inputPath);
+        if (!File.Exists(fullIn))
+        {
+            throw new FileNotFoundException($"Source audio file not found: '{inputPath}'.", fullIn);
+        }
+
+        if (Path.EndsInDirectorySeparator(outputOggPath))
+        {
+            throw new IOException($"Output audio path '{outputOggPath}' is a directory; pass a target .ogg file path.");
+        }
+
+        string fullOut = Path.GetFullPath(outputOggPath);
+        if (Path.EndsInDirectorySeparator(fullOut) || Directory.Exists(fullOut))
+        {
+            throw new IOException($"Output audio path '{outputOggPath}' is a directory; pass a target .ogg file path.");
+        }
+
+        string outDir = Path.GetDirectoryName(fullOut)
+            ?? throw new IOException($"Output audio path '{outputOggPath}' has no parent directory.");
+        Directory.CreateDirectory(outDir);
+
+        string stagedOut = Path.Combine(outDir, $".audio-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "ffmpeg",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-nostdin");
+            psi.ArgumentList.Add("-y");
+            psi.ArgumentList.Add("-v");
+            psi.ArgumentList.Add("error");
+            psi.ArgumentList.Add("-i");
+            psi.ArgumentList.Add(fullIn);
+            psi.ArgumentList.Add("-vn");
+            psi.ArgumentList.Add("-ar");
+            psi.ArgumentList.Add(sampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add("-ac");
+            psi.ArgumentList.Add(channels.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add("-c:a");
+            psi.ArgumentList.Add("libvorbis");
+            psi.ArgumentList.Add("-q:a");
+            psi.ArgumentList.Add(quality.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add("-f");
+            psi.ArgumentList.Add("ogg");
+            psi.ArgumentList.Add(stagedOut);
+
+            Process process;
+            try
+            {
+                process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch ffmpeg.");
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                throw new InvalidOperationException($"Could not start 'ffmpeg' ({ex.Message}); ffmpeg must be on PATH.", ex);
+            }
+
+            using (process)
+            {
+                const int timeoutMs = 120_000;
+                const int maxStderrChars = 4096;
+                Task<string> stdoutTask = DrainBoundedAsync(process.StandardOutput, maxChars: 0);
+                Task<string> stderrTask = DrainBoundedAsync(process.StandardError, maxChars: maxStderrChars);
+                if (!process.WaitForExit(timeoutMs))
+                {
+                    try { process.Kill(entireProcessTree: true); } catch { }
+                    try { process.WaitForExit(5_000); } catch { }
+                    try { Task.WaitAll([stdoutTask, stderrTask], 1_000); } catch { }
+                    throw new InvalidOperationException($"ffmpeg timed out after {timeoutMs / 1000}s while transcoding '{inputPath}'.");
+                }
+
+                string stderr = stderrTask.GetAwaiter().GetResult();
+                stdoutTask.GetAwaiter().GetResult();
+                if (process.ExitCode != 0)
+                {
+                    throw new InvalidOperationException($"ffmpeg exited with code {process.ExitCode}: {stderr}");
+                }
+            }
+
+            OggVorbisInfo info = ValidateOggVorbisFile(stagedOut);
+            File.Move(stagedOut, fullOut, overwrite: true);
+            return info;
+        }
+        finally
+        {
+            if (File.Exists(stagedOut))
+            {
+                try { File.Delete(stagedOut); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
     }
 
     /// <summary>
@@ -127,5 +192,74 @@ public static class AudioTranscoder
         }
 
         return new OggVorbisInfo(channels, sampleRate, oggBytes.Length);
+    }
+
+    private static OggVorbisInfo ValidateOggVorbisFile(string oggPath)
+    {
+        using var fs = new FileStream(oggPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        long fileLength = fs.Length;
+        byte[] header = new byte[(int)Math.Min(fileLength, 4096)];
+        int totalRead = 0;
+        while (totalRead < header.Length)
+        {
+            int n = fs.Read(header, totalRead, header.Length - totalRead);
+            if (n == 0)
+            {
+                break;
+            }
+
+            totalRead += n;
+        }
+
+        OggVorbisInfo parsed = ValidateOggVorbis(header.AsSpan(0, totalRead));
+        int byteLength = fileLength > int.MaxValue ? int.MaxValue : (int)fileLength;
+        return new OggVorbisInfo(parsed.Channels, parsed.SampleRate, byteLength);
+    }
+
+    private static async Task<string> DrainBoundedAsync(StreamReader reader, int maxChars)
+    {
+        char[] buffer = new char[4096];
+        var sb = maxChars > 0 ? new System.Text.StringBuilder(Math.Min(maxChars, 1024)) : null;
+        bool truncated = false;
+        while (true)
+        {
+            int read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            if (sb is null)
+            {
+                continue;
+            }
+
+            int remaining = maxChars - sb.Length;
+            if (remaining > 0)
+            {
+                int toCopy = Math.Min(remaining, read);
+                sb.Append(buffer, 0, toCopy);
+                if (toCopy < read)
+                {
+                    truncated = true;
+                }
+            }
+            else
+            {
+                truncated = true;
+            }
+        }
+
+        if (sb is null)
+        {
+            return string.Empty;
+        }
+
+        if (truncated)
+        {
+            sb.Append("… (truncated)");
+        }
+
+        return sb.ToString();
     }
 }
