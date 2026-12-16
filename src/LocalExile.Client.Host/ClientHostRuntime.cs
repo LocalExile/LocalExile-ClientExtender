@@ -925,29 +925,32 @@ public sealed class ClientHostRuntime : IDisposable
                     if (currentToken != 0)
                     {
                         _disconnectedSinceTimestamp = 0;
+                        // Always clear the auto-handshake cooldown when a new encrypted connection token appears
+                        // (including an immediate reconnect after a refused/unanswered pre-area attempt).
+                        Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, 0);
                         if (prevToken != 0 || LastServerHandshake is not null)
                         {
                             LastServerHandshake = null;
                             Router.ResetHandshakeState();
                             _handshakeConnectionToken = 0;
-                            Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, 0);
                             Log("INFO", "host", $"Detected new instance connection (token=0x{currentToken:X16}, prev=0x{prevToken:X16}); resetting handshake state for automatic re-handshake.");
                         }
 
                         if (!_isLiveConnected)
                         {
+                            // May fire pre-area once S->C 0x0011 encrypts App+0x340 (before S->C 0x001d promotes it to App+0x348).
                             _isLiveConnected = true;
                             NotifyConnected();
                         }
                     }
                     else
                     {
+                        Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, 0);
                         if (LastServerHandshake is not null)
                         {
                             LastServerHandshake = null;
                             Router.ResetHandshakeState();
                             _handshakeConnectionToken = 0;
-                            Interlocked.Exchange(ref _lastAutoHandshakeTimestamp, 0);
                         }
 
                         if (_isLiveConnected && _disconnectedSinceTimestamp == 0)

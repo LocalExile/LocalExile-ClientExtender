@@ -7276,6 +7276,51 @@
       "source": "08-deep-analysis.md \u00a72; spikes/agent.js#L244"
     },
     {
+      "name": "network.app.pending_instance_client",
+      "struct": "App",
+      "offset": "0x340",
+      "type": "InstanceClient*",
+      "status": "code_shared_3_29_3c",
+      "notes": "Pending/connecting InstanceClient* allocated in FUN_1415a7310 and promoted to App+0x348 in FUN_1415a75d0 upon S->C 0x001d. (Struct layout shared with 3.29.3d code.)",
+      "source": "Game.exe 3.29.3d FUN_1415a7310 / FUN_1415a75d0 / FUN_1406dba80"
+    },
+    {
+      "name": "network.instance_client.state",
+      "struct": "InstanceClient",
+      "offset": "0xc3a0",
+      "type": "uint32_t",
+      "status": "code_shared_3_29_3c",
+      "notes": "Connection state: 0=init, 1=disconnected (FUN_1421505f0), 2=connected/handshaking (FUN_14214ee50), 3=in-area. (Struct layout shared with 3.29.3d code.)",
+      "source": "Game.exe 3.29.3d FUN_14214ee50 / FUN_14214f1d0 / FUN_1421505f0"
+    },
+    {
+      "name": "network.instance_client.connect_stamp",
+      "struct": "InstanceClient",
+      "offset": "0xc400",
+      "type": "uint64_t",
+      "status": "code_shared_3_29_3c",
+      "notes": "Per-connect deadline timestamp set once during InstanceClient construction (FUN_14214b4a0). (Struct layout shared with 3.29.3d code.)",
+      "source": "Game.exe 3.29.3d FUN_14214b4a0 / FUN_14214f1d0"
+    },
+    {
+      "name": "network.socket.cipher",
+      "struct": "SocketStream",
+      "offset": "0x1b8",
+      "type": "void*",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-null Salsa20 stream cipher pair installed by FUN_140dfa6d0 upon S->C 0x0011 StartEncryption. (Struct layout shared with 3.29.3d code.)",
+      "source": "Game.exe 3.29.3d FUN_140dfa6d0 / FUN_140dfa160 / FUN_142150ae0"
+    },
+    {
+      "name": "network.socket.write_open",
+      "struct": "SocketStream",
+      "offset": "0x250",
+      "type": "uint8_t",
+      "status": "code_shared_3_29_3c",
+      "notes": "Non-zero while the SocketStream send half is open (set in FUN_140df9810, cleared on close/disconnect). (Struct layout shared with 3.29.3d code.)",
+      "source": "Game.exe 3.29.3d FUN_140df9810 / FUN_140dfa160 / FUN_1421505f0"
+    },
+    {
       "name": "network.chat_message.sender",
       "struct": "ChatMessage",
       "offset": "0x00",

@@ -1181,48 +1181,44 @@ uint64_t resolve_app_global_addr(nm_build_id_t build_id, uint64_t image_base) {
 }
 
 // Resolves the live game InstanceClient & SocketStream pointers via network.app_global_ref (0x00f3b30).
+// `allow_pending` prefers the pending InstanceClient at App+0x340 once S->C 0x0011 has installed its
+// Salsa20 cipher at SocketStream+0x1B8 so pre-area C->S 0x02CA ClientHandshake completes before 0x001d.
 // `readable` lets a caller that reads inside invoke_guarded use the cached check.
+LiveConnectionOffsets resolve_live_connection_offsets(nm_build_id_t build_id) {
+    LiveConnectionOffsets off{};
+    off.pending_instance_off = resolve_offset_or(build_id, "network.app.pending_instance_client", 0x340u);
+    off.active_instance_off  = resolve_offset_or(build_id, "network.app.instance_client", 0x348u);
+    off.sock_off             = resolve_offset_or(build_id, "network.instance_client.socket", 0xC288u);
+    off.state_off            = resolve_offset_or(build_id, "network.instance_client.state", 0xC3A0u);
+    off.connect_stamp_off    = resolve_offset_or(build_id, "network.instance_client.connect_stamp", 0xC400u);
+    off.cipher_off           = resolve_offset_or(build_id, "network.socket.cipher", 0x1B8u);
+    off.write_open_off       = resolve_offset_or(build_id, "network.socket.write_open", 0x250u);
+    return off;
+}
+
 bool resolve_live_connection_ptrs(nm_build_id_t build_id, uint64_t image_base, void** out_instance, void** out_sock,
+                                  uint64_t* out_connect_stamp = nullptr, bool allow_pending = true,
                                   bool (*readable)(const void*, size_t) = is_ptr_readable) {
     if (out_instance) *out_instance = nullptr;
     if (out_sock) *out_sock = nullptr;
+    if (out_connect_stamp) *out_connect_stamp = 0;
 
     const uint64_t app_global_addr = resolve_app_global_addr(build_id, image_base);
     if (app_global_addr == 0) return false;
     if (!readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(app_global_addr)), sizeof(void*))) return false;
 
-    const size_t instance_off = resolve_offset_or(build_id, "network.app.instance_client", 0x348u);
-    const size_t sock_off = resolve_offset_or(build_id, "network.instance_client.socket", 0xC288u);
     void* app = *reinterpret_cast<void* const*>(static_cast<uintptr_t>(app_global_addr));
-    if (!app || !readable(static_cast<const uint8_t*>(app) + instance_off, sizeof(void*))) return false;
-
-    void* instance = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(app) + instance_off);
-    if (!instance || !readable(static_cast<const uint8_t*>(instance) + sock_off, sizeof(void*))) return false;
-
-    void* sock = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(instance) + sock_off);
-    if (!sock || !readable(static_cast<const uint8_t*>(sock) + 0x250, 8)) return false;
-
-    if (out_instance) *out_instance = instance;
-    if (out_sock) *out_sock = sock;
-    return true;
-}
-
-void* resolve_live_game_socket(nm_build_id_t build_id, uint64_t image_base) {
-    void* sock = nullptr;
-    (void)resolve_live_connection_ptrs(build_id, image_base, nullptr, &sock);
-    return sock;
+    const LiveConnectionOffsets offsets = resolve_live_connection_offsets(build_id);
+    return select_live_connection_ptrs(app, offsets, allow_pending, readable, out_instance, out_sock, out_connect_stamp);
 }
 
 nm_status_t write_socket_bytes_locked(
     nm_build_id_t  build_id,
     uint64_t       image_base,
     const uint8_t* data,
-    size_t         len) {
+    size_t         len,
+    bool           allow_pending) {
     if (!data || len == 0) return NM_ERR_INVALID_ARG;
-    void* sock = resolve_live_game_socket(build_id, image_base);
-    if (!sock) {
-        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
-    }
 
     const EmbeddedSymbol* write_sym = find_symbol(build_id, "network.socket_write");
     const EmbeddedSymbol* flush_sym = find_symbol(build_id, "network.socket_flush");
@@ -1231,7 +1227,9 @@ nm_status_t write_socket_bytes_locked(
     }
 
     struct TxCtx {
-        void*          sock;
+        nm_build_id_t  build_id;
+        uint64_t       image_base;
+        bool           allow_pending;
         const uint8_t* data;
         size_t         len;
         uint64_t       write_addr;
@@ -1240,7 +1238,9 @@ nm_status_t write_socket_bytes_locked(
         size_t         threaded_off;
         size_t         srw_lock_off;
     } ctx{
-        sock,
+        build_id,
+        image_base,
+        allow_pending,
         data,
         len,
         image_base + write_sym->rva,
@@ -1252,28 +1252,37 @@ nm_status_t write_socket_bytes_locked(
 
     auto tx_fn = [](void* raw) -> int64_t {
         auto* c = static_cast<TxCtx*>(raw);
+        void* sock = nullptr;
+        if (!resolve_live_connection_ptrs(c->build_id, c->image_base, nullptr, &sock, nullptr, c->allow_pending,
+                                          is_ptr_readable) ||
+            !sock) {
+            return -1;
+        }
         using SocketWriteFn = void*(NM_CALL*)(void*, const void*, uint64_t);
         using SocketFlushFn = void(NM_CALL*)(void*, uint32_t, uint8_t);
         auto sock_write = reinterpret_cast<SocketWriteFn>(static_cast<uintptr_t>(c->write_addr));
         auto sock_flush = reinterpret_cast<SocketFlushFn>(static_cast<uintptr_t>(c->flush_addr));
 
-        auto* sbytes = static_cast<uint8_t*>(c->sock);
+        auto* sbytes = static_cast<uint8_t*>(sock);
         const bool threaded = (sbytes[c->threaded_off] != 0);
         auto* srw = reinterpret_cast<PSRWLOCK>(sbytes + c->srw_lock_off);
 
         sbytes[c->write_in_prog_off] = 1;
         if (threaded) AcquireSRWLockExclusive(srw);
-        sock_write(c->sock, c->data, static_cast<uint64_t>(c->len));
+        sock_write(sock, c->data, static_cast<uint64_t>(c->len));
         if (threaded) ReleaseSRWLockExclusive(srw);
         sbytes[c->write_in_prog_off] = 0;
 
         // SocketStream::Flush is self-locking — NEVER call while holding socket+0x248 SRW lock!
-        sock_flush(c->sock, 0, 0);
+        sock_flush(sock, 0, 0);
         return 0;
     };
 
+    int64_t rc = 0;
     nm_exception_info_t ex{};
-    return invoke_guarded(tx_fn, &ctx, nullptr, &ex);
+    const nm_status_t st = invoke_guarded(tx_fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    return (rc == 0) ? NM_OK : NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 }
 
 template <typename OrigSlot>
@@ -1305,6 +1314,78 @@ bool arm_live_hook(
 #endif // _WIN32
 
 } // namespace
+
+bool select_live_connection_ptrs(
+    const void*                  app,
+    const LiveConnectionOffsets& offsets,
+    bool                         allow_pending,
+    bool (*readable)(const void*, size_t),
+    void**                       out_instance,
+    void**                       out_sock,
+    uint64_t*                    out_connect_stamp) noexcept {
+    if (out_instance) *out_instance = nullptr;
+    if (out_sock) *out_sock = nullptr;
+    if (out_connect_stamp) *out_connect_stamp = 0;
+    if (!app || !readable) return false;
+
+    const auto* app_bytes = static_cast<const uint8_t*>(app);
+
+    auto try_slot = [&](size_t slot_off) -> bool {
+        if (!readable(app_bytes + slot_off, sizeof(void*))) return false;
+        void* instance = nullptr;
+        std::memcpy(&instance, app_bytes + slot_off, sizeof(instance));
+        if (!instance) return false;
+
+        const auto* ib = static_cast<const uint8_t*>(instance);
+        if (!readable(ib + offsets.state_off, sizeof(uint32_t))) return false;
+        uint32_t inst_state = 0;
+        std::memcpy(&inst_state, ib + offsets.state_off, sizeof(inst_state));
+        if (inst_state < 2u) return false; // 0 = init, 1 = disconnected; 2 = handshaking, 3 = in-area
+
+        if (!readable(ib + offsets.sock_off, sizeof(void*))) return false;
+        void* sock = nullptr;
+        std::memcpy(&sock, ib + offsets.sock_off, sizeof(sock));
+        if (!sock) return false;
+
+        const auto* sb = static_cast<const uint8_t*>(sock);
+        if (!readable(sb + offsets.cipher_off, sizeof(void*))) return false;
+        void* cipher = nullptr;
+        std::memcpy(&cipher, sb + offsets.cipher_off, sizeof(cipher));
+        if (!cipher) return false; // Wait for S->C 0x0011 StartEncryption before writing/advertising
+
+        if (!readable(sb + offsets.write_open_off, sizeof(uint8_t))) return false;
+        if (sb[offsets.write_open_off] == 0u) return false;
+
+        uint64_t stamp = 0;
+        if (readable(ib + offsets.connect_stamp_off, sizeof(uint64_t))) {
+            std::memcpy(&stamp, ib + offsets.connect_stamp_off, sizeof(stamp));
+        }
+
+        if (out_instance) *out_instance = instance;
+        if (out_sock) *out_sock = sock;
+        if (out_connect_stamp) *out_connect_stamp = stamp;
+        return true;
+    };
+
+    if (allow_pending && try_slot(offsets.pending_instance_off)) {
+        return true;
+    }
+    return try_slot(offsets.active_instance_off);
+}
+
+uint64_t compute_live_connection_token(
+    const void* instance,
+    const void* sock,
+    uint64_t    connect_stamp) noexcept {
+    if (!instance || !sock) return 0;
+    uint64_t tok = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sock));
+    tok ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(instance)) * 0x9E3779B97F4A7C15ULL;
+    tok ^= connect_stamp * 0xBF58476D1CE4E5B9ULL;
+    tok ^= tok >> 33;
+    tok *= 0xFF51AFD7ED558CCDULL;
+    tok ^= tok >> 33;
+    return (tok == 0) ? 1ULL : tok;
+}
 
 LiveEngineHooks::~LiveEngineHooks() {
     if (startup_overlay_registration_active_) {
@@ -1726,7 +1807,9 @@ nm_status_t LiveEngineHooks::send_live_chat_line(const char* text_utf8) {
     if (!text_utf8 || text_utf8[0] == '\0') return NM_ERR_INVALID_ARG;
 #if defined(_WIN32)
     const std::vector<uint8_t> wire = encode_poe_chat_wire(text_utf8);
-    const nm_status_t st = write_socket_bytes_locked(build_id_, image_base_, wire.data(), wire.size());
+    // Chat lines require an active in-area InstanceClient (App+0x348); do not inject onto pre-area sockets.
+    const nm_status_t st = write_socket_bytes_locked(build_id_, image_base_, wire.data(), wire.size(),
+                                                     /*allow_pending=*/false);
     if (st == NM_OK) {
         logger_logf("INFO", "[NET] Sent C->S 0x15 chat line (%zu wire bytes)", wire.size());
     }
@@ -1742,7 +1825,8 @@ nm_status_t LiveEngineHooks::send_live_ruleset_packet(uint32_t ruleset_id, const
     if (length > 0 && payload == nullptr) return NM_ERR_INVALID_ARG;
 #if defined(_WIN32)
     const std::vector<uint8_t> wire = encode_poe_ruleset_wire(ruleset_id, payload, length);
-    const nm_status_t st = write_socket_bytes_locked(build_id_, image_base_, wire.data(), wire.size());
+    const nm_status_t st = write_socket_bytes_locked(build_id_, image_base_, wire.data(), wire.size(),
+                                                     /*allow_pending=*/true);
     if (st == NM_OK) {
         logger_logf("INFO", "[NET] Sent C->S 0x2ca ruleset=0x%02X (%u payload / %zu wire bytes)",
                     ruleset_id, length, wire.size());
@@ -1758,7 +1842,8 @@ nm_status_t LiveEngineHooks::send_live_raw_packet(uint16_t opcode, const uint8_t
     if (length > 65536u) return NM_ERR_PAYLOAD_TOO_LARGE;
 #if defined(_WIN32)
     const std::vector<uint8_t> wire = encode_poe_raw_wire(opcode, payload, length);
-    const nm_status_t st = write_socket_bytes_locked(build_id_, image_base_, wire.data(), wire.size());
+    const nm_status_t st = write_socket_bytes_locked(build_id_, image_base_, wire.data(), wire.size(),
+                                                     /*allow_pending=*/true);
     if (st == NM_OK) {
         logger_logf("INFO", "[NET] Sent C->S raw opcode=0x%04X (%u payload / %zu wire bytes)",
                     opcode, length, wire.size());
@@ -2147,14 +2232,10 @@ nm_status_t LiveEngineHooks::get_active_connection_token(uint64_t* out_token) co
     } ctx{build_id_, image_base_, nullptr, nullptr, 0};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<TokenCtx*>(raw);
-        if (!resolve_live_connection_ptrs(c->build_id, c->image_base, &c->instance, &c->sock, ptr_readable_cached) ||
+        if (!resolve_live_connection_ptrs(c->build_id, c->image_base, &c->instance, &c->sock, &c->connect_stamp,
+                                          /*allow_pending=*/true, ptr_readable_cached) ||
             !c->instance || !c->sock) {
             return -1;
-        }
-        // The per-connect deadline timestamp at instance+0xC400 (set at Game.exe 0x14214ebf4 on every instance
-        // server connect) makes every zone transition / reconnect produce a unique token even if addresses are reused.
-        if (ptr_readable_cached(static_cast<const uint8_t*>(c->instance) + 0xC400, sizeof(uint64_t))) {
-            c->connect_stamp = *reinterpret_cast<const uint64_t*>(static_cast<const uint8_t*>(c->instance) + 0xC400);
         }
         return 0;
     };
@@ -2163,18 +2244,7 @@ nm_status_t LiveEngineHooks::get_active_connection_token(uint64_t* out_token) co
     if (invoke_guarded(fn, &ctx, &rc, &ex) != NM_OK || rc != 0) {
         return NM_OK;
     }
-    void* instance = ctx.instance;
-    void* sock = ctx.sock;
-    const uint64_t connect_stamp = ctx.connect_stamp;
-
-    // Mix InstanceClient pointer, SocketStream pointer, and the connect stamp.
-    uint64_t tok = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sock));
-    tok ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(instance)) * 0x9E3779B97F4A7C15ULL;
-    tok ^= connect_stamp * 0xBF58476D1CE4E5B9ULL;
-    tok ^= tok >> 33;
-    tok *= 0xFF51AFD7ED558CCDULL;
-    tok ^= tok >> 33;
-    *out_token = (tok == 0) ? 1ULL : tok;
+    *out_token = compute_live_connection_token(ctx.instance, ctx.sock, ctx.connect_stamp);
     return NM_OK;
 #else
     return NM_OK;

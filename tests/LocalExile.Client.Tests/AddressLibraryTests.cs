@@ -433,6 +433,35 @@ public sealed class AddressLibraryTests
         Assert.Equal(1, disc2);
         Assert.False(host2.Lifecycle.IsConnected);
         Assert.Null(host2.LastServerHandshake);
+
+        // 6. Immediate reconnect after an unanswered/refused pre-area disconnect (LastServerHandshake stayed null):
+        // must send ClientHandshake on the very first frame of the new connection without waiting 1.5s!
+        using var bridge3 = new SimulatedNativeBridge { SimulateConnectionLifecycle = true };
+        var handshakes3 = 0;
+        bridge3.OnOutgoingRulesetPacket = (_, payload) =>
+        {
+            var env = LocalExile.Client.Sdk.Protocol.MessageCodec.DecodeEnvelope(payload.Span);
+            if (env.MessageType == nameof(LocalExile.Client.Sdk.Protocol.ClientHandshake))
+            {
+                handshakes3++;
+            }
+        };
+        using var host3 = new ClientHostRuntime(bridge3, new ClientHostOptions
+        {
+            DisconnectDebounce = TimeSpan.Zero,
+        });
+        bridge3.ActiveConnectionToken = 0x3001ul;
+        host3.TickFrame();
+        Assert.Equal(1, handshakes3);
+        Assert.Null(host3.LastServerHandshake);
+
+        bridge3.ActiveConnectionToken = 0ul;
+        host3.TickFrame();
+        Assert.False(host3.Lifecycle.IsConnected);
+
+        bridge3.ActiveConnectionToken = 0x3002ul;
+        host3.TickFrame();
+        Assert.Equal(2, handshakes3);
     }
 
     private static readonly byte[] MockSymName = AllocatePinnedUtf8("frame.state_stack_pass_a_hook");
