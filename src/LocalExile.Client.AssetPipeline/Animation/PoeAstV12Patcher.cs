@@ -109,16 +109,18 @@ public sealed class PoeAstV12Patcher
             Skeleton.Bones.Count, Skeleton.LightCount, 12, h.Name);
         if (pos != h.BlobSize) throw new InvalidDataException($"Wrong track length for '{h.Name}'.");
         var clip = Skeleton.Animations[index] with { Tracks = tracks };
-        ValidateTracks(clip);
+        ValidateTracks(clip, Skeleton.Bones.Count);
         return clip;
     }
 
-    private static void ValidateTracks(AstAnimationClip clip)
+    private static void ValidateTracks(AstAnimationClip clip, int boneCount)
     {
         static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
         var seen = new HashSet<int>();
         foreach (var track in clip.Tracks)
         {
+            if ((uint)track.BoneIndex >= (uint)boneCount)
+                throw new InvalidDataException($"Track bone index {track.BoneIndex} out of range in '{clip.Name}'.");
             if (!seen.Add(track.BoneIndex)) throw new InvalidDataException($"Duplicate bone track in '{clip.Name}'.");
             if (clip.SecondName == null && track.Flags != 1 &&
                 track.ScaleKeys.Count + track.RotationKeys.Count + track.TranslationKeys.Count == 0)
@@ -197,7 +199,7 @@ public sealed class PoeAstV12Patcher
                 !names.Add(clip.Name) || clip.Tracks.Count is 0 or > 255 || clip.Fps == 0 ||
                 clip.Playback is not ((byte)'o' or (byte)'l' or (byte)'n'))
                 throw new InvalidDataException($"Invalid or duplicate AST clip '{clip.Name}'.");
-            ValidateTracks(clip);
+            ValidateTracks(clip, Skeleton.Bones.Count);
             int start = checked((int)tail.Length);
             PoeAstWriter.WriteTracks(tracks, clip, Skeleton.Bones.Count, 12);
             w.Write((byte)clip.Tracks.Count);

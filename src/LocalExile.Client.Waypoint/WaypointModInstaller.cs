@@ -1187,7 +1187,9 @@ public sealed class WaypointModInstaller
                 ? new DirectoryDat64Source(stockClientDir) : null;
             IDat64Source stock = fallback ?? source ??
                 throw new InvalidDataException("Animation patches require stock character assets.");
-            foreach (var pair in AnimationPatchMerger.Merge(stock, animations)) overlays.Add(pair.Key, pair.Value);
+            foreach (var pair in AnimationPatchMerger.Merge(stock, animations))
+                if (!overlays.TryAdd(pair.Key, pair.Value))
+                    throw new InvalidDataException($"Conflicting animation overlay '{pair.Key}'.");
             foreach (var input in animations) includedMods.Add(input.Document.ModId);
         }
 

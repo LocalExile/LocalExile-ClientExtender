@@ -79,18 +79,26 @@ public static class AnimationPatchMerger
             AnimationPatchDocument.ValidateRig(ao, patch);
             foreach (var c in patch.Clips ?? [])
             {
-                var scene = scenes[c.GlbFile];
+                if (!scenes.TryGetValue(c.GlbFile, out var scene))
+                    throw new InvalidDataException($"Missing GLB scene '{c.GlbFile}' for clip '{c.Name}'.");
                 var clip = PlayerClipCompiler.Compile(rig.Skeleton, scene, c, out int length);
                 var data = c.Contacts(length, (uint)(rig.Skeleton.Animations.Count + compiled.Count));
-                clips.Add(c.Name, data);
+                if (!clips.TryAdd(c.Name, data) || views.ContainsKey(c.Name))
+                    throw new InvalidDataException($"Duplicate animation clip or view '{c.Name}'.");
                 if (c.MeleeWindows != null) windows.Add(c.Name, c.MeleeWindows);
                 compiled.Add(clip with { Events = PoeAmdMerger.Events(data).ToArray() });
             }
-            foreach (var (name, view) in patch.Views ?? []) views.Add(name, view);
+            foreach (var (name, view) in patch.Views ?? [])
+                if (!views.TryAdd(name, view) || clips.ContainsKey(name))
+                    throw new InvalidDataException($"Duplicate animation view or clip '{name}'.");
             foreach (var (stance, entries) in patch.Actions ?? [])
             {
-                if (!actions.TryGetValue(stance, out var target)) actions.Add(stance, target = new(StringComparer.OrdinalIgnoreCase));
-                foreach (var (name, value) in entries) target.Add(name, value);
+                string canonicalStance = PoeActPatcher.RootName(stance);
+                if (!actions.TryGetValue(canonicalStance, out var target))
+                    actions.Add(canonicalStance, target = new(StringComparer.OrdinalIgnoreCase));
+                foreach (var (name, value) in entries)
+                    if (!target.TryAdd(name, value))
+                        throw new InvalidDataException($"Duplicate ACT action '{canonicalStance}/{name}'.");
             }
         }
         var contacts = new RigContacts(clips, views, actions, windows);

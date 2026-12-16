@@ -400,5 +400,21 @@ public sealed class PlayerAnimationCliTests : IDisposable
         Assert.Equal(2f, animation.Channels.Single(c => c.Path == "scale").OutputValues[0]);
         var amd = PoeAmdMerger.Append(PoeAstWriter.BuildAmd([Idle]), [derived]);
         Assert.Equal("loopnoint", PoeAmdFile.Read(amd).Clips[^1].Playback);
+
+        // Out-of-range bone index in direct Append and missing/duplicate resources in direct MergeRig fail with InvalidDataException.
+        var badBoneClip = Idle with { Name = "bad_bone", Tracks = [Idle.Tracks[0] with { BoneIndex = 5 }] };
+        Assert.Throws<InvalidDataException>(() => rig.Append([badBoneClip]));
+        Setup();
+        Assert.Throws<InvalidDataException>(() => AnimationPatchMerger.MergeRig(
+            player.AoPath, Fixture(), PoeAstWriter.BuildAmd([Idle]),
+            File.ReadAllBytes(Path.Combine(Stock, player.ActPath)), () => null,
+            [(new AnimationRigPatch([new("MissingGlb", "absent.glb", [])]), new Dictionary<string, GlbScene>())]));
+        Assert.Throws<InvalidDataException>(() => AnimationPatchMerger.MergeRig(
+            player.AoPath, Fixture(), PoeAstWriter.BuildAmd([Idle]),
+            File.ReadAllBytes(Path.Combine(Stock, player.ActPath)), () => null,
+            [
+                (new AnimationRigPatch(Actions: new() { ["Default"] = new() { ["Dup"] = [new("idle")] } }), new Dictionary<string, GlbScene>()),
+                (new AnimationRigPatch(Actions: new() { ["Unarmed"] = new() { ["dup"] = [new("idle")] } }), new Dictionary<string, GlbScene>()),
+            ]));
     }
 }

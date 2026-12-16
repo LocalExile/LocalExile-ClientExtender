@@ -674,7 +674,7 @@ public static class LeceCacheBridge
             {
                 string candidate = Path.GetFullPath(Path.Combine(baseDir, rel));
                 if (candidate.StartsWith(fullRoot, pathComparison) && File.Exists(candidate) &&
-                    (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) == 0)
+                    DualModPackageValidator.IsPhysicalPath(candidate))
                 {
                     return candidate;
                 }

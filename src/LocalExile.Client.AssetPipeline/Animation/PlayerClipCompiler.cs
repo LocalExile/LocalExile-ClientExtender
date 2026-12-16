@@ -39,6 +39,9 @@ public static class PlayerClipCompiler
         int length = patch.LengthMs ?? (animation.DurationSeconds == 0 ? 1000 / Fps : (int)Math.Round(animation.DurationSeconds * 1000d));
         if (length <= 0 || patch.BlendInMs + (long)patch.BlendOutMs > length)
             throw new InvalidDataException($"Invalid length or blend duration for '{patch.Name}'.");
+        if (patch.MeleeWindows?.Any(w => w is not { Length: 2 } || !w.All(double.IsFinite) ||
+            w[0] < 0 || w[1] < w[0] || w[1] > length) == true)
+            throw new InvalidDataException($"Invalid melee windows for '{patch.Name}'.");
         AnimationContactsExporter.Validate(new(1, new() { ["rig"] = new(new() { [patch.Name] = patch.Contacts(length) }) }));
         return (animation, length);
     }
@@ -60,10 +63,14 @@ public static class PlayerClipCompiler
         foreach (var root in bones.Where(b => b.ParentIndex < 0))
             if (!nodes.Any(n => n.Name.Equals(root.Name, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException($"Missing root bone '{root.Name}' in '{patch.GlbFile}'.");
-        if (scene.Skins is [var skin])
+        foreach (var skin in scene.Skins ?? [])
             foreach (int index in skin.JointNodeIndices)
+            {
+                if ((uint)index >= (uint)nodes.Count)
+                    throw new InvalidDataException($"Invalid skin joint index {index} in '{patch.GlbFile}'.");
                 if (!names.ContainsKey(nodes[index].Name))
                     throw new InvalidDataException($"Unknown skin bone '{nodes[index].Name}' in '{patch.GlbFile}'.");
+            }
         var channels = new Dictionary<(int, string), GlbAnimationChannel>();
         foreach (var ch in animation.Channels)
         {

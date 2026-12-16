@@ -225,5 +225,79 @@ public sealed class PlayerAnimationTests
         var clip = PlayerClipCompiler.Compile(skeleton, scene, patch);
         Assert.Equal(15, clip.Tracks[0].TranslationKeys[^1].Frame);
         Assert.Equal(new Vector3(5, 1, 7), clip.Tracks[0].TranslationKeys[^1].Value);
+
+        // Multi-skin GLB must validate every skin and reject out-of-range joint indices.
+        var validSkin = new GlbSkin("s0", [0], [Matrix4x4.Identity], 0);
+        var badIndexSkin = new GlbSkin("s1", [99], [Matrix4x4.Identity], 0);
+        Reject(scene with { Skins = [validSkin, badIndexSkin] });
+        var extraNodeScene = scene with
+        {
+            Nodes = [scene.Nodes![0], scene.Nodes[0] with { Index = 1, Name = "extra", ParentIndex = 0 }],
+            Skins = [validSkin, new GlbSkin("s1", [1], [Matrix4x4.Identity], 0)],
+        };
+        Reject(extraNodeScene);
+
+        // Melee window exceeding resolved clip duration (explicit or derived from GLB) must fail closed.
+        Assert.Throws<InvalidDataException>(() =>
+            PlayerClipCompiler.Compile(skeleton, scene, patch with { LengthMs = 500, MeleeWindows = [[200, 600]] }));
+        Assert.Throws<InvalidDataException>(() =>
+            PlayerClipCompiler.Compile(skeleton, scene, new("new", "wave.glb", [], MeleeWindows: [[200, 1500]])));
+    }
+
+    [Fact]
+    public void PatchersAndDocumentsRejectMalformedBindingsOutOfRangeMeleeWindowsAndDirectMergeConflicts()
+    {
+        byte[] act = Encoding.Unicode.GetBytes("\uFEFFanimated_object \"Metadata/Characters/Int/Int.ao\"\r\n{\r\n\tIdle = \"idle\";\r\n}\r\n");
+        byte[] controller = Encoding.Unicode.GetBytes("\uFEFFAnimationController\r\n{\r\n}\r\nMelee\r\n{\r\n\tanimations = '[]'\r\n}\r\n");
+        var lengths = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["idle"] = 1000 };
+
+        // Odd UTF-16LE byte counts must fail closed.
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act.AsSpan(..^1), new RigContacts(), "Metadata/Characters/Int/Int.ao"));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller.AsSpan(..^1), new RigContacts(), lengths));
+
+        // Direct Patch calls must reject injectable ACT tokens and malformed entries.
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new RigContacts(Actions: new() { ["Unarmed"] = new() { ["Bad\"; Evil = \"x"] = [new("idle")] } }),
+            "Metadata/Characters/Int/Int.ao"));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new RigContacts(Actions: new() { ["Unarmed"] = new() { ["Ok"] = [new("idle\"\r\nBad = \"x")] } }),
+            "Metadata/Characters/Int/Int.ao"));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new RigContacts(Actions: new() { ["Unarmed"] = new() { ["Ok"] = [new("idle", BudgetSeconds: -1)] } }),
+            "Metadata/Characters/Int/Int.ao"));
+
+        // Direct PatchController calls must validate view bounds and melee clip lengths instead of throwing KeyNotFoundException or writing > 1.0 keyframes.
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new RigContacts(Views: new() { ["bad"] = new("idle", -10, 500) }), lengths));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new RigContacts(Views: new() { ["bad"] = new("idle", 500, 400) }), lengths));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new RigContacts(MeleeWindows: new() { ["missing_clip"] = [[100, 200]] }), lengths));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new RigContacts(MeleeWindows: new() { ["idle"] = [[100, 1200]] }), lengths));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new RigContacts(MeleeWindows: new() { ["idle"] = [] }), lengths));
+
+        // Intra-rig case/canonical duplicates and melee window overflow fail document validation directly.
+        Assert.Throws<InvalidDataException>(() => new AnimationPatchDocument(1, "m", new()
+        {
+            ["witch"] = new([new("Wave", "w.glb", [], LengthMs: 500, MeleeWindows: [[100, 600]])]),
+        }).Validate());
+        Assert.Throws<InvalidDataException>(() => new AnimationPatchDocument(1, "m", new()
+        {
+            ["witch"] = new(Views: new() { ["Fast"] = new("idle"), ["fast"] = new("idle") }),
+        }).Validate());
+        Assert.Throws<InvalidDataException>(() => new AnimationPatchDocument(1, "m", new()
+        {
+            ["witch"] = new([new("Wave", "w.glb", [])], Views: new() { ["wave"] = new("idle") }),
+        }).Validate());
+        Assert.Throws<InvalidDataException>(() => new AnimationPatchDocument(1, "m", new()
+        {
+            ["witch"] = new(Actions: new()
+            {
+                ["Default"] = new() { ["Act"] = [new("idle")] },
+                ["Unarmed"] = new() { ["act"] = [new("idle")] },
+            }),
+        }).Validate());
     }
 }

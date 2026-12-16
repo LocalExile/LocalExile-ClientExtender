@@ -612,7 +612,7 @@ public static class PoeToGlbExporter
             current = current.SecondName is { } name ? findBase(name) : null)
         {
             if (!seen.Add(current.Name)) throw new InvalidDataException($"Cyclic AST base clip '{current.Name}'.");
-            float ratio = current.Fps == 0 ? 1 : (float)clip.Fps / current.Fps;
+            float ratio = clip.Fps == 0 || current.Fps == 0 ? 1 : (float)clip.Fps / current.Fps;
             var bones = new HashSet<int>();
             foreach (var source in current.Tracks)
             {

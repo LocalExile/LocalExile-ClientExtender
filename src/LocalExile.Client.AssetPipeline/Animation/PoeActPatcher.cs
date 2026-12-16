@@ -75,16 +75,28 @@ public static partial class PoeActPatcher
     internal static byte[] Patch(ReadOnlySpan<byte> stock, RigContacts contacts, string ao, out RigContacts canonical)
     {
         ArgumentNullException.ThrowIfNull(contacts);
+        if (stock.Length % 2 != 0) throw new InvalidDataException("Invalid UTF-16LE ACT.");
         string text = Encoding.Unicode.GetString(stock);
         var stances = Parse(text, ao);
         var bindings = new Dictionary<string, Dictionary<string, ActionEntry[]>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, actions) in contacts.Actions ?? [])
         {
+            if (!AnimationPatchDocument.Token(name) || actions is null)
+                throw new InvalidDataException($"Invalid ACT stance '{name}'.");
             string key = RootName(name);
             string exact = stances.TryGetValue(key, out var existing) ? existing.Name : key;
             if (!bindings.TryGetValue(exact, out var target)) bindings.Add(exact, target = new(StringComparer.OrdinalIgnoreCase));
             foreach (var (action, entries) in actions)
+            {
+                if (!AnimationPatchDocument.Token(action) || entries is not { Length: > 0 } ||
+                    entries.Any(e => e is null ||
+                        string.IsNullOrWhiteSpace(e.Animation) == string.IsNullOrWhiteSpace(e.Alias) ||
+                        (e.Animation is null) == (e.Alias is null) ||
+                        !AnimationPatchDocument.Token(e.Animation ?? e.Alias) ||
+                        (e.BudgetSeconds is double b && (!double.IsFinite(b) || b <= 0))))
+                    throw new InvalidDataException($"Invalid ACT action '{exact}/{action}'.");
                 if (!target.TryAdd(action, entries)) throw new InvalidDataException($"Duplicate ACT action '{exact}/{action}'.");
+            }
         }
         canonical = contacts with { Actions = bindings };
         var edits = new Dictionary<int, StringBuilder>();
@@ -149,14 +161,17 @@ public static partial class PoeActPatcher
     {
         ArgumentNullException.ThrowIfNull(rig);
         ArgumentNullException.ThrowIfNull(lengths);
+        if (stock.Length % 2 != 0) throw new InvalidDataException("Invalid UTF-16LE animation controller.");
         string text = Encoding.Unicode.GetString(stock);
         var views = ViewNames().Matches(text).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var lines = new StringBuilder();
         foreach (var (name, view) in rig.Views ?? [])
         {
-            if (!views.Add(name) || lengths.ContainsKey(name) || !lengths.TryGetValue(view.Source, out int length) ||
-                view.BeginMs >= length || view.EndMs > length)
-                throw new InvalidDataException($"Duplicate or out-of-range view '{name}' of '{view.Source}'.");
+            if (!AnimationPatchDocument.Token(name) || view is null || !AnimationPatchDocument.Token(view.Source) ||
+                !views.Add(name) || lengths.ContainsKey(name) || !lengths.TryGetValue(view.Source, out int length) ||
+                length <= 0 || view.BeginMs < 0 || view.BeginMs >= length ||
+                (view.EndMs is int end && (end <= view.BeginMs || end > length)))
+                throw new InvalidDataException($"Duplicate or out-of-range view '{name}' of '{view?.Source}'.");
             lines.Append("\tview_of = \"").Append(view.Source).Append("\"\r\n\t\tview_name = \"").Append(name).Append("\"\r\n");
             if (view.BeginMs != 0) lines.Append(CultureInfo.InvariantCulture, $"\t\tview_begin = {view.BeginMs}\r\n");
             if (view.EndMs != null) lines.Append(CultureInfo.InvariantCulture, $"\t\tview_end = {view.EndMs}\r\n");
@@ -179,18 +194,26 @@ public static partial class PoeActPatcher
             int index = match.Index + match.Length;
             // NoWind.ao stores normalized progress and requires a pattern shape. Use the
             // stock Witch right-facing cone for windows without authored geometry.
-            var added = rig.MeleeWindows.Select(pair => new
+            var added = rig.MeleeWindows.Select(pair =>
             {
-                name = pair.Key,
-                melee_data = new
+                if (!AnimationPatchDocument.Token(pair.Key) || !lengths.TryGetValue(pair.Key, out int clipLength) || clipLength <= 0)
+                    throw new InvalidDataException($"Unknown or zero-length melee clip '{pair.Key}'.");
+                if (pair.Value is not { Length: > 0 } || pair.Value.Any(w => w is not { Length: 2 } ||
+                    !w.All(double.IsFinite) || w[0] < 0 || w[1] < w[0] || w[1] > clipLength))
+                    throw new InvalidDataException($"Invalid melee windows for '{pair.Key}'.");
+                return new
                 {
-                    damage_patterns = pair.Value.Select(w => new
+                    name = pair.Key,
+                    melee_data = new
                     {
-                        shape = "Cone", direction = "Right", width = 50, angle = 1.134, length = 150,
-                        key_frames = new[] { new[] { w[0] / lengths[pair.Key], 0 }, new[] { w[1] / lengths[pair.Key], 1 } },
-                    }),
-                },
-            });
+                        damage_patterns = pair.Value.Select(w => new
+                        {
+                            shape = "Cone", direction = "Right", width = 50, angle = 1.134, length = 150,
+                            key_frames = new[] { new[] { w[0] / clipLength, 0 }, new[] { w[1] / clipLength, 1 } },
+                        }),
+                    },
+                };
+            }).ToArray();
             string json = JsonSerializer.Serialize(added);
             text = text.Insert(index, json[1..^1] + (text.AsSpan(index).TrimStart().StartsWith("]", StringComparison.Ordinal) ? "" : ","));
         }

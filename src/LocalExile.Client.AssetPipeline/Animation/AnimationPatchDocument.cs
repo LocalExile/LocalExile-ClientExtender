@@ -52,15 +52,36 @@ public sealed record AnimationPatchDocument(int SchemaVersion, string ModId, Dic
                 c.Events?.Keys.Any(n => n.Any(ch => char.IsControl(ch) || ch == '"')) == true)
                 throw new InvalidDataException($"Invalid or duplicate animation clip '{c?.Name}'.");
             ValidatePath(c.GlbFile, ".glb");
-            if (c.MeleeWindows != null) windows.Add(c.Name, c.MeleeWindows);
+            if (c.MeleeWindows != null)
+            {
+                if (c.LengthMs is int len && c.MeleeWindows.Any(w => w is { Length: 2 } && w[1] > len))
+                    throw new InvalidDataException($"Melee window exceeds lengthMs for animation clip '{c.Name}'.");
+                windows.Add(c.Name, c.MeleeWindows);
+            }
         }
         AnimationContactsExporter.Validate(new(1, new() { [key] = new(clips, rig.Views, rig.Actions, windows) }));
+        var seenViews = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, view) in rig.Views ?? [])
-            if (!Token(name) || !Token(view.Source)) throw new InvalidDataException($"Invalid view '{name}'.");
+            if (!Token(name) || !Token(view.Source) || !seenViews.Add(name) || clips.ContainsKey(name))
+                throw new InvalidDataException($"Invalid or duplicate view '{name}'.");
+        var seenActions = new HashSet<(string, string)>(new StanceActionComparer());
         foreach (var (stance, actions) in rig.Actions ?? [])
             foreach (var (action, entries) in actions)
-                if (!Token(stance) || !Token(action) || entries.Any(e => !Token(e.Animation ?? e.Alias!)))
-                    throw new InvalidDataException($"Invalid action '{stance}/{action}'.");
+                if (!Token(stance) || !Token(action) || !seenActions.Add((PoeActPatcher.RootName(stance), action)) ||
+                    entries.Any(e => !Token(e.Animation ?? e.Alias!)))
+                    throw new InvalidDataException($"Invalid or duplicate action '{stance}/{action}'.");
+    }
+
+    private sealed class StanceActionComparer : IEqualityComparer<(string Stance, string Action)>
+    {
+        public bool Equals((string Stance, string Action) x, (string Stance, string Action) y) =>
+            string.Equals(x.Stance, y.Stance, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Action, y.Action, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Stance, string Action) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Stance),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Action));
     }
 
     internal static bool Token(string? value) => value is { Length: > 0 and <= 255 }

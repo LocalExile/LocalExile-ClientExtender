@@ -141,7 +141,9 @@ internal static class PlayerAnimationCommands
         if (template != null)
         {
             string source = Path.Combine(directory, clip.GlbFile);
-            if (source != Path.GetFullPath(input)) File.Copy(input, source, overwrite: true);
+            StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(Path.GetFullPath(source), Path.GetFullPath(input), pathComparison))
+                File.Copy(input, source, overwrite: true);
             File.WriteAllBytes(Path.Combine(directory, "player.animpatch.json"), template.Write());
         }
         var timing = result.Contacts.Clips![name];
@@ -152,6 +154,7 @@ internal static class PlayerAnimationCommands
 
     private static string ReadAo(byte[] act)
     {
+        if (act.Length % 2 != 0) throw new InvalidDataException("Invalid UTF-16LE ACT.");
         string[] fields = Encoding.Unicode.GetString(act).Split('"', 3);
         return fields.Length == 3 ? fields[1] : throw new InvalidDataException("Missing ACT animated_object path.");
     }
