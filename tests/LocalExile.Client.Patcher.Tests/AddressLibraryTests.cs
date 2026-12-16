@@ -75,7 +75,7 @@ public sealed class AddressLibraryTests
         Assert.Equal(724, doc3d.Constants.GealClientBuiltinCount);
         Assert.Equal(1000, doc3d.Constants.GealWhileIterationCap);
 
-        // 3.29.3d has 543/543 verified symbols; 3.29.3c builds have 516/543 verified + 14 candidate code sites and 13 unresolved data/vtable entries,
+        // 3.29.3d has 559/559 verified symbols; 3.29.3c builds have 532/559 verified + 14 candidate action code sites and 13 unresolved data/vtable entries,
         // with consistent VA = ImageBase + RVA and ASLR-safe vtables (null ExpectedBytes).
         foreach (var doc in new[] { doc3d, doc3c, doc3cHotfix })
         {

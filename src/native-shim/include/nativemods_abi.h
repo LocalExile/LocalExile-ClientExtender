@@ -2612,6 +2612,123 @@ NM_API nm_status_t NM_CALL nm_ui_create_control(
     void*       parent_control,
     const char* id_utf8,
     void**      out_control);
+/* Dynamically creates a stock or registered .ui control by its g_uiControlFactoryMap type name (for example
+ * "ImageButton", "FlowLayout", "CollapsableFrame", "Table", or a custom type registered via
+ * nm_ui_register_custom_control_kind), assigns id_utf8 (when non-NULL/non-empty), and attaches it under
+ * parent_control via ui.add_child. Export only, not an ABI table slot: hosts resolve it by name and treat a
+ * missing export as unsupported (zero handle). type_name_utf8 must be non-empty, parent_control and out_control
+ * must be non-NULL; otherwise NM_ERR_INVALID_ARG. On synthetic or non-Windows builds returns
+ * NM_ERR_NOT_SUPPORTED_ON_PLATFORM. Returns NM_ERR_NOT_FOUND when no factory exists for the name and
+ * NM_ERR_GAME_EXCEPTION when game code throws/faults. CheckBox uses the map factory path here; the dedicated
+ * CheckBox child constructor used by ui_create_control is only used as a fallback if the map has no factory. */
+NM_API nm_status_t NM_CALL nm_ui_create_control_by_name(
+    void*       parent_control,
+    const char* type_name_utf8,
+    const char* id_utf8,
+    void**      out_control);
+/* Style color slots for nm_ui_set_control_color. Colors are packed 0xRRGGBBAA (SDK convention). */
+typedef enum nm_ui_color_slot {
+    NM_UI_COLOR_BACKGROUND = 0,
+    NM_UI_COLOR_BORDER     = 1,
+    NM_UI_COLOR_FOREGROUND = 2,
+    NM_UI_COLOR_OUTLINE    = 3,
+    NM_UI_COLOR_GLOW       = 4,
+} nm_ui_color_slot_t;
+
+/* Text alignment values for nm_ui_set_text_align (same values as .ui text_align and Label layout). */
+typedef enum nm_ui_text_align {
+    NM_UI_TEXT_ALIGN_TOP_LEFT      = 0,
+    NM_UI_TEXT_ALIGN_TOP_CENTRE    = 1,
+    NM_UI_TEXT_ALIGN_TOP_RIGHT     = 2,
+    NM_UI_TEXT_ALIGN_MIDDLE_LEFT   = 3,
+    NM_UI_TEXT_ALIGN_MIDDLE_CENTRE = 4,
+    NM_UI_TEXT_ALIGN_MIDDLE_RIGHT  = 5,
+    NM_UI_TEXT_ALIGN_BOTTOM_LEFT   = 6,
+    NM_UI_TEXT_ALIGN_BOTTOM_CENTRE = 7,
+    NM_UI_TEXT_ALIGN_BOTTOM_RIGHT  = 8,
+} nm_ui_text_align_t;
+
+/* Button state image slots for nm_ui_set_button_state_image. */
+typedef enum nm_ui_button_image_state {
+    NM_UI_BUTTON_IMAGE_NORMAL  = 0,
+    NM_UI_BUTTON_IMAGE_HOVER   = 1,
+    NM_UI_BUTTON_IMAGE_PRESSED = 2,
+} nm_ui_button_image_state_t;
+
+/* Applies a native UI font face and optional point size to a live control (Label/Button/TextBox/...). font_id_utf8
+ * accepts "Fonts.<Font id>", "Fonts[\"Set\"].<Font id>" (including faces inherited from a parent <Props> scope), or a
+ * bare font id from UISettings.xml (including custom nativeClient.uiFonts entries). font_size == 0 keeps the face's
+ * default size. Passing font_id_utf8 NULL/"" with a non-zero font_size changes only the point size on a control whose
+ * style already has a font. Export only, not an ABI table slot: hosts resolve it by name. Returns NM_ERR_NOT_FOUND when
+ * the font id/set is unknown. */
+NM_API nm_status_t NM_CALL nm_ui_set_font(
+    void*       control,
+    const char* font_id_utf8,
+    uint32_t    font_size);
+/* Sets a runtime style color on any live control through the same style-interface setters the .ui parser uses.
+ * color_slot is an nm_ui_color_slot_t value; rgba is packed 0xRRGGBBAA (red in bits 31..24, alpha in 7..0).
+ * Works on Frames, Labels, Buttons, TextBoxes, CheckBoxes, etc. Export only, not an ABI table slot. Returns
+ * NM_ERR_INVALID_ARG when the control or slot is invalid; NM_ERR_NOT_SUPPORTED_ON_PLATFORM on non-Windows. */
+NM_API nm_status_t NM_CALL nm_ui_set_control_color(
+    void*    control,
+    int32_t  color_slot,
+    uint32_t rgba);
+
+/* Measures UTF-8 text using the control's current native text style (font face, size, bold/italic, scale) and
+ * returns the text's native layout width and height in 1600-high virtual UI units. Supports PoE rich-text markup.
+ * Export only, not an ABI table slot. Allocates and releases a temporary slab Label on the game thread; call from
+ * a UI event/key handler/frame callback. Returns NM_ERR_INVALID_ARG when no style can be measured. */
+NM_API nm_status_t NM_CALL nm_ui_measure_text(
+    void*   control,
+    const char* text_utf8,
+    float*  out_width,
+    float*  out_height);
+
+/* Sets runtime text alignment on a live native Label (same field/setter as the .ui text_align property):
+ * 0 TopLeft, 1 TopCentre, 2 TopRight, 3 MiddleLeft, 4 MiddleCentre, 5 MiddleRight, 6 BottomLeft,
+ * 7 BottomCentre, 8 BottomRight. Export only, not an ABI table slot. Returns NM_ERR_INVALID_ARG when the
+ * control is not a Label or the value is out of range. */
+NM_API nm_status_t NM_CALL nm_ui_set_text_align(
+    void*   control,
+    int32_t align);
+
+/* Assigns normal/hover/pressed state art on a live Button/ImageButton from a virtual image path (same path rules
+ * as the .ui normal_image/hover_image/pressed_image properties). Empty texture_path_utf8 clears the chosen state.
+ * Export only, not an ABI table slot. Returns NM_ERR_INVALID_ARG when the control has no button image interface. */
+NM_API nm_status_t NM_CALL nm_ui_set_button_state_image(
+    void*       control,
+    int32_t     state,
+    const char* texture_path_utf8);
+/* Sets or clears a control's runtime background nine-slice/background sprite through the same style image setter
+ * the .ui `background` property uses. Empty texture_path_utf8 clears it. Export only, not an ABI table slot.
+ * Returns NM_ERR_INVALID_ARG when the control has no background style interface; NM_ERR_SYMBOL_NOT_FOUND when the
+ * runtime helper is unavailable. */
+NM_API nm_status_t NM_CALL nm_ui_set_background_texture(
+    void*       control,
+    const char* texture_path_utf8);
+
+/* Sets or clears the eight runtime border sprites (`border = [ "tl", "t", "tr", "l", "r", "bl", "b", "br" ]` in
+ * .ui) of a control. count == 0 clears all; count == 1 repeats paths_utf8[0] for all eight slots; count == 8 assigns
+ * each slot in the .ui border order. An empty/NULL path in a slot clears that slot. Export only, not an ABI table
+ * slot. Returns NM_ERR_INVALID_ARG for an invalid control/count or missing path array. */
+NM_API nm_status_t NM_CALL nm_ui_set_border_sprites(
+    void*              control,
+    const char* const* paths_utf8,
+    uint32_t           count);
+
+/* Sets runtime auto-size flags on a control's layout object (the .ui `auto_size = width, height` property).
+ * Export only, not an ABI table slot. */
+NM_API nm_status_t NM_CALL nm_ui_set_auto_size(
+    void*   control,
+    int32_t auto_width,
+    int32_t auto_height);
+
+/* Sets the empty-text placeholder of a live native TextBox (the .ui `empty_text` property). Empty text clears it.
+ * Export only, not an ABI table slot. Returns NM_ERR_INVALID_ARG when the control has no TextBox text-input interface. */
+NM_API nm_status_t NM_CALL nm_ui_textbox_set_empty_text(
+    void*       textbox_control,
+    const char* text_utf8);
+
 NM_API nm_status_t NM_CALL nm_ui_picture_set_texture(
     void*       picture_control,
     const char* texture_path_utf8);

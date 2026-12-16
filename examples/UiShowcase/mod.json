@@ -1,0 +1,166 @@
+{
+  "id": "ui-showcase",
+  "name": "Native UI Showcase",
+  "description": "Demonstrates LECE native .ui styling, custom DDS sprites, 9-slice borders, native custom fonts, runtime shape/widget APIs, window chrome, styled controls, rich text, item art, and hybrid custom drawables.",
+  "author": "LocalExile Contributors",
+  "version": "1.0.0",
+  "kind": "feature",
+  "enabled": true,
+  "nativeClient": {
+    "required": false,
+    "sdkVersionRange": ">=1.7.2 <2.0.0",
+    "supportedBuilds": [
+      "3.29.3d"
+    ],
+    "assembly": "ui-showcase.Client.dll",
+    "payloadDir": "client",
+    "overlays": [
+      "Metadata/UI/Mods/showcase/Showcase.ui"
+    ],
+    "replaces": [],
+    "rawAccess": false,
+    "customControls": [
+      "ShowcaseGauge"
+    ],
+    "spritePatches": [
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderTopLeft",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 48,
+        "y2": 48
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderTop",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 48,
+        "y1": 0,
+        "x2": 96,
+        "y2": 48
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderTopRight",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 96,
+        "y1": 0,
+        "x2": 144,
+        "y2": 48
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderLeft",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 0,
+        "y1": 48,
+        "x2": 48,
+        "y2": 96
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderRight",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 96,
+        "y1": 48,
+        "x2": 144,
+        "y2": 96
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderBottomLeft",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 0,
+        "y1": 96,
+        "x2": 48,
+        "y2": 144
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderBottom",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 48,
+        "y1": 96,
+        "x2": 96,
+        "y2": 144
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelBorderBottomRight",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelBorder.dds",
+        "x1": 96,
+        "y1": 96,
+        "x2": 144,
+        "y2": 144
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/PanelTile",
+        "texture": "Art/Textures/Mods/ui-showcase/PanelTile.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 64,
+        "y2": 64
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/DiamondGold",
+        "texture": "Art/Textures/Mods/ui-showcase/DiamondGold.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 24,
+        "y2": 24
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/DividerGradient",
+        "texture": "Art/Textures/Mods/ui-showcase/DividerGradient.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 256,
+        "y2": 8
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/ButtonNormal",
+        "texture": "Art/Textures/Mods/ui-showcase/ButtonNormal.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 240,
+        "y2": 56
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/ButtonHover",
+        "texture": "Art/Textures/Mods/ui-showcase/ButtonHover.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 240,
+        "y2": 56
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/ButtonPressed",
+        "texture": "Art/Textures/Mods/ui-showcase/ButtonPressed.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 240,
+        "y2": 56
+      },
+      {
+        "name": "Art/2DArt/UIImages/Mods/ui-showcase/BadgeDiamond",
+        "texture": "Art/Textures/Mods/ui-showcase/BadgeDiamond.dds",
+        "x1": 0,
+        "y1": 0,
+        "x2": 32,
+        "y2": 32
+      }
+    ],
+    "uiFonts": [
+      {
+        "id": "UiShowcaseTitle",
+        "typeface": "Open Sans",
+        "file": "Art/2DArt/Fonts/Mods/ui-showcase/UiShowcaseBold.ttf",
+        "size": 46,
+        "style": "bold",
+        "bold": true,
+        "italic": false,
+        "typefaceId": "UiShowcaseInstalled"
+      }
+    ],
+    "customOpcodes": [],
+    "gealBuiltins": [],
+    "contentRegistries": []
+  },
+  "compatibleClientVersions": [
+    "0.5.2-beta"
+  ]
+}

@@ -118,7 +118,17 @@ for ov_export in \
     nm_overlay_read_screenshot \
     nm_overlay_read_logs \
     nm_overlay_set_window_mode \
-    nm_overlay_send_input; do
+    nm_overlay_send_input \
+    nm_ui_create_control_by_name \
+    nm_ui_set_font \
+    nm_ui_set_control_color \
+    nm_ui_measure_text \
+    nm_ui_set_text_align \
+    nm_ui_set_button_state_image \
+    nm_ui_set_background_texture \
+    nm_ui_set_border_sprites \
+    nm_ui_set_auto_size \
+    nm_ui_textbox_set_empty_text; do
     if ! grep -qw "${ov_export}" <<< "${SHIM_PE}"; then
         echo "ERROR: LocalExile.ClientHost.dll is missing required shim export: ${ov_export}" >&2
         exit 1

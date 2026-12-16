@@ -181,6 +181,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public uint Tag { get; set; }
         public bool IsStockControl { get; set; }
         public bool AutoWidth { get; set; }
+        public bool AutoHeight { get; set; }
+        public int SetAutoSizeCallCount { get; set; }
         public byte XAnchor { get; set; }
         public float XAnchorOffset { get; set; }
         public byte YAnchor { get; set; }
@@ -200,6 +202,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public Action? ActiveSubmittedHandler { get; set; }
         public Action? ActiveCheckedChangedHandler { get; set; }
         public UiControlKind? ControlKind { get; set; }
+        public string? ControlTypeName { get; set; }
         public string? TexturePath { get; set; }
         public float ScrollOffset { get; set; }
         public float MaxScrollOffset { get; set; }
@@ -214,6 +217,24 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public List<(nint ChildHandle, ulong UserData)> ListBoxItems { get; } = [];
         public Action<int>? ActiveListBoxSelectionChangedHandler { get; set; }
         public uint? LabelColorRgba { get; set; }
+        public string? FontId { get; set; }
+        public uint FontSize { get; set; }
+        public int SetFontCallCount { get; set; }
+        public uint? BackgroundColorRgba { get; set; }
+        public uint? BorderColorRgba { get; set; }
+        public uint? ForegroundColorRgba { get; set; }
+        public uint? OutlineColorRgba { get; set; }
+        public uint? GlowColorRgba { get; set; }
+        public string? BackgroundTexture { get; set; }
+        public List<string>? BorderSprites { get; set; }
+        public string? EmptyText { get; set; }
+        public int SetEmptyTextCallCount { get; set; }
+        public LocalExile.Client.Sdk.Engine.UiTextAlign? TextAlign { get; set; }
+        public int SetTextAlignCallCount { get; set; }
+        public string? NormalImage { get; set; }
+        public string? HoverImage { get; set; }
+        public string? PressedImage { get; set; }
+        public int SetButtonImageCallCount { get; set; }
         public bool Destroyed { get; set; }
     }
 
@@ -1735,6 +1756,211 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             {
                 ctrl.Rect = ctrl.Rect with { Width = width, Height = height };
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiFont(nint control, string fontId, uint fontSize)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || (string.IsNullOrWhiteSpace(fontId) && fontSize == 0u))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(fontId))
+            {
+                ctrl.FontId = fontId.Trim();
+            }
+
+            ctrl.FontSize = fontSize;
+            ctrl.SetFontCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBackgroundColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.BackgroundColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBorderColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.BorderColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiForegroundColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.ForegroundColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiOutlineColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.OutlineColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiGlowColor(nint control, uint rgba)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.GlowColorRgba = rgba;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBackgroundTexture(nint control, string texturePath)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            string normalized = (texturePath ?? string.Empty).Trim();
+            ctrl.BackgroundTexture = normalized.Length == 0 ? null : normalized;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiBorderSprites(nint control, IReadOnlyList<string> texturePaths)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || texturePaths is null) return false;
+        int count = texturePaths.Count;
+        if (count is not (0 or 1 or 8)) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            if (count == 0)
+            {
+                ctrl.BorderSprites = null;
+                return true;
+            }
+            var normalized = new List<string>(8);
+            for (int i = 0; i < 8; i++)
+            {
+                string raw = count == 1 ? texturePaths[0] ?? string.Empty : texturePaths[i] ?? string.Empty;
+                normalized.Add(raw.Trim());
+            }
+            ctrl.BorderSprites = normalized;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiAutoSize(nint control, bool autoWidth, bool autoHeight)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.AutoWidth = autoWidth;
+            ctrl.AutoHeight = autoHeight;
+            ctrl.SetAutoSizeCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiTextBoxEmptyText(nint control, string text)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            if (ctrl.ControlKind is not (null or LocalExile.Client.Sdk.Engine.UiControlKind.TextBox))
+            {
+                return false;
+            }
+            string normalized = text ?? string.Empty;
+            ctrl.EmptyText = normalized.Length == 0 ? null : normalized;
+            ctrl.SetEmptyTextCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiTextAlign(nint control, LocalExile.Client.Sdk.Engine.UiTextAlign align)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            ctrl.TextAlign = align;
+            ctrl.SetTextAlignCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiButtonImage(nint control, LocalExile.Client.Sdk.Engine.UiButtonImageState state, string texturePath)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            string normalized = (texturePath ?? string.Empty).Trim();
+            string? stored = normalized.Length == 0 ? null : normalized;
+            switch (state)
+            {
+                case LocalExile.Client.Sdk.Engine.UiButtonImageState.Normal: ctrl.NormalImage = stored; break;
+                case LocalExile.Client.Sdk.Engine.UiButtonImageState.Hover: ctrl.HoverImage = stored; break;
+                case LocalExile.Client.Sdk.Engine.UiButtonImageState.Pressed: ctrl.PressedImage = stored; break;
+                default: return false;
+            }
+            ctrl.SetButtonImageCallCount++;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TryMeasureNativeUiText(nint control, string text, out float width, out float height)
+    {
+        width = 0f;
+        height = 0f;
+        if (!EnableSimulatedNativeUi || control == nint.Zero) return false;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) || ctrl.Destroyed) return false;
+            width = (text ?? string.Empty).Length * 8f;
+            height = ctrl.FontSize > 0u ? ctrl.FontSize : 20f;
+            return true;
         }
     }
 
@@ -3622,12 +3848,184 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
                 ParentHandle = parentControl,
                 Key = key,
                 ControlKind = kind,
+                ControlTypeName = kind == UiControlKind.ListBox ? "ControlListBox" : kind.ToString(),
                 Visible = true,
                 Enabled = true,
             };
             _nativeUiControls[handle] = ctrl;
             _nativeUiChildren[(parentControl, key)] = handle;
             return handle;
+        }
+    }
+
+    /// <inheritdoc/>
+    public nint CreateNativeUiControlByName(nint parentControl, string controlTypeName, string? id = null)
+    {
+        if (!EnableSimulatedNativeUi || parentControl == nint.Zero || string.IsNullOrWhiteSpace(controlTypeName))
+        {
+            return nint.Zero;
+        }
+
+        string requested = controlTypeName.Trim();
+        string shortName = requested;
+        int ns = requested.LastIndexOf("::", StringComparison.Ordinal);
+        if (ns >= 0)
+        {
+            shortName = requested[(ns + 2)..];
+        }
+
+        bool knownStock = TryMapSimulatedControlKind(shortName, out UiControlKind? kind);
+        Action<nint>? customOnCreated = null;
+        string? customKind = null;
+        nint handle;
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(parentControl, out SimulatedNativeUiControl? parent) || parent.Destroyed)
+            {
+                return nint.Zero;
+            }
+
+            if (!knownStock)
+            {
+                if (_nativeCustomUiKinds.TryGetValue(requested, out var requestedKind))
+                {
+                    customKind = requested;
+                    customOnCreated = requestedKind.OnCreated;
+                }
+                else if (_nativeCustomUiKinds.TryGetValue(shortName, out var shortKind))
+                {
+                    customKind = shortName;
+                    customOnCreated = shortKind.OnCreated;
+                }
+                else
+                {
+                    return nint.Zero;
+                }
+            }
+
+            handle = (nint)Interlocked.Increment(ref _nextNativeUiHandle);
+            string typeName = knownStock ? shortName : customKind!;
+            string key = !string.IsNullOrWhiteSpace(id) ? id.Trim() : $"{typeName}_{handle:X}";
+            var ctrl = new SimulatedNativeUiControl
+            {
+                Handle = handle,
+                ParentHandle = parentControl,
+                Key = key,
+                ControlKind = knownStock ? kind : null,
+                ControlTypeName = typeName,
+                Visible = true,
+                Enabled = true,
+            };
+            _nativeUiControls[handle] = ctrl;
+            _nativeUiChildren[(parentControl, key)] = handle;
+            if (!knownStock)
+            {
+                _nativeCustomUiInstanceKinds[handle] = typeName;
+            }
+        }
+
+        if (customOnCreated is not null)
+        {
+            using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
+            customOnCreated(handle);
+        }
+
+        return handle;
+    }
+
+    private static bool TryMapSimulatedControlKind(string shortName, out UiControlKind? kind)
+    {
+        switch (shortName.ToLowerInvariant())
+        {
+            case "frame":
+                kind = UiControlKind.Frame;
+                return true;
+            case "label":
+            case "scalabletextlabel":
+                kind = UiControlKind.Label;
+                return true;
+            case "button":
+            case "basicbutton":
+            case "greenbutton":
+            case "imagebutton":
+            case "iconlabelbutton":
+                kind = UiControlKind.Button;
+                return true;
+            case "textbox":
+                kind = UiControlKind.TextBox;
+                return true;
+            case "checkbox":
+                kind = UiControlKind.CheckBox;
+                return true;
+            case "picture":
+            case "creditspicture":
+                kind = UiControlKind.Picture;
+                return true;
+            case "stacklayout":
+                kind = UiControlKind.StackLayout;
+                return true;
+            case "flowlayout":
+                kind = UiControlKind.FlowLayout;
+                return true;
+            case "scrollableframe":
+                kind = UiControlKind.ScrollableFrame;
+                return true;
+            case "tabcontainer":
+                kind = UiControlKind.TabContainer;
+                return true;
+            case "combobox":
+                kind = UiControlKind.ComboBox;
+                return true;
+            case "controllistbox":
+            case "listbox":
+                kind = UiControlKind.ListBox;
+                return true;
+            case "scrollbar":
+                kind = UiControlKind.ScrollBar;
+                return true;
+            case "itempopup":
+                kind = UiControlKind.ItemPopup;
+                return true;
+            case "tooltipbubble":
+                kind = UiControlKind.TooltipBubble;
+                return true;
+            case "worlditemlabel":
+                kind = UiControlKind.WorldItemLabel;
+                return true;
+            case "collapsableframe":
+            case "table":
+            case "progressbar":
+            case "contextmenu":
+            case "popup":
+            case "videodisplay":
+            case "buffdisplay":
+            case "clock":
+            case "exertedattackdisplay":
+            case "experiencebar":
+            case "flaskbar":
+            case "flaskbar_console":
+            case "mapview":
+            case "microtransactioncontextmenu":
+            case "miniondisplay":
+            case "motddisplay":
+            case "orb":
+            case "pbrpanel":
+            case "playershield":
+            case "sigildisplay":
+            case "skillbinder_console":
+            case "skillsbar":
+            case "skillsbar_console":
+            case "skillslist":
+            case "trinitysupporthuddisplay":
+            case "tutorialarticle":
+            case "unholytrinitysupporthuddisplay":
+            case "ancestraltrialrespawntotemhealthdisplay":
+            case "skillicon":
+                kind = null;
+                return true;
+            default:
+                kind = null;
+                return false;
         }
     }
 

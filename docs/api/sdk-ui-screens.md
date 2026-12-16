@@ -3,7 +3,7 @@
 
 # Client SDK — UI, Stock Screens & Toasts
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `35`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `73`
 >
 > Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`).
 
@@ -13,8 +13,9 @@
 
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
-| [`UiControlKind`](#uicontrolkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Built-in 3.29 native UI control kinds supported for programmatic creation via `CreateControl`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`. |
+| [`UiControlKind`](#uicontrolkind) | `enum` | `LocalExile.Client.Sdk.Engine` | Built-in 3.29 native UI control kinds supported for programmatic creation via `IUiService.CreateControl(IUiControl, UiControlKind, string?)`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`. |
 | [`IPicture`](#ipicture) | `interface` | `LocalExile.Client.Sdk.Engine` | Native image/texture display control (`Picture` in `.ui`). Supports loading any stock or Route-A overlaid `.dds` / `Art/2DArt/UIImages/...` texture path. |
+| [`IImageButton`](#iimagebutton) | `interface` | `LocalExile.Client.Sdk.Engine` | Stock image button control (`ImageButton` in `.ui`), a Button-derived clickable control. Dynamically created instances expose `Clicked` on the game thread and support programmatic `Click`. |
 | [`IScrollableFrame`](#iscrollableframe) | `interface` | `LocalExile.Client.Sdk.Engine` | Scrollable viewport frame (`ScrollableFrame` in `.ui`). |
 | [`ITabContainer`](#itabcontainer) | `interface` | `LocalExile.Client.Sdk.Engine` | Multi-tab container control (`TabContainer` in `.ui`). |
 | [`IComboBox`](#icombobox) | `interface` | `LocalExile.Client.Sdk.Engine` | Dropdown selection combo box control (`ComboBox` in `.ui`). |
@@ -39,15 +40,52 @@
 | [`ToastSeverity`](#toastseverity) | `enum` | `LocalExile.Client.Sdk.Engine` | Visual severity level for HUD toast notifications displayed by `IToastService`. |
 | [`ToastMessage`](#toastmessage) | `record` | `LocalExile.Client.Sdk.Engine` | Snapshot of an active or queued HUD toast notification. |
 | [`IToastService`](#itoastservice) | `interface` | `LocalExile.Client.Sdk.Engine` | NativeMods-owned HUD toast notification overlay anchored to `HudTopRight`. Supports queued stacking toasts, severity styling, frame-tick auto-dismissal, and clean teardown on unload/disconnect. |
+| [`IUiDrawContext`](#iuidrawcontext) | `interface` | `LocalExile.Client.Sdk.Engine` | Immediate-mode vector draw surface passed to an `ICustomUiDrawable` custom control's `OnDraw` callback while its native `.ui` control is visible. |
+| [`UiPointerEventArgs`](#uipointereventargs) | `class` | `LocalExile.Client.Sdk.Engine` | Pointer event payload raised by an `IUiControlInteractions` handle. Coordinates are in the game's 1600-high virtual UI units. |
+| [`IUiControlInteractions`](#iuicontrolinteractions) | `interface` | `LocalExile.Client.Sdk.Engine` | Disposable pointer interaction handle for any `IUiControl` (including plain `Frame` rows). It hit-tests the control's `Rect` on the game thread through the low-level input service and raises enter/leave, button, click, right-click, double-click, and drag events without requiring a native Button. |
+| [`UiDragMoveOptions`](#uidragmoveoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for dragging a control around with `EnableWindowDrag`. |
+| [`IUiWindowDragHandle`](#iuiwindowdraghandle) | `interface` | `LocalExile.Client.Sdk.Engine` | Disposable handle returned by `EnableWindowDrag`. |
+| [`UiWindowChromeOptions`](#uiwindowchromeoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Visual and behaviour options for `CreateWindowChrome`. |
+| [`IUiWindowChrome`](#iuiwindowchrome) | `interface` | `LocalExile.Client.Sdk.Engine` | Handle for a custom draggable window title bar created by `CreateWindowChrome`. |
+| [`UiRichTextOptions`](#uirichtextoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for `CreateRichText`. |
+| [`UiRichTextPointerEventArgs`](#uirichtextpointereventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event data for an interactive run in an `IUiRichTextWidget`. |
+| [`IUiRichTextWidget`](#iuirichtextwidget) | `interface` | `LocalExile.Client.Sdk.Engine` | Multi-run rich-text widget composed of separate native `Label` controls laid out with native text measurement. Supports per-run hover/click/right-click callbacks, wrapping, custom line spacing, and auto-size. |
+| [`UiItemArt`](#uiitemart) | `record` | `LocalExile.Client.Sdk.Engine` | Resolved stock item metadata and inventory icon path from the client's `BaseItemTypes`/`ItemVisualIdentity` tables. |
+| [`UiItemPreviewOptions`](#uiitempreviewoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for `CreateItemPreview`. |
+| [`IUiItemPreview`](#iuiitempreview) | `interface` | `LocalExile.Client.Sdk.Engine` | Composite item-art preview built from a native `Frame` and `Picture` showing resolved stock item art. |
+| [`UiTextRun`](#uitextrun) | `record struct` | `LocalExile.Client.Sdk.Engine` | One inline run of native Path of Exile rich-text markup, produced by `Format` and applied through `Text` (or `SetRichText`). |
+| [`UiRichText`](#uirichtext) | `class` | `LocalExile.Client.Sdk.Engine` | Builds Path of Exile's native rich-text label markup for multi-colour/multi-style lines. One native `Label` can contain several colour spans, sizes, bold/italic runs, backgrounds, and outlines; spacing and layout are computed by the game's own text renderer. |
+| [`UiShapeKind`](#uishapekind) | `enum` | `LocalExile.Client.Sdk.Engine` | Geometry rendered by `IUiShapeService` into a native `Picture` texture. |
+| [`UiShape`](#uishape) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable description of a generated RGBA8 texture shape for native Path of Exile `Picture` controls. |
+| [`IUiShapeService`](#iuishapeservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Rasterizes `UiShape` descriptions into generated DDS textures registered in the virtual file overlay and applies them to native `IPicture` controls. |
+| [`NullUiShapeService`](#nulluishapeservice) | `class` | `LocalExile.Client.Sdk.Engine` | Default no-op `IUiShapeService` returned by `Shapes` when a custom `IUiService` implementation does not provide shape rendering. |
+| [`UiControlTheme`](#uicontroltheme) | `record` | `LocalExile.Client.Sdk.Engine` | Reusable dark-theme colours, state images, font, and spacing for custom styled controls created by the host (`IUiTabStrip`, `IUiSelect`, `IUiStyledCheckBox`). |
+| [`UiTabStripOptions`](#uitabstripoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for `CreateTabStrip`. |
+| [`IUiTabStrip`](#iuitabstrip) | `interface` | `LocalExile.Client.Sdk.Engine` | Custom-styled tab strip built from `ImageButton` tab backgrounds and aligned native `Label` captions, with a content `Frame` per tab. Unlike the stock `TabContainer`, every tab state uses the supplied theme. |
+| [`UiSelectOptions`](#uiselectoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for `CreateSelect` (custom-styled dropdown/combo box). |
+| [`IUiSelect`](#iuiselect) | `interface` | `LocalExile.Client.Sdk.Engine` | Custom-styled dropdown selection control using themeable `ImageButton` + `Label` rows. Supports item enable/tag metadata, hover/selected colours, wheel scrolling, outside-click dismissal, and selection events. |
+| [`UiStyledCheckBoxOptions`](#uistyledcheckboxoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for `CreateStyledCheckBox`. |
+| [`IUiStyledCheckBox`](#iuistyledcheckbox) | `interface` | `LocalExile.Client.Sdk.Engine` | Custom-styled check box/toggle row with themeable box, check glyph, caption, hover and state images. |
 | [`UiRect`](#uirect) | `record struct` | `LocalExile.Client.Sdk.Engine` | Screen-space rectangle describing a UI control's position and dimensions in 3.29 UI coordinates. |
+| [`UiSize`](#uisize) | `record struct` | `LocalExile.Client.Sdk.Engine` | Width and height in 1600-high virtual UI units, for example a measured native text size. |
+| [`UiTextAlign`](#uitextalign) | `enum` | `LocalExile.Client.Sdk.Engine` | Native label text alignment values matching the `.ui` `text_align` property. |
+| [`UiButtonImageState`](#uibuttonimagestate) | `enum` | `LocalExile.Client.Sdk.Engine` | Button state art slot used by `SetButtonImage`. |
 | [`IClipboardService`](#iclipboardservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Provides UTF-8/UTF-16 clipboard access through the Win32 clipboard (or simulated host buffer). |
 | [`IUiControl`](#iuicontrol) | `interface` | `LocalExile.Client.Sdk.Engine` | Base abstraction for a node in the client's native `.ui` control tree. |
+| [`IClickableControl`](#iclickablecontrol) | `interface` | `LocalExile.Client.Sdk.Engine` | Contract for native UI controls that raise a click event (`Button` and button-like stock controls such as `BasicButton`, `GreenButton`, `ImageButton`, and `IconLabelButton`). |
 | [`IButton`](#ibutton) | `interface` | `LocalExile.Client.Sdk.Engine` | Interactive push button control (`Button` in `.ui`). |
 | [`ILabel`](#ilabel) | `interface` | `LocalExile.Client.Sdk.Engine` | Text display control (`Label` in `.ui`). |
 | [`ITextBox`](#itextbox) | `interface` | `LocalExile.Client.Sdk.Engine` | Editable text input control (`TextBox` in `.ui`). |
 | [`ICheckBox`](#icheckbox) | `interface` | `LocalExile.Client.Sdk.Engine` | Toggleable check box control (`CheckBox` in `.ui`). |
 | [`IUiWindow`](#iuiwindow) | `interface` | `LocalExile.Client.Sdk.Engine` | A top-level mod window loaded from a `.ui` layout file. |
 | [`IUiService`](#iuiservice) | `interface` | `LocalExile.Client.Sdk.Engine` | High-level service for loading `.ui` layouts, managing mod windows, and registering custom UI control types. |
+| [`UiPanelStyle`](#uipanelstyle) | `record` | `LocalExile.Client.Sdk.Engine` | Visual style for a composite `IUiPanelWidget` background. |
+| [`UiPanelOptions`](#uipaneloptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for creating a composite `IUiPanelWidget`. |
+| [`IUiPanelWidget`](#iuipanelwidget) | `interface` | `LocalExile.Client.Sdk.Engine` | Composite native panel widget built from a `Frame` root, generated shadow/background `Picture` controls, and a child `Content` `Frame` for arbitrary child controls. Disposing or destroying the root cleans up the widget. |
+| [`UiProgressBarOptions`](#uiprogressbaroptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for creating a composite `IUiProgressBarWidget`. |
+| [`IUiProgressBarWidget`](#iuiprogressbarwidget) | `interface` | `LocalExile.Client.Sdk.Engine` | Composite native progress bar built from a `Frame` root, a rounded track `Picture`, and a gradient fill `Picture` whose generated texture width tracks `Value`. |
+| [`UiSliderOptions`](#uislideroptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for creating a composite interactive `IUiSliderWidget`. |
+| [`IUiSliderWidget`](#iuisliderwidget) | `interface` | `LocalExile.Client.Sdk.Engine` | Composite native horizontal slider built from a `Frame` root, generated track/fill/knob `Picture` controls, and a low-level mouse handler that maps client pixel coordinates through the camera's virtual UI transform while dragging. |
 
 ## Namespace `LocalExile.Client.Sdk.Engine`
 
@@ -55,7 +93,7 @@
 
 **Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/RichUiTypes.cs`
 
-Built-in 3.29 native UI control kinds supported for programmatic creation via `CreateControl`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`.
+Built-in 3.29 native UI control kinds supported for programmatic creation via `IUiService.CreateControl(IUiControl, UiControlKind, string?)`. All controls are allocated through the engine's slab-pooled factories so `Destroy` releases them safely through `Control::ReleaseOrDestroy`.
 
 ```csharp
 public enum UiControlKind
@@ -106,6 +144,18 @@ public interface IPicture: IUiControl
 | Method | Summary |
 |---|---|
 | `void SetTexture(string texturePath, bool resizeToImage = false)` | Binds a stock or overlaid virtual texture path to this picture control. |
+
+---
+
+### `IImageButton`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/RichUiTypes.cs`
+
+Stock image button control (`ImageButton` in `.ui`), a Button-derived clickable control. Dynamically created instances expose `Clicked` on the game thread and support programmatic `Click`.
+
+```csharp
+public interface IImageButton: IClickableControl
+```
 
 ---
 
@@ -794,6 +844,783 @@ public interface IToastService
 
 ---
 
+### `IUiDrawContext`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiDrawTypes.cs`
+
+Immediate-mode vector draw surface passed to an `ICustomUiDrawable` custom control's `OnDraw` callback while its native `.ui` control is visible.
+
+> This is an optional hybrid escape hatch for mod-defined native `.ui` controls: the native control keeps its native layout, control tree, scaling, and visibility, while LECE renders its leaf content each frame through the Dear ImGui screen draw list (DX12/Vulkan overlay host). Existing sprite/native-styled custom controls remain unchanged and do not need to implement `ICustomUiDrawable`. All coordinates and sizes are in Path of Exile's 1600-high virtual UI units, relative to the custom control's top-left corner (`Rect` origin). Coordinates and lengths (thickness, radius, rounding) are converted to swapchain pixels by the host using `CameraState` and the overlay display size. Colors use the same packed ABGR (`0xAABBGGRR`, Dear ImGui `ImU32`) convention as `IOverlayDraw` and `OverlayColors` (for example `Rgba`). Values are passed through to the overlay unchanged. Drawing requires the LECE DX12/Vulkan overlay. When the overlay is unavailable, hidden, the window is closed, the control is hidden, or its rect is empty, `OnDraw` is not called (or all methods no-op). Screen draw primitives are click-through and never capture mouse or keyboard input.
+
+```csharp
+public interface IUiDrawContext
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `float Width { get; }` | Width of the custom control in virtual UI units. |
+| `float Height { get; }` | Height of the custom control in virtual UI units. |
+| `float UiScale { get; }` | Client pixel size of one virtual UI unit on the current viewport (`ViewportHeight / 1600`, for example `0.45` at 720p). Useful for sizing text or primitives. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void DrawRect(float x0, float y0, float x1, float y1, uint abgr, bool filled = false, float thickness = 1f, float rounding = 0f)` | Draws a rectangle outline or filled box in control-local virtual UI units. |
+| `void DrawLine(float x0, float y0, float x1, float y1, uint abgr, float thickness = 1f)` | Draws a line segment in control-local virtual UI units. |
+| `void DrawCircle(float cx, float cy, float radius, uint abgr, bool filled = true, float thickness = 1f, int segments = 0)` | Draws a circle outline or filled dot in control-local virtual UI units. |
+| `void DrawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint abgr, bool filled = true, float thickness = 1.5f)` | Draws a triangle outline or filled shape in control-local virtual UI units. |
+| `void DrawPolyline(ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr, float thickness = 1f, bool closed = false)` | Draws an open or closed multi-segment polyline in control-local virtual UI units. |
+| `void DrawConvexPolyFilled(ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr)` | Draws a filled convex polygon (at least 3 vertices) in control-local virtual UI units. |
+| `void DrawBezierCubic(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, uint abgr, float thickness = 1f, int numSegments = 0)` | Draws a cubic Bezier curve in control-local virtual UI units. |
+| `void DrawText(float x, float y, uint abgr, string text, float fontSizeVirtual = 33f)` | Draws text at (`x`, `y`) in control-local virtual UI units. |
+| `void DrawImage(OverlayTextureHandle texture, float x0, float y0, float x1, float y1, uint tintAbgr = 0xFFFFFFFFu, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f)` | Draws an uploaded dynamic RGBA32 overlay texture in control-local virtual UI units. |
+
+---
+
+### `UiPointerEventArgs`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Pointer event payload raised by an `IUiControlInteractions` handle. Coordinates are in the game's 1600-high virtual UI units.
+
+```csharp
+public sealed class UiPointerEventArgs: EventArgs
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public UiPointerEventArgs(IUiControl control, float x, float y, MouseButton button, KeyModifiers modifiers, int wheelDelta = 0)` | Creates a pointer event payload. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IUiControl Control { get; }` | Control that owns the interaction target. |
+| `public float X { get; }` | Pointer X in virtual UI units. |
+| `public float Y { get; }` | Pointer Y in virtual UI units. |
+| `public float LocalX { get; }` | Pointer X relative to `Control`'s top-left corner. |
+| `public float LocalY { get; }` | Pointer Y relative to `Control`'s top-left corner. |
+| `public MouseButton Button { get; }` | Mouse button involved, or `None` for hover and move events. |
+| `public KeyModifiers Modifiers { get; }` | Active keyboard modifiers. |
+| `public int WheelDelta { get; }` | Wheel delta for wheel events, or `0`. |
+| `public bool Handled { get; set; }` | Set to `true` from a handler to suppress the event from reaching lower targets or the game. |
+
+---
+
+### `IUiControlInteractions`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Disposable pointer interaction handle for any `IUiControl` (including plain `Frame` rows). It hit-tests the control's `Rect` on the game thread through the low-level input service and raises enter/leave, button, click, right-click, double-click, and drag events without requiring a native Button.
+
+```csharp
+public interface IUiControlInteractions: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Control { get; }` | Observed control. |
+| `bool IsHovered { get; }` | Whether the pointer is currently over the control. |
+| `bool IsPressed { get; }` | Whether a pointer button is currently held down on the control. |
+| `bool DragEnabled { get; set; }` | Whether a left-button drag gesture may start from the control. |
+| `bool ConsumePointerEvents { get; set; }` | Whether pointer down/up events over the control are consumed instead of reaching the game. |
+| `float DragThreshold { get; set; }` | Distance in virtual UI units the pointer must move before `DragStarted` fires. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<UiPointerEventArgs>? MouseEnter` | Raised once when the pointer enters the control. |
+| `event Action<UiPointerEventArgs>? MouseLeave` | Raised once when the pointer leaves the control. |
+| `event Action<UiPointerEventArgs>? PointerDown` | Raised when a pointer button is pressed over the control. |
+| `event Action<UiPointerEventArgs>? PointerUp` | Raised when a pointer button is released after being pressed on the control. |
+| `event Action<UiPointerEventArgs>? Clicked` | Raised when the left button is clicked (pressed and released) on the control. |
+| `event Action<UiPointerEventArgs>? RightClicked` | Raised when the right button is clicked (pressed and released) on the control. |
+| `event Action<UiPointerEventArgs>? DoubleClicked` | Raised when the left button is double-clicked on the control. |
+| `event Action<UiPointerEventArgs>? DragStarted` | Raised when a left-button drag gesture starts (`DragEnabled` must be `true`). |
+| `event Action<UiPointerEventArgs>? DragMoved` | Raised repeatedly while dragging; coordinates are the current pointer position in virtual UI units. |
+| `event Action<UiPointerEventArgs>? DragEnded` | Raised when a drag gesture ends or is cancelled. |
+| `event Action<UiPointerEventArgs>? Wheel` | Raised on wheel events over the control; set `Handled` to consume the wheel. |
+
+---
+
+### `UiDragMoveOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Options for dragging a control around with `EnableWindowDrag`.
+
+```csharp
+public sealed record UiDragMoveOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool ConsumePointerEvents { get; init; }` | Whether pointer down/up events on the drag handle are consumed instead of reaching the game. |
+| `public float DragThreshold { get; init; }` | Distance in virtual UI units before dragging starts. |
+| `public bool ClampToViewport { get; init; }` | Whether the moved target should be clamped so its top-left stays inside the visible game UI area. |
+| `public float? MinX { get; init; }` | Optional minimum X position in virtual UI units; used when `ClampToViewport` is `false`. |
+| `public float? MinY { get; init; }` | Optional minimum Y position in virtual UI units; used when `ClampToViewport` is `false`. |
+| `public float? MaxX { get; init; }` | Optional maximum X position in virtual UI units; used when `ClampToViewport` is `false`. |
+| `public float? MaxY { get; init; }` | Optional maximum Y position in virtual UI units; used when `ClampToViewport` is `false`. |
+
+---
+
+### `IUiWindowDragHandle`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Disposable handle returned by `EnableWindowDrag`.
+
+```csharp
+public interface IUiWindowDragHandle: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Target { get; }` | Control being moved. |
+| `IUiControl Handle { get; }` | Control receiving the drag gesture. |
+| `bool IsDragging { get; }` | Whether dragging is currently active. |
+| `bool Enabled { get; set; }` | Whether drag gestures are enabled. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<UiRect>? Moved` | Raised on the game thread after the target has been moved; carries the new absolute rectangle. |
+
+---
+
+### `UiWindowChromeOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Visual and behaviour options for `CreateWindowChrome`.
+
+```csharp
+public sealed record UiWindowChromeOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Height { get; init; }` | Title-bar height in virtual UI units. |
+| `public string Title { get; init; }` | Window title text. |
+| `public uint BackgroundRgba { get; init; }` | Title-bar background colour in `0xRRGGBBAA`. |
+| `public uint BorderRgba { get; init; }` | Title-bar border colour in `0xRRGGBBAA`. |
+| `public uint TextRgba { get; init; }` | Title text colour in `0xRRGGBBAA`. |
+| `public uint ButtonBackgroundRgba { get; init; }` | Close-button background colour in `0xRRGGBBAA`. |
+| `public uint ButtonHoverBackgroundRgba { get; init; }` | Close-button hover background colour in `0xRRGGBBAA`. |
+| `public uint ButtonPressedBackgroundRgba { get; init; }` | Close-button pressed background colour in `0xRRGGBBAA`. |
+| `public uint ButtonTextRgba { get; init; }` | Close-button caption color in `0xRRGGBBAA`. |
+| `public string FontId { get; init; }` | Title font identifier accepted by `SetFont`. |
+| `public float FontSize { get; init; }` | Title font point size in virtual units (0 keeps the face default). |
+| `public float PaddingX { get; init; }` | Horizontal padding from title-bar edges in virtual UI units. |
+| `public float CloseButtonWidth { get; init; }` | Close button width in virtual UI units. |
+| `public string CloseGlyph { get; init; }` | Close button caption; an empty string uses a simple `X`. |
+| `public bool ShowCloseButton { get; init; }` | Whether to create a close button. |
+| `public bool Draggable { get; init; }` | Whether dragging the title bar moves `CreateWindowChrome`'s window. |
+| `public bool CloseWindowOnClick { get; init; }` | When `true`, clicking the close button closes an `IUiWindow` target (or hides a non-window frame). |
+| `public string? BackgroundTexture { get; init; }` | Optional runtime background sprite path for the title bar (the same path rules as `.ui` `background`). |
+| `public string? BorderTexture { get; init; }` | Optional runtime border sprite path repeated across all eight border slots. |
+| `public string? CloseButtonNormalImage { get; init; }` | Optional normal-state image for the close button. |
+| `public string? CloseButtonHoverImage { get; init; }` | Optional hover-state image for the close button. |
+| `public string? CloseButtonPressedImage { get; init; }` | Optional pressed-state image for the close button. |
+
+---
+
+### `IUiWindowChrome`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Handle for a custom draggable window title bar created by `CreateWindowChrome`.
+
+```csharp
+public interface IUiWindowChrome: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Title-bar root control attached to the window. |
+| `IUiControl TitleBar { get; }` | Control used as the drag handle (the title-bar root). |
+| `ILabel TitleLabel { get; }` | Title text label. |
+| `IUiControl? CloseButton { get; }` | Close button control, or `null` when `ShowCloseButton` is `false`. |
+| `string Title { get; set; }` | Gets or sets the title text. |
+| `bool Visible { get; set; }` | Gets or sets whether the chrome controls are visible. |
+| `bool Draggable { get; set; }` | Gets or sets whether dragging the title bar moves the window. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action? CloseRequested` | Raised on the game thread when the close button is clicked. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SyncLayout()` | Re-reads the window width and repositions the title bar, label, and close button. |
+| `void SetSize(float width)` | Updates the title-bar width explicitly (for example from a resize handler). |
+
+---
+
+### `UiRichTextOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Options for `CreateRichText`.
+
+```csharp
+public sealed record UiRichTextOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string FontId { get; init; }` | Font identifier accepted by `SetFont`; defaults to `Fonts.Normal`. |
+| `public float FontSize { get; init; }` | Font point size in virtual units, or `0` to keep the face default. |
+| `public float Width { get; init; }` | Available line width in virtual UI units; `0` auto-sizes to the longest unwrapped line. |
+| `public bool Wrap { get; init; }` | Whether text wraps to `Width`; ignored when `Width` is `0`. |
+| `public float LineSpacing { get; init; }` | Extra vertical spacing in virtual UI units added between wrapped/explicit lines. |
+| `public float RunGap { get; init; }` | Extra horizontal spacing in virtual UI units inserted between runs. |
+| `public UiTextAlign Align { get; init; }` | Alignment applied to every run label (for example `MiddleLeft` or `TopLeft`). |
+| `public uint? HoverBackgroundRgba { get; init; }` | Optional hover background colour in `0xRRGGBBAA` used for interactive runs that do not set their own. |
+
+---
+
+### `UiRichTextPointerEventArgs`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Event data for an interactive run in an `IUiRichTextWidget`.
+
+```csharp
+public sealed record UiRichTextPointerEventArgs(int RunIndex, UiTextRun Run, MouseButton Button, KeyModifiers Modifiers)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int RunIndex` | Zero-based index into `Runs`. |
+| `UiTextRun Run` | Run descriptor. |
+| `MouseButton Button` | Mouse button involved. |
+| `KeyModifiers Modifiers` | Active keyboard modifiers. |
+
+---
+
+### `IUiRichTextWidget`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiInteractionTypes.cs`
+
+Multi-run rich-text widget composed of separate native `Label` controls laid out with native text measurement. Supports per-run hover/click/right-click callbacks, wrapping, custom line spacing, and auto-size.
+
+```csharp
+public interface IUiRichTextWidget: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the text block. |
+| `IReadOnlyList<UiTextRun> Runs { get; }` | Current styled runs in display order. |
+| `float Width { get; set; }` | Available width in virtual UI units; `0` auto-sizes the widget width. |
+| `float Height { get; }` | Measured height of the laid-out runs in virtual UI units. |
+| `float LineSpacing { get; set; }` | Extra vertical spacing between lines in virtual UI units. |
+| `bool Wrap { get; set; }` | Whether long runs wrap at `Width`. |
+| `bool Visible { get; set; }` | Gets or sets whether the widget root is visible. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<UiRichTextPointerEventArgs>? RunClicked` | Raised when an interactive run is left-clicked (after its `OnClick` callback). |
+| `event Action<UiRichTextPointerEventArgs>? RunRightClicked` | Raised when an interactive run is right-clicked (after its `OnRightClick` callback). |
+| `event Action<UiRichTextPointerEventArgs>? RunHovered` | Raised when the pointer enters an interactive run. |
+| `event Action<UiRichTextPointerEventArgs>? RunHoverLeft` | Raised when the pointer leaves an interactive run. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetRuns(params UiTextRun[] runs)` | Replaces all runs and rebuilds the layout. |
+| `void SetRuns(IEnumerable<UiTextRun> runs)` | Replaces all runs and rebuilds the layout. |
+| `void Clear()` | Removes all runs. |
+| `void SetPosition(float x, float y)` | Moves the widget root so its top-left rect corner is at `(x, y)`. |
+| `void SetFont(string fontId, float fontSize = 0f)` | Changes the default font used for run labels and re-measures the layout. |
+
+---
+
+### `UiItemArt`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiItemArtTypes.cs`
+
+Resolved stock item metadata and inventory icon path from the client's `BaseItemTypes`/`ItemVisualIdentity` tables.
+
+```csharp
+public sealed record UiItemArt(string BaseItemTypeId, string Name, int Width, int Height, int DropLevel, string VisualIdentityId, string IconPath, bool IsUnique = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string BaseItemTypeId` | BaseItemTypes `Id` (for example `Metadata/Items/Currency/CurrencyRerollRare`); empty for unique-only/direct-path results. |
+| `string Name` | Localized base or unique item name. |
+| `int Width` | Inventory grid width in cells. |
+| `int Height` | Inventory grid height in cells. |
+| `int DropLevel` | Base item drop level. |
+| `string VisualIdentityId` | ItemVisualIdentity `Id`, when present. |
+| `string IconPath` | Virtual `.dds` inventory icon path from `ItemVisualIdentity.DDSFile`, or a direct supplied path. |
+| `bool IsUnique = false` | Whether the item was resolved through unique-item tables. |
+
+---
+
+### `UiItemPreviewOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiItemArtTypes.cs`
+
+Options for `CreateItemPreview`.
+
+```csharp
+public sealed record UiItemPreviewOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Size { get; init; }` | Square preview size in virtual UI units (positive). |
+| `public uint BackgroundRgba { get; init; }` | Optional background colour in `0xRRGGBBAA` drawn on the preview frame. |
+| `public uint BorderRgba { get; init; }` | Optional border colour in `0xRRGGBBAA` drawn on the preview frame. |
+| `public string? IconPathOverride { get; init; }` | Optional explicit virtual texture path that overrides the resolved item icon. |
+
+---
+
+### `IUiItemPreview`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiItemArtTypes.cs`
+
+Composite item-art preview built from a native `Frame` and `Picture` showing resolved stock item art.
+
+```csharp
+public interface IUiItemPreview: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the preview. |
+| `IPicture Icon { get; }` | Icon `Picture` showing the item art. |
+| `UiItemArt? Art { get; }` | Currently resolved item metadata, or `null` when no item is set. |
+| `bool Visible { get; set; }` | Gets or sets whether the preview is visible. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `bool TrySetItem(string itemIdOrName)` | Re-resolves and displays `itemIdOrName`; returns `false` when no icon is available. Returns: `true` when the preview updated. |
+| `void SetIconOverride(string? texturePath)` | Overrides the displayed icon with an explicit virtual texture path (empty clears the override). |
+| `void SetSize(float size)` | Resizes the preview and its icon picture. |
+
+---
+
+### `UiTextRun`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiRichText.cs`
+
+One inline run of native Path of Exile rich-text markup, produced by `Format` and applied through `Text` (or `SetRichText`).
+
+```csharp
+public readonly record struct UiTextRun(string Text, uint? ColorRgba = null, float? FontSize = null, bool Bold = false, bool Italic = false, uint? BackgroundRgba = null, uint? OutlineRgba = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Text` | Run text content. |
+| `uint? ColorRgba = null` | Optional foreground color in the SDK's `0xRRGGBBAA` convention. |
+| `float? FontSize = null` | Optional native point size in virtual units (1..512). |
+| `bool Bold = false` | Whether the run is bold. |
+| `bool Italic = false` | Whether the run is italic. |
+| `uint? BackgroundRgba = null` | Optional background color in `0xRRGGBBAA`. |
+| `uint? OutlineRgba = null` | Optional outline color in `0xRRGGBBAA`. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? Id { get; init; }` | Optional stable identifier reported when an interactive rich-text run is clicked or hovered. |
+| `public Action? OnClick { get; init; }` | Optional left-click callback invoked by an `IUiRichTextWidget` when this run is clicked. |
+| `public Action? OnRightClick { get; init; }` | Optional right-click callback invoked by an `IUiRichTextWidget` when this run is right-clicked. |
+| `public uint? HoverBackgroundRgba { get; init; }` | Optional run background colour (SDK `0xRRGGBBAA`) shown while the pointer hovers the run in an `IUiRichTextWidget`. |
+| `public object? Tag { get; init; }` | Optional caller payload associated with an interactive run. |
+| `public bool Interactive { get; }` | Whether the run requests pointer consumption and hover feedback in an `IUiRichTextWidget`. |
+
+---
+
+### `UiRichText`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiRichText.cs`
+
+Builds Path of Exile's native rich-text label markup for multi-colour/multi-style lines. One native `Label` can contain several colour spans, sizes, bold/italic runs, backgrounds, and outlines; spacing and layout are computed by the game's own text renderer.
+
+```csharp
+public static class UiRichText
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string Escape(string text)` | Escapes literal text for use inside a label markup span (replaces grouping braces with parentheses). Returns: Text safe to embed inside a markup span. |
+| `public static string Color(string text, uint rgbaColor)` | Wraps `text` in a native foreground colour span. Returns: Rich-text markup string. |
+| `public static string Format(IEnumerable<UiTextRun> runs)` | Formats a sequence of styled runs into one native rich-text markup string. Returns: Markup suitable for `Text`. |
+
+---
+
+### `UiShapeKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Geometry rendered by `IUiShapeService` into a native `Picture` texture.
+
+```csharp
+public enum UiShapeKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Solid = 0` | Sharp-cornered rectangle filling the entire texture with `FillRgba`. |
+| `RoundedRect = 1` | Rounded rectangle with optional fill, inside border, and corner radius. |
+| `Diamond = 2` | Rhombus whose vertices touch the midpoints of the texture's four edges. |
+| `LineHorizontal = 3` | Horizontal line filling the texture width; texture height is the line thickness. |
+| `LineVertical = 4` | Vertical line filling the texture height; texture width is the line thickness. |
+| `GradientLinear = 5` | Linear gradient filling the texture (optionally rounded and bordered). |
+| `Shadow = 6` | Soft blurred rounded-rectangle shadow using `ShadowRgba` and `ShadowBlur`. |
+
+---
+
+### `UiShape`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Immutable description of a generated RGBA8 texture shape for native Path of Exile `Picture` controls.
+
+> `Width` and `Height` are texture dimensions in pixels. At Path of Exile's typical 1600-high virtual UI coordinate space one texture pixel maps to roughly one virtual UI unit, so sizing a `Picture` with `SetSize(shape.Width, shape.Height)` displays the texture 1:1 on 1600p layouts. All colors use the SDK's packed `0xRRGGBBAA` convention (red in bits 31..24, green in 23..16, blue in 15..8, alpha in 7..0), matching `SetForegroundColorRgba` and `RgbaColor`. Pixels are stored as straight-alpha RGBA8 with top-left origin. Fill and border colors composite source-over: the fill covers the full geometry (including under the border), then the border is drawn inside the geometry's edge with thickness `BorderWidth`. For `LineHorizontal` and `LineVertical`, a gradient/fade along the line is used when `GradientStartRgba` or `GradientEndRgba` is non-zero; otherwise `FillRgba` is used. For `GradientLinear`, `GradientStartRgba` and `GradientEndRgba` define the two ends of the gradient. For `Shadow`, the blurred rounded rectangle core is the texture bounds inset by `ceil(ShadowBlur / 2) + 1` pixels on each side when `ShadowBlur` is positive (no inset for a hard shadow), then shifted by `ShadowOffsetX`/`ShadowOffsetY`; `ShadowRgba` supplies the shadow color. Add matching margins to the texture dimensions when the offset would otherwise clip.
+
+```csharp
+public sealed record UiShape
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public UiShapeKind Kind { get; init; }` | Geometry to render. Defaults to `RoundedRect`. |
+| `public int Width { get; init; }` | Output texture width in pixels (1..2048). |
+| `public int Height { get; init; }` | Output texture height in pixels (1..2048). |
+| `public uint FillRgba { get; init; }` | Fill color packed as `0xRRGGBBAA`. Ignored by `Shadow`. |
+| `public uint BorderRgba { get; init; }` | Border color packed as `0xRRGGBBAA`. A zero alpha (the default `0x00000000`) disables the border. |
+| `public float BorderWidth { get; init; }` | Inside border thickness in pixels; non-negative, and `0` (the default) disables the border. |
+| `public float CornerRadius { get; init; }` | Corner radius in pixels for `RoundedRect`, `GradientLinear`, and `Shadow`. |
+| `public uint GradientStartRgba { get; init; }` | Gradient/fade start color packed as `0xRRGGBBAA` (top or left end); set explicitly for gradients. |
+| `public uint GradientEndRgba { get; init; }` | Gradient/fade end color packed as `0xRRGGBBAA` (bottom or right end); default is fully transparent. |
+| `public bool GradientHorizontal { get; init; }` | `true` for a left-to-right gradient; `false` (the default) for a top-to-bottom gradient. |
+| `public float ShadowBlur { get; init; }` | Shadow feather width in pixels for `Shadow`; non-negative. |
+| `public float ShadowOffsetX { get; init; }` | Horizontal shift of a `Shadow` core rect within the texture, in pixels. |
+| `public float ShadowOffsetY { get; init; }` | Vertical shift of a `Shadow` core rect within the texture, in pixels. |
+| `public uint ShadowRgba { get; init; }` | Shadow color packed as `0xRRGGBBAA` for `Shadow`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static uint PackRgba(byte red, byte green, byte blue, byte alpha = 255)` | Packs 8-bit red, green, blue, and alpha components into the SDK's `0xRRGGBBAA` color convention. Returns: Packed `0xRRGGBBAA` color value. |
+
+---
+
+### `IUiShapeService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Rasterizes `UiShape` descriptions into generated DDS textures registered in the virtual file overlay and applies them to native `IPicture` controls.
+
+```csharp
+public interface IUiShapeService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `string GetOrCreateTexture(UiShape shape)` | Returns the virtual `.dds` path for `shape`, generating, rasterizing, and registering both the `.dds` and `.dds.header` virtual files on first use. Results are cached by shape and shared across mods using the same host runtime. Returns: Virtual texture path (ending in `.dds`) suitable for `SetTexture`. |
+| `IPicture CreatePicture(IUiControl parent, UiShape shape, string? id = null)` | Creates a native `Picture` under `parent`, binds the shape's generated texture, and sets the control size to the shape's pixel dimensions. Returns: The created picture control. |
+| `void ApplyShape(IPicture picture, UiShape shape, bool resize = true)` | Applies `shape` to an existing picture control, updating its texture and (when `resize` is `true`) resizing it to the shape's pixel dimensions. |
+
+---
+
+### `NullUiShapeService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiShapeTypes.cs`
+
+Default no-op `IUiShapeService` returned by `Shapes` when a custom `IUiService` implementation does not provide shape rendering.
+
+```csharp
+public sealed class NullUiShapeService: IUiShapeService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static NullUiShapeService Instance { get; }` | Shared singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public string GetOrCreateTexture(UiShape shape)` | — |
+| `public IPicture CreatePicture(IUiControl parent, UiShape shape, string? id = null)` | — |
+| `public void ApplyShape(IPicture picture, UiShape shape, bool resize = true)` | — |
+
+---
+
+### `UiControlTheme`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiThemeTypes.cs`
+
+Reusable dark-theme colours, state images, font, and spacing for custom styled controls created by the host (`IUiTabStrip`, `IUiSelect`, `IUiStyledCheckBox`).
+
+```csharp
+public sealed record UiControlTheme
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint BackgroundRgba { get; init; }` | Normal background colour in `0xRRGGBBAA`. |
+| `public uint HoverBackgroundRgba { get; init; }` | Hover background colour in `0xRRGGBBAA`. |
+| `public uint PressedBackgroundRgba { get; init; }` | Pressed background colour in `0xRRGGBBAA`. |
+| `public uint ActiveBackgroundRgba { get; init; }` | Selected/active background colour in `0xRRGGBBAA`. |
+| `public uint BorderRgba { get; init; }` | Border colour in `0xRRGGBBAA`; zero alpha disables the border. |
+| `public uint TextRgba { get; init; }` | Primary text colour in `0xRRGGBBAA`. |
+| `public uint MutedTextRgba { get; init; }` | Secondary/disabled text colour in `0xRRGGBBAA`. |
+| `public string? NormalImage { get; init; }` | Optional normal-state image path (same path rules as `.ui` button state images). |
+| `public string? HoverImage { get; init; }` | Optional hover-state image path. |
+| `public string? PressedImage { get; init; }` | Optional pressed-state image path. |
+| `public string FontId { get; init; }` | Font identifier accepted by `SetFont`. |
+| `public float FontSize { get; init; }` | Font point size in virtual units, or `0` for the face default. |
+| `public float PaddingX { get; init; }` | Horizontal inner padding in virtual UI units. |
+| `public float PaddingY { get; init; }` | Vertical inner padding in virtual UI units. |
+| `public float Gap { get; init; }` | Gap between repeated controls/rows in virtual UI units. |
+
+---
+
+### `UiTabStripOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiThemeTypes.cs`
+
+Options for `CreateTabStrip`.
+
+```csharp
+public sealed record UiTabStripOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Overall strip width in virtual UI units (must be positive). |
+| `public float Height { get; init; }` | Overall strip height in virtual UI units (must be positive). |
+| `public float TabHeight { get; init; }` | Height of the tab-header row in virtual UI units (must be positive). |
+| `public float TabWidth { get; init; }` | Minimum width of one tab button in virtual UI units; `0` shares the width evenly among tabs. |
+| `public UiControlTheme Theme { get; init; }` | Visual theme for tab backgrounds, borders, images, and captions. |
+
+---
+
+### `IUiTabStrip`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiThemeTypes.cs`
+
+Custom-styled tab strip built from `ImageButton` tab backgrounds and aligned native `Label` captions, with a content `Frame` per tab. Unlike the stock `TabContainer`, every tab state uses the supplied theme.
+
+```csharp
+public interface IUiTabStrip: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the tab strip. |
+| `int TabCount { get; }` | Number of tabs. |
+| `int ActiveTabIndex { get; }` | Zero-based active tab index, or `-1` when there are no tabs. |
+| `UiControlTheme Theme { get; set; }` | Gets or sets the visual theme used for newly created and existing tabs. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<int>? ActiveTabChanged` | Raised on the game thread when the active tab changes. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IUiControl AddTab(string title, string? iconPath = null, bool hidden = false)` | Appends a tab with a caption and optional icon and returns its content container frame. Returns: Content container for the tab (positioned below the tab row). |
+| `void SelectTab(int index)` | Selects a tab by zero-based index. |
+| `void ClearTabs()` | Removes all tabs and their content containers. |
+| `void SetSize(float width, float height)` | Resizes the strip and lays out tabs and content pages. |
+
+---
+
+### `UiSelectOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiThemeTypes.cs`
+
+Options for `CreateSelect` (custom-styled dropdown/combo box).
+
+```csharp
+public sealed record UiSelectOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Control width in virtual UI units (positive). |
+| `public float Height { get; init; }` | Header row height and minimum row height in virtual UI units (positive). |
+| `public float DropDownHeight { get; init; }` | Maximum dropdown list height in virtual UI units (positive). |
+| `public UiControlTheme Theme { get; init; }` | Visual theme for the header and dropdown rows. |
+| `public string Placeholder { get; init; }` | Caption displayed when no item is selected. |
+| `public string ArrowGlyph { get; init; }` | Glyph text shown at the right edge of the header. |
+
+---
+
+### `IUiSelect`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiThemeTypes.cs`
+
+Custom-styled dropdown selection control using themeable `ImageButton` + `Label` rows. Supports item enable/tag metadata, hover/selected colours, wheel scrolling, outside-click dismissal, and selection events.
+
+```csharp
+public interface IUiSelect: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the select and its dropdown panel. |
+| `IReadOnlyList<string> Items { get; }` | Ordered item captions. |
+| `int ItemCount { get; }` | Number of items in the dropdown. |
+| `int SelectedIndex { get; set; }` | Zero-based selected index, or `-1` when no item is selected. |
+| `string? SelectedText { get; }` | Selected item caption, or `null` when no item is selected. |
+| `bool IsOpen { get; }` | Whether the dropdown list is currently open. |
+| `float DropDownHeight { get; set; }` | Maximum dropdown list height in virtual UI units. |
+| `UiControlTheme Theme { get; set; }` | Gets or sets the visual theme and refreshes the header and rows. |
+| `bool Visible { get; set; }` | Gets or sets whether the select is visible. |
+| `bool Enabled { get; set; }` | Gets or sets whether the select responds to clicks. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<int>? SelectionChanged` | Raised on the game thread when the selected index changes. |
+| `event Action<bool>? DropDownChanged` | Raised on the game thread when the dropdown opens or closes. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `int AddItem(string text, bool enabled = true, uint tag = 0)` | Appends a selectable item and returns its zero-based index. Returns: Zero-based index of the new item. |
+| `void ClearItems()` | Removes all items and resets selection and open state. |
+| `void OpenDropDown()` | Opens the dropdown list when items exist. |
+| `bool CloseDropDown()` | Closes the dropdown list if it is open. Returns: `true` when it was open and is now closed. |
+
+---
+
+### `UiStyledCheckBoxOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiThemeTypes.cs`
+
+Options for `CreateStyledCheckBox`.
+
+```csharp
+public sealed record UiStyledCheckBoxOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Text { get; init; }` | Caption text displayed next to the check box. |
+| `public float Width { get; init; }` | Overall clickable row width in virtual UI units (positive). |
+| `public float Height { get; init; }` | Row/box height in virtual UI units (positive). |
+| `public bool IsChecked { get; init; }` | Initial checked state. |
+| `public string CheckedGlyph { get; init; }` | Glyph shown inside the box when checked. |
+| `public string UncheckedGlyph { get; init; }` | Glyph shown inside the box when unchecked (normally empty). |
+| `public UiControlTheme Theme { get; init; }` | Visual theme for the box, caption, and state images. |
+
+---
+
+### `IUiStyledCheckBox`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiThemeTypes.cs`
+
+Custom-styled check box/toggle row with themeable box, check glyph, caption, hover and state images.
+
+```csharp
+public interface IUiStyledCheckBox: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the check box row. |
+| `bool IsChecked { get; set; }` | Gets or sets whether the box is checked; raises `CheckedChanged` when it changes. |
+| `string Text { get; set; }` | Gets or sets the caption text. |
+| `bool Enabled { get; set; }` | Gets or sets whether the check box responds to clicks. |
+| `bool Visible { get; set; }` | Gets or sets whether the check box is visible. |
+| `UiControlTheme Theme { get; set; }` | Gets or sets the visual theme and refreshes the control. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<bool>? CheckedChanged` | Raised on the game thread when `IsChecked` changes. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetSize(float width, float height)` | Resizes the clickable row. |
+
+---
+
 ### `UiRect`
 
 **Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
@@ -812,6 +1639,71 @@ public readonly record struct UiRect(float X, float Y, float Width, float Height
 | `float Y` | Absolute or layout Y coordinate. |
 | `float Width` | Control width. |
 | `float Height` | Control height. |
+
+---
+
+### `UiSize`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Width and height in 1600-high virtual UI units, for example a measured native text size.
+
+```csharp
+public readonly record struct UiSize(float Width, float Height)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float Width` | Measured width. |
+| `float Height` | Measured height. |
+
+---
+
+### `UiTextAlign`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Native label text alignment values matching the `.ui` `text_align` property.
+
+```csharp
+public enum UiTextAlign
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `TopLeft = 0` | Top-left aligned text. |
+| `TopCentre = 1` | Top-centre aligned text. |
+| `TopRight = 2` | Top-right aligned text. |
+| `MiddleLeft = 3` | Middle-left aligned text (default for most PoE labels). |
+| `MiddleCentre = 4` | Middle-centre aligned text. |
+| `MiddleRight = 5` | Middle-right aligned text. |
+| `BottomLeft = 6` | Bottom-left aligned text. |
+| `BottomCentre = 7` | Bottom-centre aligned text. |
+| `BottomRight = 8` | Bottom-right aligned text. |
+
+---
+
+### `UiButtonImageState`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Button state art slot used by `SetButtonImage`.
+
+```csharp
+public enum UiButtonImageState
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Normal = 0` | Normal (idle) state image; equivalent to the `.ui` `normal_image` property. |
+| `Hover = 1` | Hovered state image; equivalent to `.ui` `hover_image`. |
+| `Pressed = 2` | Pressed state image; equivalent to `.ui` `pressed_image`. |
 
 ---
 
@@ -872,6 +1764,23 @@ public interface IUiControl
 | `void SetSize(float width, float height)` | Updates the control's dimensions. |
 | `void SetWidth(float width)` | Updates the control's width (native `Control::SetWidth` vtable slot 17). |
 | `void SetHeight(float height)` | Updates the control's height (native `Control::SetHeight` vtable slot 18). |
+| `bool SetFont(string fontId, float fontSize = 0f)` | Binds a native UI font face to this control's base text style. `fontId` accepts `Fonts.<id>`, `Fonts["Set"].<id>`, or a bare font id declared in the client's `Metadata/UI/UISettings.xml` (including custom `nativeClient.uiFonts` entries). Returns: `true` when the native style was applied (or recorded on a managed-only control); `false` when the font id is unavailable or the native call failed. |
+| `bool SetFontSize(float fontSize)` | Changes the point size of this control's current native font style without changing its font face. Returns: `true` when the native style was updated (or recorded on a managed-only control). |
+| `bool SetBackgroundColorRgba(uint rgba)` | Changes the control's native background colour at runtime (the same style field as `.ui` `background_colour`), useful for selected rows, active tabs, and toggles. Returns: `true` when applied (or recorded on a managed-only control); `false` when the native shim is older than the host or the control cannot be styled. |
+| `bool SetBorderColorRgba(uint rgba)` | Changes the control's native pixel border colour at runtime (the same style field as `.ui` `pixel_border_colour`). Returns: `true` when applied (or recorded on a managed-only control); `false` when the native shim is older than the host or the control cannot be styled. |
+| `bool SetForegroundColorRgba(uint rgba)` | Changes the control's native foreground/text style colour at runtime (the same field as `.ui` `foreground_colour`). Returns: `true` when applied or recorded on a managed-only control. |
+| `bool SetOutlineColorRgba(uint rgba)` | Changes the control's native outline style colour at runtime (the same field as `.ui` `outline_colour`). Returns: `true` when applied or recorded on a managed-only control. |
+| `bool SetGlowColorRgba(uint rgba)` | Changes the control's native glow style colour at runtime (the same field as `.ui` `glow_colour`). Returns: `true` when applied or recorded on a managed-only control. |
+| `bool SetBackgroundTexture(string texturePath)` | Replaces the control's style background sprite at runtime (the same image setter as the `.ui` `background` property). An empty path clears the background sprite. Returns: `true` when applied or recorded on a managed-only control; `false` when the control has no background style interface or the shim is older. |
+| `bool ClearBackgroundTexture()` | Clears the control's runtime background sprite (equivalent to `SetBackgroundTexture` with an empty path). Returns: `true` when cleared. |
+| `bool SetBorderSprites(IReadOnlyList<string> texturePaths)` | Replaces the control's eight border sprites at runtime (the same image descriptor as the `.ui` `border = [ "tl", "t", "tr", "l", "r", "bl", "b", "br" ]` property). Pass one path to repeat it for all eight slots, or eight paths in that order. An empty list clears the border sprites. Returns: `true` when applied or recorded on a managed-only control. |
+| `bool SetBorderTexture(string texturePath)` | Replaces all eight runtime border sprites with one virtual image/sprite path (pass an empty path to clear). Returns: `true` when applied. |
+| `bool ClearBorderSprites()` | Clears all runtime border sprites set by `SetBorderSprites`. Returns: `true` when cleared. |
+| `bool SetAutoSize(bool autoWidth, bool autoHeight)` | Sets the control layout's automatic width/height sizing flags (the same flags as the `.ui` `auto_size = width, height` property). Returns: `true` when applied or recorded on a managed-only control. |
+| `bool SetButtonImage(UiButtonImageState state, string texturePath)` | Replaces one native image state (normal/hover/pressed) of a live `Button` or `ImageButton` with the given virtual image path, using the same loader as the `.ui` state-image properties. An empty path clears that state image. Returns: `true` when applied (or recorded on a managed-only control); `false` when the control has no button image interface or the native shim is older than the host. |
+| `UiSize MeasureText(string text)` | Measures `text` using this control's current native text style (font face, point size, bold/italic, scale) and returns the layout size in 1600-high virtual UI units. Measures the supplied text as plain text; rich-text markup tags are measured literally, so measure plain run text when laying out markup. Returns: Measured size, or `(0, 0)` when measurement is unavailable (managed-only control or older native shim). |
+| `bool SetTextAlign(UiTextAlign align)` | Sets native label text alignment at runtime (same field/setter as the `.ui` `text_align` property). Applies to `Label` controls; returns `false` for other control types or an older native shim. |
+| `void SetRichText(params UiTextRun[] runs)` | Sets `Text` to formatted native rich-text markup built from `runs`. |
 | `void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset)` | Updates horizontal and vertical layout anchors and offsets (`Control+0x158..+0x164`). |
 | `void SetAutoWidth(bool enabled)` | Enables or disables automatic width sizing on layout controls and checkboxes. |
 | `void UpdateLayout()` | Triggers a native layout recalculation (`Layout::Update`) for this control's layout container. |
@@ -885,6 +1794,36 @@ public interface IUiControl
 | `IUiControl? Find(string idPath)` | Finds a descendant control by dotted id path (for example `body.buttons.plant`) or direct id. |
 | `T? Find<T>(string idPath) where T: class, IUiControl` | Finds a descendant control by dotted id path and casts it to `T`. |
 | `T Require<T>(string idPath) where T: class, IUiControl` | Finds a descendant control by dotted id path or throws `KeyNotFoundException` if absent or wrong type. |
+
+---
+
+### `IClickableControl`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiTypes.cs`
+
+Contract for native UI controls that raise a click event (`Button` and button-like stock controls such as `BasicButton`, `GreenButton`, `ImageButton`, and `IconLabelButton`).
+
+```csharp
+public interface IClickableControl: IUiControl
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool Enabled { get; set; }` | Gets or sets whether the control responds to clicks. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action? Clicked` | Raised on the game thread when the player clicks the control. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void Click()` | Programmatically triggers the control's click event if enabled and visible. |
 
 ---
 
@@ -933,12 +1872,14 @@ public interface ILabel: IUiControl
 | Property | Summary |
 |---|---|
 | `string? ForegroundColor { get; set; }` | Gets or sets the label's foreground color expression (for example `Colours.White` or `rgb(164, 221, 124)`). |
+| `string RichText { get; set; }` | Gets or sets the label text as raw native rich-text markup. `Text` already accepts markup; this alias documents intent when storing multi-colour strings. |
 
 **Methods:**
 
 | Method | Summary |
 |---|---|
-| `void SetForegroundColorRgba(uint rgba)` | Sets the label's foreground text color using a packed `0xRRGGBBAA` value (SDK 1.6.0+). |
+| `new void SetForegroundColorRgba(uint rgba)` | Sets the label's foreground text color using a packed `0xRRGGBBAA` value (SDK 1.6.0+). |
+| `void SetRuns(params UiTextRun[] runs)` | Sets the label to multiple inline colored/styled runs in one line (native rich-text markup). |
 
 ---
 
@@ -957,6 +1898,8 @@ public interface ITextBox: IUiControl
 | Property | Summary |
 |---|---|
 | `int MaxLength { get; set; }` | Gets or sets the maximum character length allowed, or 0 for unlimited. |
+| `string Placeholder { get; set; }` | Gets or sets the placeholder/hint text shown while the text box is empty (the `.ui` `empty_text` property). An empty string clears it. |
+| `string EmptyText { get; set; }` | Alias for `Placeholder` matching the `.ui` property name. |
 
 **Events:**
 
@@ -1045,6 +1988,7 @@ public interface IUiService
 | Property | Summary |
 |---|---|
 | `IReadOnlyCollection<IUiWindow> OpenWindows { get; }` | Currently open mod windows. |
+| `IUiShapeService Shapes { get; }` | Runtime shape and generated-texture service for rendering rounded rectangles, diamonds, lines, gradients, and soft shadows through native `Picture` controls. |
 | `bool IsCompactSocketsEnabled { get; }` | Gets whether 6-socket compact icon scaling on small items (such as 2×2 helmets/gloves/boots or 1×3 weapons with 5–6 sockets) is currently enabled. Defaults to `false` and resets automatically when owning mods unload or disconnect. |
 
 **Methods:**
@@ -1061,6 +2005,13 @@ public interface IUiService
 | `IDisposable RegisterControl<TControl>(string controlTypeName) where TControl: class, ICustomUiControl, new ()` | Registers a custom UI control type usable in `.ui` layouts. |
 | `IDisposable RegisterControl(string controlTypeName, Func<ICustomUiControl> factory)` | Registers a custom UI control factory usable in `.ui` layouts. |
 | `IUiControl CreateControl(IUiControl parent, UiControlKind kind, string? id = null)` | Dynamically creates a slab-pooled native UI control of `kind` and attaches it under `parent`. |
+| `IUiControl CreateControl(IUiControl parent, string controlTypeName, string? id = null)` | Dynamically creates a native UI control from a stock or registered control type name (for example `ImageButton`, `BasicButton`, `GreenButton`, `IconLabelButton`, `FlowLayout`, `CollapsableFrame`, `Table`, or `ScrollBar`) and attaches it under `parent`. Stock names may be unqualified (`ImageButton`) or namespace-qualified (`Standard::ImageButton`). Returns: The created control wrapper; button-like stock controls implement `IClickableControl`. |
+| `IImageButton CreateImageButton(IUiControl parent, string? id = null)` | Dynamically creates an `ImageButton` under `parent`. Returns: The created clickable image button wrapper. |
+| `IUiControl CreateFlowLayout(IUiControl parent, string? id = null)` | Dynamically creates a `FlowLayout` container under `parent`. Returns: The created flow layout wrapper. |
+| `IUiControl CreateStackLayout(IUiControl parent, string? id = null)` | Dynamically creates a `StackLayout` container under `parent`. Returns: The created stack layout wrapper. |
+| `IUiControl CreateCollapsableFrame(IUiControl parent, string? id = null)` | Dynamically creates a `CollapsableFrame` container under `parent`. Returns: The created collapsable frame wrapper. |
+| `IUiControl CreateTable(IUiControl parent, string? id = null)` | Dynamically creates a `Table` control under `parent`. Returns: The created table wrapper. |
+| `IUiControl CreateScrollBar(IUiControl parent, string? id = null)` | Dynamically creates a `ScrollBar` control under `parent`. Returns: The created scroll bar wrapper. |
 | `IUiControl CreateFrame(IUiControl parent, string? id = null)` | Dynamically creates a `Frame` container under `parent`. |
 | `ILabel CreateLabel(IUiControl parent, string text = "", string? id = null)` | Dynamically creates a `Label` under `parent` with optional initial `text`. |
 | `IButton CreateButton(IUiControl parent, string text = "", string? id = null)` | Dynamically creates a `Button` under `parent` with optional initial `text`. |
@@ -1069,8 +2020,229 @@ public interface IUiService
 | `ITabContainer CreateTabContainer(IUiControl parent, string? id = null)` | Dynamically creates a `TabContainer` under `parent`. |
 | `IComboBox CreateComboBox(IUiControl parent, string? id = null)` | Dynamically creates a `ComboBox` under `parent`. |
 | `IListBox CreateListBox(IUiControl parent, string? id = null)` | Dynamically creates a `ControlListBox` under `parent`. |
+| `IUiPanelWidget CreatePanel(IUiControl parent, UiPanelOptions options, string? id = null)` | Creates a slab-safe composite panel widget with a styled generated background and shadow under a child content frame. Returns: The created panel widget handle. |
+| `IUiProgressBarWidget CreateProgressBar(IUiControl parent, UiProgressBarOptions options, string? id = null)` | Creates a slab-safe composite progress bar widget built from generated track and fill pictures. Returns: The created progress bar widget handle. |
+| `IUiSliderWidget CreateSlider(IUiControl parent, UiSliderOptions options, string? id = null)` | Creates a slab-safe composite interactive horizontal slider widget with mouse dragging. Returns: The created slider widget handle. |
 | `IUiItemGrid CreateItemGrid(IUiControl parent, UiItemGridOptions options, string? id = null)` | Creates a slab-safe composite `IUiItemGrid` attached under `parent`. |
 | `IUiItemGrid CreateItemGrid(IUiControl parent, int columns, int rows, float cellSize = 48f, string? id = null)` | Creates a slab-safe composite `IUiItemGrid` with the specified dimensions and cell size. |
+| `bool TryResolveItemArt(string itemIdOrName, out UiItemArt? art)` | Resolves stock item art for a BaseItemTypes id/metadata path, localized base type name, or unique item name. Returns: `true` when item dimensions and/or an icon path were resolved. |
+| `IUiItemPreview CreateItemPreview(IUiControl parent, string itemIdOrName, UiItemPreviewOptions? options = null, string? id = null)` | Creates a composite native item-art preview under `parent`. Returns: The created preview widget. |
+| `IUiControlInteractions AttachInteractions(IUiControl control, bool consumePointerEvents = true)` | Attaches pointer enter/leave, click, right-click, double-click and drag events to any control (for example a plain `Frame` row). The implementation hit-tests the control's `Rect` on the game thread through the low-level input service. Returns: A disposable interaction handle owning the subscriptions. |
+| `IUiWindowDragHandle EnableWindowDrag(IUiControl target, IUiControl dragHandle, UiDragMoveOptions? options = null)` | Makes `dragHandle` drag `target` around the UI tree when the mouse is dragged. Returns: A disposable drag handle. |
+| `IUiWindowChrome CreateWindowChrome(IUiControl window, UiWindowChromeOptions? options = null, string? id = null)` | Creates a custom draggable title-bar/chrome widget attached to `window`: a styled bar with a title label, optional close button, optional background/border sprites, and drag-to-move behaviour. Returns: The created chrome handle. |
+| `IUiRichTextWidget CreateRichText(IUiControl parent, UiRichTextOptions? options = null, string? id = null)` | Creates a rich-text widget that lays out styled runs as native `Label` controls with per-run measurement, line wrapping, custom line spacing, auto-size, hover feedback, and independent click/right-click callbacks. Returns: The created rich-text widget. |
+| `IUiTabStrip CreateTabStrip(IUiControl parent, UiTabStripOptions? options = null, string? id = null)` | Creates a custom-styled tab strip with themeable tab buttons and per-tab content containers. Returns: The created tab strip widget. |
+| `IUiSelect CreateSelect(IUiControl parent, UiSelectOptions? options = null, string? id = null)` | Creates a custom-styled dropdown selection control (a dark-skinned combo box) with themeable header and rows. Returns: The created select widget. |
+| `IUiStyledCheckBox CreateStyledCheckBox(IUiControl parent, UiStyledCheckBoxOptions? options = null, string? id = null)` | Creates a custom-styled check box/toggle row with a themeable box, check glyph, and caption. Returns: The created styled check box widget. |
 | `void SetCompactSocketsEnabled(bool enabled)` | Enables or disables 6-socket compact icon scaling on `SocketOverlay` so 5–6 sockets fit cleanly inside 2×2 and 1×3 item rects without overflowing adjacent inventory cells. Automatically disabled when the owning mod unloads. |
+
+---
+
+### `UiPanelStyle`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Visual style for a composite `IUiPanelWidget` background.
+
+> Colors use the SDK's packed `0xRRGGBBAA` convention. Keep `ShadowBlur` and `ShadowOffsetX`/`ShadowOffsetY` within reasonable bounds relative to the panel size; the shadow is rendered by a native `Picture` extending beyond the panel frame.
+
+```csharp
+public sealed record UiPanelStyle
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint FillRgba { get; init; }` | Panel background fill color packed as `0xRRGGBBAA`. |
+| `public uint BorderRgba { get; init; }` | Panel border color packed as `0xRRGGBBAA`; zero alpha disables the border. |
+| `public float BorderWidth { get; init; }` | Border thickness in pixels. |
+| `public float CornerRadius { get; init; }` | Corner radius in pixels. |
+| `public bool Shadow { get; init; }` | Whether to render a soft drop shadow behind the panel. |
+| `public float ShadowBlur { get; init; }` | Shadow feather width in pixels. |
+| `public float ShadowOffsetX { get; init; }` | Horizontal shadow offset in pixels; `0` by default. |
+| `public float ShadowOffsetY { get; init; }` | Vertical shadow offset in pixels. |
+| `public uint ShadowRgba { get; init; }` | Shadow color packed as `0xRRGGBBAA`. |
+
+---
+
+### `UiPanelOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Options for creating a composite `IUiPanelWidget`.
+
+```csharp
+public sealed record UiPanelOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Panel width in virtual UI units / pixels (must be positive). |
+| `public float Height { get; init; }` | Panel height in virtual UI units / pixels (must be positive). |
+| `public float Padding { get; init; }` | Inner padding in pixels between the panel edge and `Content`. |
+| `public UiPanelStyle Style { get; init; }` | Background, border, corner, and shadow styling. |
+
+---
+
+### `IUiPanelWidget`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Composite native panel widget built from a `Frame` root, generated shadow/background `Picture` controls, and a child `Content` `Frame` for arbitrary child controls. Disposing or destroying the root cleans up the widget.
+
+```csharp
+public interface IUiPanelWidget: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the panel. |
+| `IUiControl Content { get; }` | Inner `Frame` positioned inside the panel padding where content controls are attached. |
+| `bool Visible { get; set; }` | Gets or sets whether the whole panel is visible. |
+| `UiRect Rect { get; }` | Current screen-space rectangle of `Root`. |
+| `UiPanelStyle Style { get; }` | Current visual style. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetStyle(UiPanelStyle style)` | Updates the panel style, regenerating and resizing the background and shadow pictures in place. |
+| `void SetSize(float width, float height)` | Resizes the panel root, regenerating background/shadow pictures and resizing `Content`. |
+
+---
+
+### `UiProgressBarOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Options for creating a composite `IUiProgressBarWidget`.
+
+```csharp
+public sealed record UiProgressBarOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Bar width in virtual UI units / pixels (must be positive). |
+| `public float Height { get; init; }` | Bar height in virtual UI units / pixels (must be positive). |
+| `public double Value { get; init; }` | Initial normalized progress value in `[0, 1]` (default `0`). |
+| `public uint TrackRgba { get; init; }` | Track fill color packed as `0xRRGGBBAA`. |
+| `public uint TrackBorderRgba { get; init; }` | Track border color packed as `0xRRGGBBAA`; zero alpha disables the border. |
+| `public float TrackBorderWidth { get; init; }` | Track border thickness in pixels. |
+| `public uint FillStartRgba { get; init; }` | Fill gradient start color (left) packed as `0xRRGGBBAA`. |
+| `public uint FillEndRgba { get; init; }` | Fill gradient end color (right) packed as `0xRRGGBBAA`. |
+| `public float CornerRadius { get; init; }` | Corner radius in pixels. |
+| `public float Padding { get; init; }` | Inset in pixels between the track and the fill. |
+
+---
+
+### `IUiProgressBarWidget`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Composite native progress bar built from a `Frame` root, a rounded track `Picture`, and a gradient fill `Picture` whose generated texture width tracks `Value`.
+
+```csharp
+public interface IUiProgressBarWidget: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the progress bar. |
+| `double Value { get; set; }` | Normalized progress value in `[0, 1]`; setting updates the fill picture size and texture. |
+| `bool Visible { get; set; }` | Gets or sets whether the progress bar is visible. |
+| `UiRect Rect { get; }` | Current screen-space rectangle of `Root`. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<double>? ValueChanged` | Raised when `Value` changes (after clamping to `[0, 1]`). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetValue(double value)` | Sets the normalized progress value (clamped to `[0, 1]`). |
+| `void SetSize(float width, float height)` | Resizes the progress bar and regenerates its track/fill pictures. |
+
+---
+
+### `UiSliderOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Options for creating a composite interactive `IUiSliderWidget`.
+
+```csharp
+public sealed record UiSliderOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float Width { get; init; }` | Slider width in virtual UI units / pixels (must be positive). |
+| `public float Height { get; init; }` | Slider height in virtual UI units / pixels (must be positive). |
+| `public double Minimum { get; init; }` | Minimum value (inclusive); `0` by default. |
+| `public double Maximum { get; init; }` | Maximum value (inclusive); must be greater than `Minimum`. |
+| `public double Value { get; init; }` | Initial value, clamped to `[Minimum, Maximum]` and snapped to `Step` (default `0`). |
+| `public double Step { get; init; }` | Snap increment relative to `Minimum`; `0` (or negative) disables snapping. |
+| `public float TrackThickness { get; init; }` | Track line thickness in pixels. |
+| `public float KnobSize { get; init; }` | Square knob size in pixels. |
+| `public uint TrackRgba { get; init; }` | Track fill color packed as `0xRRGGBBAA`. |
+| `public uint TrackBorderRgba { get; init; }` | Track border color packed as `0xRRGGBBAA`; zero alpha disables the border. |
+| `public float TrackBorderWidth { get; init; }` | Track border thickness in pixels. |
+| `public uint FillStartRgba { get; init; }` | Fill gradient start color (left) packed as `0xRRGGBBAA`. |
+| `public uint FillEndRgba { get; init; }` | Fill gradient end color (right) packed as `0xRRGGBBAA`. |
+| `public uint KnobRgba { get; init; }` | Knob fill color packed as `0xRRGGBBAA`. |
+| `public uint KnobBorderRgba { get; init; }` | Knob border color packed as `0xRRGGBBAA`. |
+| `public float KnobBorderWidth { get; init; }` | Knob border thickness in pixels. |
+
+---
+
+### `IUiSliderWidget`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/UiWidgetTypes.cs`
+
+Composite native horizontal slider built from a `Frame` root, generated track/fill/knob `Picture` controls, and a low-level mouse handler that maps client pixel coordinates through the camera's virtual UI transform while dragging.
+
+```csharp
+public interface IUiSliderWidget: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `IUiControl Root { get; }` | Root `Frame` control representing the slider interaction rectangle. |
+| `double Minimum { get; }` | Minimum slider value. |
+| `double Maximum { get; }` | Maximum slider value. |
+| `double Step { get; }` | Snap increment; `0` means continuous movement. |
+| `double Value { get; set; }` | Current value, clamped to `[Minimum, Maximum]` and snapped to `Step` when set. |
+| `bool Visible { get; set; }` | Gets or sets whether the slider is visible and interactive. |
+| `UiRect Rect { get; }` | Current screen-space rectangle of `Root` used for mouse hit testing. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<double>? ValueChanged` | Raised when `Value` changes from user dragging or programmatic updates. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void SetValue(double value)` | Sets the current value, clamping to `[Minimum, Maximum]` and snapping to `Step`. |
+| `void SetSize(float width, float height)` | Resizes the slider and regenerates its track/fill/knob pictures. |
 
 ---

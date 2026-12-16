@@ -134,6 +134,16 @@ EXPORTS
     nm_dispatch_area_event
     nm_dispatch_filter_reloaded
     nm_ui_create_control
+    nm_ui_create_control_by_name
+    nm_ui_set_font
+    nm_ui_set_control_color
+    nm_ui_measure_text
+    nm_ui_set_text_align
+    nm_ui_set_button_state_image
+    nm_ui_set_background_texture
+    nm_ui_set_border_sprites
+    nm_ui_set_auto_size
+    nm_ui_textbox_set_empty_text
     nm_ui_picture_set_texture
     nm_ui_scrollable_get_scroll
     nm_ui_scrollable_set_scroll

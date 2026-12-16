@@ -1510,16 +1510,24 @@ nm_status_t Phase1Services::ui_layout_update(void* control) const {
         void*    ctrl;
         uint64_t upd_addr;
         uint64_t sl_vt;
+        uint64_t pic_vt;
         size_t   layout_off;
     } ctx{
         control,
         fn_upd,
         sym_addr(build_id_, image_base_, "ui.vtable_stack_layout"),
+        sym_addr(build_id_, image_base_, "ui.vtable_picture"),
         off_or(build_id_, "ui.control.layout", 0x220u),
     };
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<Ctx*>(raw);
         if (!ptr_readable(c->ctrl, c->layout_off + sizeof(void*))) return -1;
+        // Picture's vtable slot 0x328 returns null; the game's Layout::Update assumes a non-null result and
+        // faults. Pictures have no child layout, so a layout update is a no-op for them.
+        uint64_t primary_vt = 0;
+        if (c->pic_vt != 0 && read_val(c->ctrl, 0, primary_vt) && primary_vt == c->pic_vt) {
+            return 0;
+        }
         void* layout = static_cast<uint8_t*>(c->ctrl) + c->layout_off;
         uint64_t vt = 0;
         if (c->sl_vt != 0 && read_val(c->ctrl, 0, vt) && vt == c->sl_vt) {

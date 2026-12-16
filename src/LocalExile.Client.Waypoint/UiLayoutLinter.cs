@@ -155,6 +155,53 @@ public static partial class UiLayoutLinter
         "video_path", "map_properties", "play_when_fully_visible", "loop"
     };
 
+    /// <summary>
+    /// Stock 3.29.3d font identifiers from <c>Metadata/UI/UISettings.xml</c> (root <c>&lt;Font id&gt;</c>
+    /// entries plus nested <c>&lt;Props id&gt;</c> scopes used by <c>Fonts["Scope"].Variant</c>).
+    /// Used only to avoid warning on stock references when <c>knownFontIds</c> is supplied.
+    /// </summary>
+    private static readonly HashSet<string> KnownStockFontIdentifiers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AncestralPopupLabel", "BestiaryTabCapturedMonsterName", "BestiaryTabCreaturePageFlavour",
+        "BestiaryTabCreaturePageTitle", "BetrayalChoiceDetails", "DescriptionFont", "ExpeditionMapPinModLabel",
+        "ExpeditionMapPinNameLabel", "ExpeditionMapPinSubNameLabel", "ExpeditionWindowSection",
+        "ExpeditionWindowSectionHeader", "HarvestCraftingOptionCost", "HarvestCraftingOptionDescription",
+        "HarvestCraftingOptionLevel", "HarvestCraftingOptionQuantity", "HarvestMonsterLabel",
+        "HeistRoguePanelStats", "HeistRoguePanelStatsHeader", "IgnoreListPageAccountNameFont",
+        "IgnoreListPagePaginationFont", "InfoFont", "ItemPopupTitle", "ItemStackCountLabel",
+        "ItemStackCountLabelQuad", "ItemStackCountLabelSmall", "ItemStackLevelLabel",
+        "ItemStackLevelLabelQuad", "KiracMissionDescription", "KiracMissionNPCHeader",
+        "LabyrinthEnchantingDescription", "LabyrinthEnchantingLevel", "LabyrinthEnchantingRemaining",
+        "LabyrinthSelectCost", "LabyrinthSelectLevel", "LabyrinthSelectName", "LabyrinthSelectNameSmall",
+        "Large", "LargeMediumSC", "LargeMediumSCOP", "LargeNormal", "LargeNormalSC", "LargeNormalSCOP",
+        "LargeSC", "LargeSCOP", "Marketing", "Normal", "NormalSC", "NormalSCOP", "PriceLabel",
+        "ProgressBarTitle", "ProphecyTabNameLabel", "ProphecyTabSealButton", "PurchaseButtonLabel",
+        "QuikhandLarge", "QuikhandLargeNormal", "QuikhandNormal", "QuikhandSmall", "QuikhandSmallNormal",
+        "Reminder", "RewardClaimedLabel", "SearchBarFont", "SearchBottomButtonFont",
+        "SearchPageAddStatGroupComboBoxFont", "SearchPageFilterAndStatEmptyMessageFont",
+        "SearchPageFilterAndStatGeneralFont", "SearchPageGroupTitleFont", "SearchPageOnlineStatusFont",
+        "SearchResultItemExtendedInfoLabelFont", "SearchResultItemListingInfoLabelFont",
+        "SearchResultItemListingPriceInfoLabelFont", "SearchResultPageCountLabelFont",
+        "SearchResultPageLoadingFont", "SearchResultPageTitleFont", "SharpNormal", "SharpSmall", "Small",
+        "SmallNormal", "SmallNormalSC", "SmallNormalSCOP", "SmallSC", "SmallSCOP", "TabButtonLabelFont",
+        "Tiny", "TinySC", "TinySmall", "TinySmallSC", "TinySmallSCOP", "Title", "TitleFont",
+        "TrackNameTitle", "UltimatumChooseASide", "UltimatumFail", "UltimatumLabel", "UltimatumPopupLabel",
+        "UltimatumProgressBarLabel", "UltimatumReturnToRingLabel", "UltimatumRewardCount",
+        "UltimatumTimerLabel", "UltimatumTitle", "UltimatumVoteCountLabel", "UnifiedCraftingOptionCost",
+        "UnifiedCraftingOptionError", "UnifiedCraftingOptionLevel", "UnifiedCraftingOptionName",
+        "WarpToVaultButtonLabel", "WorldItemDescriptionLabel",
+        "AchievementCompleteDisplay", "BattlePassRewardReceivedModal", "BattlePassWindow", "Button",
+        "ComboBox", "ETradeMarketPanel", "ETradeMarketSearchStatLabelStyle", "HUDQuestDisplay",
+        "ImportantMessage", "MarkupColours", "MarkupImages", "Panel", "PathOfExile", "TextBox",
+        "WorldQuestObjectiveDescription"
+    };
+
+    [GeneratedRegex(@"\AFonts\s*\.\s*(?<id>[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?<variant>[A-Za-z_][A-Za-z0-9_]*))?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FontDotRefRegex();
+
+    [GeneratedRegex(@"\AFonts\s*\[\s*[""'](?<id>[^""'\]]+)[""']\s*\]\s*\.\s*(?<variant>[A-Za-z_][A-Za-z0-9_]*)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FontBracketRefRegex();
+
     [GeneratedRegex(@"\Abegin\s+(?<type>[A-Za-z0-9_:]+)(?:\s+based\s+on\s+(?<base>[A-Za-z0-9_.:-]+))?\s*\z", RegexOptions.CultureInvariant)]
     private static partial Regex BeginBlockRegex();
 
@@ -173,11 +220,18 @@ public static partial class UiLayoutLinter
     [GeneratedRegex(@"\A(?<prop>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<val>.*)\z", RegexOptions.CultureInvariant)]
     private static partial Regex PropertyAssignmentRegex();
 
+    [GeneratedRegex(@"\Ainclude\s+""(?<path>[^""\r\n]+)""\s*;?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex IncludeDirectiveRegex();
+
+    [GeneratedRegex(@"\Atemplate\s+(?<type>[A-Za-z0-9_:]+)(?:\s+based\s+on\s+(?<base>[A-Za-z0-9_.:-]+))?\s*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex TemplateBlockRegex();
+
     private sealed class ControlFrame
     {
         public required string TypeName { get; init; }
         public required int StartLine { get; init; }
         public string? Id { get; set; }
+        public bool IsTemplate { get; init; }
         public HashSet<string> ChildIds { get; } = new(StringComparer.OrdinalIgnoreCase);
         public bool HasMargin { get; set; }
         public int? MarginLine { get; set; }
@@ -185,7 +239,7 @@ public static partial class UiLayoutLinter
 
     /// <summary>
     /// Lints raw <c>.ui</c> file bytes, validating PoE 3.29 UTF-16LE BOM (<c>FF FE</c>) and CRLF line-ending rules
-    /// in addition to all syntax, control, <c>$const</c>, color, and layout-hazard rules.
+    /// in addition to all syntax, control, <c>$const</c>, color, layout-hazard, image-asset, sprite and font-reference rules.
     /// </summary>
     /// <param name="rawBytes">Raw bytes of the <c>.ui</c> file.</param>
     /// <param name="filePath">Optional file path for diagnostic attribution.</param>
@@ -195,12 +249,24 @@ public static partial class UiLayoutLinter
     /// When <see langword="true"/> (default), emits <c>ENC002</c>/<c>ENC003</c> errors if the file is not UTF-16LE BOM + CRLF.
     /// When <see langword="false"/>, allows UTF-8 source files while still flagging malformed UTF-16LE files missing BOM or CRLF.
     /// </param>
+    /// <param name="knownSprites">
+    /// Optional set of sprite names declared in <c>nativeClient.spritePatches</c>. Sprite names are matched
+    /// case-insensitively; declared names are recognized by <c>background</c>, <c>source</c>,
+    /// <c>normal_image</c>/<c>hover_image</c>/<c>pressed_image</c>, and <c>border</c> validation.
+    /// </param>
+    /// <param name="knownFontIds">
+    /// Optional custom <c>Fonts.&lt;id&gt;</c> names declared by <c>nativeClient.uiFonts</c>. When supplied,
+    /// <c>font = Fonts.X</c> and <c>Fonts[ "X" ].Y</c> references are checked as warnings while all stock 3.29
+    /// font identifiers remain accepted.
+    /// </param>
     public static IReadOnlyList<ValidationDiagnostic> LintBytes(
         ReadOnlySpan<byte> rawBytes,
         string? filePath = null,
         IEnumerable<string>? customControls = null,
         IReadOnlySet<string>? knownModAssets = null,
-        bool requireStrictPoeEncoding = true)
+        bool requireStrictPoeEncoding = true,
+        IReadOnlySet<string>? knownSprites = null,
+        IEnumerable<string>? knownFontIds = null)
     {
         var diagnostics = new List<ValidationDiagnostic>();
         if (rawBytes.IsEmpty)
@@ -294,7 +360,7 @@ public static partial class UiLayoutLinter
             }
         }
 
-        diagnostics.AddRange(Lint(decoded, filePath, customControls, knownModAssets));
+        diagnostics.AddRange(Lint(decoded, filePath, customControls, knownModAssets, knownSprites, knownFontIds));
         return diagnostics;
     }
 
@@ -305,11 +371,29 @@ public static partial class UiLayoutLinter
     /// <param name="filePath">Optional file path for diagnostic attribution.</param>
     /// <param name="customControls">Optional custom UI control type names registered by the mod.</param>
     /// <param name="knownModAssets">Optional set of virtual paths shipped in the mod's payload (lower-case, forward-slash).</param>
+    /// <param name="knownSprites">
+    /// Optional set of sprite names declared in <c>nativeClient.spritePatches</c> (matched case-insensitively).
+    /// </param>
+    /// <param name="knownFontIds">Optional custom <c>Fonts.&lt;id&gt;</c> names declared by <c>nativeClient.uiFonts</c>.</param>
+    /// <remarks>
+    /// Image reference properties validated: <c>background</c> (first string argument before <c>, tile</c>/<c>, stretch</c>),
+    /// <c>source</c> (first string argument; trailing parameters and <c>{...}</c> client strings are allowed),
+    /// <c>source_texture</c>, <c>normal_image</c>, <c>hover_image</c>, <c>pressed_image</c>, and all eight sprite paths in
+    /// <c>border = &lt;style&gt;, "TL", "T", "TR", "L", "R", "BL", "B", "BR";</c> (including multiline properties).
+    /// Mod-scoped references (paths containing a <c>Mods</c> segment) must exist in <paramref name="knownModAssets"/>
+    /// or <paramref name="knownSprites"/>; direct <c>.dds</c> references must also have a sibling <c>.dds.header</c>.
+    /// Stock sprite names that are not mod assets are not flagged.
+    /// Diagnostic codes: <c>UI025</c> missing image asset or unknown custom font reference,
+    /// <c>UI026</c> missing <c>.dds.header</c>, <c>UI027</c> malformed/unsupported image reference,
+    /// <c>UI028</c> malformed border slot count.
+    /// </remarks>
     public static IReadOnlyList<ValidationDiagnostic> Lint(
         string content,
         string? filePath = null,
         IEnumerable<string>? customControls = null,
-        IReadOnlySet<string>? knownModAssets = null)
+        IReadOnlySet<string>? knownModAssets = null,
+        IReadOnlySet<string>? knownSprites = null,
+        IEnumerable<string>? knownFontIds = null)
     {
         var diagnostics = new List<ValidationDiagnostic>();
         if (string.IsNullOrWhiteSpace(content))
@@ -344,9 +428,36 @@ public static partial class UiLayoutLinter
             }
         }
 
+        var normalizedKnownAssets = NormalizeKnownAssets(knownModAssets);
+        HashSet<string>? normalizedKnownSprites = null;
+        if (knownSprites is not null)
+        {
+            normalizedKnownSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string sprite in knownSprites)
+            {
+                if (!string.IsNullOrWhiteSpace(sprite))
+                    normalizedKnownSprites.Add(sprite.Trim().Replace('\\', '/'));
+            }
+        }
+
+        HashSet<string>? allowedCustomFontIds = null;
+        if (knownFontIds is not null)
+        {
+            allowedCustomFontIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string fontId in knownFontIds)
+            {
+                if (!string.IsNullOrWhiteSpace(fontId))
+                    allowedCustomFontIds.Add(fontId.Trim());
+            }
+        }
+
         string[] lines = normalized.Replace("\r\n", "\n").Split('\n');
         bool sawDefinitions = false;
+        bool sawIncludeDirective = false;
         bool inMultilineProperty = false;
+        string? multilinePropName = null;
+        int multilineStartLine = 0;
+        var multilineValue = new StringBuilder();
         var stack = new Stack<ControlFrame>();
         var topLevelIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var allDefinedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -372,6 +483,15 @@ public static partial class UiLayoutLinter
                 continue;
             }
 
+            if (stripped.StartsWith("include ", StringComparison.Ordinal) &&
+                stack.Count == 0 &&
+                IncludeDirectiveRegex().IsMatch(stripped))
+            {
+                // Stock .ui files declare shared templates with `include "Metadata/UI/....ui"` before <DEFINITIONS>.
+                sawIncludeDirective = true;
+                continue;
+            }
+
             if (!sawDefinitions)
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "UI004", $"Unexpected content before <DEFINITIONS>: '{stripped}'.", filePath, lineNo));
@@ -381,9 +501,35 @@ public static partial class UiLayoutLinter
             if (inMultilineProperty)
             {
                 ValidateConstReferences(stripped, declaredConsts, filePath, lineNo, diagnostics);
-                ValidateColorSyntax(stripped, isColorProperty: false, declaredConsts, filePath, lineNo, diagnostics);
+                ValidateColorSyntax(stripped, IsColorProperty(multilinePropName ?? string.Empty), declaredConsts, filePath, lineNo, diagnostics);
+                multilineValue.Append(' ').Append(stripped);
                 if (stripped.EndsWith(';'))
+                {
                     inMultilineProperty = false;
+                    string completedValue = multilineValue.ToString().TrimEnd();
+                    if (completedValue.EndsWith(';'))
+                        completedValue = completedValue[..^1].TrimEnd();
+                    string? completedProp = multilinePropName;
+                    int completedLine = multilineStartLine;
+                    multilinePropName = null;
+                    multilineStartLine = 0;
+                    multilineValue.Clear();
+                    if (!string.IsNullOrEmpty(completedProp))
+                    {
+                        HandleCompletedProperty(
+                            stack,
+                            topLevelIds,
+                            allDefinedIds,
+                            completedProp,
+                            completedValue,
+                            filePath,
+                            completedLine,
+                            normalizedKnownAssets,
+                            normalizedKnownSprites,
+                            allowedCustomFontIds,
+                            diagnostics);
+                    }
+                }
                 continue;
             }
 
@@ -429,6 +575,47 @@ public static partial class UiLayoutLinter
                 continue;
             }
 
+            if (stripped.StartsWith("template ", StringComparison.Ordinal))
+            {
+                var templateMatch = TemplateBlockRegex().Match(stripped);
+                if (!templateMatch.Success)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "UI010", $"Malformed 'template' statement: '{stripped}'.", filePath, lineNo));
+                    continue;
+                }
+
+                string templateControlType = templateMatch.Groups["type"].Value;
+                if (!allowedControls.Contains(templateControlType))
+                {
+                    diagnostics.Add(new(
+                        DiagnosticSeverity.Error,
+                        "UI006",
+                        $"Unknown UI control type '{templateControlType}'. Declare custom controls in nativeClient.customControls or use a registered 3.29 control.",
+                        filePath,
+                        lineNo));
+                }
+
+                if (templateMatch.Groups["base"].Success)
+                {
+                    string templateBaseId = templateMatch.Groups["base"].Value;
+                    if (!allDefinedIds.Contains(templateBaseId) && !(sawIncludeDirective && LooksLikeTemplateId(templateBaseId)))
+                    {
+                        diagnostics.Add(new(
+                            DiagnosticSeverity.Warning,
+                            "UI012",
+                            $"'based on {templateBaseId}' references an id not yet declared earlier in this file.",
+                            filePath,
+                            lineNo));
+                    }
+                }
+
+                if (stack.Count == 0)
+                    topLevelControlCount++;
+
+                stack.Push(new ControlFrame { TypeName = templateControlType, StartLine = lineNo, IsTemplate = true });
+                continue;
+            }
+
             if (stripped.StartsWith("begin ", StringComparison.Ordinal))
             {
                 var match = BeginBlockRegex().Match(stripped);
@@ -452,7 +639,7 @@ public static partial class UiLayoutLinter
                 if (match.Groups["base"].Success)
                 {
                     string baseId = match.Groups["base"].Value;
-                    if (!allDefinedIds.Contains(baseId))
+                    if (!allDefinedIds.Contains(baseId) && !(sawIncludeDirective && LooksLikeTemplateId(baseId)))
                     {
                         diagnostics.Add(new(
                             DiagnosticSeverity.Warning,
@@ -544,13 +731,27 @@ public static partial class UiLayoutLinter
                     stack.Peek().MarginLine = lineNo;
                 }
                 inMultilineProperty = true;
+                multilinePropName = propName;
+                multilineStartLine = lineNo;
+                multilineValue.Clear().Append(propVal);
             }
             else
             {
                 string valWithoutSemi = propVal.TrimEnd(';').Trim();
                 ValidateConstReferences(valWithoutSemi, declaredConsts, filePath, lineNo, diagnostics);
                 ValidateColorSyntax(valWithoutSemi, IsColorProperty(propName), declaredConsts, filePath, lineNo, diagnostics);
-                HandleCompletedProperty(stack, topLevelIds, allDefinedIds, propName, valWithoutSemi, filePath, lineNo, knownModAssets, diagnostics);
+                HandleCompletedProperty(
+                    stack,
+                    topLevelIds,
+                    allDefinedIds,
+                    propName,
+                    valWithoutSemi,
+                    filePath,
+                    lineNo,
+                    normalizedKnownAssets,
+                    normalizedKnownSprites,
+                    allowedCustomFontIds,
+                    diagnostics);
             }
         }
 
@@ -578,6 +779,12 @@ public static partial class UiLayoutLinter
         return diagnostics;
     }
 
+    private enum ImageReferenceKind
+    {
+        Sprite,
+        DirectTexture
+    }
+
     private static void HandleCompletedProperty(
         Stack<ControlFrame> stack,
         HashSet<string> topLevelIds,
@@ -586,7 +793,9 @@ public static partial class UiLayoutLinter
         string value,
         string? filePath,
         int lineNo,
-        IReadOnlySet<string>? knownModAssets,
+        HashSet<string>? knownModAssets,
+        HashSet<string>? knownSprites,
+        HashSet<string>? allowedCustomFontIds,
         List<ValidationDiagnostic> diagnostics)
     {
         var current = stack.Peek();
@@ -658,29 +867,515 @@ public static partial class UiLayoutLinter
             current.HasMargin = true;
             current.MarginLine = lineNo;
         }
-        else if (knownModAssets is not null &&
-                 (propName.Equals("source", StringComparison.OrdinalIgnoreCase) ||
-                  propName.Equals("image", StringComparison.OrdinalIgnoreCase)))
+        else if (allowedCustomFontIds is not null &&
+                 propName.Equals("font", StringComparison.OrdinalIgnoreCase))
         {
-            string assetPath = value.Trim('"').Replace('\\', '/');
-            if (assetPath.Contains("/mods/", StringComparison.OrdinalIgnoreCase) ||
-                assetPath.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+            ValidateFontReference(value, allowedCustomFontIds, filePath, lineNo, diagnostics);
+        }
+        else if (propName.Equals("image", StringComparison.OrdinalIgnoreCase))
+        {
+            // Legacy custom-property check: keep UI017 for an `image` path so existing callers are unaffected.
+            if (knownModAssets is not null)
             {
-                string lower = assetPath.ToLowerInvariant();
-                bool found = knownModAssets.Contains(lower) ||
-                             knownModAssets.Contains(lower + ".dds") ||
-                             knownModAssets.Contains(lower + ".png");
-                if (!found)
+                string assetPath = value.Trim('"').Replace('\\', '/');
+                if (IsModScopedPath(assetPath))
+                {
+                    string lower = assetPath.ToLowerInvariant();
+                    bool found = knownModAssets.Contains(lower) ||
+                                 knownModAssets.Contains(lower + ".dds") ||
+                                 knownModAssets.Contains(lower + ".png");
+                    if (!found)
+                    {
+                        diagnostics.Add(new(
+                            DiagnosticSeverity.Warning,
+                            "UI017",
+                            $"Referenced mod asset '{assetPath}' was not found in the mod's payload directory.",
+                            filePath,
+                            lineNo));
+                    }
+                }
+            }
+        }
+        else if (propName.Equals("background", StringComparison.OrdinalIgnoreCase))
+        {
+            ValidateBackgroundProperty(value, filePath, lineNo, knownModAssets, knownSprites, diagnostics);
+        }
+        else if (propName.Equals("border", StringComparison.OrdinalIgnoreCase))
+        {
+            ValidateBorderProperty(value, filePath, lineNo, knownModAssets, knownSprites, diagnostics);
+        }
+        else if (propName.Equals("source", StringComparison.OrdinalIgnoreCase) ||
+                 propName.Equals("source_texture", StringComparison.OrdinalIgnoreCase) ||
+                 propName.Equals("normal_image", StringComparison.OrdinalIgnoreCase) ||
+                 propName.Equals("hover_image", StringComparison.OrdinalIgnoreCase) ||
+                 propName.Equals("pressed_image", StringComparison.OrdinalIgnoreCase))
+        {
+            ImageReferenceKind kind = propName.Equals("source_texture", StringComparison.OrdinalIgnoreCase)
+                ? ImageReferenceKind.DirectTexture
+                : ImageReferenceKind.Sprite;
+            if (TryParseFirstImageArgument(value, propName, filePath, lineNo, diagnostics, out string? reference))
+            {
+                ValidateImageReference(
+                    propName,
+                    slotName: null,
+                    reference!,
+                    kind,
+                    filePath,
+                    lineNo,
+                    knownModAssets,
+                    knownSprites,
+                    diagnostics);
+            }
+        }
+    }
+
+    private static HashSet<string>? NormalizeKnownAssets(IReadOnlySet<string>? knownModAssets)
+    {
+        if (knownModAssets is null)
+        {
+            return null;
+        }
+
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string asset in knownModAssets)
+        {
+            if (string.IsNullOrWhiteSpace(asset))
+                continue;
+            result.Add(NormalizeAssetPath(asset));
+        }
+
+        return result;
+    }
+
+    private static string NormalizeAssetPath(string asset) =>
+        asset.Replace('\\', '/').Trim().TrimStart('/').ToLowerInvariant();
+
+    private static bool IsModScopedPath(string path)
+    {
+        foreach (string segment in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment.Equals("mods", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool LooksLikeTemplateId(string id) =>
+        id.Length > 0 &&
+        id.Any(c => c is >= 'A' and <= 'Z') &&
+        id.All(c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_');
+
+    private static void ValidateBackgroundProperty(
+        string value,
+        string? filePath,
+        int lineNo,
+        HashSet<string>? knownModAssets,
+        HashSet<string>? knownSprites,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        List<string> args = SplitTopLevelArguments(value);
+        if (args.Count == 0 || args.Count > 2)
+        {
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "UI027",
+                $"Malformed background property '{value}': expected '\"<sprite>\"[, tile|stretch]'.",
+                filePath,
+                lineNo));
+            return;
+        }
+
+        bool parsed = TryParseFirstImageArgument(args[0], "background", filePath, lineNo, diagnostics, out string? reference);
+        if (!parsed)
+            return;
+
+        if (args.Count == 2)
+        {
+            string mode = args[1].Trim();
+            if (!mode.StartsWith('$') && !mode.Equals("tile", StringComparison.OrdinalIgnoreCase) && !mode.Equals("stretch", StringComparison.OrdinalIgnoreCase))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI027",
+                    $"Unsupported background display mode '{mode}' in '{value}' (stock 3.29 modes are tile or stretch).",
+                    filePath,
+                    lineNo));
+                return;
+            }
+        }
+
+        ValidateImageReference("background", slotName: null, reference!, ImageReferenceKind.Sprite, filePath, lineNo, knownModAssets, knownSprites, diagnostics);
+    }
+
+    private static void ValidateBorderProperty(
+        string value,
+        string? filePath,
+        int lineNo,
+        HashSet<string>? knownModAssets,
+        HashSet<string>? knownSprites,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        List<string> args = SplitTopLevelArguments(value);
+        if (args.Count != 9)
+        {
+            int slotCount = Math.Max(0, args.Count - 1);
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "UI028",
+                $"Malformed border property: expected '<style>, \"TL\", \"T\", \"TR\", \"L\", \"R\", \"BL\", \"B\", \"BR\";' with 8 sprite slots, got {slotCount} slot(s).",
+                filePath,
+                lineNo));
+            return;
+        }
+
+        string style = args[0].Trim();
+        if (style.Length == 0 || style.StartsWith('"') || style.StartsWith('\''))
+        {
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "UI028",
+                $"Malformed border style '{style}': expected a bare style token such as 'normal' before the 8 sprite slots.",
+                filePath,
+                lineNo));
+            return;
+        }
+
+        string[] slotNames = ["TopLeft", "Top", "TopRight", "Left", "Right", "BottomLeft", "Bottom", "BottomRight"];
+        for (int slotIndex = 0; slotIndex < 8; slotIndex++)
+        {
+            string slotArg = args[slotIndex + 1].Trim();
+            string slotName = slotNames[slotIndex];
+            if (slotArg.Length == 0)
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI027",
+                    $"Malformed border slot {slotIndex + 1} ({slotName}): empty sprite reference.",
+                    filePath,
+                    lineNo));
+                continue;
+            }
+
+            if (slotArg.StartsWith('$') || slotArg.StartsWith('{'))
+                continue;
+
+            if (!TryParsePlainQuotedString(slotArg, out string slotReference, out string parseError))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI027",
+                    $"Malformed border slot {slotIndex + 1} ({slotName}): {parseError}",
+                    filePath,
+                    lineNo));
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(slotReference))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI027",
+                    $"Malformed border slot {slotIndex + 1} ({slotName}): empty sprite reference.",
+                    filePath,
+                    lineNo));
+                continue;
+            }
+
+            ValidateImageReference("border", slotName, slotReference.Trim(), ImageReferenceKind.Sprite, filePath, lineNo, knownModAssets, knownSprites, diagnostics);
+        }
+    }
+
+    private static bool TryParseFirstImageArgument(
+        string value,
+        string propName,
+        string? filePath,
+        int lineNo,
+        List<ValidationDiagnostic> diagnostics,
+        out string? reference)
+    {
+        reference = null;
+        string trimmed = value.Trim();
+        if (trimmed.Length == 0)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "UI027", $"Malformed '{propName}' property: missing image reference.", filePath, lineNo));
+            return false;
+        }
+
+        // Const expressions and {...} client-string tokens are resolved at load time, not by the linter.
+        if (trimmed.StartsWith('$') ||
+            (trimmed.StartsWith('{') && trimmed.EndsWith('}')))
+        {
+            return false;
+        }
+
+        if (trimmed.StartsWith('"'))
+        {
+            int closing = trimmed.IndexOf('"', 1);
+            if (closing < 0)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "UI027", $"Malformed '{propName}' image reference '{trimmed}': unterminated string literal.", filePath, lineNo));
+                return false;
+            }
+
+            string rest = trimmed[(closing + 1)..].Trim();
+            if (rest.Length > 0 && !rest.StartsWith(','))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "UI027", $"Malformed '{propName}' image reference '{trimmed}': unexpected tokens after string literal.", filePath, lineNo));
+                return false;
+            }
+
+            string inner = trimmed[1..closing].Trim();
+            if (inner.Length == 0)
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "UI027", $"Malformed '{propName}' image reference: empty string.", filePath, lineNo));
+                return false;
+            }
+
+            if (inner.StartsWith('{') && inner.EndsWith('}'))
+                return false;
+
+            reference = inner;
+            return true;
+        }
+
+        if (trimmed.StartsWith('\''))
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "UI027", $"Malformed '{propName}' image reference '{trimmed}': use double quotes for image paths.", filePath, lineNo));
+            return false;
+        }
+
+        diagnostics.Add(new(DiagnosticSeverity.Error, "UI027", $"Malformed '{propName}' image reference '{trimmed}': expected a quoted string.", filePath, lineNo));
+        return false;
+    }
+
+    private static bool TryParsePlainQuotedString(string text, out string value, out string error)
+    {
+        value = string.Empty;
+        error = string.Empty;
+        string trimmed = text.Trim();
+        if (trimmed.Length < 2 || !trimmed.StartsWith('"') || !trimmed.EndsWith('"'))
+        {
+            error = $"expected a quoted string, got '{trimmed}'.";
+            return false;
+        }
+
+        string inner = trimmed[1..^1];
+        if (inner.Contains('"'))
+        {
+            error = $"unexpected extra quote in '{trimmed}'.";
+            return false;
+        }
+
+        value = inner;
+        return true;
+    }
+
+    private static void ValidateImageReference(
+        string propName,
+        string? slotName,
+        string reference,
+        ImageReferenceKind kind,
+        string? filePath,
+        int lineNo,
+        HashSet<string>? knownModAssets,
+        HashSet<string>? knownSprites,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        string normalized = reference.Trim().Replace('\\', '/');
+        string location = slotName is null ? $"'{propName}'" : $"'{propName}' slot '{slotName}'";
+
+        if (normalized.StartsWith('{') && normalized.EndsWith('}'))
+            return;
+
+        if (normalized.Length == 0)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "UI027", $"Malformed image reference in {location}: empty path.", filePath, lineNo));
+            return;
+        }
+
+        if (normalized.StartsWith('/') ||
+            normalized.Contains(':') ||
+            normalized.Any(char.IsControl) ||
+            normalized.Split('/').Any(segment => segment is ".." or "."))
+        {
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "UI027",
+                $"Malformed image reference '{reference}' in {location}: paths must be relative with no '..' segments.",
+                filePath,
+                lineNo));
+            return;
+        }
+
+        string extension = Path.GetExtension(normalized);
+        bool isDds = extension.Equals(".dds", StringComparison.OrdinalIgnoreCase);
+        if (extension.Length > 0 && !isDds)
+        {
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "UI027",
+                $"Unsupported image reference '{reference}' in {location}: extension '{extension}' is not supported. UI images reference a sprite name from art/uiimages1.txt or a .dds texture path.",
+                filePath,
+                lineNo));
+            return;
+        }
+
+        string lower = normalized.ToLowerInvariant();
+
+        if (isDds || kind == ImageReferenceKind.DirectTexture)
+        {
+            if (knownModAssets is null)
+                return;
+
+            if (isDds)
+            {
+                if (knownModAssets.Contains(lower))
+                {
+                    if (!knownModAssets.Contains(lower + ".header"))
+                    {
+                        diagnostics.Add(new(
+                            DiagnosticSeverity.Error,
+                            "UI026",
+                            $"Direct texture reference '{reference}' in {location} is missing its streaming header '{normalized}.header' in the mod's payload; PoE 3.29 requires the .dds + .dds.header pair.",
+                            filePath,
+                            lineNo));
+                    }
+                }
+                else if (IsModScopedPath(normalized))
                 {
                     diagnostics.Add(new(
-                        DiagnosticSeverity.Warning,
-                        "UI017",
-                        $"Referenced mod asset '{assetPath}' was not found in the mod's payload directory.",
+                        DiagnosticSeverity.Error,
+                        "UI025",
+                        $"Referenced image asset '{reference}' in {location} was not found in the mod's payload directory.",
+                        filePath,
+                        lineNo));
+                }
+
+                return;
+            }
+
+            // source_texture without an extension: resolve an optional .dds suffix for tolerance.
+            if (knownModAssets.Contains(lower + ".dds"))
+            {
+                if (!knownModAssets.Contains(lower + ".dds.header"))
+                {
+                    diagnostics.Add(new(
+                        DiagnosticSeverity.Error,
+                        "UI026",
+                        $"Direct texture reference '{reference}' in {location} is missing its streaming header '{normalized}.dds.header' in the mod's payload; PoE 3.29 requires the .dds + .dds.header pair.",
                         filePath,
                         lineNo));
                 }
             }
+            else if (!knownModAssets.Contains(lower) && IsModScopedPath(normalized))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "UI025",
+                    $"Referenced image asset '{reference}' in {location} was not found in the mod's payload directory.",
+                    filePath,
+                    lineNo));
+            }
+
+            return;
         }
+
+        // Extensionless sprite name: declared spritePatches and mixed-case stock names are accepted.
+        if (knownSprites is not null && knownSprites.Contains(normalized))
+            return;
+
+        if (knownModAssets is not null)
+        {
+            if (knownModAssets.Contains(lower))
+                return;
+
+            if (knownModAssets.Contains(lower + ".dds"))
+            {
+                if (!knownModAssets.Contains(lower + ".dds.header"))
+                {
+                    diagnostics.Add(new(
+                        DiagnosticSeverity.Error,
+                        "UI026",
+                        $"Referenced image '{reference}' in {location} resolves to '{normalized}.dds', which is missing its streaming header '{normalized}.dds.header' in the mod's payload.",
+                        filePath,
+                        lineNo));
+                }
+
+                return;
+            }
+        }
+
+        if ((knownModAssets is not null || knownSprites is not null) && IsModScopedPath(normalized))
+        {
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "UI025",
+                $"Referenced image asset '{reference}' in {location} was not found in the mod's payload or nativeClient.spritePatches declarations.",
+                filePath,
+                lineNo));
+        }
+    }
+
+    private static List<string> SplitTopLevelArguments(string value)
+    {
+        var args = new List<string>();
+        int start = 0;
+        bool inQuotes = false;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '"' && (i == 0 || value[i - 1] != '\\'))
+            {
+                inQuotes = !inQuotes;
+            }
+            else if (!inQuotes && c == ',')
+            {
+                args.Add(value[start..i].Trim());
+                start = i + 1;
+            }
+        }
+
+        args.Add(value[start..].Trim());
+        return args;
+    }
+
+    private static void ValidateFontReference(
+        string expression,
+        HashSet<string> allowedCustomFontIds,
+        string? filePath,
+        int lineNo,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        string trimmed = expression.Trim();
+        string? fontId = null;
+        Match dotMatch = FontDotRefRegex().Match(trimmed);
+        if (dotMatch.Success)
+        {
+            fontId = dotMatch.Groups["id"].Value;
+        }
+        else
+        {
+            Match bracketMatch = FontBracketRefRegex().Match(trimmed);
+            if (bracketMatch.Success)
+            {
+                fontId = bracketMatch.Groups["id"].Value;
+            }
+        }
+
+        if (string.IsNullOrEmpty(fontId) ||
+            allowedCustomFontIds.Contains(fontId) ||
+            KnownStockFontIdentifiers.Contains(fontId))
+        {
+            return;
+        }
+
+        diagnostics.Add(new(
+            DiagnosticSeverity.Warning,
+            "UI025",
+            $"Referenced font '{trimmed}' is not a stock 3.29 Fonts.* entry or declared in nativeClient.uiFonts. Declare it in nativeClient.uiFonts or use a stock font.",
+            filePath,
+            lineNo));
     }
 
     private static bool IsColorProperty(string propName) =>

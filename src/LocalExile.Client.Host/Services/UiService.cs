@@ -5,6 +5,8 @@ using LocalExile.Client.Sdk.Extend;
 
 namespace LocalExile.Client.Host.Services;
 
+internal sealed record CustomUiDrawableInstance(ICustomUiDrawable Drawable, UiControlNode HostNode);
+
 /// <summary>
 /// Registry for custom UI control factories usable from <c>.ui</c> layouts, wired live to
 /// 3.29 <c>g_uiControlFactoryMap</c> when running on the native shim.
@@ -147,6 +149,29 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
     }
 
+    /// <summary>Returns a snapshot of live native parser-created custom controls that implement <see cref="ICustomUiDrawable"/>.</summary>
+    internal CustomUiDrawableInstance[] SnapshotNativeDrawables()
+    {
+        lock (_gate)
+        {
+            if (_liveNativeInstances.Count == 0)
+            {
+                return [];
+            }
+
+            List<CustomUiDrawableInstance>? drawables = null;
+            foreach (LiveNativeCustomInstance inst in _liveNativeInstances.Values)
+            {
+                if (inst.Behavior is ICustomUiDrawable drawable)
+                {
+                    (drawables ??= []).Add(new CustomUiDrawableInstance(drawable, inst.HostNode));
+                }
+            }
+
+            return drawables is null ? [] : [.. drawables];
+        }
+    }
+
     private void HandleNativeCreated(string controlTypeName, Func<ICustomUiControl> factory, nint nativeHandle)
     {
         if (nativeHandle == nint.Zero)
@@ -267,6 +292,18 @@ public class UiControlNode : IUiControl
     }
 
     protected void ThrowIfDestroyed() => ObjectDisposedException.ThrowIf(_destroyed, this);
+
+    protected void SetStoredProperty(string name, string value)
+    {
+        if (value.Length == 0)
+        {
+            _properties.Remove(name);
+        }
+        else
+        {
+            _properties[name] = value;
+        }
+    }
 
     /// <inheritdoc/>
     public string Id { get; internal set; }
@@ -484,6 +521,259 @@ public class UiControlNode : IUiControl
     }
 
     /// <inheritdoc/>
+    public bool SetFont(string fontId, float fontSize = 0f)
+    {
+        ThrowIfDestroyed();
+        ArgumentException.ThrowIfNullOrWhiteSpace(fontId);
+        uint rounded = NormalizeFontSize(fontSize, allowZero: true);
+        string normalized = fontId.Trim();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiFont(NativeControlHandle, normalized, rounded))
+        {
+            return false;
+        }
+
+        _properties["font"] = normalized;
+        if (rounded > 0u)
+        {
+            _properties["font_size"] = rounded.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            _properties.Remove("font_size");
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SetFontSize(float fontSize)
+    {
+        ThrowIfDestroyed();
+        uint rounded = NormalizeFontSize(fontSize, allowZero: false);
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiFont(NativeControlHandle, string.Empty, rounded))
+        {
+            return false;
+        }
+
+        _properties["font_size"] = rounded.ToString(CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static uint NormalizeFontSize(float fontSize, bool allowZero)
+    {
+        if (!float.IsFinite(fontSize) || fontSize < 0f || fontSize > 512f ||
+            (!allowZero && fontSize <= 0f))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(fontSize),
+                fontSize,
+                "Font size must be between 1 and 512 points (or 0 to use the font's default size).");
+        }
+
+        if (fontSize == 0f)
+        {
+            return 0u;
+        }
+
+        return (uint)Math.Clamp((int)MathF.Round(fontSize, MidpointRounding.AwayFromZero), 1, 512);
+    }
+
+    /// <inheritdoc/>
+    public bool SetBackgroundColorRgba(uint rgba) => SetStyleColor("background_colour", 0, rgba);
+
+    /// <inheritdoc/>
+    public bool SetBorderColorRgba(uint rgba) => SetStyleColor("pixel_border_colour", 1, rgba);
+
+    /// <inheritdoc/>
+    public bool SetForegroundColorRgba(uint rgba) => SetStyleColor("foreground_colour", 2, rgba);
+
+    /// <inheritdoc/>
+    public bool SetOutlineColorRgba(uint rgba) => SetStyleColor("outline_colour", 3, rgba);
+
+    /// <inheritdoc/>
+    public bool SetGlowColorRgba(uint rgba) => SetStyleColor("glow_colour", 4, rgba);
+
+    private bool SetStyleColor(string propertyName, int nativeSlot, uint rgba)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null)
+        {
+            bool applied = nativeSlot switch
+            {
+                0 => NativeBridge.SetNativeUiBackgroundColor(NativeControlHandle, rgba),
+                1 => NativeBridge.SetNativeUiBorderColor(NativeControlHandle, rgba),
+                2 => NativeBridge.SetNativeUiForegroundColor(NativeControlHandle, rgba),
+                3 => NativeBridge.SetNativeUiOutlineColor(NativeControlHandle, rgba),
+                4 => NativeBridge.SetNativeUiGlowColor(NativeControlHandle, rgba),
+                _ => false,
+            };
+            if (!applied)
+            {
+                return false;
+            }
+
+            if (nativeSlot == 2 && string.Equals(ControlType, "Label", StringComparison.OrdinalIgnoreCase))
+            {
+                _ = NativeBridge.SetNativeUiLabelColor(NativeControlHandle, rgba);
+            }
+        }
+
+        _properties[propertyName] = FormatStyleColor(rgba);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SetBackgroundTexture(string texturePath)
+    {
+        ThrowIfDestroyed();
+        string normalized = (texturePath ?? string.Empty).Trim();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiBackgroundTexture(NativeControlHandle, normalized))
+        {
+            return false;
+        }
+
+        if (normalized.Length == 0)
+        {
+            _properties.Remove("background");
+        }
+        else
+        {
+            _properties["background"] = normalized;
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SetBorderSprites(IReadOnlyList<string> texturePaths)
+    {
+        ThrowIfDestroyed();
+        ArgumentNullException.ThrowIfNull(texturePaths);
+        int count = texturePaths.Count;
+        if (count is not (0 or 1 or 8))
+        {
+            throw new ArgumentException("Pass zero, one, or eight border sprite paths.", nameof(texturePaths));
+        }
+
+        string[] normalized = new string[count];
+        for (int i = 0; i < count; i++)
+        {
+            normalized[i] = (texturePaths[i] ?? string.Empty).Trim();
+        }
+
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiBorderSprites(NativeControlHandle, normalized))
+        {
+            return false;
+        }
+
+        if (count == 0 || normalized.All(static p => p.Length == 0))
+        {
+            _properties.Remove("border");
+        }
+        else
+        {
+            string[] expanded = count == 1
+                ? Enumerable.Repeat(normalized[0], 8).ToArray()
+                : normalized;
+            _properties["border"] = string.Join(", ", expanded);
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SetAutoSize(bool autoWidth, bool autoHeight)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiAutoSize(NativeControlHandle, autoWidth, autoHeight))
+        {
+            return false;
+        }
+
+        _properties["auto_size"] = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{(autoWidth ? "true" : "false")}, {(autoHeight ? "true" : "false")}");
+        return true;
+    }
+
+    private static string FormatStyleColor(uint rgba)
+    {
+        uint r = (rgba >> 24) & 0xFFu;
+        uint g = (rgba >> 16) & 0xFFu;
+        uint b = (rgba >> 8) & 0xFFu;
+        uint a = rgba & 0xFFu;
+        return string.Create(CultureInfo.InvariantCulture, $"argb( {a}, {r}, {g}, {b} )");
+    }
+
+    /// <inheritdoc/>
+    public bool SetTextAlign(UiTextAlign align)
+    {
+        ThrowIfDestroyed();
+        if (align < UiTextAlign.TopLeft || align > UiTextAlign.BottomRight)
+        {
+            throw new ArgumentOutOfRangeException(nameof(align), align, "Unknown text alignment.");
+        }
+
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiTextAlign(NativeControlHandle, align))
+        {
+            return false;
+        }
+
+        _properties["text_align"] = align.ToString();
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SetButtonImage(UiButtonImageState state, string texturePath)
+    {
+        ThrowIfDestroyed();
+        ArgumentNullException.ThrowIfNull(texturePath);
+        string normalized = texturePath.Trim();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            !NativeBridge.SetNativeUiButtonImage(NativeControlHandle, state, normalized))
+        {
+            return false;
+        }
+
+        string propertyName = state switch
+        {
+            UiButtonImageState.Normal => "normal_image",
+            UiButtonImageState.Hover => "hover_image",
+            UiButtonImageState.Pressed => "pressed_image",
+            _ => throw new ArgumentOutOfRangeException(nameof(state), state, "Unknown button image state."),
+        };
+        if (normalized.Length == 0)
+        {
+            _properties.Remove(propertyName);
+        }
+        else
+        {
+            _properties[propertyName] = normalized;
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public UiSize MeasureText(string text)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
+            NativeBridge.TryMeasureNativeUiText(NativeControlHandle, text ?? string.Empty, out float width, out float height))
+        {
+            return new UiSize(width, height);
+        }
+
+        return default;
+    }
+
+    /// <inheritdoc/>
     public void SetAnchor(byte xAnchor, float xOffset, byte yAnchor, float yOffset)
     {
         ThrowIfDestroyed();
@@ -683,21 +973,47 @@ public class UiControlNode : IUiControl
             && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out b);
     }
 
-    internal static bool SupportsNativeButtonCaption(string controlType) =>
-        string.Equals(controlType, "Button", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(controlType, "GreenButton", StringComparison.OrdinalIgnoreCase);
+    internal static string GetShortControlTypeName(string controlType)
+    {
+        int ns = controlType.LastIndexOf("::", StringComparison.Ordinal);
+        return ns >= 0 ? controlType[(ns + 2)..] : controlType;
+    }
 
-    internal static bool IsClickableButtonControl(string controlType) =>
-        SupportsNativeButtonCaption(controlType) ||
-        string.Equals(controlType, "BasicButton", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(controlType, "ImageButton", StringComparison.OrdinalIgnoreCase);
+    internal static bool SupportsNativeButtonCaption(string controlType)
+    {
+        string shortName = GetShortControlTypeName(controlType);
+        return string.Equals(shortName, "Button", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(shortName, "GreenButton", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsClickableButtonControl(string controlType)
+    {
+        string shortName = GetShortControlTypeName(controlType);
+        return SupportsNativeButtonCaption(shortName) ||
+            string.Equals(shortName, "BasicButton", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(shortName, "ImageButton", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(shortName, "IconLabelButton", StringComparison.OrdinalIgnoreCase);
+    }
 
     internal bool IsEffectivelyVisible()
     {
         UiControlNode? cur = this;
-        while (cur is not null)
+        int steps = 0;
+        while (cur is not null && steps++ < 256)
         {
-            if (cur._destroyed || !cur._visible)
+            if (cur._destroyed)
+            {
+                return false;
+            }
+
+            bool visible = cur._visible;
+            if (cur.NativeControlHandle != nint.Zero && cur.NativeBridge is not null &&
+                cur.NativeBridge.TryGetNativeUiVisible(cur.NativeControlHandle, out bool nativeVisible))
+            {
+                visible = nativeVisible;
+            }
+
+            if (!visible)
             {
                 return false;
             }
@@ -1027,7 +1343,33 @@ public class UiControlNode : IUiControl
 
 /// <summary>Managed <see cref="IButton"/> implementation.</summary>
 public sealed class UiButtonNode(string id, UiControlNode? parent, string controlType = "Button")
-    : UiControlNode(id, controlType, parent), IButton
+    : UiControlNode(id, controlType, parent), IButton, IClickableControl
+{
+    /// <inheritdoc/>
+    public bool Enabled
+    {
+        get => IsEnabled;
+        set => IsEnabled = value;
+    }
+
+    /// <inheritdoc/>
+    public event Action? Clicked;
+
+    /// <inheritdoc/>
+    public void Click()
+    {
+        ThrowIfDestroyed();
+        if (IsEnabled && IsEffectivelyVisible())
+        {
+            Clicked?.Invoke();
+        }
+    }
+}
+
+/// <summary>Managed <see cref="IClickableControl"/> implementation for dynamically created button-like stock controls
+/// (<c>BasicButton</c>, <c>GreenButton</c>, <c>ImageButton</c>, <c>IconLabelButton</c>).</summary>
+public sealed class UiClickableControlNode(string id, UiControlNode? parent, string controlType)
+    : UiControlNode(id, controlType, parent), IButton, IImageButton
 {
     /// <inheritdoc/>
     public bool Enabled
@@ -1071,12 +1413,13 @@ public sealed class UiLabelNode(string id, UiControlNode? parent) : UiControlNod
     }
 
     /// <inheritdoc/>
-    public void SetForegroundColorRgba(uint rgba)
+    public new void SetForegroundColorRgba(uint rgba)
     {
         ThrowIfDestroyed();
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
-            NativeBridge.SetNativeUiLabelColor(NativeControlHandle, rgba);
+            _ = NativeBridge.SetNativeUiLabelColor(NativeControlHandle, rgba);
+            _ = NativeBridge.SetNativeUiForegroundColor(NativeControlHandle, rgba);
         }
     }
 
@@ -1168,9 +1511,32 @@ public sealed class UiLabelNode(string id, UiControlNode? parent) : UiControlNod
 public sealed class UiTextBoxNode(string id, UiControlNode? parent) : UiControlNode(id, "TextBox", parent), ITextBox
 {
     private bool _suppressNativeTextChanged;
+    private string _placeholder = string.Empty;
 
     /// <inheritdoc/>
     public int MaxLength { get; set; }
+
+    /// <inheritdoc/>
+    public string Placeholder
+    {
+        get => _placeholder;
+        set
+        {
+            ThrowIfDestroyed();
+            string normalized = value ?? string.Empty;
+            if (string.Equals(_placeholder, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _placeholder = normalized;
+            SetStoredProperty("empty_text", normalized);
+            if (NativeControlHandle != nint.Zero && NativeBridge is not null)
+            {
+                NativeBridge.SetNativeUiTextBoxEmptyText(NativeControlHandle, normalized);
+            }
+        }
+    }
 
     /// <inheritdoc/>
     public event Action<string>? TextChanged;
@@ -1492,6 +1858,7 @@ public sealed class UiService : IUiService
     private readonly IFileOverlayService _files;
     private readonly UiControlRegistry _controlRegistry;
     private readonly Native.INativeBridge? _bridge;
+    private readonly UiShapeService _shapes;
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
     // Windows created with CreateWindowInto under the InGameUI, with that InGameUI: the game frees them with it.
     private readonly Dictionary<UiWindowNode, nint> _inGameUiWindows = [];
@@ -1503,6 +1870,8 @@ public sealed class UiService : IUiService
     private TooltipService? _tooltips;
     private InputService? _input;
     private CameraService? _camera;
+    private IDatTableService? _datTables;
+    private UiPointerRouter? _pointerRouter;
     private long _nextDynamicControlId;
 
     internal event Action<string>? WindowTreeInvalidated;
@@ -1514,14 +1883,38 @@ public sealed class UiService : IUiService
         _files = files;
         _controlRegistry = controlRegistry;
         _bridge = bridge;
+        _shapes = new UiShapeService(this, files);
     }
 
-    internal void AttachPhase4Services(TooltipService? tooltips, InputService? input, CameraService? camera = null)
+    /// <inheritdoc/>
+    public IUiShapeService Shapes => _shapes;
+
+    internal void AttachPhase4Services(TooltipService? tooltips, InputService? input, CameraService? camera = null, IDatTableService? datTables = null)
     {
         _tooltips = tooltips;
         _input = input;
         _camera = camera;
+        if (datTables is not null)
+        {
+            _datTables = datTables;
+        }
+
+        _pointerRouter?.Dispose();
+        _pointerRouter = input is not null ? new UiPointerRouter(input, camera, _bridge) : null;
     }
+
+    internal void ShutdownRuntime()
+    {
+        _pointerRouter?.Dispose();
+        _pointerRouter = null;
+        _shapes.ClearCache();
+    }
+
+    internal UiPointerRouter? PointerRouter => _pointerRouter;
+
+    internal TooltipService? TooltipProvider => _tooltips;
+
+    internal IDatTableService? DatTables => _datTables;
 
     /// <inheritdoc/>
     public IReadOnlyCollection<IUiWindow> OpenWindows
@@ -1855,6 +2248,125 @@ public sealed class UiService : IUiService
     }
 
     /// <inheritdoc/>
+    public IUiControl CreateControl(IUiControl parent, string controlTypeName, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        ArgumentException.ThrowIfNullOrWhiteSpace(controlTypeName);
+        if (parent is not UiControlNode parentNode)
+        {
+            throw new ArgumentException("Parent control must be created by UiService.", nameof(parent));
+        }
+
+        ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
+        string resolvedTypeName = ResolveCanonicalControlTypeName(controlTypeName);
+        string resolvedId = !string.IsNullOrWhiteSpace(id)
+            ? id.Trim()
+            : $"{UiControlNode.GetShortControlTypeName(resolvedTypeName).ToLowerInvariant()}_{Interlocked.Increment(ref _nextDynamicControlId)}";
+
+        UiControlNode node = InstantiateNamedControl(resolvedId, resolvedTypeName, parentNode);
+        node.OwningUiService = this;
+        node.NativeBridge = _bridge;
+
+        if (_bridge is not null && parentNode.NativeControlHandle != nint.Zero)
+        {
+            nint nativeHandle = _bridge.CreateNativeUiControlByName(parentNode.NativeControlHandle, resolvedTypeName, resolvedId);
+            if (nativeHandle != nint.Zero)
+            {
+                node.NativeControlHandle = nativeHandle;
+                WireDynamicControlNativeEvents(node, parentNode);
+            }
+        }
+
+        parentNode.AddChild(node);
+        return node;
+    }
+
+    /// <inheritdoc/>
+    public IImageButton CreateImageButton(IUiControl parent, string? id = null) =>
+        (IImageButton)CreateControl(parent, "ImageButton", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateFlowLayout(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "FlowLayout", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateStackLayout(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "StackLayout", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateCollapsableFrame(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "CollapsableFrame", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateTable(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "Table", id);
+
+    /// <inheritdoc/>
+    public IUiControl CreateScrollBar(IUiControl parent, string? id = null) =>
+        CreateControl(parent, "ScrollBar", id);
+
+    private static string ResolveCanonicalControlTypeName(string controlTypeName)
+    {
+        string requested = controlTypeName.Trim();
+        string shortName = UiControlNode.GetShortControlTypeName(requested);
+        return shortName.ToLowerInvariant() switch
+        {
+            "frame" => "Frame",
+            "label" => "Label",
+            "scalabletextlabel" => "ScalableTextLabel",
+            "button" => "Button",
+            "basicbutton" => "BasicButton",
+            "greenbutton" => "GreenButton",
+            "imagebutton" => "ImageButton",
+            "iconlabelbutton" => "IconLabelButton",
+            "textbox" => "TextBox",
+            "checkbox" => "CheckBox",
+            "picture" => "Picture",
+            "creditspicture" => "CreditsPicture",
+            "stacklayout" => "StackLayout",
+            "flowlayout" => "FlowLayout",
+            "scrollableframe" => "ScrollableFrame",
+            "collapsableframe" => "CollapsableFrame",
+            "tabcontainer" => "TabContainer",
+            "table" => "Table",
+            "scrollbar" => "ScrollBar",
+            "progressbar" => "ProgressBar",
+            "combobox" => "ComboBox",
+            "controllistbox" or "listbox" => "ControlListBox",
+            "contextmenu" => "ContextMenu",
+            "popup" => "Popup",
+            "videodisplay" => "VideoDisplay",
+            "itempopup" => "ItemPopup",
+            "tooltipbubble" => "TooltipBubble",
+            "worlditemlabel" => "WorldItemLabel",
+            _ => requested,
+        };
+    }
+
+    private static UiControlNode InstantiateNamedControl(string resolvedId, string controlTypeName, UiControlNode parentNode)
+    {
+        if (UiControlNode.IsClickableButtonControl(controlTypeName))
+        {
+            return string.Equals(UiControlNode.GetShortControlTypeName(controlTypeName), "Button", StringComparison.OrdinalIgnoreCase)
+                ? new UiButtonNode(resolvedId, parentNode, "Button")
+                : new UiClickableControlNode(resolvedId, parentNode, controlTypeName);
+        }
+
+        return controlTypeName.ToLowerInvariant() switch
+        {
+            "label" => new UiLabelNode(resolvedId, parentNode),
+            "textbox" => new UiTextBoxNode(resolvedId, parentNode),
+            "checkbox" => new UiCheckBoxNode(resolvedId, parentNode),
+            "picture" => new UiPictureNode(resolvedId, parentNode),
+            "scrollableframe" => new UiScrollableFrameNode(resolvedId, parentNode),
+            "tabcontainer" => new UiTabContainerNode(resolvedId, parentNode),
+            "combobox" => new UiComboBoxNode(resolvedId, parentNode),
+            "controllistbox" or "listbox" => new UiListBoxNode(resolvedId, parentNode),
+            _ => new UiControlNode(resolvedId, controlTypeName, parentNode),
+        };
+    }
+
+    /// <inheritdoc/>
     public IUiControl CreateFrame(IUiControl parent, string? id = null) =>
         CreateControl(parent, UiControlKind.Frame, id);
 
@@ -1909,6 +2421,261 @@ public sealed class UiService : IUiService
     /// <inheritdoc/>
     public IListBox CreateListBox(IUiControl parent, string? id = null) =>
         (IListBox)CreateControl(parent, UiControlKind.ListBox, id);
+
+    internal UiWidgetRootNode CreateWidgetRoot(IUiControl parent, string idPrefix, string? id)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        if (parent is not UiControlNode parentNode)
+        {
+            throw new ArgumentException("Parent control must be created by UiService.", nameof(parent));
+        }
+
+        ObjectDisposedException.ThrowIf(parentNode.IsDestroyed, parentNode);
+        string resolvedId = !string.IsNullOrWhiteSpace(id)
+            ? id.Trim()
+            : $"{idPrefix}_{Interlocked.Increment(ref _nextDynamicControlId)}";
+        var root = new UiWidgetRootNode(resolvedId, parentNode)
+        {
+            OwningUiService = this,
+            NativeBridge = _bridge,
+        };
+
+        if (_bridge is not null && parentNode.NativeControlHandle != nint.Zero)
+        {
+            nint nativeHandle = _bridge.CreateNativeUiControl(parentNode.NativeControlHandle, UiControlKind.Frame, resolvedId);
+            if (nativeHandle != nint.Zero)
+            {
+                root.NativeControlHandle = nativeHandle;
+            }
+        }
+
+        parentNode.AddChild(root);
+        return root;
+    }
+
+    /// <inheritdoc/>
+    public IUiPanelWidget CreatePanel(IUiControl parent, UiPanelOptions options, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "panel", id);
+        try
+        {
+            return new UiPanelWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed)
+            {
+                root.Destroy();
+            }
+
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiProgressBarWidget CreateProgressBar(IUiControl parent, UiProgressBarOptions options, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "progress_bar", id);
+        try
+        {
+            return new UiProgressBarWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed)
+            {
+                root.Destroy();
+            }
+
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiSliderWidget CreateSlider(IUiControl parent, UiSliderOptions options, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "slider", id);
+        try
+        {
+            return new UiSliderWidget(this, root, options, _input, _camera);
+        }
+        catch
+        {
+            if (!root.IsDestroyed)
+            {
+                root.Destroy();
+            }
+
+            throw;
+        }
+    }
+
+    internal UiControlInteractions CreateInteractions(
+        IUiControl control,
+        bool consumePointerEvents,
+        int priority = 0,
+        bool dragEnabled = false,
+        float dragThreshold = 2f)
+    {
+        if (control is not UiControlNode node)
+        {
+            throw new ArgumentException("Control must be created by UiService.", nameof(control));
+        }
+
+        ObjectDisposedException.ThrowIf(node.IsDestroyed, node);
+        return _pointerRouter is not null
+            ? _pointerRouter.Register(control, consumePointerEvents, priority, dragEnabled, dragThreshold)
+            : new UiControlInteractions(null, control, consumePointerEvents, priority, dragEnabled, dragThreshold);
+    }
+
+    internal IDisposable ObservePointerDown(Action<IUiControl?> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return _pointerRouter is not null ? _pointerRouter.ObserveDown(callback) : EmptyDisposable.Instance;
+    }
+
+    private sealed class EmptyDisposable : IDisposable
+    {
+        internal static readonly EmptyDisposable Instance = new();
+        public void Dispose() { }
+    }
+
+    /// <inheritdoc/>
+    public bool TryResolveItemArt(string itemIdOrName, out UiItemArt? art) =>
+        UiItemArtResolver.TryResolve(_datTables, itemIdOrName, out art);
+
+    /// <inheritdoc/>
+    public IUiItemPreview CreateItemPreview(IUiControl parent, string itemIdOrName, UiItemPreviewOptions? options = null, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        options ??= new UiItemPreviewOptions();
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "item_preview", id);
+        try
+        {
+            var widget = new UiItemPreviewWidget(this, root, options);
+            if (!string.IsNullOrWhiteSpace(itemIdOrName))
+            {
+                widget.TrySetItem(itemIdOrName);
+            }
+
+            return widget;
+        }
+        catch
+        {
+            if (!root.IsDestroyed) root.Destroy();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiControlInteractions AttachInteractions(IUiControl control, bool consumePointerEvents = true)
+    {
+        ArgumentNullException.ThrowIfNull(control);
+        return CreateInteractions(control, consumePointerEvents);
+    }
+
+    /// <inheritdoc/>
+    public IUiWindowDragHandle EnableWindowDrag(IUiControl target, IUiControl dragHandle, UiDragMoveOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(dragHandle);
+        if (dragHandle is not UiControlNode handleNode)
+        {
+            throw new ArgumentException("Drag handle must be created by UiService.", nameof(dragHandle));
+        }
+
+        ObjectDisposedException.ThrowIf(handleNode.IsDestroyed, handleNode);
+        options ??= new UiDragMoveOptions();
+        return new UiWindowDragHandle(_pointerRouter, target, dragHandle, options, _camera);
+    }
+
+    /// <inheritdoc/>
+    public IUiWindowChrome CreateWindowChrome(IUiControl window, UiWindowChromeOptions? options = null, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        options ??= new UiWindowChromeOptions();
+        UiWidgetRootNode root = CreateWidgetRoot(window, "window_chrome", id);
+        try
+        {
+            return new UiWindowChromeWidget(this, root, window, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed) root.Destroy();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiRichTextWidget CreateRichText(IUiControl parent, UiRichTextOptions? options = null, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        options ??= new UiRichTextOptions();
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "rich_text", id);
+        try
+        {
+            return new UiRichTextWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed) root.Destroy();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiTabStrip CreateTabStrip(IUiControl parent, UiTabStripOptions? options = null, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        options ??= new UiTabStripOptions();
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "tab_strip", id);
+        try
+        {
+            return new UiTabStripWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed) root.Destroy();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiSelect CreateSelect(IUiControl parent, UiSelectOptions? options = null, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        options ??= new UiSelectOptions();
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "select", id);
+        try
+        {
+            return new UiSelectWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed) root.Destroy();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiStyledCheckBox CreateStyledCheckBox(IUiControl parent, UiStyledCheckBoxOptions? options = null, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        options ??= new UiStyledCheckBoxOptions();
+        UiWidgetRootNode root = CreateWidgetRoot(parent, "checkbox", id);
+        try
+        {
+            return new UiStyledCheckBoxWidget(this, root, options);
+        }
+        catch
+        {
+            if (!root.IsDestroyed) root.Destroy();
+            throw;
+        }
+    }
 
     /// <inheritdoc/>
     public IUiItemGrid CreateItemGrid(IUiControl parent, UiItemGridOptions options, string? id = null)
@@ -2049,9 +2816,9 @@ public sealed class UiService : IUiService
             return;
         }
 
-        if (node is UiButtonNode btn)
+        if (node is IClickableControl clickable)
         {
-            IDisposable sub = _bridge.SubscribeNativeUiClick(node.NativeControlHandle, btn.Click);
+            IDisposable sub = _bridge.SubscribeNativeUiClick(node.NativeControlHandle, clickable.Click);
             node.TrackNodeNativeSubscription(sub);
         }
         else if (node is UiTextBoxNode tb)
@@ -2105,6 +2872,214 @@ public sealed class UiService : IUiService
         }
 
         _controlRegistry.TickNativeInstances(deltaSeconds);
+    }
+
+    /// <summary>
+    /// Renders all live custom <c>.ui</c> controls implementing <see cref="ICustomUiDrawable"/> into the active
+    /// overlay screen draw list (foreground, click-through). Called by the host overlay renderer each frame; no-ops
+    /// when the overlay is unavailable, no drawable is visible, or the control/window has an empty rect.
+    /// </summary>
+    /// <param name="ui">Overlay draw writer for the current frame.</param>
+    public void RenderCustomDrawables(IOverlayDraw ui)
+    {
+        if (ui is null)
+        {
+            return;
+        }
+
+        OverlayState overlayState = ui.State;
+        if (!overlayState.IsInitialized || overlayState.DisplayWidth == 0 || overlayState.DisplayHeight == 0)
+        {
+            return;
+        }
+
+        CustomUiDrawableInstance[] nativeDrawables = _controlRegistry.SnapshotNativeDrawables();
+        List<CustomUiDrawableInstance>? managedDrawables = SnapshotManagedDrawables();
+        if (nativeDrawables.Length == 0 && (managedDrawables is null || managedDrawables.Count == 0))
+        {
+            return;
+        }
+
+        var candidates = new List<(ICustomUiDrawable Drawable, UiRect Rect)>(nativeDrawables.Length + (managedDrawables?.Count ?? 0));
+        HashSet<nint>? nativeHandles = nativeDrawables.Length > 0 ? [] : null;
+        foreach (CustomUiDrawableInstance instance in nativeDrawables)
+        {
+            nint handle = instance.HostNode.NativeControlHandle;
+            if (handle != nint.Zero)
+            {
+                nativeHandles!.Add(handle);
+            }
+
+            if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
+            {
+                candidates.Add((instance.Drawable, rect));
+            }
+        }
+
+        if (managedDrawables is not null)
+        {
+            foreach (CustomUiDrawableInstance instance in managedDrawables)
+            {
+                nint handle = instance.HostNode.NativeControlHandle;
+                if (handle != nint.Zero && nativeHandles is not null && nativeHandles.Contains(handle))
+                {
+                    // Native live instance for the same parser-created control is already queued.
+                    continue;
+                }
+
+                if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
+                {
+                    candidates.Add((instance.Drawable, rect));
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return;
+        }
+
+        CameraState camera = GetOverlayCameraState();
+        var target = new OverlayUiDrawTarget(ui);
+        var drawList = new List<(ICustomUiDrawable Drawable, UiOverlayDrawContext Context)>(candidates.Count);
+        foreach ((ICustomUiDrawable drawable, UiRect rect) in candidates)
+        {
+            var context = new UiOverlayDrawContext(target, camera, overlayState.DisplayWidth, overlayState.DisplayHeight, rect);
+            if (context.IsActive)
+            {
+                drawList.Add((drawable, context));
+            }
+        }
+
+        if (drawList.Count == 0)
+        {
+            return;
+        }
+
+        ui.BeginScreenDraw(OverlayDrawLayer.Foreground);
+        try
+        {
+            foreach ((ICustomUiDrawable drawable, UiOverlayDrawContext context) in drawList)
+            {
+                try
+                {
+                    drawable.OnDraw(context);
+                }
+                catch
+                {
+                    // Isolate a faulting custom control so other controls still draw this frame.
+                }
+            }
+        }
+        finally
+        {
+            ui.EndScreenDraw();
+        }
+    }
+
+    private List<CustomUiDrawableInstance>? SnapshotManagedDrawables()
+    {
+        UiWindowNode[]? windows = null;
+        UiWindowNode[]? unnamedWindows = null;
+        lock (_gate)
+        {
+            if (_windows.Count > 0)
+            {
+                windows = [.. _windows.Values];
+            }
+
+            if (_unnamedEmbeddedWindows.Count > 0)
+            {
+                unnamedWindows = [.. _unnamedEmbeddedWindows];
+            }
+        }
+
+        if (windows is null && unnamedWindows is null)
+        {
+            return null;
+        }
+
+        List<CustomUiDrawableInstance>? drawables = null;
+        if (windows is not null)
+        {
+            foreach (UiWindowNode win in windows)
+            {
+                if (win.IsOpen && !win.IsDestroyed)
+                {
+                    CollectManagedDrawables(win, ref drawables, depth: 0);
+                }
+            }
+        }
+
+        if (unnamedWindows is not null)
+        {
+            foreach (UiWindowNode win in unnamedWindows)
+            {
+                if (win.IsOpen && !win.IsDestroyed)
+                {
+                    CollectManagedDrawables(win, ref drawables, depth: 0);
+                }
+            }
+        }
+
+        return drawables;
+    }
+
+    private static void CollectManagedDrawables(UiControlNode node, ref List<CustomUiDrawableInstance>? drawables, int depth)
+    {
+        if (depth > 256 || node.IsDestroyed)
+        {
+            return;
+        }
+
+        if (node.CustomBehavior is ICustomUiDrawable drawable)
+        {
+            (drawables ??= []).Add(new CustomUiDrawableInstance(drawable, node));
+        }
+
+        foreach (UiControlNode child in node.MutableChildren)
+        {
+            CollectManagedDrawables(child, ref drawables, depth + 1);
+        }
+    }
+
+    private static bool TryGetCustomDrawableRect(UiControlNode node, out UiRect rect)
+    {
+        rect = default;
+        try
+        {
+            if (node.IsDestroyed || !node.IsEffectivelyVisible())
+            {
+                return false;
+            }
+
+            UiRect current = node.Rect;
+            if (!float.IsFinite(current.X) || !float.IsFinite(current.Y) ||
+                !float.IsFinite(current.Width) || !float.IsFinite(current.Height) ||
+                current.Width <= 0f || current.Height <= 0f)
+            {
+                return false;
+            }
+
+            rect = current;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private CameraState GetOverlayCameraState()
+    {
+        try
+        {
+            return _camera?.GetState() ?? _bridge?.GetCameraState() ?? CameraState.Invalid;
+        }
+        catch
+        {
+            return CameraState.Invalid;
+        }
     }
 
     private void ReloadInternal(UiWindowNode window)

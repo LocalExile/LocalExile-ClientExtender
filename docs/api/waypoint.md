@@ -3,7 +3,7 @@
 
 # Waypoint Integration API Reference
 
-> **Assembly:** `LocalExile.Client.Waypoint` · **Public types:** `48`
+> **Assembly:** `LocalExile.Client.Waypoint` · **Public types:** `49`
 >
 > Dual-side `mod.json` manifest models (`DualModManifest`, `NativeClientManifest`), package & `.ui` validation (`DualModPackageValidator`, `UiLayoutLinter`), stored-block `NMB1` bundling (`ModBundlePacker`), SemVer ranges, PE patcher bridge, and installer/extender management (`WaypointModInstaller`, `WaypointExtenderManager`).
 
@@ -16,6 +16,7 @@
 | [`ClientPatcherBridge`](#clientpatcherbridge) | `class` | `LocalExile.Client.Waypoint` | Concrete `IPePatcherBridge` adapter delegating directly to `ClientPatcher` so Waypoint's `WaypointExtenderManager` drives the real PE32+ import-table patcher. |
 | [`OpcodeDirection`](#opcodedirection) | `enum` | `LocalExile.Client.Waypoint` | Direction of a custom mod opcode declared in `mod.json`. |
 | [`CustomOpcodeDeclaration`](#customopcodedeclaration) | `record` | `LocalExile.Client.Waypoint` | Declares a custom opcode used over the mod's typed network channel. |
+| [`UiFontDeclaration`](#uifontdeclaration) | `record` | `LocalExile.Client.Waypoint` | Declares a custom UI font installed through `Metadata/UI/UISettings.xml`: an `<InstalledFont .../>` entry pointing at a payload `.ttf`/`.otf` file plus a named `<Font id="<id>" .../>` entry referenced from `.ui` layouts as `Fonts.<id>`. |
 | [`SpritePatchDeclaration`](#spritepatchdeclaration) | `record` | `LocalExile.Client.Waypoint` | Declares a custom UI sprite entry merged into `.merged-cache/art/uiimages1.txt` (No-BOM UTF-16LE CRLF: `"<Name>" "<Texture>" <X1> <Y1> <X2> <Y2>`). |
 | [`ContentRegistryDeclaration`](#contentregistrydeclaration) | `record` | `LocalExile.Client.Waypoint` | Declares a content registry entry (table row patch) supplied by a dual-side mod. |
 | [`ServerHalfMetadata`](#serverhalfmetadata) | `record` | `LocalExile.Client.Waypoint` | Metadata linking a client mod payload to its companion LocalExile server mod. |
@@ -132,6 +133,37 @@ public sealed record CustomOpcodeDeclaration([property: JsonPropertyName("id")] 
 
 ---
 
+### `UiFontDeclaration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/DualModManifest.cs`
+
+Declares a custom UI font installed through `Metadata/UI/UISettings.xml`: an `<InstalledFont .../>` entry pointing at a payload `.ttf`/`.otf` file plus a named `<Font id="<id>" .../>` entry referenced from `.ui` layouts as `Fonts.<id>`.
+
+```csharp
+public sealed record UiFontDeclaration([property: JsonPropertyName("id")] string Id, [property: JsonPropertyName("typeface")] string Typeface, [property: JsonPropertyName("file")] string File, [property: JsonPropertyName("size")] int Size = 33, [property: JsonPropertyName("style")] string? Style = null, [property: JsonPropertyName("bold")] bool Bold = false, [property: JsonPropertyName("italic")] bool Italic = false, [property: JsonPropertyName("typefaceId")] string? TypefaceId = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `[property: JsonPropertyName("id")] string Id` | — |
+| `[property: JsonPropertyName("typeface")] string Typeface` | — |
+| `[property: JsonPropertyName("file")] string File` | — |
+| `[property: JsonPropertyName("size")] int Size = 33` | — |
+| `[property: JsonPropertyName("style")] string? Style = null` | — |
+| `[property: JsonPropertyName("bold")] bool Bold = false` | — |
+| `[property: JsonPropertyName("italic")] bool Italic = false` | — |
+| `[property: JsonPropertyName("typefaceId")] string? TypefaceId = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string EffectiveTypefaceId { get; }` | Identifier written to `<InstalledFont id="..."/>`; defaults to `Id` when omitted. |
+
+---
+
 ### `SpritePatchDeclaration`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/DualModManifest.cs`
@@ -243,6 +275,7 @@ public sealed record NativeClientManifest
 | `public IReadOnlyList<string> DatPatches { get; init; }` | Relative paths under `PayloadDir` to declarative `.datpatch.json` files merged conflict-free into `Client/Mods/.merged-cache/` by `DatPatchMerger`. |
 | `public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; }` | Native action aliases registered by the client host at mod load. |
 | `public IReadOnlyList<SpritePatchDeclaration> SpritePatches { get; init; }` | Declarative UI sprite sheet definitions merged into `Client/Mods/.merged-cache/art/uiimages1.txt` (strict No-BOM UTF-16LE CRLF) with cross-mod duplicate-name conflict detection. |
+| `public IReadOnlyList<UiFontDeclaration> UiFonts { get; init; }` | Declarative custom UI fonts merged into `Client/Mods/.merged-cache/Metadata/UI/UISettings.xml` (UTF-16LE BOM CRLF), adding both an `<InstalledFont/>` file binding and a named `<Font id="..."/>` referenced from `.ui` as `Fonts.<id>`. |
 | `public IReadOnlyList<string> TextPatches { get; init; }` | Relative paths under `PayloadDir` to structural anchor-based `.textpatch.json` files merged into `Client/Mods/.merged-cache/` by `TextAssetPatcher` (for `.ui`, `.ot`, `.ao`). |
 | `public IReadOnlyList<string> AnimationPatches { get; init; }` | Payload-relative animation patches. Each GLB is relative to its patch file. |
 | `public bool RawAccess { get; init; }` | — |
@@ -912,8 +945,8 @@ public static partial class UiLayoutLinter
 
 | Method | Summary |
 |---|---|
-| `public static IReadOnlyList<ValidationDiagnostic> LintBytes(ReadOnlySpan<byte> rawBytes, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null, bool requireStrictPoeEncoding = true)` | Lints raw `.ui` file bytes, validating PoE 3.29 UTF-16LE BOM (`FF FE`) and CRLF line-ending rules in addition to all syntax, control, `$const`, color, and layout-hazard rules. |
-| `public static IReadOnlyList<ValidationDiagnostic> Lint(string content, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null)` | Lints a `.ui` layout text and returns all findings. |
+| `public static IReadOnlyList<ValidationDiagnostic> LintBytes(ReadOnlySpan<byte> rawBytes, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null, bool requireStrictPoeEncoding = true, IReadOnlySet<string>? knownSprites = null, IEnumerable<string>? knownFontIds = null)` | Lints raw `.ui` file bytes, validating PoE 3.29 UTF-16LE BOM (`FF FE`) and CRLF line-ending rules in addition to all syntax, control, `$const`, color, layout-hazard, image-asset, sprite and font-reference rules. |
+| `public static IReadOnlyList<ValidationDiagnostic> Lint(string content, string? filePath = null, IEnumerable<string>? customControls = null, IReadOnlySet<string>? knownModAssets = null, IReadOnlySet<string>? knownSprites = null, IEnumerable<string>? knownFontIds = null)` | Lints a `.ui` layout text and returns all findings. |
 
 ---
 
@@ -1144,7 +1177,7 @@ public sealed record InstallOptions
 | `public bool AllowConflicts { get; init; }` | When false, cross-mod conflicts abort installation rather than warning. |
 | `public bool AllowRawAccess { get; init; }` | When false (the safe default), mods requesting `rawAccess: true` are blocked until explicitly approved by the player. |
 | `public bool? EnableOnInstall { get; init; }` | Whether to enable the mod in `Mods/Binaries/mod-state.txt` upon install (null uses manifest default). |
-| `public string? StockClientDirectory { get; init; }` | Optional stock PoE 3.29 client or `Data/` directory used by `DatPatchMerger` to build `Client/Mods/.merged-cache/` when installed mods declare `nativeClient.datPatches`. When omitted, `WaypointModInstaller` checks `<localExileRoot>/Client` automatically. |
+| `public string? StockClientDirectory { get; init; }` | Optional stock PoE 3.29 client or `Data/` directory used by `DatPatchMerger`, `SpriteSheetMerger`, `TextAssetPatcher`, and `UiFontSettingsPatcher` to build `Client/Mods/.merged-cache/` when installed mods declare `nativeClient.datPatches`, `spritePatches`, `textPatches`, or `uiFonts`. When omitted, `WaypointModInstaller` checks `<localExileRoot>/Client` automatically. |
 | `public IDat64Source? Dat64Source { get; init; }` | Optional explicit `IDat64Source` supplying stock `.datc64` tables for `DatPatchMerger` (takes precedence over `StockClientDirectory`). |
 | `public bool RebuildMergedCache { get; init; }` | Whether to deterministically build or update `Client/Mods/.merged-cache/` whenever installed mods declare patches (default `true`). If a DAT or animation merge requires unavailable stock assets, the install clears the previous cache and its ledger digest. |
 | `public PackageValidationOptions? ValidationOptions { get; init; }` | Optional package validation limit/strictness overrides (defaults to Waypoint's 64 MB / 512-file safe defaults). |
@@ -1353,7 +1386,7 @@ public sealed class WaypointModInstaller
 | `public InstallAuditReport InstallFromZip(string zipPath, string localExileRoot, InstallOptions? options = null)` | Installs or upgrades a dual-side mod from a `.zip` release archive into the LocalExile checkout. |
 | `public InstallAuditReport Install(string packageDir, string localExileRoot, InstallOptions? options = null)` | Installs or cleanly upgrades a dual-side mod from `packageDir` into `localExileRoot`. |
 | `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, IDat64Source source)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches` using `source` and updates the ledger's recorded digest. |
-| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, string stockClientDirectory)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches`, `spritePatches`, and `textPatches` using stock tables/assets in `stockClientDirectory` and updates the ledger. |
+| `public MergedCacheBuildResult RebuildMergedCache(string localExileRoot, string stockClientDirectory)` | Deterministically rebuilds `Client/Mods/.merged-cache/` from all currently installed mods' declared `datPatches`, `spritePatches`, `textPatches`, and `uiFonts` using stock tables/assets in `stockClientDirectory` and updates the ledger. |
 | `public UninstallResult Uninstall(string modId, string localExileRoot)` | Cleanly uninstalls a dual-side mod from both `Mods/Binaries/<id>/` and `Client/Mods/<id>/`, removes it from `mod-state.txt` and the deployment ledger, updates or cleans `.merged-cache/`, and never touches stock client files. |
 | `public UninstallResult Uninstall(string modId, string localExileRoot, InstallOptions? options)` | Cleanly uninstalls a dual-side mod and rebuilds (or removes) `Client/Mods/.merged-cache/` using optional stock source settings from `options`. |
 | `public static Dictionary<string, bool> ReadModStateChoices(string serverBinariesRoot)` | Reads `Mods/Binaries/mod-state.txt` using Waypoint's exact format. |

@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `194`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `201`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -198,6 +198,13 @@
 | [`TextAssetPatchDocument`](#textassetpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative `.textpatch.json` document describing anchor-based structural patches for a stock PoE text asset. |
 | [`TextAssetPatchResult`](#textassetpatchresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Output of applying one or more `TextAssetPatchDocument` patches to a PoE text asset. |
 | [`TextAssetPatcher`](#textassetpatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance. |
+| [`UiFontSettingsEntry`](#uifontsettingsentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | One declarative UI font contribution merged into `Metadata/UI/UISettings.xml`: an `<InstalledFont id="..." typeface="..." value="..."/>` binding and a named `<Font id="..." typeface="..." size="..."/>` referenced as `Fonts.<id>`. |
+| [`UiFontSettingsMergeResult`](#uifontsettingsmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Deterministic result of merging mod UI font declarations into stock `Metadata/UI/UISettings.xml`. |
+| [`UiFontSettingsPatcher`](#uifontsettingspatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Multi-mod declarative UI font merger for Path of Exile 3.29's `Metadata/UI/UISettings.xml`. Preserves the stock XML document, inserts deterministic `<InstalledFont/>` and `<Font/>` entries inside the root `<Props id="PathOfExile">` element, and always emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings. |
+| [`UiSpritePatchEntry`](#uispritepatchentry) | `record` | `LocalExile.Client.AssetPipeline.UI` | One `nativeClient.spritePatches` entry serialized for a mod's `mod.json`: `"<name>" "<texture>" <x1> <y1> <x2> <y2>`. |
+| [`UiSpriteBuildResult`](#uispritebuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of converting one UI image into a PoE 3.29 `.dds` + `.dds.header` pair and sprite entry. |
+| [`UiBorderBuildResult`](#uiborderbuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of building an eight-sprite 9-slice border atlas for PoE 3.29 UI `border = normal, ...;`. |
+| [`UiSpriteBuilder`](#uispritebuilder) | `class` | `LocalExile.Client.AssetPipeline.UI` | Pure-C# builder for Path of Exile 3.29 UI sprite textures and `nativeClient.spritePatches` entries. Converts PNG/BMP/TGA/DDS input (through `DecodeFile`) into the DX10 `.dds` + `.dds.header` pair PoE streams, and emits JSON/`.ui` border snippets for mod manifests. |
 | [`VfxValidationResult`](#vfxvalidationresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Validation report for a Path of Exile 3.29 VFX asset (`.pet`, `.epk`, or `.trl`). |
 | [`PetEmitterBlock`](#petemitterblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file. |
 | [`PetDocument`](#petdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.pet` particle system definition: an optional `version N` line (`Version`, 0 when the file has none), the emitter count line, the emitter blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept in `GpuJson`. |
@@ -5083,6 +5090,191 @@ public static class TextAssetPatcher
 | `public static string ApplyText(string virtualPath, string stockText, IReadOnlyList<TextPatchOperation> operations)` | Applies operations directly to decoded text (normalized to CRLF on output). |
 | `public static (byte[] Bytes, bool HasBom) EncodeForPoEPath(string virtualPath, string text)` | Encodes text strictly according to Path of Exile 3.29's 12 BOM+CRLF vs 3+1 No-BOM+CRLF rules. |
 | `public static string ValidateAndNormalizeSafeVirtualPath(string virtualPath)` | Validates and normalizes a relative PoE virtual path, rejecting rooted paths, drive specifiers, control characters, and `..`/`.` traversal segments. |
+
+---
+
+### `UiFontSettingsEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/UiFontSettingsPatcher.cs`
+
+One declarative UI font contribution merged into `Metadata/UI/UISettings.xml`: an `<InstalledFont id="..." typeface="..." value="..."/>` binding and a named `<Font id="..." typeface="..." size="..."/>` referenced as `Fonts.<id>`.
+
+```csharp
+public sealed record UiFontSettingsEntry(string ModId, string Id, string Typeface, string File, int Size = 33, string? Style = null, bool Bold = false, bool Italic = false, string? TypefaceId = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ModId` | — |
+| `string Id` | — |
+| `string Typeface` | — |
+| `string File` | — |
+| `int Size = 33` | — |
+| `string? Style = null` | — |
+| `bool Bold = false` | — |
+| `bool Italic = false` | — |
+| `string? TypefaceId = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string EffectiveTypefaceId { get; }` | Identifier written to `<InstalledFont id="..."/>`; defaults to `Id` when omitted. |
+
+---
+
+### `UiFontSettingsMergeResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/UiFontSettingsPatcher.cs`
+
+Deterministic result of merging mod UI font declarations into stock `Metadata/UI/UISettings.xml`.
+
+```csharp
+public sealed record UiFontSettingsMergeResult(byte[] EncodedBytes, IReadOnlyList<UiFontSettingsEntry> Entries, string Sha256)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte[] EncodedBytes` | — |
+| `IReadOnlyList<UiFontSettingsEntry> Entries` | — |
+| `string Sha256` | — |
+
+---
+
+### `UiFontSettingsPatcher`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/UiFontSettingsPatcher.cs`
+
+Multi-mod declarative UI font merger for Path of Exile 3.29's `Metadata/UI/UISettings.xml`. Preserves the stock XML document, inserts deterministic `<InstalledFont/>` and `<Font/>` entries inside the root `<Props id="PathOfExile">` element, and always emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings.
+
+```csharp
+public static class UiFontSettingsPatcher
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string UiSettingsVirtualPath = "Metadata/UI/UISettings.xml"` | Canonical virtual path of PoE 3.29's UI settings and font declaration file. |
+| `public const int MinFontSize = 1` | Minimum allowed UI font point size. |
+| `public const int MaxFontSize = 512` | Maximum allowed UI font point size. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static UiFontSettingsMergeResult Merge(ReadOnlySpan<byte> stockUiSettingsBytes, IReadOnlyList<UiFontSettingsEntry> entries, string? outputMergedCacheDir = null)` | Merges one or more mods' UI font declarations into stock `UISettings.xml` bytes, validating XML safety, sorting entries deterministically by mod id then font id, rejecting duplicate font ids, and optionally writing `<outputMergedCacheDir>/Metadata/UI/UISettings.xml`. |
+
+---
+
+## Namespace `LocalExile.Client.AssetPipeline.UI`
+
+### `UiSpritePatchEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiSpriteBuilder.cs`
+
+One `nativeClient.spritePatches` entry serialized for a mod's `mod.json`: `"<name>" "<texture>" <x1> <y1> <x2> <y2>`.
+
+```csharp
+public sealed record UiSpritePatchEntry([property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("texture")] string Texture, [property: JsonPropertyName("x1")] int X1, [property: JsonPropertyName("y1")] int Y1, [property: JsonPropertyName("x2")] int X2, [property: JsonPropertyName("y2")] int Y2)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `[property: JsonPropertyName("name")] string Name` | Sprite name referenced by `.ui` properties such as `background`, `source`, or `normal_image`. |
+| `[property: JsonPropertyName("texture")] string Texture` | Virtual path of the `.dds` texture shipped in the mod payload. |
+| `[property: JsonPropertyName("x1")] int X1` | Left pixel coordinate in `Texture`. |
+| `[property: JsonPropertyName("y1")] int Y1` | Top pixel coordinate in `Texture`. |
+| `[property: JsonPropertyName("x2")] int X2` | Right pixel coordinate (exclusive) in `Texture`. |
+| `[property: JsonPropertyName("y2")] int Y2` | Bottom pixel coordinate (exclusive) in `Texture`. |
+
+---
+
+### `UiSpriteBuildResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiSpriteBuilder.cs`
+
+Result of converting one UI image into a PoE 3.29 `.dds` + `.dds.header` pair and sprite entry.
+
+```csharp
+public sealed record UiSpriteBuildResult(UiSpritePatchEntry Patch, DdsOutput Dds, string VirtualTexturePath)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `UiSpritePatchEntry Patch` | Sprite-sheet entry covering the full image. |
+| `DdsOutput Dds` | Encoded DDS pair (already validated with `Validate`). |
+| `string VirtualTexturePath` | Normalized virtual texture path used in `Patch`. |
+
+---
+
+### `UiBorderBuildResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiSpriteBuilder.cs`
+
+Result of building an eight-sprite 9-slice border atlas for PoE 3.29 UI `border = normal, ...;`.
+
+```csharp
+public sealed record UiBorderBuildResult(DdsOutput Dds, string VirtualTexturePath, IReadOnlyList<UiSpritePatchEntry> Patches, string BorderSnippet)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `DdsOutput Dds` | Encoded DDS pair for the 3x3 atlas. |
+| `string VirtualTexturePath` | Normalized virtual texture path used by all eight sprite entries. |
+| `IReadOnlyList<UiSpritePatchEntry> Patches` | Eight sprite entries in border order (TopLeft, Top, TopRight, Left, Right, BottomLeft, Bottom, BottomRight). |
+| `string BorderSnippet` | Ready-to-paste multipart `border = normal, ...;` `.ui` property fragment. |
+
+---
+
+### `UiSpriteBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiSpriteBuilder.cs`
+
+Pure-C# builder for Path of Exile 3.29 UI sprite textures and `nativeClient.spritePatches` entries. Converts PNG/BMP/TGA/DDS input (through `DecodeFile`) into the DX10 `.dds` + `.dds.header` pair PoE streams, and emits JSON/`.ui` border snippets for mod manifests.
+
+> UI textures require alpha. The default format is `Rgba8` (lossless DXGI 28 / PoE header format 21) for crisp small UI art; pass `Bc3` (DXT5, DXGI 77) or `Bc7` (DXGI 98) for compact or higher-quality compressed atlases. BC1/BC4/BC5 are rejected because they cannot preserve UI alpha cleanly.
+
+```csharp
+public static class UiSpriteBuilder
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const PoeDdsFormat DefaultFormat = PoeDdsFormat.Rgba8` | Default UI sprite pixel format (lossless RGBA8 with alpha). |
+| `public static readonly IReadOnlyList<string> BorderSlotNames` | Nine-slice border slot suffixes in PoE `border` property order. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool IsSupportedUiFormat(PoeDdsFormat format)` | Returns `true` for pixel formats that preserve UI alpha (RGBA8, BC3, BC7 and sRGB variants). |
+| `public static void ValidateUiFormat(PoeDdsFormat format)` | Throws `ArgumentException` unless `format` is a supported UI alpha format. |
+| `public static string NormalizeVirtualPath(string path)` | Normalizes a virtual texture path to forward slashes and rejects traversal or rooted paths. |
+| `public static string NormalizeSpriteName(string spriteName)` | Validates and normalizes a sprite name declared in `nativeClient.spritePatches`. |
+| `public static UiSpritePatchEntry CreatePatchEntry(string spriteName, string virtualTexturePath, int x1, int y1, int x2, int y2)` | Creates a validated `UiSpritePatchEntry` for a rectangle inside a virtual texture. |
+| `public static UiSpriteBuildResult BuildSprite(RgbaImage image, string virtualTexturePath, string spriteName, PoeDdsFormat format = DefaultFormat)` | Converts an in-memory `RgbaImage` to a PoE 3.29 `.dds` + `.dds.header` pair and a `nativeClient.spritePatches` entry covering the whole image. |
+| `public static UiSpriteBuildResult BuildSpriteFile(string inputPath, string virtualTexturePath, string spriteName, PoeDdsFormat format = DefaultFormat)` | Decodes a PNG/BMP/TGA/DDS image file natively in pure C# (with the existing ImageMagick fallback for other formats) and builds its PoE 3.29 UI `.dds` + `.dds.header` pair and sprite entry. |
+| `public static IReadOnlyList<UiSpritePatchEntry> CreateBorderPatchesFromAtlas(string spriteNamePrefix, string virtualTexturePath, int atlasWidth, int atlasHeight)` | Creates eight 3x3-atlas sprite entries for a 9-slice border without decoding an image. The center cell is intentionally omitted because `border` takes only the eight edge/corner sprites. |
+| `public static UiBorderBuildResult BuildBorderFromGridImage(RgbaImage gridImage, string virtualTexturePath, string spriteNamePrefix, PoeDdsFormat format = DefaultFormat)` | Builds a 9-slice border atlas from a 3x3 grid image (center cell unused by the border). |
+| `public static UiBorderBuildResult BuildBorderFromGridFile(string inputPath, string virtualTexturePath, string spriteNamePrefix, PoeDdsFormat format = DefaultFormat)` | Decodes a 3x3 grid image file and builds the 9-slice border atlas and sprite entries. |
+| `public static UiBorderBuildResult BuildBorderFromImages(IReadOnlyList<RgbaImage> images, string virtualTexturePath, string spriteNamePrefix, PoeDdsFormat format = DefaultFormat)` | Composes eight separate UI images (in border order: TopLeft, Top, TopRight, Left, Right, BottomLeft, Bottom, BottomRight) into one transparent 3x3 atlas and builds the 9-slice result. |
+| `public static UiBorderBuildResult BuildBorderFromFiles(IReadOnlyList<string> inputPaths, string virtualTexturePath, string spriteNamePrefix, PoeDdsFormat format = DefaultFormat)` | Decodes eight separate border slot image files into one atlas and 9-slice result. |
+| `public static string FormatBorderSnippet(IEnumerable<UiSpritePatchEntry> borderPatches)` | Formats the eight border sprite names into a ready-to-paste multiline `border = normal, "TL", "T", "TR", "L", "R", "BL", "B", "BR";` `.ui` property snippet. |
+| `public static string SerializePatchEntry(UiSpritePatchEntry entry)` | Serializes one `nativeClient.spritePatches` entry as indented JSON. |
+| `public static string SerializePatches(IEnumerable<UiSpritePatchEntry> entries)` | Serializes multiple `nativeClient.spritePatches` entries as an indented JSON array. |
 
 ---
 

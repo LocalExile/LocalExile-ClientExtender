@@ -2641,8 +2641,10 @@ internal sealed class ScopedGameServices : IGameServices
     private sealed class TrackedUiService(UiService inner, string modId, Action<IDisposable> track) : IUiService, IDisposable
     {
         private bool _disposed;
+        private readonly TrackedUiShapeService _shapes = new(inner.Shapes, track);
 
         public IReadOnlyCollection<IUiWindow> OpenWindows => inner.OpenWindows;
+        public IUiShapeService Shapes => _shapes;
         public bool IsCompactSocketsEnabled => inner.IsCompactSocketsEnabled;
         public void SetCompactSocketsEnabled(bool enabled)
         {
@@ -2676,6 +2678,55 @@ internal sealed class ScopedGameServices : IGameServices
         public IUiControl CreateControl(IUiControl parent, UiControlKind kind, string? id = null)
         {
             IUiControl ctrl = inner.CreateControl(parent, kind, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateControl(IUiControl parent, string controlTypeName, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateControl(parent, controlTypeName, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IImageButton CreateImageButton(IUiControl parent, string? id = null)
+        {
+            IImageButton ctrl = inner.CreateImageButton(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateFlowLayout(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateFlowLayout(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateStackLayout(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateStackLayout(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateCollapsableFrame(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateCollapsableFrame(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateTable(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateTable(parent, id);
+            track(new ActionDisposable(ctrl.Destroy));
+            return ctrl;
+        }
+
+        public IUiControl CreateScrollBar(IUiControl parent, string? id = null)
+        {
+            IUiControl ctrl = inner.CreateScrollBar(parent, id);
             track(new ActionDisposable(ctrl.Destroy));
             return ctrl;
         }
@@ -2736,11 +2787,106 @@ internal sealed class ScopedGameServices : IGameServices
             return ctrl;
         }
 
+        public IUiPanelWidget CreatePanel(IUiControl parent, UiPanelOptions options, string? id = null)
+        {
+            IUiPanelWidget widget = inner.CreatePanel(parent, options, id);
+            track(widget);
+            return widget;
+        }
+
+        public IUiProgressBarWidget CreateProgressBar(IUiControl parent, UiProgressBarOptions options, string? id = null)
+        {
+            IUiProgressBarWidget widget = inner.CreateProgressBar(parent, options, id);
+            track(widget);
+            return widget;
+        }
+
+        public IUiSliderWidget CreateSlider(IUiControl parent, UiSliderOptions options, string? id = null)
+        {
+            IUiSliderWidget widget = inner.CreateSlider(parent, options, id);
+            track(widget);
+            return widget;
+        }
+
         public IUiItemGrid CreateItemGrid(IUiControl parent, UiItemGridOptions options, string? id = null)
         {
             IUiItemGrid grid = inner.CreateItemGrid(parent, options, id);
             track(grid);
             return grid;
+        }
+
+        public bool TryResolveItemArt(string itemIdOrName, out UiItemArt? art) =>
+            inner.TryResolveItemArt(itemIdOrName, out art);
+
+        public IUiItemPreview CreateItemPreview(IUiControl parent, string itemIdOrName, UiItemPreviewOptions? options = null, string? id = null)
+        {
+            IUiItemPreview preview = inner.CreateItemPreview(parent, itemIdOrName, options, id);
+            track(preview);
+            return preview;
+        }
+
+        public IUiControlInteractions AttachInteractions(IUiControl control, bool consumePointerEvents = true)
+        {
+            IUiControlInteractions interactions = inner.AttachInteractions(control, consumePointerEvents);
+            track(interactions);
+            return interactions;
+        }
+
+        public IUiWindowDragHandle EnableWindowDrag(IUiControl target, IUiControl dragHandle, UiDragMoveOptions? options = null)
+        {
+            IUiWindowDragHandle drag = inner.EnableWindowDrag(target, dragHandle, options);
+            track(drag);
+            return drag;
+        }
+
+        public IUiWindowChrome CreateWindowChrome(IUiControl window, UiWindowChromeOptions? options = null, string? id = null)
+        {
+            IUiWindowChrome chrome = inner.CreateWindowChrome(window, options, id);
+            track(chrome);
+            return chrome;
+        }
+
+        public IUiRichTextWidget CreateRichText(IUiControl parent, UiRichTextOptions? options = null, string? id = null)
+        {
+            IUiRichTextWidget rich = inner.CreateRichText(parent, options, id);
+            track(rich);
+            return rich;
+        }
+
+        public IUiTabStrip CreateTabStrip(IUiControl parent, UiTabStripOptions? options = null, string? id = null)
+        {
+            IUiTabStrip tabs = inner.CreateTabStrip(parent, options, id);
+            track(tabs);
+            return tabs;
+        }
+
+        public IUiSelect CreateSelect(IUiControl parent, UiSelectOptions? options = null, string? id = null)
+        {
+            IUiSelect select = inner.CreateSelect(parent, options, id);
+            track(select);
+            return select;
+        }
+
+        public IUiStyledCheckBox CreateStyledCheckBox(IUiControl parent, UiStyledCheckBoxOptions? options = null, string? id = null)
+        {
+            IUiStyledCheckBox check = inner.CreateStyledCheckBox(parent, options, id);
+            track(check);
+            return check;
+        }
+
+        private sealed class TrackedUiShapeService(IUiShapeService innerShapes, Action<IDisposable> track) : IUiShapeService
+        {
+            public string GetOrCreateTexture(UiShape shape) => innerShapes.GetOrCreateTexture(shape);
+
+            public IPicture CreatePicture(IUiControl parent, UiShape shape, string? id = null)
+            {
+                IPicture picture = innerShapes.CreatePicture(parent, shape, id);
+                track(new ActionDisposable(picture.Destroy));
+                return picture;
+            }
+
+            public void ApplyShape(IPicture picture, UiShape shape, bool resize = true) =>
+                innerShapes.ApplyShape(picture, shape, resize);
         }
     }
 
@@ -3534,6 +3680,26 @@ internal sealed class ScopedGameServices : IGameServices
             loader.ExecuteFaultIsolated(modId, inner.OnDestroy);
     }
 
+    private sealed class FaultIsolatedCustomUiDrawableProxy(ICustomUiDrawable inner, ClientModLoader loader, string modId) : ICustomUiDrawable
+    {
+        public string ControlTypeName => inner.ControlTypeName;
+
+        public void OnInitialize(IUiControl hostControl) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnInitialize(hostControl));
+
+        public void OnPropertyChanged(string propertyName, string value) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnPropertyChanged(propertyName, value));
+
+        public void OnFrame(float deltaSeconds) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnFrame(deltaSeconds));
+
+        public void OnDraw(IUiDrawContext context) =>
+            loader.ExecuteFaultIsolated(modId, () => inner.OnDraw(context));
+
+        public void OnDestroy() =>
+            loader.ExecuteFaultIsolated(modId, inner.OnDestroy);
+    }
+
     private sealed class TrackedGealBuiltinRegistry(IGealBuiltinRegistry inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IGealBuiltinRegistry
     {
         public IReadOnlyCollection<string> RegisteredNames => inner.RegisteredNames;
@@ -3574,7 +3740,13 @@ internal sealed class ScopedGameServices : IGameServices
         public IDisposable Register(string controlTypeName, Func<ICustomUiControl> factory)
         {
             ArgumentNullException.ThrowIfNull(factory);
-            IDisposable d = inner.Register(controlTypeName, () => new FaultIsolatedCustomUiControlProxy(factory(), loader, modId));
+            IDisposable d = inner.Register(controlTypeName, () =>
+            {
+                ICustomUiControl instance = factory();
+                return instance is ICustomUiDrawable drawable
+                    ? new FaultIsolatedCustomUiDrawableProxy(drawable, loader, modId)
+                    : new FaultIsolatedCustomUiControlProxy(instance, loader, modId);
+            });
             track(d);
             return d;
         }
