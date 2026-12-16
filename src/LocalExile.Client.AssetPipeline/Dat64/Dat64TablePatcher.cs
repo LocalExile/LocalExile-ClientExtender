@@ -9,8 +9,11 @@ namespace LocalExile.Client.AssetPipeline.Dat64;
 /// </summary>
 public sealed class Dat64TablePatcher
 {
+    private static readonly UTF32Encoding Utf32LittleEndian = new(bigEndian: false, byteOrderMark: false);
+
     private readonly int _originalRowCount;
     private readonly int _rowStride;
+    private readonly bool _utf32Strings;
     private readonly List<byte> _fixedRows;
     private readonly List<byte> _variableSection;
     private int _rowCount;
@@ -31,6 +34,7 @@ public sealed class Dat64TablePatcher
         _originalRowCount = source.RowCount;
         _rowCount = source.RowCount;
         _rowStride = source.RowStride;
+        _utf32Strings = source.IsUtf32Strings;
 
         _fixedRows = new List<byte>(source.FixedRows.Length + (_rowStride * 4));
         _fixedRows.AddRange(source.FixedRows.Span);
@@ -170,6 +174,21 @@ public sealed class Dat64TablePatcher
         ReadOnlySpan<byte> varSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_variableSection);
         int start = (int)varOffset;
         int end = start;
+        if (_utf32Strings)
+        {
+            while (end + 4 <= varSpan.Length)
+            {
+                if (BinaryPrimitives.ReadUInt32LittleEndian(varSpan.Slice(end, 4)) == 0)
+                {
+                    break;
+                }
+
+                end += 4;
+            }
+
+            return Utf32LittleEndian.GetString(varSpan.Slice(start, end - start));
+        }
+
         while (end + 2 <= varSpan.Length)
         {
             if (BinaryPrimitives.ReadUInt16LittleEndian(varSpan.Slice(end, 2)) == 0)
@@ -626,8 +645,8 @@ public sealed class Dat64TablePatcher
     {
         ArgumentNullException.ThrowIfNull(value);
 
-        // Align string offsets to 2 bytes for clean UTF-16LE reads.
-        if ((_variableSection.Count & 1) != 0)
+        int alignment = _utf32Strings ? 4 : 2;
+        while ((_variableSection.Count & (alignment - 1)) != 0)
         {
             _variableSection.Add(0);
         }
@@ -635,10 +654,10 @@ public sealed class Dat64TablePatcher
         ulong offset = (ulong)_variableSection.Count;
         if (value.Length > 0)
         {
-            _variableSection.AddRange(Encoding.Unicode.GetBytes(value));
+            _variableSection.AddRange((_utf32Strings ? (Encoding)Utf32LittleEndian : Encoding.Unicode).GetBytes(value));
         }
 
-        // PoE .datc64 strings are terminated by 4 zero bytes (double UTF-16LE NUL).
+        // PoE .datc64 strings end with 4 zero bytes (double UTF-16LE NUL); .datcl64 strings end with 4 zero bytes (single UTF-32LE NUL).
         _variableSection.Add(0);
         _variableSection.Add(0);
         _variableSection.Add(0);
@@ -1159,9 +1178,9 @@ public sealed class Dat64TablePatcher
     /// </summary>
     public Dat64Table BuildAndVerify()
     {
-        var candidate = new Dat64Table(_rowCount, _rowStride, _fixedRows.ToArray(), _variableSection.ToArray());
+        var candidate = new Dat64Table(_rowCount, _rowStride, _fixedRows.ToArray(), _variableSection.ToArray(), _utf32Strings);
         byte[] serialized = candidate.Serialize();
-        Dat64Table roundTripped = Dat64Table.Parse(serialized);
+        Dat64Table roundTripped = Dat64Table.Parse(serialized, _utf32Strings);
 
         if (roundTripped.RowCount != _rowCount || roundTripped.RowStride != _rowStride)
         {

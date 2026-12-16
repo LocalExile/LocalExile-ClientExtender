@@ -4,10 +4,10 @@ using System.Text;
 namespace LocalExile.Client.AssetPipeline.Dat64;
 
 /// <summary>
-/// Binary representation of a Path of Exile 3.29 <c>.datc64</c> table:
+/// Binary representation of a Path of Exile 3.29 <c>.datc64</c> (UTF-16LE) or <c>.datcl64</c> (UTF-32LE) table:
 /// <c>u32 rowCount</c>, <c>rowCount * rowStride</c> fixed row bytes,
 /// an 8-byte <c>0xBBBBBBBBBBBBBBBB</c> sentinel, and the variable-length data section
-/// (UTF-16LE strings terminated by 4 zero bytes and counted arrays).
+/// (NUL-terminated strings and counted arrays).
 /// </summary>
 public sealed class Dat64Table
 {
@@ -16,15 +16,23 @@ public sealed class Dat64Table
     public const uint NullEnumRow = 0xFEFE_FEFEu;
     public const int SentinelLength = 8;
 
+    private static readonly UTF32Encoding Utf32LittleEndian = new(bigEndian: false, byteOrderMark: false);
+
     private readonly byte[] _fixedRows;
     private readonly byte[] _variableSection;
 
     public int RowCount { get; }
     public int RowStride { get; }
+    public bool IsUtf32Strings { get; }
     public ReadOnlyMemory<byte> FixedRows => _fixedRows;
     public ReadOnlyMemory<byte> VariableSection => _variableSection;
 
     public Dat64Table(int rowCount, int rowStride, byte[] fixedRows, byte[] variableSection)
+        : this(rowCount, rowStride, fixedRows, variableSection, utf32Strings: false)
+    {
+    }
+
+    public Dat64Table(int rowCount, int rowStride, byte[] fixedRows, byte[] variableSection, bool utf32Strings)
     {
         ArgumentNullException.ThrowIfNull(fixedRows);
         ArgumentNullException.ThrowIfNull(variableSection);
@@ -51,14 +59,20 @@ public sealed class Dat64Table
 
         RowCount = rowCount;
         RowStride = rowStride;
+        IsUtf32Strings = utf32Strings;
         _fixedRows = fixedRows;
         _variableSection = variableSection;
     }
 
     /// <summary>
-    /// Parses a binary <c>.datc64</c> payload.
+    /// Parses a binary <c>.datc64</c> payload (UTF-16LE strings).
     /// </summary>
-    public static Dat64Table Parse(ReadOnlySpan<byte> data)
+    public static Dat64Table Parse(ReadOnlySpan<byte> data) => Parse(data, utf32Strings: false);
+
+    /// <summary>
+    /// Parses a binary <c>.datc64</c> (UTF-16LE) or <c>.datcl64</c> (UTF-32LE) payload.
+    /// </summary>
+    public static Dat64Table Parse(ReadOnlySpan<byte> data, bool utf32Strings)
     {
         if (data.Length < 4 + SentinelLength)
         {
@@ -81,13 +95,13 @@ public sealed class Dat64Table
         int rowStride = rowCount == 0 ? 0 : fixedLength / rowCount;
         byte[] fixedRows = data.Slice(4, fixedLength).ToArray();
         byte[] variableSection = data[(4 + fixedLength)..].ToArray();
-        return new Dat64Table(rowCount, rowStride, fixedRows, variableSection);
+        return new Dat64Table(rowCount, rowStride, fixedRows, variableSection, utf32Strings);
     }
 
     public static Dat64Table Load(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        return Parse(File.ReadAllBytes(path));
+        return Parse(File.ReadAllBytes(path), path.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase));
     }
 
     public byte[] Serialize()
@@ -198,8 +212,8 @@ public sealed class Dat64Table
     }
 
     /// <summary>
-    /// Reads a UTF-16LE string referenced by the 8-byte variable-section offset stored at <paramref name="columnOffset"/>.
-    /// Supports PoE's 4-byte double-NUL terminator (and stops cleanly on any UTF-16LE NUL code unit).
+    /// Reads a string referenced by the 8-byte variable-section offset stored at <paramref name="columnOffset"/>
+    /// (UTF-16LE for <c>.datc64</c>, UTF-32LE for <c>.datcl64</c>).
     /// </summary>
     public string ReadString(int rowIndex, int columnOffset)
     {
@@ -216,6 +230,21 @@ public sealed class Dat64Table
 
         int start = (int)varOffset;
         int end = start;
+        if (IsUtf32Strings)
+        {
+            while (end + 4 <= _variableSection.Length)
+            {
+                if (BinaryPrimitives.ReadUInt32LittleEndian(_variableSection.AsSpan(end, 4)) == 0)
+                {
+                    break;
+                }
+
+                end += 4;
+            }
+
+            return Utf32LittleEndian.GetString(_variableSection, start, end - start);
+        }
+
         while (end + 2 <= _variableSection.Length)
         {
             ushort unit = BinaryPrimitives.ReadUInt16LittleEndian(_variableSection.AsSpan(end, 2));

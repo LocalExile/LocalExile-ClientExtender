@@ -31,7 +31,7 @@
 | [`Dat64ColumnSchema`](#dat64columnschema) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Schema metadata for a single column inside a `.datc64` table. |
 | [`Dat64TableSchema`](#dat64tableschema) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Schema layout for a single Path of Exile 3.29 `.datc64` table. |
 | [`Dat64SchemaRegistry`](#dat64schemaregistry) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Registry of Path of Exile 3.29 `.datc64` table schemas, appendability policy, and verified dead `Stats` slots. |
-| [`Dat64Table`](#dat64table) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Binary representation of a Path of Exile 3.29 `.datc64` table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (UTF-16LE strings terminated by 4 zero bytes and counted arrays). |
+| [`Dat64Table`](#dat64table) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Binary representation of a Path of Exile 3.29 `.datc64` (UTF-16LE) or `.datcl64` (UTF-32LE) table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (NUL-terminated strings and counted arrays). |
 | [`Dat64TablePatcher`](#dat64tablepatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Non-destructive `.datc64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays. |
 | [`Dat64RowIndexWidth`](#dat64rowindexwidth) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`Dat64Hash32Policy`](#dat64hash32policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
@@ -771,7 +771,7 @@ public sealed class Dat64SchemaRegistry
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64Table.cs`
 
-Binary representation of a Path of Exile 3.29 `.datc64` table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (UTF-16LE strings terminated by 4 zero bytes and counted arrays).
+Binary representation of a Path of Exile 3.29 `.datc64` (UTF-16LE) or `.datcl64` (UTF-32LE) table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (NUL-terminated strings and counted arrays).
 
 ```csharp
 public sealed class Dat64Table
@@ -791,6 +791,7 @@ public sealed class Dat64Table
 | Constructor | Summary |
 |---|---|
 | `public Dat64Table(int rowCount, int rowStride, byte[] fixedRows, byte[] variableSection)` | — |
+| `public Dat64Table(int rowCount, int rowStride, byte[] fixedRows, byte[] variableSection, bool utf32Strings)` | — |
 
 **Properties:**
 
@@ -798,6 +799,7 @@ public sealed class Dat64Table
 |---|---|
 | `public int RowCount { get; }` | — |
 | `public int RowStride { get; }` | — |
+| `public bool IsUtf32Strings { get; }` | — |
 | `public ReadOnlyMemory<byte> FixedRows { get; }` | — |
 | `public ReadOnlyMemory<byte> VariableSection { get; }` | — |
 
@@ -805,7 +807,8 @@ public sealed class Dat64Table
 
 | Method | Summary |
 |---|---|
-| `public static Dat64Table Parse(ReadOnlySpan<byte> data)` | Parses a binary `.datc64` payload. |
+| `public static Dat64Table Parse(ReadOnlySpan<byte> data)` | Parses a binary `.datc64` payload (UTF-16LE strings). |
+| `public static Dat64Table Parse(ReadOnlySpan<byte> data, bool utf32Strings)` | Parses a binary `.datc64` (UTF-16LE) or `.datcl64` (UTF-32LE) payload. |
 | `public static Dat64Table Load(string path)` | — |
 | `public byte[] Serialize()` | — |
 | `public ReadOnlySpan<byte> GetRowSpan(int rowIndex)` | — |
@@ -833,7 +836,7 @@ public sealed class Dat64Table
 | `public ulong? ReadRow(int rowIndex, int columnOffset)` | — |
 | `public uint? ReadEnumRow(int rowIndex, int columnOffset)` | — |
 | `public ulong? ReadForeignRow(int rowIndex, int columnOffset)` | — |
-| `public string ReadString(int rowIndex, int columnOffset)` | Reads a UTF-16LE string referenced by the 8-byte variable-section offset stored at `columnOffset`. Supports PoE's 4-byte double-NUL terminator (and stops cleanly on any UTF-16LE NUL code unit). |
+| `public string ReadString(int rowIndex, int columnOffset)` | Reads a string referenced by the 8-byte variable-section offset stored at `columnOffset` (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`). |
 | `public string ReadStringAtOffset(ulong varOffset)` | — |
 | `public bool[] ReadBoolArray(int rowIndex, int columnOffset)` | — |
 | `public sbyte[] ReadSByteArray(int rowIndex, int columnOffset)` | — |

@@ -89,6 +89,7 @@ public static partial class DatPatchMerger
         {
             string folder = parts[0];
             if (folder.Length == 0 || char.IsWhiteSpace(folder[0]) || char.IsWhiteSpace(folder[^1]) ||
+                // Exclude Data/Balance/ (non-locale directory in PoE 2; PoE 1 3.29.3d has 9 locale folders under Data/ and no Data/Balance/).
                 folder.Equals("Balance", StringComparison.OrdinalIgnoreCase) ||
                 !folder.All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or ' '))
             {
@@ -116,7 +117,7 @@ public static partial class DatPatchMerger
                 continue;
             }
 
-            Dat64Table sibling = Dat64Table.Parse(bytes);
+            Dat64Table sibling = Dat64Table.Parse(bytes, path.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase));
             if (sibling.RowCount != state.StockTable.RowCount || sibling.RowStride != merged.RowStride)
             {
                 throw new InvalidDataException($"Localized sibling '{path}' does not match the stock {name} row count and stride.");

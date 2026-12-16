@@ -326,10 +326,11 @@ public sealed class DatEnginePolicyTests
         var result = DatPatchMerger.Merge(source, [Append("ClientStrings", new { Id = "TestClientString", Text = "Custom text" })]);
         int index = result.RowMap.Tables["ClientStrings"].Entries["a"].RowIndex;
         Assert.NotEmpty(result.GeneratedOverlays);
-        foreach (byte[] bytes in result.GeneratedOverlays.Values)
+        foreach (var (path, bytes) in result.GeneratedOverlays)
         {
-            var sibling = Dat64Table.Parse(bytes);
+            var sibling = Dat64Table.Parse(bytes, path.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase));
             Assert.Equal(index + 1, sibling.RowCount);
+            Assert.Equal("GameName", sibling.ReadString(0, 0));
             Assert.Equal("TestClientString", sibling.ReadString(index, 0));
             Assert.Equal("Custom text", sibling.ReadString(index, 8));
         }
@@ -343,30 +344,47 @@ public sealed class DatEnginePolicyTests
             {"tables":[{"name":"ClientStrings","columns":[{"name":"Id","type":"string"},{"name":"Text","type":"string"},{"name":"HASH32","type":"u32"}]}]}
             """);
         byte[] stock = Table(20);
-        var localized = new Dat64TablePatcher(Dat64Table.Parse(stock));
-        var row = localized.CloneRow(0);
-        localized.SetStringFresh(row, 8, "Übersetzung");
-        localized.UpdateRow(0, row);
-        byte[] translated = localized.BuildAndVerify().Serialize();
+        var localizedUtf16 = new Dat64TablePatcher(Dat64Table.Parse(stock));
+        var row16 = localizedUtf16.CloneRow(0);
+        localizedUtf16.SetStringFresh(row16, 8, "Übersetzung");
+        localizedUtf16.UpdateRow(0, row16);
+        byte[] translatedUtf16 = localizedUtf16.BuildAndVerify().Serialize();
+
+        var localizedUtf32 = new Dat64TablePatcher(Dat64Table.Parse(stock, utf32Strings: true));
+        var row32 = localizedUtf32.CloneRow(0);
+        localizedUtf32.SetStringFresh(row32, 8, "Übersetzung🔥");
+        localizedUtf32.UpdateRow(0, row32);
+        byte[] translatedUtf32 = localizedUtf32.BuildAndVerify().Serialize();
+
         string root = Directory.CreateTempSubdirectory().FullName;
         try
         {
             Directory.CreateDirectory(Path.Combine(root, "Data", "German"));
             File.WriteAllBytes(Path.Combine(root, "Data", "clientstrings.datc64"), stock);
-            File.WriteAllBytes(Path.Combine(root, "Data", "German", "clientstrings.datc64"), translated);
-            File.WriteAllBytes(Path.Combine(root, "Data", "clientstrings.datcl64"), translated);
+            File.WriteAllBytes(Path.Combine(root, "Data", "German", "clientstrings.datc64"), translatedUtf16);
+            File.WriteAllBytes(Path.Combine(root, "Data", "clientstrings.datcl64"), translatedUtf32);
             using var source = new DirectoryDat64Source(root);
-            var patch = Append(name, new { Id = "NewId", Text = "NewText" });
+            var patch = Append(name, new { Id = "NewId", Text = "NewText🔥" });
             var merged = DatPatchMerger.Merge(source, [patch], registry, Path.Combine(root, "output"));
             Assert.Equal(2, merged.GeneratedOverlays.Count);
             foreach (var (path, data) in merged.GeneratedOverlays)
             {
+                bool isUtf32 = path.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase);
                 Assert.Equal(data, File.ReadAllBytes(Path.Combine(root, "output", path)));
-                var table = Dat64Table.Parse(data);
+                var table = Dat64Table.Parse(data, isUtf32);
                 Assert.Equal(2, table.RowCount);
-                Assert.Equal("Übersetzung", table.ReadString(0, 8));
-                Assert.Equal("NewText", table.ReadString(1, 8));
+                Assert.Equal(isUtf32 ? "Übersetzung🔥" : "Übersetzung", table.ReadString(0, 8));
+                Assert.Equal("NewId", table.ReadString(1, 0));
+                Assert.Equal("NewText🔥", table.ReadString(1, 8));
                 Assert.Equal(PoeHashing.Hash32Content("NewId"), table.ReadUInt32(1, 16));
+                if (isUtf32)
+                {
+                    ulong textOff = table.ReadUInt64(1, 8);
+                    Assert.Equal(0UL, textOff % 4);
+                    // Verify raw bytes at offset are genuine UTF-32LE + 4-byte NUL (not UTF-16LE).
+                    byte[] expectedBytes = [.. new System.Text.UTF32Encoding(false, false).GetBytes("NewText🔥"), 0, 0, 0, 0];
+                    Assert.True(table.VariableSection.Span.Slice((int)textOff, expectedBytes.Length).SequenceEqual(expectedBytes));
+                }
             }
             var skipped = DatPatchMerger.Merge(source, [patch], registry, options: new() { SynchronizeLocalizedSiblings = false });
             Assert.Equal(2, skipped.Warnings.Count);
