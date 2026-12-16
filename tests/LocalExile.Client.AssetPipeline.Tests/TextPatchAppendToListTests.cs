@@ -101,6 +101,10 @@ public sealed class TextPatchAppendToListTests
 
     [Theory]
     [InlineData("""[ { "kind": 7, "anchor": "Idle", "content": "x" } ]""")]
+    [InlineData("""[ { "kind": 7, "Kind": "Delete", "anchor": "base" } ]""")]
+    [InlineData("""[ { "kind": "InsertAfter", "kind": "Delete", "anchor": "base", "content": "new" } ]""")]
+    [InlineData("""[ { "kind": "InsertAfter, MergeBlock", "anchor": "base" } ]""")]
+    [InlineData("""[ { "kind": "5", "anchor": "base" } ]""")]
     [InlineData("[ null ]")]
     [InlineData("null")]
     public void ParseRejectsOperationsThePatcherCannotApply(string operations)
@@ -108,6 +112,53 @@ public sealed class TextPatchAppendToListTests
         string json = $$"""{ "schemaVersion": 1, "modId": "pool-mod", "targetPath": "Metadata/a.act", "operations": {{operations}} }""";
 
         Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
+    }
+
+    [Fact]
+    public void ParseRejectsDuplicateDocumentPropertiesCaseInsensitively()
+    {
+        const string json = """
+        {
+          "schemaVersion": 1,
+          "modId": "pool-mod",
+          "ModId": "other-mod",
+          "targetPath": "Metadata/a.act",
+          "operations": []
+        }
+        """;
+
+        Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
+    }
+
+    [Fact]
+    public void ParseAcceptsSingleMixedCaseKeysAndValidNamedOrNumericKinds()
+    {
+        TextAssetPatchDocument doc = TextAssetPatchDocument.Parse("""
+        {
+          "SchemaVersion": 1,
+          "ModId": "pool-mod",
+          "TargetPath": "Metadata/a.act",
+          "Operations": [
+            { "Kind": "InsertAfter", "Anchor": "base", "Content": "a" },
+            { "kind": "mergeBlock", "anchor": "base", "content": "b" },
+            { "KIND": "DELETE", "ANCHOR": "base" },
+            { "kind": 1, "anchor": "base", "content": "c" },
+            { "kind": 4, "anchor": "base", "content": "d" },
+            { "kind": 5, "anchor": "base" }
+          ]
+        }
+        """);
+
+        Assert.Equal(
+            [
+                TextPatchOperationKind.InsertAfter,
+                TextPatchOperationKind.MergeBlock,
+                TextPatchOperationKind.Delete,
+                TextPatchOperationKind.InsertAfter,
+                TextPatchOperationKind.MergeBlock,
+                TextPatchOperationKind.Delete,
+            ],
+            doc.Operations.Select(op => op.Kind).ToArray());
     }
 
     [Theory]

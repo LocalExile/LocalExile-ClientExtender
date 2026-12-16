@@ -9,7 +9,7 @@ namespace LocalExile.Client.AssetPipeline.Text;
 /// <summary>
 /// Structural text patch operation kind supported by <see cref="TextAssetPatcher"/>.
 /// </summary>
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(TextPatchOperationKindJsonConverter))]
 public enum TextPatchOperationKind
 {
     /// <summary>Inserts content immediately before the matched anchor text.</summary>
@@ -37,6 +37,46 @@ public enum TextPatchOperationKind
     /// so several mods can add to the same pool.
     /// </summary>
     AppendToList = 6,
+}
+
+internal sealed class TextPatchOperationKindJsonConverter : JsonConverter<TextPatchOperationKind>
+{
+    private static readonly Dictionary<string, TextPatchOperationKind> NamedValues =
+        Enum.GetNames<TextPatchOperationKind>()
+            .ToDictionary(name => name, Enum.Parse<TextPatchOperationKind>, StringComparer.OrdinalIgnoreCase);
+
+    public override TextPatchOperationKind Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            string? raw = reader.GetString();
+            if (raw is not null && NamedValues.TryGetValue(raw, out TextPatchOperationKind parsed))
+            {
+                return parsed;
+            }
+
+            throw new InvalidDataException($"Unknown .textpatch.json operation 'kind' '{raw}'.");
+        }
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int numeric))
+        {
+            return (TextPatchOperationKind)numeric;
+        }
+
+        throw new JsonException($"Invalid token '{reader.TokenType}' for {nameof(TextPatchOperationKind)}.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, TextPatchOperationKind value, JsonSerializerOptions options)
+    {
+        if (Enum.IsDefined(value))
+        {
+            writer.WriteStringValue(value.ToString());
+        }
+        else
+        {
+            writer.WriteNumberValue((int)value);
+        }
+    }
 }
 
 /// <summary>
@@ -77,6 +117,12 @@ public sealed record TextAssetPatchDocument
 {
     public const int CurrentSchemaVersion = 1;
 
+    private static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     private static readonly JsonSerializerOptions ReadOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -104,6 +150,11 @@ public sealed record TextAssetPatchDocument
             throw new InvalidDataException(".textpatch.json is empty.");
         }
 
+        using (JsonDocument raw = JsonDocument.Parse(json, DocumentOptions))
+        {
+            RejectDuplicateProperties(raw.RootElement);
+        }
+
         TextAssetPatchDocument doc = JsonSerializer.Deserialize<TextAssetPatchDocument>(json, ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize .textpatch.json document.");
         if (doc.SchemaVersion != CurrentSchemaVersion)
@@ -127,6 +178,37 @@ public sealed record TextAssetPatchDocument
         }
 
         return doc;
+    }
+
+    private static void RejectDuplicateProperties(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (JsonProperty property in element.EnumerateObject())
+                {
+                    if (!seen.Add(property.Name))
+                    {
+                        throw new InvalidDataException($".textpatch.json contains duplicate property '{property.Name}'.");
+                    }
+
+                    RejectDuplicateProperties(property.Value);
+                }
+
+                break;
+            }
+            case JsonValueKind.Array:
+            {
+                foreach (JsonElement item in element.EnumerateArray())
+                {
+                    RejectDuplicateProperties(item);
+                }
+
+                break;
+            }
+        }
     }
 
     public static TextAssetPatchDocument LoadFromFile(string path)

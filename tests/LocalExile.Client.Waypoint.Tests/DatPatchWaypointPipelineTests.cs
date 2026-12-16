@@ -715,6 +715,67 @@ public sealed class DatPatchWaypointPipelineTests
         finally { root.Delete(true); }
     }
 
+    [Theory]
+    [InlineData("""[{"kind":"InsertAfter, MergeBlock","anchor":"base"}]""")]
+    [InlineData("""[{"kind":7,"Kind":"Delete","anchor":"base"}]""")]
+    [InlineData("""[{"kind":"InsertAfter","kind":"Delete","anchor":"base","content":"new"}]""")]
+    public void MalformedTextPatchRejectsInstallBeforeReplacingCache(string malformedOperations)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string install = Path.Combine(root.FullName, "install");
+            string package = Path.Combine(root.FullName, "package");
+            string stockClientDir = Path.Combine(root.FullName, "stock-client");
+            const string id = "text-guard";
+
+            Directory.CreateDirectory(Path.Combine(stockClientDir, "Metadata"));
+            File.WriteAllText(Path.Combine(stockClientDir, "Metadata", "a.txt"), "base\r\n", new UTF8Encoding(false));
+
+            Directory.CreateDirectory(Path.Combine(package, "client", "Mods", id));
+            var manifest = new DualModManifest
+            {
+                Id = id,
+                Name = id,
+                Description = "Malformed text patch guard",
+                Author = "Test",
+                Version = "1.0.0",
+                CompatibleClientVersions = ["0.5.2-beta"],
+                Kind = "feature",
+                NativeClient = new NativeClientManifest
+                {
+                    SdkVersionRange = ">=1.0.0 <2.0.0",
+                    PayloadDir = "client",
+                    DatPatches = [$"Mods/{id}/content.datpatch.json"],
+                    TextPatches = [$"Mods/{id}/text.textpatch.json"],
+                },
+            };
+            File.WriteAllText(Path.Combine(package, "mod.json"), manifest.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(package, "client", "Mods", id, "content.datpatch.json"), Patch(id, 4321), new UTF8Encoding(false));
+            string validText = $$"""{"schemaVersion":1,"modId":"{{id}}","targetPath":"Metadata/a.txt","operations":[{"kind":"InsertAfter","anchor":"base","content":"_ok"}]}""";
+            string textPath = Path.Combine(package, "client", "Mods", id, "text.textpatch.json");
+            File.WriteAllText(textPath, validText, new UTF8Encoding(false));
+
+            var installer = new WaypointModInstaller();
+            var options = new InstallOptions
+            {
+                Dat64Source = Stock(false),
+                StockClientDirectory = stockClientDir,
+            };
+            var initial = installer.Install(package, install, options);
+            Assert.True(initial.Succeeded, initial.ToHumanReadableSummary());
+
+            string[] before = Snapshot(install);
+            string malformedText = $$"""{"schemaVersion":1,"modId":"{{id}}","targetPath":"Metadata/a.txt","operations":{{malformedOperations}}}""";
+            File.WriteAllText(textPath, malformedText, new UTF8Encoding(false));
+
+            var rejected = installer.Install(package, install, options);
+            Assert.False(rejected.Succeeded);
+            Assert.Equal(before, Snapshot(install));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task Upgrade_ValidatesStockIdentityAndRetainedPatchesBeforeReplacingAnyFiles()
     {
