@@ -11,25 +11,37 @@
 
 namespace {
 
-INIT_ONCE g_real_version_once = INIT_ONCE_STATIC_INIT;
-HMODULE   g_real_version      = nullptr;
-HMODULE   g_client_host       = nullptr;
-wchar_t   g_proxy_dir[MAX_PATH] = {};
+HMODULE volatile g_real_version = nullptr;
+HMODULE          g_client_host  = nullptr;
+wchar_t          g_proxy_dir[MAX_PATH] = {};
 
-BOOL CALLBACK InitRealVersionCallback(PINIT_ONCE, PVOID, PVOID*) {
+// Load the real System32\version.dll without holding a lock across LoadLibraryW:
+// an injected DLL (such as endpoint security or an overlay) can inspect the newly
+// loaded module from its LdrLoadDll hook and call VerQueryValueW, re-entering this
+// proxy on the same thread. Holding an INIT_ONCE across LoadLibraryW deadlocks
+// before the first frame (issue #89). A nested or racing LoadLibraryW returns the
+// same module handle from the OS loader, and the loser releases its extra ref.
+HMODULE get_real_version() {
+    if (HMODULE mod = static_cast<HMODULE>(InterlockedCompareExchangePointer(
+            reinterpret_cast<PVOID volatile*>(&g_real_version), nullptr, nullptr))) {
+        return mod;
+    }
     wchar_t sys_dir[MAX_PATH] = {};
     const UINT n = GetSystemDirectoryW(sys_dir, MAX_PATH);
     if (n == 0 || n + 16 >= MAX_PATH) {
-        return TRUE;
+        return nullptr;
     }
     lstrcatW(sys_dir, L"\\version.dll");
-    g_real_version = LoadLibraryW(sys_dir);
-    return TRUE;
-}
-
-HMODULE get_real_version() {
-    InitOnceExecuteOnce(&g_real_version_once, InitRealVersionCallback, nullptr, nullptr);
-    return g_real_version;
+    HMODULE loaded = LoadLibraryW(sys_dir);
+    if (!loaded) {
+        return nullptr;
+    }
+    if (PVOID earlier = InterlockedCompareExchangePointer(
+            reinterpret_cast<PVOID volatile*>(&g_real_version), loaded, nullptr)) {
+        FreeLibrary(loaded);
+        return static_cast<HMODULE>(earlier);
+    }
+    return loaded;
 }
 
 template <typename Fn>
@@ -230,9 +242,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             FreeLibrary(g_client_host);
             g_client_host = nullptr;
         }
-        if (g_real_version) {
-            FreeLibrary(g_real_version);
-            g_real_version = nullptr;
+        if (HMODULE real_version = static_cast<HMODULE>(InterlockedExchangePointer(
+                reinterpret_cast<PVOID volatile*>(&g_real_version), nullptr))) {
+            FreeLibrary(real_version);
         }
     }
     return TRUE;

@@ -1316,7 +1316,16 @@ int test_disk_overlay_precedence_lazy_size_and_range() {
     write(denied / "hidden.dds", "NO");
 #ifdef _WIN32
     const std::string deny = "icacls \"" + denied.string() + "\" /deny *S-1-1-0:(RD) >nul 2>&1";
-    const bool locked = std::system(deny.c_str()) == 0;
+    bool locked = std::system(deny.c_str()) == 0;
+    if (locked) {
+        // Wine's icacls stub exits 0 without enforcing NTFS ACLs on Linux filesystems.
+        WIN32_FIND_DATAW probe_fd{};
+        HANDLE probe = FindFirstFileW((denied / "*").c_str(), &probe_fd);
+        if (probe != INVALID_HANDLE_VALUE) {
+            FindClose(probe);
+            locked = false;
+        }
+    }
 #else
     write(read_only_dir / "hidden2.dds", "NO2");
     fs::permissions(denied, fs::perms::none, ec);
