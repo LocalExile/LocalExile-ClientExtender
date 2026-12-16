@@ -31,7 +31,8 @@ internal static class UiShapeRasterizer
             return 0;
         }
 
-        return (int)MathF.Ceiling(shadowBlur * 0.5f) + 1;
+        float padded = MathF.Ceiling(shadowBlur * 0.5f) + 1f;
+        return padded >= MaxDimension ? MaxDimension : (int)padded;
     }
 
     internal static void ValidateShape(UiShape shape)
@@ -724,6 +725,30 @@ internal sealed class UiShapeService : IUiShapeService
         }
     }
 
+    internal void ClearCache()
+    {
+        CacheEntry[] snapshot;
+        lock (_gate)
+        {
+            if (_cache.Count == 0)
+            {
+                return;
+            }
+
+            snapshot = [.. _cache.Values];
+            _cache.Clear();
+            _lru.Clear();
+        }
+
+        foreach (CacheEntry entry in snapshot)
+        {
+            try { entry.HeaderRegistration.Dispose(); }
+            catch { }
+            try { entry.DdsRegistration.Dispose(); }
+            catch { }
+        }
+    }
+
     private static string BuildTexturePath(UiShape shape)
     {
         var builder = new StringBuilder(256);
@@ -753,6 +778,7 @@ internal sealed class UiShapeService : IUiShapeService
 
     private static void AppendFloatBits(StringBuilder builder, float value)
     {
-        builder.Append(BitConverter.SingleToInt32Bits(value).ToString("X8", CultureInfo.InvariantCulture));
+        float normalized = value == 0f ? 0f : value;
+        builder.Append(BitConverter.SingleToInt32Bits(normalized).ToString("X8", CultureInfo.InvariantCulture));
     }
 }

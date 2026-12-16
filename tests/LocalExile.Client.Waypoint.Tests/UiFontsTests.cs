@@ -639,6 +639,73 @@ public sealed class UiFontsTests
             UiFontSettingsPatcher.Merge(selfClosingStock, [entry, entry with { ModId = "mod-b" }]));
     }
 
+    [Fact]
+    public void LeceCacheBridge_MergesUiFontsTracksFreshnessAndRejectsMissingStockOrConflicts()
+    {
+        string tempRoot = CreateTempDir("bridge-fonts");
+        string clientDir = Path.Combine(tempRoot, "Client");
+        string modsDir = Path.Combine(clientDir, "Mods");
+        string modADir = Path.Combine(modsDir, "font-a");
+        string modBDir = Path.Combine(modsDir, "font-b");
+        try
+        {
+            WriteStockUiSettings(clientDir);
+            WriteModPackage(modADir, "font-a", """
+                "uiFonts": [
+                  { "id": "BridgeFontA", "typeface": "Bridge Font A", "file": "Art/2DArt/Fonts/Mods/font-a/A.ttf", "size": 28 }
+                ]
+                """);
+            WritePayloadFont(modADir, "Art/2DArt/Fonts/Mods/font-a/A.ttf");
+
+            // First EnsureMergedCacheUpToDate builds .merged-cache/Metadata/UI/UISettings.xml.
+            LeceCacheBridge.BridgeResponse? built = LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, modsDir);
+            Assert.NotNull(built);
+            Assert.True(built!.Ok, built.Error);
+            Assert.True(built.Rebuilt);
+            Assert.Contains(UiFontSettingsPatcher.UiSettingsVirtualPath, built.GeneratedOverlays, StringComparer.OrdinalIgnoreCase);
+
+            string mergedXmlPath = Path.Combine(modsDir, ".merged-cache", "Metadata", "UI", "UISettings.xml");
+            Assert.True(File.Exists(mergedXmlPath));
+            string mergedXml = DecodeMergedUiSettings(mergedXmlPath);
+            Assert.Contains("id=\"BridgeFontA\"", mergedXml, StringComparison.Ordinal);
+
+            // Second check sees cache is already current (returns null).
+            Assert.Null(LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, modsDir));
+
+            // Colliding font id from a second mod fails loudly with CNF012.
+            WriteModPackage(modBDir, "font-b", """
+                "uiFonts": [
+                  { "id": "BridgeFontA", "typeface": "Bridge Font B", "file": "Art/2DArt/Fonts/Mods/font-b/B.ttf", "size": 30 }
+                ]
+                """);
+            WritePayloadFont(modBDir, "Art/2DArt/Fonts/Mods/font-b/B.ttf");
+            LeceCacheBridge.BridgeResponse conflict = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.False(conflict.Ok);
+            Assert.Contains(conflict.Conflicts, c => c.Code == "CNF012");
+
+            // Missing stock UISettings.xml fails cleanly without silently dropping fonts.
+            Directory.Delete(modBDir, recursive: true);
+            File.Delete(Path.Combine(clientDir, "Metadata", "UI", "UISettings.xml"));
+            LeceCacheBridge.BridgeResponse missingStock = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.False(missingStock.Ok);
+            Assert.Contains("UISettings.xml", missingStock.Error ?? string.Empty, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
     private static void WriteModPackage(string packageDir, string modId, string nativeClientBody)
     {
         Directory.CreateDirectory(Path.Combine(packageDir, "client"));

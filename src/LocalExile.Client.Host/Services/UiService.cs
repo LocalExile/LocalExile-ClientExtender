@@ -1907,6 +1907,7 @@ public sealed class UiService : IUiService
     {
         _pointerRouter?.Dispose();
         _pointerRouter = null;
+        _shapes.ClearCache();
     }
 
     internal UiPointerRouter? PointerRouter => _pointerRouter;

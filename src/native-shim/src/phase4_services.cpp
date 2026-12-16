@@ -809,7 +809,7 @@ void attach_child_unguarded(nm_build_id_t bid, uint64_t base, void* parent, void
 // so Control::SetSize clamps every requested size to 0. Frame's constructor initializes max_size to FLT_MAX;
 // do the same for dynamically created factory controls so Host CreateControl/SetSize works.
 void init_dynamic_control_bounds_unguarded(void* ctrl) {
-    if (!ctrl || !ptr_readable_p4(ctrl, 0x280u)) return;
+    if (!ctrl || !ptr_readable_p4(ctrl, 0x298u)) return;
     constexpr uint32_t kFloatMaxBits = 0x7f7fffffu;
     constexpr uint32_t kZero = 0u;
     std::memcpy(static_cast<uint8_t*>(ctrl) + 0x278u, &kFloatMaxBits, sizeof(kFloatMaxBits));
@@ -1233,7 +1233,7 @@ bool textbox_set_empty_text_unguarded(nm_build_id_t bid, uint64_t base, void* co
     if (expected_addr == 0 || setter_addr != expected_addr) return false;
     const uint64_t assign_addr = sym_addr_p4(bid, base, "runtime.wstring_assign");
     if (assign_addr == 0) return false;
-    MsvcWString ws{};
+    alignas(16) MsvcWString ws{};
     ws.cap = 7u;
     using AssignFn = void*(NM_CALL*)(MsvcWString*, const wchar_t*, uint64_t);
     reinterpret_cast<AssignFn>(static_cast<uintptr_t>(assign_addr))( &ws, text_w.c_str(), static_cast<uint64_t>(text_w.size()));
@@ -1262,7 +1262,7 @@ bool measure_text_unguarded(nm_build_id_t bid, uint64_t base, void* control,
         uint8_t* sub = static_cast<uint8_t*>(temp) + 0x298u;
         void** svt = nullptr;
         if (read_mem_p4(sub, 0, svt) && svt && ptr_readable_p4(svt, 3u * sizeof(void*)) && svt[2]) {
-            MsvcWString ws{};
+            alignas(16) MsvcWString ws{};
             init_msvc_ws_unguarded(bid, base, ws, text_w);
             using SetTextFn = void(NM_CALL*)(void*, void*);
             // Label text interface SetText takes std::wstring by value and destroys ws internally.
@@ -1284,23 +1284,63 @@ bool measure_text_unguarded(nm_build_id_t bid, uint64_t base, void* control,
     return ok;
 }
 
-// Looks up a stock/registered .ui control factory in g_uiControlFactoryMap and invokes its std::function.
-// Returns nullptr when the map/function symbols are missing, the entry has no implementation, or the factory
-// returns nullptr (type not registered, or construction failed).
+// Read-only lookup of a stock/registered .ui control factory in g_uiControlFactoryMap (MSVC std::map RB-tree)
+// followed by invoking its std::function. Traverses the tree without calling operator[] so missing names or
+// unqualified prefix probes never insert empty nodes into the game's global factory map.
 void* call_map_factory_unguarded(nm_build_id_t bid, uint64_t base, const wchar_t* type_name) {
     if (!type_name || type_name[0] == L'\0') return nullptr;
     const uint64_t get_map = sym_addr_p4(bid, base, "ui.control_factory_map_get");
-    const uint64_t idx_fn  = sym_addr_p4(bid, base, "ui.control_factory_map_index");
-    if (get_map == 0 || idx_fn == 0) return nullptr;
+    if (get_map == 0) return nullptr;
     using PoolFn     = void*(NM_CALL*)();
-    using MapIdxFn   = MsvcStdFunc64*(NM_CALL*)(void*, const void*);
     using Create1Fn  = void*(NM_CALL*)(void*);
     void* map = reinterpret_cast<PoolFn>(static_cast<uintptr_t>(get_map))();
-    if (!map) return nullptr;
-    alignas(16) MsvcWString key{};
-    init_msvc_ws_unguarded(bid, base, key, std::wstring(type_name));
-    MsvcStdFunc64* fn_slot = reinterpret_cast<MapIdxFn>(static_cast<uintptr_t>(idx_fn))(map, &key);
-    destroy_msvc_ws_unguarded(bid, base, key);
+    if (!map || !ptr_readable_p4(map, sizeof(void*))) return nullptr;
+
+    void* head = nullptr;
+    if (!read_mem_p4(map, 0, head) || !head || !ptr_readable_p4(head, 0x20u)) return nullptr;
+    void* node = nullptr;
+    if (!read_mem_p4(head, 0x08u, node)) return nullptr;
+
+    const size_t target_len = std::wcslen(type_name);
+    MsvcStdFunc64* fn_slot = nullptr;
+    for (int step = 0; step < 512 && node != nullptr && node != head; ++step) {
+        if (!ptr_readable_p4(node, 0x40u + sizeof(MsvcStdFunc64))) return nullptr;
+        uint8_t is_nil = 1u;
+        if (!read_mem_p4(node, 0x19u, is_nil) || is_nil != 0u) break;
+
+        MsvcWString node_key{};
+        std::memcpy(&node_key, static_cast<const uint8_t*>(node) + 0x20u, sizeof(node_key));
+        if (node_key.size > 4096u) return nullptr;
+        const wchar_t* node_chars = (node_key.cap >= 8u) ? node_key.ptr : node_key.buf;
+        if (!node_chars || (node_key.size > 0u && !ptr_readable_p4(node_chars, static_cast<size_t>(node_key.size) * sizeof(wchar_t)))) {
+            return nullptr;
+        }
+
+        const size_t nlen = static_cast<size_t>(node_key.size);
+        const size_t min_len = (nlen < target_len) ? nlen : target_len;
+        int cmp = 0;
+        for (size_t i = 0; i < min_len; ++i) {
+            const uint16_t a = static_cast<uint16_t>(node_chars[i]);
+            const uint16_t b = static_cast<uint16_t>(type_name[i]);
+            if (a != b) {
+                cmp = (a < b) ? -1 : 1;
+                break;
+            }
+        }
+        if (cmp == 0 && nlen != target_len) {
+            cmp = (nlen < target_len) ? -1 : 1;
+        }
+
+        if (cmp == 0) {
+            fn_slot = reinterpret_cast<MsvcStdFunc64*>(static_cast<uint8_t*>(node) + 0x40u);
+            break;
+        }
+        void* next = nullptr;
+        // cmp < 0 => node_key < target => go right (+0x10); cmp > 0 => go left (+0x00).
+        if (!read_mem_p4(node, (cmp < 0) ? 0x10u : 0x00u, next)) return nullptr;
+        node = next;
+    }
+
     if (!fn_slot || !ptr_readable_p4(fn_slot, sizeof(MsvcStdFunc64)) || !fn_slot->impl) return nullptr;
     void** vtbl = nullptr;
     if (!read_mem_p4(fn_slot->impl, 0, vtbl) || !vtbl || !ptr_readable_p4(vtbl, 3 * sizeof(void*)) || !vtbl[2]) {
@@ -3101,8 +3141,10 @@ nm_status_t Phase4Services::ui_picture_set_texture_ex(
 
     const std::string path_utf8(texture_path_utf8);
     const bool has_dds_ext = path_utf8.size() >= 4u &&
-        (path_utf8.compare(path_utf8.size() - 4u, 4u, ".dds") == 0 ||
-         path_utf8.compare(path_utf8.size() - 4u, 4u, ".DDS") == 0);
+        path_utf8[path_utf8.size() - 4u] == '.' &&
+        std::tolower(static_cast<unsigned char>(path_utf8[path_utf8.size() - 3u])) == 'd' &&
+        std::tolower(static_cast<unsigned char>(path_utf8[path_utf8.size() - 2u])) == 'd' &&
+        std::tolower(static_cast<unsigned char>(path_utf8[path_utf8.size() - 1u])) == 's';
 
     struct Ctx {
         void*        pic;

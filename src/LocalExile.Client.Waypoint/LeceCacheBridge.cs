@@ -205,7 +205,10 @@ public static class LeceCacheBridge
                 {
                     bool hasRequiredAnimationContacts = !activeMods.Any(m => m.Animations.Count > 0) ||
                         rowMap.GeneratedOverlays.Any(o => o.VirtualPath.Equals(AnimationContactsExporter.FileName, StringComparison.OrdinalIgnoreCase));
+                    bool hasRequiredUiFonts = !activeMods.Any(m => m.UiFonts.Count > 0) ||
+                        rowMap.GeneratedOverlays.Any(o => o.VirtualPath.Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
                     isCurrent = hasRequiredAnimationContacts &&
+                        hasRequiredUiFonts &&
                         string.Equals(savedDigest, rowMap.Digest, StringComparison.OrdinalIgnoreCase) &&
                         AllDeclaredOutputsIntact(mergedCacheDir, rowMap, savedOutputs);
                 }
@@ -293,17 +296,23 @@ public static class LeceCacheBridge
         var datPatches = new List<DatPatchDocument>();
         var spritePatches = new List<ModSpriteSheetPatch>();
         var textPatches = new List<TextAssetPatchDocument>();
+        var uiFonts = new List<UiFontSettingsEntry>();
 
         foreach (DiscoveredClientMod mod in activeMods)
         {
             if (mod.ConsolidateModPatches() is { } patch) datPatches.Add(patch);
             spritePatches.AddRange(mod.SpritePatches);
             textPatches.AddRange(mod.TextPatches);
+            uiFonts.AddRange(mod.UiFonts);
         }
 
         var animations = activeMods.SelectMany(m => m.Animations).ToList();
         var conflicts = DualModPackageValidator.DetectDatPatchConflicts(datPatches).ToList();
         conflicts.AddRange(DualModPackageValidator.DetectAnimationConflicts(animations));
+        if (uiFonts.Count > 0)
+        {
+            conflicts.AddRange(DualModPackageValidator.DetectConflicts(activeMods.Select(m => m.Manifest)).Where(c => c.Code == "CNF012"));
+        }
         if (conflicts.Count > 0)
         {
             return new BridgeResponse
@@ -312,6 +321,21 @@ public static class LeceCacheBridge
                 Error = string.Join("; ", conflicts.Select(c => c.Message)),
                 Conflicts = conflicts.Select(ToBridgeConflict).ToArray(),
                 HasMergedContent = true,
+                StockDatSourceKind = sourceKind,
+                MergedCacheDirectory = mergedCacheDir,
+            };
+        }
+
+        if (uiFonts.Count > 0 &&
+            textPatches.Any(t => DualModPackageValidator.NormalizeVirtualPath(t.TargetPath)
+                .Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new BridgeResponse
+            {
+                Ok = false,
+                Error = $"Cannot combine nativeClient.uiFonts with a nativeClient.textPatches document targeting '{UiFontSettingsPatcher.UiSettingsVirtualPath}'.",
+                HasMergedContent = true,
+                MergedCachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName)),
                 StockDatSourceKind = sourceKind,
                 MergedCacheDirectory = mergedCacheDir,
             };
@@ -382,6 +406,28 @@ public static class LeceCacheBridge
                     foreach (TextAssetPatchDocument doc in group) includedOverlayMods.Add(doc.ModId);
                     extraOverlays[txtRes.VirtualPath] = txtRes.EncodedBytes;
                 }
+            }
+
+            if (uiFonts.Count > 0)
+            {
+                byte[]? stockUiSettings = dirSource?.ReadStockAsset(UiFontSettingsPatcher.UiSettingsVirtualPath);
+                if (stockUiSettings is null)
+                {
+                    return new BridgeResponse
+                    {
+                        Ok = false,
+                        Error = "Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: no stock client directory containing Metadata/UI/UISettings.xml was found.",
+                        HasMergedContent = true,
+                        MergedCachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName)),
+                        StockDatSourceKind = sourceKind,
+                        MergedCacheDirectory = mergedCacheDir,
+                        Warnings = warnings,
+                    };
+                }
+
+                UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(stockUiSettings, uiFonts);
+                foreach (UiFontSettingsEntry entry in uiFonts) includedOverlayMods.Add(entry.ModId);
+                extraOverlays[UiFontSettingsPatcher.UiSettingsVirtualPath] = fontResult.EncodedBytes;
             }
 
             if (animations.Count > 0)
@@ -618,11 +664,12 @@ public static class LeceCacheBridge
         IReadOnlyList<ActionAliasDeclaration> ActionAliases,
         IReadOnlyList<ModSpriteSheetPatch> SpritePatches,
         IReadOnlyList<TextAssetPatchDocument> TextPatches,
+        IReadOnlyList<UiFontSettingsEntry> UiFonts,
         IReadOnlyList<AnimationPatchInput> Animations,
         IReadOnlyList<string> FingerprintedFiles)
     {
         public bool HasMergedContent => DatPatches.Count > 0 || ActionAliases.Count > 0 ||
-            SpritePatches.Count > 0 || TextPatches.Count > 0 || Animations.Count > 0;
+            SpritePatches.Count > 0 || TextPatches.Count > 0 || UiFonts.Count > 0 || Animations.Count > 0;
 
         public DatPatchDocument? ConsolidateModPatches() =>
             WaypointModInstaller.ConsolidateModDatPatches(ModId, Depends, DatPatches.Select(p => p.Doc).ToArray(), ActionAliases);
@@ -672,7 +719,7 @@ public static class LeceCacheBridge
         if (File.Exists(Path.Combine(candidate, "Content.ggpk")) ||
             File.Exists(Path.Combine(candidate, "Bundles2", "_.index.bin")) ||
             HasLooseDatFiles(Path.Combine(candidate, "Data")) ||
-            HasLooseDatFiles(candidate) || HasLooseRigs(candidate))
+            HasLooseDatFiles(candidate) || HasLooseRigs(candidate) || HasLooseUiSettings(candidate))
         {
             return candidate;
         }
@@ -685,11 +732,15 @@ public static class LeceCacheBridge
         if (HasLooseDatFiles(Path.Combine(stockDir, "Data")) || HasLooseDatFiles(stockDir)) return "loose";
         if (File.Exists(Path.Combine(stockDir, "Content.ggpk"))) return "ggpk";
         if (File.Exists(Path.Combine(stockDir, "Bundles2", "_.index.bin"))) return "bundles2";
-        return HasLooseRigs(stockDir) ? "loose" : "none";
+        return (HasLooseRigs(stockDir) || HasLooseUiSettings(stockDir)) ? "loose" : "none";
     }
 
     internal static bool HasLooseRigs(string dir) => Directory.Exists(Path.Combine(dir, "Art", "Models", "Characters")) ||
         Directory.Exists(Path.Combine(dir, "art", "models", "characters"));
+
+    private static bool HasLooseUiSettings(string dir) =>
+        File.Exists(Path.Combine(dir, "Metadata", "UI", "UISettings.xml")) ||
+        File.Exists(Path.Combine(dir, "metadata", "ui", "uisettings.xml"));
 
     private static bool HasLooseDatFiles(string dir) =>
         Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.datc64", SearchOption.TopDirectoryOnly).Any();
@@ -792,6 +843,7 @@ public static class LeceCacheBridge
                 var datDocs = new List<(string, DatPatchDocument)>();
                 var spriteList = new List<ModSpriteSheetPatch>();
                 var textList = new List<TextAssetPatchDocument>();
+                var uiFontList = new List<UiFontSettingsEntry>();
                 var files = new List<string> { manifestPath };
 
                 foreach (string rel in manifest.NativeClient.DatPatches)
@@ -823,6 +875,14 @@ public static class LeceCacheBridge
                     files.Add(full);
                 }
 
+                foreach (UiFontDeclaration font in manifest.NativeClient.UiFonts ?? [])
+                {
+                    if (font is null) continue;
+                    uiFontList.Add(new UiFontSettingsEntry(
+                        manifest.Id, font.Id, font.Typeface, font.File,
+                        font.Size, font.Style, font.Bold, font.Italic, font.TypefaceId));
+                }
+
                 string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient);
                 string installed = Path.Combine(modDir, "files");
                 string animPayload = Directory.Exists(installed) ? installed : Path.Combine(modDir, payloadDir);
@@ -831,7 +891,7 @@ public static class LeceCacheBridge
                 // Keep first discovered folder on duplicate IDs to match ClientModLoader precedence.
                 discovered.TryAdd(manifest.Id, new DiscoveredClientMod(
                     manifest.Id, modDir, manifest, manifest.Depends, datDocs,
-                    manifest.NativeClient.ActionAliases ?? [], spriteList, textList, animations, files));
+                    manifest.NativeClient.ActionAliases ?? [], spriteList, textList, uiFontList, animations, files));
             }
             catch (Exception ex) when (onModError is not null && ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {
@@ -1009,6 +1069,8 @@ public static class LeceCacheBridge
         var looseAssets = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         if (mods.Any(m => m.SpritePatches.Count > 0))
             looseAssets.Add(SpriteSheetMerger.UiImagesVirtualPath);
+        if (mods.Any(m => m.UiFonts.Count > 0))
+            looseAssets.Add(UiFontSettingsPatcher.UiSettingsVirtualPath);
         if (mods.Any(m => m.DatPatches.Any(d => d.Doc.StatFilterOverrides.Count > 0)))
             looseAssets.Add(StatDescriptionsMerger.FilterPath);
         foreach (var textPatch in mods.SelectMany(m => m.TextPatches))
@@ -1036,10 +1098,12 @@ public static class LeceCacheBridge
 
         foreach (string virtualPath in looseAssets)
         {
-            string full = Path.Combine(assetRoot, virtualPath.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(full))
+            string exact = Path.Combine(assetRoot, virtualPath.Replace('/', Path.DirectorySeparatorChar));
+            string lower = Path.Combine(assetRoot, virtualPath.ToLowerInvariant().Replace('/', Path.DirectorySeparatorChar));
+            string? resolved = File.Exists(exact) ? exact : File.Exists(lower) ? lower : null;
+            if (resolved is not null)
             {
-                FeedFileIdentity(feed, $"stock-asset:{virtualPath.ToLowerInvariant()}", full, fullHashMaxBytes: 4 * 1024 * 1024);
+                FeedFileIdentity(feed, $"stock-asset:{virtualPath.ToLowerInvariant()}", resolved, fullHashMaxBytes: 4 * 1024 * 1024);
             }
         }
     }

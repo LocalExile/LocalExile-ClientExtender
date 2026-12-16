@@ -702,9 +702,17 @@ public sealed class UiShapeAndWidgetTests
         Assert.False(bridge.SimulateMouseEvent(MouseButton.Left, InputEventKind.Up, 50, 10));
         Assert.Equal(valueAfterUnload, mod.Slider.Value);
 
-        // Generated textures stay registered in the host-shared shape cache for other mods.
+        // Generated textures stay registered in the host-shared shape cache for other mods until host shutdown.
         Assert.True(host.FileOverlayService.Exists(shapePath));
         Assert.Equal(shapePath, host.Ui.Shapes.GetOrCreateTexture(mod.Shape));
+
+        // Negative zero normalizes to positive zero in texture cache hashing, and huge shadow blur cannot overflow padding.
+        string negZeroPath = host.Ui.Shapes.GetOrCreateTexture(mod.Shape with { BorderWidth = -0.0f });
+        Assert.Equal(shapePath, negZeroPath);
+        Assert.InRange(UiShapeRasterizer.ComputeShadowPadding(1e30f), 1, UiShapeRasterizer.MaxDimension);
+
+        host.Dispose();
+        Assert.False(host.FileOverlayService.Exists(shapePath));
     }
 
     private sealed class WidgetTrackingMod : IClientMod

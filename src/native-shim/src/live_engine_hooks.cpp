@@ -3211,14 +3211,19 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
             if (hst != NM_OK) return hst;
             const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
             if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
-                nm_hook_handle_t alt_hook = NM_HOOK_INVALID;
-                const nm_status_t ahst = hooks_->install_vtable(
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(alt_vt)),
-                    129u,
-                    reinterpret_cast<void*>(&detour_tb_text_changed),
-                    g_orig_tb_text_changed.slot(),
-                    &alt_hook);
-                if (ahst == NM_OK) g_tb_changed_vt_hook_alt = alt_hook;
+                uint64_t alt_slot = 0;
+                std::memcpy(&alt_slot, reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(alt_vt)) + 129u * sizeof(void*), sizeof(alt_slot));
+                if (alt_slot == reinterpret_cast<uint64_t>(g_orig_tb_text_changed.load())) {
+                    void* alt_orig = nullptr;
+                    nm_hook_handle_t alt_hook = NM_HOOK_INVALID;
+                    const nm_status_t ahst = hooks_->install_vtable(
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(alt_vt)),
+                        129u,
+                        reinterpret_cast<void*>(&detour_tb_text_changed),
+                        &alt_orig,
+                        &alt_hook);
+                    if (ahst == NM_OK) g_tb_changed_vt_hook_alt = alt_hook;
+                }
             }
         }
 
@@ -3272,14 +3277,19 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
             if (hst != NM_OK) return hst;
             const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
             if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
-                nm_hook_handle_t alt_hook = NM_HOOK_INVALID;
-                const nm_status_t ahst = hooks_->install_vtable(
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(alt_vt)),
-                    72u,
-                    reinterpret_cast<void*>(&detour_tb_key_down),
-                    g_orig_tb_key_down.slot(),
-                    &alt_hook);
-                if (ahst == NM_OK) g_tb_submitted_vt_hook_alt = alt_hook;
+                uint64_t alt_slot = 0;
+                std::memcpy(&alt_slot, reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(alt_vt)) + 72u * sizeof(void*), sizeof(alt_slot));
+                if (alt_slot == reinterpret_cast<uint64_t>(g_orig_tb_key_down.load())) {
+                    void* alt_orig = nullptr;
+                    nm_hook_handle_t alt_hook = NM_HOOK_INVALID;
+                    const nm_status_t ahst = hooks_->install_vtable(
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(alt_vt)),
+                        72u,
+                        reinterpret_cast<void*>(&detour_tb_key_down),
+                        &alt_orig,
+                        &alt_hook);
+                    if (ahst == NM_OK) g_tb_submitted_vt_hook_alt = alt_hook;
+                }
             }
         }
 
