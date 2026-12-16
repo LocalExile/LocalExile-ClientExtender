@@ -804,6 +804,9 @@ public sealed class WaypointModInstaller
                 }
                 if (cacheFailure is not null)
                 {
+                    // Remaining animation mods need their merged stock assets to keep working.
+                    if (remaining.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
+                        return new(false, modId, false, false, cacheFailure);
                     deployment.Remove(GetMergedCacheDirectory(localExileRoot));
                     mergedCacheDigest = null;
                     mergedCacheUpdatedUtc = null;
