@@ -461,11 +461,38 @@ public sealed class PlayerAnimationCliTests : IDisposable
             Assert.Equal(0, NativeModsCliApp.Run(["export-character-rig", "witch", "--stock", Stock, "--reference-clip", "idle", "--out", glb], stdout, TextWriter.Null));
             Assert.Equal(1, NativeModsCliApp.Run(["import-player-clip", glb, "--rig", "witch", "--stock", Stock, "--clip-name", "stock_view", "--out-dir", preview, "--json"], stdout, TextWriter.Null));
             Assert.Equal(0, NativeModsCliApp.Run(["import-player-clip", glb, "--rig", "witch", "--stock", Stock, "--clip-name", "FirstClip", "--action", "Unarmed:FirstAct", "--out-dir", preview], stdout, TextWriter.Null));
+            // Copied preview/rig.ast with explicit --act must still resolve the player NoWind.ao controller and reject stock_view collisions.
+            Assert.Equal(1, NativeModsCliApp.Run(["import-player-clip", glb, "--rig", Path.Combine(preview, "rig.ast"), "--act", Path.Combine(preview, "Int.act"), "--stock", Stock, "--clip-name", "stock_view", "--out-dir", preview, "--json"], stdout, TextWriter.Null));
             Assert.Equal(0, NativeModsCliApp.Run(["import-player-clip", glb, "--rig", Path.Combine(preview, "rig.ast"), "--stock", Stock, "--clip-name", "SecondClip", "--action", "Shield:SecondAct", "--out-dir", preview], stdout, TextWriter.Null));
         }
+        // Clip-only MergeRig for a known player rig must fail closed when the stock controller is missing.
+        Assert.Throws<InvalidDataException>(() => AnimationPatchMerger.MergeRig(
+            player.AoPath, Fixture(), PoeAstWriter.BuildAmd([Idle]),
+            File.ReadAllBytes(Path.Combine(Stock, player.ActPath)), () => null,
+            [(new AnimationRigPatch([new("OnlyClip", "move.glb", [])]), new Dictionary<string, GlbScene> { ["move.glb"] = GlbParser.ParseFile(glb) })]));
         string chainedAct = Encoding.Unicode.GetString(File.ReadAllBytes(Path.Combine(preview, "Int.act")));
         Assert.Contains("FirstAct = \"FirstClip\";", chainedAct, StringComparison.Ordinal);
         Assert.Contains("SecondAct = \"SecondClip\";", chainedAct, StringComparison.Ordinal);
+
+        // Uninstalling an animation mod while a remaining text-only mod lacks stock files must clear stale merged cache.
+        string staleRoot = Path.Combine(root, "StaleCacheUninstall");
+        string animPkg = Package("anim-mod", "AnimClip");
+        string textPkg = Path.Combine(Mods, "text-mod");
+        Directory.CreateDirectory(Path.Combine(textPkg, "client", "patches"));
+        File.WriteAllText(Path.Combine(textPkg, "mod.json"), JsonSerializer.Serialize(new
+        {
+            id = "text-mod", name = "text-mod", version = "1.0.0", author = "test", enabled = true,
+            nativeClient = new { textPatches = (string[])["patches/missing.textpatch.json"] },
+        }));
+        File.WriteAllText(Path.Combine(textPkg, "client", "patches", "missing.textpatch.json"),
+            """{"schemaVersion":1,"modId":"text-mod","targetPath":"Metadata/Nonexistent/Missing.ot","operations":[{"kind":"InsertAfter","anchor":"a","content":"b"}]}""");
+        Assert.True(installer.Install(animPkg, staleRoot, new() { StockClientDirectory = Stock }).Succeeded);
+        Assert.True(installer.Install(textPkg, staleRoot, new() { StockClientDirectory = Stock }).Succeeded);
+        string staleCache = WaypointModInstaller.GetMergedCacheDirectory(staleRoot);
+        Assert.True(File.Exists(Path.Combine(staleCache, AnimationContactsExporter.FileName)));
+        Assert.True(installer.Uninstall("anim-mod", staleRoot, new() { StockClientDirectory = Stock }).Succeeded);
+        Assert.False(Directory.Exists(staleCache));
+        Assert.Null(WaypointModInstaller.ReadLedger(staleRoot).MergedCacheDigest);
 
         // verify-player-rig with non-player AO key in multi-rig contacts must fail with clean InvalidDataException (not unknown rig crash).
         string multiContacts = Path.Combine(root, "multi-contacts.json");

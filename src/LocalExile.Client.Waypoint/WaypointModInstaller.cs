@@ -1210,7 +1210,7 @@ public sealed class WaypointModInstaller
 
         if ((patches.Count == 0 || source is null) && overlays.Count == 0)
         {
-            return null;
+            return ClearMergedCache(mergedCacheDir, deployment);
         }
 
         // Publish all generated assets together so the manifest also covers text and sprite edits.

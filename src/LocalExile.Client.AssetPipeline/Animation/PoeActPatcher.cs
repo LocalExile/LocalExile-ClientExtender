@@ -12,6 +12,7 @@ public static partial class PoeActPatcher
     {
         public int InsertAt { get; set; } = -1;
         public Dictionary<string, List<string>> Bindings { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> BindingPositions { get; } = new(StringComparer.Ordinal);
     }
 
     [GeneratedRegex("""//[^\r\n]*|"(?:[^"\\]|\\.)*"|[\w.-]+|[{}=;]""")]
@@ -73,6 +74,7 @@ public static partial class PoeActPatcher
                     cursor++;
                     values = [tokens[cursor++].Value.Trim('"')];
                     stance.Bindings[token] = values;
+                    stance.BindingPositions[token] = current.Index;
                 }
                 else if (token == "then" && cursor < tokens.Length && tokens[cursor].Value.StartsWith('"'))
                     values?.Add(tokens[cursor++].Value.Trim('"'));
@@ -195,14 +197,25 @@ public static partial class PoeActPatcher
                     if (entry.Alias is not null && (entries.Length != 1 || entry.BudgetSeconds is not null))
                         throw new InvalidDataException($"Invalid ACT alias entry for '{name}/{action}'.");
                     var seen = new HashSet<string>(StringComparer.Ordinal) { action };
+                    int referencerPos = stance.BindingPositions[action];
+                    Stance referencerStance = stance;
                     for (string? alias = entry.Alias; alias != null;)
                     {
                         if (!seen.Add(alias)) throw new InvalidDataException($"Cyclic ACT alias '{alias}'.");
-                        Stance? current = stance;
+                        Stance? current = referencerStance;
+                        int limitPos = referencerPos;
                         while (current != null && !current.Bindings.ContainsKey(alias))
+                        {
+                            limitPos = current.Start;
                             current = current.Parent is null ? null : stances[current.Parent];
+                        }
                         if (current == null) throw new InvalidDataException($"Unknown ACT alias '{alias}'.");
+                        int targetPos = current.BindingPositions[alias];
+                        if (targetPos > limitPos)
+                            throw new InvalidDataException($"Forward ACT alias '{alias}' appears after '{name}/{action}'.");
                         string first = current.Bindings[alias][0];
+                        referencerPos = targetPos;
+                        referencerStance = current;
                         alias = first.StartsWith('@') ? first[1..].Split(':')[0] : null;
                     }
                 }

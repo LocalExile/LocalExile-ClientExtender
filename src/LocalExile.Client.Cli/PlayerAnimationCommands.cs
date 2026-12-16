@@ -153,8 +153,10 @@ internal static partial class PlayerAnimationCommands
             template = new AnimationPatchDocument(1, mod, new() { [actor] = patch });
             template.Validate();
         }
+        CharacterRig? controllerRig = catalog ?? CharacterRigCatalog.Players.FirstOrDefault(r =>
+            r.AoPath.Equals(actor, StringComparison.OrdinalIgnoreCase));
         var result = AnimationPatchMerger.MergeRig(actor, ast, metadata, actions,
-            () => catalog != null ? stock.ReadStockAsset(catalog.ControllerPath) : null,
+            () => controllerRig != null ? stock.ReadStockAsset(controllerRig.ControllerPath) : null,
             [(patch, new Dictionary<string, GlbScene> { [clip.GlbFile] = GlbParser.ParseFile(input) })], worker);
         Directory.CreateDirectory(directory);
         File.WriteAllBytes(Path.Combine(directory, "rig.ast"), result.Ast);

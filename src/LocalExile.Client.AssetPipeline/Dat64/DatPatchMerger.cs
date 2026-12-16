@@ -126,7 +126,9 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
             return true;
         }
 
-        string ggpkPath = Path.Combine(_rootDir, "Content.ggpk");
+        // Check loose DAT files under _rootDir first (for Data/ directories), then archives under AssetRoot (handles Data/ and Bundles2/).
+        string archiveRoot = AssetRoot;
+        string ggpkPath = Path.Combine(archiveRoot, "Content.ggpk");
         if (File.Exists(ggpkPath))
         {
             _archive ??= GgpkReader.Open(ggpkPath, oozWorkerScript: OozWorker);
@@ -136,10 +138,10 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
             }
         }
 
-        string indexPath = Path.Combine(_rootDir, "Bundles2", "_.index.bin");
+        string indexPath = Path.Combine(archiveRoot, "Bundles2", "_.index.bin");
         if (File.Exists(indexPath))
         {
-            _archive ??= Bundles2Reader.Open(_rootDir, OozWorker);
+            _archive ??= Bundles2Reader.Open(archiveRoot, OozWorker);
             if (_archive.TryReadFile($"Data/{fileName}", out bytes))
             {
                 return true;
@@ -176,10 +178,11 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
                 }
             }
         }
-        if (_archive is null && (File.Exists(_rootDir) || File.Exists(Path.Combine(_rootDir, "Content.ggpk")) ||
-            File.Exists(Path.Combine(_rootDir, "Bundles2", "_.index.bin"))))
+        string archiveRoot = AssetRoot;
+        if (_archive is null && (File.Exists(archiveRoot) || File.Exists(Path.Combine(archiveRoot, "Content.ggpk")) ||
+            File.Exists(Path.Combine(archiveRoot, "Bundles2", "_.index.bin"))))
         {
-            _archive = GameArchiveReader.Open(_rootDir, OozWorker);
+            _archive = GameArchiveReader.Open(archiveRoot, OozWorker);
         }
         if (_archive is not null)
         {

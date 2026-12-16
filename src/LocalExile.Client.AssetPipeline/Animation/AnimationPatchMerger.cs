@@ -52,7 +52,7 @@ public static class AnimationPatchMerger
         {
             var rig = group.Key;
             var result = MergeRig(rig.AoPath, Required(rig.AstPath), Required(rig.AmdPath), Required(rig.ActPath),
-                () => stock.ReadStockAsset(rig.ControllerPath), group, oozWorker ?? (stock as DirectoryDat64Source)?.OozWorker);
+                () => Required(rig.ControllerPath), group, oozWorker ?? (stock as DirectoryDat64Source)?.OozWorker);
             overlays.Add(rig.AstPath, result.Ast);
             overlays.Add(rig.AmdPath, result.Amd);
             overlays.Add(rig.ActPath, result.Act);
@@ -110,7 +110,9 @@ public static class AnimationPatchMerger
         PoeAmdMerger.Verify(info, doc, contacts);
         var lengths = doc.Clips.ToDictionary(c => c.Name, c => c.LengthMs, StringComparer.Ordinal);
         byte[]? source = readController();
-        bool needsController = views.Count > 0 || windows.Count > 0 || actions.Values.SelectMany(a => a.Values).SelectMany(e => e)
+        bool isKnownPlayer = CharacterRigCatalog.Players.Any(r => r.AoPath.Equals(ao, StringComparison.OrdinalIgnoreCase));
+        bool needsController = views.Count > 0 || windows.Count > 0 || (clips.Count > 0 && isKnownPlayer) ||
+            actions.Values.SelectMany(a => a.Values).SelectMany(e => e)
             .Any(e => e.Animation != null && !lengths.ContainsKey(e.Animation));
         byte[]? controller = null;
         if (source != null)

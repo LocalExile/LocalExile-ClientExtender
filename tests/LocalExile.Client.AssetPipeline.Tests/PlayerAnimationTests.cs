@@ -371,6 +371,22 @@ public sealed class PlayerAnimationTests
         Assert.True(ch.InputTimes[1] < ch.InputTimes[2]);
         Assert.Equal(0f, ch.OutputValues[3], 4);
         Assert.Equal(5f, ch.OutputValues[6], 4);
+
+        // STEP transition coinciding with a blend boundary (507 ms / BlendInMs=507) must not be dropped by float32 rounding.
+        var boundaryScene = baseScene with
+        {
+            Animations = [new("snap507", 0.507f, [new(0, "translation", "STEP", [0f, 0.507f], [0f, 0f, 0f, 5f, 0f, 0f])])],
+        };
+        var stepped507 = PlayerClipCompiler.Compile(skeleton, boundaryScene, new("snap507", "snap507.glb", [], LengthMs: 507, BlendInMs: 507));
+        var re507 = GlbParser.Parse(PoeToGlbExporter.ExportRig(skeleton with { Animations = [stepped507] }));
+        var ch507 = re507.Animations![0].Channels.Single(c => c.TargetNodeIndex == 0 && c.Path == "translation");
+        Assert.Equal(3, ch507.InputTimes.Count);
+        Assert.True(ch507.InputTimes[1] < ch507.InputTimes[2]);
+        Assert.Equal(5f, ch507.OutputValues[6], 4);
+
+        // Pathological multi-day blend durations must fail before allocating resampled keyframes.
+        Assert.Throws<InvalidDataException>(() =>
+            PlayerClipCompiler.Compile(skeleton, sparseLinear, new("huge", "swing.glb", [], LengthMs: 2_000_000_000, BlendOutMs: 2_000_000_000)));
     }
 
     [Fact]
@@ -485,5 +501,11 @@ public sealed class PlayerAnimationTests
         Assert.Equal(2, meleeDoc.RootElement.GetArrayLength());
         Assert.Equal("MySlash", meleeDoc.RootElement[0].GetProperty("name").GetString());
         Assert.Equal("atk", meleeDoc.RootElement[1].GetProperty("name").GetString());
+
+        // Forward ACT alias targeting a late binding placed after a child stance must fail closed.
+        byte[] lateAct = Encoding.Unicode.GetBytes(
+            "\uFEFFanimated_object \"Metadata/Characters/Int/Int.ao\"\r\n{\r\n\tstance Shield { }\r\n\tLateAttack = \"atk\";\r\n}\r\n");
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(lateAct,
+            new(Actions: new() { ["Unarmed"] = new() { ["BadForward"] = [new(Alias: "LateAttack")] } }), ao));
     }
 }

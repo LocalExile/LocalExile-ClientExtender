@@ -106,7 +106,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
             throw new FileNotFoundException($"PoE Bundles2 index not found at '{indexPath}'.", indexPath);
         }
 
-        string? resolvedWorker = oozWorkerScript ?? DiscoverOozWorker(clientDirectory);
+        string? resolvedWorker = oozWorkerScript ?? DirectoryDat64Source.ResolveOozWorker(clientDirectory);
         byte[] indexBundle = ReadFileShared(indexPath);
 
         return OpenFromLoader(

@@ -6,6 +6,7 @@ namespace LocalExile.Client.AssetPipeline.Animation;
 public static class PlayerClipCompiler
 {
     private const byte Fps = 30;
+    private const long MaxBlendDurationMs = 600_000;
 
     internal static (GlbAnimationClip Animation, int Length) Select(GlbScene scene, AnimationClipPatch patch)
     {
@@ -37,8 +38,11 @@ public static class PlayerClipCompiler
             }
         }
         int length = patch.LengthMs ?? (animation.DurationSeconds == 0 ? 1000 / Fps : (int)Math.Round(animation.DurationSeconds * 1000d));
-        if (length <= 0 || patch.BlendInMs + (long)patch.BlendOutMs > length)
+        long totalBlendMs = patch.BlendInMs + (long)patch.BlendOutMs;
+        if (length <= 0 || totalBlendMs > length)
             throw new InvalidDataException($"Invalid length or blend duration for '{patch.Name}'.");
+        if (totalBlendMs > MaxBlendDurationMs)
+            throw new InvalidDataException($"Blend duration exceeds maximum supported {MaxBlendDurationMs} ms for '{patch.Name}'.");
         if (patch.MeleeWindows?.Any(w => w is not { Length: 2 } || !w.All(double.IsFinite) ||
             w[0] < 0 || w[1] < w[0] || w[1] > length) == true)
             throw new InvalidDataException($"Invalid melee windows for '{patch.Name}'.");
@@ -109,11 +113,23 @@ public static class PlayerClipCompiler
 
         float Frame(float source) => source > 0 && source == animation.DurationSeconds * Fps ? end : source * factor;
 
-        // Keep key times between frames. Resample blended LINEAR windows so sparse curves do not collapse.
+        // Keep key times between frames. Resample blended LINEAR windows so sparse curves do not collapse,
+        // and deduplicate in float32 seconds with authored keys taking precedence over generated boundaries.
         TKey[] Transform<T, TKey>(List<(float Frame, T Value)> keys, string interpolation, T bind, Func<T, T, float, T> lerp, Func<float, T, TKey> make)
         {
-            float fadeIn = patch.BlendInMs * (Fps / 1000f), fadeOut = patch.BlendOutMs * (Fps / 1000f);
-            var samples = new List<float>(keys.Select(k => k.Frame));
+            float fadeIn = patch.BlendInMs == length ? end : (patch.BlendInMs / 1000f) * Fps;
+            float fadeOut = patch.BlendOutMs == length ? end : (patch.BlendOutMs / 1000f) * Fps;
+            float fadeOutStart = patch.BlendOutMs == length ? 0f : ((length - patch.BlendOutMs) / 1000f) * Fps;
+            var bySeconds = new Dictionary<float, float>();
+            void AddGenerated(float t)
+            {
+                float c = Math.Clamp(t, 0, end);
+                bySeconds.TryAdd(c / Fps, c);
+            }
+            AddGenerated(0);
+            AddGenerated(end);
+            AddGenerated(fadeIn);
+            AddGenerated(fadeOutStart);
             if (interpolation == "STEP")
             {
                 for (int i = 1; i < keys.Count; ++i)
@@ -122,7 +138,7 @@ public static class PlayerClipCompiler
                     float prev = MathF.BitDecrement(frame / Fps) * Fps;
                     if (prev >= frame || prev / Fps >= frame / Fps) prev = MathF.BitDecrement(frame);
                     while (prev / Fps >= frame / Fps && prev > prevKey) prev = MathF.BitDecrement(prev);
-                    samples.Add(prev > prevKey ? prev : MathF.BitDecrement(frame));
+                    AddGenerated(prev > prevKey ? prev : MathF.BitDecrement(frame));
                 }
             }
             else
@@ -132,14 +148,19 @@ public static class PlayerClipCompiler
                     if (stop <= start) return;
                     int first = (int)MathF.Floor(start) + 1;
                     int last = (int)MathF.Ceiling(stop) - 1;
-                    if (first > last) samples.Add((start + stop) * 0.5f);
-                    else for (int f = first; f <= last; ++f) samples.Add(f);
+                    if (first > last) AddGenerated((start + stop) * 0.5f);
+                    else for (int f = first; f <= last; ++f) AddGenerated(f);
                 }
                 SampleBlend(0, fadeIn);
-                SampleBlend(end - fadeOut, end);
+                SampleBlend(fadeOutStart, end);
             }
-            var times = samples.Append(0).Append(end).Append(fadeIn).Append(end - fadeOut)
-                .Select(t => Math.Clamp(t, 0, end)).Distinct().Order();
+            // Authored keys override any generated boundary that rounds to the same float32 second.
+            foreach (var k in keys)
+            {
+                float c = Math.Clamp(k.Frame, 0, end);
+                bySeconds[c / Fps] = c;
+            }
+            var times = bySeconds.Values.Order();
             int j = 0;
             return times.Select(t =>
             {
@@ -147,7 +168,7 @@ public static class PlayerClipCompiler
                 var (f, value) = keys[j];
                 if (interpolation != "STEP" && t > f && j + 1 < keys.Count)
                     value = lerp(value, keys[j + 1].Value, (t - f) / (keys[j + 1].Frame - f));
-                float weight = t < fadeIn ? t / fadeIn : t > end - fadeOut ? (end - t) / fadeOut : 1;
+                float weight = t < fadeIn ? t / fadeIn : t > fadeOutStart ? (end - t) / fadeOut : 1;
                 return make(t, weight < 1 ? lerp(bind, value, weight) : value);
             }).ToArray();
         }
