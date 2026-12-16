@@ -1858,6 +1858,7 @@ public sealed class DirectoryDat64Source: IDat64Source, IDisposable
 | Constructor | Summary |
 |---|---|
 | `public DirectoryDat64Source(string rootDir)` | — |
+| `public DirectoryDat64Source(string rootDir, string? oozWorker)` | — |
 
 **Properties:**
 

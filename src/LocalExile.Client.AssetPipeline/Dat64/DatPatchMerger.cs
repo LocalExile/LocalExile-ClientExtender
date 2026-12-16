@@ -62,27 +62,35 @@ public sealed class InMemoryDat64Source : IDat64Source
 public sealed class DirectoryDat64Source : IDat64Source, IDisposable
 {
     private readonly string _rootDir;
+    private readonly string? _oozWorker;
     private IGameArchiveReader? _archive;
     private ILookup<string, string>? _localizedArchivePaths;
 
     /// <summary>LocalExile's stock decoder, for both Client and the Tools/re extracted tree.</summary>
-    public string? OozWorker => ResolveOozWorker(_rootDir);
+    public string? OozWorker => _oozWorker ?? ResolveOozWorker(_rootDir);
 
     internal static string? ResolveOozWorker(string? directory)
     {
         if (Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER") is { Length: > 0 } configured) return configured;
         if (string.IsNullOrWhiteSpace(directory)) return null;
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (File.Exists(root)) root = Path.GetDirectoryName(root) ?? root;
+        string name = Path.GetFileName(root);
+        if (name.Equals("Data", StringComparison.OrdinalIgnoreCase) || name.Equals("Bundles2", StringComparison.OrdinalIgnoreCase))
+            root = Path.GetDirectoryName(root) ?? root;
         string suffix = Path.Combine("Tools", "re", "out", "full", "content", "files");
         if (root.EndsWith(Path.DirectorySeparatorChar + suffix, StringComparison.OrdinalIgnoreCase))
             root = Path.Combine(root[..^suffix.Length], "Client");
         return Bundles2Reader.DiscoverOozWorker(root);
     }
 
-    public DirectoryDat64Source(string rootDir)
+    public DirectoryDat64Source(string rootDir) : this(rootDir, oozWorker: null) { }
+
+    public DirectoryDat64Source(string rootDir, string? oozWorker)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDir);
         _rootDir = rootDir;
+        _oozWorker = string.IsNullOrWhiteSpace(oozWorker) ? null : oozWorker;
     }
 
     public bool TryReadTable(string tableName, out byte[] bytes)
@@ -94,7 +102,7 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
 
         if (File.Exists(_rootDir))
         {
-            _archive ??= GgpkReader.Open(_rootDir);
+            _archive ??= GgpkReader.Open(_rootDir, oozWorkerScript: OozWorker);
             if (_archive.TryReadFile($"Data/{fileName}", out bytes))
             {
                 return true;
@@ -121,7 +129,7 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
         string ggpkPath = Path.Combine(_rootDir, "Content.ggpk");
         if (File.Exists(ggpkPath))
         {
-            _archive ??= GgpkReader.Open(ggpkPath);
+            _archive ??= GgpkReader.Open(ggpkPath, oozWorkerScript: OozWorker);
             if (_archive.TryReadFile($"Data/{fileName}", out bytes))
             {
                 return true;
@@ -131,7 +139,7 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
         string indexPath = Path.Combine(_rootDir, "Bundles2", "_.index.bin");
         if (File.Exists(indexPath))
         {
-            _archive ??= Bundles2Reader.Open(_rootDir);
+            _archive ??= Bundles2Reader.Open(_rootDir, OozWorker);
             if (_archive.TryReadFile($"Data/{fileName}", out bytes))
             {
                 return true;
@@ -171,7 +179,7 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
         if (_archive is null && (File.Exists(_rootDir) || File.Exists(Path.Combine(_rootDir, "Content.ggpk")) ||
             File.Exists(Path.Combine(_rootDir, "Bundles2", "_.index.bin"))))
         {
-            _archive = GameArchiveReader.Open(_rootDir);
+            _archive = GameArchiveReader.Open(_rootDir, OozWorker);
         }
         if (_archive is not null)
         {
@@ -189,8 +197,15 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
         }
     }
 
-    private string AssetRoot => Path.GetFileName(Path.TrimEndingDirectorySeparator(_rootDir)).Equals("Data", StringComparison.OrdinalIgnoreCase)
-        ? Path.GetFullPath(Path.Combine(_rootDir, "..")) : _rootDir;
+    private string AssetRoot
+    {
+        get
+        {
+            string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(_rootDir));
+            return name.Equals("Data", StringComparison.OrdinalIgnoreCase) || name.Equals("Bundles2", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetFullPath(Path.Combine(_rootDir, "..")) : _rootDir;
+        }
+    }
 
     public byte[]? ReadStockAsset(string virtualPath)
     {
@@ -198,8 +213,8 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
         string root = AssetRoot;
         if (FindLooseAsset(path) is { } file) return File.ReadAllBytes(file);
         string ggpk = File.Exists(root) ? root : Path.Combine(root, "Content.ggpk");
-        if (File.Exists(ggpk)) _archive ??= GgpkReader.Open(ggpk);
-        else if (File.Exists(Path.Combine(root, "Bundles2", "_.index.bin"))) _archive ??= Bundles2Reader.Open(root);
+        if (File.Exists(ggpk)) _archive ??= GgpkReader.Open(ggpk, oozWorkerScript: OozWorker);
+        else if (File.Exists(Path.Combine(root, "Bundles2", "_.index.bin"))) _archive ??= Bundles2Reader.Open(root, OozWorker);
         return _archive is not null && _archive.TryReadFile(path, out var bytes) ? bytes : null;
     }
 

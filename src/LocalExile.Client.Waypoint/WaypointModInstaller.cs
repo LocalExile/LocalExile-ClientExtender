@@ -1313,6 +1313,22 @@ public sealed class WaypointModInstaller
             return File.ReadAllBytes(lowerPath);
         }
 
+        string ggpkPath = Path.Combine(stockClientDir, "Content.ggpk");
+        if (File.Exists(ggpkPath))
+        {
+            try
+            {
+                using GgpkReader ggpk = GgpkReader.Open(ggpkPath);
+                if (ggpk.TryReadFile(normalized, out byte[] data))
+                {
+                    return data;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException)
+            {
+            }
+        }
+
         string indexPath = Path.Combine(stockClientDir, "Bundles2", "_.index.bin");
         if (File.Exists(indexPath))
         {

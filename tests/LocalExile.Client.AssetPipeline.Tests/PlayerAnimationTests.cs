@@ -300,4 +300,38 @@ public sealed class PlayerAnimationTests
             }),
         }).Validate());
     }
+
+    [Fact]
+    public void ResolveOozWorkerDiscoversWorkerFromGgpkDataBundles2AndExtractedTree()
+    {
+        string temp = Directory.CreateTempSubdirectory("ooz-worker-").FullName;
+        string? prior = Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER");
+        try
+        {
+            Environment.SetEnvironmentVariable("LOCALEXILE_OOZ_WORKER", null);
+            string worker = Path.Combine(temp, "Tools", "ooz", "ooz_worker.mjs");
+            Directory.CreateDirectory(Path.GetDirectoryName(worker)!);
+            File.WriteAllText(worker, "// worker");
+            string client = Path.Combine(temp, "Client");
+            string ggpk = Path.Combine(client, "Content.ggpk");
+            string data = Path.Combine(client, "Data");
+            string bundles2 = Path.Combine(client, "Bundles2");
+            string extracted = Path.Combine(temp, "Tools", "re", "out", "full", "content", "files");
+            Directory.CreateDirectory(data);
+            Directory.CreateDirectory(bundles2);
+            Directory.CreateDirectory(extracted);
+            File.WriteAllBytes(ggpk, []);
+
+            foreach (string path in new[] { client, ggpk, data, bundles2, extracted })
+                Assert.Equal(worker, DirectoryDat64Source.ResolveOozWorker(path));
+
+            using var overridden = new DirectoryDat64Source(client, Path.Combine(temp, "custom.mjs"));
+            Assert.Equal(Path.Combine(temp, "custom.mjs"), overridden.OozWorker);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOCALEXILE_OOZ_WORKER", prior);
+            Directory.Delete(temp, recursive: true);
+        }
+    }
 }
