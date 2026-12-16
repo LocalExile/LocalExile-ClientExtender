@@ -516,6 +516,8 @@ public static class DualModPackageValidator
         }
 
         // Check declared datPatches exist in client/ and validate their JSON syntax, schema tables, & dead-stat slots.
+        var effects = new RuntimeEffectAssets(manifest, packageDir, actualPayloadFiles.ContainsKey, diagnostics,
+            includeManifestChecks: false);
         var parsedModPatches = new List<DatPatchDocument>();
         foreach (string patchPath in declaredDatPatches.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
@@ -544,7 +546,7 @@ public static class DualModPackageValidator
                             Depends = mergedDepends,
                             ActionAliases = [.. (nc.ActionAliases ?? []).Concat(patch.ActionAliases).Distinct()],
                         };
-                    }, manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey,
+                    }, manifest.Id, patchPath, diagnostics, hasAsset: effects.HasAsset,
                     companionPatches: options.CompanionPatches);
                 if (doc is not null)
                 {
@@ -663,7 +665,7 @@ public static class DualModPackageValidator
 
             if (IsVfxFile(virtualPath))
             {
-                ValidateVfxPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, diagnostics);
+                ValidateVfxPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, effects, diagnostics);
                 continue;
             }
 
@@ -1487,8 +1489,8 @@ public static class DualModPackageValidator
     /// Runs <see cref="VfxAssetParser"/> over one payload <c>.pet</c>/<c>.epk</c>/<c>.trl</c>: parser errors are
     /// <c>VFX001</c> errors, parser warnings <c>VFX002</c> warnings, and a material or file it references inside this
     /// mod's own <c>Mods/&lt;id&gt;/</c> (or <c>Mods/&lt;last-hyphen-segment&gt;/</c>, see <see cref="IsModNamespacedPath"/>)
-    /// namespace that the payload does not contain is a <c>VFX003</c> warning (the
-    /// game would show nothing for it). References outside the namespace are stock files and are not checked. The file
+    /// namespace that the payload does not contain is a <c>VFX003</c> warning. For mods with runtimeAssets,
+    /// an eligible effect must be present or declared. References outside the namespace are stock files and are not checked. The file
     /// is checked the way the game gets it: decoded like the packer decodes it and re-encoded as UTF-16LE with a BOM.
     /// </summary>
     private static void ValidateVfxPayloadFile(
@@ -1496,6 +1498,7 @@ public static class DualModPackageValidator
         string fullPath,
         string modId,
         HashSet<string> lowerAssetSet,
+        RuntimeEffectAssets effects,
         List<ValidationDiagnostic> diagnostics)
     {
         VfxValidationResult result;
@@ -1523,10 +1526,10 @@ public static class DualModPackageValidator
         {
             string normalized = NormalizeVirtualPath(reference);
             if (IsModNamespacedPath(normalized, modId)
-                && !lowerAssetSet.Contains(normalized.ToLowerInvariant()))
+                && !lowerAssetSet.Contains(normalized.ToLowerInvariant()) && !effects.IsDeclared(normalized))
             {
                 diagnostics.Add(new(
-                    DiagnosticSeverity.Warning,
+                    effects.RequiresDeclaration(normalized) ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning,
                     "VFX003",
                     $"VFX file '{virtualPath}' references '{reference}' in this mod's namespace, but the payload has no such file.",
                     virtualPath));
@@ -2026,6 +2029,8 @@ public static class DualModPackageValidator
             if (!IsSafeRelativeVirtualPath(path))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC011", $"Unsafe replaces virtual path '{path}'.", path));
         }
+
+        RuntimeEffectAssets.ValidateManifestDeclarations(manifest, diagnostics);
 
         foreach (var error in ActionCatalog.Validate(
                      new DatPatchDocument { ModId = manifest.Id, Depends = manifest.Depends, ActionAliases = nc.ActionAliases },
