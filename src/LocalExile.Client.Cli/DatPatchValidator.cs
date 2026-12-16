@@ -442,7 +442,8 @@ public static class DatPatchValidator
         foreach (var (filePath, doc) in parsedPrimary)
         {
             string root = Path.GetDirectoryName(Path.GetFullPath(filePath))!;
-            string? payloadDir = null;
+            DualModManifest? manifest = null;
+            string? looseClient = null;
             for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
             {
                 string modJson = Path.Combine(dir.FullName, "mod.json");
@@ -451,7 +452,7 @@ public static class DatPatchValidator
                     root = dir.FullName;
                     try
                     {
-                        payloadDir = DualModManifest.LoadFromFile(modJson).NativeClient?.PayloadDir;
+                        manifest = DualModManifest.LoadFromFile(modJson);
                     }
                     catch
                     {
@@ -459,10 +460,12 @@ public static class DatPatchValidator
                     }
                     break;
                 }
-                if (!dir.Name.Equals("client", StringComparison.OrdinalIgnoreCase)) continue;
-                root = dir.FullName;
-                break;
+                // A declared payload can itself end in client, e.g. assets/client.
+                if (dir.Name.Equals("client", StringComparison.OrdinalIgnoreCase))
+                    looseClient ??= dir.FullName;
             }
+            if (manifest is null && looseClient is not null) root = looseClient;
+            string? payloadDir = manifest?.NativeClient?.PayloadDir;
             var assetRoots = new List<string> { root, Path.Combine(root, "files"), Path.Combine(root, "client") };
             if (!string.IsNullOrWhiteSpace(payloadDir))
             {
@@ -475,7 +478,39 @@ public static class DatPatchValidator
             bool HasAsset(string path) => assetRoots.Any(baseDir =>
                 File.Exists(Path.Combine(baseDir, path)) || File.Exists(Path.Combine(baseDir, path.ToLowerInvariant())));
             var companions = parsedAll.Where(p => !ReferenceEquals(p.Doc, doc)).Select(p => p.Doc).ToList();
-            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock, companions))
+            Func<string, bool> resolve = HasAsset;
+            if (manifest?.NativeClient is not null && string.Equals(manifest.Id, doc.ModId, StringComparison.OrdinalIgnoreCase))
+            {
+                // A patch in the declared payload must see the same effects as the package audit.
+                // Keep loose patch and deployed files/ lookups for the other CLI layouts.
+                Func<string, bool> hasEffect = HasAsset;
+                bool validPayload = true;
+                try
+                {
+                    string payload = Path.Combine(root, DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient));
+                    string relative = Path.GetRelativePath(payload, Path.GetFullPath(filePath));
+                    if (DualModPackageValidator.IsSafeRelativeVirtualPath(relative))
+                    {
+                        var files = new Lazy<HashSet<string>>(() => Directory.EnumerateFiles(payload, "*",
+                                new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
+                            .Select(f => DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(payload, f)))
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase));
+                        hasEffect = path => files.Value.Contains(path);
+                    }
+                }
+                catch (InvalidDataException ex)
+                {
+                    validPayload = false;
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001", ex.Message));
+                }
+
+                if (validPayload)
+                {
+                    var effects = new RuntimeEffectAssets(manifest, root, hasEffect, diagnostics);
+                    resolve = path => effects.IsOwnedEffect(path) ? effects.HasAsset(path) : HasAsset(path);
+                }
+            }
+            foreach (string error in SkillPatchValidator.Validate(doc, registry, resolve, stock, companions))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);
         }
