@@ -9,7 +9,7 @@ namespace LocalExile.Client.AssetPipeline.Text;
 /// <summary>
 /// Structural text patch operation kind supported by <see cref="TextAssetPatcher"/>.
 /// </summary>
-[JsonConverter(typeof(TextPatchOperationKindJsonConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum TextPatchOperationKind
 {
     /// <summary>Inserts content immediately before the matched anchor text.</summary>
@@ -128,6 +128,8 @@ public sealed record TextAssetPatchDocument
         PropertyNameCaseInsensitive = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
+        // Strict kind parsing only for patch documents; the enum keeps its public converter (dictionary keys).
+        Converters = { new TextPatchOperationKindJsonConverter() },
     };
 
     private static readonly JsonSerializerOptions WriteOptions = new()
@@ -189,9 +191,19 @@ public sealed record TextAssetPatchDocument
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (JsonProperty property in element.EnumerateObject())
                 {
-                    if (!seen.Add(property.Name))
+                    string name;
+                    try
                     {
-                        throw new InvalidDataException($".textpatch.json contains duplicate property '{property.Name}'.");
+                        name = property.Name;
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        throw new InvalidDataException(".textpatch.json contains a malformed property name.", ex);
+                    }
+
+                    if (!seen.Add(name))
+                    {
+                        throw new InvalidDataException($".textpatch.json contains duplicate property '{name}'.");
                     }
 
                     RejectDuplicateProperties(property.Value);

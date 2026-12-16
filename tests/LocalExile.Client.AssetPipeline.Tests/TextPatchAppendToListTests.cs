@@ -278,6 +278,15 @@ public sealed class TextPatchAppendToListTests
         Console.WriteLine($"{files} stock .act files, {appended} lists appended to");
     }
 
+    [Fact]
+    public void KindStillWorksAsDictionaryKey()
+    {
+        var map = new Dictionary<TextPatchOperationKind, int> { [TextPatchOperationKind.Delete] = 1 };
+        string json = System.Text.Json.JsonSerializer.Serialize(map);
+        Assert.Equal("""{"Delete":1}""", json);
+        Assert.Equal(map, System.Text.Json.JsonSerializer.Deserialize<Dictionary<TextPatchOperationKind, int>>(json));
+    }
+
     private static TextAssetPatchDocument Doc(string modId, params TextPatchOperation[] ops) => new()
     {
         ModId = modId,

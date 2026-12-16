@@ -719,6 +719,7 @@ public sealed class DatPatchWaypointPipelineTests
     [InlineData("""[{"kind":"InsertAfter, MergeBlock","anchor":"base"}]""")]
     [InlineData("""[{"kind":7,"Kind":"Delete","anchor":"base"}]""")]
     [InlineData("""[{"kind":"InsertAfter","kind":"Delete","anchor":"base","content":"new"}]""")]
+    [InlineData("""[{"kind":"Delete","anchor":"base","\uD800":1}]""")]
     public void MalformedTextPatchRejectsInstallBeforeReplacingCache(string malformedOperations)
     {
         var root = Directory.CreateTempSubdirectory();
@@ -771,6 +772,7 @@ public sealed class DatPatchWaypointPipelineTests
 
             var rejected = installer.Install(package, install, options);
             Assert.False(rejected.Succeeded);
+            Assert.Contains("TXT001", rejected.ToHumanReadableSummary());
             Assert.Equal(before, Snapshot(install));
         }
         finally { root.Delete(true); }
