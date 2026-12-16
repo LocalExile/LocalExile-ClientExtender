@@ -167,7 +167,7 @@ public static class LeceCacheBridge
         bool cachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName));
         string fingerprint = ComputeInputFingerprint(activeMods, stockDir, clientDir);
 
-        var (savedFingerprint, savedDigest) = ReadSavedFingerprint(mergedCacheDir);
+        var (savedFingerprint, savedDigest, savedOutputs) = ReadSavedFingerprint(mergedCacheDir);
         bool isCurrent = !hasOfflineMarker && (hasContent
             ? cachePresent && string.Equals(savedFingerprint, fingerprint, StringComparison.Ordinal)
             : !cachePresent);
@@ -184,7 +184,7 @@ public static class LeceCacheBridge
                 }
                 else if (isCurrent &&
                     (!string.Equals(savedDigest, rowMap.Digest, StringComparison.OrdinalIgnoreCase) ||
-                     !AllDeclaredOutputsIntact(mergedCacheDir, rowMap)))
+                     !AllDeclaredOutputsIntact(mergedCacheDir, rowMap, savedOutputs)))
                 {
                     isCurrent = false;
                 }
@@ -387,9 +387,17 @@ public static class LeceCacheBridge
 
             warnings.AddRange(result.Warnings);
 
+            var outputStamps = CollectOutputStamps(stagingDir, result.RowMap);
             File.WriteAllText(
                 Path.Combine(stagingDir, MergeFingerprintFileName),
-                JsonSerializer.Serialize(new { schemaVersion = 1, fingerprint = inputFingerprint, digest = result.RowMap.Digest, gameplayDigest = result.RowMap.GameplayDigest }, JsonOptions));
+                JsonSerializer.Serialize(new
+                {
+                    schemaVersion = 1,
+                    fingerprint = inputFingerprint,
+                    digest = result.RowMap.Digest,
+                    gameplayDigest = result.RowMap.GameplayDigest,
+                    outputs = outputStamps,
+                }, JsonOptions));
 
             SwapDirectoryAtomically(stagingDir, mergedCacheDir);
 
@@ -966,10 +974,34 @@ public static class LeceCacheBridge
         feed($"{label}:{info.Length}:{info.LastWriteTimeUtc.Ticks}:{edgeSha}");
     }
 
-    private static (string? Fingerprint, string? Digest) ReadSavedFingerprint(string mergedCacheDir)
+    private static Dictionary<string, long[]> CollectOutputStamps(string cacheDir, ContentRowMap rowMap)
+    {
+        var stamps = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+        void Record(string relativeVirtualPath)
+        {
+            string norm = DualModPackageValidator.NormalizeVirtualPath(relativeVirtualPath);
+            if (!DualModPackageValidator.IsSafeRelativeVirtualPath(norm)) return;
+            string full = Path.Combine(cacheDir, norm.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(full)) return;
+            var info = new FileInfo(full);
+            stamps[norm] = [info.Length, info.LastWriteTimeUtc.Ticks];
+        }
+
+        foreach (var (tableName, table) in rowMap.Tables)
+        {
+            Record(table.RelativePath ?? $"Data/{tableName}.datc64");
+        }
+        foreach (var overlay in rowMap.GeneratedOverlays)
+        {
+            Record(overlay.VirtualPath);
+        }
+        return stamps;
+    }
+
+    private static (string? Fingerprint, string? Digest, Dictionary<string, (long Length, long MtimeTicks)>? Outputs) ReadSavedFingerprint(string mergedCacheDir)
     {
         string path = Path.Combine(mergedCacheDir, MergeFingerprintFileName);
-        if (!File.Exists(path)) return (null, null);
+        if (!File.Exists(path)) return (null, null, null);
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
@@ -979,19 +1011,36 @@ public static class LeceCacheBridge
             string? digest = doc.RootElement.TryGetProperty("digest", out var digEl) && digEl.ValueKind == JsonValueKind.String
                 ? digEl.GetString()
                 : null;
-            return (fp, digest);
+            Dictionary<string, (long Length, long MtimeTicks)>? outputs = null;
+            if (doc.RootElement.TryGetProperty("outputs", out var outEl) && outEl.ValueKind == JsonValueKind.Object)
+            {
+                outputs = new Dictionary<string, (long Length, long MtimeTicks)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var prop in outEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Array && prop.Value.GetArrayLength() == 2 &&
+                        prop.Value[0].TryGetInt64(out long len) && prop.Value[1].TryGetInt64(out long ticks))
+                    {
+                        outputs[prop.Name] = (len, ticks);
+                    }
+                }
+            }
+            return (fp, digest, outputs);
         }
         catch
         {
-            return (null, null);
+            return (null, null, null);
         }
     }
 
     private static string NormalizeDirPath(string path) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-    private static bool AllDeclaredOutputsIntact(string mergedCacheDir, ContentRowMap rowMap)
+    private static bool AllDeclaredOutputsIntact(
+        string mergedCacheDir,
+        ContentRowMap rowMap,
+        Dictionary<string, (long Length, long MtimeTicks)>? savedOutputs)
     {
+        const long fullHashThresholdBytes = 256 * 1024;
         string normalizedRoot = NormalizeDirPath(mergedCacheDir);
         string rootPrefix = normalizedRoot + Path.DirectorySeparatorChar;
         StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -1005,12 +1054,17 @@ public static class LeceCacheBridge
             {
                 return false;
             }
-            if (!string.IsNullOrWhiteSpace(expectedSha256) &&
-                !string.Equals(DualModPackageValidator.ComputeFileSha256(full), expectedSha256, StringComparison.OrdinalIgnoreCase))
+            var info = new FileInfo(full);
+            if (info.Length <= fullHashThresholdBytes || savedOutputs is null || !savedOutputs.TryGetValue(norm, out var stamp))
             {
-                return false;
+                if (!string.IsNullOrWhiteSpace(expectedSha256) &&
+                    !string.Equals(DualModPackageValidator.ComputeFileSha256(full), expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                return true;
             }
-            return true;
+            return info.Length == stamp.Length && info.LastWriteTimeUtc.Ticks == stamp.MtimeTicks;
         }
 
         foreach (var (tableName, table) in rowMap.Tables)
