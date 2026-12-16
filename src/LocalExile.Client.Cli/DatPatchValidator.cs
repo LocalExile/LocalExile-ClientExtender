@@ -193,9 +193,24 @@ public static class DatPatchValidator
                     continue;
                 }
 
-                if (!registry.TryGetTable(rawTableName, out Dat64TableSchema? schema) || schema is null)
+                string? reason = null;
+                bool restrictedAppend = tablePatch.Append.Count > 0 && Dat64SchemaRegistry.RestrictedTables.TryGetValue(rawTableName.Trim(), out reason);
+                if (restrictedAppend)
                 {
                     if (isPrimary)
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT010",
+                            $"Mod '{doc.ModId}' cannot append rows to closed table '{rawTableName}'. {reason}", filePath));
+                    }
+                    if (tablePatch.Modify.Count == 0)
+                    {
+                        continue;
+                    }
+                }
+
+                if (!registry.TryGetTable(rawTableName, out Dat64TableSchema? schema) || schema is null)
+                {
+                    if (isPrimary && !restrictedAppend)
                     {
                         diagnostics.Add(new(DiagnosticSeverity.Error, "DAT009",
                             $"Unknown .datc64 table '{rawTableName}' in mod '{doc.ModId}' (not present in 3.29 schema registry).",
@@ -207,25 +222,12 @@ public static class DatPatchValidator
 
                 string canonicalName = schema.Name;
 
-                if (tablePatch.Append.Count > 0)
+                if (tablePatch.Append.Count > 0 && !restrictedAppend)
                 {
-                    if (Dat64SchemaRegistry.ClosedRegistryTables.Contains(canonicalName))
+                    if (!Dat64SchemaRegistry.CanAppend(schema) && isPrimary)
                     {
-                        if (isPrimary)
-                        {
-                            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT010",
-                                $"Mod '{doc.ModId}' cannot append rows to closed table '{canonicalName}'.",
-                                filePath));
-                        }
-                    }
-                    else if (!Dat64SchemaRegistry.AppendableRegistryTables.Contains(canonicalName))
-                    {
-                        if (isPrimary)
-                        {
-                            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT011",
-                                $"Mod '{doc.ModId}' cannot append rows to non-appendable table '{canonicalName}'.",
-                                filePath));
-                        }
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT011",
+                            $"Mod '{doc.ModId}' cannot append rows to non-appendable table '{canonicalName}'.", filePath));
                     }
 
                     foreach (DatAppendEntry entry in tablePatch.Append)

@@ -726,6 +726,8 @@ public sealed class ClientHostRuntime : IDisposable
             ContentRowMapDigest: Content.ContentRowMapDigest)
         {
             AreaRowsDigest = Content.RowMap?.AreaRowsDigest,
+            GameplayContentDigest = Content.RowMap?.GameplayDigest,
+            CosmeticContentDigest = Content.RowMap?.CosmeticDigest,
         };
 
         _systemChannel.Send(handshake);
@@ -988,6 +990,11 @@ public sealed class ClientHostRuntime : IDisposable
         _handshakeConnectionToken = _lastObservedConnectionToken;
         Router.NotifyHandshakeCompleted(handshake);
         Log("INFO", "host", $"Handshake acknowledged by server {handshake.ServerVersion} (preferred transport {handshake.PreferredTransport}, token=0x{_handshakeConnectionToken:X16}).");
+        if (handshake.ExpectedGameplayContentDigest is { } expectedGameplay &&
+            !string.Equals(Content.RowMap?.GameplayDigest, expectedGameplay, StringComparison.OrdinalIgnoreCase))
+        {
+            Log("WARN", "host", $"Gameplay content differs from the server (server {expectedGameplay}, client {Content.RowMap?.GameplayDigest ?? "none"}).");
+        }
         if (handshake.ExpectedAreaRowsDigest is { } expectedAreas)
         {
             string? mine = Content.RowMap?.AreaRowsDigest;

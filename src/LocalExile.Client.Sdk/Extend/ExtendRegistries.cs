@@ -302,7 +302,22 @@ public sealed record ContentRowEntry
 
     /// <summary>Deterministic zero-based row index inside the merged <c>.datc64</c> table.</summary>
     [JsonPropertyName("rowIndex")]
-    public required int RowIndex { get; init; }
+    public required int RowIndex
+    {
+        get;
+        init => field = value >= 0 ? value : throw new JsonException("Row index must be non-negative.");
+    }
+
+    /// <summary>Returns false if the index cannot be represented by a 16-bit field.</summary>
+    public bool TryGetUInt16RowIndex(out ushort index)
+    {
+        index = RowIndex <= ushort.MaxValue ? (ushort)RowIndex : default;
+        return RowIndex <= ushort.MaxValue;
+    }
+
+    /// <summary>Returns the row index or throws if it exceeds the width of a 16-bit field.</summary>
+    public ushort RequireUInt16RowIndex() => TryGetUInt16RowIndex(out ushort index)
+        ? index : throw new InvalidOperationException($"Row index {RowIndex} does not fit in a UInt16.");
 
     /// <summary>Computed or explicit 32-bit MurmurHash2 (<c>HASH32</c>) for tables with a <c>HASH32</c> column.</summary>
     [JsonPropertyName("hash32")]
@@ -317,11 +332,52 @@ public sealed record ContentRowEntry
     public string? StockId { get; init; }
 }
 
+/// <summary>A stock row edited by a mod, with resolved column names.</summary>
+public sealed record ContentModifiedRowEntry
+{
+    /// <summary>Creates a recorded stock-row edit entry.</summary>
+    public ContentModifiedRowEntry(string modId, int rowIndex, string? key, IReadOnlyList<string> columns)
+    {
+        ModId = modId;
+        RowIndex = rowIndex;
+        Key = key;
+        Columns = columns;
+    }
+
+    /// <summary>Identifier of the mod that edited the stock row.</summary>
+    [JsonPropertyName("modId")]
+    public string ModId { get; init; }
+
+    /// <summary>Zero-based row index of the edited stock row.</summary>
+    [JsonPropertyName("rowIndex")]
+    public int RowIndex
+    {
+        get;
+        init => field = value >= 0 ? value : throw new JsonException("Modified row index must be non-negative.");
+    }
+
+    /// <summary>Optional symbolic or primary key of the edited stock row.</summary>
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    /// <summary>Resolved DAT column names modified on this stock row.</summary>
+    [JsonPropertyName("columns")]
+    public IReadOnlyList<string> Columns { get; init; }
+}
+
 /// <summary>
 /// Per-table merged row counts, SHA-256 checksum, and symbolic key map recorded in <c>content-row-map.json</c>.
 /// </summary>
 public sealed record ContentTableMap
 {
+    /// <summary>Virtual path of the merged DAT table.</summary>
+    [JsonPropertyName("relativePath")]
+    public string? RelativePath { get; init; }
+
+    /// <summary>Stock edits in deterministic application order.</summary>
+    [JsonPropertyName("modifiedRows")]
+    public IReadOnlyList<ContentModifiedRowEntry>? ModifiedRows { get; init; }
+
     /// <summary>Number of rows in the stock 3.29 <c>.datc64</c> table prior to merging.</summary>
     [JsonPropertyName("stockRowCount")]
     public required int StockRowCount { get; init; }
@@ -363,6 +419,22 @@ public sealed record ContentRowMap
 {
     /// <summary>Current JSON schema version for <c>content-row-map.json</c>.</summary>
     public const int CurrentSchemaVersion = 1;
+
+    /// <summary>Client version targeted by the merger, or <c>null</c> for legacy manifests.</summary>
+    [JsonPropertyName("clientBuild")]
+    public string? ClientBuild { get; init; }
+
+    /// <summary>Deterministic SHA-256 fingerprint of the merged schema and table policies.</summary>
+    [JsonPropertyName("schemaFingerprint")]
+    public string? SchemaFingerprint { get; init; }
+
+    /// <summary>SHA-256 of gameplay content.</summary>
+    [JsonPropertyName("gameplayDigest")]
+    public string? GameplayDigest { get; init; }
+
+    /// <summary>SHA-256 of client presentation content.</summary>
+    [JsonPropertyName("cosmeticDigest")]
+    public string? CosmeticDigest { get; init; }
 
     /// <summary>Canonical filename stored inside <c>Client/Mods/.merged-cache/</c>.</summary>
     public const string FileName = "content-row-map.json";

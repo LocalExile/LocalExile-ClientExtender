@@ -27,6 +27,7 @@ public sealed class ClientBridgeHost : IDisposable
     private GatewayBridgeRegistration? _busRegistration;
     private string? _defaultChannel;
     private string? _expectedContentRowMapDigest;
+    private string? _expectedGameplayContentDigest;
     private ContentRowMap? _contentRowMap;
     private long _sequence;
     private uint _transferId;
@@ -37,6 +38,9 @@ public sealed class ClientBridgeHost : IDisposable
 
     /// <summary>Expected SHA-256 <c>content-row-map.json</c> digest enforced during client handshakes, or <c>null</c> if unset.</summary>
     public string? ExpectedContentRowMapDigest => Volatile.Read(ref _expectedContentRowMapDigest);
+
+    /// <summary>Gameplay SHA-256 expected by the server, when configured.</summary>
+    public string? ExpectedGameplayContentDigest => Volatile.Read(ref _expectedGameplayContentDigest);
 
     /// <summary>Optional <see cref="ContentRowMap"/> bound to this bridge for server-side row/hash resolution.</summary>
     public ContentRowMap? ContentRowMap => Volatile.Read(ref _contentRowMap);
@@ -85,6 +89,9 @@ public sealed class ClientBridgeHost : IDisposable
             ? _options.ExpectedContentRowMapDigest.Trim()
             : (!string.IsNullOrWhiteSpace(_options.ContentRowMap?.Digest) ? _options.ContentRowMap.Digest.Trim() : null);
         _expectedContentRowMapDigest = configuredDigest;
+        _expectedGameplayContentDigest = !string.IsNullOrWhiteSpace(_options.ExpectedGameplayContentDigest)
+            ? _options.ExpectedGameplayContentDigest.Trim()
+            : (!string.IsNullOrWhiteSpace(_options.ContentRowMap?.GameplayDigest) ? _options.ContentRowMap.GameplayDigest.Trim() : null);
         if (_options.HostRulesetId > IRulesetRegistry.MaxRulesetId)
         {
             throw new ArgumentOutOfRangeException(nameof(options), $"HostRulesetId 0x{_options.HostRulesetId:X2} exceeds maximum 0x{IRulesetRegistry.MaxRulesetId:X2}.");
@@ -111,11 +118,22 @@ public sealed class ClientBridgeHost : IDisposable
     {
         Volatile.Write(ref _contentRowMap, rowMap);
         Volatile.Write(ref _expectedContentRowMapDigest, string.IsNullOrWhiteSpace(rowMap?.Digest) ? null : rowMap.Digest.Trim());
+        Volatile.Write(ref _expectedGameplayContentDigest, string.IsNullOrWhiteSpace(rowMap?.GameplayDigest) ? null : rowMap.GameplayDigest.Trim());
     }
 
-    /// <summary>Sets or clears the expected SHA-256 <c>content-row-map.json</c> digest enforced during client handshakes.</summary>
-    public void SetExpectedContentRowMapDigest(string? digest) =>
+    /// <summary>
+    /// Sets or clears the expected SHA-256 <c>content-row-map.json</c> digest enforced during client handshakes.
+    /// Also clears any previously configured expected gameplay content digest so callers cannot leave a stale value.
+    /// </summary>
+    public void SetExpectedContentRowMapDigest(string? digest)
+    {
         Volatile.Write(ref _expectedContentRowMapDigest, string.IsNullOrWhiteSpace(digest) ? null : digest.Trim());
+        Volatile.Write(ref _expectedGameplayContentDigest, null);
+    }
+
+    /// <summary>Sets or clears the expected gameplay content SHA-256 digest enforced during client handshakes.</summary>
+    public void SetExpectedGameplayContentDigest(string? digest) =>
+        Volatile.Write(ref _expectedGameplayContentDigest, string.IsNullOrWhiteSpace(digest) ? null : digest.Trim());
 
     /// <summary>
     /// Attaches this bridge to the process-wide cross-<c>AssemblyLoadContext</c> <see cref="GatewayBridgeBus"/> so
@@ -1112,6 +1130,7 @@ public sealed class ClientBridgeHost : IDisposable
                         ServerCapabilities: mergedCapabilities ?? _options.ServerCapabilities,
                         ExpectedContentRowMapDigest: ExpectedContentRowMapDigest)
                     {
+                        ExpectedGameplayContentDigest = ExpectedGameplayContentDigest,
                         ExpectedAreaRowsDigest = _options.ExpectedAreaRowsDigest ?? ContentRowMap?.AreaRowsDigest,
                     };
 
@@ -1541,24 +1560,39 @@ public sealed class ClientBridgeHost : IDisposable
 
     private void VerifyContentRowMapDigest(ClientSession session, ClientHandshake handshake)
     {
-        string? expected = Volatile.Read(ref _expectedContentRowMapDigest);
+        string? expectedGameplay = ExpectedGameplayContentDigest;
+        string? expectedFull = ExpectedContentRowMapDigest;
+        // Align with LocalExile: a cosmetic-only bound map (cosmeticDigest without gameplayDigest) imposes no gameplay parity requirement.
+        if (string.IsNullOrWhiteSpace(expectedGameplay) &&
+            ContentRowMap is { } bound &&
+            string.IsNullOrWhiteSpace(bound.GameplayDigest) &&
+            !string.IsNullOrWhiteSpace(bound.CosmeticDigest) &&
+            string.Equals(expectedFull, bound.Digest?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        // Prefer gameplay parity when negotiated. Legacy clients can still prove parity with the full map.
+        bool gameplay = !string.IsNullOrWhiteSpace(expectedGameplay) &&
+            (!string.IsNullOrWhiteSpace(handshake.GameplayContentDigest) || string.IsNullOrWhiteSpace(expectedFull));
+        string? expected = gameplay ? expectedGameplay : expectedFull;
         if (string.IsNullOrWhiteSpace(expected))
         {
             return;
         }
 
-        string? actual = string.IsNullOrWhiteSpace(handshake.ContentRowMapDigest)
-            ? null
-            : handshake.ContentRowMapDigest.Trim();
+        string? reported = gameplay ? handshake.GameplayContentDigest : handshake.ContentRowMapDigest;
+        string? actual = string.IsNullOrWhiteSpace(reported) ? null : reported.Trim();
 
         if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
+        string kind = gameplay ? "gameplay content" : "content-row-map.json";
         string message = actual is null
-            ? $"Client '{session.ConnectionId}' reported no content-row-map.json digest, but server expects '{expected}'. Rebuild Client/Mods/.merged-cache/ via Waypoint to avoid row-ID desynchronization."
-            : $"Client '{session.ConnectionId}' content-row-map.json digest '{actual}' does not match server expected digest '{expected}'. Rebuild Client/Mods/.merged-cache/ via Waypoint to avoid row-ID desynchronization.";
+            ? $"Client '{session.ConnectionId}' reported no {kind} digest, but server expects '{expected}'. Rebuild Client/Mods/.merged-cache/ via Waypoint to avoid row-ID desynchronization."
+            : $"Client '{session.ConnectionId}' {kind} digest '{actual}' does not match server expected digest '{expected}'. Rebuild Client/Mods/.merged-cache/ via Waypoint to avoid row-ID desynchronization.";
 
         Trace.TraceWarning($"[ClientBridgeHost] {message}");
 
@@ -1765,6 +1799,9 @@ internal sealed class ClientSession : IClientSession
     public string? ClientSdkVersion => Handshake?.SdkVersion;
     public string? ClientContentRowMapDigest => Handshake?.ContentRowMapDigest;
     public string? ExpectedContentRowMapDigest => _host.ExpectedContentRowMapDigest;
+
+    /// <summary>Gameplay SHA-256 expected by the server, when configured.</summary>
+    public string? ExpectedGameplayContentDigest => _host.ExpectedGameplayContentDigest;
     public bool? IsContentRowMapDigestMatched
     {
         get

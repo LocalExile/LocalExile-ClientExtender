@@ -8,13 +8,32 @@ namespace LocalExile.Client.AssetPipeline.Dat64;
 /// </summary>
 public static class PoeHashing
 {
+    public const uint ContentHash32Seed = 0xC58F1A7Bu;
     public const ulong BundleIndexSeed = 0x1337B33FUL;
 
     /// <summary>
     /// MurmurHash2 (32-bit, seed 0) over narrow UTF-8 bytes (<c>Game.exe 0x140df6e10</c>).
     /// Used for <c>MtxTypes.HASH32</c>, <c>MtxTypeGameSpecific.HASH32</c>, and <c>0x02bb</c> object type hashes.
     /// </summary>
-    public static uint Hash32(string text)
+    public static uint Hash32(string text) => Hash32Seed0(text);
+
+    public static uint Hash32Content(string text) =>
+        MurmurHash2(Encoding.UTF8.GetBytes(text), ContentHash32Seed);
+
+    public static ushort Hash16Content(string text) => FoldHash16(Hash32Content(text));
+
+    public static ushort Hash16ActionFold(string text)
+    {
+        uint h = 0;
+        foreach (byte b in Encoding.UTF8.GetBytes(text))
+        {
+            h = unchecked((h * 0x01000193u) ^ b);
+        }
+
+        return FoldHash16(h);
+    }
+
+    public static uint Hash32Seed0(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         return MurmurHash2(Encoding.UTF8.GetBytes(text), seed: 0);

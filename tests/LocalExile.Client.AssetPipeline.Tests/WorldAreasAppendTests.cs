@@ -566,6 +566,7 @@ public sealed class WorldAreasAppendTests
 
             WriteArray(row, LoadingScreensOff, 1, screensData);
             WriteArray(row, TopologiesOff, 1, v.U64s(5UL, Dat64Table.NullForeignRow));
+            WriteArray(row, SpawnWeightValuesOff - 16, 1, v.U64s(2UL, Dat64Table.NullForeignRow)); // matching SpawnWeight_TagsKeys
             WriteArray(row, SpawnWeightValuesOff, 1, v.I32s(100));
             WriteArray(row, ConnectionsOff, 1, v.U64s(0UL));
         }

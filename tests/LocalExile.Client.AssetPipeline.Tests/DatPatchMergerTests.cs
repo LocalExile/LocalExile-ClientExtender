@@ -685,10 +685,10 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 47 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + 10 node tables) must be present
+        // All 49 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + 10 node tables + 2 wide per-level tables) must be present
         // in the bundled schema.
-        Assert.Equal(47, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        Assert.Equal(49, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         (string Name, int Stride)[] nodeTables =
         [
             ("PassiveSkills", 354), ("PassiveSkillMasteryGroups", 81), ("PassiveSkillMasteryEffects", 70),

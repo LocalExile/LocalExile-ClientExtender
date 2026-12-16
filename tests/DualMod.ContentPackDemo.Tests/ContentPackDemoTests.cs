@@ -108,15 +108,15 @@ public sealed class ContentPackDemoTests
             Assert.Equal((ulong)alphaBit.RowIndex, cur.ReadForeignRow(alphaCur.RowIndex, CurrencyDatPatcher.CurBaseItemTypesKeyOffset));
             Assert.Equal((ulong)betaBit.RowIndex, cur.ReadForeignRow(betaCur.RowIndex, CurrencyDatPatcher.CurBaseItemTypesKeyOffset));
 
-            // Unique HASH32 (matching PoeHashing.Hash32) on BaseItemTypes and Mods
+            // 3.29.3d uses seed 0 for BaseItemTypes and the content seed for Mods.
             uint expectedAlphaBitHash = PoeHashing.Hash32("Metadata/Items/Currency/Mods/aether-relics/AetherShard");
             uint expectedBetaBitHash = PoeHashing.Hash32("Metadata/Items/Currency/Mods/stack-mastery/StackCatalyst");
             Assert.Equal(expectedAlphaBitHash, bit.ReadUInt32(alphaBit.RowIndex, CurrencyDatPatcher.BitHash32Offset));
             Assert.Equal(expectedBetaBitHash, bit.ReadUInt32(betaBit.RowIndex, CurrencyDatPatcher.BitHash32Offset));
             Assert.NotEqual(expectedAlphaBitHash, expectedBetaBitHash);
 
-            uint expectedAlphaModHash = PoeHashing.Hash32("AetherRelicUniqueMod1");
-            uint expectedBetaModHash = PoeHashing.Hash32("StackMasteryBoon1");
+            uint expectedAlphaModHash = PoeHashing.Hash32Content("AetherRelicUniqueMod1");
+            uint expectedBetaModHash = PoeHashing.Hash32Content("StackMasteryBoon1");
             Assert.Equal(expectedAlphaModHash, mods.ReadUInt32(alphaMod.RowIndex, 613));
             Assert.Equal(expectedBetaModHash, mods.ReadUInt32(betaMod.RowIndex, 613));
             Assert.NotEqual(expectedAlphaModHash, expectedBetaModHash);

@@ -4,13 +4,16 @@ using System.Text;
 namespace LocalExile.Client.AssetPipeline.Dat64;
 
 /// <summary>
-/// Non-destructive <c>.datc64</c> patcher: preserves every existing row and variable-section offset byte-for-byte
-/// while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays.
+/// Non-destructive <c>.datc64</c> / <c>.datcl64</c> patcher: preserves every existing row and variable-section offset byte-for-byte
+/// while appending brand-new rows, NUL-terminated strings (UTF-16LE for <c>.datc64</c>, UTF-32LE for <c>.datcl64</c>), and typed arrays.
 /// </summary>
 public sealed class Dat64TablePatcher
 {
+    private static readonly UTF32Encoding Utf32LittleEndian = new(bigEndian: false, byteOrderMark: false);
+
     private readonly int _originalRowCount;
     private readonly int _rowStride;
+    private readonly bool _utf32Strings;
     private readonly List<byte> _fixedRows;
     private readonly List<byte> _variableSection;
     private int _rowCount;
@@ -31,6 +34,7 @@ public sealed class Dat64TablePatcher
         _originalRowCount = source.RowCount;
         _rowCount = source.RowCount;
         _rowStride = source.RowStride;
+        _utf32Strings = source.IsUtf32Strings;
 
         _fixedRows = new List<byte>(source.FixedRows.Length + (_rowStride * 4));
         _fixedRows.AddRange(source.FixedRows.Span);
@@ -170,6 +174,21 @@ public sealed class Dat64TablePatcher
         ReadOnlySpan<byte> varSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_variableSection);
         int start = (int)varOffset;
         int end = start;
+        if (_utf32Strings)
+        {
+            while (end + 4 <= varSpan.Length)
+            {
+                if (BinaryPrimitives.ReadUInt32LittleEndian(varSpan.Slice(end, 4)) == 0)
+                {
+                    break;
+                }
+
+                end += 4;
+            }
+
+            return Utf32LittleEndian.GetString(varSpan.Slice(start, end - start));
+        }
+
         while (end + 2 <= varSpan.Length)
         {
             if (BinaryPrimitives.ReadUInt16LittleEndian(varSpan.Slice(end, 2)) == 0)
@@ -189,7 +208,7 @@ public sealed class Dat64TablePatcher
         return ReadStringAtOffset(BinaryPrimitives.ReadUInt64LittleEndian(row.Slice(columnOffset, 8)));
     }
 
-    private ReadOnlySpan<byte> GetFixedRowSpan(int rowIndex)
+    internal ReadOnlySpan<byte> GetFixedRowSpan(int rowIndex)
     {
         if ((uint)rowIndex >= (uint)_rowCount)
         {
@@ -596,7 +615,7 @@ public sealed class Dat64TablePatcher
     }
 
     /// <summary>
-    /// Appends a UTF-16LE string terminated by 4 zero bytes (<c>0x0000 0x0000</c>), matching real 3.29.3d <c>.datc64</c> tables.
+    /// Appends a NUL-terminated string (UTF-16LE for <c>.datc64</c>, UTF-32LE for <c>.datcl64</c>, both ending with 4 zero bytes).
     /// Returns its byte offset relative to the start of the variable-data sentinel.
     /// </summary>
     public ulong AppendString(string value)
@@ -619,15 +638,15 @@ public sealed class Dat64TablePatcher
     }
 
     /// <summary>
-    /// Always appends a brand-new UTF-16LE string terminated by 4 zero bytes at a fresh variable-section offset
+    /// Always appends a brand-new NUL-terminated string (UTF-16LE or UTF-32LE) at a fresh variable-section offset
     /// without reusing any cached offset.
     /// </summary>
     public ulong AppendStringFresh(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
 
-        // Align string offsets to 2 bytes for clean UTF-16LE reads.
-        if ((_variableSection.Count & 1) != 0)
+        int alignment = _utf32Strings ? 4 : 2;
+        while ((_variableSection.Count & (alignment - 1)) != 0)
         {
             _variableSection.Add(0);
         }
@@ -635,10 +654,10 @@ public sealed class Dat64TablePatcher
         ulong offset = (ulong)_variableSection.Count;
         if (value.Length > 0)
         {
-            _variableSection.AddRange(Encoding.Unicode.GetBytes(value));
+            _variableSection.AddRange((_utf32Strings ? (Encoding)Utf32LittleEndian : Encoding.Unicode).GetBytes(value));
         }
 
-        // PoE .datc64 strings are terminated by 4 zero bytes (double UTF-16LE NUL).
+        // PoE .datc64 strings end with 4 zero bytes (double UTF-16LE NUL); .datcl64 strings end with 4 zero bytes (single UTF-32LE NUL).
         _variableSection.Add(0);
         _variableSection.Add(0);
         _variableSection.Add(0);
@@ -1159,9 +1178,9 @@ public sealed class Dat64TablePatcher
     /// </summary>
     public Dat64Table BuildAndVerify()
     {
-        var candidate = new Dat64Table(_rowCount, _rowStride, _fixedRows.ToArray(), _variableSection.ToArray());
+        var candidate = new Dat64Table(_rowCount, _rowStride, _fixedRows.ToArray(), _variableSection.ToArray(), _utf32Strings);
         byte[] serialized = candidate.Serialize();
-        Dat64Table roundTripped = Dat64Table.Parse(serialized);
+        Dat64Table roundTripped = Dat64Table.Parse(serialized, _utf32Strings);
 
         if (roundTripped.RowCount != _rowCount || roundTripped.RowStride != _rowStride)
         {
@@ -1176,5 +1195,57 @@ public sealed class Dat64TablePatcher
         }
 
         return roundTripped;
+    }
+
+    private readonly record struct ArrayRange(ulong Start, ulong End, int Row, string Column, bool Check);
+
+    /// <summary>Check all typed array columns together, preserving existing sharing between untouched stock rows.</summary>
+    public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount,
+        IReadOnlySet<int>? modifiedRows = null)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        ArgumentNullException.ThrowIfNull(table);
+        var ranges = new List<ArrayRange>();
+        foreach (var column in schema.VariableSectionColumns)
+        {
+            if (!column.IsArray || column.IsOpaqueArray)
+            {
+                continue;
+            }
+            ulong width = (ulong)column.ElementSize * (column.IsInterval ? 2UL : 1UL);
+            for (int row = 0; row < table.RowCount; row++)
+            {
+                ulong count = table.ReadUInt64(row, column.Offset);
+                ulong start = table.ReadUInt64(row, column.Offset + 8);
+                if (count == 0 || start is 0xFEFEFEFE or 0xFEFEFEFEFEFEFEFE)
+                {
+                    continue;
+                }
+                if (width == 0 || start < Dat64Table.SentinelLength || start > (ulong)table.VariableSection.Length ||
+                    count > ((ulong)table.VariableSection.Length - start) / width)
+                {
+                    throw new InvalidDataException($"Invalid range in {schema.Name}[{row}].{column.Name}.");
+                }
+
+                bool check = row >= stockRowCount || ((column.IsForeignRowArray || column.IsRowArray) &&
+                    modifiedRows?.Contains(row) == true);
+                ranges.Add(new(start, start + count * width, row, column.Name, check));
+            }
+        }
+
+        ranges.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+        // Sweep by start. Only the furthest-reaching interval in each group can extend past the next start.
+        ArrayRange furthest = default, checkedRange = default;
+        foreach (ArrayRange current in ranges)
+        {
+            ArrayRange other = current.Check ? furthest : checkedRange;
+            if (other.End > current.Start)
+            {
+                throw new InvalidDataException(
+                    $"{schema.Name}[{current.Row}].{current.Column} aliases {schema.Name}[{other.Row}].{other.Column} at variable offset 0x{current.Start:X}.");
+            }
+            if (current.End > furthest.End) furthest = current;
+            if (current.Check && current.End > checkedRange.End) checkedRange = current;
+        }
     }
 }

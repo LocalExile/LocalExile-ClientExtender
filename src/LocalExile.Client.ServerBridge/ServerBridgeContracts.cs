@@ -111,6 +111,9 @@ public sealed record ClientBridgeOptions
     /// <summary>Optional area digest advertised to the client. Defaults to the bound content row map's area digest.</summary>
     public string? ExpectedAreaRowsDigest { get; init; }
 
+    /// <summary>Gameplay SHA-256 expected by the server, when configured.</summary>
+    public string? ExpectedGameplayContentDigest { get; init; }
+
     /// <summary>
     /// Optional server-loaded <see cref="ContentRowMap"/> whose <see cref="ContentRowMap.Digest"/> is used
     /// when <see cref="ExpectedContentRowMapDigest"/> is not explicitly set.
@@ -778,6 +781,19 @@ public interface IClientSession :
 
     /// <summary>SHA-256 <c>content-row-map.json</c> digest reported by this client during handshake, or <c>null</c> if none.</summary>
     string? ClientContentRowMapDigest { get; }
+
+    /// <summary>Optional gameplay SHA-256 reported by the client.</summary>
+    string? GameplayContentDigest => Handshake?.GameplayContentDigest;
+
+    /// <summary>Optional client presentation SHA-256.</summary>
+    string? CosmeticContentDigest => Handshake?.CosmeticContentDigest;
+
+    /// <summary>Gameplay SHA-256 expected by the server, when configured.</summary>
+    string? ExpectedGameplayContentDigest => null;
+
+    /// <summary>Whether the negotiated gameplay digests agree, or null before negotiation.</summary>
+    bool? IsGameplayContentDigestMatched => !string.IsNullOrWhiteSpace(ExpectedGameplayContentDigest) && Handshake is not null
+        ? string.Equals(GameplayContentDigest?.Trim(), ExpectedGameplayContentDigest.Trim(), StringComparison.OrdinalIgnoreCase) : null;
 
     /// <summary>SHA-256 <c>content-row-map.json</c> digest expected by the server bridge, or <c>null</c> if not enforced.</summary>
     string? ExpectedContentRowMapDigest { get; }
