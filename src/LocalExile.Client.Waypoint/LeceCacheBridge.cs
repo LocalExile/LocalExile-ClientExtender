@@ -705,17 +705,19 @@ public static class LeceCacheBridge
                 Feed($"stock-file:{Path.GetRelativePath(clientDir, path)}:{file.Length}:{file.LastWriteTimeUtc.Ticks}");
         }
 
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         FeedStockFile(Path.Combine(clientDir, "Game.exe"));
         if (stockDir is not null)
         {
-            if (stockDir != clientDir) FeedStockFile(Path.Combine(stockDir, "Game.exe"));
+            if (!string.Equals(stockDir, clientDir, pathCmp)) FeedStockFile(Path.Combine(stockDir, "Game.exe"));
             FeedStockFile(Path.Combine(stockDir, "Bundles2", "_.index.bin"));
             FeedStockFile(Path.Combine(stockDir, "Content.ggpk"));
             foreach (string dir in new[] { stockDir, Path.Combine(stockDir, "Data") })
             {
                 if (!Directory.Exists(dir)) continue;
-                foreach (string path in Directory.EnumerateFiles(dir, "*.datc64").Order(StringComparer.Ordinal))
-                    FeedStockFile(path);
+                foreach (string pattern in new[] { "*.datc64", "*.datcl64" })
+                    foreach (string path in Directory.EnumerateFiles(dir, pattern).Order(StringComparer.Ordinal))
+                        FeedStockFile(path);
             }
         }
         foreach (DiscoveredClientMod mod in mods)

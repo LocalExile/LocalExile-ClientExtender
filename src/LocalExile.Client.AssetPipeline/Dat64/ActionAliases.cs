@@ -70,14 +70,17 @@ public static class ActionCatalog
                     continue;
                 }
                 ushort hash = PoeHashing.Hash16ActionFold(alias.NewActionId);
-                if (hash == 0 || !used.Add(hash))
+                bool collision = hash == 0 || !used.Add(hash);
+                if (collision)
                     yield return $"ActionTypes HASH16 collision or reserved hash 0x{hash:X4} for '{alias.NewActionId}' in '{patch.ModId}'.";
                 string parent = alias.BaseActionId;
-                if (bases.TryGetValue(parent, out var mode)
+                bool badBase = bases.TryGetValue(parent, out var mode)
                     ? mode != ActionRegistrationMode.Both && mode != alias.Mode
                     : Factories.GetValueOrDefault(PoeHashing.Hash16ActionFold(parent)) != parent &&
-                      (stock?.Contains(parent) != true || Reserved.Contains(PoeHashing.Hash16ActionFold(parent))))
+                      (stock?.Contains(parent) != true || Reserved.Contains(PoeHashing.Hash16ActionFold(parent)));
+                if (badBase)
                     yield return $"Unknown or incompatible actionAliases base '{parent}' in '{patch.ModId}'.";
+                if (collision || badBase) continue;
                 bases[alias.NewActionId] = alias.Mode;
                 registered.Add(alias.NewActionId);
             }

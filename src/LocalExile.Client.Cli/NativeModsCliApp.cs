@@ -1244,7 +1244,7 @@ public static class NativeModsCliApp
         {
             string modDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
             if (files.Any(path => path.StartsWith(modDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) continue;
-            if (TryLoadManifest(modDir)?.NativeClient?.ActionAliases.Count > 0) files.Add(manifestPath);
+            if (TryLoadManifest(modDir)?.NativeClient?.ActionAliases?.Count > 0) files.Add(manifestPath);
         }
         return files;
     }

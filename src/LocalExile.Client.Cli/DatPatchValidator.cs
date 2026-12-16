@@ -436,8 +436,34 @@ public static class DatPatchValidator
             }
             bool HasAsset(string path) => File.Exists(Path.Combine(root, path)) ||
                 File.Exists(Path.Combine(root, "client", path)) || File.Exists(Path.Combine(root, path.ToLowerInvariant()));
+            HashSet<string>? companionSatisfiedErrors = null;
+            if (parsedAll.Count > 1 && doc.ActionAliases.Count > 0)
+            {
+                var peerBases = new Dictionary<string, LocalExile.Client.Sdk.Engine.ActionRegistrationMode>(StringComparer.Ordinal);
+                foreach (var (_, peer, _) in parsedAll)
+                {
+                    if (peer.ModId.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase)) continue;
+                    foreach (var alias in peer.ActionAliases)
+                    {
+                        if (alias is not null && ActionCatalog.ValidId(alias.NewActionId) && Enum.IsDefined(alias.Mode))
+                            peerBases.TryAdd(alias.NewActionId, alias.Mode);
+                    }
+                }
+                foreach (var alias in doc.ActionAliases)
+                {
+                    if (alias is not null && peerBases.TryGetValue(alias.BaseActionId, out var mode) &&
+                        (mode == LocalExile.Client.Sdk.Engine.ActionRegistrationMode.Both || mode == alias.Mode))
+                    {
+                        companionSatisfiedErrors ??= new HashSet<string>(StringComparer.Ordinal);
+                        companionSatisfiedErrors.Add($"Unknown or incompatible actionAliases base '{alias.BaseActionId}' in '{doc.ModId}'.");
+                    }
+                }
+            }
             foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock))
+            {
+                if (companionSatisfiedErrors?.Contains(error) == true) continue;
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
+            }
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);
         }
 
@@ -473,10 +499,18 @@ public static class DatPatchValidator
             {
                 string path = Path.Combine(dir.FullName, "mod.json");
                 if (!File.Exists(path)) continue;
-                var manifest = DualModManifest.LoadFromFile(path);
-                if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase) &&
-                    manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
-                    doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                try
+                {
+                    var manifest = DualModManifest.LoadFromFile(path);
+                    if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase) &&
+                        manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
+                        doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT002", $"Failed to parse companion mod.json: {ex.Message}", path));
+                    return false;
+                }
                 break;
             }
             return true;
