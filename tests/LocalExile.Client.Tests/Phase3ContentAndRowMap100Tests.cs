@@ -26,8 +26,8 @@ public sealed class Phase3ContentAndRowMap100Tests
     [Fact]
     public void Sdk100Freeze_PreservesProtocol1Abi040AndBackwardCompatRanges()
     {
-        Assert.Equal("1.7.2", SdkVersion.Current);
-        Assert.Equal(new Version(1, 7, 2), SdkVersion.Parsed);
+        Assert.Equal("1.8.0", SdkVersion.Current);
+        Assert.Equal(new Version(1, 8, 0), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
         Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
 
@@ -39,7 +39,8 @@ public sealed class Phase3ContentAndRowMap100Tests
         Assert.True(SdkVersion.IsCompatible(">=1.2.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible(">=1.3.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible("^1.0.0"));
-        Assert.True(SdkVersion.IsCompatible("~1.7.0"));
+        Assert.True(SdkVersion.IsCompatible("~1.8.0"));
+        Assert.False(SdkVersion.IsCompatible("~1.7.0"));
         Assert.False(SdkVersion.IsCompatible("~1.6.0"));
         Assert.False(SdkVersion.IsCompatible("<1.0.0"));
         Assert.False(SdkVersion.IsCompatible(">=2.0.0"));
@@ -206,8 +207,8 @@ public sealed class Phase3ContentAndRowMap100Tests
             });
 
             var serverHs = new ServerHandshake(
-                ServerVersion: "1.7.2",
-                BridgeVersion: "1.7.2",
+                ServerVersion: "1.8.0",
+                BridgeVersion: "1.8.0",
                 ProtocolVersion: 1,
                 HostRulesetId: IRulesetRegistry.DefaultHostChannelRulesetId,
                 PreferredTransport: NetTransportKind.HostRuleset,
