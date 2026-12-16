@@ -594,12 +594,15 @@ public sealed class UiFontsTests
             WritePayloadFont(packageDir, "Art/2DArt/Fonts/Mods/font-mod/ModFont.ttf");
 
             var installer = new WaypointModInstaller();
-            var ex = Assert.Throws<InvalidDataException>(() => installer.Install(packageDir, localExileRoot, new InstallOptions
+            var report = installer.Install(packageDir, localExileRoot, new InstallOptions
             {
                 CurrentSdkVersion = new SemVer(1, 7, 2),
                 StockClientDirectory = emptyStockDir
-            }));
-            Assert.Contains("UISettings.xml", ex.Message, StringComparison.Ordinal);
+            });
+            Assert.False(report.Succeeded);
+            Assert.NotNull(report.FailureReason);
+            Assert.Contains("UISettings.xml", report.FailureReason, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(Path.Combine(localExileRoot, "Client", "Mods", "font-mod")));
         }
         finally
         {

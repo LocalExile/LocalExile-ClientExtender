@@ -385,7 +385,7 @@ public static class GlbParser
             }
         }
 
-        if (primitives.Count == 0)
+        if (primitives.Count == 0 && skins.Length == 0 && animations.Length == 0)
         {
             throw new InvalidDataException("GLB contains no mesh primitives.");
         }

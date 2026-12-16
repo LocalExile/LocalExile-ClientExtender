@@ -591,6 +591,8 @@ public sealed class Lece160WaypointTests
             Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
             File.WriteAllBytes(Path.Combine(stockDir, "NPCs.datc64"), BuildStringTable(schema.GetRequiredTable("NPCs"), "Metadata/NPC/Act1/Nessa"));
             File.WriteAllBytes(Path.Combine(stockDir, "NPCTextAudio.datc64"), BuildNessaLine());
+            Directory.CreateDirectory(Path.Combine(stockDir, "German"));
+            File.WriteAllBytes(Path.Combine(stockDir, "German", "NPCTextAudio.datc64"), BuildNessaLine());
 
             var installer = new WaypointModInstaller();
             foreach (string id in new[] { "voice-a", "voice-b" })
@@ -617,6 +619,7 @@ public sealed class Lece160WaypointTests
             string cache = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache");
             Dat64Table merged = Dat64Table.Parse(File.ReadAllBytes(Path.Combine(cache, "Data", "NPCTextAudio.datc64")));
             Assert.Equal(3, merged.RowCount);
+            Assert.Equal(merged.RowCount, Dat64Table.Load(Path.Combine(cache, "Data", "German", "NPCTextAudio.datc64")).RowCount);
             Assert.Equal(
                 ["Audio/Dialogue/NPC/Nessa/Mods/voice-a/Hi.ogg", "Audio/Dialogue/NPC/Nessa/Mods/voice-b/Hi.ogg"],
                 new[] { merged.ReadString(1, 32), merged.ReadString(2, 32) }.Order(StringComparer.Ordinal));

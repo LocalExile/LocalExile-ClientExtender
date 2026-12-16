@@ -1,3 +1,4 @@
+using LocalExile.Client.Sdk.Engine;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -125,6 +126,10 @@ public sealed record NativeClientManifest
     [JsonPropertyName("datPatches")]
     public IReadOnlyList<string> DatPatches { get; init; } = [];
 
+    /// <summary>Native action aliases registered by the client host at mod load.</summary>
+    [JsonPropertyName("actionAliases")]
+    public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; } = [];
+
     /// <summary>
     /// Declarative UI sprite sheet definitions merged into <c>Client/Mods/.merged-cache/art/uiimages1.txt</c>
     /// (strict No-BOM UTF-16LE CRLF) with cross-mod duplicate-name conflict detection.
@@ -146,6 +151,10 @@ public sealed record NativeClientManifest
     /// </summary>
     [JsonPropertyName("textPatches")]
     public IReadOnlyList<string> TextPatches { get; init; } = [];
+
+    /// <summary>Payload-relative animation patches. Each GLB is relative to its patch file.</summary>
+    [JsonPropertyName("animationPatches")]
+    public IReadOnlyList<string> AnimationPatches { get; init; } = [];
 
     [JsonPropertyName("rawAccess")]
     public bool RawAccess { get; init; }
@@ -179,6 +188,16 @@ public sealed record NativeClientManifest
 /// </summary>
 public sealed partial record DualModManifest
 {
+    /// <summary>Returns the safe, package-relative payload path with forward slashes.</summary>
+    public static string ResolveNormalizedPayloadDir(NativeClientManifest? client)
+    {
+        string path = string.IsNullOrWhiteSpace(client?.PayloadDir) ? "client" : client.PayloadDir.Replace('\\', '/');
+        if (!DualModPackageValidator.IsSafeRelativeVirtualPath(path) || path.Any(char.IsControl) ||
+            path.Split('/').Any(part => part != part.Trim() || part.EndsWith('.')))
+            throw new InvalidDataException($"Unsafe payloadDir '{path}'.");
+        return path;
+    }
+
     public const int MaxManifestBytes = 128 * 1024;
     public const long MaxPackageBytes = 64L * 1024 * 1024;
     public const int MaxPackageFiles = 2000;

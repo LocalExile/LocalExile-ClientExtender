@@ -1,3 +1,6 @@
+using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.AssetPipeline.Animation;
+using LocalExile.Client.AssetPipeline.Skills;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LocalExile.Client.AssetPipeline.Dat64;
@@ -36,6 +39,9 @@ public sealed record PackageValidationOptions(
 {
     /// <summary>Default Waypoint package validation limits (64 MB, 512 files, 256 KB manifest).</summary>
     public static PackageValidationOptions Default { get; } = new();
+
+    /// <summary>Optional companion mod DAT patches available in dependency order during action-alias validation.</summary>
+    internal IReadOnlyList<DatPatchDocument>? CompanionPatches { get; init; }
 }
 
 /// <summary>
@@ -64,16 +70,18 @@ public static class DualModPackageValidator
     /// (<c>ItemClasses</c> compiled 103-entry enum; <c>Stats</c> fixed 23,362 / 0x5b42 rows where 0x5b43 is
     /// compiled <c>StatId::INVALID</c> across 35+ sites and 4 fixed-size tables OOB on <c>statId &gt;= 0x5b43</c>).
     /// </summary>
-    public static readonly IReadOnlySet<string> ClosedRegistryTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "ItemClasses",
-        "Stats"
-    };
+    public static readonly IReadOnlySet<string> ClosedRegistryTables = Dat64SchemaRegistry.ClosedRegistryTables;
 
     /// <summary>
     /// Validates a <see cref="DualModManifest"/> without inspecting disk files.
     /// </summary>
-    public static ValidationReport ValidateManifest(DualModManifest manifest, SemVer? currentSdkVersion = null)
+    public static ValidationReport ValidateManifest(DualModManifest manifest, SemVer? currentSdkVersion = null) =>
+        ValidateManifest(manifest, currentSdkVersion, companionPatches: null);
+
+    internal static ValidationReport ValidateManifest(
+        DualModManifest manifest,
+        SemVer? currentSdkVersion,
+        IReadOnlyList<DatPatchDocument>? companionPatches)
     {
         var diagnostics = new List<ValidationDiagnostic>();
 
@@ -137,7 +145,7 @@ public static class DualModPackageValidator
 
         if (manifest.NativeClient is { } nc)
         {
-            ValidateNativeClientSection(manifest, nc, currentSdkVersion, diagnostics);
+            ValidateNativeClientSection(manifest, nc, currentSdkVersion, companionPatches, diagnostics);
         }
 
         return new ValidationReport(diagnostics);
@@ -202,7 +210,7 @@ public static class DualModPackageValidator
             return new ValidationReport(diagnostics);
         }
 
-        diagnostics.AddRange(ValidateManifest(manifest, currentSdkVersion).Diagnostics);
+        diagnostics.AddRange(ValidateManifest(manifest, currentSdkVersion, options.CompanionPatches).Diagnostics);
 
         // Enforce Waypoint package size/file/symlink safety limits across the entire package
         long totalBytes = 0;
@@ -308,14 +316,15 @@ public static class DualModPackageValidator
         }
 
         // Inspect payloadDir (default "client")
-        string payloadDirRel = string.IsNullOrWhiteSpace(nc.PayloadDir) ? "client" : nc.PayloadDir;
-        if (!IsSafeRelativeVirtualPath(payloadDirRel))
+        string payloadDirRel;
+        try { payloadDirRel = DualModManifest.ResolveNormalizedPayloadDir(nc); }
+        catch (InvalidDataException ex)
         {
-            diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001", $"Unsafe payloadDir '{payloadDirRel}'."));
+            diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001", ex.Message));
             return new ValidationReport(diagnostics);
         }
 
-        string payloadFullDir = Path.Combine(packageDir, Path.Combine(payloadDirRel.Replace('\\', '/').Split('/')));
+        string payloadFullDir = Path.Combine(packageDir, payloadDirRel);
         var actualPayloadFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(payloadFullDir))
         {
@@ -339,10 +348,10 @@ public static class DualModPackageValidator
                 }
             }
         }
-        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.UiFonts is { Count: > 0 })
+        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.UiFonts is { Count: > 0 } || nc.AnimationPatches is { Count: > 0 })
         {
             diagnostics.Add(new(DiagnosticSeverity.Error, "PAY002",
-                $"Manifest declares overlays/replaces/datPatches/textPatches/uiFonts but payload directory '{payloadDirRel}/' does not exist."));
+                $"Manifest declares overlays/replaces/datPatches/textPatches/uiFonts/animationPatches but payload directory '{payloadDirRel}/' does not exist."));
         }
 
         var declaredReplaces = new HashSet<string>(
@@ -361,6 +370,20 @@ public static class DualModPackageValidator
             nc.TextPatches.Select(NormalizeVirtualPath),
             StringComparer.OrdinalIgnoreCase);
 
+        var animationFiles = new List<string>();
+        try
+        {
+            var inputs = LoadAnimations(payloadFullDir, manifest, animationFiles);
+            foreach (var conflict in DetectAnimationConflicts(inputs))
+                diagnostics.Add(new(DiagnosticSeverity.Error, "ANI002", conflict.Message));
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or JsonException or UnauthorizedAccessException)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "ANI001", ex.Message));
+        }
+        var declaredAnimations = animationFiles.Select(f => NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, f)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         // Enforce path namespace rule: every file in client/ MUST either be under a Mods/<namespace>/ segment,
         // be explicitly declared in nativeClient.replaces, or be a declared datPatches/textPatches file!
         foreach (string virtualPath in actualPayloadFiles.Keys.Order(StringComparer.OrdinalIgnoreCase))
@@ -370,7 +393,7 @@ public static class DualModPackageValidator
             bool isDeclaredDatPatch = declaredDatPatches.Contains(virtualPath);
             bool isDeclaredTextPatch = declaredTextPatches.Contains(virtualPath);
 
-            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch)
+            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch && !declaredAnimations.Contains(virtualPath))
             {
                 diagnostics.Add(new(
                     DiagnosticSeverity.Error,
@@ -501,7 +524,20 @@ public static class DualModPackageValidator
             try
             {
                 DatPatchDocument? doc = ValidateDatPatchJsonCore(
-                    () => DatPatchDocument.LoadFromFile(fullPatchPath), manifest.Id, patchPath, diagnostics);
+                    () =>
+                    {
+                        var patch = DatPatchDocument.LoadFromFile(fullPatchPath);
+                        var mergedDepends = (manifest.Depends ?? []).Concat(patch.Depends ?? [])
+                            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                        if (patch.ActionAliases is null)
+                            return patch with { Depends = mergedDepends };
+                        return patch with
+                        {
+                            Depends = mergedDepends,
+                            ActionAliases = [.. (nc.ActionAliases ?? []).Concat(patch.ActionAliases).Distinct()],
+                        };
+                    }, manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey,
+                    companionPatches: options.CompanionPatches);
                 if (doc is not null)
                 {
                     parsedModPatches.Add(doc);
@@ -659,6 +695,7 @@ public static class DualModPackageValidator
         var spriteOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var uiFontOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var installedFontOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var actionOwners = new Dictionary<ushort, (string Mod, ActionAliasDeclaration Alias)>();
 
         foreach (var mod in list)
         {
@@ -671,6 +708,8 @@ public static class DualModPackageValidator
 
             if (mod.NativeClient is not { } nc)
                 continue;
+
+            CheckActionConflicts(mod.Id, nc.ActionAliases, actionOwners, conflicts);
 
             // Check both replaces and overlays for virtual path collisions
             var allPaths = nc.Replaces.Concat(nc.Overlays)
@@ -858,11 +897,29 @@ public static class DualModPackageValidator
         int totalDeadStats = 0;
         string? firstDeadStatMod = null;
 
-        foreach (DatPatchDocument patch in patches)
+        var actionOwners = new Dictionary<ushort, (string Mod, ActionAliasDeclaration Alias)>();
+        var filterOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DatPatchDocument input in patches)
         {
-            if (patch is null)
+            if (input is null)
             {
                 continue;
+            }
+
+            DatPatchDocument patch;
+            try { patch = SkillPatchExpander.Expand(input); }
+            catch (InvalidDataException ex)
+            {
+                conflicts.Add(new("CNF013", "InvalidDatPatch", input.ModId, input.ModId, input.ModId, ex.Message));
+                continue;
+            }
+            CheckActionConflicts(patch.ModId, patch.ActionAliases, actionOwners, conflicts);
+            foreach (var filter in patch.StatFilterOverrides)
+            {
+                if (string.IsNullOrWhiteSpace(filter.SkillId)) continue;
+                if (!filterOwners.TryAdd(filter.SkillId, patch.ModId))
+                    conflicts.Add(new("CNF012", "StatFilter", filter.SkillId, filterOwners[filter.SkillId], patch.ModId,
+                        $"Conflicting stat filter overrides for '{filter.SkillId}'."));
             }
 
             foreach (var (rawTableName, tablePatch) in patch.Tables)
@@ -1036,12 +1093,14 @@ public static class DualModPackageValidator
         string? expectedModId,
         string? filePath,
         List<ValidationDiagnostic> diagnostics,
-        Dat64SchemaRegistry? schemaRegistryOverride = null)
+        Dat64SchemaRegistry? schemaRegistryOverride = null,
+        Func<string, bool>? hasAsset = null,
+        IReadOnlyList<DatPatchDocument>? companionPatches = null)
     {
         DatPatchDocument doc;
         try
         {
-            doc = readPatch();
+            doc = SkillPatchExpander.Expand(readPatch());
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException)
         {
@@ -1064,6 +1123,9 @@ public static class DualModPackageValidator
         }
 
         Dat64SchemaRegistry schemaRegistry = schemaRegistryOverride ?? Dat64SchemaRegistry.LoadDefault329();
+        foreach (var error in SkillPatchValidator.Validate(doc, schemaRegistry, hasAsset, stock: null, companionPatches))
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
+
         var seenEntries = new HashSet<(string Table, string Key)>(TableKeyComparer.Instance);
         var usedPreferredSlots = new HashSet<int>();
 
@@ -1081,6 +1143,12 @@ public static class DualModPackageValidator
                 continue;
             }
 
+            if (tablePatch.Append.Count > 0 && Dat64SchemaRegistry.RestrictedTables.TryGetValue(rawTableName.Trim(), out string? reason))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "DAT004", $"Table '{rawTableName}' is closed. {reason}", filePath));
+                continue;
+            }
+
             if (!schemaRegistry.TryGetTable(rawTableName, out Dat64TableSchema? tableSchema) || tableSchema is null)
             {
                 diagnostics.Add(new(
@@ -1095,14 +1163,12 @@ public static class DualModPackageValidator
 
             if (tablePatch.Append.Count > 0)
             {
-                if (ClosedRegistryTables.Contains(canonicalName))
+                if (tablePatch.Append.Count > tableSchema.Policy.MaxTotalRows)
                 {
-                    string closedMessage = canonicalName.Equals("Stats", StringComparison.OrdinalIgnoreCase)
-                        ? "Table 'Stats' is closed in 3.29 (fixed 23,362 / 0x5b42 rows) and cannot accept 'append' entries. Use 'allocateDeadStat' (30 verified dead stock rows) or high-ID StatsComponent instead."
-                        : $"Table '{canonicalName}' is closed (compiled enum in 3.29) and cannot accept 'append' entries.";
-                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT004", closedMessage, filePath));
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT004",
+                        $"Table '{canonicalName}' exceeds its {tableSchema.Policy.MaxTotalRows} row limit.", filePath));
                 }
-                else if (!AppendableRegistryTables.Contains(canonicalName))
+                else if (!Dat64SchemaRegistry.CanAppend(tableSchema))
                 {
                     diagnostics.Add(new(
                         DiagnosticSeverity.Error,
@@ -1271,6 +1337,22 @@ public static class DualModPackageValidator
         return doc;
     }
 
+    private static void CheckActionConflicts(string modId, IReadOnlyList<ActionAliasDeclaration>? aliases,
+        Dictionary<ushort, (string Mod, ActionAliasDeclaration Alias)> owners, List<CrossModConflict> conflicts)
+    {
+        foreach (var alias in aliases ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(alias?.NewActionId)) continue;
+            ushort hash = PoeHashing.Hash16ActionFold(alias.NewActionId);
+            if (owners.TryAdd(hash, (modId, alias))) continue;
+            var previous = owners[hash];
+            // Each file can inherit the same manifest declaration.
+            if (previous.Mod == modId && previous.Alias == alias) continue;
+            conflicts.Add(new("CNF014", "ActionAliases", alias.NewActionId, previous.Mod, modId,
+                $"ActionTypes HASH16 collision 0x{hash:X4} between '{previous.Alias.NewActionId}' and '{alias.NewActionId}'."));
+        }
+    }
+
     private static void ValidateIntraModDatPatchCollisions(
         string modId,
         IReadOnlyList<DatPatchDocument> modPatches,
@@ -1279,7 +1361,12 @@ public static class DualModPackageValidator
         IReadOnlyList<CrossModConflict> internalConflicts = DetectDatPatchConflicts(modPatches);
         foreach (CrossModConflict conflict in internalConflicts)
         {
-            string code = conflict.Code == "CNF007" ? "DAT007" : "DAT009";
+            string code = conflict.Code switch
+            {
+                "CNF007" => "DAT007",
+                "CNF014" => "DAT036",
+                _ => "DAT009",
+            };
             diagnostics.Add(new(
                 DiagnosticSeverity.Error,
                 code,
@@ -1425,6 +1512,30 @@ public static class DualModPackageValidator
         }
     }
 
+    public static List<AnimationPatchInput> LoadAnimations(string payload, DualModManifest manifest, ICollection<string>? files = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        if (manifest.NativeClient is not { } nc) return [];
+        if (nc.AnimationPatches == null) throw new InvalidDataException("animationPatches must be an array.");
+        if (nc.AnimationPatches.Count == 0) return [];
+        _ = DualModManifest.ResolveNormalizedPayloadDir(nc);
+        if (!IsPhysicalPath(payload))
+            throw new InvalidDataException($"Unsafe animation payload '{payload}'.");
+        try
+        {
+            return nc.AnimationPatches.Select(path => AnimationPatchInput.Load(payload, path, manifest.Id, files)).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
+            or JsonException or NotSupportedException or OverflowException or InvalidOperationException)
+        {
+            throw new InvalidDataException($"Cannot load animations for mod '{manifest.Id}': {ex.Message}", ex);
+        }
+    }
+
+    public static List<CrossModConflict> DetectAnimationConflicts(IEnumerable<AnimationPatchInput> inputs) =>
+        AnimationPatchMerger.Conflicts(inputs).Select(c => new CrossModConflict("CNF015", "Animation", c.Resource,
+            c.First, c.Second, $"Duplicate animation '{c.Resource}' in '{c.First}' and '{c.Second}'.")).ToList();
+
     public static string NormalizeVirtualPath(string path) =>
         path.Replace('\\', '/').Trim().TrimStart('/');
 
@@ -1546,6 +1657,7 @@ public static class DualModPackageValidator
         DualModManifest manifest,
         NativeClientManifest nc,
         SemVer? currentSdkVersion,
+        IReadOnlyList<DatPatchDocument>? companionPatches,
         List<ValidationDiagnostic> diagnostics)
     {
         if (!SemVerRange.TryParse(nc.SdkVersionRange, out var range) || range is null)
@@ -1620,6 +1732,11 @@ public static class DualModPackageValidator
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC011", $"Unsafe replaces virtual path '{path}'.", path));
         }
 
+        foreach (var error in ActionCatalog.Validate(
+                     new DatPatchDocument { ModId = manifest.Id, Depends = manifest.Depends, ActionAliases = nc.ActionAliases },
+                     companionPatches))
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error));
+
         foreach (string patchPath in nc.DatPatches)
         {
             if (!IsSafeRelativeVirtualPath(patchPath))
@@ -1659,6 +1776,10 @@ public static class DualModPackageValidator
                     $"Invalid spritePatches coordinates ({sprite.X1}, {sprite.Y1}, {sprite.X2}, {sprite.Y2}) for sprite '{sprite.Name}'."));
             }
         }
+
+        foreach (string path in nc.AnimationPatches ?? [])
+            if (!IsSafeRelativeVirtualPath(path) || !path.EndsWith(".animpatch.json", StringComparison.OrdinalIgnoreCase))
+                diagnostics.Add(new(DiagnosticSeverity.Error, "ANI001", $"Unsafe or invalid animation patch path '{path}'."));
 
         foreach (string textPatchPath in nc.TextPatches)
         {
@@ -1705,20 +1826,27 @@ public static class DualModPackageValidator
                 continue;
             }
 
-            if (Dat64SchemaRegistry.IsOfflineOnlyTable(reg.Table))
+            string tableName = reg.Table.Trim();
+            if (Dat64SchemaRegistry.IsOfflineOnlyTable(tableName))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC028",
                     $"Content registry table '{reg.Table}' is supported only by the standalone DAT merger; Waypoint cannot install it."));
             }
-            else if (ClosedRegistryTables.Contains(reg.Table))
+            else if (tableName.Equals("ActionTypes", StringComparison.OrdinalIgnoreCase) &&
+                     !(nc.ActionAliases?.Any(a => a?.NewActionId == reg.EntryId) ?? false))
             {
-                string closedMessage = reg.Table.Equals("Stats", StringComparison.OrdinalIgnoreCase)
+                diagnostics.Add(new(DiagnosticSeverity.Error, "NC016",
+                    $"ActionTypes entry '{reg.EntryId}' requires a matching actionAliases declaration."));
+            }
+            else if (ClosedRegistryTables.Contains(tableName))
+            {
+                string closedMessage = tableName.Equals("Stats", StringComparison.OrdinalIgnoreCase)
                     ? "Content registry table 'Stats' is closed in 3.29 (row count must remain 23,362 / 0x5b42 because 0x5b43 is compiled StatId::INVALID across 35+ sites and 4 fixed-size tables OOB on statId >= 0x5b43). " +
                       "Use in-place non-ID column edits, Phase 3 dead-slot allocation (30 unused old_do_not_use_*/currently_unused_* stock rows keeping stock Id + Route A Metadata/StatDescriptions/*.txt overlays), or unbounded high-ID StatsComponent (0x1b3 varint) entity stats instead."
-                    : $"Content registry table '{reg.Table}' is closed (compiled enum in 3.29 binary) and cannot accept appended rows.";
+                    : $"Content registry table '{reg.Table}' is closed. {Dat64SchemaRegistry.RestrictedTables[tableName]}";
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC016", closedMessage));
             }
-            else if (!AppendableRegistryTables.Contains(reg.Table))
+            else if (!AppendableRegistryTables.Contains(tableName))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Warning, "NC018",
                     $"Content registry table '{reg.Table}' has not yet been verified appendable in 3.29."));

@@ -137,6 +137,7 @@ def classify_file_to_page(assembly: str, rel_path: str) -> str:
             "Engine/WorldAudioStatsLifecycle.cs",
             "Engine/ItemFilterTypes.cs",
             "Engine/CameraTypes.cs",
+            "Engine/ActionTypes.cs",
         ):
             return "sdk-world-filter-stats-camera"
         if (
@@ -1592,13 +1593,47 @@ def render_index(page_types: Dict[str, List[TypeInfo]], all_types: Sequence[Type
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _merge_partial_types(types: Sequence[TypeInfo]) -> List[TypeInfo]:
+    merged: List[TypeInfo] = []
+    by_key: Dict[Tuple[str, str], TypeInfo] = {}
+    for t in types:
+        key = (t.assembly, t.full_name)
+        existing = by_key.get(key)
+        is_partial = "partial" in t.signature.split()
+        if existing is None or not (is_partial or "partial" in existing.signature.split()):
+            by_key[key] = t
+            merged.append(t)
+            continue
+        # Prefer the documented primary declaration (e.g. Foo.cs over Foo.Keys.cs).
+        if (not existing.doc.summary and t.doc.summary) or (
+            bool(existing.doc.summary) == bool(t.doc.summary) and len(t.source_rel_path) < len(existing.source_rel_path)
+        ):
+            existing.source_rel_path = t.source_rel_path
+            existing.line = t.line
+            existing.signature = t.signature
+            existing.page_slug = t.page_slug
+        if not existing.doc.summary and t.doc.summary:
+            existing.doc.summary = t.doc.summary
+        if not existing.doc.remarks and t.doc.remarks:
+            existing.doc.remarks = t.doc.remarks
+        if not existing.doc.returns and t.doc.returns:
+            existing.doc.returns = t.doc.returns
+        for p_name, p_doc in t.doc.params.items():
+            existing.doc.params.setdefault(p_name, p_doc)
+        if not existing.primary_params and t.primary_params:
+            existing.primary_params = list(t.primary_params)
+        for attr in t.attributes:
+            if attr not in existing.attributes:
+                existing.attributes.append(attr)
+        existing.members.extend(t.members)
+    return merged
+
+
 def generate_all(xml_dir: Optional[Path] = None) -> Dict[Path, str]:
     search_roots = [xml_dir] if xml_dir else [p / "bin" for _, p in ASSEMBLIES]
     xml_docs = load_compiled_xml_docs(search_roots)
 
-    all_types: List[TypeInfo] = []
-    page_types: Dict[str, List[TypeInfo]] = {spec.slug: [] for spec in PAGE_SPECS}
-
+    raw_types: List[TypeInfo] = []
     for asm_name, asm_dir in ASSEMBLIES:
         if not asm_dir.exists():
             raise FileNotFoundError(f"Expected assembly directory not found: {asm_dir}")
@@ -1607,10 +1642,12 @@ def generate_all(xml_dir: Optional[Path] = None) -> Dict[Path, str]:
             if "obj" not in p.parts and "bin" not in p.parts
         )
         for cs_path in cs_files:
-            parsed = parse_cs_file(asm_name, asm_dir, cs_path)
-            for t in parsed:
-                all_types.append(t)
-                page_types[t.page_slug].append(t)
+            raw_types.extend(parse_cs_file(asm_name, asm_dir, cs_path))
+
+    all_types = _merge_partial_types(raw_types)
+    page_types: Dict[str, List[TypeInfo]] = {spec.slug: [] for spec in PAGE_SPECS}
+    for t in all_types:
+        page_types[t.page_slug].append(t)
 
     _enrich_with_xml_docs(all_types, xml_docs)
 
@@ -1629,6 +1666,11 @@ def _selftest() -> None:
     for src in ("List<KeyValuePair<A, B>> Map", "const int X = A >> 2", "x >>= 3", "Dictionary<string, List<int>> D = A >> 1"):
         got = render(src)
         assert got == src, (src, got)
+
+    p1 = TypeInfo("A", "N", "Foo.Keys.cs", "class", "Foo", "N.Foo", "public static partial class Foo", [], DocComment(), [], [MemberInfo("method", "B", "public static void B()", DocComment(), 2)], 1, "asset-pipeline")
+    p2 = TypeInfo("A", "N", "Foo.cs", "class", "Foo", "N.Foo", "public static partial class Foo", [], DocComment(summary="Doc"), [], [MemberInfo("method", "A", "public static void A()", DocComment(), 2)], 1, "asset-pipeline")
+    merged = _merge_partial_types([p1, p2])
+    assert len(merged) == 1 and merged[0].source_rel_path == "Foo.cs" and merged[0].doc.summary == "Doc" and len(merged[0].members) == 2
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

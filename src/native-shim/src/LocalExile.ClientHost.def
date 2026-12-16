@@ -2,6 +2,18 @@ LIBRARY LocalExile.ClientHost
 EXPORTS
     LocalExileClientHost_ImportAnchor
     nm_get_abi_table
+    nm_action_register_alias
+    nm_action_unregister
+    nm_action_query_hash
+    nm_action_list_registered
+    nm_action_subscribe_adapter
+    nm_action_set_projectile_policy
+    nm_action_set_animation_override
+    nm_action_clear_override
+    nm_action_get_diagnostics
+    nm_test_dispatch_action_lifecycle
+    nm_test_eval_projectile_policy
+    nm_test_eval_animation_override
     nm_get_host_info
     nm_lookup_symbol
     nm_get_symbol_at

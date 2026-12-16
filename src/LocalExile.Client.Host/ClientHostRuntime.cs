@@ -50,6 +50,9 @@ public sealed record ClientHostOptions
     /// <summary>Whether to automatically mount <c>.merged-cache/</c> at <c>t=0</c> during runtime construction (default <c>true</c>).</summary>
     public bool AutoMountMergedCache { get; init; } = true;
 
+    /// <summary>Whether to automatically rebuild a stale <c>.merged-cache/</c> when stock client archives are present (default <c>true</c>).</summary>
+    public bool AutoRebuildMergedCache { get; init; } = true;
+
     /// <summary>Optional structured log sink <c>(level, source, message)</c>.</summary>
     public Action<string, string, string>? LogSink { get; init; }
 
@@ -362,11 +365,55 @@ public sealed class ClientHostRuntime : IDisposable
         Services = new ServiceRegistry();
         Events = new ModEventBus();
 
-        // Mount the managed merged cache before loading mods. Earlier game reads may have used stock tables.
+        // Ensure .merged-cache/ reflects installed mods when stock archives are present, then mount before loading mods.
         if (_options.AutoMountMergedCache)
         {
             string? resolvedMergedCache = ResolveMergedCacheDirectory(_options);
-            if (!string.IsNullOrWhiteSpace(resolvedMergedCache) && Directory.Exists(resolvedMergedCache))
+            bool skipMountStaleCache = false;
+            if (_options.AutoRebuildMergedCache &&
+                !string.IsNullOrWhiteSpace(_options.ModsRootDirectory) &&
+                Directory.Exists(_options.ModsRootDirectory) &&
+                !string.IsNullOrWhiteSpace(resolvedMergedCache))
+            {
+                string defaultCacheDir = Path.TrimEndingDirectorySeparator(
+                    Path.GetFullPath(Path.Combine(_options.ModsRootDirectory, LocalExile.Client.Waypoint.WaypointModInstaller.MergedCacheDirectoryName)));
+                string effectiveCacheDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolvedMergedCache));
+                StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                string? clientDir = Directory.GetParent(Path.TrimEndingDirectorySeparator(Path.GetFullPath(_options.ModsRootDirectory)))?.FullName;
+                if (string.Equals(defaultCacheDir, effectiveCacheDir, pathComparison) &&
+                    !string.IsNullOrWhiteSpace(clientDir) &&
+                    LocalExile.Client.Waypoint.LeceCacheBridge.HasStockSource(clientDir))
+                {
+                    try
+                    {
+                        var rebuilt = LocalExile.Client.Waypoint.LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, _options.ModsRootDirectory);
+                        if (rebuilt is { Ok: true, Rebuilt: true })
+                        {
+                            Log("INFO", "content",
+                                $"LECE rebuilt .merged-cache/ automatically ({rebuilt.MergedTables.Count} table(s), {rebuilt.GeneratedOverlays.Count} overlay(s), digest={rebuilt.ContentRowMapDigest ?? "none"}). " +
+                                "Restart the game once if newly merged .datc64 tables were added after t=0.");
+                        }
+                        else if (rebuilt is { Ok: false, Error: not null })
+                        {
+                            Log("WARN", "content", $"LECE automatic .merged-cache/ rebuild skipped: {rebuilt.Error}");
+                            if (LocalExile.Client.Waypoint.LeceCacheBridge.IsBridgeOwnedCache(effectiveCacheDir))
+                            {
+                                skipMountStaleCache = true;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("WARN", "content", $"LECE automatic .merged-cache/ check failed: {ex.Message}");
+                        if (LocalExile.Client.Waypoint.LeceCacheBridge.IsBridgeOwnedCache(effectiveCacheDir))
+                        {
+                            skipMountStaleCache = true;
+                        }
+                    }
+                }
+            }
+
+            if (!skipMountStaleCache && !string.IsNullOrWhiteSpace(resolvedMergedCache) && Directory.Exists(resolvedMergedCache))
             {
                 MountMergedCache(resolvedMergedCache);
             }
@@ -738,6 +785,8 @@ public sealed class ClientHostRuntime : IDisposable
             ContentRowMapDigest: Content.ContentRowMapDigest)
         {
             AreaRowsDigest = Content.RowMap?.AreaRowsDigest,
+            GameplayContentDigest = Content.RowMap?.GameplayDigest,
+            CosmeticContentDigest = Content.RowMap?.CosmeticDigest,
         };
 
         _systemChannel.Send(handshake);
@@ -1000,6 +1049,11 @@ public sealed class ClientHostRuntime : IDisposable
         _handshakeConnectionToken = _lastObservedConnectionToken;
         Router.NotifyHandshakeCompleted(handshake);
         Log("INFO", "host", $"Handshake acknowledged by server {handshake.ServerVersion} (preferred transport {handshake.PreferredTransport}, token=0x{_handshakeConnectionToken:X16}).");
+        if (handshake.ExpectedGameplayContentDigest is { } expectedGameplay &&
+            !string.Equals(Content.RowMap?.GameplayDigest, expectedGameplay, StringComparison.OrdinalIgnoreCase))
+        {
+            Log("WARN", "host", $"Gameplay content differs from the server (server {expectedGameplay}, client {Content.RowMap?.GameplayDigest ?? "none"}).");
+        }
         if (handshake.ExpectedAreaRowsDigest is { } expectedAreas)
         {
             string? mine = Content.RowMap?.AreaRowsDigest;

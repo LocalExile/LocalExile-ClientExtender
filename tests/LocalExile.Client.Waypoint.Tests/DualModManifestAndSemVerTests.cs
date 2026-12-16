@@ -285,7 +285,7 @@ public sealed class DualModManifestAndSemVerTests
             "ItemisedVisualEffect"
         ];
 
-        Assert.Equal(37, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(79, DualModPackageValidator.AppendableRegistryTables.Count);
         Assert.DoesNotContain("PassiveSkills", DualModPackageValidator.AppendableRegistryTables);
         Assert.DoesNotContain("PassiveJewelSlots", DualModPackageValidator.AppendableRegistryTables);
         foreach (string table in expected)

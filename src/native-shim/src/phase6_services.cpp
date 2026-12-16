@@ -33,7 +33,7 @@
 namespace nativemods {
 
 // --- ABI 0.9.0 Stage 1 exact layout static_asserts (zero hidden padding, exact C# LayoutKind.Sequential parity) ---
-static_assert(NM_ABI_VERSION == 0x00000900u, "NM_ABI_VERSION must be 0.9.0");
+static_assert(NM_ABI_VERSION == 0x00000A00u, "NM_ABI_VERSION must be 0.10.0");
 static_assert(sizeof(nm_abi_table_t) >= 1616u, "nm_abi_table_t must preserve Stage 1 prefix (>= 1616 bytes)");
 static_assert(offsetof(nm_abi_table_t, overlay_send_input) == 8u + 161u * 8u, "ABI 0.8.0 prefix preserved");
 static_assert(offsetof(nm_abi_table_t, ui_picture_set_texture_ex) == 8u + 162u * 8u, "ABI 0.9.0 starts at slot 162");
@@ -66,7 +66,7 @@ static_assert(sizeof(nm_item_filter_entry_t) == 400u, "nm_item_filter_entry_t mu
 static_assert(offsetof(nm_item_filter_entry_t, name) == 0x10u, "filter_entry.name at +0x10");
 static_assert(offsetof(nm_item_filter_entry_t, path) == 0x90u, "filter_entry.path at +0x90");
 
-static_assert(sizeof(nm_abi_table_t) == 1800u, "nm_abi_table_t must be 1800 bytes (8 + 224*8)");
+static_assert(sizeof(nm_abi_table_t) == 1872u, "nm_abi_table_t must be 1872 bytes (8 + 233*8)");
 static_assert(offsetof(nm_abi_table_t, item_get_details) == 8u + 201u * 8u, "Stage 2 Batch 1 starts at slot 201");
 static_assert(offsetof(nm_abi_table_t, world_list_entity_buffs) == 8u + 204u * 8u, "Stage 2 Batch 2 starts at slot 204");
 static_assert(offsetof(nm_abi_table_t, world_get_player_identity) == 8u + 206u * 8u, "Stage 2 Batch 3 starts at slot 206");

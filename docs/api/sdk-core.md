@@ -120,6 +120,7 @@ public sealed record ClientModManifest(string Id, string Name, string Version, s
 | `public IReadOnlyList<string> EffectiveDepends { get; }` | Gets the non-null dependency list. |
 | `public IReadOnlyList<string> EffectiveReplaces { get; }` | Gets the non-null list of replaced stock paths. |
 | `public IReadOnlyList<string> EffectiveDatPatches { get; }` | Gets the non-null list of declarative `.datpatch.json` paths. |
+| `public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; }` | Factories to register while this mod is loaded. |
 | `public IReadOnlyList<string> EffectiveOptionalDepends { get; }` | Gets the non-null optional dependency list. |
 | `public IReadOnlyList<string> EffectiveConflicts { get; }` | Gets the non-null conflicting mod id list. |
 | `public IReadOnlyList<string> EffectiveLoadAfter { get; }` | Gets the non-null `loadAfter` ordering hint list. |
@@ -148,6 +149,8 @@ public interface IClientContext
 
 | Property | Summary |
 |---|---|
+| `IActionRegistry Actions { get; }` | Action aliases and lifecycle callbacks scoped to this mod. |
+| `IActionPresentationService ActionPresentation { get; }` | Client animation and projectile policies scoped to this mod. |
 | `ClientModManifest Manifest { get; }` | The parsed manifest for this client mod. |
 | `string ModDirectory { get; }` | The root directory on disk containing this mod's files. |
 | `string ModDataDirectory { get; }` | Writable persistent data directory scoped to this mod (`<ModsRoot>/.data/<modId>/`), stored outside `ModDirectory` so mod upgrades never overwrite user data or settings (SDK 1.6.0+). |
@@ -186,6 +189,8 @@ public interface IGameServices
 
 | Property | Summary |
 |---|---|
+| `IActionRegistry Actions { get; }` | Action aliases and lifecycle callbacks scoped to this mod. |
+| `IActionPresentationService ActionPresentation { get; }` | Client animation and projectile policies scoped to this mod. |
 | `IUiService Ui { get; }` | Native UI window and control bridge. |
 | `IClipboardService Clipboard { get; }` | System clipboard UTF-8/UTF-16 text service. |
 | `IChatService Chat { get; }` | Client chat command and S→C chat interceptor service. |

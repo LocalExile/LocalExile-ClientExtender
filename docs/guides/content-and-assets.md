@@ -1,6 +1,6 @@
 # Brand-New Content, Assets, Overlays, Audio & Packaging
 
-Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **47 appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
+Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **89 appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
 
 [← Documentation Home](../README.md) · [AssetPipeline API Reference](../api/asset-pipeline.md) · [Waypoint API Reference](../api/waypoint.md) · [Capabilities & Limits](capabilities-and-limits.md)
 
@@ -347,14 +347,113 @@ Instead of shipping conflicting whole-file `.datc64` binaries or overriding stoc
 
 ### What `.datpatch.json` Supports (`1.6.0`)
 
-Waypoint and `nativemods deploy` support 37 appendable tables. The ten additional [node tables](#node-tables) are supported only by standalone merge commands.
+Waypoint and `nativemods deploy` support 79 appendable tables. The ten additional [node tables](#node-tables) are supported only by standalone merge commands.
 
 | Operation / Feature | Semantics & Automatic Safety Invariants |
 |---|---|
-| **`append`** | Appends rows to any of the **47 appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), `ItemisedVisualEffect` for cosmetic visual/slot links, and the [node tables](#node-tables)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling. Hard-rejects closed `Stats`/`ItemClasses` appends. |
+| **`append`** | Appends rows to any of the **89 appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), `ItemisedVisualEffect` for cosmetic visual/slot links, the [skill and art tables](#skills-gems-and-tooltip-filters), [gated ActionTypes](#action-aliases-and-client-prediction), and the [node tables](#node-tables)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling except on the two 32-bit level tables. Hard-rejects closed `Stats`/`ItemClasses` appends. |
 | **`modify` & `arrayOps`** | In-place column updates by `rowIndex` or `id` (e.g., raising currency `StackSize` / `CurrencyTab_StackSize` to `65535`, or safe non-ID edits on existing `Mods` / `Stats` rows), plus **`1.6.0` incremental array operations** (`DatArrayOperation`: `appendItems`, `removeItems`, `setIndex` inline in `fields` or via `arrayOps`, preserving `IsInterval` 2-element pairs and zero `foreignrow[]` aliasing). Protects `Stats.Id` and `Stats.HASH32` from mutation. Cross-mod collisions on `(Table, Row/Id, Column)` are caught at validation (`CNF010` / `DPF006`). |
 | **`allocateDeadStat` & Multi-Stat `StatDescriptions`** | Allocates a deterministic slot from the **30 verified dead stock `Stats` rows** (`old_do_not_use_*` / `currently_unused_*`, strictly excluding row `464`), **preserves each row's stock `Stats[row].Id` & `HASH32`**, wires `$ref:Stats:<key>` into `Mods.datc64`, and emits UTF-16LE BOM+CRLF **`Metadata/StatDescriptions/<mod>_custom_stats.txt`** overlays — including **`1.6.0` multi-stat templates** (`\t2 <stat1> <stat2>` min/max ranges via `statDescriptions` and `allocateDeadStat.additionalStats`). |
 | **Upfront Type & Range Validation (`1.6.0`)** | `DatPatchValidator` catches field type mismatches (`DAT027`), numeric overflow/underflow (`DAT028`), invalid `$lookup` syntax/table mismatches (`DAT029`), `arrayOps`/`IsInterval` errors (`DAT030`), `statDescriptions` errors (`DAT031`) and malformed `voiceLines` (`DAT032`) at `nativemods validate` time. |
+
+### Skills, gems and tooltip filters
+
+Run `nativemods inspect-skill-tables` to see the schema strides, row limits, composite keys, hashes and enum bounds. Run `nativemods validate-skills <file-or-folder>` for offline checks. Add `--stock <client-directory>` to resolve stock IDs, check stock assets and run a full merge in memory. Offline validation checks package assets under `Mods/` and treats other `Metadata/` and `Art/` paths as stock candidates.
+
+```json
+{
+  "modId": "ember",
+  "skillGems": [{
+    "id": "EmberBolt",
+    "name": "Ember Bolt",
+    "castTime": 750,
+    "activeSkill": {
+      "id": "ember_bolt",
+      "displayedName": "Ember Bolt",
+      "actionType": "Fireball",
+      "description": "Launch a burning bolt.",
+      "icon_DDSFile": "Art/2DArt/SkillIcons/iconfireball.dds",
+      "projectiles": [{
+        "id": "Metadata/Projectiles/Mods/ember/Bolt",
+        "aoFiles": ["Metadata/Effects/Spells/fireball/fireball_new2.ao"]
+      }]
+    },
+    "levels": [
+      { "level": 1, "playerLevelReq": 1, "costs": { "Mana": 5 } },
+      { "level": 2, "playerLevelReq": 2, "costs": { "Mana": 6 } }
+    ]
+  }],
+  "statFilterOverrides": [{
+    "skillId": "ember_bolt",
+    "filters": ["$spell_damage", "$supports_all"],
+    "descriptions": [{
+      "identifier": "ember_damage",
+      "stats": ["damage_+%"],
+      "description": { "template": "{0}% increased Damage" }
+    }]
+  }]
+}
+```
+
+The gem ID keys the new base item, gem, gem effect, granted effect, stat set and quality rows. Level keys use `EmberBolt.1`, `EmberBolt.2` and so on. The nested active skill owns its own ID. Put cast time, attribute, constant stats, quality stats and the consecutive level curve on the gem. A standalone `activeSkills` entry takes the same effect fields directly. Use `supportGems` with `supportGemLetter`, `supportText` and `allowedActiveSkillTypes` for supports. Active and support bases default to the Fireball and Added Fire Damage item templates. Supply `cloneFromId` or `itemVisualIdentity` to change them. Use a stock action or [declare an action alias](#action-aliases-and-client-prediction).
+
+Use `customProjectiles` to add an arrow variant. Set `artId`, `variant` and `stockVariantName` on a projectile. The first free 3.29.3d indices are 2 for `burning_arrow`, 6 for `caustic_arrow` and 5 for `ice_shot`. The existing projectile slot stays in place. The default parent `Metadata/Projectiles/Projectile` needs no custom object template. For `customBuffs`, supply `id`, `name`, `grantedStats`, `isRecovery`, `__col44`, `id2`, `mergeMode` and `buffLimit` to match the server's buff message.
+
+Each skill can have one filter owner. The merger preserves existing filters, adds identifiers from the descriptions and writes both the scoped description file and the merged popup filter as UTF-16LE with BOM and CRLF. Use `$ref:Stats:key` for allocated dead slots. Explicit `variants` and `languages` accept lists of rules with `condition`, `text` and `handlers`. Each condition needs one token per stat, for example `1|# #`.
+
+Use `nativemods rebuild-cache --root <localExileDir>` (or `--check` / `--server-export-dir <dir>` / `--json`) to build or verify `Client/Mods/.merged-cache/` directly through LECE. Launchers such as Waypoint invoke LECE's `LocalExile.Client.Waypoint.LeceCacheBridge.InvokeJson(...)` directly from `Client/nativemods-host/` instead of vendoring DAT merger code.
+
+### Action aliases and client prediction
+
+C ABI 0.10.0 adds slots 224–232 and preserves slots 0–223. Deploy the matching host and shim together. The SDK stays on its 1.x version line. Mods can use `IActionRegistry` and `IActionPresentationService` through `IClientContext.Actions` and `IClientContext.ActionPresentation` without requesting raw access.
+
+Pair every new `ActionTypes.Id` with an `actionAliases` declaration. This example reuses Burning Arrow's native factory and gives the appended row the symbolic key `arrow`.
+
+```json
+{
+  "modId": "ember",
+  "actionAliases": [
+    { "newActionId": "Pr3Arrow", "baseActionId": "BurningArrow", "mode": "Both" }
+  ],
+  "tables": {
+    "ActionTypes": {
+      "append": [
+        { "key": "arrow", "fields": { "Id": "Pr3Arrow" } }
+      ]
+    },
+    "ActiveSkills": {
+      "append": [
+        {
+          "key": "ember",
+          "cloneFromId": "burning_arrow",
+          "fields": { "Id": "ember_arrow", "ActionType": "$ref:ActionTypes:arrow" }
+        }
+      ]
+    }
+  }
+}
+```
+
+Declare the patch in `nativeClient.datPatches`. You can also put the same `actionAliases` array under `nativeClient` in the mod manifest. The host registers aliases before the mod's `Load` method and disposes registrations in reverse order on unload. A runtime-only alias can use `context.Actions.RegisterAlias("ModArrow", "BurningArrow")`. Offline validation still requires a declaration to authorize a DAT append.
+
+IDs are case-sensitive printable ASCII strings without spaces, up to 255 bytes. Use a stock factory or an earlier compatible alias as the base. `Both` is the default, and `Ranged0` or `Ranged1` restricts factory lookup to one branch. The merger computes the exact `Hash16ActionFold(Id)` and rejects zero, stock overrides and sibling collisions. Leave `HASH16` out of the patch. Use `QueryAction` or `ListRegisteredActionHashes` to inspect factory availability. On 3.29.3c these queries use the embedded stock catalog. Live alias registration, adapters and presentation overrides remain disabled until the factory map and hook sites are verified.
+
+When the server sends the custom projectile, suppress the client's predicted primary emission for the skill. This leaves the server-spawned projectile visible. For example, in `Load(IClientContext context)` with the `LocalExile.Client.Sdk.Engine` namespace imported, use the following calls.
+
+```csharp
+context.ActionPresentation.SuppressClientPredictedProjectile("ember_arrow");
+context.Actions.RegisterAdapter("Pr3Arrow", e =>
+{
+    if (e.Phase == ActionLifecyclePhase.EmitPrimary)
+        context.Logger.Info("Ember Arrow reached primary emission");
+});
+```
+
+For client prediction with a custom visual, use `OverrideProjectileRow("ember_arrow", rowIndex, artVariationIndex: 2)` with the merged `Projectiles` row index. An out-of-range row or unresolved variant keeps the stock selection. To change only the art index, use `SetProjectilePolicy("ember_arrow", new(ProjectilePolicyMode.OverrideArtVariation, ArtVariationIndex: 2))`. Exact skill IDs take precedence over action IDs. The latest registration for a given ID wins until disposed.
+
+`SetAnimationOverride("ember_arrow", new(AnimationName: "SpellProjectile", SpeedMultiplier: 1.2f))` selects a stock Animation name. Numeric IDs range from 0 through 178. Playback scaling applies to the verified arrow animation timing calls. A fallback is an Animation row index used when the stock weapon selection returns no animation. These settings affect client presentation. Server gameplay still needs its own implementation.
+
+`context.Actions.GetDiagnostics()` reports active handles, lifecycle calls, suppressed emissions and override counts. The hook mask uses bits 0–1 for lookup and preload, 2–4 for projectile selection, 5 for primary emission, 6 for animation selection, 7–8 for art, 9 for factory branch lookup and 10–11 for animation duration and rate. The simulator reports zero installed hooks.
 
 ### New NPC Voice Lines (`voiceLines`)
 
@@ -476,7 +575,7 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 
 ### Node tables
 
-Node DAT patches are offline-only. Use `nativemods merge --stock <stock> --out <new-directory> <patch>` or AssetPipeline's `merge-dat-patches` to validate against stock and write the offline output. Use a new or empty standalone output directory. Each standalone patch file is limited to 16 MiB. Edit each column of a stock node row at most once per merge; combine its array changes in a single `arrayOps` entry. Custom schemas may add lookup tables; the bundled node layouts must be preserved. The output is marked as offline and is not a runtime cache. The ClientExtender Waypoint library and `nativemods deploy` reject these declarations, and packages that ship a raw `.datc64` for a node table or one of its reference tables (`DAT033`), before installation; their deployable set still contains 37 appendable tables.
+Node DAT patches are offline-only. Use `nativemods merge --stock <stock> --out <new-directory> <patch>` or AssetPipeline's `merge-dat-patches` to validate against stock and write the offline output. Use a new or empty standalone output directory. Each standalone patch file is limited to 16 MiB. Edit each column of a stock node row at most once per merge; combine its array changes in a single `arrayOps` entry. Custom schemas may add lookup tables; the bundled node layouts must be preserved. The output is marked as offline and is not a runtime cache. The ClientExtender Waypoint library and `nativemods deploy` reject these declarations, and packages that ship a raw `.datc64` for a node table or one of its reference tables (`DAT033`), before installation; their deployable set still contains 79 appendable tables.
 
 `append` accepts `PassiveSkills`, `PassiveSkillMasteryGroups`, `PassiveSkillMasteryEffects`, `PassiveSkillOverrides`, `PassiveSkillTattoos`, `AlternatePassiveSkills`, `PassiveTreeExpansionSkills`, `MapDeviceRecipes`, `MapPins` and `MapConnections`. Use `$ref` for links between appended rows, such as a mastery group and its effects. Integer row references must point at stock rows of a known target table. Preserve `PassiveSkills.SkillType` and `AlternatePassiveSkills.PassiveType` by cloning: their engine enum values are not validated as row indices. Use `null` for an absent reference where the game permits it. A `MapConnections` row needs two map-pin references; cloning a row with a populated opaque array is rejected.
 
@@ -660,6 +759,105 @@ InstallAuditReport audit = installer.Install(packageDir, localExileRoot, new Ins
 See [Waypoint Integration](../architecture/waypoint-integration.md) for the complete `mod.json` schema, security limits, and installer ledger format.
 
 ---
+
+## 8. Animate a player rig in Blender
+
+This workflow targets the seven 3.29.3d player rigs. Use a stock client directory containing `Bundles2` or `Content.ggpk`, or the extracted directory containing `Art` and `Metadata`. Set `LOCALEXILE_STOCK_CLIENT_DIR` to reuse the stock decoder for standalone verification. The player files contain mixed Oodle codecs. Install Node.js and the dependencies of LocalExile's `Tools/ooz/ooz_worker.mjs` for chunks unsupported by OozSharp. The tools discover the worker beside `Client` and in the standard extraction tree. For a different layout, set `LOCALEXILE_OOZ_WORKER` to the absolute path of your trusted worker or pass `--ooz <worker.mjs>` to a rig command.
+
+| Class | Attribute alias | Model directory | Action file |
+| --- | --- | --- | --- |
+| Witch | Int | Witch | Int.act |
+| Marauder | Str | Warrior | Str.act |
+| Ranger | Dex | Hunter | Dex.act |
+| Duelist | StrDex | Swordsman | StrDex.act |
+| Shadow | DexInt | Trickster | DexInt.act |
+| Templar | StrInt | Templar | StrInt.act |
+| Scion | StrDexInt | Adventurer | StrDexInt.act |
+
+### Export, animate and verify
+
+Start in a separate working directory. The example uses the Witch. Add `--reference-clip attack1_unarmed` to include a stock reference animation. You can also supply a v12 AST file as the first argument.
+
+```bash
+export LOCALEXILE_STOCK_CLIENT_DIR=/path/to/LocalExile/Client
+nativemods export-character-rig witch --stock "$LOCALEXILE_STOCK_CLIENT_DIR" --out Witch.glb
+```
+
+1. Import `Witch.glb` with Blender's glTF importer. Select the **Blender** bone heuristic to keep the original local axes. Keep the armature at its original scale and preserve bone names, parents and rest pose.
+2. In Pose Mode, create an Action and key the bones. Keep the root bone in the export. Animate the bones directly and bake any constraints. Leave object transforms alone.
+3. Export a binary glTF with the armature, skins, animations, sampling and +Y up enabled. Export only the new Action to `Slash.glb`, or select it with `--glb-clip-name` when the GLB contains several Actions. LINEAR and STEP channels are supported. Bake cubic curves before export.
+4. Import into a scratch directory. This example retimes the animation to 850 ms, adds contact and cancellation markers, binds an action and saves a reusable patch template.
+
+```bash
+nativemods import-player-clip Slash.glb --rig witch --stock "$LOCALEXILE_STOCK_CLIENT_DIR" \
+  --clip-name MyCustomSlash --length-ms 850 --contacts 320 --cancel 680 \
+  --action Unarmed:MyCustomAction --mod-id custom-slash --out-dir preview
+nativemods verify-player-rig preview/rig.ast --amd preview/rig.amd --act preview/Int.act \
+  --contacts preview/animation-contacts.json --json
+```
+
+Use comma-separated milliseconds for multiple contacts. Omitting `--length-ms` uses the GLB duration. A file supplied to `--rig` can use the stock companions for its class. Supply `--amd` and `--act` for a custom rig with different companion paths. The verifier checks every Oodle chunk, track bounds, skeleton links and supplied sidecars. For a multi-rig contacts file, pass the corresponding ACT or specify `--ao Metadata/Characters/Int/Int.ao`.
+
+### Package the source files
+
+Copy only `preview/player.animpatch.json` and `preview/Slash.glb` into your mod's `client/animations/` directory. Add the following property to the existing `nativeClient` section in `mod.json`.
+
+```json
+"animationPatches": ["animations/player.animpatch.json"]
+```
+
+The patch's `modId` must match the manifest. GLB paths are relative to the patch file. Absolute paths, parent traversal and linked inputs are rejected. Use a class name, its attribute alias, the exact AO path, or `all-players` for shared bindings and animations targeting bones common to every class. For class-specific motion, use separate GLBs.
+
+```json
+{
+  "schemaVersion": 1,
+  "modId": "custom-slash",
+  "rigs": {
+    "witch": {
+      "clips": [{
+        "name": "MyCustomSlash",
+        "glbFile": "Slash.glb",
+        "lengthMs": 850,
+        "contactsMs": [320],
+        "positions": [[0, 10, 0]],
+        "cancelMs": 680,
+        "events": { "sound": [150] },
+        "meleeWindows": [[250, 450]],
+        "loop": false,
+        "blendInMs": 30,
+        "blendOutMs": 60
+      }],
+      "views": {
+        "MyCustomSlash_Fast": { "source": "MyCustomSlash", "beginMs": 0, "endMs": 600 }
+      },
+      "actions": {
+        "Unarmed": {
+          "MyCustomAction": [{ "animation": "MyCustomSlash", "budgetSeconds": 0.85 }]
+        },
+        "Shield": {
+          "MyShieldAction": [{ "alias": "MyCustomAction" }]
+        }
+      }
+    }
+  }
+}
+```
+
+Use `glbClipName` to select a source Action. Unanimated channels use the stock bind pose. Blends fade from or to that pose. Contacts must be sorted and within the clip. Positions use PoE rig coordinates in contact order. Window endpoints and view bounds use milliseconds. Only `budgetSeconds` uses seconds. Each action entry selects either an animation or an alias. Multiple animations form a `then` sequence. The merger writes ACT stance names with their stock casing in `animation-contacts.json`. Both `Default` and `unarmed` map to `Unarmed`. A binding still needs a matching action identifier in the game.
+
+### Rebuild the client cache and export the server bundle
+
+```bash
+nativemods validate ./custom-slash
+nativemods deploy ./custom-slash --target /path/to/LocalExile --stock "$LOCALEXILE_STOCK_CLIENT_DIR"
+nativemods rebuild-cache --client-dir "$LOCALEXILE_STOCK_CLIENT_DIR" \
+  --stock "$LOCALEXILE_STOCK_CLIENT_DIR" --server-export-dir ./server-bundle
+nativemods rebuild-cache --client-dir "$LOCALEXILE_STOCK_CLIENT_DIR" --check
+```
+
+Enabled mods share one append pass per rig. Existing clip indices and complete compressed chunks remain intact. The partial tail and new tracks use stored Oodle blocks. Duplicate clip or view names and duplicate bindings in one stance fail the merge. The cache contains the resulting AST, AMD and ACT at their game paths. Stock 3.29.3d stores views in the inherited `NoWind.ao` AnimationController and melee patterns in its Melee component. Patches using these features also generate that AO. Window times are converted to clip fractions for the client's stock-style right-facing cone pattern.
+
+Use the exported bundle from the same rebuild on the server. The row map records SHA-256 hashes for the overlays. The root `animation-contacts.json` contributes to the gameplay digest. Changing only keyframe values leaves that digest unchanged when timing, bindings and clip indices stay the same.
 
 ## Related API Reference
 

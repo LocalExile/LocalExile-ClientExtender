@@ -879,20 +879,8 @@ public static class CurrencyDatPatcher
         }
     }
 
-    private static ushort AllocateUniqueHash16(string visualIdentityId, HashSet<ushort> used)
-    {
-        ushort candidate = PoeHashing.FoldHash16(PoeHashing.Hash32(visualIdentityId));
-        for (int attempt = 0; attempt < 65535; attempt++)
-        {
-            ushort h = (ushort)((candidate + attempt) & 0xFFFF);
-            if (h != 0 && used.Add(h))
-            {
-                return h;
-            }
-        }
-
-        throw new InvalidOperationException("Exhausted all 16-bit ItemVisualIdentity.HASH16 values.");
-    }
+    private static ushort AllocateUniqueHash16(string visualIdentityId, HashSet<ushort> used) =>
+        DatPatchMerger.AllocateUniqueHash16(PoeHashing.Hash16Content(visualIdentityId), used, "ItemVisualIdentity");
 
     private static int FindCurrencyRowByBaseItemRow(Dat64Table currencyItems, ulong baseItemRow)
     {

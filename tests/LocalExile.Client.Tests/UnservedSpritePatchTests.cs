@@ -41,7 +41,8 @@ public sealed class UnservedSpritePatchTests
             (string source, string message) = Assert.Single(warnings, w => w.Source == "moda");
             Assert.StartsWith("2 of the 4 sprite(s) in mod.json nativeClient.spritePatches", message, StringComparison.Ordinal);
             Assert.Contains("('Mod/A2', 'Mod/A3')", message, StringComparison.Ordinal);
-            Assert.Contains("re-install the mod with Waypoint, then restart the game.", message, StringComparison.Ordinal);
+            Assert.Contains("nativemods rebuild-cache", message, StringComparison.Ordinal);
+            Assert.Contains("rebuild the merged cache and restart the game.", message, StringComparison.Ordinal);
             Assert.Contains(warnings, w => w.Source == "mode" && w.Message.Contains("('Mod/E1', 'Mod/E2', 'Mod/E3', 'Mod/E4', 'Mod/E5' and 2 more)", StringComparison.Ordinal));
             Assert.Contains(warnings, w => w.Source == "modh" && w.Message.StartsWith("3 of the 3 sprite(s)", StringComparison.Ordinal));
             Assert.DoesNotContain(warnings, w => w.Source is "modb" or "modf");
@@ -203,6 +204,80 @@ public sealed class UnservedSpritePatchTests
         {
             Directory.Delete(root, recursive: true);
             Directory.Delete(customCache, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void HostStartup_ExcludesMergeFingerprintAndSkipsStaleBridgeCacheOnFailedRebuild()
+    {
+        string root = NewRoot();
+        try
+        {
+            string clientDir = Directory.CreateDirectory(Path.Combine(root, "Client")).FullName;
+            string dataDir = Directory.CreateDirectory(Path.Combine(clientDir, "Data")).FullName;
+            string modsDir = Directory.CreateDirectory(Path.Combine(clientDir, "Mods")).FullName;
+            string modDir = Directory.CreateDirectory(Path.Combine(modsDir, "demo-host", "patches")).FullName;
+
+            int stride = LocalExile.Client.AssetPipeline.Dat64.Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("ClientStrings").RowStride;
+            byte[] dat = new byte[4 + stride + 8 + 4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(dat, 1);
+            dat.AsSpan(4 + stride, 8).Fill(0xBB);
+            File.WriteAllBytes(Path.Combine(dataDir, "clientstrings.datc64"), dat);
+
+            File.WriteAllText(Path.Combine(modsDir, "demo-host", "mod.json"), """
+                {"schemaVersion":1,"id":"demo-host","name":"Demo Host","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/demo.datpatch.json"]}}
+                """);
+            string patchPath = Path.Combine(modDir, "demo.datpatch.json");
+            File.WriteAllText(patchPath, """
+                {"modId":"demo-host","tables":{"ClientStrings":{"append":[{"key":"k1","fields":{"Id":"HostKey","Text":"Hi"}}]}}}
+                """);
+
+            // First startup auto-rebuilds and mounts .merged-cache without exposing .merge-fingerprint.json as an overlay.
+            using (var bridge = new SimulatedNativeBridge())
+            using (var host = new ClientHostRuntime(bridge, new ClientHostOptions { ModsRootDirectory = modsDir }))
+            {
+                Assert.NotNull(host.MergedCacheMount);
+                Assert.True(host.MergedCacheMount!.Mounted);
+                Assert.DoesNotContain(host.MergedCacheMount.MountedVirtualPaths,
+                    p => p.Contains("merge-fingerprint", StringComparison.OrdinalIgnoreCase));
+            }
+
+            // A stray corrupt mod.json in another folder must NOT prevent healthy mods' cache from mounting at startup.
+            string strayBroken = Directory.CreateDirectory(Path.Combine(modsDir, "stray-broken")).FullName;
+            File.WriteAllText(Path.Combine(strayBroken, "mod.json"), "{ invalid json");
+            using (var bridge = new SimulatedNativeBridge())
+            using (var host = new ClientHostRuntime(bridge, new ClientHostOptions { ModsRootDirectory = modsDir }))
+            {
+                Assert.NotNull(host.MergedCacheMount);
+                Assert.True(host.MergedCacheMount!.Mounted);
+            }
+            Directory.Delete(strayBroken, recursive: true);
+
+            // Corrupting the sole merged mod's manifest must preserve .merged-cache on disk while refusing to mount it.
+            string demoManifestPath = Path.Combine(modsDir, "demo-host", "mod.json");
+            string validManifest = File.ReadAllText(demoManifestPath);
+            File.WriteAllText(demoManifestPath, "{ invalid json");
+            using (var bridge = new SimulatedNativeBridge())
+            using (var host = new ClientHostRuntime(bridge, new ClientHostOptions { ModsRootDirectory = modsDir }))
+            {
+                Assert.Null(host.MergedCacheMount);
+                Assert.True(Directory.Exists(Path.Combine(modsDir, ".merged-cache")));
+            }
+            File.WriteAllText(demoManifestPath, validManifest);
+
+            // Now break the enabled mod's declared patch: startup rebuild fails on the bridge-owned cache,
+            // so the host must refuse to mount the known-stale cache.
+            File.Delete(patchPath);
+            using (var bridge = new SimulatedNativeBridge())
+            using (var host = new ClientHostRuntime(bridge, new ClientHostOptions { ModsRootDirectory = modsDir }))
+            {
+                Assert.Null(host.MergedCacheMount);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
         }
     }
 

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using LocalExile.Client.AssetPipeline.Animation;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
 
@@ -23,6 +24,15 @@ public sealed record InstallOptions
 
     /// <summary>Whether to also deploy loose UTF-16LE BOM CRLF text overlays under <c>Client/Mods/&lt;id&gt;/files/</c>.</summary>
     public bool DeployLooseOverlays { get; init; } = true;
+
+    /// <summary>Disable when the launcher deploys the server half separately.</summary>
+    public bool DeployServerFiles { get; init; } = true;
+
+    /// <summary>Disable when the launcher manages the server's mod-state.txt.</summary>
+    public bool UpdateModState { get; init; } = true;
+
+    // A staged launcher install has a copy of the ledger but reads existing patches from the active checkout.
+    internal string? InstalledPatchRoot { get; init; }
 
     /// <summary>When false, cross-mod conflicts abort installation rather than warning.</summary>
     public bool AllowConflicts { get; init; }
@@ -50,7 +60,8 @@ public sealed record InstallOptions
 
     /// <summary>
     /// Whether to deterministically build or update <c>Client/Mods/.merged-cache/</c> whenever installed mods
-    /// declare <c>nativeClient.datPatches</c> and a stock <c>.datc64</c> source is available (default <c>true</c>).
+    /// declare patches (default <c>true</c>). If a DAT or animation merge requires unavailable stock assets,
+    /// the install clears the previous cache and its ledger digest.
     /// </summary>
     public bool RebuildMergedCache { get; init; } = true;
 
@@ -297,8 +308,22 @@ public sealed class WaypointModInstaller
 
         var conflicts = DualModPackageValidator.DetectConflicts(otherManifests).ToList();
 
-        // Also detect cross-mod .datpatch.json entryKey / dead-stat slot collisions (two mods targeting the
-        // SAME .datc64 table with distinct entryKeys produce ZERO conflicts!).
+        if (validation.IsValid || allowAutoNormalizedEncErrors && validation.Errors.All(e => e.Code == "ENC001"))
+        {
+            try
+            {
+                var animations = InstalledAnimations(options.InstalledPatchRoot ?? localExileRoot,
+                    ledger.Mods.Where(m => !m.Id.Equals(manifest.Id, StringComparison.OrdinalIgnoreCase)));
+                string payload = Path.Combine(packageDir, DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient));
+                animations.AddRange(DualModPackageValidator.LoadAnimations(payload, manifest));
+                conflicts.AddRange(DualModPackageValidator.DetectAnimationConflicts(animations));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                validation = new ValidationReport([.. validation.Diagnostics, new(DiagnosticSeverity.Error, "ANI001", ex.Message)]);
+            }
+        }
+
         var allDatPatches = new List<DatPatchDocument>();
         foreach (InstalledDualModRecord installed in ledger.Mods)
         {
@@ -309,7 +334,7 @@ public sealed class WaypointModInstaller
 
             try
             {
-                if (TryLoadInstalledModDatPatch(localExileRoot, installed) is { } installedPatch)
+                if (TryLoadInstalledModDatPatch(options.InstalledPatchRoot ?? localExileRoot, installed) is { } installedPatch)
                 {
                     allDatPatches.Add(installedPatch);
                 }
@@ -320,7 +345,7 @@ public sealed class WaypointModInstaller
             }
         }
 
-        if (TryLoadPackageDatPatch(packageDir, manifest) is { } candidatePatch)
+        if (!validation.Errors.Any(e => e.Code == "PAY001") && TryLoadPackageDatPatch(packageDir, manifest) is { } candidatePatch)
         {
             allDatPatches.Add(candidatePatch);
         }
@@ -457,6 +482,20 @@ public sealed class WaypointModInstaller
         if (!audit.Succeeded)
             return audit;
 
+        try
+        {
+            return StageAndInstall(packageDir, localExileRoot, options, audit);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException
+            or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
+        {
+            return audit with { Succeeded = false, FailureReason = ex.Message };
+        }
+    }
+
+    private static InstallAuditReport StageAndInstall(string packageDir, string localExileRoot, InstallOptions options,
+        InstallAuditReport audit)
+    {
         var manifest = DualModManifest.LoadFromFile(Path.Combine(packageDir, "mod.json"));
         string serverRoot = GetServerBinariesRoot(localExileRoot);
         string clientRoot = GetClientModsRoot(localExileRoot);
@@ -467,28 +506,25 @@ public sealed class WaypointModInstaller
         if (clientTarget is not null)
             EnsureWithinDirectory(clientTarget, clientRoot);
 
-        // Preserve existing user settings.json (and any settings.user.json override file) during an upgrade.
-        // Never allow an upgraded package's default settings.json to overwrite customized user values!
-        string? preservedSettings = null;
-        string? preservedUserOverrides = null;
-        string existingSettingsPath = Path.Combine(serverTarget, "settings.json");
-        string existingUserOverridesPath = Path.Combine(serverTarget, "settings.user.json");
-        if (audit.IsUpgrade)
-        {
-            if (File.Exists(existingSettingsPath))
-                preservedSettings = File.ReadAllText(existingSettingsPath);
-            if (File.Exists(existingUserOverridesPath))
-                preservedUserOverrides = File.ReadAllText(existingUserOverridesPath);
-        }
-
-        Directory.CreateDirectory(serverRoot);
+        using var deployment = new StagedDeployment();
         var deployedFiles = new List<DeployedFileRecord>();
-
-        // 1. Deploy server half cleanly into Mods/Binaries/<id>/
-        string serverStaging = Path.Combine(serverRoot, $".staging-{manifest.Id}-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(serverStaging);
-        try
+        if (options.DeployServerFiles)
         {
+            // Preserve existing user settings.json (and any settings.user.json override file) during an upgrade.
+            // Never allow an upgraded package's default settings.json to overwrite customized user values!
+            string? preservedSettings = null;
+            string? preservedUserOverrides = null;
+            string existingSettingsPath = Path.Combine(serverTarget, "settings.json");
+            string existingUserOverridesPath = Path.Combine(serverTarget, "settings.user.json");
+            if (audit.IsUpgrade)
+            {
+                if (File.Exists(existingSettingsPath))
+                    preservedSettings = File.ReadAllText(existingSettingsPath);
+                if (File.Exists(existingUserOverridesPath))
+                    preservedUserOverrides = File.ReadAllText(existingUserOverridesPath);
+            }
+
+            string serverStaging = deployment.Stage(serverTarget);
             DeployServerFiles(packageDir, manifest, serverStaging);
 
             string stagedSettingsPath = Path.Combine(serverStaging, "settings.json");
@@ -515,59 +551,33 @@ public sealed class WaypointModInstaller
                 File.WriteAllText(Path.Combine(serverStaging, "settings.user.json"), preservedUserOverrides, utf8NoBom);
             }
 
-            SwapDirectoryAtomically(serverStaging, serverTarget);
-
-            foreach (string file in Directory.EnumerateFiles(serverTarget, "*", SearchOption.AllDirectories)
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
-            {
-                string rel = DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(serverTarget, file));
-                deployedFiles.Add(new(rel, "server", DualModPackageValidator.ComputeFileSha256(file), new FileInfo(file).Length));
-            }
-        }
-        finally
-        {
-            if (Directory.Exists(serverStaging))
-                try { Directory.Delete(serverStaging, recursive: true); } catch { }
+            RecordFiles(serverStaging, "server");
         }
 
-        // 2. Deploy client half cleanly into Client/Mods/<id>/ (never touching stock Client/ game files)
         string? deployedBundleFile = null;
+        string? clientStaging = null;
         if (manifest.NativeClient is { } nc && clientTarget is not null)
         {
-            Directory.CreateDirectory(clientRoot);
-            string clientStaging = Path.Combine(clientRoot, $".staging-{manifest.Id}-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(clientStaging);
-            try
-            {
-                deployedBundleFile = DeployClientFiles(packageDir, manifest, nc, clientStaging, options);
-                SwapDirectoryAtomically(clientStaging, clientTarget);
-
-                foreach (string file in Directory.EnumerateFiles(clientTarget, "*", SearchOption.AllDirectories)
-                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
-                {
-                    string rel = DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(clientTarget, file));
-                    deployedFiles.Add(new(rel, "client", DualModPackageValidator.ComputeFileSha256(file), new FileInfo(file).Length));
-                }
-            }
-            finally
-            {
-                if (Directory.Exists(clientStaging))
-                    try { Directory.Delete(clientStaging, recursive: true); } catch { }
-            }
+            clientStaging = deployment.Stage(clientTarget);
+            deployedBundleFile = DeployClientFiles(packageDir, manifest, nc, clientStaging, options);
+            RecordFiles(clientStaging, "client");
         }
         else if (audit.IsUpgrade)
         {
-            // Upgraded from dual-side to server-only: remove old client folder
-            string oldClientDir = Path.Combine(clientRoot, manifest.Id);
-            if (Directory.Exists(oldClientDir))
-                Directory.Delete(oldClientDir, recursive: true);
+            deployment.Remove(Path.Combine(clientRoot, manifest.Id));
         }
 
-        // 3. Update Waypoint-compatible Mods/Binaries/mod-state.txt
-        bool enableState = options.EnableOnInstall ?? manifest.Enabled;
-        WriteModStateChoice(serverRoot, manifest.Id, enableState);
+        void RecordFiles(string directory, string area)
+        {
+            foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                string rel = DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(directory, file));
+                deployedFiles.Add(new(rel, area, DualModPackageValidator.ComputeFileSha256(file), new FileInfo(file).Length));
+            }
+        }
 
-        // 4. Persist deployment ledger
+        // Keep final deployment paths in the ledger. Only the merge should read the staged client.
         var ledger = ReadLedger(localExileRoot);
         var updatedMods = ledger.Mods
             .Where(m => !m.Id.Equals(manifest.Id, StringComparison.OrdinalIgnoreCase))
@@ -595,12 +605,13 @@ public sealed class WaypointModInstaller
 
         updatedMods = updatedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase).ToList();
 
-        // 5. Deterministically build/update Client/Mods/.merged-cache/ when installed mods declare datPatches
         string? mergedCacheDigest = ledger.MergedCacheDigest;
         DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
         if (options.RebuildMergedCache)
         {
-            MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(localExileRoot, updatedMods, options);
+            var mergeMods = updatedMods.Select(m => m.Id == manifest.Id && clientStaging != null
+                ? m with { ClientDir = Path.GetRelativePath(localExileRoot, clientStaging) } : m).ToList();
+            MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(localExileRoot, mergeMods, options, deployment: deployment);
             if (buildResult is not null)
             {
                 mergedCacheDigest = buildResult.Digest;
@@ -608,7 +619,10 @@ public sealed class WaypointModInstaller
             }
         }
 
-        WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, updatedMods, mergedCacheDigest, mergedCacheUpdatedUtc));
+        if (options.UpdateModState)
+            WriteModStateChoice(serverRoot, manifest.Id, options.EnableOnInstall ?? manifest.Enabled, deployment);
+        WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, updatedMods, mergedCacheDigest, mergedCacheUpdatedUtc), deployment);
+        deployment.Publish();
 
         return audit with
         {
@@ -706,8 +720,9 @@ public sealed class WaypointModInstaller
             try
             {
                 remainingDatPatches = CollectInstalledModDatPatches(localExileRoot, remaining);
+                _ = InstalledAnimations(localExileRoot, remaining);
             }
-            catch (InvalidDataException ex)
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 return new(false, modId, false, false, ex.Message);
             }
@@ -716,42 +731,53 @@ public sealed class WaypointModInstaller
         bool removedServer = false;
         bool removedClient = false;
 
-        if (Directory.Exists(serverDir))
+        try
         {
-            Directory.Delete(serverDir, recursive: true);
-            removedServer = true;
-        }
+            using var deployment = new StagedDeployment();
 
-        if (Directory.Exists(clientDir))
-        {
-            Directory.Delete(clientDir, recursive: true);
-            removedClient = true;
-        }
-
-        RemoveModStateChoice(serverRoot, modId);
-
-        if (wasInLedger)
-        {
-            string? mergedCacheDigest = ledger.MergedCacheDigest;
-            DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
-            if (remainingDatPatches is not null)
+            if (Directory.Exists(serverDir))
             {
-                MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
-                    localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches);
-                if (buildResult is not null)
-                {
-                    mergedCacheDigest = buildResult.Digest;
-                    mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
-                }
+                deployment.Remove(serverDir);
+                removedServer = true;
             }
 
-            WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, remaining, mergedCacheDigest, mergedCacheUpdatedUtc));
+            if (Directory.Exists(clientDir))
+            {
+                deployment.Remove(clientDir);
+                removedClient = true;
+            }
+
+            if (!removedServer && !removedClient && !wasInLedger)
+                return new(false, modId, false, false, $"Mod '{modId}' is not installed.");
+
+            RemoveModStateChoice(serverRoot, modId, deployment);
+
+            if (wasInLedger)
+            {
+                string? mergedCacheDigest = ledger.MergedCacheDigest;
+                DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
+                if (remainingDatPatches is not null)
+                {
+                    MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
+                        localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches, deployment: deployment);
+                    if (buildResult is not null)
+                    {
+                        mergedCacheDigest = buildResult.Digest;
+                        mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
+                    }
+                }
+
+                WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, remaining, mergedCacheDigest, mergedCacheUpdatedUtc), deployment);
+            }
+
+            deployment.Publish();
+            return new(true, modId, removedServer, removedClient, $"Uninstalled '{modId}' cleanly.");
         }
-
-        if (!removedServer && !removedClient && !wasInLedger)
-            return new(false, modId, false, false, $"Mod '{modId}' is not installed.");
-
-        return new(true, modId, removedServer, removedClient, $"Uninstalled '{modId}' cleanly.");
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException
+            or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
+        {
+            return new(false, modId, false, false, ex.Message);
+        }
     }
 
     /// <summary>Reads <c>Mods/Binaries/mod-state.txt</c> using Waypoint's exact format.</summary>
@@ -771,7 +797,7 @@ public sealed class WaypointModInstaller
         return choices;
     }
 
-    private static void WriteModStateChoice(string serverBinariesRoot, string id, bool enabled)
+    private static void WriteModStateChoice(string serverBinariesRoot, string id, bool enabled, StagedDeployment deployment)
     {
         Directory.CreateDirectory(serverBinariesRoot);
         string path = Path.Combine(serverBinariesRoot, ModStateFileName);
@@ -788,12 +814,10 @@ public sealed class WaypointModInstaller
             }
         }
         lines.Add(id + (enabled ? " on" : " off"));
-        string tmp = Path.Combine(serverBinariesRoot, $".waypoint-choices-{Guid.NewGuid():N}.tmp");
-        File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        File.WriteAllLines(deployment.Stage(path, isFile: true), lines, new UTF8Encoding(false));
     }
 
-    private static void RemoveModStateChoice(string serverBinariesRoot, string id)
+    private static void RemoveModStateChoice(string serverBinariesRoot, string id, StagedDeployment deployment)
     {
         string path = Path.Combine(serverBinariesRoot, ModStateFileName);
         if (!File.Exists(path)) return;
@@ -803,9 +827,7 @@ public sealed class WaypointModInstaller
             .Where(l => l.Length > 0 && (l.Split(' ', StringSplitOptions.RemoveEmptyEntries) is not [var other, "on" or "off"] || other != id))
             .ToList();
 
-        string tmp = Path.Combine(serverBinariesRoot, $".waypoint-choices-{Guid.NewGuid():N}.tmp");
-        File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        File.WriteAllLines(deployment.Stage(path, isFile: true), lines, new UTF8Encoding(false));
     }
 
     /// <summary>
@@ -863,9 +885,7 @@ public sealed class WaypointModInstaller
 
     private static void DeployServerFiles(string packageDir, DualModManifest manifest, string serverStaging)
     {
-        string payloadDirName = string.IsNullOrWhiteSpace(manifest.NativeClient?.PayloadDir)
-            ? "client"
-            : manifest.NativeClient.PayloadDir.Replace('\\', '/').Split('/')[0];
+        string payloadDirName = DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient).Split('/')[0];
 
         string? clientAsm = manifest.NativeClient?.Assembly;
         string? bundleFile = manifest.NativeClient?.BundleFile;
@@ -915,19 +935,23 @@ public sealed class WaypointModInstaller
                 File.Copy(foundAsm, Path.Combine(clientStaging, nc.Assembly), overwrite: true);
         }
 
-        string payloadDirRel = string.IsNullOrWhiteSpace(nc.PayloadDir) ? "client" : nc.PayloadDir;
-        string sourcePayloadDir = Path.Combine(packageDir, Path.Combine(payloadDirRel.Replace('\\', '/').Split('/')));
+        string sourcePayloadDir = Path.Combine(packageDir, DualModManifest.ResolveNormalizedPayloadDir(nc));
 
         string? bundleFileName = null;
         if (Directory.Exists(sourcePayloadDir))
         {
-            if (options.DeployLooseOverlays || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0)
+            if (options.DeployLooseOverlays || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.AnimationPatches.Count > 0)
             {
                 string filesDest = Path.Combine(clientStaging, "files");
                 Directory.CreateDirectory(filesDest);
                 var declaredPatchFiles = new HashSet<string>(
                     nc.DatPatches.Concat(nc.TextPatches).Select(DualModPackageValidator.NormalizeVirtualPath),
                     StringComparer.OrdinalIgnoreCase);
+
+                var animationFiles = new List<string>();
+                DualModPackageValidator.LoadAnimations(sourcePayloadDir, manifest, animationFiles);
+                foreach (string file in animationFiles)
+                    declaredPatchFiles.Add(DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(sourcePayloadDir, file)));
 
                 foreach (string srcFile in Directory.EnumerateFiles(sourcePayloadDir, "*", SearchOption.AllDirectories))
                 {
@@ -985,45 +1009,97 @@ public sealed class WaypointModInstaller
         return bundleFileName;
     }
 
-    private static void WriteLedger(string localExileRoot, DeploymentLedger ledger)
+    private static void WriteLedger(string localExileRoot, DeploymentLedger ledger, StagedDeployment? deployment = null)
     {
         string clientRoot = GetClientModsRoot(localExileRoot);
         Directory.CreateDirectory(clientRoot);
         string path = GetLedgerPath(localExileRoot);
-        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string tmp = deployment?.Stage(path, isFile: true) ?? path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(ledger, DualModManifest.SerializerOptions), new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        if (deployment == null) File.Move(tmp, path, overwrite: true);
     }
 
-    private static void SwapDirectoryAtomically(string stagingDir, string targetDir)
+    // All staging and backup paths are siblings of their targets, so publication only uses renames.
+    private sealed class StagedDeployment : IDisposable
     {
-        string? backupDir = null;
-        if (Directory.Exists(targetDir))
+        private readonly List<(string Target, string? Staging, bool File)> changes = [];
+        private readonly Stack<(string From, string To, bool File)> undo = new();
+
+        public string Stage(string target, bool isFile = false)
         {
-            backupDir = targetDir + ".old-" + Guid.NewGuid().ToString("N");
-            Directory.Move(targetDir, backupDir);
+            string parent = Path.GetDirectoryName(target)!;
+            Directory.CreateDirectory(parent);
+            string path = Path.Combine(parent, $".staging-{Guid.NewGuid():N}");
+            changes.Add((target, path, isFile));
+            if (!isFile) Directory.CreateDirectory(path);
+            return path;
         }
 
-        try
+        public void Remove(string target) => changes.Add((target, null, false));
+
+        public void Publish()
         {
-            Directory.Move(stagingDir, targetDir);
-        }
-        catch
-        {
-            if (backupDir is not null && Directory.Exists(backupDir) && !Directory.Exists(targetDir))
-                Directory.Move(backupDir, targetDir);
-            throw;
+            var backups = new List<(string Path, bool File)>();
+            foreach (var (target, staging, file) in changes)
+            {
+                if (file ? File.Exists(target) : Directory.Exists(target))
+                {
+                    string backup = Path.Combine(Path.GetDirectoryName(target)!, $".prev-{Guid.NewGuid():N}");
+                    Move(target, backup, file);
+                    undo.Push((backup, target, file));
+                    backups.Add((backup, file));
+                }
+                if (staging != null)
+                {
+                    Move(staging, target, file);
+                    undo.Push((target, staging, file));
+                }
+            }
+            undo.Clear();
+            foreach (var (path, file) in backups) Cleanup(path, file);
         }
 
-        if (backupDir is not null && Directory.Exists(backupDir))
-            Directory.Delete(backupDir, recursive: true);
+        private static void Move(string from, string to, bool file)
+        {
+            if (file) File.Move(from, to);
+            else Directory.Move(from, to);
+        }
+
+        private static void Cleanup(string path, bool file)
+        {
+            try
+            {
+                if (file) File.Delete(path);
+                else if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        public void Dispose()
+        {
+            while (undo.TryPop(out var step))
+            {
+                try { Move(step.From, step.To, step.File); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            foreach (var (_, staging, file) in changes)
+                if (staging != null) Cleanup(staging, file);
+        }
+    }
+
+    private static MergedCacheBuildResult ClearMergedCache(string path, StagedDeployment? deployment)
+    {
+        if (deployment != null) deployment.Remove(path);
+        else if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        return new(false, path, null, [], [], []);
     }
 
     private static MergedCacheBuildResult? TryRebuildMergedCacheForMods(
         string localExileRoot,
         IReadOnlyList<InstalledDualModRecord> installedMods,
         InstallOptions options,
-        List<DatPatchDocument>? preloadedPatches = null)
+        List<DatPatchDocument>? preloadedPatches = null,
+        StagedDeployment? deployment = null)
     {
         var patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         var spritePatches = CollectInstalledModSpritePatches(installedMods);
@@ -1031,14 +1107,10 @@ public sealed class WaypointModInstaller
         var uiFonts = CollectInstalledModUiFonts(installedMods);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
 
-        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0)
+        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0 &&
+            !installedMods.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
         {
-            if (Directory.Exists(mergedCacheDir))
-            {
-                Directory.Delete(mergedCacheDir, recursive: true);
-            }
-
-            return new MergedCacheBuildResult(false, mergedCacheDir, null, [], [], []);
+            return ClearMergedCache(mergedCacheDir, deployment);
         }
 
         string? stockDir = ResolveStockClientDirectory(localExileRoot, options.StockClientDirectory);
@@ -1050,24 +1122,24 @@ public sealed class WaypointModInstaller
                 "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
         }
 
-        if (patches.Count > 0)
+        if (patches.Count > 0 || installedMods.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
         {
             if (options.Dat64Source is not null)
             {
-                return BuildMergedCacheCore(localExileRoot, installedMods, options.Dat64Source, patches, spritePatches, textPatches, stockDir, uiFonts);
+                return BuildMergedCacheCore(localExileRoot, installedMods, options.Dat64Source, patches, spritePatches, textPatches, stockDir, uiFonts, deployment);
             }
 
             if (stockDir is null)
             {
-                return null;
+                return ClearMergedCache(mergedCacheDir, deployment);
             }
 
             using var dirSource = new DirectoryDat64Source(stockDir);
-            return BuildMergedCacheCore(localExileRoot, installedMods, dirSource, patches, spritePatches, textPatches, stockDir, uiFonts);
+            return BuildMergedCacheCore(localExileRoot, installedMods, dirSource, patches, spritePatches, textPatches, stockDir, uiFonts, deployment);
         }
 
         // Sprite-only, text-patch-only, or uiFonts-only merged cache (no .datc64 source required).
-        return BuildMergedCacheCore(localExileRoot, installedMods, source: null, patches, spritePatches, textPatches, stockDir, uiFonts);
+        return BuildMergedCacheCore(localExileRoot, installedMods, source: null, patches, spritePatches, textPatches, stockDir, uiFonts, deployment);
     }
 
     private static MergedCacheBuildResult? BuildMergedCacheCore(
@@ -1078,7 +1150,8 @@ public sealed class WaypointModInstaller
         List<ModSpriteSheetPatch>? preloadedSpritePatches = null,
         List<TextAssetPatchDocument>? preloadedTextPatches = null,
         string? stockClientDir = null,
-        List<UiFontSettingsEntry>? preloadedUiFonts = null)
+        List<UiFontSettingsEntry>? preloadedUiFonts = null,
+        StagedDeployment? deployment = null)
     {
         List<DatPatchDocument> patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         List<ModSpriteSheetPatch> spritePatches = preloadedSpritePatches ?? CollectInstalledModSpritePatches(installedMods);
@@ -1088,14 +1161,10 @@ public sealed class WaypointModInstaller
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
         EnsureWithinDirectory(mergedCacheDir, clientRoot);
 
-        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0)
+        if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0 &&
+            !installedMods.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
         {
-            if (Directory.Exists(mergedCacheDir))
-            {
-                Directory.Delete(mergedCacheDir, recursive: true);
-            }
-
-            return new MergedCacheBuildResult(false, mergedCacheDir, null, [], [], []);
+            return ClearMergedCache(mergedCacheDir, deployment);
         }
 
         if (uiFonts.Count > 0 &&
@@ -1109,110 +1178,111 @@ public sealed class WaypointModInstaller
         string? effectiveStockDir = stockClientDir ?? ResolveStockClientDirectory(localExileRoot, configuredStockDir: null);
 
         Directory.CreateDirectory(clientRoot);
-        string stagingDir = Path.Combine(clientRoot, $".staging-merged-cache-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(stagingDir);
-        try
+        var includedMods = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var overlays = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+        if (spritePatches.Count > 0)
         {
-            string? digest = null;
-            var includedMods = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-            var mergedTables = new List<string>();
-            var generatedOverlays = new List<string>();
-            bool wroteAnyOutput = false;
-
-            if (patches.Count > 0 && source is not null)
+            // Never fall back to empty stock bytes — doing so would wipe out all ~19,500 stock PoE UI sprites!
+            byte[]? stockUiImages = TryReadStockAsset(effectiveStockDir, SpriteSheetMerger.UiImagesVirtualPath);
+            if (stockUiImages is not null)
             {
-                DatPatchMergeResult mergeResult = DatPatchMerger.Merge(source, patches, outputDirectory: stagingDir);
-                digest = mergeResult.RowMap.Digest;
-                foreach (string m in mergeResult.RowMap.Mods) includedMods.Add(m);
-                mergedTables.AddRange(mergeResult.MergedTables.Keys.OrderBy(k => k, StringComparer.Ordinal));
-                generatedOverlays.AddRange(mergeResult.GeneratedOverlays.Keys.OrderBy(k => k, StringComparer.Ordinal));
-                wroteAnyOutput = true;
+                SpriteSheetMergeResult spriteResult = SpriteSheetMerger.Merge(
+                    stockUiImages,
+                    spritePatches,
+                    allowOverrideStock: false);
+                foreach (ModSpriteSheetPatch sp in spritePatches) includedMods.Add(sp.ModId);
+                overlays.Add(SpriteSheetMerger.UiImagesVirtualPath, spriteResult.EncodedBytes);
             }
-
-            if (spritePatches.Count > 0)
-            {
-                // Never fall back to empty stock bytes — doing so would wipe out all ~19,500 stock PoE UI sprites!
-                byte[]? stockUiImages = TryReadStockAsset(effectiveStockDir, SpriteSheetMerger.UiImagesVirtualPath);
-                if (stockUiImages is not null)
-                {
-                    SpriteSheetMergeResult spriteResult = SpriteSheetMerger.Merge(
-                        stockUiImages,
-                        spritePatches,
-                        allowOverrideStock: false,
-                        outputMergedCacheDir: stagingDir);
-                    foreach (ModSpriteSheetPatch sp in spritePatches) includedMods.Add(sp.ModId);
-                    generatedOverlays.Add(SpriteSheetMerger.UiImagesVirtualPath);
-                    digest ??= spriteResult.Sha256;
-                    wroteAnyOutput = true;
-                }
-            }
-
-            if (textPatches.Count > 0)
-            {
-                foreach (var group in textPatches.GroupBy(t => DualModPackageValidator.NormalizeVirtualPath(t.TargetPath), StringComparer.OrdinalIgnoreCase))
-                {
-                    if (!DualModPackageValidator.IsSafeRelativeVirtualPath(group.Key))
-                    {
-                        continue;
-                    }
-
-                    byte[]? stockBytes = TryReadStockAsset(effectiveStockDir, group.Key);
-                    if (stockBytes is null)
-                    {
-                        continue;
-                    }
-
-                    TextAssetPatchResult txtRes = TextAssetPatcher.Apply(group.Key, stockBytes, group.ToList(), stagingDir);
-                    foreach (TextAssetPatchDocument doc in group) includedMods.Add(doc.ModId);
-                    generatedOverlays.Add(txtRes.VirtualPath);
-                    digest ??= txtRes.Sha256;
-                    wroteAnyOutput = true;
-                }
-            }
-
-            if (uiFonts.Count > 0)
-            {
-                byte[]? stockUiSettings = TryReadStockAsset(effectiveStockDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
-                if (stockUiSettings is null)
-                {
-                    string reason = string.IsNullOrWhiteSpace(effectiveStockDir)
-                        ? "no stock client directory containing Metadata/UI/UISettings.xml was found"
-                        : $"stock client directory '{effectiveStockDir}' does not contain a readable Metadata/UI/UISettings.xml";
-                    throw new InvalidDataException(
-                        $"Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: {reason}. " +
-                        "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
-                }
-
-                UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(
-                    stockUiSettings,
-                    uiFonts,
-                    outputMergedCacheDir: stagingDir);
-                foreach (UiFontSettingsEntry entry in uiFonts) includedMods.Add(entry.ModId);
-                generatedOverlays.Add(UiFontSettingsPatcher.UiSettingsVirtualPath);
-                digest ??= fontResult.Sha256;
-                wroteAnyOutput = true;
-            }
-
-            if (!wroteAnyOutput)
-            {
-                return null;
-            }
-
-            SwapDirectoryAtomically(stagingDir, mergedCacheDir);
-
-            return new MergedCacheBuildResult(
-                Built: true,
-                MergedCacheDirectory: mergedCacheDir,
-                Digest: digest,
-                IncludedMods: includedMods.ToArray(),
-                MergedTables: mergedTables.ToArray(),
-                GeneratedOverlays: generatedOverlays.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(k => k, StringComparer.Ordinal).ToArray());
         }
-        finally
+
+        if (textPatches.Count > 0)
         {
-            if (Directory.Exists(stagingDir))
-                try { Directory.Delete(stagingDir, recursive: true); } catch { }
+            foreach (var group in textPatches.GroupBy(t => DualModPackageValidator.NormalizeVirtualPath(t.TargetPath), StringComparer.OrdinalIgnoreCase))
+            {
+                if (!DualModPackageValidator.IsSafeRelativeVirtualPath(group.Key))
+                {
+                    continue;
+                }
+
+                byte[]? stockBytes = TryReadStockAsset(effectiveStockDir, group.Key);
+                if (stockBytes is null)
+                {
+                    continue;
+                }
+
+                TextAssetPatchResult txtRes = TextAssetPatcher.Apply(group.Key, stockBytes, group.ToList());
+                foreach (TextAssetPatchDocument doc in group) includedMods.Add(doc.ModId);
+                overlays[txtRes.VirtualPath] = txtRes.EncodedBytes;
+            }
         }
+
+        if (uiFonts.Count > 0)
+        {
+            byte[]? stockUiSettings = TryReadStockAsset(effectiveStockDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
+            if (stockUiSettings is null)
+            {
+                string reason = string.IsNullOrWhiteSpace(effectiveStockDir)
+                    ? "no stock client directory containing Metadata/UI/UISettings.xml was found"
+                    : $"stock client directory '{effectiveStockDir}' does not contain a readable Metadata/UI/UISettings.xml";
+                throw new InvalidDataException(
+                    $"Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: {reason}. " +
+                    "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
+            }
+
+            UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(
+                stockUiSettings,
+                uiFonts);
+            foreach (UiFontSettingsEntry entry in uiFonts) includedMods.Add(entry.ModId);
+            overlays[UiFontSettingsPatcher.UiSettingsVirtualPath] = fontResult.EncodedBytes;
+        }
+
+        var animations = InstalledAnimations(localExileRoot, installedMods);
+        if (animations.Count > 0)
+        {
+            using var fallback = source is not DirectoryDat64Source && stockClientDir != null
+                ? new DirectoryDat64Source(stockClientDir) : null;
+            IDat64Source stock = fallback ?? source ??
+                throw new InvalidDataException("Animation patches require stock character assets.");
+            foreach (var pair in AnimationPatchMerger.Merge(stock, animations))
+                if (!overlays.TryAdd(pair.Key, pair.Value))
+                    throw new InvalidDataException($"Conflicting animation overlay '{pair.Key}'.");
+            foreach (var input in animations) includedMods.Add(input.Document.ModId);
+        }
+
+        if ((patches.Count == 0 || source is null) && overlays.Count == 0)
+        {
+            return ClearMergedCache(mergedCacheDir, deployment);
+        }
+
+        // Publish all generated assets together so the manifest also covers text and sprite edits.
+        var options = new MergeOptions { AdditionalOverlays = overlays, OverlayMods = includedMods.ToArray() };
+        using var standalone = deployment == null ? new StagedDeployment() : null;
+        string stagingDir = (deployment ?? standalone!).Stage(mergedCacheDir);
+        var result = DatPatchMerger.Merge(source ?? new InMemoryDat64Source(new Dictionary<string, byte[]>()),
+            source is null ? [] : patches, outputDirectory: stagingDir, options: options);
+        standalone?.Publish();
+
+        return new MergedCacheBuildResult(
+            Built: true,
+            MergedCacheDirectory: mergedCacheDir,
+            Digest: result.RowMap.Digest,
+            IncludedMods: result.RowMap.Mods.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+            MergedTables: result.MergedTables.Keys.Order(StringComparer.Ordinal).ToArray(),
+            GeneratedOverlays: result.GeneratedOverlays.Keys.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    private static List<AnimationPatchInput> InstalledAnimations(string root, IEnumerable<InstalledDualModRecord> mods)
+    {
+        var inputs = new List<AnimationPatchInput>();
+        foreach (var mod in mods.Where(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
+        {
+            string dir = string.IsNullOrWhiteSpace(mod.ClientDir) ? Path.Combine(GetClientModsRoot(root), mod.Id)
+                : Path.Combine(root, mod.ClientDir.Replace('\\', '/'));
+            EnsureWithinDirectory(dir, GetClientModsRoot(root));
+            inputs.AddRange(DualModPackageValidator.LoadAnimations(Path.Combine(dir, "files"), mod.Manifest));
+        }
+        return inputs;
     }
 
     private static List<ModSpriteSheetPatch> CollectInstalledModSpritePatches(IReadOnlyList<InstalledDualModRecord> installedMods)
@@ -1334,6 +1404,22 @@ public sealed class WaypointModInstaller
             return File.ReadAllBytes(lowerPath);
         }
 
+        string ggpkPath = Path.Combine(stockClientDir, "Content.ggpk");
+        if (File.Exists(ggpkPath))
+        {
+            try
+            {
+                using GgpkReader ggpk = GgpkReader.Open(ggpkPath);
+                if (ggpk.TryReadFile(normalized, out byte[] data))
+                {
+                    return data;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException)
+            {
+            }
+        }
+
         string indexPath = Path.Combine(stockClientDir, "Bundles2", "_.index.bin");
         if (File.Exists(indexPath))
         {
@@ -1362,7 +1448,9 @@ public sealed class WaypointModInstaller
 
         string defaultClientDir = Path.Combine(localExileRoot, "Client");
         if (Directory.Exists(defaultClientDir) &&
-            (File.Exists(Path.Combine(defaultClientDir, "Bundles2", "_.index.bin")) ||
+            (File.Exists(Path.Combine(defaultClientDir, "Content.ggpk")) ||
+             File.Exists(Path.Combine(defaultClientDir, "Bundles2", "_.index.bin")) ||
+             LeceCacheBridge.HasLooseRigs(defaultClientDir) ||
              Directory.Exists(Path.Combine(defaultClientDir, "Data")) ||
              File.Exists(Path.Combine(defaultClientDir, "Metadata", "UI", "UISettings.xml")) ||
              File.Exists(Path.Combine(defaultClientDir, "metadata", "ui", "uisettings.xml"))))
@@ -1380,6 +1468,10 @@ public sealed class WaypointModInstaller
         var patches = new List<DatPatchDocument>();
         foreach (InstalledDualModRecord mod in installedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
         {
+            // Manifest-only aliases reserve hashes even when this mod has no DAT files.
+            if (mod.DatPatches is not { Count: > 0 } && mod.Manifest.NativeClient?.DatPatches.Count is not > 0 &&
+                mod.Manifest.NativeClient?.ActionAliases is not { Count: > 0 })
+                continue;
             if (TryLoadInstalledModDatPatch(localExileRoot, mod) is { } doc)
             {
                 patches.Add(doc);
@@ -1397,7 +1489,7 @@ public sealed class WaypointModInstaller
 
         if (patchPaths.Count == 0)
         {
-            return null;
+            return ConsolidateModDatPatches(installed.Id, installed.Manifest.Depends, [], installed.Manifest.NativeClient?.ActionAliases);
         }
 
         string clientModDir = !string.IsNullOrWhiteSpace(installed.ClientDir)
@@ -1436,19 +1528,18 @@ public sealed class WaypointModInstaller
             docs.Add(doc);
         }
 
-        return ConsolidateModDatPatches(installed.Id, installed.Manifest.Depends, docs);
+        return ConsolidateModDatPatches(installed.Id, installed.Manifest.Depends, docs, installed.Manifest.NativeClient?.ActionAliases);
     }
 
     private static DatPatchDocument? TryLoadPackageDatPatch(string packageDir, DualModManifest manifest)
     {
         NativeClientManifest? nc = manifest.NativeClient;
-        if (nc is null || nc.DatPatches.Count == 0)
+        if (nc is null)
         {
             return null;
         }
 
-        string payloadDirRel = string.IsNullOrWhiteSpace(nc.PayloadDir) ? "client" : nc.PayloadDir;
-        string payloadDir = Path.Combine(packageDir, Path.Combine(payloadDirRel.Replace('\\', '/').Split('/')));
+        string payloadDir = Path.Combine(packageDir, DualModManifest.ResolveNormalizedPayloadDir(nc));
         var docs = new List<DatPatchDocument>();
 
         foreach (string rawRel in nc.DatPatches)
@@ -1470,15 +1561,17 @@ public sealed class WaypointModInstaller
             }
         }
 
-        return ConsolidateModDatPatches(manifest.Id, manifest.Depends, docs);
+        return ConsolidateModDatPatches(manifest.Id, manifest.Depends, docs, nc.ActionAliases);
     }
 
-    private static DatPatchDocument? ConsolidateModDatPatches(
+    /// <summary>Combine a single mod's ordered patch files before cross-table reservation.</summary>
+    public static DatPatchDocument? ConsolidateModDatPatches(
         string modId,
         IReadOnlyList<string> manifestDepends,
-        List<DatPatchDocument> docs)
+        IReadOnlyList<DatPatchDocument> docs,
+        IReadOnlyList<LocalExile.Client.Sdk.Engine.ActionAliasDeclaration>? manifestAliases = null)
     {
-        if (docs.Count == 0)
+        if (docs.Count == 0 && manifestAliases is not { Count: > 0 })
         {
             return null;
         }
@@ -1555,9 +1648,16 @@ public sealed class WaypointModInstaller
             ModId = modId,
             Depends = depends,
             Tables = finalTables,
+            ActionAliases = [.. (manifestAliases ?? []).Concat(docs.SelectMany(d => d.ActionAliases)).Distinct()],
             AllocateDeadStat = mergedDeadStats,
             StatDescriptions = mergedStatDescriptions,
             VoiceLines = mergedVoiceLines,
+            SkillGems = docs.SelectMany(d => d.SkillGems).ToArray(),
+            SupportGems = docs.SelectMany(d => d.SupportGems).ToArray(),
+            ActiveSkills = docs.SelectMany(d => d.ActiveSkills).ToArray(),
+            CustomBuffs = docs.SelectMany(d => d.CustomBuffs).ToArray(),
+            CustomProjectiles = docs.SelectMany(d => d.CustomProjectiles).ToArray(),
+            StatFilterOverrides = docs.SelectMany(d => d.StatFilterOverrides).ToArray(),
         };
     }
 

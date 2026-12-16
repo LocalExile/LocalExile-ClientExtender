@@ -5,6 +5,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
+using DatPatchDocument = LocalExile.Client.AssetPipeline.Dat64.DatPatchDocument;
+using LocalExile.Client.AssetPipeline.Text;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
@@ -273,6 +275,9 @@ public sealed class LoadedClientMod
     internal Lock SyncRoot { get; } = new();
     internal ClientModLoadContext? LoadContext { get; set; }
     internal IClientMod? Instance { get; set; }
+    internal bool ResourcesDisposed { get; set; }
+    internal volatile bool IsUnloading;
+    internal ScopedActions Actions { get; set; } = null!;
     internal List<IDisposable> TrackedDisposables { get; } = [];
     internal List<Action<float>> FrameCallbacks { get; } = [];
 
@@ -843,7 +848,16 @@ public sealed class ClientModLoader : IDisposable
             TrackModDisposable(loaded, _runtime.FileOverlayService.RegisterDirectoryForMod(manifest.Id, payloadDir, priority: 0));
         }
 
-        WarnUnservedSpritePatches(manifest.Id, fullDir, payloadDir);
+        try
+        {
+            RegisterDeclaredActions(loaded);
+            WarnUnservedSpritePatches(manifest.Id, fullDir, payloadDir);
+        }
+        catch
+        {
+            DisposeTracked(loaded);
+            throw;
+        }
 
         if (!string.IsNullOrWhiteSpace(assemblyPath))
         {
@@ -944,7 +958,7 @@ public sealed class ClientModLoader : IDisposable
                 "WARN",
                 modId,
                 $"{missing.Count} of the {declared.Count} sprite(s) in mod.json nativeClient.spritePatches are not in any sprite list the game reads at startup ({shown}), so they show blank. "
-                + "Only Waypoint merges spritePatches (into Mods/.merged-cache when it installs the mod): install or re-install the mod with Waypoint, then restart the game.");
+                + "LECE merges spritePatches into Client/Mods/.merged-cache via `nativemods rebuild-cache` (or automatically at host startup): rebuild the merged cache and restart the game.");
         }
         catch (Exception ex)
         {
@@ -1213,6 +1227,7 @@ public sealed class ClientModLoader : IDisposable
 
         try
         {
+            RegisterDeclaredActions(loaded);
             var context = new ScopedClientContext(_runtime, this, loaded);
             instance.Load(context);
         }
@@ -1288,8 +1303,11 @@ public sealed class ClientModLoader : IDisposable
             {
                 return (false, null, null);
             }
+            loaded.IsUnloading = true;
         }
 
+        // Native unregister waits on dispatch_gate. Never wait with the loader lock held.
+        loaded.Actions?.Dispose();
         try
         {
             loaded.Instance?.Unload();
@@ -1765,7 +1783,7 @@ public sealed class ClientModLoader : IDisposable
         bool disposeImmediately = false;
         lock (mod.SyncRoot)
         {
-            if (mod.IsDisabled)
+            if (mod.IsUnloading || mod.IsDisabled || mod.ResourcesDisposed)
             {
                 disposeImmediately = true;
             }
@@ -1953,11 +1971,61 @@ public sealed class ClientModLoader : IDisposable
         });
     }
 
+    private void RegisterDeclaredActions(LoadedClientMod mod)
+    {
+        mod.Actions = new ScopedActions(_runtime.Bridge, this, mod);
+        TrackModDisposable(mod, mod.Actions);
+        var aliases = new List<ActionAliasDeclaration>(mod.Manifest.ActionAliases);
+        if (mod.Manifest.EffectiveDatPatches.Count > 0 && Directory.Exists(mod.ModDirectory))
+        {
+            string modRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mod.ModDirectory)) + Path.DirectorySeparatorChar;
+            StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var bases = new List<string>();
+            if (!string.IsNullOrWhiteSpace(mod.PayloadDirectory)) bases.Add(mod.PayloadDirectory);
+            bases.Add(Path.Combine(mod.ModDirectory, "files"));
+            bases.Add(mod.ModDirectory);
+            bases.Add(Path.Combine(mod.ModDirectory, "client"));
+            foreach (string path in mod.Manifest.EffectiveDatPatches)
+            {
+                string relative = TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(path)
+                    .Replace('/', Path.DirectorySeparatorChar);
+                string relativeLower = relative.ToLowerInvariant();
+                string? full = null;
+                foreach (string baseDir in bases.Distinct(StringComparer.Ordinal))
+                {
+                    foreach (string rel in new[] { relative, relativeLower })
+                    {
+                        string candidate = Path.GetFullPath(Path.Combine(baseDir, rel));
+                        if (candidate.StartsWith(modRoot, pathComparison) && File.Exists(candidate) &&
+                            (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) == 0)
+                        {
+                            full = candidate;
+                            break;
+                        }
+                    }
+                    if (full is not null) break;
+                }
+                if (full is null)
+                {
+                    _runtime.Log("WARN", mod.Manifest.Id, $"Declared datPatch '{path}' was not found while loading action aliases.");
+                    continue;
+                }
+                var patch = DatPatchDocument.LoadFromFile(full);
+                if (!patch.ModId.Equals(mod.Manifest.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Unexpected modId in '{path}'.");
+                aliases.AddRange(patch.ActionAliases);
+            }
+        }
+        foreach (var alias in aliases.Distinct())
+            mod.Actions.RegisterAlias(alias.NewActionId, alias.BaseActionId, alias.Mode);
+    }
+
     private static void DisposeTracked(LoadedClientMod mod)
     {
         IDisposable[] snapshot;
         lock (mod.SyncRoot)
         {
+            mod.ResourcesDisposed = true;
             snapshot = [.. mod.TrackedDisposables];
             mod.TrackedDisposables.Clear();
         }
@@ -2457,6 +2525,8 @@ internal sealed class ScopedGameServices : IGameServices
         track(ui);
         Ui = ui;
         Chat = new TrackedChatService(runtime.Chat, loader, mod.Manifest.Id, track);
+        Actions = mod.Actions;
+        ActionPresentation = mod.Actions;
         Files = new TrackedFileOverlayService(runtime.FileOverlayService, mod.Manifest.Id, track);
         Scripts = new TrackedScriptService(runtime.Scripts, loader, mod.Manifest.Id, track);
         var audio = new TrackedAudioService(runtime.Audio);
@@ -2515,6 +2585,8 @@ internal sealed class ScopedGameServices : IGameServices
     public IUiService Ui { get; }
     public IClipboardService Clipboard => _runtime.Clipboard;
     public IChatService Chat { get; }
+    public IActionRegistry Actions { get; }
+    public IActionPresentationService ActionPresentation { get; }
     public IFileOverlayService Files { get; }
     public IScriptService Scripts { get; }
     public IAudioService Audio { get; }

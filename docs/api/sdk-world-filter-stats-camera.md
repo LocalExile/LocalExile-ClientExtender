@@ -3,7 +3,7 @@
 
 # Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `54`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `65`
 >
 > Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`).
 
@@ -13,6 +13,17 @@
 
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
+| [`ActionRegistrationMode`](#actionregistrationmode) | `enum` | `LocalExile.Client.Sdk.Engine` | Branches of the native action factory that an alias may use. |
+| [`ActionAliasDeclaration`](#actionaliasdeclaration) | `record` | `LocalExile.Client.Sdk.Engine` | Declarative action registration shared by mod manifests and DAT patches. |
+| [`ActionLifecyclePhase`](#actionlifecyclephase) | `enum` | `LocalExile.Client.Sdk.Engine` | Point at which the engine is about to process an action. |
+| [`ActionLifecycleEvent`](#actionlifecycleevent) | `record struct` | `LocalExile.Client.Sdk.Engine` | Action identity and phase for a synchronous adapter callback. |
+| [`ActionQueryResult`](#actionqueryresult) | `record struct` | `LocalExile.Client.Sdk.Engine` | The game's folded hash and whether it has a factory. |
+| [`ActionDiagnostics`](#actiondiagnostics) | `record` | `LocalExile.Client.Sdk.Engine` | Installed native sites, active registrations and cumulative invocation counters. |
+| [`IActionRegistry`](#iactionregistry) | `interface` | `LocalExile.Client.Sdk.Engine` | Registers reversible native action aliases and observes action phases without raw access. |
+| [`ProjectilePolicyMode`](#projectilepolicymode) | `enum` | `LocalExile.Client.Sdk.Engine` | Client projectile presentation strategy. |
+| [`ProjectilePresentationPolicy`](#projectilepresentationpolicy) | `record` | `LocalExile.Client.Sdk.Engine` | Zero-based row and variant indices. A value of -1 leaves the corresponding field unchanged. |
+| [`AnimationSelectionOverride`](#animationselectionoverride) | `record` | `LocalExile.Client.Sdk.Engine` | Select an Animation row by name or index. A name takes precedence over a numeric ID. |
+| [`IActionPresentationService`](#iactionpresentationservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Reversible client presentation changes scoped to an ActiveSkills or ActionTypes ID. |
 | [`CameraState`](#camerastate) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of the active 3.29 `FollowCamera` and `CameraController` state. |
 | [`ICameraService`](#icameraservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Exposes read-only camera state, world-to-screen projection, world-to-UI coordinate conversion, and per-mod zoom override control. |
 | [`CameraStateEx`](#camerastateex) | `record` | `LocalExile.Client.Sdk.Engine` | Extended snapshot of `CameraController` and `FollowCamera` matrices, rotation, offset, and clip planes matching `nm_camera_state_ex_t` (SDK 1.6.0+). |
@@ -69,6 +80,240 @@
 | [`IGameLifecycle`](#igamelifecycle) | `interface` | `LocalExile.Client.Sdk.Engine` | Core client lifecycle events dispatched on the game thread. |
 
 ## Namespace `LocalExile.Client.Sdk.Engine`
+
+### `ActionRegistrationMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs` · **Attributes:** `[JsonConverter(typeof(JsonStringEnumConverter<ActionRegistrationMode>))]`
+
+Branches of the native action factory that an alias may use.
+
+```csharp
+public enum ActionRegistrationMode
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Both` | Use both factory branches. |
+| `Ranged0` | Use the non-ranged branch only. |
+| `Ranged1` | Use the ranged branch only. |
+
+---
+
+### `ActionAliasDeclaration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Declarative action registration shared by mod manifests and DAT patches.
+
+```csharp
+public sealed record ActionAliasDeclaration([property: JsonPropertyName("newActionId")] string NewActionId, [property: JsonPropertyName("baseActionId")] string BaseActionId, [property: JsonPropertyName("mode")] ActionRegistrationMode Mode = ActionRegistrationMode.Both)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `[property: JsonPropertyName("newActionId")] string NewActionId` | — |
+| `[property: JsonPropertyName("baseActionId")] string BaseActionId` | — |
+| `[property: JsonPropertyName("mode")] ActionRegistrationMode Mode = ActionRegistrationMode.Both` | — |
+
+---
+
+### `ActionLifecyclePhase`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Point at which the engine is about to process an action.
+
+```csharp
+public enum ActionLifecyclePhase
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Create` | Factory lookup. |
+| `Preload` | Preload factory assets. |
+| `SelectProjectile` | Resolve the primary projectile. |
+| `SelectAnimation` | Select the action animation. |
+| `EmitPrimary` | Attempt predicted primary emission. |
+
+---
+
+### `ActionLifecycleEvent`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Action identity and phase for a synchronous adapter callback.
+
+```csharp
+public readonly record struct ActionLifecycleEvent(string ActionId, ushort Hash16, ActionLifecyclePhase Phase)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ActionId` | — |
+| `ushort Hash16` | — |
+| `ActionLifecyclePhase Phase` | — |
+
+---
+
+### `ActionQueryResult`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+The game's folded hash and whether it has a factory.
+
+```csharp
+public readonly record struct ActionQueryResult(ushort Hash16, bool IsRegistered)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ushort Hash16` | — |
+| `bool IsRegistered` | — |
+
+---
+
+### `ActionDiagnostics`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Installed native sites, active registrations and cumulative invocation counters.
+
+```csharp
+public sealed record ActionDiagnostics(uint HookedMask, uint AliasesRegistered, uint AdaptersRegistered, uint ProjectilePolicies, uint AnimationOverrides, ulong LifecycleInvocations, ulong SuppressedPrimaryEmissions, ulong OverriddenProjectileSelects, ulong OverriddenAnimationSelects)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint HookedMask` | — |
+| `uint AliasesRegistered` | — |
+| `uint AdaptersRegistered` | — |
+| `uint ProjectilePolicies` | — |
+| `uint AnimationOverrides` | — |
+| `ulong LifecycleInvocations` | — |
+| `ulong SuppressedPrimaryEmissions` | — |
+| `ulong OverriddenProjectileSelects` | — |
+| `ulong OverriddenAnimationSelects` | — |
+
+---
+
+### `IActionRegistry`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Registers reversible native action aliases and observes action phases without raw access.
+
+```csharp
+public interface IActionRegistry
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable RegisterAlias(string newActionId, string baseActionId, ActionRegistrationMode mode = ActionRegistrationMode.Both)` | Use an existing factory for a fresh, collision-free action ID. |
+| `IDisposable RegisterAdapter(string actionId, Action<ActionLifecycleEvent> callback)` | Run a synchronous callback before each phase. Dispose to unsubscribe. |
+| `ActionQueryResult QueryAction(string actionId)` | Compute the action hash and query factory availability. |
+| `IReadOnlyList<ushort> ListRegisteredActionHashes()` | Snapshot all available hashes in ascending order. |
+| `ActionDiagnostics GetDiagnostics()` | Snapshot the shim's action counters and hook coverage. |
+
+---
+
+### `ProjectilePolicyMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Client projectile presentation strategy.
+
+```csharp
+public enum ProjectilePolicyMode
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Stock` | Use the stock selection. |
+| `OverrideRow` | Select a row of Projectiles from the live table. |
+| `SuppressClientPredicted` | Skip the local predicted primary emission. |
+| `OverrideArtVariation` | Redirect the art variant while retaining stock selection. |
+
+---
+
+### `ProjectilePresentationPolicy`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Zero-based row and variant indices. A value of -1 leaves the corresponding field unchanged.
+
+```csharp
+public sealed record ProjectilePresentationPolicy(ProjectilePolicyMode Mode, int ProjectileRowIndex = - 1, int ArtVariationIndex = - 1, uint Flags = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ProjectilePolicyMode Mode` | — |
+| `int ProjectileRowIndex = - 1` | — |
+| `int ArtVariationIndex = - 1` | — |
+| `uint Flags = 0` | — |
+
+---
+
+### `AnimationSelectionOverride`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Select an Animation row by name or index. A name takes precedence over a numeric ID.
+
+```csharp
+public sealed record AnimationSelectionOverride(string? AnimationName = null, int AnimationId = - 1, float SpeedMultiplier = 1, int WeaponClassFallback = - 1, bool SuppressStockOverride = false)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string? AnimationName = null` | — |
+| `int AnimationId = - 1` | — |
+| `float SpeedMultiplier = 1` | — |
+| `int WeaponClassFallback = - 1` | — |
+| `bool SuppressStockOverride = false` | — |
+
+---
+
+### `IActionPresentationService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ActionTypes.cs`
+
+Reversible client presentation changes scoped to an ActiveSkills or ActionTypes ID.
+
+```csharp
+public interface IActionPresentationService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable SetProjectilePolicy(string skillOrActionId, ProjectilePresentationPolicy policy)` | Install a policy. The most recent matching registration wins until disposed. |
+| `IDisposable SuppressClientPredictedProjectile(string skillOrActionId)` | Keep the server projectile and omit the client's predicted primary emission. |
+| `IDisposable OverrideProjectileRow(string skillOrActionId, int projectileRowIndex, int? artVariationIndex = null)` | Override a Projectiles row and optionally its zero-based art variant. |
+| `IDisposable SetAnimationOverride(string skillOrActionId, AnimationSelectionOverride selection)` | Install an animation selection override until disposal or mod unload. |
+
+---
 
 ### `CameraState`
 

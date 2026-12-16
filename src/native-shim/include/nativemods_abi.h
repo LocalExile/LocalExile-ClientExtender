@@ -36,7 +36,7 @@ extern "C" {
 
 /* Semantic ABI version encoded as (major << 16) | (minor << 8) | patch. */
 #define NM_ABI_VERSION_MAJOR 0u
-#define NM_ABI_VERSION_MINOR 9u
+#define NM_ABI_VERSION_MINOR 10u
 #define NM_ABI_VERSION_PATCH 0u
 #define NM_ABI_VERSION ((NM_ABI_VERSION_MAJOR << 16) | (NM_ABI_VERSION_MINOR << 8) | NM_ABI_VERSION_PATCH)
 
@@ -1341,6 +1341,46 @@ typedef void (NM_CALL *nm_packet_observer_callback_t)(
     uint32_t       payload_len,
     void*          user_data);
 
+/* ABI 0.10.0. IDs are case-sensitive. Callbacks are synchronous and borrowed until unregister. */
+typedef enum nm_action_phase_t {
+    NM_ACTION_PHASE_CREATE, NM_ACTION_PHASE_PRELOAD, NM_ACTION_PHASE_SELECT_PROJECTILE,
+    NM_ACTION_PHASE_SELECT_ANIMATION, NM_ACTION_PHASE_EMIT_PRIMARY
+} nm_action_phase_t;
+typedef void (NM_CALL *nm_action_lifecycle_cb_t)(uint16_t hash16, uint32_t phase, void* user_ctx);
+
+typedef enum nm_projectile_mode_t {
+    NM_PROJ_POLICY_STOCK, NM_PROJ_POLICY_OVERRIDE_ROW,
+    NM_PROJ_POLICY_SUPPRESS_CLIENT_PREDICTED, NM_PROJ_POLICY_OVERRIDE_ART_VARIATION
+} nm_projectile_mode_t;
+typedef struct nm_projectile_policy_t {
+    uint32_t mode;
+    int32_t  projectile_row_index;
+    int32_t  art_variation_index; /* -1 keeps stock */
+    uint32_t flags;
+} nm_projectile_policy_t;
+
+#define NM_ANIMATION_SUPPRESS_STOCK 1u
+typedef struct nm_animation_override_t {
+    int32_t animation_id; /* -1 for name or fallback */
+    float speed_multiplier;
+    int32_t weapon_class_fallback;
+    uint32_t flags;
+    char animation_name[64]; /* NUL-terminated */
+} nm_animation_override_t;
+
+typedef struct nm_action_diagnostics_t {
+    uint32_t hooked_mask;
+    uint32_t aliases_registered;
+    uint32_t adapters_registered;
+    uint32_t projectile_policies;
+    uint32_t animation_overrides;
+    uint32_t reserved;
+    uint64_t lifecycle_invocations;
+    uint64_t suppressed_primary_emissions;
+    uint64_t overridden_projectile_selects;
+    uint64_t overridden_animation_selects;
+} nm_action_diagnostics_t;
+
 /*
  * Versioned function-pointer table passed to the managed host entry point:
  *   int LocalExile.Client.Host.NativeEntryPoint.Initialize(IntPtr abiTablePtr)
@@ -2176,7 +2216,31 @@ typedef struct nm_abi_table_t {
         size_t         compressed_len,
         uint8_t*       out_raw,
         size_t         raw_len);
+
+    /* ABI 0.10.0: action services, slots 224..232 */
+    nm_status_t (NM_CALL *action_register_alias)(const char* new_action_id, const char* base_action_id, uint32_t mode, uint64_t* out_handle);
+    nm_status_t (NM_CALL *action_unregister)(uint64_t handle);
+    nm_status_t (NM_CALL *action_query_hash)(const char* action_id, uint16_t* out_hash16, uint8_t* out_is_registered);
+    nm_status_t (NM_CALL *action_list_registered)(uint16_t* out_hashes, uint32_t capacity, uint32_t* out_count);
+    nm_status_t (NM_CALL *action_subscribe_adapter)(const char* action_id, nm_action_lifecycle_cb_t cb, void* user_ctx, uint64_t* out_handle);
+    nm_status_t (NM_CALL *action_set_projectile_policy)(const char* skill_or_action_id, const nm_projectile_policy_t* policy, uint64_t* out_handle);
+    nm_status_t (NM_CALL *action_set_animation_override)(const char* skill_or_action_id, const nm_animation_override_t* override_cfg, uint64_t* out_handle);
+    nm_status_t (NM_CALL *action_clear_override)(uint64_t handle);
+    nm_status_t (NM_CALL *action_get_diagnostics)(nm_action_diagnostics_t* out_diag);
 } nm_abi_table_t;
+
+NM_API nm_status_t NM_CALL nm_action_register_alias(const char* new_action_id, const char* base_action_id, uint32_t mode, uint64_t* out_handle);
+NM_API nm_status_t NM_CALL nm_action_unregister(uint64_t handle);
+NM_API nm_status_t NM_CALL nm_action_query_hash(const char* action_id, uint16_t* out_hash16, uint8_t* out_is_registered);
+NM_API nm_status_t NM_CALL nm_action_list_registered(uint16_t* out_hashes, uint32_t capacity, uint32_t* out_count);
+NM_API nm_status_t NM_CALL nm_action_subscribe_adapter(const char* action_id, nm_action_lifecycle_cb_t cb, void* user_ctx, uint64_t* out_handle);
+NM_API nm_status_t NM_CALL nm_action_set_projectile_policy(const char* skill_or_action_id, const nm_projectile_policy_t* policy, uint64_t* out_handle);
+NM_API nm_status_t NM_CALL nm_action_set_animation_override(const char* skill_or_action_id, const nm_animation_override_t* override_cfg, uint64_t* out_handle);
+NM_API nm_status_t NM_CALL nm_action_clear_override(uint64_t handle);
+NM_API nm_status_t NM_CALL nm_action_get_diagnostics(nm_action_diagnostics_t* out_diag);
+NM_API nm_status_t NM_CALL nm_test_dispatch_action_lifecycle(const char* action_id, uint32_t phase);
+NM_API nm_status_t NM_CALL nm_test_eval_projectile_policy(const char* id, uint32_t row_count, nm_projectile_policy_t* out_policy);
+NM_API nm_status_t NM_CALL nm_test_eval_animation_override(const char* id, nm_animation_override_t* out_selection);
 
 /* Exported C ABI functions. */
 NM_API nm_status_t NM_CALL nm_get_abi_table(const nm_abi_table_t** out_table);

@@ -153,6 +153,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             ContentRowMap.FileName,
+            LocalExile.Client.Waypoint.LeceCacheBridge.MergeFingerprintFileName,
         };
 
         Dictionary<string, string> indexed = IndexDirectory(fullDir, excluded);

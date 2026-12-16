@@ -53,6 +53,9 @@ public sealed class AddressLibraryTests
             Assert.Contains(doc3d.Symbols, s => s.Category == cat);
 
         // Key verified RVAs and expected bytes
+        var emitter = doc3d.Symbols.Single(s => s.Name == "skills.action_proj_emit_primary");
+        Assert.Equal(0x1ba7c30UL, emitter.RvaValue);
+        Assert.Equal("4055574156488dac", emitter.ExpectedBytes);
         var frameHook = doc3d.Symbols.Single(s => s.Name == "frame.state_stack_pass_a_hook");
         Assert.Equal(0x1528fbfUL, frameHook.RvaValue);
         Assert.Equal("488b5d284883eb10", frameHook.ExpectedBytes);
@@ -72,7 +75,7 @@ public sealed class AddressLibraryTests
         Assert.Equal(724, doc3d.Constants.GealClientBuiltinCount);
         Assert.Equal(1000, doc3d.Constants.GealWhileIterationCap);
 
-        // 3.29.3d has 544/544 verified symbols; 3.29.3c builds have 532/544 verified + 12 intentionally unverified P2 vtable/data entries (null RVA),
+        // 3.29.3d has 559/559 verified symbols; 3.29.3c builds have 532/559 verified + 14 candidate action code sites and 13 unresolved data/vtable entries,
         // with consistent VA = ImageBase + RVA and ASLR-safe vtables (null ExpectedBytes).
         foreach (var doc in new[] { doc3d, doc3c, doc3cHotfix })
         {
@@ -94,6 +97,12 @@ public sealed class AddressLibraryTests
                 else
                 {
                     unverifiedCount++;
+                    if (s.Kind == "code")
+                    {
+                        Assert.StartsWith("skills.action_", s.Name);
+                        Assert.Equal("unverified", s.Status);
+                        continue;
+                    }
                     Assert.Equal("unverified_3_29_3c", s.Status);
                     Assert.Null(s.RvaValue);
                     Assert.Null(s.VaValue);
@@ -101,7 +110,7 @@ public sealed class AddressLibraryTests
                 }
             }
 
-            Assert.Equal(is3293d ? 0 : 12, unverifiedCount);
+            Assert.Equal(is3293d ? 0 : 27, unverifiedCount);
         }
 
         // Exact per-build shifted data/vtable RVAs (including 24 entries that differ between 327984 and 328126).
