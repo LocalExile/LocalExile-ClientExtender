@@ -12,7 +12,9 @@ public sealed record Dat64TablePolicy
     public Dat64RowIndexWidth RowIndexWidth { get; private init; }
     public int MaxTotalRows => RowIndexWidth == Dat64RowIndexWidth.U32 ? int.MaxValue : ushort.MaxValue;
     public Dat64Hash32Policy Hash32 { get; private init; }
+    public bool IsUniqueHash32 { get; private init; }
     public Dat64Hash16Policy Hash16 { get; private init; }
+    public bool IsUniqueHash16 => Hash16 is not (Dat64Hash16Policy.None or Dat64Hash16Policy.FoldMurmur2SeedC58F1A7BNonUnique);
     public string? Hash32SourceColumn { get; private init; }
     public string? Hash16SourceColumn { get; private init; }
     public IReadOnlyList<(string Column, string Source, Dat64Hash32Policy Policy)> AdditionalHashes { get; private init; } = [];
@@ -57,19 +59,20 @@ public sealed record Dat64TablePolicy
         const Dat64Hash32Policy content = Dat64Hash32Policy.Murmur2Utf8SeedC58F1A7B;
         const Dat64Hash16Policy fold = Dat64Hash16Policy.FoldMurmur2SeedC58F1A7BUnique;
         const Dat64Hash32Policy seedZero = Dat64Hash32Policy.Murmur2Utf8Seed0;
-        Register(new() { Hash32 = seedZero }, "BaseItemTypes", "MtxTypes");
-        Register(new() { Hash32 = seedZero, Hash32SourceColumn = "Original" }, "HellscapeAOReplacements");
+        Register(new() { Hash32 = seedZero, IsUniqueHash32 = true }, "BaseItemTypes", "MtxTypes");
+        Register(new() { Hash32 = seedZero, IsUniqueHash32 = true, Hash32SourceColumn = "Original" }, "HellscapeAOReplacements");
         Register(new() { Hash32 = seedZero, Hash32SourceColumn = "ChestMarkerMetadata" }, "IncursionChestRewards");
         Register(new()
         {
             AdditionalHashes = [("EffectHASH32", "EffectVirtualPath", seedZero), ("ObjectHASH32", "Id", content)],
         }, "MiscObjects");
-        Register(new() { Hash32 = Dat64Hash32Policy.ForeignMtxTypeHash32 }, "MtxTypeGameSpecific");
-        Register(new() { Hash32 = content }, "GrantedEffects", "ClientStrings", "ClientStrings2", "MiscAnimated",
+        Register(new() { Hash32 = Dat64Hash32Policy.ForeignMtxTypeHash32, IsUniqueHash32 = true }, "MtxTypeGameSpecific");
+        Register(new() { Hash32 = content }, "GrantedEffects");
+        Register(new() { Hash32 = content, IsUniqueHash32 = true }, "ClientStrings", "ClientStrings2", "MiscAnimated",
             "Tags", "Stats", "QuestFlags", "MicrotransactionOnKillEffects", "MicrotransactionOnOpenChestEffects", "MicrotransactionCounters");
-        Register(new() { Hash32 = content, Hash16 = fold }, "Mods");
-        Register(new() { Hash32 = Dat64Hash32Policy.UniqueSeed0 }, "Words");
-        Register(new() { Hash32 = Dat64Hash32Policy.UniqueSeed0, Hash16 = Dat64Hash16Policy.FoldFromHash32 }, "Pet");
+        Register(new() { Hash32 = content, IsUniqueHash32 = true, Hash16 = fold }, "Mods");
+        Register(new() { Hash32 = Dat64Hash32Policy.UniqueSeed0, IsUniqueHash32 = true }, "Words");
+        Register(new() { Hash32 = Dat64Hash32Policy.UniqueSeed0, IsUniqueHash32 = true, Hash16 = Dat64Hash16Policy.FoldFromHash32 }, "Pet");
         Register(new() { Hash16 = fold }, "WorldAreas", "MonsterVarieties", "NPCs", "ItemVisualIdentity",
             "ItemVisualEffect", "Music", "AtlasNode", "PassiveSkillMasteryEffects", "PassiveSkillOverrides",
             "Achievements", "AlternateQualityTypes", "HarvestCraftOptions", "IncursionRooms", "LabyrinthCraftOptions",

@@ -359,16 +359,6 @@ public static partial class DatPatchMerger
     private const string RefPrefix = "$ref:";
     private const string LookupPrefix = "$lookup:";
 
-    private static readonly HashSet<string> UniqueHash32Tables = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "BaseItemTypes",
-        "Words",
-        "Pet",
-        "MtxTypes",
-        "Mods",
-        "Tags",
-    };
-
     private static readonly HashSet<string> ForbiddenStatsModifyColumns = new(StringComparer.OrdinalIgnoreCase)
     {
         "Id",
@@ -458,10 +448,6 @@ public static partial class DatPatchMerger
 
                 Dat64TableSchema tableSchema = registry.GetRequiredTable(rawTableName);
                 string canonicalName = tableSchema.Name;
-                if (tableSchema.Hash32Column is not null && tableSchema.Policy.Hash32 == Dat64Hash32Policy.None)
-                {
-                    throw new InvalidOperationException($"No verified HASH32 policy registered for '{canonicalName}' in mod '{mod.ModId}'.");
-                }
 
                 if (tablePatch.Modify.Count > 0 && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(canonicalName))
                 {
@@ -470,6 +456,16 @@ public static partial class DatPatchMerger
 
                 if (tablePatch.Append.Count > 0)
                 {
+                    if (tableSchema.Hash32Column is not null && tableSchema.Policy.Hash32 == Dat64Hash32Policy.None)
+                    {
+                        throw new InvalidOperationException($"No verified HASH32 policy registered for '{canonicalName}' in mod '{mod.ModId}'.");
+                    }
+
+                    if (tableSchema.Hash16Column is not null && tableSchema.Policy.Hash16 == Dat64Hash16Policy.None)
+                    {
+                        throw new InvalidOperationException($"No verified HASH16 policy registered for '{canonicalName}' in mod '{mod.ModId}'.");
+                    }
+
                     ValidateTableAppendable(tableSchema, mod.ModId);
 
                     foreach (DatAppendEntry entry in tablePatch.Append)
@@ -690,7 +686,9 @@ public static partial class DatPatchMerger
         var nodeClaims = new Dictionary<(string Table, int Row, int Offset), string>();
         foreach (DatPatchDocument mod in orderedMods)
         {
-            foreach (string rawTableName in mod.Tables.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+            foreach (string rawTableName in mod.Tables.Keys
+                         .OrderBy(k => k.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                         .ThenBy(k => k, StringComparer.OrdinalIgnoreCase))
             {
                 DatTablePatch? tablePatch = mod.Tables[rawTableName];
                 if (tablePatch is null || tablePatch.Modify.Count == 0)
@@ -786,15 +784,79 @@ public static partial class DatPatchMerger
                             }
                         }
                     }
-                    if (schema.Hash16Column is { } modH16 && fieldOffsets.Contains(modH16.Offset))
+                    if (schema.Hash32Column is { } modH32)
                     {
-                        int h16Val = modH16.Type == Dat64ColumnType.I32
-                            ? BinaryPrimitives.ReadInt32LittleEndian(rowBytes.AsSpan(modH16.Offset, sizeof(int)))
-                            : BinaryPrimitives.ReadUInt16LittleEndian(rowBytes.AsSpan(modH16.Offset, sizeof(ushort)));
-                        if (h16Val <= 0 || h16Val > ushort.MaxValue)
+                        bool explicitH32 = fieldOffsets.Contains(modH32.Offset);
+                        if (schema.Policy.Hash32 == Dat64Hash32Policy.ForeignMtxTypeHash32)
                         {
-                            throw new InvalidOperationException(
-                                $"{schema.Name}.HASH16 must be in 1..65535 when modifying row {targetRow} in mod '{mod.ModId}'.");
+                            bool typeChanged = schema.TryResolveColumn("Type", out var typeCol) && typeCol is not null &&
+                                fieldOffsets.Contains(typeCol.Offset);
+                            if (!explicitH32 && typeChanged)
+                            {
+                                uint recomputed = ComputeAutoHash32(state, rowBytes, ctx, tableStates, registry, source, auxReadTables);
+                                Dat64TablePatcher.WriteUInt32(rowBytes, modH32.Offset, recomputed);
+                                fieldOffsets.Add(modH32.Offset);
+                            }
+                            else if (explicitH32 && TryResolveForeignMtxHash32(state, rowBytes, tableStates, registry, source, auxReadTables, out uint expectedMtxHash))
+                            {
+                                uint actualH32 = BinaryPrimitives.ReadUInt32LittleEndian(rowBytes.AsSpan(modH32.Offset, 4));
+                                if (actualH32 != expectedMtxHash)
+                                {
+                                    throw new InvalidOperationException(
+                                        $"{schema.Name}.HASH32 (0x{actualH32:X8}) does not match referenced MtxTypes.HASH32 (0x{expectedMtxHash:X8}) while modifying row {targetRow} in mod '{mod.ModId}'.");
+                                }
+                            }
+                        }
+                        else if (!explicitH32 &&
+                            schema.Policy.Hash32 is Dat64Hash32Policy.Murmur2Utf8Seed0 or Dat64Hash32Policy.Murmur2Utf8SeedC58F1A7B)
+                        {
+                            string? srcName = schema.Policy.Hash32SourceColumn ?? schema.PrimaryIdColumn?.Name;
+                            if (srcName is not null && schema.TryResolveColumn(srcName, out var srcCol) && srcCol is not null &&
+                                fieldOffsets.Contains(srcCol.Offset))
+                            {
+                                uint recomputed = ComputeStringHash(schema.Policy.Hash32, ReadHashSource(state, rowBytes, srcName));
+                                Dat64TablePatcher.WriteUInt32(rowBytes, modH32.Offset, recomputed);
+                                fieldOffsets.Add(modH32.Offset);
+                            }
+                        }
+                    }
+                    if (schema.Hash16Column is { } modH16)
+                    {
+                        bool explicitH16 = fieldOffsets.Contains(modH16.Offset);
+                        if (schema.Policy.Hash16 == Dat64Hash16Policy.FoldFromHash32 && schema.Hash32Column is { } foldH32)
+                        {
+                            bool h32Changed = fieldOffsets.Contains(foldH32.Offset);
+                            uint currentH32 = BinaryPrimitives.ReadUInt32LittleEndian(rowBytes.AsSpan(foldH32.Offset, 4));
+                            ushort folded = PoeHashing.FoldHash16(currentH32);
+                            if (h32Changed && !explicitH16)
+                            {
+                                if (folded == 0)
+                                {
+                                    throw new InvalidOperationException(
+                                        $"{schema.Name}.HASH16 folded from HASH32 0x{currentH32:X8} cannot be 0 when modifying row {targetRow} in mod '{mod.ModId}'.");
+                                }
+                                WriteHash16(modH16, rowBytes, folded);
+                                fieldOffsets.Add(modH16.Offset);
+                                explicitH16 = true;
+                            }
+                            else if (explicitH16 || h32Changed)
+                            {
+                                long actualH16 = ReadHash16(modH16, rowBytes);
+                                if (actualH16 != folded)
+                                {
+                                    throw new InvalidOperationException(
+                                        $"{schema.Name}.HASH16 ({actualH16}) must equal FoldHash16(HASH32=0x{currentH32:X8})={folded} when modifying row {targetRow} in mod '{mod.ModId}'.");
+                                }
+                            }
+                        }
+                        if (explicitH16)
+                        {
+                            long h16Val = ReadHash16(modH16, rowBytes);
+                            if (h16Val <= 0 || h16Val > ushort.MaxValue)
+                            {
+                                throw new InvalidOperationException(
+                                    $"{schema.Name}.HASH16 must be in 1..65535 when modifying row {targetRow} in mod '{mod.ModId}'.");
+                            }
                         }
                     }
                     foreach (var (column, input, policy) in schema.Policy.AdditionalHashes)
@@ -931,6 +993,13 @@ public static partial class DatPatchMerger
                 if (explicitlyWrittenOffsets.Contains(h32Col.Offset))
                 {
                     hash32 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(rowBytes.AsSpan(h32Col.Offset, 4));
+                    if (state.Schema.Policy.Hash32 == Dat64Hash32Policy.ForeignMtxTypeHash32 &&
+                        TryResolveForeignMtxHash32(state, rowBytes, tableStates, registry, source, auxReadTables, out uint expectedMtxHash) &&
+                        hash32 != expectedMtxHash)
+                    {
+                        throw new InvalidOperationException(
+                            $"{state.Schema.Name}.HASH32 (0x{hash32:X8}) does not match referenced MtxTypes.HASH32 (0x{expectedMtxHash:X8}) while appending '{entry.Key}' for mod '{mod.ModId}'.");
+                    }
                 }
                 else
                 {
@@ -938,7 +1007,7 @@ public static partial class DatPatchMerger
                     Dat64TablePatcher.WriteUInt32(rowBytes, h32Col.Offset, hash32);
                 }
 
-                if (UniqueHash32Tables.Contains(state.Schema.Name) && !state.UsedHash32s.Add(hash32))
+                if (state.Schema.Policy.IsUniqueHash32 && !state.UsedHash32s.Add(hash32))
                 {
                     throw new InvalidOperationException(
                         $"{state.Schema.Name}.HASH32 collision (0x{hash32:X8}) while appending '{entry.Key}' for mod '{mod.ModId}'.");
@@ -963,9 +1032,7 @@ public static partial class DatPatchMerger
                 ushort hash16;
                 if (explicitlyWrittenOffsets.Contains(h16Col.Offset))
                 {
-                    int packedHash = h16Col.Type == Dat64ColumnType.I32
-                        ? BinaryPrimitives.ReadInt32LittleEndian(rowBytes.AsSpan(h16Col.Offset, sizeof(int)))
-                        : BinaryPrimitives.ReadUInt16LittleEndian(rowBytes.AsSpan(h16Col.Offset, sizeof(ushort)));
+                    long packedHash = ReadHash16(h16Col, rowBytes);
                     if (packedHash == 0)
                     {
                         throw new InvalidOperationException(
@@ -978,7 +1045,17 @@ public static partial class DatPatchMerger
                     }
 
                     hash16 = (ushort)packedHash;
-                    if (!state.UsedHash16s.Add(hash16))
+                    if (state.Schema.Policy.Hash16 == Dat64Hash16Policy.FoldFromHash32 && computedHash32.HasValue)
+                    {
+                        ushort expectedFold = PoeHashing.FoldHash16(computedHash32.Value);
+                        if (hash16 != expectedFold)
+                        {
+                            throw new InvalidOperationException(
+                                $"{state.Schema.Name}.HASH16 ({hash16}) must equal FoldHash16(HASH32=0x{computedHash32.Value:X8})={expectedFold} for '{entry.Key}' in mod '{mod.ModId}'.");
+                        }
+                    }
+
+                    if (state.Schema.Policy.IsUniqueHash16 && !state.UsedHash16s.Add(hash16))
                     {
                         throw new InvalidOperationException(
                             $"{state.Schema.Name}.HASH16 collision (0x{hash16:X4}) for '{entry.Key}' in mod '{mod.ModId}'.");
@@ -1005,14 +1082,7 @@ public static partial class DatPatchMerger
                     {
                         throw new InvalidOperationException($"{state.Schema.Name}.HASH16 collision or zero after folding HASH32 for '{entry.Key}'.");
                     }
-                    if (h16Col.Type == Dat64ColumnType.I32)
-                    {
-                        Dat64TablePatcher.WriteInt32(rowBytes, h16Col.Offset, hash16);
-                    }
-                    else
-                    {
-                        Dat64TablePatcher.WriteUInt16(rowBytes, h16Col.Offset, hash16);
-                    }
+                    WriteHash16(h16Col, rowBytes, hash16);
                 }
 
                 computedHash16 = hash16;
@@ -3174,6 +3244,24 @@ public static partial class DatPatchMerger
         }
 
         // MtxTypeGameSpecific.HASH32 mirrors its referenced MtxTypes row's HASH32, whether MtxTypes was patched or untouched.
+        if (TryResolveForeignMtxHash32(state, rowBytes, loadedStates, registry, source, auxReadTables, out uint foreignHash32))
+        {
+            return foreignHash32;
+        }
+
+        throw new InvalidOperationException($"Cannot resolve MtxTypes.Type for '{entryKey}'. Supply a valid Type or explicit HASH32.");
+    }
+
+    private static bool TryResolveForeignMtxHash32(
+        TableMergeState state,
+        ReadOnlySpan<byte> rowBytes,
+        Dictionary<string, TableMergeState> loadedStates,
+        Dat64SchemaRegistry registry,
+        IDat64Source source,
+        Dictionary<string, Dat64Table> auxReadTables,
+        out uint hash32)
+    {
+        hash32 = 0;
         if (state.Schema.TryResolveColumn("Type", out var type) && type is not null &&
             registry.TryGetTable("MtxTypes", out Dat64TableSchema? mtxSchema) &&
             mtxSchema is not null)
@@ -3186,21 +3274,53 @@ public static partial class DatPatchMerger
                     if (mtxRow < (ulong)mtxState.Patcher.RowCount)
                     {
                         var bytes = mtxState.Patcher.GetFixedRowSpan((int)mtxRow);
-                        return mtxSchema.Hash32Column is { } hash
+                        hash32 = mtxSchema.Hash32Column is { } hash
                             ? BinaryPrimitives.ReadUInt32LittleEndian(bytes[hash.Offset..])
                             : PoeHashing.Hash32Seed0(ReadHashSource(mtxState, bytes, "Id"));
+                        return true;
                     }
                 }
                 else if (TryGetReadOnlyStockTable("MtxTypes", source, loadedStates, auxReadTables) is { } stockMtx &&
                          mtxRow < (ulong)stockMtx.RowCount)
                 {
-                    if (mtxSchema.Hash32Column is { } hash) return stockMtx.ReadUInt32((int)mtxRow, hash.Offset);
-                    if (mtxSchema.PrimaryIdColumn is { } id) return PoeHashing.Hash32Seed0(stockMtx.ReadString((int)mtxRow, id.Offset));
+                    if (mtxSchema.Hash32Column is { } hash)
+                    {
+                        hash32 = stockMtx.ReadUInt32((int)mtxRow, hash.Offset);
+                        return true;
+                    }
+                    if (mtxSchema.PrimaryIdColumn is { } id)
+                    {
+                        hash32 = PoeHashing.Hash32Seed0(stockMtx.ReadString((int)mtxRow, id.Offset));
+                        return true;
+                    }
                 }
             }
         }
 
-        throw new InvalidOperationException($"Cannot resolve MtxTypes.Type for '{entryKey}'. Supply a valid Type or explicit HASH32.");
+        return false;
+    }
+
+    private static long ReadHash16(Dat64ColumnSchema column, ReadOnlySpan<byte> row) => column.Type switch
+    {
+        Dat64ColumnType.I32 => BinaryPrimitives.ReadInt32LittleEndian(row.Slice(column.Offset, sizeof(int))),
+        Dat64ColumnType.U32 => BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(column.Offset, sizeof(uint))),
+        _ => BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(column.Offset, sizeof(ushort))),
+    };
+
+    private static void WriteHash16(Dat64ColumnSchema column, Span<byte> row, ushort value)
+    {
+        switch (column.Type)
+        {
+            case Dat64ColumnType.I32:
+                Dat64TablePatcher.WriteInt32(row, column.Offset, value);
+                break;
+            case Dat64ColumnType.U32:
+                Dat64TablePatcher.WriteUInt32(row, column.Offset, value);
+                break;
+            default:
+                Dat64TablePatcher.WriteUInt16(row, column.Offset, value);
+                break;
+        }
     }
 
     private static string ReadHashSource(TableMergeState state, ReadOnlySpan<byte> row, string name)
@@ -3693,32 +3813,117 @@ public static partial class DatPatchMerger
         public Dictionary<int, (int StockRow, HashSet<int> ReplacedOffsets)> NodeStockRows { get; } = [];
         public Dictionary<string, ContentRowMapEntry> RowMapEntries { get; } = new(StringComparer.Ordinal);
 
-        // Seed after all stock edits so a modified identity is occupied during allocation.
+        // Seed after all stock edits so modified identities are occupied and collisions on edited rows fail loudly.
         public void IndexOccupiedHashes()
         {
             if (Schema.Hash32Column is { } h32Col)
             {
+                UsedHash32s.Clear();
+                var editedH32 = Edits.Where(e => e.Columns.Contains(h32Col.Name, StringComparer.Ordinal))
+                    .Select(e => e.RowIndex).ToHashSet();
                 for (int r = 0; r < Patcher.RowCount; r++)
                 {
-                    UsedHash32s.Add(BinaryPrimitives.ReadUInt32LittleEndian(Patcher.GetFixedRowSpan(r)[h32Col.Offset..]));
+                    if (!editedH32.Contains(r))
+                    {
+                        UsedHash32s.Add(BinaryPrimitives.ReadUInt32LittleEndian(Patcher.GetFixedRowSpan(r)[h32Col.Offset..]));
+                    }
+                }
+                foreach (int r in editedH32.Order())
+                {
+                    uint h32 = BinaryPrimitives.ReadUInt32LittleEndian(Patcher.GetFixedRowSpan(r)[h32Col.Offset..]);
+                    if (Schema.Policy.IsUniqueHash32 && !UsedHash32s.Add(h32))
+                    {
+                        throw new InvalidOperationException(
+                            $"{Schema.Name}.HASH32 collision (0x{h32:X8}) after modifying row {r}.");
+                    }
+                    UsedHash32s.Add(h32);
                 }
             }
 
             if (Schema.Hash16Column is { } h16Col)
             {
+                UsedHash16s.Clear();
+                var editedH16 = Edits.Where(e => e.Columns.Contains(h16Col.Name, StringComparer.Ordinal))
+                    .Select(e => e.RowIndex).ToHashSet();
                 for (int r = 0; r < Patcher.RowCount; r++)
                 {
-                    int h16 = h16Col.Type == Dat64ColumnType.I32
-                        ? BinaryPrimitives.ReadInt32LittleEndian(Patcher.GetFixedRowSpan(r)[h16Col.Offset..])
-                        : BinaryPrimitives.ReadUInt16LittleEndian(Patcher.GetFixedRowSpan(r)[h16Col.Offset..]);
+                    long h16 = ReadHash16(h16Col, Patcher.GetFixedRowSpan(r));
                     if (h16 is < 0 or > ushort.MaxValue)
                     {
                         throw new InvalidOperationException(
                             $"Stock {Schema.Name}.HASH16 is outside 0..65535 at row {r}.");
                     }
-                    if (h16 != 0)
+                    if (!editedH16.Contains(r) && h16 != 0)
                     {
                         UsedHash16s.Add((ushort)h16);
+                    }
+                }
+                foreach (int r in editedH16.Order())
+                {
+                    long h16 = ReadHash16(h16Col, Patcher.GetFixedRowSpan(r));
+                    if (h16 <= 0 || h16 > ushort.MaxValue)
+                    {
+                        throw new InvalidOperationException(
+                            $"{Schema.Name}.HASH16 must be in 1..65535 after modifying row {r}.");
+                    }
+                    if (Schema.Policy.IsUniqueHash16 && !UsedHash16s.Add((ushort)h16))
+                    {
+                        throw new InvalidOperationException(
+                            $"{Schema.Name}.HASH16 collision (0x{h16:X4}) after modifying row {r}.");
+                    }
+                    UsedHash16s.Add((ushort)h16);
+                }
+            }
+
+            if (Schema.Name.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase) &&
+                StockTable.RowStride >= Dat64SchemaRegistry.MtxTypesShortIdOffset + 8 &&
+                ModifiedRows.Count > 0)
+            {
+                UsedMtxShortIds.Clear();
+                var editedShort = Schema.TryResolveColumn($"@{Dat64SchemaRegistry.MtxTypesShortIdOffset}", out var shortCol) && shortCol is not null
+                    ? Edits.Where(e => e.Columns.Contains(shortCol.Name, StringComparer.Ordinal)).Select(e => e.RowIndex).ToHashSet()
+                    : [];
+                for (int r = 0; r < Patcher.RowCount; r++)
+                {
+                    if (editedShort.Contains(r)) continue;
+                    string shortId = Patcher.ReadString(r, Dat64SchemaRegistry.MtxTypesShortIdOffset);
+                    if (!string.IsNullOrEmpty(shortId)) UsedMtxShortIds.Add(shortId);
+                }
+                foreach (int r in editedShort.Order())
+                {
+                    string shortId = Patcher.ReadString(r, Dat64SchemaRegistry.MtxTypesShortIdOffset);
+                    if (!string.IsNullOrEmpty(shortId) && !UsedMtxShortIds.Add(shortId))
+                    {
+                        throw new InvalidOperationException($"MtxTypes.__col18 ('{shortId}') collision after modifying row {r}.");
+                    }
+                }
+            }
+
+            if (ModifiedRows.Count > 0)
+            {
+                foreach (Dat64ColumnSchema uniqCol in Schema.UniqueColumns)
+                {
+                    if (Schema.CompositeUniqueColumns.Contains(uniqCol.Name, StringComparer.OrdinalIgnoreCase) ||
+                        uniqCol.IsArray || uniqCol.Type != Dat64ColumnType.ForeignRow)
+                    {
+                        continue;
+                    }
+                    var set = UsedUniqueForeignKeys[uniqCol.Offset];
+                    set.Clear();
+                    var editedFk = Edits.Where(e => e.Columns.Contains(uniqCol.Name, StringComparer.Ordinal)).Select(e => e.RowIndex).ToHashSet();
+                    for (int r = 0; r < Patcher.RowCount; r++)
+                    {
+                        if (editedFk.Contains(r)) continue;
+                        ulong fk = BinaryPrimitives.ReadUInt64LittleEndian(Patcher.GetFixedRowSpan(r)[uniqCol.Offset..]);
+                        if (fk != Dat64Table.NullForeignRow) set.Add(fk);
+                    }
+                    foreach (int r in editedFk.Order())
+                    {
+                        ulong fk = BinaryPrimitives.ReadUInt64LittleEndian(Patcher.GetFixedRowSpan(r)[uniqCol.Offset..]);
+                        if (fk != Dat64Table.NullForeignRow && !set.Add(fk))
+                        {
+                            throw new InvalidOperationException($"Duplicate {Schema.Name}.{uniqCol.Name} (row {fk}) after modifying row {r}.");
+                        }
                     }
                 }
             }

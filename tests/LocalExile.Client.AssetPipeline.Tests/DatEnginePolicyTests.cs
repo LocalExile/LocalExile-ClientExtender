@@ -398,4 +398,121 @@ public sealed class DatEnginePolicyTests
         }
         finally { Directory.Delete(outDir, true); }
     }
+
+    [Fact]
+    public void WideHash16ContainersExecutePoliciesAndRespectNonUniqueSanctum()
+    {
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[
+              {"name":"Music","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"i32"}]},
+              {"name":"GameObjectTasks","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"i32"}]},
+              {"name":"IncursionRooms","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u32"}]},
+              {"name":"SanctumPersistentEffects","columns":[{"name":"Name","type":"string"},{"name":"HASH16","type":"i32"}]}
+            ]}
+            """);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["Music"] = Table(12), ["GameObjectTasks"] = Table(12),
+            ["IncursionRooms"] = Table(12), ["SanctumPersistentEffects"] = Table(12),
+        });
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{
+              "Music":{"append":[{"key":"m","fields":{"Id":"Strength1"}}]},
+              "GameObjectTasks":{"append":[{"key":"g","fields":{"Id":"Sweep"}}]},
+              "IncursionRooms":{"append":[{"key":"r","fields":{"Id":"Strength1"}}]},
+              "SanctumPersistentEffects":{"append":[
+                {"key":"s1","fields":{"Name":"Boon"}},
+                {"key":"s2","fields":{"Name":"Boon"}},
+                {"key":"s3","fields":{"Name":"ExplicitDup","HASH16":4242}},
+                {"key":"s4","fields":{"Name":"ExplicitDup2","HASH16":4242}}]}
+            }}
+            """);
+        var result = DatPatchMerger.Merge(source, [patch], registry);
+        Assert.Equal((ushort)22100, result.RowMap.Tables["Music"].Entries["m"].Hash16);
+        Assert.Equal(22100, Dat64Table.Parse(result.MergedTables["Music"]).ReadInt32(1, 8));
+        Assert.Equal((ushort)36657, result.RowMap.Tables["GameObjectTasks"].Entries["g"].Hash16);
+        Assert.Equal(36657, Dat64Table.Parse(result.MergedTables["GameObjectTasks"]).ReadInt32(1, 8));
+        Assert.Equal((ushort)22100, result.RowMap.Tables["IncursionRooms"].Entries["r"].Hash16);
+        Assert.Equal(22100u, Dat64Table.Parse(result.MergedTables["IncursionRooms"]).ReadUInt32(1, 8));
+        ushort boonHash = PoeHashing.Hash16Content("Boon");
+        Assert.Equal(boonHash, result.RowMap.Tables["SanctumPersistentEffects"].Entries["s1"].Hash16);
+        Assert.Equal(boonHash, result.RowMap.Tables["SanctumPersistentEffects"].Entries["s2"].Hash16);
+        Assert.Equal((ushort)4242, result.RowMap.Tables["SanctumPersistentEffects"].Entries["s4"].Hash16);
+    }
+
+    [Fact]
+    public void ModifyRecomputesDerivedHashesAndRejectsDuplicateOrInconsistentPolicies()
+    {
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[
+              {"name":"ClientStrings","columns":[{"name":"Id","type":"string"},{"name":"Text","type":"string"},{"name":"HASH32","type":"u32"}]},
+              {"name":"MtxTypes","columns":[{"name":"Id","type":"string"},{"name":"HASH32","type":"u32"}]},
+              {"name":"MtxTypeGameSpecific","columns":[{"name":"Type","type":"foreignrow","references":{"table":"MtxTypes"}},{"name":"HASH32","type":"u32"}]},
+              {"name":"Pet","columns":[{"name":"Id","type":"string"},{"name":"HASH32","type":"u32"},{"name":"HASH16","type":"u16"}]},
+              {"name":"Mods","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u16"},{"name":"HASH32","type":"u32"}]}
+            ]}
+            """);
+        byte[] csStock = Table(20, 2, (b, off) => BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(off + 16), off == 0 ? 111u : 222u));
+        byte[] mtxStock = Table(12, 2, (b, off) => BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(off + 8), off == 0 ? 1001u : 2002u));
+        byte[] gsStock = Table(20, 1, (b, off) => BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(off + 16), 1001u));
+        byte[] petStock = Table(14, 1, (b, off) =>
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(off + 8), 0x00010002u);
+            BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(off + 12), PoeHashing.FoldHash16(0x00010002u));
+        });
+        byte[] modsStock = Table(14, 2, (b, off) =>
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(off + 8), off == 0 ? (ushort)10 : (ushort)20);
+            BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(off + 10), off == 0 ? 100u : 200u);
+        });
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["ClientStrings"] = csStock, ["MtxTypes"] = mtxStock, ["MtxTypeGameSpecific"] = gsStock, ["Pet"] = petStock, ["Mods"] = modsStock,
+        });
+
+        // 1. Modifying Id / Type / Pet.HASH32 recomputes dependent hashes and records them in ModifiedRows.
+        var okPatch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{
+              "ClientStrings":{"modify":[{"rowIndex":0,"fields":{"Id":"RenamedString"}}]},
+              "MtxTypeGameSpecific":{"modify":[{"rowIndex":0,"fields":{"Type":1}}]},
+              "Pet":{"modify":[{"rowIndex":0,"fields":{"HASH32":1230318748}}]}
+            }}
+            """);
+        var merged = DatPatchMerger.Merge(source, [okPatch], registry);
+        Assert.Equal(PoeHashing.Hash32Content("RenamedString"), Dat64Table.Parse(merged.MergedTables["ClientStrings"]).ReadUInt32(0, 16));
+        Assert.Contains("HASH32", merged.RowMap.Tables["ClientStrings"].ModifiedRows!.Single().Columns);
+        Assert.Equal(2002u, Dat64Table.Parse(merged.MergedTables["MtxTypeGameSpecific"]).ReadUInt32(0, 16));
+        Assert.Contains("HASH32", merged.RowMap.Tables["MtxTypeGameSpecific"].ModifiedRows!.Single().Columns);
+        Assert.Equal(PoeHashing.FoldHash16(1230318748u), Dat64Table.Parse(merged.MergedTables["Pet"]).ReadUInt16(0, 12));
+        Assert.Contains("HASH16", merged.RowMap.Tables["Pet"].ModifiedRows!.Single().Columns);
+
+        // 2. Duplicate HASH16 on stock modify fails loudly.
+        var dupModH16 = Patch("Mods", new { modify = new[] { new { rowIndex = 1, fields = new { HASH16 = 10 } } } });
+        Assert.Contains("HASH16 collision", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [dupModH16], registry)).Message);
+
+        // 3. Duplicate explicit ClientStrings.HASH32 on append fails loudly.
+        var dupCsH32 = Append("ClientStrings", new { Id = "UniqueId", HASH32 = 111u });
+        Assert.Contains("HASH32 collision", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [dupCsH32], registry)).Message);
+
+        // 4. Explicit Pet mismatched HASH32/HASH16 fails loudly.
+        var badPet = Append("Pet", new { Id = "BadPet", HASH32 = 1u, HASH16 = 2 });
+        Assert.Contains("FoldHash16", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [badPet], registry)).Message);
+
+        // 5. Explicit MtxTypeGameSpecific mismatched HASH32 fails loudly.
+        var badGs = Append("MtxTypeGameSpecific", new { Type = 1, HASH32 = 9999u });
+        Assert.Contains("does not match referenced MtxTypes.HASH32", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [badGs], registry)).Message);
+
+        // 6. Modify-only on an unconfigured HASH32 table is allowed; appending to an unconfigured HASH16 table is rejected even with explicit HASH16.
+        var customReg = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[
+              {"name":"BuffDefinitions","columns":[{"name":"Id","type":"string"},{"name":"HASH32","type":"u32"}]},
+              {"name":"DropEffects","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u16"}]}
+            ]}
+            """);
+        var customSrc = new InMemoryDat64Source(new Dictionary<string, byte[]> { ["BuffDefinitions"] = Table(12), ["DropEffects"] = Table(10) });
+        var modOnly = Patch("BuffDefinitions", new { modify = new[] { new { rowIndex = 0, fields = new { Id = "Changed" } } } });
+        Assert.Equal(1, DatPatchMerger.Merge(customSrc, [modOnly], customReg).RowMap.Tables["BuffDefinitions"].MergedRowCount);
+        var badH16Append = Append("DropEffects", new { Id = "X", HASH16 = 42 });
+        Assert.Contains("No verified HASH16 policy", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(customSrc, [badH16Append], customReg)).Message);
+    }
 }

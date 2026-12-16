@@ -129,10 +129,9 @@ public sealed class Dat64TableSchema
                 hash32 = col;
             }
 
-            // PassiveSkillOverrides stores a 16-bit wire identity in a four-byte DAT field.
+            // Several 3.29 tables store a 16-bit wire identity in a four-byte i32/u32 DAT field (e.g. PassiveSkillOverrides, Music, GameObjectTasks, IncursionRooms).
             if (hash16 is null && !col.IsArray &&
-                (col.Type == Dat64ColumnType.U16 ||
-                 (col.Type == Dat64ColumnType.I32 && Name.Equals("PassiveSkillOverrides", StringComparison.OrdinalIgnoreCase))) &&
+                col.Type is Dat64ColumnType.U16 or Dat64ColumnType.I32 or Dat64ColumnType.U32 &&
                 col.Name.Equals("HASH16", StringComparison.OrdinalIgnoreCase))
             {
                 hash16 = col;
