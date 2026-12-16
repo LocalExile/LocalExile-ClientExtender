@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `177`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `174`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -32,8 +32,8 @@
 | [`Dat64ColumnSchema`](#dat64columnschema) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Schema metadata for a single column inside a `.datc64` table. |
 | [`Dat64TableSchema`](#dat64tableschema) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Schema layout for a single Path of Exile 3.29 `.datc64` table. |
 | [`Dat64SchemaRegistry`](#dat64schemaregistry) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Registry of Path of Exile 3.29 `.datc64` table schemas, appendability policy, and verified dead `Stats` slots. |
-| [`Dat64Table`](#dat64table) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Binary representation of a Path of Exile 3.29 `.datc64` table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (UTF-16LE strings terminated by 4 zero bytes and counted arrays). |
-| [`Dat64TablePatcher`](#dat64tablepatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Non-destructive `.datc64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays. |
+| [`Dat64Table`](#dat64table) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Binary representation of a Path of Exile 3.29 `.datc64` (UTF-16LE) or `.datcl64` (UTF-32LE) table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (NUL-terminated strings and counted arrays). |
+| [`Dat64TablePatcher`](#dat64tablepatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Non-destructive `.datc64` / `.datcl64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, NUL-terminated strings (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`), and typed arrays. |
 | [`Dat64RowIndexWidth`](#dat64rowindexwidth) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`Dat64Hash32Policy`](#dat64hash32policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`Dat64Hash16Policy`](#dat64hash16policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
@@ -48,9 +48,6 @@
 | [`DeadStatDescriptionSpec`](#deadstatdescriptionspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Tooltip description specification emitted into a Route A `Metadata/StatDescriptions/*.txt` overlay targeting the allocated dead stat's stock `Stats[row].Id`. |
 | [`MultiStatDescriptionSpec`](#multistatdescriptionspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` entry (e.g. `\t2 <minStat> <maxStat>` for min/max damage ranges). |
 | [`DeadStatDescriptionVariant`](#deadstatdescriptionvariant) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A single condition/text variant line in a PoE `Metadata/StatDescriptions/*.txt` block. |
-| [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
-| [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
-| [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`IDat64Source`](#idat64source) | `interface` | `LocalExile.Client.AssetPipeline.Dat64` | Abstraction for loading stock baseline `.datc64` table bytes by logical table name (e.g. `"BaseItemTypes"`). |
 | [`InMemoryDat64Source`](#inmemorydat64source) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | In-memory `IDat64Source` backed by a table-name dictionary (ideal for tests and programmatic merging). |
 | [`DirectoryDat64Source`](#directorydat64source) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Directory-backed `IDat64Source` supporting loose `Data/<Table>.datc64`, direct `<Table>.datc64`, standalone `Content.ggpk` (`GgpkReader`), or live read-only extraction from PoE 3.29 `Bundles2/_.index.bin` (`Bundles2Reader`). |
@@ -823,7 +820,7 @@ public sealed class Dat64SchemaRegistry
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64Table.cs`
 
-Binary representation of a Path of Exile 3.29 `.datc64` table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (UTF-16LE strings terminated by 4 zero bytes and counted arrays).
+Binary representation of a Path of Exile 3.29 `.datc64` (UTF-16LE) or `.datcl64` (UTF-32LE) table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (NUL-terminated strings and counted arrays).
 
 ```csharp
 public sealed class Dat64Table
@@ -843,6 +840,7 @@ public sealed class Dat64Table
 | Constructor | Summary |
 |---|---|
 | `public Dat64Table(int rowCount, int rowStride, byte[] fixedRows, byte[] variableSection)` | — |
+| `public Dat64Table(int rowCount, int rowStride, byte[] fixedRows, byte[] variableSection, bool utf32Strings)` | — |
 
 **Properties:**
 
@@ -850,6 +848,7 @@ public sealed class Dat64Table
 |---|---|
 | `public int RowCount { get; }` | — |
 | `public int RowStride { get; }` | — |
+| `public bool IsUtf32Strings { get; }` | — |
 | `public ReadOnlyMemory<byte> FixedRows { get; }` | — |
 | `public ReadOnlyMemory<byte> VariableSection { get; }` | — |
 
@@ -857,7 +856,8 @@ public sealed class Dat64Table
 
 | Method | Summary |
 |---|---|
-| `public static Dat64Table Parse(ReadOnlySpan<byte> data)` | Parses a binary `.datc64` payload. |
+| `public static Dat64Table Parse(ReadOnlySpan<byte> data)` | Parses a binary `.datc64` payload (UTF-16LE strings). |
+| `public static Dat64Table Parse(ReadOnlySpan<byte> data, bool utf32Strings)` | Parses a binary `.datc64` (UTF-16LE) or `.datcl64` (UTF-32LE) payload. |
 | `public static Dat64Table Load(string path)` | — |
 | `public byte[] Serialize()` | — |
 | `public ReadOnlySpan<byte> GetRowSpan(int rowIndex)` | — |
@@ -885,7 +885,7 @@ public sealed class Dat64Table
 | `public ulong? ReadRow(int rowIndex, int columnOffset)` | — |
 | `public uint? ReadEnumRow(int rowIndex, int columnOffset)` | — |
 | `public ulong? ReadForeignRow(int rowIndex, int columnOffset)` | — |
-| `public string ReadString(int rowIndex, int columnOffset)` | Reads a UTF-16LE string referenced by the 8-byte variable-section offset stored at `columnOffset`. Supports PoE's 4-byte double-NUL terminator (and stops cleanly on any UTF-16LE NUL code unit). |
+| `public string ReadString(int rowIndex, int columnOffset)` | Reads a string referenced by the 8-byte variable-section offset stored at `columnOffset` (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`). |
 | `public string ReadStringAtOffset(ulong varOffset)` | — |
 | `public bool[] ReadBoolArray(int rowIndex, int columnOffset)` | — |
 | `public sbyte[] ReadSByteArray(int rowIndex, int columnOffset)` | — |
@@ -902,7 +902,7 @@ public sealed class Dat64Table
 | `public ulong[] ReadRowArray(int rowIndex, int columnOffset)` | — |
 | `public string[] ReadStringArray(int rowIndex, int columnOffset)` | — |
 | `public ulong[] ReadForeignRowArray(int rowIndex, int columnOffset)` | — |
-| `public int FindRowByString(int stringColumnOffset, string value, StringComparison comparison = StringComparison.Ordinal)` | Finds the first row whose UTF-16LE string at `stringColumnOffset` equals `value`. |
+| `public int FindRowByString(int stringColumnOffset, string value, StringComparison comparison = StringComparison.Ordinal)` | Finds the first row whose string at `stringColumnOffset` equals `value`. |
 
 ---
 
@@ -910,7 +910,7 @@ public sealed class Dat64Table
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64TablePatcher.cs`
 
-Non-destructive `.datc64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays.
+Non-destructive `.datc64` / `.datcl64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, NUL-terminated strings (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`), and typed arrays.
 
 ```csharp
 public sealed class Dat64TablePatcher
@@ -971,8 +971,8 @@ public sealed class Dat64TablePatcher
 | `public (ulong Count, byte[] RawBytes) ReadRawArrayFromRow(ReadOnlySpan<byte> row, int columnOffset, int itemByteSize)` | — |
 | `public byte[] CreateBlankRow(Dat64TableSchema schema)` | Creates a blank schema-initialized row with null row/foreignrow/enumrow sentinels, fresh empty strings, and fresh empty array headers so no column references invalid or aliased variable-section memory. |
 | `public void UpdateRow(int rowIndex, ReadOnlySpan<byte> rowBytes)` | Overwrites an existing row's fixed bytes in place (used for safe `modify` operations). |
-| `public ulong AppendString(string value)` | Appends a UTF-16LE string terminated by 4 zero bytes (`0x0000 0x0000`), matching real 3.29.3d `.datc64` tables. Returns its byte offset relative to the start of the variable-data sentinel. |
-| `public ulong AppendStringFresh(string value)` | Always appends a brand-new UTF-16LE string terminated by 4 zero bytes at a fresh variable-section offset without reusing any cached offset. |
+| `public ulong AppendString(string value)` | Appends a NUL-terminated string (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`, both ending with 4 zero bytes). Returns its byte offset relative to the start of the variable-data sentinel. |
+| `public ulong AppendStringFresh(string value)` | Always appends a brand-new NUL-terminated string (UTF-16LE or UTF-32LE) at a fresh variable-section offset without reusing any cached offset. |
 | `public (ulong Count, ulong Offset) AppendBoolArray(ReadOnlySpan<bool> values)` | Appends a `bool[]` array (1 byte per element) to the variable section. |
 | `public (ulong Count, ulong Offset) AppendSByteArray(ReadOnlySpan<sbyte> values)` | Appends an `i8[]` array (1 byte per element) to the variable section. |
 | `public (ulong Count, ulong Offset) AppendByteArray(ReadOnlySpan<byte> values)` | Appends a `u8[]` array (1 byte per element) to the variable section. |
@@ -1104,7 +1104,9 @@ public sealed record Dat64TablePolicy
 | `public Dat64RowIndexWidth RowIndexWidth { get; }` | — |
 | `public int MaxTotalRows { get; }` | — |
 | `public Dat64Hash32Policy Hash32 { get; }` | — |
+| `public bool IsUniqueHash32 { get; }` | — |
 | `public Dat64Hash16Policy Hash16 { get; }` | — |
+| `public bool IsUniqueHash16 { get; }` | — |
 | `public string? Hash32SourceColumn { get; }` | — |
 | `public string? Hash16SourceColumn { get; }` | — |
 | `public IReadOnlyList<(string Column, string Source, Dat64Hash32Policy Policy)> AdditionalHashes { get; }` | — |
@@ -1363,36 +1365,6 @@ public sealed record DeadStatDescriptionVariant
 | `public string Condition { get; init; }` | PoE stat condition expression (e.g. `"#"`, `"1\|#"`, `"#\|-1"`, `"!0"`). |
 | `public required string Text { get; init; }` | PoE stat display string (e.g. `"{0:+d}% increased Siphoned Power"`). |
 | `public IReadOnlyList<string> Handlers { get; init; }` | Optional PoE trailing handlers (e.g. `["negate 1", "canonical_line"]`). |
-
----
-
-### `DatPatchMerger`
-
-**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.Keys.cs`
-
-```csharp
-public static partial class DatPatchMerger
-```
-
----
-
-### `DatPatchMerger`
-
-**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.Manifest.cs`
-
-```csharp
-public static partial class DatPatchMerger
-```
-
----
-
-### `DatPatchMerger`
-
-**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.Skills.cs`
-
-```csharp
-public static partial class DatPatchMerger
-```
 
 ---
 

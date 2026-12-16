@@ -11,7 +11,6 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 public sealed class SkillAuthoringTests
 {
     private static Dat64SchemaRegistry Registry => Dat64SchemaRegistry.LoadDefault329();
-    private const string Extracted = "/home/nam/Git/LocalExile/Tools/re/out/full/content/files";
     private static int Offset(string table, string col)
     {
         Assert.True(Registry.GetRequiredTable(table).TryResolveColumn(col, out var column));
@@ -38,7 +37,7 @@ public sealed class SkillAuthoringTests
     ];
 
     [Fact]
-    public void AllLayoutsAndStockRoundTrips()
+    public void AllLayoutsRoundTripSyntheticTables()
     {
         foreach (var (table, stride) in Layouts)
         {
@@ -47,35 +46,35 @@ public sealed class SkillAuthoringTests
             Assert.Equal(table is not ("ActiveSkillType" or "CostTypes" or "GemTags"), Dat64SchemaRegistry.CanAppend(schema));
             VerifyBytes(Blank(table), stride);
         }
+    }
 
-        var roots = new[] { Extracted, Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR") };
-        foreach (var root in roots.Where(Directory.Exists).Distinct())
+    [StockClientFact]
+    public void AllLayoutsAndStockRoundTrips()
+    {
+        using var source = new DirectoryDat64Source(StockClientFactAttribute.ClientDir!);
+        foreach (var (table, stride) in Layouts)
         {
-            using var source = new DirectoryDat64Source(root!);
-            foreach (var (table, stride) in Layouts)
+            Assert.True(source.TryReadTable(table, out var bytes), table);
+            var data = VerifyBytes(bytes, stride);
+            if (table != "SkillArtVariations") continue;
+            int total = 0;
+            for (int i = 0; i < data.RowCount; i++)
             {
-                Assert.True(source.TryReadTable(table, out var bytes), table);
-                var data = VerifyBytes(bytes, stride);
-                if (table != "SkillArtVariations") continue;
-                int total = 0;
-                for (int i = 0; i < data.RowCount; i++)
-                {
-                    var names = data.ReadStringArray(i, Offset(table, "Variants"));
-                    var hashes = data.ReadInt32Array(i, Offset(table, "__col7"));
-                    Assert.Equal(names.Select(n => (int)PoeHashing.Hash16ActionFold(n)), hashes);
-                    total += names.Length;
-                }
-                Assert.Equal(1352, total);
+                var names = data.ReadStringArray(i, Offset(table, "Variants"));
+                var hashes = data.ReadInt32Array(i, Offset(table, "__col7"));
+                Assert.Equal(names.Select(n => (int)PoeHashing.Hash16ActionFold(n)), hashes);
+                total += names.Length;
             }
+            Assert.Equal(1352, total);
         }
+    }
 
-        static Dat64Table VerifyBytes(byte[] bytes, int stride)
-        {
-            var data = Dat64Table.Parse(bytes);
-            Assert.Equal(stride, data.RowStride);
-            Assert.True(bytes.AsSpan().SequenceEqual(new Dat64TablePatcher(data).BuildAndVerify().Serialize()));
-            return data;
-        }
+    private static Dat64Table VerifyBytes(byte[] bytes, int stride)
+    {
+        var data = Dat64Table.Parse(bytes);
+        Assert.Equal(stride, data.RowStride);
+        Assert.True(bytes.AsSpan().SequenceEqual(new Dat64TablePatcher(data).BuildAndVerify().Serialize()));
+        return data;
     }
 
     private static byte[] Blank(string name, int count = 1)
@@ -182,18 +181,28 @@ public sealed class SkillAuthoringTests
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [StockClientFact]
     public void RealStockNewGemAndStockArrows()
     {
-        string? root = Directory.Exists(Extracted) ? Extracted : Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR");
-        if (root is null) return;
-        using var stock = new DirectoryDat64Source(root);
+        using var stock = new DirectoryDat64Source(StockClientFactAttribute.ClientDir!);
         var patch = NewGem() with
         {
             CustomProjectiles = [
                 new CustomProjectileBuilder("BurnTest").WithVariant("burning_arrow", 2, "Test").Build(),
                 new CustomProjectileBuilder("IceTest").WithVariant("ice_shot", 5, "Test").Build(),
                 new CustomProjectileBuilder("AcidTest").WithVariant("caustic_arrow", 6, "Test").Build(),
+            ],
+            StatFilterOverrides = [
+                new SkillStatFilterSpec("test_bolt")
+                {
+                    Filters = ["$spell_damage"],
+                    Descriptions = [new MultiStatDescriptionSpec
+                    {
+                        Identifier = "test_bolt_damage",
+                        Stats = ["damage_+%"],
+                        Description = new DeadStatDescriptionSpec { Template = "{0}% increased Test Damage" },
+                    }],
+                },
             ],
         };
         var result = DatPatchMerger.Merge(stock, [patch], options: new() { SynchronizeLocalizedSiblings = false });
@@ -204,6 +213,9 @@ public sealed class SkillAuthoringTests
         Assert.Equal("Test", art.ReadStringArray(180, Offset("SkillArtVariations", "Variants"))[6]);
         Assert.Equal(2, art.ReadForeignRowArray(60, Offset("SkillArtVariations", "ProjectileArt")).Length);
         Assert.Equal((int)PoeHashing.Hash16ActionFold("Test"), art.ReadInt32Array(60, Offset("SkillArtVariations", "__col7"))[^1]);
+        string mergedFilter = Encoding.Unicode.GetString(result.GeneratedOverlays[StatDescriptionsMerger.FilterPath]);
+        Assert.Contains("test_bolt \"Metadata/StatDescriptions/new-gem_test_bolt_stat_descriptions.txt\"", mergedFilter);
+        Assert.Contains("fireball \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"", mergedFilter);
     }
 
     [Fact]
@@ -416,6 +428,109 @@ public sealed class SkillAuthoringTests
         // Brand-new skill defaults to skill_stat_descriptions.txt.
         string newBlock = Encoding.Unicode.GetString(result.GeneratedOverlays["Metadata/StatDescriptions/b_new_bolt_stat_descriptions.txt"]);
         Assert.Contains("include \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"", newBlock);
+        // Copy-child override always inherits the stock parent chain regardless of mod sort order.
+        string dupBlock = Encoding.Unicode.GetString(result.GeneratedOverlays["Metadata/StatDescriptions/b_dup_skill_stat_descriptions.txt"]);
+        Assert.Contains("include \"Metadata/StatDescriptions/debuff_skill_stat_descriptions.txt\"", dupBlock);
+        Assert.DoesNotContain("a_burning_arrow_stat_descriptions.txt", dupBlock);
+        var reversed = DatPatchMerger.Merge(stock, [a with { ModId = "z" }, b with { ModId = "a" }]);
+        string dupReversedBlock = Encoding.Unicode.GetString(reversed.GeneratedOverlays["Metadata/StatDescriptions/a_dup_skill_stat_descriptions.txt"]);
+        Assert.Contains("include \"Metadata/StatDescriptions/debuff_skill_stat_descriptions.txt\"", dupReversedBlock);
+        Assert.DoesNotContain("z_burning_arrow_stat_descriptions.txt", dupReversedBlock);
+        string reversedFilter = Encoding.Unicode.GetString(reversed.GeneratedOverlays[path]);
+        Assert.Contains("dup_skill \"Metadata/StatDescriptions/a_dup_skill_stat_descriptions.txt\"\r\n{\r\n\t$damage\r\n\tbonus\r\n}", reversedFilter);
         Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [a, a with { ModId = "other" }]));
+    }
+
+    [Fact]
+    public void ExpanderPreservesRawModifyOrderExplicitIdLookupsAndExtensionlessPortalOt()
+    {
+        // 1. Raw SkillArtVariations modify stays before generated customProjectiles variant edits.
+        var mixed = DatPatchDocument.Parse("""
+            {
+              "modId": "mixed-art",
+              "tables": {
+                "SkillArtVariations": {
+                  "modify": [{ "id": "caustic_arrow", "arrayOps": { "Variants": { "appendItems": ["RawSlot"] } } }]
+                }
+              },
+              "customProjectiles": [
+                { "id": "Metadata/Projectiles/Mods/mixed/P2", "artId": "caustic_arrow", "variant": 2, "stockVariantName": "GenSlot" }
+              ]
+            }
+            """);
+        var expanded = SkillPatchExpander.Expand(mixed);
+        Assert.Equal(2, expanded.Tables["SkillArtVariations"].Modify.Count);
+        Assert.Null(expanded.Tables["SkillArtVariations"].Modify[0].ProjectileVariantIndex);
+        Assert.Equal(2, expanded.Tables["SkillArtVariations"].Modify[1].ProjectileVariantIndex);
+
+        var artTable = new Dat64TablePatcher(Dat64Table.Parse(Blank("SkillArtVariations")));
+        var artRow = artTable.CreateBlankRow(Registry.GetRequiredTable("SkillArtVariations"));
+        artTable.SetStringFresh(artRow, Offset("SkillArtVariations", "Id"), "caustic_arrow");
+        artTable.SetStringArray(artRow, Offset("SkillArtVariations", "Variants"), ["Default"]);
+        artTable.UpdateRow(0, artRow);
+        var merged = DatPatchMerger.Merge(new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["SkillArtVariations"] = artTable.BuildAndVerify().Serialize(),
+            ["Projectiles"] = Blank("Projectiles"),
+            ["ProjectilesArtVariations"] = Blank("ProjectilesArtVariations"),
+        }), [mixed]);
+        var variants = Dat64Table.Parse(merged.MergedTables["SkillArtVariations"]).ReadStringArray(0, Offset("SkillArtVariations", "Variants"));
+        Assert.Equal(["Default", "RawSlot", "GenSlot"], variants);
+
+        // 2. Explicit "Id=123" stays a $lookup instead of becoming row index 123.
+        var explicitId = new DatPatchDocument
+        {
+            ModId = "id-lookup",
+            ActiveSkills = [new ActiveSkillSpec("s1", "S1", "Id=123")],
+        };
+        var expId = SkillPatchExpander.Expand(explicitId);
+        Assert.Equal("$lookup:ActionTypes:Id=123", expId.Tables["ActiveSkills"].Append[0].Fields["ActionType"].GetString());
+
+        // 3. Extensionless MicrotransactionPortalVariations.OTFile (stock format) validates cleanly.
+        var portal = DatPatchDocument.Parse("""
+            {"modId":"portal","tables":{"MicrotransactionPortalVariations":{"append":[{"key":"p1","fields":{"MtxTypeGameSpecific":0,"OTFile":"metadata/miscellaneousobjects/ancestralmapdeviceapparition"}}]}}}
+            """);
+        Assert.Empty(SkillPatchValidator.Validate(portal, Registry));
+
+        // 4. BOM-only stock emits no leading blank line, and malformed duplicate headers do not delete later blocks.
+        var bomOnly = StatDescriptionsMerger.Merge([0xFF, 0xFE], [DatPatchDocument.Parse("""
+            {"modId":"clean","statFilterOverrides":[{"skillId":"ice_shot","filters":["$cold"]}]}
+            """)]);
+        Assert.StartsWith("\uFEFFice_shot ", Encoding.Unicode.GetString(bomOnly[StatDescriptionsMerger.FilterPath]));
+        byte[] malformedStock = Encoding.Unicode.GetBytes(
+            "\uFEFFdup \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"\r\n{\r\n\t$a\r\n}\r\ndup \"malformed_no_brace\"\r\nkeep \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"\r\n{\r\n\t$keep\r\n}\r\n");
+        var guarded = StatDescriptionsMerger.Merge(malformedStock, [DatPatchDocument.Parse("""
+            {"modId":"safe","statFilterOverrides":[{"skillId":"dup","filters":["$b"]}]}
+            """)]);
+        Assert.Contains("keep \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"\r\n{\r\n\t$keep\r\n}",
+            Encoding.Unicode.GetString(guarded[StatDescriptionsMerger.FilterPath]));
+    }
+}
+
+/// <summary>Runs against a local 3.29.3d stock client directory (Content.ggpk, Bundles2, or loose Data/) when configured.</summary>
+internal sealed class StockClientFactAttribute : FactAttribute
+{
+    internal static readonly string? ClientDir = ResolveClientDir();
+
+    public StockClientFactAttribute()
+    {
+        if (ClientDir is null)
+        {
+            Skip = "Set LOCALEXILE_STOCK_CLIENT_DIR to a 3.29.3d client directory (Content.ggpk, Bundles2, or loose Data/).";
+        }
+    }
+
+    private static string? ResolveClientDir()
+    {
+        string? env = Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR");
+        if (string.IsNullOrWhiteSpace(env) || !Directory.Exists(env)) return null;
+        if (File.Exists(Path.Combine(env, "Content.ggpk")) ||
+            File.Exists(Path.Combine(env, "Bundles2", "_.index.bin")) ||
+            Directory.Exists(Path.Combine(env, "Data")) ||
+            Directory.EnumerateFiles(env, "*.datc64", SearchOption.TopDirectoryOnly).Any())
+        {
+            return env;
+        }
+        return null;
     }
 }

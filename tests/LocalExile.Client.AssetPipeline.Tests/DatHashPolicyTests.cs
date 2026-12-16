@@ -24,11 +24,10 @@ public sealed class DatHashPolicyTests
         Assert.Equal(1, DatPatchMerger.AllocateUniqueHash16(65535, [65535], "Mods"));
     }
 
-    [Fact]
+    [ClientDbFact]
     public void Stock329_AllRegisteredHashInputsAndAllocatedIdentities()
     {
-        string path = Environment.GetEnvironmentVariable("LOCALEXILE_CLIENT_DB") ?? "/home/nam/Git/LocalExile/data/client.db";
-        if (!File.Exists(path)) return;
+        string path = ClientDbFactAttribute.ClientDbPath!;
 
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -129,5 +128,19 @@ public sealed class DatHashPolicyTests
             variants += names.Length;
         });
         Assert.Equal(1352, variants);
+    }
+}
+
+internal sealed class ClientDbFactAttribute : FactAttribute
+{
+    internal static string? ClientDbPath =>
+        Environment.GetEnvironmentVariable("LOCALEXILE_CLIENT_DB") is { Length: > 0 } env && File.Exists(env) ? env : null;
+
+    public ClientDbFactAttribute()
+    {
+        if (ClientDbPath is null)
+        {
+            Skip = "Set LOCALEXILE_CLIENT_DB to a 3.29.3d client.db file.";
+        }
     }
 }

@@ -1646,26 +1646,27 @@ public static class DualModPackageValidator
                 continue;
             }
 
-            if (Dat64SchemaRegistry.IsOfflineOnlyTable(reg.Table))
+            string tableName = reg.Table.Trim();
+            if (Dat64SchemaRegistry.IsOfflineOnlyTable(tableName))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC028",
                     $"Content registry table '{reg.Table}' is supported only by the standalone DAT merger; Waypoint cannot install it."));
             }
-            else if (reg.Table.Equals("ActionTypes", StringComparison.OrdinalIgnoreCase) &&
+            else if (tableName.Equals("ActionTypes", StringComparison.OrdinalIgnoreCase) &&
                      !(nc.ActionAliases?.Any(a => a?.NewActionId == reg.EntryId) ?? false))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC016",
                     $"ActionTypes entry '{reg.EntryId}' requires a matching actionAliases declaration."));
             }
-            else if (ClosedRegistryTables.Contains(reg.Table))
+            else if (ClosedRegistryTables.Contains(tableName))
             {
-                string closedMessage = reg.Table.Equals("Stats", StringComparison.OrdinalIgnoreCase)
+                string closedMessage = tableName.Equals("Stats", StringComparison.OrdinalIgnoreCase)
                     ? "Content registry table 'Stats' is closed in 3.29 (row count must remain 23,362 / 0x5b42 because 0x5b43 is compiled StatId::INVALID across 35+ sites and 4 fixed-size tables OOB on statId >= 0x5b43). " +
                       "Use in-place non-ID column edits, Phase 3 dead-slot allocation (30 unused old_do_not_use_*/currently_unused_* stock rows keeping stock Id + Route A Metadata/StatDescriptions/*.txt overlays), or unbounded high-ID StatsComponent (0x1b3 varint) entity stats instead."
-                    : $"Content registry table '{reg.Table}' is closed. {Dat64SchemaRegistry.RestrictedTables[reg.Table]}";
+                    : $"Content registry table '{reg.Table}' is closed. {Dat64SchemaRegistry.RestrictedTables[tableName]}";
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC016", closedMessage));
             }
-            else if (!AppendableRegistryTables.Contains(reg.Table))
+            else if (!AppendableRegistryTables.Contains(tableName))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Warning, "NC018",
                     $"Content registry table '{reg.Table}' has not yet been verified appendable in 3.29."));

@@ -367,14 +367,21 @@ public sealed class ClientHostRuntime : IDisposable
         // Ensure .merged-cache/ reflects installed mods when stock archives are present, then mount before loading mods.
         if (_options.AutoMountMergedCache)
         {
+            string? resolvedMergedCache = ResolveMergedCacheDirectory(_options);
+            bool skipMountStaleCache = false;
             if (_options.AutoRebuildMergedCache &&
                 !string.IsNullOrWhiteSpace(_options.ModsRootDirectory) &&
-                Directory.Exists(_options.ModsRootDirectory))
+                Directory.Exists(_options.ModsRootDirectory) &&
+                !string.IsNullOrWhiteSpace(resolvedMergedCache))
             {
+                string defaultCacheDir = Path.TrimEndingDirectorySeparator(
+                    Path.GetFullPath(Path.Combine(_options.ModsRootDirectory, LocalExile.Client.Waypoint.WaypointModInstaller.MergedCacheDirectoryName)));
+                string effectiveCacheDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolvedMergedCache));
+                StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 string? clientDir = Directory.GetParent(Path.TrimEndingDirectorySeparator(Path.GetFullPath(_options.ModsRootDirectory)))?.FullName;
-                if (!string.IsNullOrWhiteSpace(clientDir) &&
-                    (File.Exists(Path.Combine(clientDir, "Content.ggpk")) ||
-                     File.Exists(Path.Combine(clientDir, "Bundles2", "_.index.bin"))))
+                if (string.Equals(defaultCacheDir, effectiveCacheDir, pathComparison) &&
+                    !string.IsNullOrWhiteSpace(clientDir) &&
+                    LocalExile.Client.Waypoint.LeceCacheBridge.HasStockSource(clientDir))
                 {
                     try
                     {
@@ -388,17 +395,24 @@ public sealed class ClientHostRuntime : IDisposable
                         else if (rebuilt is { Ok: false, Error: not null })
                         {
                             Log("WARN", "content", $"LECE automatic .merged-cache/ rebuild skipped: {rebuilt.Error}");
+                            if (LocalExile.Client.Waypoint.LeceCacheBridge.IsBridgeOwnedCache(effectiveCacheDir))
+                            {
+                                skipMountStaleCache = true;
+                            }
                         }
                     }
                     catch (Exception ex)
                     {
                         Log("WARN", "content", $"LECE automatic .merged-cache/ check failed: {ex.Message}");
+                        if (LocalExile.Client.Waypoint.LeceCacheBridge.IsBridgeOwnedCache(effectiveCacheDir))
+                        {
+                            skipMountStaleCache = true;
+                        }
                     }
                 }
             }
 
-            string? resolvedMergedCache = ResolveMergedCacheDirectory(_options);
-            if (!string.IsNullOrWhiteSpace(resolvedMergedCache) && Directory.Exists(resolvedMergedCache))
+            if (!skipMountStaleCache && !string.IsNullOrWhiteSpace(resolvedMergedCache) && Directory.Exists(resolvedMergedCache))
             {
                 MountMergedCache(resolvedMergedCache);
             }

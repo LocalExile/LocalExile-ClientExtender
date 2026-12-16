@@ -199,9 +199,9 @@ public static class SkillPatchValidator
                 catch (InvalidDataException ex) { errors.Add($"{field} {ex.Message}"); }
                 return;
             }
-            if (field == "Projectiles.InheritsFrom")
+            if (field is "Projectiles.InheritsFrom" or "MicrotransactionPortalVariations.OTFile")
             {
-                if (path.Equals(CustomProjectileSpec.StockTemplate, StringComparison.OrdinalIgnoreCase)) return;
+                if (field == "Projectiles.InheritsFrom" && path.Equals(CustomProjectileSpec.StockTemplate, StringComparison.OrdinalIgnoreCase)) return;
                 if (!Path.HasExtension(path)) path += ".ot";
                 expected = ".ot";
             }

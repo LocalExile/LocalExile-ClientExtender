@@ -15,7 +15,18 @@ public static class StatDescriptionsMerger
         Func<string, string, string>? resolveStat = null)
     {
         if (!stock.AsSpan().StartsWith(Utf16.Preamble)) throw new InvalidDataException($"Expected UTF-16LE BOM in {FilterPath}.");
-        var lines = Utf16.GetString(stock, 2, stock.Length - 2).ReplaceLineEndings("\n").Split('\n').ToList();
+        string decoded;
+        try
+        {
+            decoded = Utf16.GetString(stock, 2, stock.Length - 2);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new InvalidDataException($"Invalid UTF-16 in {FilterPath}: {ex.Message}", ex);
+        }
+        var lines = decoded.ReplaceLineEndings("\n").Split('\n').ToList();
+        if (lines.Count == 1 && lines[0].Length == 0) lines.Clear();
+        List<string> stockLines = [.. lines];
         var files = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var doc in documents.OrderBy(d => d.ModId, StringComparer.OrdinalIgnoreCase))
@@ -25,7 +36,8 @@ public static class StatDescriptionsMerger
             if (!owners.TryAdd(id, doc.ModId))
                 throw new InvalidOperationException($"Conflicting stat filter for '{id}' in '{owners[id]}' and '{doc.ModId}'.");
             string path = $"{Directory}{Token(doc.ModId)}_{id}_stat_descriptions.txt";
-            var (start, end, body, stockParent) = FindBlock(lines, id);
+            // Always inherit stock body and parent chain from the unmodified stock snapshot so mod/skill sort order never alters inheritance.
+            var (_, _, body, stockParent) = FindBlock(stockLines, id);
             string effectiveParent = !string.IsNullOrWhiteSpace(spec.Parent) ? spec.Parent! : (stockParent ?? SkillStatFilterSpec.DefaultParent);
             if (!files.TryAdd(path, BuildDescriptions(spec, effectiveParent, raw => resolveStat?.Invoke(doc.ModId, raw) ?? raw, out var identifiers)))
                 throw new InvalidOperationException($"Duplicate stat description path '{path}'.");
@@ -35,23 +47,17 @@ public static class StatDescriptionsMerger
                 string token = Token(filter, allowGroup: true);
                 if (!body.Any(line => line.Trim() == token)) body.Add("\t" + token);
             }
-            if (start >= 0)
+            int insertAt = RemoveAllEntries(lines, id);
+            if (insertAt < 0)
             {
-                lines.RemoveRange(start, end - start + 1);
-                // Remove any duplicate stock definitions/copies (e.g., duplicate stock copy lines for golem alt gems)
-                // so a later stock line cannot shadow the merged override.
-                RemoveRemainingEntries(lines, id, ref start);
+                if (lines.Count > 0 && lines[^1].Length != 0) lines.Add("");
+                insertAt = lines.Count;
             }
-            else
-            {
-                if (lines[^1].Length != 0) lines.Add("");
-                start = lines.Count;
-            }
-            lines.InsertRange(start, [header, "{", .. body, "}"]);
+            lines.InsertRange(insertAt, [header, "{", .. body, "}"]);
         }
         if (owners.Count > 0)
         {
-            if (lines[^1].Length != 0) lines.Add("");
+            if (lines.Count > 0 && lines[^1].Length != 0) lines.Add("");
             files.Add(FilterPath, Encode(string.Join("\r\n", lines)));
         }
         return files;
@@ -88,27 +94,29 @@ public static class StatDescriptionsMerger
         return second > first + 1 ? line[(first + 1)..second] : null;
     }
 
-    private static void RemoveRemainingEntries(List<string> lines, string id, ref int insertIndex)
+    private static int RemoveAllEntries(List<string> lines, string id)
     {
+        int firstRemoved = -1;
         for (int i = lines.Count - 1; i >= 0; i--)
         {
             string[] words = lines[i].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             if (words.Length == 3 && words[0] == "copy" && words[1].Equals(id, StringComparison.OrdinalIgnoreCase))
             {
                 lines.RemoveAt(i);
-                if (i < insertIndex) insertIndex--;
+                firstRemoved = i;
             }
-            else if (words.Length >= 2 && words[0].Equals(id, StringComparison.OrdinalIgnoreCase) && words[1].StartsWith('"'))
+            else if (words.Length >= 2 && words[0].Equals(id, StringComparison.OrdinalIgnoreCase) && words[1].StartsWith('"') &&
+                i + 1 < lines.Count && lines[i + 1].Trim() == "{")
             {
-                int end = lines.FindIndex(i + 1, line => line.Trim() == "}");
-                if (end > i)
+                int end = lines.FindIndex(i + 2, line => line.Trim() == "}");
+                if (end > i + 1)
                 {
-                    int removed = end - i + 1;
-                    lines.RemoveRange(i, removed);
-                    if (i < insertIndex) insertIndex = Math.Max(0, insertIndex - removed);
+                    lines.RemoveRange(i, end - i + 1);
+                    firstRemoved = i;
                 }
             }
         }
+        return firstRemoved;
     }
 
     private static byte[] BuildDescriptions(SkillStatFilterSpec spec, string parentPath, Func<string, string> resolve, out List<string> identifiers)
