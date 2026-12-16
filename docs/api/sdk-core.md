@@ -42,7 +42,7 @@ public static class SdkVersion
 
 | Member | Summary |
 |---|---|
-| `public const string Current = "1.7.2"` | The current semantic version string of the Client SDK. |
+| `public const string Current = "1.8.0"` | The current semantic version string of the Client SDK. |
 | `public const int ProtocolVersion = 1` | The current binary/envelope wire protocol version. |
 
 **Properties:**
