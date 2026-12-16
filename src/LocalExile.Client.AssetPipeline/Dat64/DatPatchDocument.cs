@@ -1,6 +1,7 @@
 using LocalExile.Client.AssetPipeline.Skills;
 using System.Globalization;
 using System.Text;
+using LocalExile.Client.Sdk.Engine;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -36,6 +37,10 @@ public sealed record DatPatchDocument
 
     /// <summary>Optional mod IDs that should be merged before this mod (deterministic topological sort).</summary>
     public IReadOnlyList<string> Depends { get; init; } = [];
+
+    /// <summary>Native action aliases registered by the client host at mod load.</summary>
+    [JsonPropertyName("actionAliases")]
+    public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; } = [];
 
     /// <summary>Per-table patch operations keyed by <c>.datc64</c> table name (e.g. <c>BaseItemTypes</c>, <c>CurrencyItems</c>, <c>Mods</c>).</summary>
     public IReadOnlyDictionary<string, DatTablePatch> Tables { get; init; } =
@@ -261,7 +266,7 @@ public sealed record DatPatchDocument
             throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
         }
 
-        if (doc.SkillGems is null || doc.SupportGems is null || doc.ActiveSkills is null || doc.CustomBuffs is null ||
+        if (doc.ActionAliases is null || doc.ActionAliases.Any(a => a is null) || doc.SkillGems is null || doc.SupportGems is null || doc.ActiveSkills is null || doc.CustomBuffs is null ||
             doc.CustomProjectiles is null || doc.StatFilterOverrides is null ||
             doc.StatFilterOverrides.Any(s => s is not { Descriptions: not null, Filters: not null } ||
                 s.Filters.Any(token => token is null) || s.Descriptions.Any(b => b is not { Stats: not null, Description: not null } || b.Stats.Any(stat => stat is null) || !ValidStatDescription(b.Description))))

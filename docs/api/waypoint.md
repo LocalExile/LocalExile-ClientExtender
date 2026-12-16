@@ -240,6 +240,7 @@ public sealed record NativeClientManifest
 | `public IReadOnlyList<string> Overlays { get; init; }` | — |
 | `public IReadOnlyList<string> Replaces { get; init; }` | — |
 | `public IReadOnlyList<string> DatPatches { get; init; }` | Relative paths under `PayloadDir` to declarative `.datpatch.json` files merged conflict-free into `Client/Mods/.merged-cache/` by `DatPatchMerger`. |
+| `public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; }` | Native action aliases registered by the client host at mod load. |
 | `public IReadOnlyList<SpritePatchDeclaration> SpritePatches { get; init; }` | Declarative UI sprite sheet definitions merged into `Client/Mods/.merged-cache/art/uiimages1.txt` (strict No-BOM UTF-16LE CRLF) with cross-mod duplicate-name conflict detection. |
 | `public IReadOnlyList<string> TextPatches { get; init; }` | Relative paths under `PayloadDir` to structural anchor-based `.textpatch.json` files merged into `Client/Mods/.merged-cache/` by `TextAssetPatcher` (for `.ui`, `.ot`, `.ao`). |
 | `public bool RawAccess { get; init; }` | — |
@@ -1350,6 +1351,6 @@ public sealed class WaypointModInstaller
 | `public UninstallResult Uninstall(string modId, string localExileRoot, InstallOptions? options)` | Cleanly uninstalls a dual-side mod and rebuilds (or removes) `Client/Mods/.merged-cache/` using optional stock source settings from `options`. |
 | `public static Dictionary<string, bool> ReadModStateChoices(string serverBinariesRoot)` | Reads `Mods/Binaries/mod-state.txt` using Waypoint's exact format. |
 | `public static string MergeUserSettingsOnUpgrade(string existingUserJson, string incomingDefaultJson)` | Non-destructively merges a user's existing `settings.json` with an upgraded package's incoming defaults: every customized user value is preserved while brand-new keys introduced in the upgrade are added cleanly. |
-| `public static DatPatchDocument? ConsolidateModDatPatches(string modId, IReadOnlyList<string> manifestDepends, IReadOnlyList<DatPatchDocument> docs)` | Combine a single mod's ordered patch files before cross-table reservation. |
+| `public static DatPatchDocument? ConsolidateModDatPatches(string modId, IReadOnlyList<string> manifestDepends, IReadOnlyList<DatPatchDocument> docs, IReadOnlyList<LocalExile.Client.Sdk.Engine.ActionAliasDeclaration>? manifestAliases = null)` | Combine a single mod's ordered patch files before cross-table reservation. |
 
 ---

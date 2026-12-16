@@ -11,7 +11,7 @@ using Xunit;
 namespace LocalExile.Client.Tests;
 
 /// <summary>
-/// ABI 0.9.0 game data decompression: <c>files_oodle_decompress</c> (slot 223, 1800 B table) marshaling,
+/// ABI 0.9.0 game data decompression: <c>files_oodle_decompress</c> (slot 223, 1872 B table) marshaling,
 /// status mapping, argument validation at the managed boundary, and the SDK <see cref="FileOverlayServiceExtensions"/> helpers.
 /// </summary>
 [Collection("NativeEntryPointSerial")]
@@ -73,8 +73,8 @@ public sealed unsafe class OodleDecompressTests
     [Fact]
     public void AbiLayout_SlotAndStatusMatchNativeHeader()
     {
-        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
-        Assert.Equal(1800, sizeof(NmAbiTable));
+        Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1872, sizeof(NmAbiTable));
         Assert.Equal(8 + (223 * 8), (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.FilesOodleDecompress)));
         Assert.Equal(-18, (int)NmStatus.ErrInvalidData);
         Assert.Equal(16 * 1024 * 1024, NativeShimConstants.OodleMaxDecompressedBytes);

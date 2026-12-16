@@ -1,3 +1,4 @@
+using LocalExile.Client.Sdk.Engine;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -101,6 +102,10 @@ public sealed record NativeClientManifest
     /// </summary>
     [JsonPropertyName("datPatches")]
     public IReadOnlyList<string> DatPatches { get; init; } = [];
+
+    /// <summary>Native action aliases registered by the client host at mod load.</summary>
+    [JsonPropertyName("actionAliases")]
+    public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; } = [];
 
     /// <summary>
     /// Declarative UI sprite sheet definitions merged into <c>Client/Mods/.merged-cache/art/uiimages1.txt</c>

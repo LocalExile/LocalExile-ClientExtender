@@ -4,12 +4,12 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.10.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (9 &lt;&lt; 8) | 0</c>.</summary>
-    public const uint AbiVersion = 0x00000900u;
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (10 &lt;&lt; 8) | 0</c>.</summary>
+    public const uint AbiVersion = 0x00000A00u;
 
     /// <summary>Largest decompressed (and compressed) size <c>nm_files_oodle_decompress</c> accepts (<c>NM_OODLE_MAX_DECOMPRESSED_BYTES</c>).</summary>
     public const int OodleMaxDecompressedBytes = 16 * 1024 * 1024;
@@ -1498,7 +1498,7 @@ public unsafe struct NmScreensPanelsP2
 }
 
 /// <summary>
-/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.9.0, 224 function pointers, 1800 bytes).
+/// Binary layout matching <c>nm_abi_table_t</c> in <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.10.0, 233 function pointers, 1872 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct NmAbiTable
@@ -1825,4 +1825,15 @@ public unsafe struct NmAbiTable
 
     /* ABI 0.9.0: Game data decompression (1; slot 223) */
     public delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, NmStatus> FilesOodleDecompress;
+
+    // ABI 0.10.0, slots 224..232.
+    public delegate* unmanaged[Cdecl]<byte*, byte*, uint, ulong*, NmStatus> ActionRegisterAlias;
+    public delegate* unmanaged[Cdecl]<ulong, NmStatus> ActionUnregister;
+    public delegate* unmanaged[Cdecl]<byte*, ushort*, byte*, NmStatus> ActionQueryHash;
+    public delegate* unmanaged[Cdecl]<ushort*, uint, uint*, NmStatus> ActionListRegistered;
+    public delegate* unmanaged[Cdecl]<byte*, delegate* unmanaged[Cdecl]<ushort, uint, nint, void>, nint, ulong*, NmStatus> ActionSubscribeAdapter;
+    public delegate* unmanaged[Cdecl]<byte*, NmProjectilePolicy*, ulong*, NmStatus> ActionSetProjectilePolicy;
+    public delegate* unmanaged[Cdecl]<byte*, NmAnimationOverride*, ulong*, NmStatus> ActionSetAnimationOverride;
+    public delegate* unmanaged[Cdecl]<ulong, NmStatus> ActionClearOverride;
+    public delegate* unmanaged[Cdecl]<NmActionDiagnostics*, NmStatus> ActionGetDiagnostics;
 }

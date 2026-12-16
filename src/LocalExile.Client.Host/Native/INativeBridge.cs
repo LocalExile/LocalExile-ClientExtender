@@ -17,6 +17,11 @@ namespace LocalExile.Client.Host.Native;
 /// </summary>
 public interface INativeBridge : IDisposable
 {
+    /// <summary>Native action factories.</summary>
+    IActionRegistry Actions => throw new NotSupportedException();
+    /// <summary>Native presentation policies.</summary>
+    IActionPresentationService ActionPresentation => throw new NotSupportedException();
+
     /// <summary>Detected 3.29 client build identifier.</summary>
     ClientBuildId DetectedBuild { get; }
 
@@ -5397,6 +5402,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
 
         Volatile.Write(ref _disposed, true);
+        foreach (var lease in _actionHandles.Values)
+        {
+            try { lease.Dispose(); }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"Action lease disposal failed: {ex}"); }
+        }
         lock (_phase1Gate)
         {
             if (_screensNativeHooked && _table->ScreensSetCallback is not null)

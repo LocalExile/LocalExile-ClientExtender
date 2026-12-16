@@ -200,14 +200,14 @@ public sealed class Phase6ProtocolEndpoints130Tests
         Assert.Equal("1.7.2", SdkVersion.Current);
         Assert.Equal(new Version(1, 7, 2), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
-        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
+        Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
 
         // Exact struct sizes matching nativemods_abi.h (C ABI 0.7.0, x64).
         Assert.Equal(352, sizeof(NmAreaInfo));
         Assert.Equal(32, sizeof(NmWorldItemAllocation));
         Assert.Equal(28, sizeof(NmLifePool));
         Assert.Equal(96, sizeof(NmLifePools));
-        Assert.Equal(1800, sizeof(NmAbiTable));
+        Assert.Equal(1872, sizeof(NmAbiTable));
         Assert.Equal(32, Marshal.SizeOf<NmWorldItemAllocation>());
         Assert.Equal(28, Marshal.SizeOf<NmLifePool>());
         Assert.Equal(96, Marshal.SizeOf<NmLifePools>());

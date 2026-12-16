@@ -53,47 +53,44 @@ public static class DatPatchValidator
         var parsedPrimary = new List<(string FilePath, DatPatchDocument Doc)>();
         var parsedAll = new List<(string FilePath, DatPatchDocument Doc, bool IsPrimary)>();
 
-        foreach (string file in primaryPatchFiles)
+        foreach (var (files, primary) in new[] { (primaryPatchFiles, true), (companionPatchFiles ?? [], false) })
         {
-            if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc, expand: !combineModFiles) && doc is not null)
+            var parsed = new List<(string FilePath, DatPatchDocument Doc)>();
+            foreach (string file in files)
             {
-                parsedPrimary.Add((file, doc));
-                parsedAll.Add((file, doc, true));
+                if (TryParsePatchFile(file, diagnostics, out var doc, expand: !combineModFiles) && doc is not null)
+                    parsed.Add((file, doc));
             }
+
+            if (combineModFiles)
+            {
+                var combined = new List<(string FilePath, DatPatchDocument Doc)>();
+                foreach (var group in parsed.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase))
+                {
+                    string firstFile = group.First().FilePath;
+                    DatPatchDocument merged = group.Count() == 1
+                        ? group.First().Doc
+                        : WaypointModInstaller.ConsolidateModDatPatches(
+                            group.Key, [], group.Select(p => p.Doc).ToArray())!;
+                    try
+                    {
+                        combined.Add((firstFile, SkillPatchExpander.Expand(merged)));
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or JsonException)
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT002", $"Failed to expand .datpatch.json: {ex.Message}", firstFile));
+                    }
+                }
+                parsed = combined;
+            }
+            if (primary) parsedPrimary.AddRange(parsed);
+            parsedAll.AddRange(parsed.Select(p => (p.FilePath, p.Doc, primary)));
         }
 
-        if (companionPatchFiles is not null)
-        {
-            foreach (string file in companionPatchFiles)
-            {
-                if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc, expand: true) && doc is not null)
-                {
-                    parsedAll.Add((file, doc, false));
-                }
-            }
-        }
-
-        if (combineModFiles)
-        {
-            var combined = new List<(string FilePath, DatPatchDocument Doc)>();
-            foreach (var group in parsedPrimary.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase))
-            {
-                string firstFile = group.First().FilePath;
-                DatPatchDocument merged = WaypointModInstaller.ConsolidateModDatPatches(
-                    group.Key, [], group.Select(p => p.Doc).ToArray())!;
-                try
-                {
-                    combined.Add((firstFile, SkillPatchExpander.Expand(merged)));
-                }
-                catch (Exception ex) when (ex is InvalidDataException or JsonException)
-                {
-                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT002", $"Failed to expand .datpatch.json: {ex.Message}", firstFile));
-                }
-            }
-            parsedPrimary = combined;
-            parsedAll.RemoveAll(p => p.IsPrimary);
-            parsedAll.InsertRange(0, combined.Select(p => (p.FilePath, p.Doc, true)));
-        }
+        // Keep the CLI's detailed DPF diagnostics for other resources.
+        var aliases = parsedAll.Where(p => p.Doc.ActionAliases is { Count: > 0 })
+            .Select(p => new DatPatchDocument { ModId = p.Doc.ModId, ActionAliases = p.Doc.ActionAliases });
+        conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(aliases));
 
         // First pass: register every symbolic (Table, EntryKey) across the combined set and detect cross-mod collisions.
         var modOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -477,7 +474,8 @@ public static class DatPatchValidator
             }
             bool HasAsset(string path) => assetRoots.Any(baseDir =>
                 File.Exists(Path.Combine(baseDir, path)) || File.Exists(Path.Combine(baseDir, path.ToLowerInvariant())));
-            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock))
+            var companions = parsedAll.Where(p => !ReferenceEquals(p.Doc, doc)).Select(p => p.Doc).ToList();
+            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock, companions))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);
         }
@@ -486,6 +484,33 @@ public static class DatPatchValidator
             diagnostics,
             conflicts,
             parsedPrimary.Select(p => p.Doc).ToList());
+    }
+
+    internal static List<DatPatchDocument> LoadCompanionDocuments(IReadOnlyList<string> companionPatchFiles)
+    {
+        var parsed = new List<DatPatchDocument>();
+        var ignoredDiagnostics = new List<ValidationDiagnostic>();
+        foreach (string file in companionPatchFiles)
+        {
+            if (TryParsePatchFile(file, ignoredDiagnostics, out var doc, expand: false) && doc is not null)
+                parsed.Add(doc);
+        }
+        var result = new List<DatPatchDocument>();
+        foreach (var group in parsed.GroupBy(d => d.ModId, StringComparer.OrdinalIgnoreCase))
+        {
+            DatPatchDocument merged = group.Count() == 1
+                ? group.First()
+                : WaypointModInstaller.ConsolidateModDatPatches(group.Key, [], group.ToArray())!;
+            try
+            {
+                result.Add(SkillPatchExpander.Expand(merged));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException)
+            {
+                // Companion expansion errors are surfaced by ValidateFiles.
+            }
+        }
+        return result;
     }
 
     private static bool TryParsePatchFile(
@@ -503,8 +528,37 @@ public static class DatPatchValidator
 
         try
         {
+            if (Path.GetFileName(filePath).Equals("mod.json", StringComparison.OrdinalIgnoreCase))
+            {
+                var manifest = DualModManifest.LoadFromFile(filePath);
+                doc = WaypointModInstaller.ConsolidateModDatPatches(manifest.Id, manifest.Depends ?? [], [], manifest.NativeClient?.ActionAliases);
+                return true;
+            }
+
             DatPatchDocument parsed = DatPatchDocument.LoadFromFile(filePath);
             doc = expand ? SkillPatchExpander.Expand(parsed) : parsed;
+            for (var dir = new FileInfo(filePath).Directory; dir is not null; dir = dir.Parent)
+            {
+                string path = Path.Combine(dir.FullName, "mod.json");
+                if (!File.Exists(path)) continue;
+                try
+                {
+                    var manifest = DualModManifest.LoadFromFile(path);
+                    if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (manifest.Depends is { Count: > 0 } deps)
+                            doc = doc with { Depends = [.. deps.Concat(doc.Depends ?? []).Distinct(StringComparer.OrdinalIgnoreCase)] };
+                        if (doc.ActionAliases is not null && manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
+                            doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT002", $"Failed to parse companion mod.json: {ex.Message}", path));
+                    return false;
+                }
+                break;
+            }
             return true;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)

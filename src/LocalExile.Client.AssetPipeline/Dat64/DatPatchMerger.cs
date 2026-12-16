@@ -429,6 +429,9 @@ public static partial class DatPatchMerger
         List<DatPatchDocument> orderedMods = [.. SortModsDeterministically(patches)
             .Select(Skills.SkillPatchExpander.Expand).Select(p => VoiceLineExpander.Expand(p, source, registry))];
 
+        if (ActionCatalog.Validate(orderedMods, source, registry).FirstOrDefault() is { } actionError)
+            throw new InvalidOperationException(actionError);
+
         // 2. Policy & schema pre-validation across all mods before touching any bytes.
         var touchedTableNames = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenEntryKeys = new Dictionary<(string Table, string Key), string>(TupleKeyComparer.Instance);
@@ -1115,7 +1118,17 @@ public static partial class DatPatchMerger
             if (state.Schema.Hash16Column is { } h16Col)
             {
                 ushort hash16;
-                if (explicitlyWrittenOffsets.Contains(h16Col.Offset))
+                if (state.Schema.Name == "ActionTypes")
+                {
+                    string actionId = ReadHashSource(state, rowBytes, "Id");
+                    if (!mod.ActionAliases.Any(alias => alias.NewActionId == actionId))
+                        throw new InvalidOperationException($"ActionTypes.Id '{actionId}' requires a matching actionAliases declaration.");
+                    hash16 = PoeHashing.Hash16ActionFold(actionId);
+                    if (hash16 == 0 || !state.UsedHash16s.Add(hash16))
+                        throw new InvalidOperationException($"ActionTypes.HASH16 collision for '{entry.Key}' in '{mod.ModId}'.");
+                    Dat64TablePatcher.WriteUInt16(rowBytes, h16Col.Offset, hash16);
+                }
+                else if (explicitlyWrittenOffsets.Contains(h16Col.Offset))
                 {
                     long packedHash = ReadHash16(h16Col, rowBytes);
                     if (packedHash == 0)
@@ -3029,7 +3042,7 @@ public static partial class DatPatchMerger
                 throw new InvalidOperationException(
                     $"{tableName}.{col.Name} requires an integer row index in mod '{modId}' ({entryContext}).");
             }
-            if (isNodeTable)
+            if (isNodeTable || targetTable == "ActionTypes")
             {
                 lookupContext.ValidateStockRowIndex(targetTable, raw, modId, $"{tableName}.{col.Name} ({entryContext})");
             }
@@ -3275,7 +3288,7 @@ public static partial class DatPatchMerger
     {
         if (el.ValueKind == JsonValueKind.True) return true;
         if (el.ValueKind == JsonValueKind.False) return false;
-        if (el.ValueKind == JsonValueKind.Number) return el.GetInt32() != 0;
+        if (tableName != "ActionTypes" && el.ValueKind == JsonValueKind.Number) return el.GetInt32() != 0;
         throw new InvalidOperationException($"Column '{tableName}.{colName}' expects a boolean in mod '{modId}' ({ctx}), got '{el}'.");
     }
 

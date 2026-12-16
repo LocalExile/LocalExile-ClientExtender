@@ -6,7 +6,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj" />
     <ProjectReference Include="..\LocalExile.Client.Patcher\LocalExile.Client.Patcher.csproj" />
     <ProjectReference Include="..\LocalExile.Client.AssetPipeline\LocalExile.Client.AssetPipeline.csproj" />
+    <InternalsVisibleTo Include="nativemods" />
   </ItemGroup>
 </Project>

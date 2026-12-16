@@ -44,6 +44,7 @@ KIND_MAP = {
 }
 
 STATUS_MAP = {
+    "unverified": "NM_SYM_STATUS_UNVERIFIED",
     "unverified_3_29_3c": "NM_SYM_STATUS_UNVERIFIED",
     "static_verified": "NM_SYM_STATUS_STATIC_VERIFIED",
     "live_verified": "NM_SYM_STATUS_LIVE_VERIFIED",
@@ -165,7 +166,7 @@ def format_symbol_row(sym: dict[str, Any]) -> str:
     status_enum = STATUS_MAP[sym["status"]] + ","
 
     rva_raw = sym["rva"]
-    if rva_raw is None or sym["status"] == "unverified_3_29_3c":
+    if rva_raw is None or STATUS_MAP[sym["status"]] == "NM_SYM_STATUS_UNVERIFIED":
         rva_lit = "0ull,"
     else:
         rva_val = int(rva_raw, 16)

@@ -238,6 +238,9 @@ public sealed record ClientModManifest(
     /// <summary>Gets the non-null list of declarative <c>.datpatch.json</c> paths.</summary>
     public IReadOnlyList<string> EffectiveDatPatches => DatPatches ?? [];
 
+    /// <summary>Factories to register while this mod is loaded.</summary>
+    public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; } = [];
+
     /// <summary>Gets the non-null optional dependency list.</summary>
     public IReadOnlyList<string> EffectiveOptionalDepends => OptionalDepends ?? [];
 
@@ -345,6 +348,15 @@ public sealed record ClientModManifest(
 
         bool enabled = (GetBool(root, "enabled") ?? true) && (GetBool(clientSection, "enabled") ?? true);
 
+        ActionAliasDeclaration[] actionAliases = [];
+        if (TryGetPropertyIgnoreCase(clientSection, "actionAliases", out JsonElement aliasesElement))
+        {
+            actionAliases = aliasesElement.Deserialize<ActionAliasDeclaration[]>(s_caseInsensitiveJson) is { } parsed &&
+                            parsed.All(a => a is not null)
+                ? parsed
+                : throw new JsonException("actionAliases requires an array of non-null objects.");
+        }
+
         return new ClientModManifest(
             Id: id,
             Name: name,
@@ -363,6 +375,7 @@ public sealed record ClientModManifest(
             BundleSha256: bundleSha256,
             DatPatches: datPatches)
         {
+            ActionAliases = actionAliases,
             OptionalDepends = optionalDepends,
             Conflicts = conflicts,
             LoadAfter = loadAfter,
@@ -385,6 +398,29 @@ public sealed record ClientModManifest(
         }
 
         return rootList;
+    }
+
+    private static readonly JsonSerializerOptions s_caseInsensitiveJson = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (JsonProperty prop in element.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
     }
 
     private static string? GetString(JsonElement element, string propertyName)
@@ -448,6 +484,12 @@ public sealed record ClientModManifest(
 /// </summary>
 public interface IClientContext
 {
+    /// <summary>Action aliases and lifecycle callbacks scoped to this mod.</summary>
+    IActionRegistry Actions => Game.Actions;
+
+    /// <summary>Client animation and projectile policies scoped to this mod.</summary>
+    IActionPresentationService ActionPresentation => Game.ActionPresentation;
+
     /// <summary>The parsed manifest for this client mod.</summary>
     ClientModManifest Manifest { get; }
 
@@ -515,6 +557,12 @@ public interface IClientContext
 /// </summary>
 public interface IGameServices
 {
+    /// <summary>Action aliases and lifecycle callbacks scoped to this mod.</summary>
+    IActionRegistry Actions => throw new NotSupportedException();
+
+    /// <summary>Client animation and projectile policies scoped to this mod.</summary>
+    IActionPresentationService ActionPresentation => throw new NotSupportedException();
+
     /// <summary>Native UI window and control bridge.</summary>
     IUiService Ui { get; }
 

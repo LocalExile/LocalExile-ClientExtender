@@ -311,6 +311,7 @@ public sealed class Dat64SchemaRegistry
         "NPCs",
         "Chests",
         "Projectiles",
+        "ActionTypes", // Requires a matching actionAliases declaration before reservation.
         "MiscObjects",
         "MiscAnimated",
         "HideoutDoodads",
@@ -384,7 +385,6 @@ public sealed class Dat64SchemaRegistry
     public static IReadOnlyDictionary<string, string> RestrictedTables { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["ActionTypes"] = "Appending ActionTypes requires native action registration (LECE-PR3). Reference an existing stock action instead.",
             ["Animation"] = "Actor uses the compiled ANIMATION_NONE sentinel 0xB3 (179) at 0x141e9e8d0 and 0x141e957f0.",
             ["Stats"] = "Fixed at 23,362 rows (compiled StatId::INVALID = 0x5b43). Use allocateDeadStat for the 30 verified dead slots, never row 464.",
             ["ItemClasses"] = "Compiled 103-entry enum and index checks.",

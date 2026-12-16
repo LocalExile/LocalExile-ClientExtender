@@ -577,6 +577,74 @@ public sealed class DatPatchWaypointPipelineTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public void InstalledAliasOnlyModParticipatesInRebuild()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string game = Path.Combine(root, "game");
+            string package = Directory.CreateDirectory(Path.Combine(root, "package")).FullName;
+            var manifest = new DualModManifest
+            {
+                Id = "alias-only", Name = "Aliases", Version = "1.0.0", Author = "Test", Description = "Aliases only",
+                CompatibleClientVersions = ["0.5.2-beta"], Kind = "feature",
+                NativeClient = new() { ActionAliases = [new("Alias535", "Fireball")] },
+            };
+            File.WriteAllText(Path.Combine(package, "mod.json"), manifest.ToJson());
+            var source = new InMemoryDat64Source(new Dictionary<string, byte[]>());
+            var installer = new WaypointModInstaller();
+            var audit = installer.Install(package, game, new InstallOptions
+            {
+                Dat64Source = source, CurrentSdkVersion = SemVer.Parse(SdkVersion.Current),
+                DeployServerFiles = false, UpdateModState = false,
+            });
+            Assert.True(audit.Succeeded, audit.ToHumanReadableSummary());
+            var result = installer.RebuildMergedCache(game, source);
+            Assert.Equal(["alias-only"], result.IncludedMods);
+            Assert.Empty(result.MergedTables);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void ManifestAliasAuthorizesPairedDatRowAndConflictsAreDetectedByHash()
+    {
+        const string json = """
+            {"modId":"demo","tables":{"ActionTypes":{"append":[{"key":"arrow","fields":{"Id":"Alias535"}}]}}}
+            """;
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            CreateModPackage(dir, "demo", json);
+            Assert.False(DualModPackageValidator.ValidatePackageDirectory(dir).IsValid);
+            string path = Path.Combine(dir, "mod.json");
+            var manifest = DualModManifest.LoadFromFile(path);
+            var client = manifest.NativeClient! with { ActionAliases = [new("Alias535", "Fireball")] };
+            manifest = manifest with { NativeClient = client };
+            File.WriteAllText(path, manifest.ToJson());
+            var report = DualModPackageValidator.ValidatePackageDirectory(dir);
+            Assert.Empty(report.Errors);
+            var missing = manifest with { NativeClient = client with { ContentRegistries = [new("ActionTypes", "Unknown")] } };
+            Assert.Contains(DualModPackageValidator.ValidateManifest(missing).Errors, e => e.Code == "NC016");
+            const string secondPath = "Mods/demo/extra.datpatch.json";
+            File.WriteAllText(Path.Combine(dir, "client", secondPath), """
+                {"modId":"demo","actionAliases":[{"newActionId":"Alias540","baseActionId":"IceShot"}]}
+                """);
+            File.WriteAllText(path, (manifest with { NativeClient = client with { DatPatches = [.. client.DatPatches, secondPath] } }).ToJson());
+            var invalid = DualModPackageValidator.ValidatePackageDirectory(dir);
+            Assert.Contains(invalid.Errors, e => e.Code == "DAT036");
+            Assert.DoesNotContain(invalid.Errors, e => e.Code == "DAT009");
+            var patch = WaypointModInstaller.ConsolidateModDatPatches("demo", [], [DatPatchDocument.Parse(json)], client.ActionAliases)!;
+            Assert.True(DualModPackageValidator.ValidateDatPatchJson(patch.ToJson(), "demo").IsValid);
+            var sibling = patch with { ModId = "other", ActionAliases = [new("Alias540", "IceShot")] };
+            Assert.Contains(DualModPackageValidator.DetectDatPatchConflicts([patch, sibling]), c => c.Kind == "ActionAliases");
+            Assert.False(DualModPackageValidator.ValidateManifest(manifest with
+                { NativeClient = client with { ActionAliases = [new("Alias535", "Unknown")] } }).IsValid);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private static void CreateModPackage(string dir, string modId, string datPatchJson)
     {
         Directory.CreateDirectory(Path.Combine(dir, "client", "Mods", modId));

@@ -100,7 +100,7 @@ public sealed class Phase0E2EIntegrationTests
         Assert.True(SdkVersion.Parsed >= new Version(0, 2, 0), $"Expected SDK >= 0.2.0, got {SdkVersion.Parsed}.");
         Assert.StartsWith("1.7.2", SdkVersion.Current, StringComparison.Ordinal);
         Assert.Equal(new Version(1, 7, 2), SdkVersion.Parsed);
-        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
+        Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
         Assert.True(SdkVersion.IsCompatible(">=0.2.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible(">=1.0.0 <2.0.0"));
         Assert.True(SdkVersion.IsCompatible(">=1.1.0 <2.0.0"));

@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `173`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `174`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -20,6 +20,7 @@
 | [`FmodFsb5Info`](#fmodfsb5info) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Parsed `FSB5` embedded sample bank header inside an FMOD `.bank` `SND` chunk. |
 | [`FmodBankInfo`](#fmodbankinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Read-only inspection summary of an FMOD Studio `.bank` or `.strings.bank` file (RIFF `FEV` header, bank GUID, event GUIDs, string-table metadata, and embedded `FSB5` header). |
 | [`FmodBankInspector`](#fmodbankinspector) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Pure-C# read-only inspector for FMOD Studio `.bank` and `.strings.bank` files (matching Path of Exile 3.29.3d `FMOD/Desktop/*.bank` RIFF `FEV` containers). |
+| [`ActionCatalog`](#actioncatalog) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | 3.29 factory names from constant registrations at Game.exe RVA 1947300. ActionTypes IDs with no constant registration are reserved against collisions. Animation names are indexed in Animation.datc64 row order. |
 | [`AreaRow`](#arearow) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | One appended `WorldAreas` row as the area digest sees it. |
 | [`AreaRowsDigest`](#arearowsdigest) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | SHA-256 over the appended `WorldAreas` rows (row index, Id, HASH16, the stock area it copies, sorted overrides). A server computes the same digest from its mod areas, so a client whose new areas differ is told apart from one whose other mod content differs. The server side must keep `CanonicalText` byte for byte the same. |
 | [`Bundles2Reader`](#bundles2reader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Read-only Path of Exile 3.29 Steam `Bundles2/` file reader implementing `IGameArchiveReader`. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. Supports bounded thread-safe LRU bundle-file + chunk caching and full virtual path enumeration via `Bundles2/_.index.bin`'s embedded path representation table. |
@@ -349,6 +350,33 @@ public static class FmodBankInspector
 ---
 
 ## Namespace `LocalExile.Client.AssetPipeline.Dat64`
+
+### `ActionCatalog`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/ActionAliases.cs`
+
+3.29 factory names from constant registrations at Game.exe RVA 1947300. ActionTypes IDs with no constant registration are reserved against collisions. Animation names are indexed in Animation.datc64 row order.
+
+```csharp
+public static class ActionCatalog
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static IReadOnlyDictionary<ushort, string> Factories { get; }` | — |
+| `public static IReadOnlySet<ushort> Reserved { get; }` | — |
+| `public static IReadOnlyDictionary<string, int> Animations { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool ValidId(string? id)` | — |
+| `public static IEnumerable<string> Validate(IEnumerable<DatPatchDocument> patches, IDat64Source? source = null, Dat64SchemaRegistry? registry = null)` | — |
+
+---
 
 ### `AreaRow`
 
@@ -1137,6 +1165,7 @@ public sealed record DatPatchDocument
 | `public int SchemaVersion { get; init; }` | Schema version of this `.datpatch.json` file (currently `1`). |
 | `public required string ModId { get; init; }` | Unique mod identifier owning this patch document. |
 | `public IReadOnlyList<string> Depends { get; init; }` | Optional mod IDs that should be merged before this mod (deterministic topological sort). |
+| `public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; }` | Native action aliases registered by the client host at mod load. |
 | `public IReadOnlyDictionary<string, DatTablePatch> Tables { get; init; }` | Per-table patch operations keyed by `.datc64` table name (e.g. `BaseItemTypes`, `CurrencyItems`, `Mods`). |
 | `public IReadOnlyList<DeadStatAllocationSpec> AllocateDeadStat { get; init; }` | Custom tooltip stat allocations carved out of the 30 live-verified dead `Stats.datc64` stock rows (keeping stock `Stats[row].Id` intact for `LocalExile`'s `Stat.Checksum` and emitting Route A `Metadata/StatDescriptions/<mod>_custom_stats.txt` overlays). |
 | `public IReadOnlyList<MultiStatDescriptionSpec> StatDescriptions { get; init; }` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` blocks (e.g. `\t2 <stat1> <stat2>` min/max damage ranges) referencing allocated dead stats via `$ref:Stats:<key>` or stock `Stats.Id` names. |

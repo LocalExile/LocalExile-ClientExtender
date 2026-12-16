@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
+using LocalExile.Client.Sdk.Engine;
 
 namespace LocalExile.Client.Waypoint;
 
@@ -275,22 +276,26 @@ public static class LeceCacheBridge
 
         foreach (DiscoveredClientMod mod in activeMods)
         {
-            if (mod.DatPatches.Count > 0)
-            {
-                DatPatchDocument? consolidated = WaypointModInstaller.ConsolidateModDatPatches(
-                    mod.ModId,
-                    mod.Depends,
-                    mod.DatPatches.Select(p => p.Doc).ToArray());
-                if (consolidated is not null)
-                {
-                    datPatches.Add(consolidated);
-                }
-            }
+            if (mod.ConsolidateModPatches() is { } patch) datPatches.Add(patch);
             spritePatches.AddRange(mod.SpritePatches);
             textPatches.AddRange(mod.TextPatches);
         }
 
-        if (datPatches.Count > 0 && stockDir is null)
+        var conflicts = DualModPackageValidator.DetectDatPatchConflicts(datPatches);
+        if (conflicts.Count > 0)
+        {
+            return new BridgeResponse
+            {
+                Ok = false,
+                Error = string.Join("; ", conflicts.Select(c => c.Message)),
+                Conflicts = conflicts.Select(ToBridgeConflict).ToArray(),
+                HasMergedContent = true,
+                StockDatSourceKind = sourceKind,
+                MergedCacheDirectory = mergedCacheDir,
+            };
+        }
+
+        if (activeMods.Any(m => m.DatPatches.Count > 0) && stockDir is null)
         {
             return new BridgeResponse
             {
@@ -443,18 +448,20 @@ public static class LeceCacheBridge
         }
 
         string pkgDir = Path.GetFullPath(request.PackageDirectory);
-        ValidationReport validation = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
-
         var extraDiagnostics = new List<BridgeDiagnostic>();
         var conflicts = new List<CrossModConflict>();
+        var existingManifests = new List<DualModManifest>();
+        var existingPatches = new List<DatPatchDocument>();
+        DualModManifest? candidateManifest = null;
+        DatPatchDocument? candidatePatch = null;
         string manifestPath = Path.Combine(pkgDir, "mod.json");
-        if (File.Exists(manifestPath) &&
+        bool hasContext = File.Exists(manifestPath) &&
             (!string.IsNullOrWhiteSpace(request.RootDirectory) ||
              !string.IsNullOrWhiteSpace(request.ClientDirectory) ||
-             !string.IsNullOrWhiteSpace(request.ModsDirectory)))
+             !string.IsNullOrWhiteSpace(request.ModsDirectory));
+
+        if (hasContext)
         {
-            DualModManifest? candidateManifest = null;
-            DatPatchDocument? candidatePatch = null;
             try
             {
                 candidateManifest = DualModManifest.LoadFromFile(manifestPath);
@@ -469,31 +476,23 @@ public static class LeceCacheBridge
                             candidateDocs.Add(DatPatchDocument.LoadFromFile(full));
                         }
                     }
-                    if (candidateDocs.Count > 0)
-                    {
-                        candidatePatch = WaypointModInstaller.ConsolidateModDatPatches(
-                            candidateManifest.Id,
-                            candidateManifest.Depends,
-                            candidateDocs);
-                    }
+                    candidatePatch = WaypointModInstaller.ConsolidateModDatPatches(
+                        candidateManifest.Id,
+                        candidateManifest.Depends,
+                        candidateDocs,
+                        candidateManifest.NativeClient.ActionAliases);
                 }
             }
             catch
             {
                 // Candidate manifest/patch parse errors are already surfaced by ValidatePackageDirectory.
                 candidateManifest = null;
+                candidatePatch = null;
             }
 
             if (candidateManifest is not null)
             {
                 var (_, modsDir, _, _, _) = ResolveDirectories(request);
-                var allManifests = new List<DualModManifest> { candidateManifest };
-                var allPatches = new List<DatPatchDocument>();
-                if (candidatePatch is not null)
-                {
-                    allPatches.Add(candidatePatch);
-                }
-
                 List<DiscoveredClientMod> existingMods = DiscoverEnabledMods(
                     modsDir,
                     request.EnabledModIds,
@@ -504,25 +503,36 @@ public static class LeceCacheBridge
 
                 foreach (DiscoveredClientMod existing in existingMods)
                 {
-                    allManifests.Add(existing.Manifest);
-                    if (existing.DatPatches.Count > 0)
+                    existingManifests.Add(existing.Manifest);
+                    if (existing.ConsolidateModPatches() is { } consolidated)
                     {
-                        DatPatchDocument? consolidated = WaypointModInstaller.ConsolidateModDatPatches(
-                            existing.ModId,
-                            existing.Depends,
-                            existing.DatPatches.Select(p => p.Doc).ToArray());
-                        if (consolidated is not null)
-                        {
-                            allPatches.Add(consolidated);
-                        }
+                        existingPatches.Add(consolidated);
                     }
                 }
+            }
+        }
 
-                conflicts.AddRange(DualModPackageValidator.DetectConflicts(allManifests));
-                if (allPatches.Count > 1)
-                {
-                    conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(allPatches));
-                }
+        PackageValidationOptions? validationOptions = existingPatches.Count > 0
+            ? new PackageValidationOptions { CompanionPatches = existingPatches }
+            : null;
+        ValidationReport validation = DualModPackageValidator.ValidatePackageDirectory(pkgDir, currentSdkVersion: null, options: validationOptions);
+
+        if (candidateManifest is not null)
+        {
+            var allManifests = new List<DualModManifest> { candidateManifest };
+            allManifests.AddRange(existingManifests);
+            var allPatches = new List<DatPatchDocument>();
+            if (candidatePatch is not null)
+            {
+                allPatches.Add(candidatePatch);
+            }
+            allPatches.AddRange(existingPatches);
+
+            // All alias sources are combined below, including mods without DAT files.
+            conflicts.AddRange(DualModPackageValidator.DetectConflicts(allManifests).Where(c => c.Code != "CNF014"));
+            if (allPatches.Count > 1)
+            {
+                conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(allPatches));
             }
         }
 
@@ -541,9 +551,12 @@ public static class LeceCacheBridge
             Ok = ok,
             Error = ok ? null : string.Join("; ", errorMessages),
             Diagnostics = allDiagnostics,
-            Conflicts = conflicts.Select(c => new BridgeConflict(c.Code, c.Kind, c.ModA, c.ModB, c.Resource, c.Message)).ToArray(),
+            Conflicts = conflicts.Select(ToBridgeConflict).ToArray(),
         };
     }
+
+    private static BridgeConflict ToBridgeConflict(CrossModConflict c) =>
+        new(c.Code, c.Kind, c.ModA, c.ModB, c.Resource, c.Message);
 
     private sealed record DiscoveredClientMod(
         string ModId,
@@ -551,11 +564,16 @@ public static class LeceCacheBridge
         DualModManifest Manifest,
         IReadOnlyList<string> Depends,
         IReadOnlyList<(string FilePath, DatPatchDocument Doc)> DatPatches,
+        IReadOnlyList<ActionAliasDeclaration> ActionAliases,
         IReadOnlyList<ModSpriteSheetPatch> SpritePatches,
         IReadOnlyList<TextAssetPatchDocument> TextPatches,
         IReadOnlyList<string> FingerprintedFiles)
     {
-        public bool HasMergedContent => DatPatches.Count > 0 || SpritePatches.Count > 0 || TextPatches.Count > 0;
+        public bool HasMergedContent => DatPatches.Count > 0 || ActionAliases.Count > 0 ||
+            SpritePatches.Count > 0 || TextPatches.Count > 0;
+
+        public DatPatchDocument? ConsolidateModPatches() =>
+            WaypointModInstaller.ConsolidateModDatPatches(ModId, Depends, DatPatches.Select(p => p.Doc).ToArray(), ActionAliases);
     }
 
     private static (string ClientDir, string ModsDir, string MergedCacheDir, string? StockDir, string SourceKind) ResolveDirectories(BridgeRequest request)
@@ -752,7 +770,8 @@ public static class LeceCacheBridge
 
                 // Keep first discovered folder on duplicate IDs to match ClientModLoader precedence.
                 discovered.TryAdd(manifest.Id, new DiscoveredClientMod(
-                    manifest.Id, modDir, manifest, manifest.Depends, datDocs, spriteList, textList, files));
+                    manifest.Id, modDir, manifest, manifest.Depends, datDocs,
+                    manifest.NativeClient.ActionAliases ?? [], spriteList, textList, files));
             }
             catch (Exception ex) when (onModError is not null && ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {
@@ -876,6 +895,7 @@ public static class LeceCacheBridge
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Feed(string s) => hash.AppendData(Encoding.UTF8.GetBytes(s + "\n"));
         Feed($"schema:{Dat64SchemaRegistry.LoadDefault329().ComputeFingerprint()}");
+        Feed($"merger:{typeof(DatPatchMerger).Assembly.ManifestModule.ModuleVersionId}");
         string kind = DetectStockSourceKind(stockDir);
         Feed($"stock:{kind}");
         FeedStockIdentity(Feed, stockDir, clientDir, kind, mods);
@@ -898,17 +918,16 @@ public static class LeceCacheBridge
         string kind,
         IReadOnlyList<DiscoveredClientMod> mods)
     {
+        StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (clientDir is not null)
+            FeedFileIdentity(feed, "stock-exe", Path.Combine(clientDir, "Game.exe"), fullHashMaxBytes: 0);
         if (stockDir is not null)
         {
-            if (kind == "ggpk")
-            {
-                FeedFileIdentity(feed, "stock-ggpk", Path.Combine(stockDir, "Content.ggpk"), fullHashMaxBytes: 0);
-            }
-            else if (kind == "bundles2")
-            {
-                FeedFileIdentity(feed, "stock-bundles2", Path.Combine(stockDir, "Bundles2", "_.index.bin"), fullHashMaxBytes: 0);
-            }
-            else if (kind == "loose")
+            if (clientDir is null || !string.Equals(NormalizeDirPath(stockDir), NormalizeDirPath(clientDir), pathCmp))
+                FeedFileIdentity(feed, "stock-dir-exe", Path.Combine(stockDir, "Game.exe"), fullHashMaxBytes: 0);
+            FeedFileIdentity(feed, "stock-ggpk", Path.Combine(stockDir, "Content.ggpk"), fullHashMaxBytes: 0);
+            FeedFileIdentity(feed, "stock-bundles2", Path.Combine(stockDir, "Bundles2", "_.index.bin"), fullHashMaxBytes: 0);
+            if (kind == "loose")
             {
                 string dataRoot = Directory.Exists(Path.Combine(stockDir, "Data"))
                     ? Path.Combine(stockDir, "Data")
@@ -957,7 +976,7 @@ public static class LeceCacheBridge
         if (info.Length <= fullHashMaxBytes)
         {
             string sha = Convert.ToHexStringLower(SHA256.HashData(fs));
-            feed($"{label}:{info.Length}:{sha}");
+            feed($"{label}:{info.Length}:{info.LastWriteTimeUtc.Ticks}:{sha}");
             return;
         }
 
