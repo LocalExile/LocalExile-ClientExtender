@@ -112,8 +112,25 @@ public sealed class NullAtlasWidgetService : IAtlasWidgetService
         public uint WidgetId => 0;
         public AtlasWidgetKind Kind { get; } = kind;
         public bool IsRegistered => false;
-        public void UpdateBeacon(AtlasBeaconOptions options) => ArgumentNullException.ThrowIfNull(options);
-        public void UpdateCounter(AtlasCounterOptions options) => ArgumentNullException.ThrowIfNull(options);
+        public void UpdateBeacon(AtlasBeaconOptions options)
+        {
+            if (Kind != AtlasWidgetKind.Beacon)
+            {
+                throw new InvalidOperationException("Cannot call UpdateBeacon on a Counter widget handle.");
+            }
+
+            ArgumentNullException.ThrowIfNull(options);
+        }
+
+        public void UpdateCounter(AtlasCounterOptions options)
+        {
+            if (Kind != AtlasWidgetKind.Counter)
+            {
+                throw new InvalidOperationException("Cannot call UpdateCounter on a Beacon widget handle.");
+            }
+
+            ArgumentNullException.ThrowIfNull(options);
+        }
         public void Unregister() { }
         public void Dispose() { }
     }

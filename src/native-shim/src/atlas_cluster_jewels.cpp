@@ -814,8 +814,10 @@ uint8_t __fastcall detour_cluster_graph_build(void* cg) {
                     if (grp && ptr_readable(grp, 0x20)) {
                         float gx = *reinterpret_cast<const float*>(grp + 0);
                         float gy = *reinterpret_cast<const float*>(grp + 4);
-                        // Offset the cluster ring out from under the Start Compass into clear space
-                        // when ProxySlot == Socket (both share the Start Compass group at (-0.4, 0.2)).
+                        // Offset the cluster ring out from under the Start Compass into clear space.
+                        // The +/-10 window around the origin only matches the Start Compass group at
+                        // (-0.4, 0.2), which is what the ring inherits when ProxySlot == Socket; Atlas
+                        // jewel-socket groups are not at the origin, so other layouts are left untouched.
                         if (std::isfinite(gx) && std::isfinite(gy) &&
                             gx > -10.0f && gx < 10.0f && gy > -10.0f && gy < 10.0f) {
                             gx -= 1100.0f;

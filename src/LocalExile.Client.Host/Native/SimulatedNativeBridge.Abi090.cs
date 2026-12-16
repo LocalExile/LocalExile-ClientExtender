@@ -1125,7 +1125,29 @@ public sealed partial class SimulatedNativeBridge
         float OffsetX,
         float OffsetY);
 
+    // Mirrors kMaxRegisteredAtlasWidgets in src/native-shim/src/atlas_widgets_patch.cpp.
     private const int MaxSimulatedAtlasWidgets = 32;
+
+    // Mirrors the native NmAtlasWidgetDesc fixed buffers (Title/Text 64 bytes, Tooltip/ActiveTooltip
+    // 256 bytes, NUL-terminated): keep at most capacity-1 UTF-8 bytes without splitting a code point.
+    private static string TruncateSimulatedAtlasUtf8(string? value, int capacity)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        int maxBytes = capacity - 1;
+        if (System.Text.Encoding.UTF8.GetByteCount(value) <= maxBytes)
+        {
+            return value;
+        }
+
+        Span<byte> buf = stackalloc byte[maxBytes];
+        System.Text.Encoder encoder = System.Text.Encoding.UTF8.GetEncoder();
+        encoder.Convert(value.AsSpan(), buf, flush: true, out _, out int written, out _);
+        return System.Text.Encoding.UTF8.GetString(buf[..written]);
+    }
     private const float MaxSimulatedAtlasWidgetOffset = 10_000f;
 
     /// <summary>Controls whether simulated Central Atlas widget support is advertised.</summary>
@@ -1176,10 +1198,10 @@ public sealed partial class SimulatedNativeBridge
             _simAtlasWidgets[id] = new SimulatedAtlasWidget(
                 id,
                 kind,
-                title ?? string.Empty,
-                text ?? string.Empty,
-                tooltip ?? string.Empty,
-                activeTooltip ?? string.Empty,
+                TruncateSimulatedAtlasUtf8(title, 64),
+                TruncateSimulatedAtlasUtf8(text, 64),
+                TruncateSimulatedAtlasUtf8(tooltip, 256),
+                TruncateSimulatedAtlasUtf8(activeTooltip, 256),
                 progress,
                 maxProgress,
                 isActive,
@@ -1219,10 +1241,10 @@ public sealed partial class SimulatedNativeBridge
             _simAtlasWidgets[widgetId] = new SimulatedAtlasWidget(
                 widgetId,
                 kind,
-                title ?? string.Empty,
-                text ?? string.Empty,
-                tooltip ?? string.Empty,
-                activeTooltip ?? string.Empty,
+                TruncateSimulatedAtlasUtf8(title, 64),
+                TruncateSimulatedAtlasUtf8(text, 64),
+                TruncateSimulatedAtlasUtf8(tooltip, 256),
+                TruncateSimulatedAtlasUtf8(activeTooltip, 256),
                 progress,
                 maxProgress,
                 isActive,

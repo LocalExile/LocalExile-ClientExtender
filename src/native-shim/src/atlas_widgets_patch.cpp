@@ -1324,7 +1324,10 @@ bool locate_text_section(uintptr_t module_base, const uint8_t*& out_code, size_t
                 ? static_cast<size_t>(sections[i].Misc.VirtualSize)
                 : static_cast<size_t>(sections[i].SizeOfRawData);
             const uintptr_t va = module_base + static_cast<uintptr_t>(sections[i].VirtualAddress);
-            if (size == 0 || va < module_base || va + size < va) {
+            const uint64_t image_size = nt->OptionalHeader.SizeOfImage;
+            const uint64_t sec_end =
+                static_cast<uint64_t>(sections[i].VirtualAddress) + static_cast<uint64_t>(size);
+            if (size == 0 || va < module_base || va + size < va || sec_end > image_size) {
                 return false;
             }
             out_code = reinterpret_cast<const uint8_t*>(va);
@@ -1477,10 +1480,23 @@ nm_status_t atlas_widget_register(const nm_atlas_widget_desc_t* desc, uint32_t* 
         if (g_registry.size() >= kMaxRegisteredAtlasWidgets) {
             return NM_ERR_QUEUE_FULL;
         }
+        // Widget ids map onto synthetic int32 boss ids (kSyntheticBossIdBase + id), so keep them in
+        // [1, kMaxWidgetId] and skip ids still held by a live registration after wrap-around.
+        constexpr uint32_t kMaxWidgetId = 1000000u;
         AtlasWidgetRecord rec{};
-        rec.widget_id = g_next_widget_id++;
-        if (g_next_widget_id == 0) {
-            g_next_widget_id = 1;
+        for (;;) {
+            if (g_next_widget_id == 0 || g_next_widget_id > kMaxWidgetId) {
+                g_next_widget_id = 1;
+            }
+            const uint32_t candidate = g_next_widget_id++;
+            const bool in_use = std::any_of(
+                g_registry.begin(),
+                g_registry.end(),
+                [candidate](const AtlasWidgetRecord& r) { return r.widget_id == candidate; });
+            if (!in_use) {
+                rec.widget_id = candidate;
+                break;
+            }
         }
         apply_desc(rec, *desc);
         const uint32_t id = rec.widget_id;
