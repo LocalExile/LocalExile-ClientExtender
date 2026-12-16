@@ -864,10 +864,26 @@ nm_status_t LiveAudioManager::play_ogg_3d(
                 tr.max_dist = mx;
                 tracks_[handle] = std::move(tr);
                 *out_handle = handle;
+                logger_logf("INFO", "[AUDIO] Playing OGG 3D '%s' (bytes=%zu, loop=%d, volume=%.2f, pos=(%.1f,%.1f,%.1f), handle=%d, output=%s, native_3d=%d, fmod_rc=0)",
+                            virtual_or_disk_path_utf8,
+                            audio_bytes.size(),
+                            do_loop ? 1 : 0,
+                            clamped_vol,
+                            x, y, z,
+                            handle,
+                            fmod_nosound_ ? "nosound" : "default",
+                            use_native_3d ? 1 : 0);
                 return NM_OK;
             }
+            logger_logf("WARN", "[AUDIO] FMOD_System_PlaySound(3D) failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
             (void)g_fmod.Sound_Release(sound);
+        } else {
+            logger_logf("WARN", "[AUDIO] FMOD_System_CreateSound(3D) failed for '%s' (bytes=%zu) rc=%d",
+                        virtual_or_disk_path_utf8, audio_bytes.size(), rc);
         }
+    } else if (fmod_system_ != nullptr && !has_bytes) {
+        logger_logf("WARN", "[AUDIO] OGG 3D '%s' not found in overlay or disk; returning fallback handle=%d",
+                    virtual_or_disk_path_utf8, handle);
     }
 #endif
 
@@ -887,6 +903,13 @@ nm_status_t LiveAudioManager::play_ogg_3d(
     tr.max_dist = mx;
     tracks_[handle] = std::move(tr);
     *out_handle = handle;
+    logger_logf("INFO", "[AUDIO] Playing OGG 3D '%s' (bytes=%zu, loop=%d, volume=%.2f, pos=(%.1f,%.1f,%.1f), handle=%d, mode=fallback)",
+                virtual_or_disk_path_utf8,
+                audio_bytes.size(),
+                do_loop ? 1 : 0,
+                clamped_vol,
+                x, y, z,
+                handle);
     return NM_OK;
 }
 

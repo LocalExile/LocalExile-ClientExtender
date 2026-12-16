@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `200`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `201`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -40,6 +40,7 @@
 | [`FmodBankInfo`](#fmodbankinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Read-only inspection summary of an FMOD Studio `.bank` or `.strings.bank` file (RIFF `FEV` header, bank GUID, event GUIDs, string-table metadata, and embedded `FSB5` header). |
 | [`FmodBankInspector`](#fmodbankinspector) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Pure-C# read-only inspector for FMOD Studio `.bank` and `.strings.bank` files (matching Path of Exile 3.29.3d `FMOD/Desktop/*.bank` RIFF `FEV` containers). |
 | [`ActionCatalog`](#actioncatalog) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | 3.29 factory names from constant registrations at Game.exe RVA 1947300. ActionTypes IDs with no constant registration are reserved against collisions. Animation names are indexed in Animation.datc64 row order. |
+| [`AnimationDatReader`](#animationdatreader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Reads valid `.act` animation action keys from Path of Exile's `Data/Animation.datc64` table. |
 | [`AreaRow`](#arearow) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | One appended `WorldAreas` row as the area digest sees it. |
 | [`AreaRowsDigest`](#arearowsdigest) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | SHA-256 over the appended `WorldAreas` rows (row index, Id, HASH16, the stock area it copies, sorted overrides). A server computes the same digest from its mod areas, so a client whose new areas differ is told apart from one whose other mod content differs. The server side must keep `CanonicalText` byte for byte the same. |
 | [`Bundles2Reader`](#bundles2reader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Read-only Path of Exile 3.29 Steam `Bundles2/` file reader implementing `IGameArchiveReader`. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. Supports bounded thread-safe LRU bundle-file + chunk caching and full virtual path enumeration via `Bundles2/_.index.bin`'s embedded path representation table. |
@@ -811,6 +812,32 @@ public static class ActionCatalog
 |---|---|
 | `public static bool ValidId(string? id)` | — |
 | `public static IEnumerable<string> Validate(IEnumerable<DatPatchDocument> patches, IDat64Source? source = null, Dat64SchemaRegistry? registry = null)` | — |
+
+---
+
+### `AnimationDatReader`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/AnimationDatReader.cs`
+
+Reads valid `.act` animation action keys from Path of Exile's `Data/Animation.datc64` table.
+
+```csharp
+public static class AnimationDatReader
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static IReadOnlySet<string> BuiltInActActionKeys { get; }` | Built-in `.act` action keys accepted by Path of Exile's actor parser in addition to rows in `Animation.dat`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static HashSet<string> ReadValidActionKeys(ReadOnlySpan<byte> animationDatc64Bytes)` | Parses `Animation.datc64` bytes and returns the set of valid case-sensitive `.act` action keys (all non-empty `Id` values from column 0 plus `BuiltInActActionKeys`). |
+| `public static HashSet<string>? TryLoadValidActionKeys(IDat64Source source)` | Loads valid `.act` action keys from `source`, returning `null` if `Data/Animation.datc64` is not present in the source. |
+| `public static HashSet<string>? TryLoadValidActionKeys(string stockRootDirectory)` | Loads valid `.act` action keys from a stock PoE directory (loose `Data/Animation.datc64`, `Content.ggpk`, or `Bundles2/_.index.bin`), returning `null` if not found. |
 
 ---
 

@@ -495,20 +495,187 @@ public sealed class Bundles2Reader : IGameArchiveReader
         return data;
     }
 
-    internal static string? DiscoverOozWorker(string clientDirectory)
+    internal static string? DiscoverOozWorker(string clientDirectory) =>
+        DiscoverOozWorker(
+            clientDirectory,
+            Environment.CurrentDirectory,
+            AppContext.BaseDirectory,
+            Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER"));
+
+    internal static string? DiscoverOozWorker(
+        string clientDirectory,
+        string? currentDirectory,
+        string? appBaseDirectory,
+        string? envOozWorker)
     {
-        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(clientDirectory));
-        string? parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent))
+        if (!string.IsNullOrWhiteSpace(envOozWorker))
         {
-            string candidate = Path.Combine(parent, "Tools", "ooz", "ooz_worker.mjs");
-            if (File.Exists(candidate))
+            try
             {
-                return candidate;
+                string explicitPath = Path.GetFullPath(envOozWorker.Trim());
+                if (File.Exists(explicitPath))
+                {
+                    return explicitPath;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Ignore malformed env var and continue with normal discovery.
             }
         }
 
-        return null;
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        void AddRoot(List<string> target, string? root)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                return;
+            }
+
+            string candidate = Path.Combine(root, "Tools", "ooz", "ooz_worker.mjs");
+            if (seen.Add(candidate))
+            {
+                target.Add(candidate);
+            }
+        }
+
+        void AddAncestors(List<string> target, string? startDir, bool skipSelf)
+        {
+            if (string.IsNullOrWhiteSpace(startDir))
+            {
+                return;
+            }
+
+            string full = Path.GetFullPath(startDir);
+            string? root = Path.GetPathRoot(full);
+            string? cur = root is not null && string.Equals(full, root, StringComparison.Ordinal)
+                ? full
+                : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (skipSelf)
+            {
+                cur = Path.GetDirectoryName(cur);
+            }
+
+            for (int depth = 0; depth < 6 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                AddRoot(target, cur);
+                if (TryResolveGitWorktreeMainRoot(cur) is { } mainRoot)
+                {
+                    AddRoot(target, mainRoot);
+                }
+
+                string? next = Path.GetDirectoryName(cur);
+                if (string.Equals(next, cur, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                cur = next;
+            }
+        }
+
+        static string? SelectCandidate(List<string> list)
+        {
+            string? firstWithoutNodeModules = null;
+            foreach (string candidate in list)
+            {
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                if (HasSiblingNodeModules(candidate))
+                {
+                    return candidate;
+                }
+
+                firstWithoutNodeModules ??= candidate;
+            }
+
+            return firstWithoutNodeModules;
+        }
+
+        // Prefer a worker co-located with the target client/stock directory (including its git worktree main root)
+        // before falling back to ambient working/assembly directories.
+        var clientCandidates = new List<string>();
+        AddAncestors(clientCandidates, clientDirectory, skipSelf: true);
+        if (SelectCandidate(clientCandidates) is { } clientWorker)
+        {
+            return clientWorker;
+        }
+
+        var ambientCandidates = new List<string>();
+        AddAncestors(ambientCandidates, currentDirectory, skipSelf: false);
+        AddAncestors(ambientCandidates, appBaseDirectory, skipSelf: false);
+        return SelectCandidate(ambientCandidates);
+    }
+
+    internal static bool HasSiblingNodeModules(string? oozWorkerScript)
+    {
+        if (string.IsNullOrWhiteSpace(oozWorkerScript))
+        {
+            return false;
+        }
+
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(oozWorkerScript));
+        return !string.IsNullOrEmpty(dir) && Directory.Exists(Path.Combine(dir, "node_modules"));
+    }
+
+    private static string? TryResolveGitWorktreeMainRoot(string dir)
+    {
+        string dotGitFile = Path.Combine(dir, ".git");
+        if (!File.Exists(dotGitFile))
+        {
+            return null;
+        }
+
+        try
+        {
+            string? gitDirSpec = null;
+            foreach (string rawLine in File.ReadLines(dotGitFile))
+            {
+                string line = rawLine.Trim();
+                if (line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
+                {
+                    gitDirSpec = line["gitdir:".Length..].Trim();
+                    break;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(gitDirSpec))
+            {
+                return null;
+            }
+
+            string normalizedGitDirSpec = gitDirSpec.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            string gitDir = Path.IsPathRooted(normalizedGitDirSpec)
+                ? Path.GetFullPath(normalizedGitDirSpec)
+                : Path.GetFullPath(Path.Combine(dir, normalizedGitDirSpec));
+
+            string commonDirFile = Path.Combine(gitDir, "commondir");
+            if (!File.Exists(commonDirFile))
+            {
+                return null;
+            }
+
+            string commonSpec = File.ReadAllText(commonDirFile).Trim();
+            if (string.IsNullOrWhiteSpace(commonSpec))
+            {
+                return null;
+            }
+
+            string normalizedCommonSpec = commonSpec.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            string commonGitDir = Path.IsPathRooted(normalizedCommonSpec)
+                ? Path.GetFullPath(normalizedCommonSpec)
+                : Path.GetFullPath(Path.Combine(gitDir, normalizedCommonSpec));
+
+            return Path.GetDirectoryName(commonGitDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     private static byte[] DecompressWhole(ReadOnlySpan<byte> bundle, HybridOodleDecoder decoder)
@@ -663,7 +830,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
             _fromWorker = _nodeProcess.StandardOutput.BaseStream;
         }
 
-        private static void ReadExactly(Stream stream, Span<byte> buffer)
+        private void ReadExactly(Stream stream, Span<byte> buffer)
         {
             int offset = 0;
             while (offset < buffer.Length)
@@ -671,7 +838,10 @@ public sealed class Bundles2Reader : IGameArchiveReader
                 int n = stream.Read(buffer[offset..]);
                 if (n == 0)
                 {
-                    throw new EndOfStreamException("ooz_worker closed stdout unexpectedly.");
+                    string hint = !string.IsNullOrEmpty(oozWorkerScript) && !HasSiblingNodeModules(oozWorkerScript)
+                        ? $" (missing 'node_modules' beside '{oozWorkerScript}'; run 'npm ci' in Tools/ooz or set LOCALEXILE_OOZ_WORKER to a checkout with node_modules installed)"
+                        : string.Empty;
+                    throw new EndOfStreamException($"ooz_worker closed stdout unexpectedly{hint}.");
                 }
 
                 offset += n;
