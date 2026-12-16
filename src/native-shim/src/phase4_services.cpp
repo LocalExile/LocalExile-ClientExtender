@@ -4278,7 +4278,7 @@ nm_status_t Phase4Services::tooltip_invalidate_hovered(uint32_t* out_invalidated
         };
 
         uint64_t ws_dtor = sym_addr_p4(c->bid, c->base, "runtime.wstring_destroy");
-        auto destroy_cb = [](void* ws_ptr, void* ud) {
+        WStringDestroyCallback destroy_cb = [](void* ws_ptr, void* ud) {
             const uint64_t dtor = *static_cast<const uint64_t*>(ud);
             if (dtor != 0 && ws_ptr != nullptr) {
                 using DtorFn = void(NM_CALL*)(void*);
