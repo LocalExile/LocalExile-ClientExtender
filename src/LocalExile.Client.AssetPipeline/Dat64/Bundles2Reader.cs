@@ -500,13 +500,27 @@ public sealed class Bundles2Reader : IGameArchiveReader
             clientDirectory,
             Environment.CurrentDirectory,
             AppContext.BaseDirectory,
-            Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER"));
+            Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER"),
+            Environment.GetEnvironmentVariable("LOCALEXILE_SERVER_DIR"));
 
     internal static string? DiscoverOozWorker(
         string clientDirectory,
         string? currentDirectory,
         string? appBaseDirectory,
-        string? envOozWorker)
+        string? envOozWorker) =>
+        DiscoverOozWorker(
+            clientDirectory,
+            currentDirectory,
+            appBaseDirectory,
+            envOozWorker,
+            envServerDir: null);
+
+    internal static string? DiscoverOozWorker(
+        string clientDirectory,
+        string? currentDirectory,
+        string? appBaseDirectory,
+        string? envOozWorker,
+        string? envServerDir)
     {
         if (!string.IsNullOrWhiteSpace(envOozWorker))
         {
@@ -540,6 +554,15 @@ public sealed class Bundles2Reader : IGameArchiveReader
             }
         }
 
+        static string NormalizeDir(string dir)
+        {
+            string full = Path.GetFullPath(dir);
+            string? root = Path.GetPathRoot(full);
+            return root is not null && string.Equals(full, root, StringComparison.Ordinal)
+                ? full
+                : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
         void AddAncestors(List<string> target, string? startDir, bool skipSelf)
         {
             if (string.IsNullOrWhiteSpace(startDir))
@@ -547,11 +570,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
                 return;
             }
 
-            string full = Path.GetFullPath(startDir);
-            string? root = Path.GetPathRoot(full);
-            string? cur = root is not null && string.Equals(full, root, StringComparison.Ordinal)
-                ? full
-                : full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? cur = NormalizeDir(startDir);
             if (skipSelf)
             {
                 cur = Path.GetDirectoryName(cur);
@@ -569,6 +588,55 @@ public sealed class Bundles2Reader : IGameArchiveReader
                 if (string.Equals(next, cur, StringComparison.Ordinal))
                 {
                     break;
+                }
+
+                cur = next;
+            }
+        }
+
+        void AddServerRoot(List<string> target, string serverRoot)
+        {
+            AddRoot(target, serverRoot);
+            if (TryResolveGitWorktreeMainRoot(serverRoot) is { } serverMainRoot)
+            {
+                AddRoot(target, serverMainRoot);
+            }
+        }
+
+        void AddSiblingServerAncestors(List<string> target, string? startDir)
+        {
+            if (string.IsNullOrWhiteSpace(startDir))
+            {
+                return;
+            }
+
+            string tempRoot = NormalizeDir(Path.GetTempPath());
+            StringComparison pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+            string? cur = NormalizeDir(startDir);
+            for (int depth = 0; depth < 10 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                string? next = Path.GetDirectoryName(cur);
+                if (string.IsNullOrEmpty(next) ||
+                    string.Equals(next, cur, StringComparison.Ordinal) ||
+                    string.Equals(cur, tempRoot, pathComparison))
+                {
+                    break;
+                }
+
+                AddServerRoot(target, Path.Combine(cur, "server"));
+                if (TryResolveGitWorktreeMainRoot(cur) is { } mainRoot)
+                {
+                    string normalizedMain = NormalizeDir(mainRoot);
+                    AddServerRoot(target, Path.Combine(normalizedMain, "server"));
+                    if (Path.GetDirectoryName(normalizedMain) is { Length: > 0 } mainParent &&
+                        !string.IsNullOrEmpty(Path.GetDirectoryName(mainParent)) &&
+                        !string.Equals(mainParent, tempRoot, pathComparison))
+                    {
+                        AddServerRoot(target, Path.Combine(mainParent, "server"));
+                    }
                 }
 
                 cur = next;
@@ -608,7 +676,36 @@ public sealed class Bundles2Reader : IGameArchiveReader
         var ambientCandidates = new List<string>();
         AddAncestors(ambientCandidates, currentDirectory, skipSelf: false);
         AddAncestors(ambientCandidates, appBaseDirectory, skipSelf: false);
-        return SelectCandidate(ambientCandidates);
+        if (SelectCandidate(ambientCandidates) is { } ambientWorker)
+        {
+            return ambientWorker;
+        }
+
+        // Fallback when CWD/executable is outside a server repo/worktree:
+        // check LOCALEXILE_SERVER_DIR first, then sibling server/Tools/ooz relative to CWD / app base.
+        if (!string.IsNullOrWhiteSpace(envServerDir))
+        {
+            try
+            {
+                string serverDir = NormalizeDir(envServerDir.Trim());
+                var serverDirCandidates = new List<string>();
+                AddServerRoot(serverDirCandidates, serverDir);
+
+                if (SelectCandidate(serverDirCandidates) is { } serverDirWorker)
+                {
+                    return serverDirWorker;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Ignore malformed env var and continue with sibling fallback.
+            }
+        }
+
+        var siblingServerCandidates = new List<string>();
+        AddSiblingServerAncestors(siblingServerCandidates, currentDirectory);
+        AddSiblingServerAncestors(siblingServerCandidates, appBaseDirectory);
+        return SelectCandidate(siblingServerCandidates);
     }
 
     internal static bool HasSiblingNodeModules(string? oozWorkerScript)

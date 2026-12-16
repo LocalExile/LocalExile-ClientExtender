@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LocalExile.Client.AssetPipeline.Audio;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Waypoint;
@@ -15,7 +16,7 @@ internal sealed class CliUsageException(string message) : Exception(message);
 /// <summary>
 /// Main entry point and command dispatcher for the <c>nativemods</c> developer CLI.
 /// Supports <c>new</c> (<c>tier1</c>, <c>dual</c>, <c>content</c>, <c>overlay</c>),
-/// <c>validate</c>, <c>merge</c>, <c>build</c>, <c>pack</c>, <c>deploy</c>, <c>watch</c>,
+/// <c>validate</c>, <c>merge</c>, <c>convert-audio</c>, <c>build</c>, <c>pack</c>, <c>deploy</c>, <c>watch</c>,
 /// and <c>inspect</c> (<c>bundles2</c>, <c>ggpk</c>, <c>datc64</c>, <c>mesh</c>, <c>bank</c>, <c>ctl</c>).
 /// </summary>
 public static class NativeModsCliApp
@@ -67,6 +68,7 @@ public static class NativeModsCliApp
                 "inspect-skill-tables" => InspectSkillTables(rest, stdout),
                 "validate" => RunValidate(rest, stdout, stderr),
                 "merge" => RunMerge(rest, stdout, stderr),
+                "convert-audio" => RunConvertAudio(rest, stdout, stderr),
                 "build" => RunBuild(rest, stdout, stderr),
                 "pack" => RunPack(rest, stdout, stderr),
                 "deploy" => RunDeploy(rest, stdout, stderr),
@@ -543,6 +545,7 @@ public static class NativeModsCliApp
         string? stockDir = null;
         string? outDir = null;
         string? schemaPath = null;
+        string? oozWorkerPath = null;
         bool jsonOutput = false;
         var inputs = new List<string>();
 
@@ -560,6 +563,14 @@ public static class NativeModsCliApp
             else if (arg is "--schema")
             {
                 schemaPath = RequireValue(args, ref i, arg);
+            }
+            else if (arg is "--ooz-worker" or "--ooz")
+            {
+                if (oozWorkerPath is not null)
+                {
+                    throw new CliUsageException("Duplicate '--ooz-worker' option.");
+                }
+                oozWorkerPath = RequireValue(args, ref i, arg);
             }
             else if (arg is "--patches")
             {
@@ -598,6 +609,27 @@ public static class NativeModsCliApp
             throw new CliUsageException("At least one <patchOrModDir> argument is required.");
         }
 
+        string? resolvedOozWorker = null;
+        if (!string.IsNullOrWhiteSpace(oozWorkerPath))
+        {
+            string fullOozWorker = Path.GetFullPath(oozWorkerPath);
+            if (Directory.Exists(fullOozWorker))
+            {
+                throw new FileNotFoundException(
+                    $"Ooz worker path '{oozWorkerPath}' is a directory; pass the path to 'ooz_worker.mjs'.",
+                    fullOozWorker);
+            }
+
+            if (!File.Exists(fullOozWorker))
+            {
+                throw new FileNotFoundException(
+                    $"Ooz worker script not found: '{oozWorkerPath}'.",
+                    fullOozWorker);
+            }
+
+            resolvedOozWorker = fullOozWorker;
+        }
+
         List<string> patchFiles = ResolvePatchInputPaths(inputs);
         if (patchFiles.Count == 0)
         {
@@ -610,7 +642,7 @@ public static class NativeModsCliApp
             : Dat64SchemaRegistry.LoadFromFile(schemaPath);
 
         string resolvedStockDir = ResolveStockRootDirectory(stockDir);
-        using var source = new DirectoryDat64Source(resolvedStockDir);
+        using var source = new DirectoryDat64Source(resolvedStockDir, resolvedOozWorker);
         DatPatchMergeResult result = DatPatchMerger.Merge(source, docs, schema, outDir);
 
         if (jsonOutput)
@@ -649,6 +681,149 @@ public static class NativeModsCliApp
             }
 
             stdout.WriteLine($"  RowMap  {Path.Combine(Path.GetFullPath(outDir), "content-row-map.json")}");
+        }
+
+        _ = stderr;
+        return ExitSuccess;
+    }
+
+    private static int RunConvertAudio(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            PrintConvertAudioUsage(stdout);
+            return ExitSuccess;
+        }
+
+        string? inputPath = null;
+        string? outputPath = null;
+        int sampleRate = AudioTranscoder.DefaultSampleRate;
+        int channels = AudioTranscoder.DefaultChannels;
+        int quality = 5;
+        bool jsonOutput = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--in" or "-i")
+            {
+                if (inputPath is not null)
+                {
+                    throw new CliUsageException("Duplicate input audio option for 'nativemods convert-audio'.");
+                }
+
+                inputPath = RequireValue(args, ref i, arg);
+            }
+            else if (arg is "--out" or "-o")
+            {
+                if (outputPath is not null)
+                {
+                    throw new CliUsageException("Duplicate '--out' option for 'nativemods convert-audio'.");
+                }
+
+                outputPath = RequireValue(args, ref i, arg);
+            }
+            else if (arg is "--sample-rate")
+            {
+                string raw = RequireValue(args, ref i, arg);
+                if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out sampleRate) ||
+                    sampleRate < 8000 || sampleRate > 192000)
+                {
+                    throw new CliUsageException($"Invalid --sample-rate '{raw}'. Expected an integer between 8000 and 192000.");
+                }
+            }
+            else if (arg is "--channels")
+            {
+                string raw = RequireValue(args, ref i, arg);
+                if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out channels) ||
+                    channels is not (1 or 2))
+                {
+                    throw new CliUsageException($"Invalid --channels '{raw}'. Expected 1 (mono) or 2 (stereo).");
+                }
+            }
+            else if (arg is "--quality")
+            {
+                string raw = RequireValue(args, ref i, arg);
+                if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out quality) ||
+                    quality < 0 || quality > 10)
+                {
+                    throw new CliUsageException($"Invalid --quality '{raw}'. Expected an integer between 0 and 10.");
+                }
+            }
+            else if (arg is "--json")
+            {
+                jsonOutput = true;
+            }
+            else if (arg.StartsWith('-'))
+            {
+                throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods convert-audio'.");
+            }
+            else if (inputPath is null)
+            {
+                inputPath = arg;
+            }
+            else
+            {
+                throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods convert-audio'.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(inputPath))
+        {
+            throw new CliUsageException("Missing required '--in <audioFile>' option.");
+        }
+
+        if (string.IsNullOrWhiteSpace(outputPath))
+        {
+            throw new CliUsageException("Missing required '--out <file.ogg>' option.");
+        }
+
+        string fullIn = Path.GetFullPath(inputPath);
+        if (Path.EndsInDirectorySeparator(inputPath) || Directory.Exists(fullIn))
+        {
+            throw new FileNotFoundException($"Source audio path '{inputPath}' is a directory; pass an audio file.", fullIn);
+        }
+
+        if (!File.Exists(fullIn))
+        {
+            throw new FileNotFoundException($"Source audio file not found: '{inputPath}'.", fullIn);
+        }
+
+        if (Path.EndsInDirectorySeparator(outputPath))
+        {
+            throw new IOException($"Output audio path '{outputPath}' is a directory; pass a target .ogg file path.");
+        }
+
+        string fullOut = Path.GetFullPath(outputPath);
+        if (Path.EndsInDirectorySeparator(fullOut) || Directory.Exists(fullOut))
+        {
+            throw new IOException($"Output audio path '{outputPath}' is a directory; pass a target .ogg file path.");
+        }
+
+        StringComparison pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (string.Equals(fullIn, fullOut, pathComparison))
+        {
+            throw new ArgumentException($"Input and output audio paths must differ ('{fullIn}').");
+        }
+
+        OggVorbisInfo info = AudioTranscoder.TranscodeToOggVorbis(fullIn, fullOut, sampleRate, channels, quality);
+
+        if (jsonOutput)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                Input = fullIn,
+                Output = fullOut,
+                info.SampleRate,
+                info.Channels,
+                info.FileSizeBytes,
+            }, JsonOutputOptions));
+        }
+        else
+        {
+            stdout.WriteLine($"Transcoded '{fullIn}' -> '{fullOut}' ({info.SampleRate}Hz, {info.Channels}ch Vorbis, {info.FileSizeBytes} bytes).");
         }
 
         _ = stderr;
@@ -1373,7 +1548,8 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods validate-skills <patchOrModDir> [--stock <stockDir>] [--against <patchOrModDir>...]");
         writer.WriteLine("  nativemods inspect-skill-tables");
         writer.WriteLine("  nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--stock <stockDir>] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
-        writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
+        writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--ooz-worker <ooz_worker.mjs>] [--json] <patchOrModDir>...");
+        writer.WriteLine("  nativemods convert-audio --in <audioFile> --out <file.ogg> [--sample-rate <hz>] [--channels <1|2>] [--quality <0..10>] [--json]");
         writer.WriteLine("  nativemods build [modDir] [--configuration <Release|Debug>] [--output <dir>] [--skip-validate] [--json]");
         writer.WriteLine("  nativemods pack [modDir] [--out <dirOrZip>] [--compression <stored|deflate|brotli>] [--zip] [--no-bundle] [--json]");
         writer.WriteLine("  nativemods deploy <modDirOrZip> --target <localExileRoot> [--stock <stockDir>] [--compression <mode>] [--json]");
@@ -1393,8 +1569,13 @@ public static class NativeModsCliApp
 
     private static void PrintMergeUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
+        writer.WriteLine("Usage: nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--ooz-worker <ooz_worker.mjs>] [--json] <patchOrModDir>...");
         writer.WriteLine("Offline node DAT patches require a new or empty standalone output directory outside .merged-cache.");
+    }
+
+    private static void PrintConvertAudioUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: nativemods convert-audio --in <audioFile> --out <file.ogg> [--sample-rate <hz>] [--channels <1|2>] [--quality <0..10>] [--json]");
     }
 
     private static void PrintBuildUsage(TextWriter writer)
