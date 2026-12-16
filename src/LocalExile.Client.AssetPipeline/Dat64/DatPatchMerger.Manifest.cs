@@ -67,6 +67,10 @@ public static partial class DatPatchMerger
         ulong count = table.ReadUInt64(row, column.Offset);
         ulong offset = table.ReadUInt64(row, column.Offset + 8);
         if (count == 0 || offset is 0xFEFEFEFE or 0xFEFEFEFEFEFEFEFE) return [];
+        if (column.IsOpaqueArray)
+        {
+            throw new InvalidDataException($"Cannot read non-empty opaque array column '{column.Name}' at row {row} (count={count}).");
+        }
         ulong elemSize = (ulong)column.ElementSize * (column.IsInterval ? 2UL : 1UL);
         if (elemSize == 0 || offset > (ulong)table.VariableSection.Length ||
             count > ((ulong)table.VariableSection.Length - offset) / elemSize)
@@ -94,7 +98,9 @@ public static partial class DatPatchMerger
         {
             string path = rawPath.Replace('\\', '/');
             if (!IsLocalizedSibling(path, name)) throw new InvalidDataException($"Invalid localized path '{path}'.");
-            if (!path.StartsWith("Data/", StringComparison.OrdinalIgnoreCase)) path = "Data/" + path;
+            path = path.StartsWith("Data/", StringComparison.OrdinalIgnoreCase)
+                ? "Data/" + path[5..]
+                : "Data/" + path;
             if (options?.SynchronizeLocalizedSiblings == false)
             {
                 warnings.Add($"Skipped localized sibling '{path}'. Its row count may differ from {name}.");
@@ -110,7 +116,9 @@ public static partial class DatPatchMerger
             var patcher = new Dat64TablePatcher(sibling);
             // Preserve translated stock cells unless the patch explicitly edits them. Rebase all new variable data.
             var edited = state.Edits.ToLookup(e => e.RowIndex);
-            foreach (int index in state.ModifiedRows.Concat(state.RowMapEntries.Values.Select(e => e.RowIndex)).Distinct().Order())
+            foreach (int index in state.ModifiedRows
+                .Concat(Enumerable.Range(state.StockTable.RowCount, merged.RowCount - state.StockTable.RowCount))
+                .Distinct().Order())
             {
                 bool append = index >= sibling.RowCount;
                 byte[] row = append ? new byte[merged.RowStride] : patcher.CloneRow(index);

@@ -364,4 +364,38 @@ public sealed class DatEnginePolicyTests
         }
         finally { Directory.Delete(root, true); }
     }
+
+    [Fact]
+    public void LocalizedArchivePathsCanonicalizeToDataPrefixAndNoOpModifyOmitsEmptyColumns()
+    {
+        const string name = "ClientStrings";
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"ClientStrings","columns":[{"name":"Id","type":"string"},{"name":"Text","type":"string"},{"name":"HASH32","type":"u32"}]}]}
+            """);
+        byte[] stock = Table(20);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["Data/ClientStrings.datc64"] = stock,
+            ["data/french/clientstrings.datc64"] = stock,
+            ["data/clientstrings.datcl64"] = stock,
+        });
+        var patch = Patch(name, new
+        {
+            modify = new[] { new { rowIndex = 0, fields = new { } } },
+            append = new[] { new { key = "a", fields = new { Id = "NewId", Text = "NewText" } } },
+        });
+        string outDir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var merged = DatPatchMerger.Merge(source, [patch], registry, outDir);
+            Assert.All(merged.GeneratedOverlays.Keys, path => Assert.StartsWith("Data/", path, StringComparison.Ordinal));
+            Assert.Empty(merged.RowMap.Tables[name].ModifiedRows!);
+            // On case-sensitive filesystems, only uppercase Data/ must be created — never a sibling lowercase data/.
+            var dataDirs = Directory.EnumerateDirectories(outDir)
+                .Where(d => Path.GetFileName(d).Equals("Data", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Assert.Single(dataDirs);
+            Assert.Equal("Data", Path.GetFileName(dataDirs[0]));
+        }
+        finally { Directory.Delete(outDir, true); }
+    }
 }
