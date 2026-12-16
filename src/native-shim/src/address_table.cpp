@@ -1710,7 +1710,7 @@ constexpr std::array<EmbeddedSymbol, 559> kSymbols3293c328126 = {{
     {"items.config_store_set_string",      "items",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x192a340ull,  "488bc448895808488968104889701848"},
 }};
 
-constexpr std::array<EmbeddedOffset, 555> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 560> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -1733,6 +1733,11 @@ constexpr std::array<EmbeddedOffset, 555> kOffsets3293d = {{
     {"network.socket.write_in_progress",   0x240u},
     {"network.socket.threaded_flag",       0x242u},
     {"network.socket.srw_lock",            0x248u},
+    {"network.app.pending_instance_client", 0x340u},
+    {"network.instance_client.state",      0xc3a0u},
+    {"network.instance_client.connect_stamp", 0xc400u},
+    {"network.socket.cipher",              0x1b8u},
+    {"network.socket.write_open",          0x250u},
     {"network.chat_message.sender",        0x0u},
     {"network.chat_message.text",          0x20u},
     {"rulesets.base.id",                   0x8u},
@@ -2268,7 +2273,7 @@ constexpr std::array<EmbeddedOffset, 555> kOffsets3293d = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 555> kOffsets3293c327984 = {{
+constexpr std::array<EmbeddedOffset, 560> kOffsets3293c327984 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2291,6 +2296,11 @@ constexpr std::array<EmbeddedOffset, 555> kOffsets3293c327984 = {{
     {"network.socket.write_in_progress",   0x240u},
     {"network.socket.threaded_flag",       0x242u},
     {"network.socket.srw_lock",            0x248u},
+    {"network.app.pending_instance_client", 0x340u},
+    {"network.instance_client.state",      0xc3a0u},
+    {"network.instance_client.connect_stamp", 0xc400u},
+    {"network.socket.cipher",              0x1b8u},
+    {"network.socket.write_open",          0x250u},
     {"network.chat_message.sender",        0x0u},
     {"network.chat_message.text",          0x20u},
     {"rulesets.base.id",                   0x8u},
@@ -2826,7 +2836,7 @@ constexpr std::array<EmbeddedOffset, 555> kOffsets3293c327984 = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 555> kOffsets3293c328126 = {{
+constexpr std::array<EmbeddedOffset, 560> kOffsets3293c328126 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2849,6 +2859,11 @@ constexpr std::array<EmbeddedOffset, 555> kOffsets3293c328126 = {{
     {"network.socket.write_in_progress",   0x240u},
     {"network.socket.threaded_flag",       0x242u},
     {"network.socket.srw_lock",            0x248u},
+    {"network.app.pending_instance_client", 0x340u},
+    {"network.instance_client.state",      0xc3a0u},
+    {"network.instance_client.connect_stamp", 0xc400u},
+    {"network.socket.cipher",              0x1b8u},
+    {"network.socket.write_open",          0x250u},
     {"network.chat_message.sender",        0x0u},
     {"network.chat_message.text",          0x20u},
     {"rulesets.base.id",                   0x8u},

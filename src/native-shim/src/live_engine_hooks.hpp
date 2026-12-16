@@ -32,6 +32,36 @@ nm_status_t oodle_decompress_latched(
     size_t         raw_len);
 void oodle_reset_fault_latch_for_tests() noexcept;
 
+struct LiveConnectionOffsets {
+    size_t pending_instance_off = 0x340u;
+    size_t active_instance_off  = 0x348u;
+    size_t sock_off             = 0xC288u;
+    size_t state_off            = 0xC3A0u;
+    size_t connect_stamp_off    = 0xC400u;
+    size_t cipher_off           = 0x1B8u;
+    size_t write_open_off       = 0x250u;
+};
+
+// Selects an open, Salsa20-encrypted live InstanceClient / SocketStream pair from App.
+// When `allow_pending` is true, prefers App+0x340 (pending/connecting InstanceClient) once
+// S->C 0x0011 StartEncryption has installed its cipher at SocketStream+0x1B8 so ClientHandshake
+// (C->S 0x02CA) can complete before S->C 0x001d promotes App+0x340 -> App+0x348.
+bool select_live_connection_ptrs(
+    const void*                  app,
+    const LiveConnectionOffsets& offsets,
+    bool                         allow_pending,
+    bool (*readable)(const void*, size_t),
+    void**                       out_instance,
+    void**                       out_sock,
+    uint64_t*                    out_connect_stamp = nullptr) noexcept;
+
+// Computes the stable 64-bit connection token for an InstanceClient / SocketStream pair.
+// Identical before and after S->C 0x001d promotes App+0x340 -> App+0x348.
+uint64_t compute_live_connection_token(
+    const void* instance,
+    const void* sock,
+    uint64_t    connect_stamp) noexcept;
+
 // Installs and coordinates all live 3.29.3d Win64 engine hooks and 0.2.0 native bridges.
 class LiveEngineHooks {
 public:

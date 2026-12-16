@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -5700,7 +5701,7 @@ int test_phase5_prologues_and_address_table() {
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 555u);
+    CHECK(off_count == 560u);
 
     // Verify all 16 new Phase 5 offsets resolve to exact verified values.
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.stack.size")->offset == 0x18u);
@@ -6308,8 +6309,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
     {
         uint32_t off_count_3d = 0u, off_count_3c = 0u;
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 555u);
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 555u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 560u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 560u);
         struct ExpectedOff {
             const char* name;
             size_t      offset;
@@ -9578,6 +9579,188 @@ int test_dx12_swapchain_restart() {
 }
 #endif
 
+int test_pre_area_pending_connection_selection_and_token_continuity() {
+    using nativemods::LiveConnectionOffsets;
+    using nativemods::compute_live_connection_token;
+    using nativemods::find_offset;
+    using nativemods::select_live_connection_ptrs;
+
+    // 1. Verify address table exposes all 5 pre-area connection struct offsets across all builds.
+    for (nm_build_id_t bid : {NM_BUILD_3_29_3D_328228, NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
+        const auto* o_pend = find_offset(bid, "network.app.pending_instance_client");
+        const auto* o_act  = find_offset(bid, "network.app.instance_client");
+        const auto* o_st   = find_offset(bid, "network.instance_client.state");
+        const auto* o_cs   = find_offset(bid, "network.instance_client.connect_stamp");
+        const auto* o_ciph = find_offset(bid, "network.socket.cipher");
+        const auto* o_open = find_offset(bid, "network.socket.write_open");
+        CHECK(o_pend && o_pend->offset == 0x340u);
+        CHECK(o_act  && o_act->offset  == 0x348u);
+        CHECK(o_st   && o_st->offset   == 0xC3A0u);
+        CHECK(o_cs   && o_cs->offset   == 0xC400u);
+        CHECK(o_ciph && o_ciph->offset == 0x1B8u);
+        CHECK(o_open && o_open->offset == 0x250u);
+    }
+
+    auto always_readable = [](const void* p, size_t) -> bool { return p != nullptr; };
+    LiveConnectionOffsets off{};
+
+    std::vector<uint8_t> app(0x360u, 0);
+    std::vector<uint8_t> inst_a(0xC500u, 0);
+    std::vector<uint8_t> inst_b(0xC500u, 0);
+    std::vector<uint8_t> sock_a(0x300u, 0);
+    std::vector<uint8_t> sock_b(0x300u, 0);
+    uint64_t fake_cipher_a = 0x11111111ULL;
+    uint64_t fake_cipher_b = 0x22222222ULL;
+
+    auto set_ptr = [](std::vector<uint8_t>& buf, size_t offset, void* val) {
+        std::memcpy(buf.data() + offset, &val, sizeof(val));
+    };
+    auto set_u32 = [](std::vector<uint8_t>& buf, size_t offset, uint32_t val) {
+        std::memcpy(buf.data() + offset, &val, sizeof(val));
+    };
+    auto set_u64 = [](std::vector<uint8_t>& buf, size_t offset, uint64_t val) {
+        std::memcpy(buf.data() + offset, &val, sizeof(val));
+    };
+
+    void* out_inst = nullptr;
+    void* out_sock = nullptr;
+    uint64_t out_stamp = 0;
+
+    // 2. Login/character-select screen: both slots null -> false.
+    CHECK(!select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+
+    // 3. Initial login connecting on App+0x340 BEFORE S->C 0x0011 (cipher == nullptr): MUST NOT select!
+    set_ptr(app, off.pending_instance_off, inst_a.data());
+    set_u32(inst_a, off.state_off, 2u);
+    set_u64(inst_a, off.connect_stamp_off, 0xABCDE001ULL);
+    set_ptr(inst_a, off.sock_off, sock_a.data());
+    sock_a[off.write_open_off] = 1u;
+    CHECK(!select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+
+    // 4. S->C 0x0011 installs Salsa20 cipher at sock+0x1B8 (pre-0x001d):
+    //    - allow_pending=true selects pending (App+0x340) immediately for ClientHandshake!
+    //    - allow_pending=false (chat) still rejects pre-area socket!
+    set_ptr(sock_a, off.cipher_off, &fake_cipher_a);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    CHECK(out_sock == sock_a.data());
+    CHECK(out_stamp == 0xABCDE001ULL);
+    const uint64_t pre_area_token = compute_live_connection_token(out_inst, out_sock, out_stamp);
+    CHECK(pre_area_token != 0ull);
+    CHECK(!select_live_connection_ptrs(app.data(), off, false, always_readable, &out_inst, &out_sock, &out_stamp));
+
+    // 5. S->C 0x001d promotes exact same InstanceClient from App+0x340 -> App+0x348 (state 2 -> 3):
+    //    Token MUST remain identical (no redundant re-handshake or disconnect flicker!).
+    set_ptr(app, off.pending_instance_off, nullptr);
+    set_ptr(app, off.active_instance_off, inst_a.data());
+    set_u32(inst_a, off.state_off, 3u);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    CHECK(out_sock == sock_a.data());
+    CHECK(compute_live_connection_token(out_inst, out_sock, out_stamp) == pre_area_token);
+    CHECK(select_live_connection_ptrs(app.data(), off, false, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+
+    // 6. Zone transition: new pending InstanceClient (inst_b) on App+0x340 while old inst_a still on App+0x348.
+    //    Before inst_b receives 0x0011 (cipher == nullptr), selection stays on inst_a!
+    set_ptr(app, off.pending_instance_off, inst_b.data());
+    set_u32(inst_b, off.state_off, 2u);
+    set_u64(inst_b, off.connect_stamp_off, 0xABCDE002ULL);
+    set_ptr(inst_b, off.sock_off, sock_b.data());
+    sock_b[off.write_open_off] = 1u;
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+
+    //    Once inst_b receives 0x0011 (cipher != nullptr), allow_pending=true switches immediately to inst_b,
+    //    producing a distinct connection token while allow_pending=false (chat) stays on active inst_a!
+    set_ptr(sock_b, off.cipher_off, &fake_cipher_b);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_b.data());
+    CHECK(out_sock == sock_b.data());
+    CHECK(out_stamp == 0xABCDE002ULL);
+    const uint64_t next_area_token = compute_live_connection_token(out_inst, out_sock, out_stamp);
+    CHECK(next_area_token != 0ull && next_area_token != pre_area_token);
+    CHECK(select_live_connection_ptrs(app.data(), off, false, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+
+    // 7. Refused / disconnected pending connection (state == 1 or write_open == 0) is skipped cleanly.
+    set_u32(inst_b, off.state_off, 1u);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+
+    set_u32(inst_b, off.state_off, 2u);
+    sock_b[off.write_open_off] = 0u;
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+
+    // Clear active as well -> returns false cleanly.
+    sock_a[off.write_open_off] = 0u;
+    CHECK(!select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+
+    // 8. Poisoned / corrupt InstanceClient.state values (anything outside {2, 3}, e.g. freed heap 0xFEEEFEEE)
+    //    must be rejected on pending (falling back to active) and on active (returning false).
+    sock_a[off.write_open_off] = 1u;
+    sock_b[off.write_open_off] = 1u;
+    for (uint32_t bad_state : {0u, 1u, 4u, 0xFEEEFEEEu, 0xFFFFFFFFu}) {
+        set_u32(inst_b, off.state_off, bad_state);
+        CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+        CHECK(out_inst == inst_a.data());
+    }
+    set_u32(inst_a, off.state_off, 0xDDDDDDDDu);
+    CHECK(!select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    set_u32(inst_a, off.state_off, 3u);
+    set_u32(inst_b, off.state_off, 2u);
+
+    // 9. Unreadable / dangling cipher pointer must be rejected (SocketStream::Flush dereferences [cipher] vtable).
+    static const void* s_blocked_ptr = nullptr;
+    s_blocked_ptr = &fake_cipher_b;
+    auto reject_blocked_cipher = [](const void* p, size_t) -> bool {
+        return p != nullptr && p != s_blocked_ptr;
+    };
+    CHECK(select_live_connection_ptrs(app.data(), off, true, reject_blocked_cipher, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    s_blocked_ptr = nullptr;
+
+    // 10. Pointer+offset wraparound overflow near UINTPTR_MAX must return false without invoking readable().
+    static bool s_readable_called = false;
+    s_readable_called = false;
+    auto forbid_readable = [](const void*, size_t) -> bool {
+        s_readable_called = true;
+        return true;
+    };
+    void* near_max = reinterpret_cast<void*>(std::numeric_limits<uintptr_t>::max() - 0x10u);
+    CHECK(!select_live_connection_ptrs(near_max, off, true, forbid_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(!s_readable_called);
+
+    // Corrupt instance pointer near UINTPTR_MAX on pending falls back cleanly to active.
+    set_ptr(app, off.pending_instance_off, near_max);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    set_ptr(app, off.pending_instance_off, inst_b.data());
+
+    // Corrupt sock pointer near UINTPTR_MAX on pending falls back cleanly to active.
+    set_ptr(inst_b, off.sock_off, near_max);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    set_ptr(inst_b, off.sock_off, sock_b.data());
+
+    // 11. Unreadable connect_stamp degrades gracefully to stamp=0 while still producing a non-zero token.
+    static const void* s_blocked_stamp = nullptr;
+    s_blocked_stamp = inst_b.data() + off.connect_stamp_off;
+    auto reject_stamp = [](const void* p, size_t) -> bool {
+        return p != nullptr && p != s_blocked_stamp;
+    };
+    CHECK(select_live_connection_ptrs(app.data(), off, true, reject_stamp, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_b.data());
+    CHECK(out_sock == sock_b.data());
+    CHECK(out_stamp == 0ull);
+    CHECK(compute_live_connection_token(out_inst, out_sock, out_stamp) != 0ull);
+    s_blocked_stamp = nullptr;
+
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--dx12-restart") == 0) return test_dx12_swapchain_restart();
@@ -9667,6 +9850,7 @@ int main(int argc, char** argv) {
     if (test_ui_mount_guard() != 0) return 1;
     if (test_overlay_dir_batch_registration_and_lifo() != 0) return 1;
     if (test_startup_overlay_readiness_barrier() != 0) return 1;
+    if (test_pre_area_pending_connection_selection_and_token_continuity() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;
