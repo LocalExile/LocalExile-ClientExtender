@@ -1281,7 +1281,8 @@ public sealed class WaypointModInstaller
 
         string defaultClientDir = Path.Combine(localExileRoot, "Client");
         if (Directory.Exists(defaultClientDir) &&
-            (File.Exists(Path.Combine(defaultClientDir, "Bundles2", "_.index.bin")) ||
+            (File.Exists(Path.Combine(defaultClientDir, "Content.ggpk")) ||
+             File.Exists(Path.Combine(defaultClientDir, "Bundles2", "_.index.bin")) ||
              Directory.Exists(Path.Combine(defaultClientDir, "Data"))))
         {
             return defaultClientDir;
