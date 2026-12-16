@@ -276,30 +276,41 @@ public static partial class PoeActPatcher
             var match = Melee().Match(text);
             if (!match.Success) throw new InvalidDataException("Missing Melee animations array.");
             int index = match.Index + match.Length;
+            // RapidJSON in the client requires decimal float literals (IsDouble) for Melee pattern numbers.
+            static string JsonFloat(double value)
+            {
+                string s = value.ToString("R", CultureInfo.InvariantCulture);
+                return s.Contains('.') || s.Contains('E') || s.Contains('e') ? s : s + ".0";
+            }
             // NoWind.ao stores normalized progress and requires a pattern shape. Use the
             // stock Witch right-facing cone for windows without authored geometry.
-            var added = rig.MeleeWindows.Select(pair =>
+            var added = new StringBuilder();
+            bool firstClip = true;
+            foreach (var pair in rig.MeleeWindows)
             {
                 if (!AnimationPatchDocument.Token(pair.Key) || !lengthsExact.TryGetValue(pair.Key, out int clipLength) || clipLength <= 0)
                     throw new InvalidDataException($"Unknown or zero-length melee clip '{pair.Key}'.");
                 if (pair.Value is not { Length: > 0 } || pair.Value.Any(w => w is not { Length: 2 } ||
                     !w.All(double.IsFinite) || w[0] < 0 || w[1] < w[0] || w[1] > clipLength))
                     throw new InvalidDataException($"Invalid melee windows for '{pair.Key}'.");
-                return new
+                var ordered = pair.Value.OrderBy(w => w[0]).ThenBy(w => w[1]).ToArray();
+                for (int i = 1; i < ordered.Length; ++i)
+                    if (ordered[i][1] < ordered[i - 1][1])
+                        throw new InvalidDataException($"Melee windows for '{pair.Key}' end out of start order.");
+                if (!firstClip) added.Append(',');
+                firstClip = false;
+                added.Append("{\"name\":").Append(JsonSerializer.Serialize(pair.Key)).Append(",\"melee_data\":{\"damage_patterns\":[");
+                for (int i = 0; i < ordered.Length; ++i)
                 {
-                    name = pair.Key,
-                    melee_data = new
-                    {
-                        damage_patterns = pair.Value.Select(w => new
-                        {
-                            shape = "Cone", direction = "Right", width = 50, angle = 1.134, length = 150,
-                            key_frames = new[] { new[] { w[0] / clipLength, 0 }, new[] { w[1] / clipLength, 1 } },
-                        }),
-                    },
-                };
-            }).ToArray();
-            string json = JsonSerializer.Serialize(added);
-            text = text.Insert(index, json[1..^1] + (text.AsSpan(index).TrimStart().StartsWith("]", StringComparison.Ordinal) ? "" : ","));
+                    if (i > 0) added.Append(',');
+                    added.Append("{\"shape\":\"Cone\",\"key_frames\":[[")
+                        .Append(JsonFloat(ordered[i][0] / clipLength)).Append(",0.0],[")
+                        .Append(JsonFloat(ordered[i][1] / clipLength))
+                        .Append(",1.0]],\"direction\":\"Right\",\"width\":50.0,\"angle\":1.134,\"length\":150.0}");
+                }
+                added.Append("]}}");
+            }
+            text = text.Insert(index, added.ToString() + (text.AsSpan(index).TrimStart().StartsWith("]", StringComparison.Ordinal) ? "" : ","));
         }
         return Encoding.Unicode.GetBytes(text);
     }

@@ -501,6 +501,15 @@ public sealed class PlayerAnimationTests
         Assert.Equal(2, meleeDoc.RootElement.GetArrayLength());
         Assert.Equal("MySlash", meleeDoc.RootElement[0].GetProperty("name").GetString());
         Assert.Equal("atk", meleeDoc.RootElement[1].GetProperty("name").GetString());
+        // Client JSON parser requires decimal float tokens (IsDouble) for width/angle/length and key_frames.
+        string meleeRaw = patchedCtl[meleeStart..meleeEnd];
+        Assert.Contains("\"width\":50.0", meleeRaw, StringComparison.Ordinal);
+        Assert.Contains("\"length\":150.0", meleeRaw, StringComparison.Ordinal);
+        Assert.Contains(",0.0],[", meleeRaw, StringComparison.Ordinal);
+        Assert.Contains(",1.0]]", meleeRaw, StringComparison.Ordinal);
+        // Nested windows whose end times invert start order must be rejected before reaching the client.
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new(MeleeWindows: new() { ["MySlash"] = [[100, 600], [200, 500]] }), lengths));
 
         // Forward ACT alias targeting a late binding placed after a child stance must fail closed.
         byte[] lateAct = Encoding.Unicode.GetBytes(
