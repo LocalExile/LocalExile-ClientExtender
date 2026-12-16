@@ -1455,7 +1455,7 @@ public sealed class LocalExileGatewayHostOptions
 | `public string? BusDomainKey { get; set; }` | Optional `GatewayBridgeBus` `AppDomain` slot key. |
 | `public bool AttachToBus { get; set; }` | Whether to attach the host bridge to `GatewayBridgeBus` (default `true`). |
 | `public bool UseCoreClientChannel { get; set; }` | Whether to prefer `global::Client.OnRuleset` / `OnCommand` when available (default `true`). |
-| `public bool RemoveSessionOnDisconnect { get; set; }` | Whether to remove closed player sessions on `PlayerLeaving` (default `true`). |
+| `public bool RemoveSessionOnDisconnect { get; set; }` | Whether to remove player sessions on `PlayerLeaving` (disconnect or area transition; default `true`). |
 | `public Action<string, Exception>? OnBusDispatchError { get; set; }` | Optional callback invoked when any `GatewayBridgeBus` participant throws. |
 | `public Action<string, string?, object?>? OnGatewayContext { get; set; }` | Optional callback invoked with `(connectionId, characterName, player)` before bus dispatch. |
 | `public Func<GatewayPlayerContext, Task>? OnPlayerEntered { get; set; }` | Optional callback invoked when a player enters an area. |

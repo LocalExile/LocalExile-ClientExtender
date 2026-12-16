@@ -464,6 +464,7 @@ public sealed record PackageValidationOptions(long MaxPackageBytes = DualModMani
 | Property | Summary |
 |---|---|
 | `public static PackageValidationOptions Default { get; }` | Default Waypoint package validation limits (64 MB, 512 files, 256 KB manifest). |
+| `public IReadOnlySet<string>? ValidAnimationKeys { get; init; }` | Optional set of valid `Animation.dat` action keys (case-sensitive, e.g. loaded via `AnimationDatReader.TryLoadValidActionKeys(string)`). When non-null, every `.act` file in the mod payload has its action keys checked against this set (`ACT001`). |
 
 ---
 
@@ -498,6 +499,7 @@ public static class DualModPackageValidator
 | `public static bool IsModNamespacedPath(string virtualPath, string modId)` | Returns true if a virtual path is properly namespaced under a `Mods/<segment>/` path matching the mod id (or its final hyphen-separated component, e.g. `harvest-garden` -> `Mods/Garden/` or `Mods/harvest-garden/`). |
 | `public static List<AnimationPatchInput> LoadAnimations(string payload, DualModManifest manifest, ICollection<string>? files = null)` | — |
 | `public static List<CrossModConflict> DetectAnimationConflicts(IEnumerable<AnimationPatchInput> inputs)` | — |
+| `public static IReadOnlyList<(string Key, int LineNumber)> ExtractActActionKeys(string actText)` | Extracts `<ActionKey> = ...` assignments inside `{ ... }` blocks of a PoE `.act` file, ignoring comments, string literals, directives without `=`, and top-level metadata outside braces. |
 | `public static string NormalizeVirtualPath(string path)` | — |
 | `public static bool IsSafeRelativeVirtualPath(string path)` | — |
 | `public static bool IsPhysicalPath(string path)` | — |
