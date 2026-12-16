@@ -2570,6 +2570,7 @@ NM_API void NM_CALL nm_dispatch_packet_observed(
     state().phase6.dispatch_packet_observed(direction, opcode, ruleset_id, payload, payload_len);
 }
 
+extern "C++" {
 static std::unique_lock<std::mutex> enter_widget_mutation() {
     auto& s = state();
     const auto epoch = s.startup.epoch.load();
@@ -2580,6 +2581,7 @@ static std::unique_lock<std::mutex> enter_widget_mutation() {
     auto lock = s.startup.enter(s.init_mutex, epoch);
     if (!lock || !s.initialized) return {};
     return lock;
+}
 }
 
 NM_API nm_status_t NM_CALL nm_atlas_widget_register(
