@@ -1365,7 +1365,7 @@ public sealed class WaypointModInstaller
 
     private static T ReadInstalledPatch<T>(string exactPath, string lowerPath, Func<string, T> read)
     {
-        if (exactPath != lowerPath && ResolveOnDiskSpelling(exactPath, lowerPath) is { } onDiskPath)
+        if (exactPath != lowerPath && ResolveCompleteOnDiskPath(exactPath, lowerPath) is { } onDiskPath)
         {
             return read(onDiskPath);
         }
@@ -1377,7 +1377,7 @@ public sealed class WaypointModInstaller
         }
     }
 
-    private static string? ResolveOnDiskSpelling(string exactPath, string lowerPath)
+    private static string? ResolveCompleteOnDiskPath(string exactPath, string lowerPath)
     {
         char[] seps = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
         string[] exactParts = exactPath.Split(seps, StringSplitOptions.RemoveEmptyEntries);
@@ -1389,48 +1389,54 @@ public sealed class WaypointModInstaller
         while (common < exactParts.Length && string.Equals(exactParts[common], lowerParts[common], StringComparison.Ordinal))
             common++;
 
-        string current = Path.GetPathRoot(exactPath) ?? "";
+        string prefix = Path.GetPathRoot(exactPath) ?? "";
         int start = 0;
-        if (!string.IsNullOrEmpty(current) && exactParts.Length > 0
-            && string.Equals(exactParts[0], current.TrimEnd(seps), StringComparison.Ordinal))
+        if (!string.IsNullOrEmpty(prefix) && exactParts.Length > 0
+            && string.Equals(exactParts[0], prefix.TrimEnd(seps), StringComparison.Ordinal))
         {
             start = 1;
         }
         for (int i = start; i < common; i++)
-            current = string.IsNullOrEmpty(current) ? exactParts[i] : Path.Combine(current, exactParts[i]);
+            prefix = string.IsNullOrEmpty(prefix) ? exactParts[i] : Path.Combine(prefix, exactParts[i]);
 
-        for (int i = common; i < exactParts.Length; i++)
+        if (ExactTailExistsOnDisk(prefix, exactParts, common))
+            return exactPath;
+        if (ExactTailExistsOnDisk(prefix, lowerParts, common))
+            return lowerPath;
+        return null;
+    }
+
+    private static bool ExactTailExistsOnDisk(string prefix, string[] parts, int startIndex)
+    {
+        string current = prefix;
+        for (int i = startIndex; i < parts.Length; i++)
         {
             if (string.IsNullOrEmpty(current) || !Directory.Exists(current))
-                return null;
+                return false;
 
-            string? exactMatch = null;
-            string? lowerMatch = null;
+            string? match = null;
             try
             {
                 foreach (string entry in Directory.EnumerateFileSystemEntries(current))
                 {
-                    string name = Path.GetFileName(entry);
-                    if (string.Equals(name, exactParts[i], StringComparison.Ordinal))
+                    if (string.Equals(Path.GetFileName(entry), parts[i], StringComparison.Ordinal))
                     {
-                        exactMatch = entry;
+                        match = entry;
                         break;
                     }
-                    if (lowerMatch is null && string.Equals(name, lowerParts[i], StringComparison.Ordinal))
-                        lowerMatch = entry;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return null;
+                return false;
             }
 
-            current = exactMatch ?? lowerMatch ?? "";
-            if (string.IsNullOrEmpty(current))
-                return null;
+            if (match is null)
+                return false;
+            current = match;
         }
 
-        return current;
+        return File.Exists(current);
     }
 
     private static List<TextAssetPatchDocument> CollectInstalledModTextPatches(

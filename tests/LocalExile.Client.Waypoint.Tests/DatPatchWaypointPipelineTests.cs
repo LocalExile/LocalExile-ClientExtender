@@ -888,6 +888,113 @@ public sealed class DatPatchWaypointPipelineTests
         }
     }
 
+    [Fact]
+    public void Uninstall_DoesNotBypassLockedLowercasePatchViaHybridCaseSibling()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"lece-hybrid-case-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            string installRoot = Path.Combine(root, "game");
+            string stockClientDir = Path.Combine(root, "stock-client");
+            Directory.CreateDirectory(Path.Combine(stockClientDir, "metadata"));
+            File.WriteAllText(Path.Combine(stockClientDir, "metadata", "hybridkeep.txt"), "base", new UTF8Encoding(false));
+
+            string modId = "hybrid-keep";
+            string removedId = "hybrid-remove";
+            string keptPkg = Path.Combine(root, "pkg-keep");
+            string removedPkg = Path.Combine(root, "pkg-remove");
+            string keptDat = Patch(modId, 1241);
+            string keptText = """{"schemaVersion":1,"modId":"hybrid-keep","targetPath":"metadata/hybridkeep.txt","operations":[{"kind":"InsertAfter","anchor":"base","content":"\nkeep-line"}]}""";
+            string removedDat = Patch(removedId, 1242);
+
+            Directory.CreateDirectory(Path.Combine(keptPkg, "client", "Mods", modId));
+            var keptManifest = new DualModManifest
+            {
+                Id = modId,
+                Name = modId,
+                Description = "Hybrid case test",
+                Author = "Test",
+                Version = "1.0.0",
+                CompatibleClientVersions = ["0.5.2-beta"],
+                Kind = "feature",
+                NativeClient = new NativeClientManifest
+                {
+                    SdkVersionRange = ">=1.0.0 <2.0.0",
+                    PayloadDir = "client",
+                    DatPatches = [$"Mods/{modId}/Content.datpatch.json"],
+                    TextPatches = [$"Mods/{modId}/Text.textpatch.json"],
+                },
+            };
+            File.WriteAllText(Path.Combine(keptPkg, "mod.json"), keptManifest.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(keptPkg, "client", "Mods", modId, "Content.datpatch.json"), keptDat, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(keptPkg, "client", "Mods", modId, "Text.textpatch.json"), keptText, new UTF8Encoding(false));
+            CreateModPackage(removedPkg, removedId, removedDat);
+
+            var options = new InstallOptions
+            {
+                Dat64Source = Stock(false),
+                StockClientDirectory = stockClientDir,
+                EnableOnInstall = false,
+            };
+            var installer = new WaypointModInstaller();
+            var keepInstall = installer.Install(keptPkg, installRoot, options);
+            Assert.True(keepInstall.Succeeded, keepInstall.ToHumanReadableSummary());
+            var remInstall = installer.Install(removedPkg, installRoot, options);
+            Assert.True(remInstall.Succeeded, remInstall.ToHumanReadableSummary());
+
+            string clientModsRoot = WaypointModInstaller.GetClientModsRoot(installRoot);
+            string filesDir = Path.Combine(clientModsRoot, modId, "files");
+            string lowerDat = Path.Combine(filesDir, "mods", modId, "content.datpatch.json");
+            string lowerText = Path.Combine(filesDir, "mods", modId, "text.textpatch.json");
+            Assert.True(File.Exists(lowerDat));
+            Assert.True(File.Exists(lowerText));
+
+            // On case-sensitive filesystems, place undeclared hybrid siblings (Mods/.../content.datpatch.json
+            // and Mods/.../text.textpatch.json). Whole-path resolution must ignore them and still hit the
+            // locked lowercase files.
+            string hybridDir = Path.Combine(filesDir, "Mods", modId);
+            if (!Directory.Exists(hybridDir))
+            {
+                Directory.CreateDirectory(hybridDir);
+                File.WriteAllText(Path.Combine(hybridDir, "content.datpatch.json"), keptDat, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(hybridDir, "text.textpatch.json"), keptText, new UTF8Encoding(false));
+            }
+
+            string ledgerPath = WaypointModInstaller.GetLedgerPath(installRoot);
+            string ledgerBefore = File.ReadAllText(ledgerPath);
+            string rowMapPath = Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            string rowMapBefore = File.ReadAllText(rowMapPath);
+            string removedClientDir = Path.Combine(clientModsRoot, removedId);
+
+            // Lock lowercase DAT patch: uninstall must fail and preserve ledger, cache, and removed mod dir.
+            using (new FileStream(lowerDat, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+            }
+            Assert.Equal(ledgerBefore, File.ReadAllText(ledgerPath));
+            Assert.Equal(rowMapBefore, File.ReadAllText(rowMapPath));
+            Assert.True(Directory.Exists(removedClientDir));
+
+            // Lock lowercase text patch: uninstall must likewise fail and preserve everything.
+            using (new FileStream(lowerText, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+            }
+            Assert.Equal(ledgerBefore, File.ReadAllText(ledgerPath));
+            Assert.Equal(rowMapBefore, File.ReadAllText(rowMapPath));
+            Assert.True(Directory.Exists(removedClientDir));
+
+            // After unlocking both, retry succeeds cleanly.
+            Assert.True(installer.Uninstall(removedId, installRoot, options).RemovedClientDir);
+            Assert.False(Directory.Exists(removedClientDir));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class ObservedStockSource(IDat64Source stock, Action onRead) : IDat64Source
     {
         public bool TryReadTable(string tableName, out byte[] bytes)
