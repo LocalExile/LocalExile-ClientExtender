@@ -40,7 +40,7 @@ public static class PassiveJewelDistanceBuilder
 {
     /// <summary>
     /// Maximum Euclidean reach (in passive-tree world units) included in stock <c>.pjd</c> lists.
-    /// The furthest stock entry is 2879.9 (list 61); no stock list exceeds 2880.
+    /// The furthest stock entry is 2879.9939 (list 45); no stock list exceeds 2880.
     /// </summary>
     public const double DefaultReach = 2880.0;
 

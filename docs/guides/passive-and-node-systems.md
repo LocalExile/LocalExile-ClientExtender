@@ -30,7 +30,7 @@ This guide documents every passive-tree, Atlas, and generated/league node system
   - `Id` (unique string key), `PassiveSkillGraphId` (unique `u16` matching the `.psg` node ID; shared 16-bit pool across all trees), `Name`, `Icon_DDSFile`, `Stats` (`rid[]` into `Stats`), `Stat1Value`..`Stat5Value`, `IsKeystone`, `IsNotable`, `SkillPointsGranted`.
   - **Edges & Orbits (`.psg`):** Nodes live in a `Group` (`x, y`) at an `orbit` index and `orbitIndex`. Standard edges are undirected in gameplay, but see the Ascendancy edge-direction rule below.
 - **Mastery (`PassiveSkills` + `PassiveSkillMasteryGroups` + `PassiveSkillMasteryEffects`):**
-  - Set `IsJustIcon = true` and `MasteryGroup` -> row in `PassiveSkillMasteryGroups` (which references `PassiveSkillMasteryEffects[]` and `InactiveIcon`/`ActiveIcon`).
+  - Set `IsJustIcon = true` and `MasteryGroup` -> row in `PassiveSkillMasteryGroups` (columns `MasteryEffects`, `InactiveIcon` and `ActiveIcon`).
   - Note: Mastery nodes are excluded from jewel radius targets.
 - **Class Start Nodes:**
   - `Characters` foreign key (`Characters[]`) marks a node as a class root (`IsRoot` / class starting position in `.psg`).
@@ -133,7 +133,7 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 ### Tables & Map Nodes
 - **Appendable tables:** `AtlasNode`, `MapPins`, `MapConnections`, `MapDeviceRecipes`.
 - **Normal / Unique / Special Map Nodes (`AtlasNode`):**
-  - `Area1` -> `WorldAreas`, `ItemVisualIdentityKey`, `X`/`Y` map coordinates, `Tier`, `Connections` (links between map nodes), `IsUniqueMap`, `Node_DDSFile`, `FlavourText`.
+  - `Area1` -> `WorldAreas`, `UniqueArt`, unnamed coordinate floats, `Tier`, `Connections` (links between map nodes), `IsUniqueMap`, `Node_DDSFile`, `FlavourText`.
   - Links are defined symmetrically in `Connections` (and `MapConnections` for campaign/world map pin connections).
   - Completion and bonus-objective tracking remain server-authoritative (stored per account/league in LocalExile and synced via stock Atlas state packets).
 
@@ -215,7 +215,7 @@ For native / low-level callers, `LocalExile.ClientHost.dll` exports:
 - `nm_atlas_widget_update(uint32_t widget_id, const nm_atlas_widget_desc_t* desc)`
 - `nm_atlas_widget_unregister(uint32_t widget_id)`
 - `nm_atlas_widget_clear_all(void)`
-- `nm_atlas_widget_set_click_callback(nm_atlas_widget_click_fn cb, void* user_data)`
+- `nm_atlas_widget_set_click_callback(nm_atlas_widget_click_fn cb, void* user_data)` handles beacon clicks only. Counter plaques support hover tooltips.
 - `nm_atlas_widgets_is_ready(void)`
 
 ---
@@ -229,7 +229,7 @@ All tables below are defined in `data/schemas/poe-3.29-dat-schema.json`, marked 
 | **Incursion Temple Rooms** | `IncursionRooms` | — | `Id`, `Name`, `Tier`, `MinLevel`, `RoomUpgrade_IncursionRoomsKey`, `RoomUpgradeFrom_IncursionRoomsKey`, `Mods`, `PresentARMFile`, `PastARMFile`, `HASH16`, `UIIcon`, `FlavourText`, `Description` | Client renders temple room grid, upgrade arrows, and tooltips from `IncursionRooms.datc64`; server rolls incursion rooms and applies `Mods` to the temple area. |
 | **Delve Cavities & Rooms** | `DelveFeatures`, `DelveRooms` | — | `DelveFeatures`: `Id`, `Name`, `SpawnWeight`, `WorldAreasKey`, `Image`, `AchievementItemsKeys`, `MinDepth`, `Description`; `DelveRooms`: `DelveBiomesKey`, `DelveFeaturesKey`, `ARMFile` | Client renders subterranean chart icons/labels from `DelveFeatures`; server generates the infinite grid and picks `ARMFile` from `DelveRooms`. |
 | **Labyrinth Layout** | `LabyrinthSection`, `LabyrinthSectionLayout` | — | `LabyrinthSection`: `Id`, `ExclusionGroup`; `LabyrinthSectionLayout`: `LabyrinthSectionKey`, `LabyrinthSectionLayoutKeys`, `LabyrinthSecretsKey0`/`1`, `LabyrinthAreasKey`, `LabyrinthNodeOverridesKeys`, `Float0`, `Float1` | Client renders the Izaro/plaque map chart from `LabyrinthSectionLayout`; server generates daily layouts and room transitions. |
-| **Blight Topologies & Towers** | *(stock `.datc64` / `.arm` topology assets via file overlay)* | — | Blight lane topologies and tower foundations are driven by `BlightTowers` / `BlightEncounter` / area `.arm` graphs and server lane generation | Override lane/tower visuals via `IFileOverlayService`; tower placement and wave spawning are server-authoritative. |
+| **Blight Topologies & Towers** | *(stock `.datc64` / `.arm` topology assets via file overlay)* | — | Blight lane topologies and tower foundations are driven by `BlightTowers` / `BlightEncounterTypes` / `BlightEncounterWaves` / `BlightTopologies` / `BlightTopologyNodes` / area `.arm` graphs and server lane generation | Override lane/tower visuals via `IFileOverlayService`; tower placement and wave spawning are server-authoritative. |
 | **Sanctum Encounters & Rewards** | `SanctumRoomTypes`, `SanctumRooms` | — | `SanctumRoomTypes`: `Id`, `QuestFlagEnter`, `QuestFlagComplete`, `Icon`, `Description`, `Rooms`; `SanctumRooms`: `Id`, `ArmFile`, `RoomType`, `Script`, `Floor`, `Area` | Client renders the Forbidden Sanctum floor map icons and room tooltips; server rolls floor graphs, afflictions, boons, and rewards. |
 | **Deepwater Voyage Rooms** | `DeepwaterRooms` | — | `Id`, `ArmFiles`, `Name`, `Biome`, `Stats`, `StatValues`, `Special`, `AchievementItems` | Client displays voyage room nodes/icons; server runs encounter generation and room transitions. |
 | **Settlers Shipping Ports** | `VillageShippingPorts` | `VillageBaseStats` | `VillageShippingPorts`: `Id`, `Name`, `FlagArt`, `MapLineArt`, `ReturnMessage`, `PositionX`, `PositionY`, `DistanceFromPort`, `RiskMultiplier` | Client renders the Kingsmarch shipping map pins and port metadata; server computes shipment timers, quotas, and rewards. `VillageBaseStats` is read-only (`ReferenceOnlyTables`). |

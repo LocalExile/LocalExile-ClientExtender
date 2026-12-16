@@ -23,6 +23,10 @@ namespace nativemods::passive_tree_patch {
 
 namespace {
 
+bool read_checked(const void* addr, void* dst, size_t len) noexcept {
+    return ptr_readable_cached(addr, len) && guarded_access([&] { std::memcpy(dst, addr, len); });
+}
+
 // Pattern element: negative value means wildcard byte ('??').
 struct Pattern {
     const int16_t* bytes;
@@ -573,22 +577,39 @@ void detour_draw_jewel_radius(void* ctx, void* node_ui) {
     if (!orig) {
         return;
     }
-    if (ctx && node_ui && ptr_readable_cached(static_cast<const uint8_t*>(ctx) + kJewelRadiusCtxPassPtr, sizeof(void*))) {
-        const uint32_t* pass_ptr = nullptr;
-        std::memcpy(&pass_ptr, static_cast<const uint8_t*>(ctx) + kJewelRadiusCtxPassPtr, sizeof(pass_ptr));
-        if (pass_ptr && ptr_readable_cached(pass_ptr, sizeof(uint32_t))) {
-            uint32_t pass_idx = 0;
-            std::memcpy(&pass_idx, pass_ptr, sizeof(pass_idx));
-            if (pass_idx == 1u) {
-                const bool is_asc = jewel_radius_node_is_ascendancy(node_ui);
-                if (!should_draw_jewel_radius_for_pass(pass_idx, is_asc, t_in_ascendancy_jewel_pass)) {
-                    return;
-                }
-            }
-        }
+    const uint32_t* pass_ptr = nullptr;
+    uint32_t pass_idx = 0;
+    if (ctx && node_ui &&
+        read_checked(static_cast<const uint8_t*>(ctx) + kJewelRadiusCtxPassPtr, &pass_ptr, sizeof(pass_ptr)) &&
+        read_checked(pass_ptr, &pass_idx, sizeof(pass_idx)) && pass_idx == 1u &&
+        !should_draw_jewel_radius_for_pass(pass_idx, jewel_radius_node_is_ascendancy(node_ui), t_in_ascendancy_jewel_pass)) {
+        return;
     }
     orig(ctx, node_ui);
 }
+
+struct RenderCtxGuard {
+    void* ctx;
+    float saved[2]{};
+    bool adjusted = false;
+
+    bool adjust(const void* tree_ui) {
+        float offset[2]{};
+        if (!ctx || !tree_ui ||
+            !read_checked(static_cast<const uint8_t*>(tree_ui) + kTreeUiRenderOffsetX, offset, sizeof(offset)) ||
+            !read_checked(ctx, saved, sizeof(saved))) {
+            return false;
+        }
+        if (offset[0] == 0.0f && offset[1] == 0.0f) return true;
+        const float xy[2] = {saved[0] + offset[0], saved[1] + offset[1]};
+        adjusted = guarded_access([&] { std::memcpy(ctx, xy, sizeof(xy)); });
+        return adjusted;
+    }
+
+    ~RenderCtxGuard() {
+        if (adjusted) guarded_access([&] { std::memcpy(ctx, saved, sizeof(saved)); });
+    }
+};
 
 void detour_draw_jewel_radii(void* render_ctx, void* tree_ui, uint32_t pass_idx) {
     DrawJewelRadiiFn orig = g_orig_draw_jewel_radii.load();
@@ -600,24 +621,8 @@ void detour_draw_jewel_radii(void* render_ctx, void* tree_ui, uint32_t pass_idx)
     // because Ascendancy socket positions inside DrawJewelRadius are already in ascPanel-local
     // coordinates. Pre-add tree_off so orig lands on the incoming panel screen origin for both
     // pass 0 (hovered jewel) and pass 1 (always-on radii).
-    if (render_ctx && tree_ui &&
-        ptr_readable_cached(render_ctx, sizeof(float) * 2u) &&
-        ptr_readable_cached(static_cast<const uint8_t*>(tree_ui) + kTreeUiRenderOffsetX, sizeof(float) * 2u)) {
-        float tree_off[2]{};
-        std::memcpy(tree_off, static_cast<const uint8_t*>(tree_ui) + kTreeUiRenderOffsetX, sizeof(tree_off));
-        if (tree_off[0] != 0.0f || tree_off[1] != 0.0f) {
-            struct RenderCtxGuard {
-                void* ctx;
-                float saved[2];
-                ~RenderCtxGuard() { std::memcpy(ctx, saved, sizeof(saved)); }
-            } guard{render_ctx, {}};
-            std::memcpy(guard.saved, render_ctx, sizeof(guard.saved));
-            const float adjusted_xy[2] = {guard.saved[0] + tree_off[0], guard.saved[1] + tree_off[1]};
-            std::memcpy(render_ctx, adjusted_xy, sizeof(adjusted_xy));
-            orig(render_ctx, tree_ui, pass_idx);
-            return;
-        }
-    }
+    RenderCtxGuard guard{render_ctx};
+    guard.adjust(tree_ui);
     orig(render_ctx, tree_ui, pass_idx);
 }
 
@@ -631,31 +636,13 @@ void detour_render_ascendancy_panels(void* tree_ui, void* render_ctx) {
     }
     // RenderSelf subtracted tree_ui->(+0x668, +0x66c) from render_ctx->(x, y) before calling
     // RenderAscendancyPanels; restore panel screen origin and delegate to detour_draw_jewel_radii.
-    if (!ptr_readable_cached(render_ctx, sizeof(float) * 2u) ||
-        !ptr_readable_cached(static_cast<const uint8_t*>(tree_ui) + kTreeUiRenderOffsetX, sizeof(float) * 2u)) {
-        return;
-    }
-    struct RenderCtxGuard {
-        void* ctx;
-        float saved[2];
-        ~RenderCtxGuard() { std::memcpy(ctx, saved, sizeof(saved)); }
-    } guard{render_ctx, {}};
-    float tree_off[2]{};
-    std::memcpy(guard.saved, render_ctx, sizeof(guard.saved));
-    std::memcpy(tree_off, static_cast<const uint8_t*>(tree_ui) + kTreeUiRenderOffsetX, sizeof(tree_off));
-    const float adjusted_xy[2] = {guard.saved[0] + tree_off[0], guard.saved[1] + tree_off[1]};
-    std::memcpy(render_ctx, adjusted_xy, sizeof(adjusted_xy));
+    RenderCtxGuard guard{render_ctx};
+    if (!guard.adjust(tree_ui)) return;
     AscendancyJewelPassScope scope(true);
     detour_draw_jewel_radii(render_ctx, tree_ui, 1u);
 }
 
-void detour_open_mastery_popup(void* popup, void* tree, void* node_ui, void* effects, void* arg4) {
-    OpenMasteryPopupFn orig = g_orig_open_mastery_popup.load();
-    if (!orig) {
-        return;
-    }
-    orig(popup, tree, node_ui, effects, arg4);
-
+void position_mastery_popup(void* popup, void* node_ui) {
     GetAbsolutePositionFn get_abs = g_get_absolute_position.load(std::memory_order_acquire);
     if (!get_abs || !popup || !node_ui || !jewel_radius_node_is_ascendancy(node_ui)) {
         return;
@@ -733,6 +720,16 @@ void detour_open_mastery_popup(void* popup, void* tree, void* node_ui, void* eff
     }
 }
 
+void detour_open_mastery_popup(void* popup, void* tree, void* node_ui, void* effects, void* arg4) {
+    OpenMasteryPopupFn orig = g_orig_open_mastery_popup.load();
+    if (!orig) {
+        return;
+    }
+    orig(popup, tree, node_ui, effects, arg4);
+
+    guarded_access([&] { position_mastery_popup(popup, node_ui); });
+}
+
 extern "C" uint64_t lece_resolve_cluster_slot_node_index(const void* slot_row) {
     return resolve_cluster_slot_node_index_with(
         t_active_passive_tree,
@@ -746,8 +743,7 @@ void* detour_get_main_passive_tree_state(void* player) {
     if (player && result) {
         const auto* player_bytes = static_cast<const uint8_t*>(player);
         const void* client_data = nullptr;
-        if (ptr_readable_cached(player_bytes + kPlayerClientDataOffset, sizeof(client_data))) {
-            std::memcpy(&client_data, player_bytes + kPlayerClientDataOffset, sizeof(client_data));
+        if (read_checked(player_bytes + kPlayerClientDataOffset, &client_data, sizeof(client_data))) {
             if (client_data) {
                 t_last_client_data     = client_data;
                 t_last_main_tree_state = result;
@@ -794,14 +790,6 @@ void detour_brequel_update_node(void* canvas, void* tree_state, void* node_ui) {
 
 void detour_main_inv_send_pickup(void* inv_ui, uint32_t item_id, uint16_t flags) {
     MainInvSendPickUpFn orig = g_orig_main_inv_send_pickup.load();
-    auto read_checked = [](const void* addr, void* dst, size_t len) noexcept -> bool {
-        if (!ptr_readable_cached(addr, len)) {
-            return false;
-        }
-        std::memcpy(dst, addr, len);
-        return true;
-    };
-
     GetInGameUiFn       get_ui     = g_get_ingame_ui.load(std::memory_order_acquire);
     MainInvLookupItemFn lookup_ui  = g_main_inv_lookup_item.load(std::memory_order_acquire);
     GetBaseComponentFn  get_base   = g_get_base_component.load(std::memory_order_acquire);
@@ -1081,13 +1069,7 @@ bool atlas_mastery_node_has_subtree(const void* node_ui) noexcept {
     }
 
     auto read_ptr = [](const void* addr, const void*& dst) noexcept -> bool {
-#if defined(_WIN32)
-        if (!ptr_readable_cached(addr, sizeof(dst))) {
-            return false;
-        }
-#endif
-        std::memcpy(&dst, addr, sizeof(dst));
-        return true;
+        return read_checked(addr, &dst, sizeof(dst));
     };
 
     const void* graph_node = nullptr;
@@ -1200,16 +1182,6 @@ bool jewel_radius_node_is_ascendancy(const void* node_ui) noexcept {
     if (!node_ui) {
         return false;
     }
-    auto read_checked = [](const void* addr, void* dst, size_t len) noexcept -> bool {
-#if defined(_WIN32)
-        if (!ptr_readable_cached(addr, len)) {
-            return false;
-        }
-#endif
-        std::memcpy(dst, addr, len);
-        return true;
-    };
-
     const void* graph_node = nullptr;
     if (!read_checked(static_cast<const uint8_t*>(node_ui) + kNodeUiGraphNodeOffset, &graph_node, sizeof(graph_node)) ||
         !graph_node) {
@@ -1293,16 +1265,6 @@ void* select_tree_state_for_node_ref(
     if (!tree_state || !node_ref || !last_client_data || tree_state != last_main_tree_state) {
         return nullptr;
     }
-    auto read_checked = [](const void* addr, void* dst, size_t len) noexcept -> bool {
-#if defined(_WIN32)
-        if (!ptr_readable_cached(addr, len)) {
-            return false;
-        }
-#endif
-        std::memcpy(dst, addr, len);
-        return true;
-    };
-
     const auto* cd_bytes = static_cast<const uint8_t*>(last_client_data);
     void* current_main = nullptr;
     if (!read_checked(cd_bytes + kClientDataMainTreeOffset, &current_main, sizeof(current_main)) ||
@@ -1373,16 +1335,6 @@ bool should_init_brequel_jewel_slot_client_data(
     if (!canvas || !node_ui) {
         return false;
     }
-    auto read_checked = [](const void* addr, void* dst, size_t len) noexcept -> bool {
-#if defined(_WIN32)
-        if (!ptr_readable_cached(addr, len)) {
-            return false;
-        }
-#endif
-        std::memcpy(dst, addr, len);
-        return true;
-    };
-
     void* canvas_cd = nullptr;
     if (!read_checked(static_cast<const uint8_t*>(canvas) + kCanvasClientDataOffset, &canvas_cd, sizeof(canvas_cd)) ||
         !canvas_cd) {
@@ -1459,13 +1411,12 @@ bool is_jewel_base_item_id(const uint16_t* utf16_id) noexcept {
     if (!utf16_id) {
         return false;
     }
-#if defined(_WIN32)
-    if (!ptr_readable_cached(utf16_id, kPrefixLen * sizeof(uint16_t))) {
+    uint16_t prefix[kPrefixLen];
+    if (!read_checked(utf16_id, prefix, sizeof(prefix))) {
         return false;
     }
-#endif
     for (size_t i = 0; i < kPrefixLen; ++i) {
-        if (utf16_id[i] != static_cast<uint16_t>(static_cast<uint8_t>(kPrefix[i]))) {
+        if (prefix[i] != static_cast<uint16_t>(static_cast<uint8_t>(kPrefix[i]))) {
             return false;
         }
     }
@@ -1500,16 +1451,6 @@ uint64_t resolve_cluster_slot_node_index_with(
     if (!tree || !find_fn || !slot_row) {
         return kMiss;
     }
-
-    auto read_checked = [](const void* addr, void* dst, size_t len) noexcept -> bool {
-#if defined(_WIN32)
-        if (!ptr_readable_cached(addr, len)) {
-            return false;
-        }
-#endif
-        std::memcpy(dst, addr, len);
-        return true;
-    };
 
     const void* holder = nullptr;
     if (!read_checked(static_cast<const uint8_t*>(tree) + kTreeMainGraphHolderOffset, &holder, sizeof(holder)) ||

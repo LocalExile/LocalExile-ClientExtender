@@ -36,13 +36,11 @@ public sealed record AtlasBeaconOptions(
 /// <param name="Tooltip">Optional hover-only tooltip text.</param>
 /// <param name="OffsetX">Horizontal offset in UI units relative to Maven's central tracker.</param>
 /// <param name="OffsetY">Vertical offset in UI units relative to Maven's central tracker.</param>
-/// <param name="OnClick">Optional callback invoked when the player clicks the plaque.</param>
 public sealed record AtlasCounterOptions(
     string Text,
     string? Tooltip = null,
     float OffsetX = 0f,
-    float OffsetY = 0f,
-    Action? OnClick = null);
+    float OffsetY = 0f);
 
 /// <summary>Live handle to a registered Central Atlas widget (beacon or counter plaque).</summary>
 public interface IAtlasWidgetHandle : IDisposable
@@ -59,7 +57,7 @@ public interface IAtlasWidgetHandle : IDisposable
     /// <summary>Updates a registered beacon widget's progress, active state, offset, text, and click handler.</summary>
     void UpdateBeacon(AtlasBeaconOptions options);
 
-    /// <summary>Updates a registered counter plaque's text, tooltip, offset, and click handler.</summary>
+    /// <summary>Updates a registered counter plaque's text, hover tooltip, and offset.</summary>
     void UpdateCounter(AtlasCounterOptions options);
 
     /// <summary>Unregisters and hides the widget from the Atlas screen. Idempotent.</summary>

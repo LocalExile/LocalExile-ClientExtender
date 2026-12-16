@@ -632,6 +632,8 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     std::lock_guard<std::mutex> lock(s.init_mutex);
     s.initialized = false;
     nativemods::uninstall_atlas_widgets_patch(&s.hooks);
+    nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
+    nativemods::atlas_widget_clear_all();
     nativemods::uninstall_atlas_cluster_hooks(&s.hooks);
     nativemods::passive_tree_patch::uninstall(&s.hooks);
     s.phase6.reset(&s.hooks);

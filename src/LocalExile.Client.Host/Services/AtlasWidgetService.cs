@@ -91,7 +91,7 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
                 return NullAtlasWidgetService.Instance.RegisterCounter(options);
             }
 
-            _clickHandlers[id] = options.OnClick;
+            _clickHandlers[id] = null;
             return new AtlasWidgetHandle(this, id, AtlasWidgetKind.Counter);
         }
     }
@@ -149,7 +149,7 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
                 return false;
             }
 
-            bool ok = _bridge.UpdateAtlasWidget(
+            return _bridge.UpdateAtlasWidget(
                 widgetId,
                 AtlasWidgetKind.Counter,
                 title: null,
@@ -161,12 +161,6 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
                 isActive: false,
                 offsetX: options.OffsetX,
                 offsetY: options.OffsetY);
-            if (ok)
-            {
-                _clickHandlers[widgetId] = options.OnClick;
-            }
-
-            return ok;
         }
     }
 

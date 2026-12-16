@@ -25,7 +25,6 @@ public sealed class AtlasWidgetServiceTests
         using var service = new AtlasWidgetService(bridge);
 
         int beaconClicks = 0;
-        int counterClicks = 0;
 
         using IAtlasWidgetHandle beacon = service.RegisterBeacon(new AtlasBeaconOptions(
             Title: "Shaper Beacon",
@@ -42,8 +41,7 @@ public sealed class AtlasWidgetServiceTests
             Text: "7/15",
             Tooltip: "Custom Atlas Milestones",
             OffsetX: 0f,
-            OffsetY: 85f,
-            OnClick: () => counterClicks++));
+            OffsetY: 85f));
 
         Assert.True(beacon.IsRegistered);
         Assert.Equal(AtlasWidgetKind.Beacon, beacon.Kind);
@@ -52,9 +50,8 @@ public sealed class AtlasWidgetServiceTests
         Assert.Equal(2, bridge.GetSimulatedAtlasWidgets().Count);
 
         Assert.True(bridge.SimulateAtlasWidgetClick(beacon.WidgetId));
-        Assert.True(bridge.SimulateAtlasWidgetClick(counter.WidgetId));
+        Assert.False(bridge.SimulateAtlasWidgetClick(counter.WidgetId));
         Assert.Equal(1, beaconClicks);
-        Assert.Equal(1, counterClicks);
 
         beacon.UpdateBeacon(new AtlasBeaconOptions(
             Title: "Shaper Beacon",
@@ -71,8 +68,7 @@ public sealed class AtlasWidgetServiceTests
             Text: "8/15",
             Tooltip: "Updated Milestones",
             OffsetX: 0f,
-            OffsetY: 90f,
-            OnClick: () => counterClicks += 10));
+            OffsetY: 90f));
 
         IReadOnlyList<SimulatedNativeBridge.SimulatedAtlasWidget> snapshot = bridge.GetSimulatedAtlasWidgets();
         Assert.Equal(4, snapshot[0].Progress);
@@ -81,9 +77,8 @@ public sealed class AtlasWidgetServiceTests
         Assert.Equal(90f, snapshot[1].OffsetY);
 
         Assert.True(bridge.SimulateAtlasWidgetClick(beacon.WidgetId));
-        Assert.True(bridge.SimulateAtlasWidgetClick(counter.WidgetId));
+        Assert.False(bridge.SimulateAtlasWidgetClick(counter.WidgetId));
         Assert.Equal(11, beaconClicks);
-        Assert.Equal(11, counterClicks);
 
         // Wrong kind update throws.
         Assert.Throws<InvalidOperationException>(() => beacon.UpdateCounter(new AtlasCounterOptions("x")));

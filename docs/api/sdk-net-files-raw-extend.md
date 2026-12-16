@@ -238,7 +238,7 @@ public sealed record AtlasBeaconOptions(string Title, string Tooltip, string? Ac
 Configuration for registering or updating a custom Central Atlas counter plaque widget.
 
 ```csharp
-public sealed record AtlasCounterOptions(string Text, string? Tooltip = null, float OffsetX = 0f, float OffsetY = 0f, Action? OnClick = null)
+public sealed record AtlasCounterOptions(string Text, string? Tooltip = null, float OffsetX = 0f, float OffsetY = 0f)
 ```
 
 **Parameters / Properties:**
@@ -249,7 +249,6 @@ public sealed record AtlasCounterOptions(string Text, string? Tooltip = null, fl
 | `string? Tooltip = null` | Optional hover-only tooltip text. |
 | `float OffsetX = 0f` | Horizontal offset in UI units relative to Maven's central tracker. |
 | `float OffsetY = 0f` | Vertical offset in UI units relative to Maven's central tracker. |
-| `Action? OnClick = null` | Optional callback invoked when the player clicks the plaque. |
 
 ---
 
@@ -276,7 +275,7 @@ public interface IAtlasWidgetHandle: IDisposable
 | Method | Summary |
 |---|---|
 | `void UpdateBeacon(AtlasBeaconOptions options)` | Updates a registered beacon widget's progress, active state, offset, text, and click handler. |
-| `void UpdateCounter(AtlasCounterOptions options)` | Updates a registered counter plaque's text, tooltip, offset, and click handler. |
+| `void UpdateCounter(AtlasCounterOptions options)` | Updates a registered counter plaque's text, hover tooltip, and offset. |
 | `void Unregister()` | Unregisters and hides the widget from the Atlas screen. Idempotent. |
 
 ---

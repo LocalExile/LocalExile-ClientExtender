@@ -1312,13 +1312,13 @@ public sealed partial class SimulatedNativeBridge
         }
     }
 
-    /// <summary>Dispatches a simulated player click on a registered Central Atlas widget.</summary>
+    /// <summary>Dispatches a simulated player click on a registered Central Atlas beacon.</summary>
     public bool SimulateAtlasWidgetClick(uint widgetId)
     {
         Action<uint>? cb;
         lock (_gate)
         {
-            if (!_simAtlasWidgets.ContainsKey(widgetId))
+            if (!_simAtlasWidgets.TryGetValue(widgetId, out var widget) || widget.Kind != LocalExile.Client.Sdk.AtlasWidgetKind.Beacon)
             {
                 return false;
             }

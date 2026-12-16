@@ -396,6 +396,8 @@ std::atomic<bool> g_installed{false};
 
 #if defined(_WIN32)
 
+std::atomic<bool> g_installing{false};
+
 // Verified 3.29.3d struct offsets & allocator sizes.
 constexpr size_t   kPrimordialBossOptionRowSize    = 0x90u;
 constexpr size_t   kAtlasScreenChildrenOffset      = 0xb8u;
@@ -495,6 +497,8 @@ struct LiveWidgetInstance {
 struct RuntimeState {
     std::mutex            install_mu;
     std::atomic<uint32_t> active_calls{0};
+    std::atomic<bool>     reset_pending{false};
+    bool                  removing = false;
 
     // Original trampolines (published atomically before hook jump goes live)
     HookOriginal<AtlasScreenCtorFn>         orig_atlas_ctor;
@@ -513,6 +517,7 @@ struct RuntimeState {
     nm_hook_handle_t handle_tracker_on_click = NM_HOOK_INVALID;
 
     // Decoded direct helpers
+    TrackerRefreshFn          fn_opacity_scale   = nullptr;
     TrackerCtorFn             fn_tracker_ctor    = nullptr;
     UiAllocatorGetFn          fn_alloc_get       = nullptr;
     UiAllocatorAllocSlotFn    fn_alloc_slot      = nullptr;
@@ -525,8 +530,7 @@ struct RuntimeState {
     UiImagePathDtorFn         fn_image_dtor      = nullptr;
     GameWstringAssignFn       fn_wstring_assign  = nullptr;
 
-    // Live UI state (accessed on game thread; guarded by live_mu against uninstall)
-    std::mutex                                         live_mu;
+    // Game-thread only. Teardown drains detours before touching live UI state.
     void*                                              atlas_screen      = nullptr;
     uint64_t                                           synced_generation = 0;
     std::unordered_map<uint32_t, LiveWidgetInstance>   instances;
@@ -538,12 +542,17 @@ struct RuntimeState {
 
 RuntimeState g_rt;
 
+void finish_widget_reset() noexcept;
+
 struct ActiveCallGuard {
     ActiveCallGuard() noexcept {
         g_rt.active_calls.fetch_add(1u, std::memory_order_acq_rel);
     }
     ~ActiveCallGuard() noexcept {
-        g_rt.active_calls.fetch_sub(1u, std::memory_order_release);
+        if (g_rt.active_calls.fetch_sub(1u, std::memory_order_acq_rel) == 1u &&
+            g_rt.reset_pending.load(std::memory_order_acquire)) {
+            finish_widget_reset();
+        }
     }
 };
 
@@ -707,18 +716,6 @@ std::wstring build_beacon_tooltip_title(const AtlasWidgetRecord& rec) {
     return title;
 }
 
-std::wstring build_beacon_combined_tooltip(const AtlasWidgetRecord& rec) {
-    std::wstring title = build_beacon_tooltip_title(rec);
-    std::wstring body  = build_beacon_tooltip_body(rec);
-    if (title.empty()) {
-        return body;
-    }
-    if (body.empty()) {
-        return title;
-    }
-    return title + L"\n" + body;
-}
-
 void apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) {
     if (!tracker || !is_readable(tracker, kTrackerAppearProgressOffset + sizeof(float))) {
         return;
@@ -736,10 +733,26 @@ void apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) 
         g_rt.fn_set_interactive(tracker, 1u);
     }
 
-    void* tip_text = *reinterpret_cast<void* const*>(b + kTrackerTooltipTextOffset);
-    if (tip_text && is_readable_addr(reinterpret_cast<uintptr_t>(tip_text) + kUiTextElementTextIfaceOffset, sizeof(void*))) {
-        set_text_element_text(tip_text, build_beacon_combined_tooltip(rec));
+    // Refresh uses the embedded image interface, not a pointer to a separate element.
+    auto* image = b + kUiElementImageSubobjOffset;
+    const auto vtbl = *reinterpret_cast<const uintptr_t*>(image);
+    if (vtbl && is_readable_addr(vtbl + 0x58u, sizeof(void*))) {
+        using SetSpriteFn = void (*)(void*, const void*);
+        if (auto set_sprite = *reinterpret_cast<const SetSpriteFn*>(vtbl + 0x58u)) {
+            set_sprite(image, b + atlas_beacon_sprite_offset(rec.is_active));
+        }
     }
+    g_rt.fn_opacity_scale(tracker);
+
+    auto set_line = [&](size_t offset, const std::wstring& text) {
+        if (void* line = *reinterpret_cast<void* const*>(b + offset)) {
+            set_text_element_text(line, text);
+            g_rt.fn_set_visible(line, !text.empty());
+        }
+    };
+    set_line(kTrackerTooltipTextOffset, build_beacon_tooltip_title(rec));
+    set_line(0x2c8u, build_beacon_tooltip_body(rec));
+    set_line(0x2d0u, L""); // Stock disabled-reason text must never describe the template boss.
 
     void* notches = *reinterpret_cast<void* const*>(b + kTrackerNotchesOffset);
     if (notches && is_readable(notches, kNotchesCountOffset + sizeof(int32_t))) {
@@ -852,6 +865,22 @@ bool spawn_beacon_instance_unlocked(
     return true;
 }
 
+void set_counter_font(void* element, const uint8_t* stock) noexcept {
+    const auto vtbl = *reinterpret_cast<const uintptr_t*>(element);
+    if (!vtbl || !is_readable_addr(vtbl + 0x130u, sizeof(void*)) || !g_rt.fn_wstring_assign) return;
+    using SetFontFn = void (*)(void*, AtlasCounterFont*);
+    auto set_font = *reinterpret_cast<const SetFontFn*>(vtbl + 0x130u);
+    if (!set_font || !is_readable(stock + kUiElementFontHandleOffset, sizeof(AtlasCounterFont))) return;
+
+    alignas(16) AtlasCounterFont copy{};
+    copy_atlas_counter_font(copy, *reinterpret_cast<const AtlasCounterFont*>(stock + kUiElementFontHandleOffset),
+        [](void* dst, const char16_t* src, size_t len) {
+            g_rt.fn_wstring_assign(dst, reinterpret_cast<const wchar_t*>(src), len);
+        },
+        [](uint8_t* asset) { InterlockedIncrement(reinterpret_cast<LONG*>(asset + 0x3c)); });
+    set_font(element, &copy);
+}
+
 bool spawn_counter_instance_unlocked(
     void*                     atlas_screen,
     const AtlasWidgetRecord&  rec,
@@ -895,29 +924,16 @@ bool spawn_counter_instance_unlocked(
         kCounterSlotScaleX,
         kCounterSlotScaleY);
 
-    void* stock_counter = *reinterpret_cast<void* const*>(screen_addr + kAtlasScreenCounterSlotOffset);
-    if (stock_counter &&
-        is_readable_addr(reinterpret_cast<uintptr_t>(stock_counter) + kUiElementFlagsOffset, sizeof(uint32_t))) {
-        if (is_readable_addr(reinterpret_cast<uintptr_t>(stock_counter) + kUiElementFontHandleOffset, 0x50u)) {
-            const auto c_vtbl = *reinterpret_cast<const uintptr_t*>(counter);
-            if (c_vtbl && is_readable_addr(c_vtbl + 0x130u, sizeof(uintptr_t))) {
-                using SetFontFn = void (*)(void*, const void*);
-                auto set_font = *reinterpret_cast<const SetFontFn*>(c_vtbl + 0x130u);
-                if (set_font) {
-                    alignas(16) uint8_t font_copy[0x50]{};
-                    std::memcpy(
-                        font_copy,
-                        reinterpret_cast<const uint8_t*>(stock_counter) + kUiElementFontHandleOffset,
-                        sizeof(font_copy));
-                    set_font(counter, font_copy);
-                }
-            }
+    const auto* stock_counter = *reinterpret_cast<const uint8_t* const*>(screen_addr + kAtlasScreenCounterSlotOffset);
+    auto apply_style = [stock_counter](void* element) {
+        auto& flags = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(element) + kUiElementFlagsOffset);
+        if (stock_counter && is_readable(stock_counter + kUiElementFlagsOffset, sizeof(flags))) {
+            set_counter_font(element, stock_counter);
+            flags = *reinterpret_cast<const uint32_t*>(stock_counter + kUiElementFlagsOffset);
         }
-        const uint32_t stock_flags = *reinterpret_cast<const uint32_t*>(
-            reinterpret_cast<const uint8_t*>(stock_counter) + kUiElementFlagsOffset);
-        *reinterpret_cast<uint32_t*>(
-            reinterpret_cast<uint8_t*>(counter) + kUiElementFlagsOffset) = stock_flags;
-    }
+        flags = atlas_counter_style_flags(flags);
+    };
+    apply_style(counter);
 
     {
         auto* text_iface = reinterpret_cast<uint8_t*>(counter) + kUiTextElementTextIfaceOffset;
@@ -971,32 +987,13 @@ bool spawn_counter_instance_unlocked(
                 }
             }
 
-            if (stock_counter &&
-                is_readable_addr(reinterpret_cast<uintptr_t>(stock_counter) + kUiElementFontHandleOffset, 0x50u)) {
-                const auto t_vtbl = *reinterpret_cast<const uintptr_t*>(tip_txt);
-                if (t_vtbl && is_readable_addr(t_vtbl + 0x130u, sizeof(uintptr_t))) {
-                    using SetFontFn = void (*)(void*, const void*);
-                    auto set_font = *reinterpret_cast<const SetFontFn*>(t_vtbl + 0x130u);
-                    if (set_font) {
-                        alignas(16) uint8_t font_copy[0x50]{};
-                        std::memcpy(
-                            font_copy,
-                            reinterpret_cast<const uint8_t*>(stock_counter) + kUiElementFontHandleOffset,
-                            sizeof(font_copy));
-                        set_font(tip_txt, font_copy);
-                    }
-                    using SetSizeFn = void (*)(void*, const float*);
-                    auto set_size = *reinterpret_cast<const SetSizeFn*>(t_vtbl + 0x98u);
-                    if (set_size) {
-                        const float box_wh[2] = {640.0f, 96.0f};
-                        set_size(tip_txt, box_wh);
-                    }
-                }
-                if (is_readable_addr(reinterpret_cast<uintptr_t>(stock_counter) + kUiElementFlagsOffset, sizeof(uint32_t))) {
-                    const uint32_t s_flags = *reinterpret_cast<const uint32_t*>(
-                        reinterpret_cast<const uint8_t*>(stock_counter) + kUiElementFlagsOffset);
-                    *reinterpret_cast<uint32_t*>(
-                        reinterpret_cast<uint8_t*>(tip_txt) + kUiElementFlagsOffset) = s_flags;
+            apply_style(tip_txt);
+            const auto t_vtbl = *reinterpret_cast<const uintptr_t*>(tip_txt);
+            if (t_vtbl && is_readable_addr(t_vtbl + 0x98u, sizeof(uintptr_t))) {
+                using SetSizeFn = void (*)(void*, const float*);
+                if (auto set_size = *reinterpret_cast<const SetSizeFn*>(t_vtbl + 0x98u)) {
+                    const float box_wh[2] = {640.0f, 96.0f};
+                    set_size(tip_txt, box_wh);
                 }
             }
             g_rt.fn_set_pos(tip_txt, pos_x, pos_y - 96.0f);
@@ -1027,7 +1024,6 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
     const uint64_t current_gen = atlas_widget_registry_generation();
     const std::vector<AtlasWidgetRecord> desired = atlas_widget_registry_snapshot();
 
-    std::lock_guard<std::mutex> lock(g_rt.live_mu);
     if (atlas_screen != g_rt.atlas_screen) {
         g_rt.instances.clear();
         g_rt.retired_rows.clear();
@@ -1157,29 +1153,23 @@ bool find_custom_beacon_widget_id(const void* tracker, uint32_t& out_widget_id) 
     if (!tracker) {
         return false;
     }
-    {
-        std::lock_guard<std::mutex> lock(g_rt.live_mu);
-        for (const auto& [wid, inst] : g_rt.instances) {
-            if (inst.kind == NM_ATLAS_WIDGET_BEACON && inst.elem == tracker) {
-                out_widget_id = wid;
-                return true;
-            }
+    for (const auto& [wid, inst] : g_rt.instances) {
+        if (inst.kind == NM_ATLAS_WIDGET_BEACON && inst.elem == tracker) {
+            out_widget_id = wid;
+            return true;
         }
     }
-    const auto addr = reinterpret_cast<uintptr_t>(tracker);
-    if (!is_readable_addr(addr + kTrackerRowPtrOffset, sizeof(void*))) {
-        return false;
-    }
-    const void* row = *reinterpret_cast<const void* const*>(addr + kTrackerRowPtrOffset);
-    if (!row || !is_readable(row, sizeof(int32_t))) {
-        return false;
-    }
-    const int32_t boss_id = *reinterpret_cast<const int32_t*>(row);
-    if (boss_id > kSyntheticBossIdBase) {
-        out_widget_id = static_cast<uint32_t>(boss_id - kSyntheticBossIdBase);
-        return true;
-    }
-    return false;
+    // During construction the tracker may not have been inserted into instances yet.
+    int32_t boss_id = 0;
+    guarded_access([&] {
+        const auto* slot = static_cast<const uint8_t*>(tracker) + kTrackerRowPtrOffset;
+        if (!is_readable(slot, sizeof(void*))) return;
+        const auto* row = *reinterpret_cast<const int32_t* const*>(slot);
+        if (is_readable(row, sizeof(*row))) boss_id = *row;
+    });
+    if (boss_id <= kSyntheticBossIdBase) return false;
+    out_widget_id = static_cast<uint32_t>(boss_id - kSyntheticBossIdBase);
+    return true;
 }
 
 struct BeaconApplyCtx {
@@ -1202,7 +1192,6 @@ void* detour_atlas_screen_ctor(void* self) {
     void* result = orig ? orig(self) : self;
     // Always reset cached live UI pointers on new AtlasScreen construction (prevents heap-reuse UAF).
     {
-        std::lock_guard<std::mutex> lock(g_rt.live_mu);
         g_rt.instances.clear();
         g_rt.retired_rows.clear();
         g_rt.atlas_screen      = result;
@@ -1299,6 +1288,41 @@ void detour_tracker_on_click(void* self) {
     }
 }
 
+void drain_and_reset_widgets() noexcept {
+    // Shutdown can race a callback waiting on the host. Let the last detour finish cleanup in that case.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (g_rt.active_calls.load(std::memory_order_acquire) != 0u &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    g_rt.reset_pending.store(true, std::memory_order_release);
+    finish_widget_reset();
+}
+
+void finish_widget_reset() noexcept {
+    std::lock_guard<std::mutex> lock(g_rt.install_mu);
+    if (!g_rt.reset_pending.load(std::memory_order_acquire) ||
+        g_rt.active_calls.load(std::memory_order_acquire) != 0u) return;
+
+    g_rt.orig_atlas_ctor.reset();
+    g_rt.orig_atlas_update.reset();
+    g_rt.orig_tracker_refresh.reset();
+    g_rt.orig_tracker_progress.reset();
+    g_rt.orig_get_tooltip.reset();
+    g_rt.orig_tracker_on_click.reset();
+
+    for (auto& [wid, inst] : g_rt.instances) {
+        if (inst.row_storage) {
+            g_rt.retired_rows.push_back(std::move(inst.row_storage));
+        }
+    }
+    g_rt.instances.clear();
+    g_rt.atlas_screen      = nullptr;
+    g_rt.synced_generation = 0;
+    g_rt.removing = false;
+    g_rt.reset_pending.store(false, std::memory_order_release);
+}
+
 bool locate_text_section(uintptr_t module_base, const uint8_t*& out_code, size_t& out_size) noexcept {
     if (!module_base) {
         return false;
@@ -1316,11 +1340,16 @@ bool locate_text_section(uintptr_t module_base, const uint8_t*& out_code, size_t
     }
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(nt_addr);
     const uint16_t num_sections = nt->FileHeader.NumberOfSections;
-    if (nt->Signature != IMAGE_NT_SIGNATURE || num_sections == 0 || num_sections > 128u) {
+    if (nt->Signature != IMAGE_NT_SIGNATURE || num_sections == 0 || num_sections > 128u ||
+        nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        nt->OptionalHeader.SizeOfHeaders > nt->OptionalHeader.SizeOfImage) {
         return false;
     }
     const auto* sections = IMAGE_FIRST_SECTION(nt);
-    if (!is_readable(sections, static_cast<size_t>(num_sections) * sizeof(IMAGE_SECTION_HEADER))) {
+    const size_t table_size = static_cast<size_t>(num_sections) * sizeof(IMAGE_SECTION_HEADER);
+    if (reinterpret_cast<uintptr_t>(sections) - module_base + table_size > nt->OptionalHeader.SizeOfHeaders ||
+        !is_readable(sections, table_size)) {
         return false;
     }
     for (uint16_t i = 0; i < num_sections; ++i) {
@@ -1332,7 +1361,8 @@ bool locate_text_section(uintptr_t module_base, const uint8_t*& out_code, size_t
             const uint64_t image_size = nt->OptionalHeader.SizeOfImage;
             const uint64_t sec_end =
                 static_cast<uint64_t>(sections[i].VirtualAddress) + static_cast<uint64_t>(size);
-            if (size == 0 || va < module_base || va + size < va || sec_end > image_size) {
+            if (size == 0 || va < module_base || va + size < va || sec_end > image_size ||
+                sections[i].VirtualAddress < nt->OptionalHeader.SizeOfHeaders || !is_readable_addr(va, size)) {
                 return false;
             }
             out_code = reinterpret_cast<const uint8_t*>(va);
@@ -1586,7 +1616,7 @@ bool atlas_widget_dispatch_click(uint32_t widget_id) noexcept {
         const bool exists = std::any_of(
             g_registry.begin(),
             g_registry.end(),
-            [widget_id](const AtlasWidgetRecord& r) { return r.widget_id == widget_id; });
+            [widget_id](const AtlasWidgetRecord& r) { return r.widget_id == widget_id && r.kind == NM_ATLAS_WIDGET_BEACON; });
         if (!exists) {
             return false;
         }
@@ -1618,19 +1648,26 @@ bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, Ho
     (void)hooks;
     return false;
 #else
+    if (g_installing.exchange(true, std::memory_order_acq_rel)) return false;
+    struct InstallingGuard {
+        ~InstallingGuard() { g_installing.store(false, std::memory_order_release); }
+    } installing_guard;
     if (g_installed.load(std::memory_order_acquire)) {
         return true;
     }
 
     const uint8_t* code = nullptr;
     size_t code_size = 0;
-    if (!locate_text_section(static_cast<uintptr_t>(image_base), code, code_size)) {
+    bool located = false;
+    if (!guarded_access([&] { located = locate_text_section(static_cast<uintptr_t>(image_base), code, code_size); }) ||
+        !located) {
         logger_logf("WARN", "atlas_widgets_patch: failed to locate .text section (fail-closed)");
         return false;
     }
 
     AtlasWidgetsPatchLocations loc{};
-    if (!find_atlas_widgets_patch_locations(code, code_size, loc)) {
+    bool matched = false;
+    if (!guarded_access([&] { matched = find_atlas_widgets_patch_locations(code, code_size, loc); }) || !matched) {
         logger_logf("WARN", "atlas_widgets_patch: one or more 3.29.3d signatures missing/ambiguous (fail-closed)");
         return false;
     }
@@ -1644,6 +1681,8 @@ bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, Ho
         if (g_installed.load(std::memory_order_relaxed)) {
             return true;
         }
+        if (g_rt.removing || g_rt.reset_pending.load(std::memory_order_acquire)) return false;
+        g_rt.fn_opacity_scale   = reinterpret_cast<TrackerRefreshFn>(addr(loc.tracker_update_opacity_scale_offset));
         g_rt.fn_tracker_ctor    = reinterpret_cast<TrackerCtorFn>(addr(loc.tracker_ctor_offset));
         g_rt.fn_alloc_get       = reinterpret_cast<UiAllocatorGetFn>(addr(loc.ui_allocator_get_offset));
         g_rt.fn_alloc_slot      = reinterpret_cast<UiAllocatorAllocSlotFn>(addr(loc.ui_allocator_alloc_slot_offset));
@@ -1678,6 +1717,7 @@ bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, Ho
         rm(h_refresh);
         rm(h_update);
         rm(h_ctor);
+        drain_and_reset_widgets();
     };
 
     auto install_one = [&](size_t off, void* detour, nm_hook_handle_t& h_out, auto& orig_slot, const char* name) -> bool {
@@ -1733,6 +1773,7 @@ void uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept {
         if (!g_installed.exchange(false, std::memory_order_acq_rel)) {
             return;
         }
+        g_rt.removing = true;
         h_ctor    = g_rt.handle_atlas_ctor;       g_rt.handle_atlas_ctor       = NM_HOOK_INVALID;
         h_update  = g_rt.handle_atlas_update;     g_rt.handle_atlas_update     = NM_HOOK_INVALID;
         h_refresh = g_rt.handle_tracker_refresh;  g_rt.handle_tracker_refresh  = NM_HOOK_INVALID;
@@ -1756,24 +1797,7 @@ void uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept {
         rm(h_ctor);
     }
 
-    // Drain any in-flight detours before clearing live state.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    while (g_rt.active_calls.load(std::memory_order_acquire) != 0u &&
-           std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(g_rt.live_mu);
-        for (auto& [wid, inst] : g_rt.instances) {
-            if (inst.row_storage) {
-                g_rt.retired_rows.push_back(std::move(inst.row_storage));
-            }
-        }
-        g_rt.instances.clear();
-        g_rt.atlas_screen      = nullptr;
-        g_rt.synced_generation = 0;
-    }
+    drain_and_reset_widgets();
 #endif
 }
 

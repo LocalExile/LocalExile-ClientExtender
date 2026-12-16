@@ -2660,24 +2660,13 @@ internal sealed class ScopedGameServices : IGameServices
         public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            IAtlasWidgetHandle handle = inner.RegisterCounter(WrapCounterOptions(options));
+            IAtlasWidgetHandle handle = inner.RegisterCounter(options);
             IAtlasWidgetHandle tracked = new FaultIsolatedAtlasWidgetHandle(handle, loader, modId);
             track(tracked);
             return tracked;
         }
 
         private AtlasBeaconOptions WrapBeaconOptions(AtlasBeaconOptions options)
-        {
-            if (options.OnClick is null)
-            {
-                return options;
-            }
-
-            Action onClick = options.OnClick;
-            return options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
-        }
-
-        private AtlasCounterOptions WrapCounterOptions(AtlasCounterOptions options)
         {
             if (options.OnClick is null)
             {
@@ -2712,12 +2701,6 @@ internal sealed class ScopedGameServices : IGameServices
             public void UpdateCounter(AtlasCounterOptions options)
             {
                 ArgumentNullException.ThrowIfNull(options);
-                if (options.OnClick is not null)
-                {
-                    Action onClick = options.OnClick;
-                    options = options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
-                }
-
                 innerHandle.UpdateCounter(options);
             }
 

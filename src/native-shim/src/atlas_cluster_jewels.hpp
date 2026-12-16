@@ -12,6 +12,22 @@ namespace nativemods {
 class HookEngine;
 
 // Pure, platform-independent helpers for Atlas cluster jewel graph logic (unit-tested on Linux & Windows).
+inline constexpr uint32_t kInventoryTypePassiveJewels = 0x17;
+
+using NotifyUnspentPointsFn = void (*)(void*, void*, void*);
+
+inline void atlas_notify_unspent_points(void* atlas, NotifyUnspentPointsFn notify) {
+    // Atlas_SyncFromServer at 0x141ef3380 passes the observer list and its owning Atlas.
+    if (notify) notify(static_cast<uint8_t*>(atlas) + 0x18, nullptr, atlas);
+}
+
+enum class AtlasStaticEdge { Root, Neighbor, Icon };
+
+inline AtlasStaticEdge atlas_static_edge(const uint8_t* row, const uint8_t* start_row) noexcept {
+    if (!row || row == start_row) return AtlasStaticEdge::Root;
+    return row[0x54] ? AtlasStaticEdge::Icon : AtlasStaticEdge::Neighbor; // PassiveSkills.IsJustIcon
+}
+
 struct AtlasClusterNeighbor {
     uint16_t id = 0;
     bool     is_cluster = false;

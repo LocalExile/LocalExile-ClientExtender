@@ -9,6 +9,7 @@
 #include "passive_tree_patch.hpp"
 #include <map>
 #include "exception_wall.hpp"
+#include "readable_cache.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
 #include "live_audio.hpp"
@@ -10655,6 +10656,7 @@ int test_atlas_central_widgets_registry_and_abi() {
         st->count++;
     };
     CHECK(nm_atlas_widget_set_click_callback(+on_click, &click_state) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(counter_id));
     CHECK(atlas_widget_dispatch_click(beacon_id));
     CHECK(click_state.last_id == beacon_id && click_state.count == 1);
     CHECK(!atlas_widget_dispatch_click(999999u));
@@ -10699,6 +10701,78 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(!install_atlas_widgets_patch(NM_BUILD_3_29_3D_328228, 0, engine));
     CHECK(nm_atlas_widgets_is_ready() == 0u);
     uninstall_atlas_widgets_patch(&engine);
+
+    CHECK(atlas_counter_style_flags(0x80042u) == 0x42u);
+    CHECK(atlas_beacon_sprite_offset(false) == 0x330u);
+    CHECK(atlas_beacon_sprite_offset(true) == 0x350u);
+    {
+        AtlasCounterFont stock{}, counter_font{}, tip_font{};
+        uint8_t refs = 1;
+        stock.ptr = u"Fontin-SmallCaps";
+        stock.cap = stock.len = 16;
+        stock.asset = &refs;
+        stock.style[31] = 42;
+        std::u16string names[2];
+        size_t index = 0;
+        auto assign = [&](AtlasCounterFont* dst, const char16_t* src, size_t len) {
+            auto& name = names[index++];
+            name.assign(src, len);
+            dst->ptr = name.data();
+            dst->len = dst->cap = len;
+        };
+        auto retain = [](uint8_t* asset) { ++*asset; };
+        copy_atlas_counter_font(counter_font, stock, assign, retain);
+        copy_atlas_counter_font(tip_font, stock, assign, retain);
+        CHECK(refs == 3 && counter_font.asset == stock.asset && tip_font.asset == stock.asset);
+        CHECK(names[0] == stock.ptr && names[1] == stock.ptr && tip_font.style == stock.style);
+        CHECK(counter_font.ptr != stock.ptr && tip_font.ptr != stock.ptr && counter_font.ptr != tip_font.ptr);
+    }
+
+    CHECK(kInventoryTypePassiveJewels == 23);
+    {
+        uint8_t atlas[0x20]{};
+        atlas_notify_unspent_points(atlas, [](void* list, void*, void* owner) {
+            if (list == static_cast<uint8_t*>(owner) + 0x18) ++*static_cast<uint8_t*>(owner);
+        });
+        CHECK(atlas[0] == 1);
+    }
+    {
+        // Start node 29045 has a real row but is absent from the allocated vector.
+        uint8_t start[0x55]{}, other[0x55]{}, icon[0x55]{};
+        icon[0x54] = 1;
+        CHECK(atlas_static_edge(nullptr, start) == AtlasStaticEdge::Root);
+        CHECK(atlas_static_edge(other, start) == AtlasStaticEdge::Neighbor);
+        CHECK(atlas_static_edge(other, nullptr) == AtlasStaticEdge::Neighbor);
+        CHECK(atlas_static_edge(icon, start) == AtlasStaticEdge::Icon);
+        const std::vector<uint16_t> allocated{100, 42692, 44775};
+        auto neighbors = [&](uint16_t id, std::vector<uint16_t>& out, bool& root) {
+            const auto* row = id == 100 ? other : start;
+            root = atlas_static_edge(row, start) == AtlasStaticEdge::Root;
+            if (id == 100) out.push_back(42692);
+            if (id == 42692) out.push_back(100);
+        };
+        CHECK(atlas_can_refund_static_node(allocated, 100, neighbors));
+        CHECK(atlas_can_refund_static_node(allocated, 44775, neighbors));
+        CHECK(!atlas_can_refund_static_node(allocated, 42692, neighbors));
+    }
+
+    CHECK(!guarded_access([] { throw SimulatedMsvcException("stale read"); }));
+    CHECK(guarded_access([] {}));
+#if defined(_WIN32)
+    {
+        auto* pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x30000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        CHECK(pages != nullptr);
+        DWORD old = 0;
+        CHECK(VirtualProtect(pages + 0x10000, 0x10000, PAGE_READONLY, &old));
+        CHECK(VirtualProtect(pages + 0x20000, 0x10000, PAGE_NOACCESS, &old));
+        CHECK(ptr_readable_cached(pages + 0xffff, 2));
+        CHECK(ptr_readable_cached(pages, 0x20000));
+        CHECK(!ptr_readable_cached(pages, 0x20001));
+        CHECK(VirtualProtect(pages, 0x10000, PAGE_NOACCESS, &old));
+        CHECK(!guarded_access([&] { (void)*static_cast<volatile uint8_t*>(pages); }));
+        CHECK(VirtualFree(pages, 0, MEM_RELEASE));
+    }
+#endif
 
     // Non-mutating static Atlas refund connectivity (used when cluster nodes are allocated).
     {
@@ -10745,6 +10819,12 @@ int test_atlas_central_widgets_registry_and_abi() {
         CHECK(nm_atlas_widget_register(&huge_off, &huge_id) == NM_ERR_INVALID_ARG);
     }
 
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    CHECK(nm_shutdown() == NM_OK);
+    CHECK(atlas_widget_registry_count() == 0u);
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) == NM_OK);
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(beacon_id));
     CHECK(nm_shutdown() == NM_OK);
 
     ++g_tests_passed;

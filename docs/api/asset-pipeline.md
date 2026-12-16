@@ -2397,7 +2397,7 @@ public static class PassiveJewelDistanceBuilder
 
 | Member | Summary |
 |---|---|
-| `public const double DefaultReach = 2880.0` | Maximum Euclidean reach (in passive-tree world units) included in stock `.pjd` lists. The furthest stock entry is 2879.9 (list 61); no stock list exceeds 2880. |
+| `public const double DefaultReach = 2880.0` | Maximum Euclidean reach (in passive-tree world units) included in stock `.pjd` lists. The furthest stock entry is 2879.9939 (list 45); no stock list exceeds 2880. |
 | `public const double StandardAscendancyPanelWidth = 1300.0` | Standard Ascendancy panel width for non-Scion classes (placed inward along `-classStart / \|classStart\|`). |
 | `public const double ScionAscendancyPanelWidth = 1530.0` | Scion Ascendancy panel width (placed downward along `(0, +1)` from origin). |
 | `public const double AscendancyPanelMargin = 270.0` | Fixed radial margin added to `panelWidth * 0.5` when placing an Ascendancy panel on the main tree. |

@@ -2,6 +2,7 @@
 
 #include "nativemods_abi.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -10,6 +11,39 @@
 namespace nativemods {
 
 class HookEngine;
+
+// 3.29.3d SetFont consumes an MSVC UTF-16 string and one intrusive asset reference.
+struct AtlasCounterFont {
+    union {
+        char16_t        buf[8];
+        const char16_t* ptr;
+    };
+    size_t len;
+    size_t cap;
+    std::array<uint8_t, 0x20> style;
+    uint8_t* asset;
+    uint8_t padding[8];
+};
+static_assert(sizeof(AtlasCounterFont) == 0x50 && offsetof(AtlasCounterFont, asset) == 0x40);
+
+template <typename Assign, typename Retain>
+void copy_atlas_counter_font(AtlasCounterFont& dst, const AtlasCounterFont& src, Assign assign, Retain retain) {
+    dst = {};
+    dst.cap = 7;
+    assign(&dst, src.cap > 7 ? src.ptr : src.buf, src.len);
+    dst.style = src.style;
+    dst.asset = src.asset;
+    if (dst.asset) retain(dst.asset);
+}
+
+constexpr uint32_t atlas_counter_style_flags(uint32_t flags) noexcept {
+    // Registration belongs to the individual element, not its visual style.
+    return flags & ~(1u << 19);
+}
+
+constexpr size_t atlas_beacon_sprite_offset(bool active) noexcept {
+    return active ? 0x350u : 0x330u;
+}
 
 // Code offsets inside PoE's .text section for the 3.29.3d Central Atlas Widget hooks
 // (beacons + counter plaques materialized via native PrimordialBossTracker & UITextElement).
