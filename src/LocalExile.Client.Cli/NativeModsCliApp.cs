@@ -59,6 +59,8 @@ public static class NativeModsCliApp
         {
             return command switch
             {
+                "export-character-rig" or "import-player-clip" or "verify-player-rig" =>
+                    PlayerAnimationCommands.Run(command, rest, stdout),
                 "new" => RunNew(rest, stdout, stderr),
                 "rebuild-cache" => RunRebuildCache(rest, stdout, stderr),
                 "validate-skills" => RunValidateSkills(rest, stdout, stderr),
@@ -82,7 +84,7 @@ public static class NativeModsCliApp
         {
             return ExitSuccess;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or JsonException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or JsonException or NotSupportedException or OverflowException)
         {
             stderr.WriteLine($"Error: {ex.Message}");
             return ExitFailure;
@@ -385,7 +387,8 @@ public static class NativeModsCliApp
         if (Directory.Exists(fullModDir))
         {
             DualModManifest? primaryManifest = TryLoadManifest(fullModDir);
-            string payloadSubDir = primaryManifest?.NativeClient?.PayloadDir is { Length: > 0 } pd ? pd : "client";
+            string payloadSubDir = pkgReport.Errors.Any(d => d.Code == "PAY001") ? "client"
+                : DualModManifest.ResolveNormalizedPayloadDir(primaryManifest?.NativeClient);
             string payloadFullDir = Path.GetFullPath(Path.Combine(fullModDir, payloadSubDir));
 
             foreach (string uiFile in EnumerateProjectFiles(fullModDir, "*.ui"))
@@ -410,6 +413,15 @@ public static class NativeModsCliApp
 
         if (manifestsForConflictCheck.Count > 1)
         {
+            var animations = new List<AssetPipeline.Animation.AnimationPatchInput>();
+            foreach (string directory in againstDirs.Prepend(fullModDir).Where(Directory.Exists))
+            {
+                if (TryLoadManifest(directory) is not { NativeClient: { } client } mod) continue;
+                try { animations.AddRange(DualModPackageValidator.LoadAnimations(Path.Combine(directory, DualModManifest.ResolveNormalizedPayloadDir(client)), mod)); }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                { allDiagnostics.Add(new(DiagnosticSeverity.Error, "ANI001", ex.Message)); }
+            }
+            allConflicts.AddRange(DualModPackageValidator.DetectAnimationConflicts(animations));
             allConflicts.AddRange(DualModPackageValidator.DetectConflicts(manifestsForConflictCheck).Where(c => c.Code != "CNF014"));
         }
 
@@ -817,8 +829,7 @@ public static class NativeModsCliApp
         PackedBundleResult? bundleResult = null;
         if (packBundle && manifest.NativeClient is { } nc)
         {
-            string payloadRel = string.IsNullOrWhiteSpace(nc.PayloadDir) ? "client" : nc.PayloadDir;
-            string payloadFull = Path.Combine(fullModDir, Path.Combine(payloadRel.Replace('\\', '/').Split('/')));
+            string payloadFull = Path.Combine(fullModDir, DualModManifest.ResolveNormalizedPayloadDir(nc));
             if (Directory.Exists(payloadFull) && Directory.EnumerateFiles(payloadFull, "*", SearchOption.AllDirectories).Any())
             {
                 bundleResult = ModBundlePacker.Pack(
@@ -1296,6 +1307,9 @@ public static class NativeModsCliApp
         writer.WriteLine($"nativemods {SdkVersion.Current} — LocalExile NativeMods Developer CLI");
         writer.WriteLine();
         writer.WriteLine("Commands:");
+        writer.WriteLine("  nativemods export-character-rig <class-or-ast> --stock <dir> --out <rig.glb> [--reference-clip <name>]");
+        writer.WriteLine("  nativemods import-player-clip <clip.glb> --rig <class-or-ast> --stock <dir> --clip-name <name> [--contacts <ms,...>] [--cancel <ms>] [--action <stance:action>] --out-dir <dir> [--mod-id <id>]");
+        writer.WriteLine("  nativemods verify-player-rig <file.ast> [--amd <file.amd>] [--act <file.act>] [--contacts <animation-contacts.json>] [--json]");
         writer.WriteLine("  nativemods new tier1 <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new dual <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new content <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");

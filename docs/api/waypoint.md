@@ -243,6 +243,7 @@ public sealed record NativeClientManifest
 | `public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; }` | Native action aliases registered by the client host at mod load. |
 | `public IReadOnlyList<SpritePatchDeclaration> SpritePatches { get; init; }` | Declarative UI sprite sheet definitions merged into `Client/Mods/.merged-cache/art/uiimages1.txt` (strict No-BOM UTF-16LE CRLF) with cross-mod duplicate-name conflict detection. |
 | `public IReadOnlyList<string> TextPatches { get; init; }` | Relative paths under `PayloadDir` to structural anchor-based `.textpatch.json` files merged into `Client/Mods/.merged-cache/` by `TextAssetPatcher` (for `.ui`, `.ot`, `.ao`). |
+| `public IReadOnlyList<string> AnimationPatches { get; init; }` | Payload-relative animation patches. Each GLB is relative to its patch file. |
 | `public bool RawAccess { get; init; }` | — |
 | `public string? RawAccessJustification { get; init; }` | — |
 | `public IReadOnlyList<CustomOpcodeDeclaration> CustomOpcodes { get; init; }` | — |
@@ -296,6 +297,7 @@ public sealed partial record DualModManifest
 
 | Method | Summary |
 |---|---|
+| `public static string ResolveNormalizedPayloadDir(NativeClientManifest? client)` | Returns the safe, package-relative payload path with forward slashes. |
 | `public static bool IsValidId(string? value)` | Matches Waypoint's `ModCatalog.ValidId`. |
 | `public static bool IsCanonicalCatalogId(string? value)` | Matches LocalExile-Mods catalog rule (lower-case folder/id). |
 | `public static bool IsValidSha256(string? value)` | — |
@@ -494,6 +496,8 @@ public static class DualModPackageValidator
 | `public static ValidationReport ValidateDatPatchJson(string json, string? expectedModId, string? filePath, Dat64SchemaRegistry? schemaRegistry)` | Validates a standalone `.datpatch.json` payload against an explicit `Dat64SchemaRegistry` (falling back to `LoadDefault329` when `schemaRegistry` is `null`). |
 | `public static IReadOnlyList<CrossModConflict> DetectDatPatchConflicts(IEnumerable<DatPatchDocument> patches)` | Detects cross-mod collisions across declarative `.datpatch.json` documents. Two mods appending distinct entry keys to the SAME `.datc64` table produce ZERO conflicts; conflicts are reported only for duplicate `(table, entryKey)` keys, colliding explicit `allocateDeadStat.preferredSlot` assignments, or exceeding the 30-slot dead-stat pool. |
 | `public static bool IsModNamespacedPath(string virtualPath, string modId)` | Returns true if a virtual path is properly namespaced under a `Mods/<segment>/` path matching the mod id (or its final hyphen-separated component, e.g. `harvest-garden` -> `Mods/Garden/` or `Mods/harvest-garden/`). |
+| `public static List<AnimationPatchInput> LoadAnimations(string payload, DualModManifest manifest, ICollection<string>? files = null)` | — |
+| `public static List<CrossModConflict> DetectAnimationConflicts(IEnumerable<AnimationPatchInput> inputs)` | — |
 | `public static string NormalizeVirtualPath(string path)` | — |
 | `public static bool IsSafeRelativeVirtualPath(string path)` | — |
 | `public static bool IsPhysicalPath(string path)` | — |
@@ -1139,7 +1143,7 @@ public sealed record InstallOptions
 | `public bool? EnableOnInstall { get; init; }` | Whether to enable the mod in `Mods/Binaries/mod-state.txt` upon install (null uses manifest default). |
 | `public string? StockClientDirectory { get; init; }` | Optional stock PoE 3.29 client or `Data/` directory used by `DatPatchMerger` to build `Client/Mods/.merged-cache/` when installed mods declare `nativeClient.datPatches`. When omitted, `WaypointModInstaller` checks `<localExileRoot>/Client` automatically. |
 | `public IDat64Source? Dat64Source { get; init; }` | Optional explicit `IDat64Source` supplying stock `.datc64` tables for `DatPatchMerger` (takes precedence over `StockClientDirectory`). |
-| `public bool RebuildMergedCache { get; init; }` | Whether to deterministically build or update `Client/Mods/.merged-cache/` whenever installed mods declare `nativeClient.datPatches` and a stock `.datc64` source is available (default `true`). |
+| `public bool RebuildMergedCache { get; init; }` | Whether to deterministically build or update `Client/Mods/.merged-cache/` whenever installed mods declare patches (default `true`). If a DAT or animation merge requires unavailable stock assets, the install clears the previous cache and its ledger digest. |
 | `public PackageValidationOptions? ValidationOptions { get; init; }` | Optional package validation limit/strictness overrides (defaults to Waypoint's 64 MB / 512-file safe defaults). |
 | `public BundleCompressionMode BundleCompression { get; init; }` | Block compression mode for packed `NMB1` client bundles (default `Stored`). |
 

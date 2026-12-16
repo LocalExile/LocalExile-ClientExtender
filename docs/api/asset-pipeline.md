@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `174`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `193`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -14,6 +14,25 @@
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
 | [`Program`](#program) | `class` | `LocalExile.Client.AssetPipeline` | — |
+| [`ClipContacts`](#clipcontacts) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`ClipView`](#clipview) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`ActionEntry`](#actionentry) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`RigContacts`](#rigcontacts) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`AnimationContactsOverlay`](#animationcontactsoverlay) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`AnimationContactsExporter`](#animationcontactsexporter) | `class` | `LocalExile.Client.AssetPipeline.Animation` | Wire format consumed by GameServer.Gateway AnimationContacts.ReadOverlay. |
+| [`AnimationClipPatch`](#animationclippatch) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`AnimationRigPatch`](#animationrigpatch) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`AnimationPatchDocument`](#animationpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`AnimationPatchInput`](#animationpatchinput) | `record` | `LocalExile.Client.AssetPipeline.Animation` | One validated patch with its GLBs resolved relative to the patch file. |
+| [`AnimationConflict`](#animationconflict) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`AnimationRigResult`](#animationrigresult) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`AnimationPatchMerger`](#animationpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`CharacterRig`](#characterrig) | `record` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`CharacterRigCatalog`](#characterrigcatalog) | `class` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`PlayerClipCompiler`](#playerclipcompiler) | `class` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`PoeActPatcher`](#poeactpatcher) | `class` | `LocalExile.Client.AssetPipeline.Animation` | Edits the stance tree in .act and its associated view and Melee declarations in NoWind.ao. |
+| [`PoeAmdMerger`](#poeamdmerger) | `class` | `LocalExile.Client.AssetPipeline.Animation` | — |
+| [`PoeAstV12Patcher`](#poeastv12patcher) | `class` | `LocalExile.Client.AssetPipeline.Animation` | Stock v12 AST with its seek table. Offsets in the clip table address the uncompressed stream. |
 | [`OggVorbisInfo`](#oggvorbisinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | — |
 | [`AudioTranscoder`](#audiotranscoder) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Transcodes custom audio (e.g. `.opus`, `.mp3`, `.wav`) into PoE 3.29 / FMOD-compatible stereo Vorbis `.ogg` via `ffmpeg` and validates the resulting Ogg Vorbis bitstream header. |
 | [`FmodChunkInfo`](#fmodchunkinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Metadata for a RIFF chunk encountered inside an FMOD Studio `.bank` container. |
@@ -207,6 +226,416 @@ public static class Program
 | `public static PatchedCurrencyResult BuildCurrencyOverlay(IReadOnlyList<CurrencyItemPatchSpec> specs, string clientDir, string outDir, string? baseOverlayDir = null, int iconSize = 78)` | — |
 | `public static void VerifyCurrencyDirectory(string rootDir, IReadOnlyList<CurrencyItemPatchSpec> specs, bool requireIcons = true)` | — |
 | `public static (byte[] Data, string FileExtension) ResolveGlbMaterialImage(GlbScene scene, PoePetAssetBundle bundle, int materialSlot, byte[]? fallbackZipBytes, string fallbackExtension, string label)` | — |
+
+---
+
+## Namespace `LocalExile.Client.AssetPipeline.Animation`
+
+### `ClipContacts`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationContactsExporter.cs`
+
+```csharp
+public sealed record ClipContacts(int LengthMs, int[] ContactsMs, float[][]? Positions = null, Dictionary<string, int[]>? Events = null, uint? Index = null, int? CancelMs = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int LengthMs` | — |
+| `int[] ContactsMs` | — |
+| `float[][]? Positions = null` | — |
+| `Dictionary<string, int[]>? Events = null` | — |
+| `uint? Index = null` | — |
+| `int? CancelMs = null` | — |
+
+---
+
+### `ClipView`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationContactsExporter.cs`
+
+```csharp
+public sealed record ClipView(string Source, int BeginMs = 0, int? EndMs = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Source` | — |
+| `int BeginMs = 0` | — |
+| `int? EndMs = null` | — |
+
+---
+
+### `ActionEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationContactsExporter.cs`
+
+```csharp
+public sealed record ActionEntry(string? Animation = null, string? Alias = null, double? BudgetSeconds = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string? Animation = null` | — |
+| `string? Alias = null` | — |
+| `double? BudgetSeconds = null` | — |
+
+---
+
+### `RigContacts`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationContactsExporter.cs`
+
+```csharp
+public sealed record RigContacts(Dictionary<string, ClipContacts>? Clips = null, Dictionary<string, ClipView>? Views = null, Dictionary<string, Dictionary<string, ActionEntry[]>>? Actions = null, Dictionary<string, double[][]>? MeleeWindows = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `Dictionary<string, ClipContacts>? Clips = null` | — |
+| `Dictionary<string, ClipView>? Views = null` | — |
+| `Dictionary<string, Dictionary<string, ActionEntry[]>>? Actions = null` | — |
+| `Dictionary<string, double[][]>? MeleeWindows = null` | — |
+
+---
+
+### `AnimationContactsOverlay`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationContactsExporter.cs`
+
+```csharp
+public sealed record AnimationContactsOverlay(int SchemaVersion, Dictionary<string, RigContacts> Rigs)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int SchemaVersion` | — |
+| `Dictionary<string, RigContacts> Rigs` | — |
+
+---
+
+### `AnimationContactsExporter`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationContactsExporter.cs`
+
+Wire format consumed by GameServer.Gateway AnimationContacts.ReadOverlay.
+
+```csharp
+public static class AnimationContactsExporter
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string FileName = "animation-contacts.json"` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static byte[] Write(AnimationContactsOverlay overlay)` | — |
+| `public static AnimationContactsOverlay Read(ReadOnlySpan<byte> json)` | — |
+| `public static void Validate(AnimationContactsOverlay? overlay)` | — |
+
+---
+
+### `AnimationClipPatch`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationPatchDocument.cs`
+
+```csharp
+public sealed record AnimationClipPatch(string Name, string GlbFile, int[] ContactsMs, string? GlbClipName = null, int? LengthMs = null, int? CancelMs = null, float[][]? Positions = null, Dictionary<string, int[]>? Events = null, double[][]? MeleeWindows = null, bool Loop = false, int BlendInMs = 0, int BlendOutMs = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `string GlbFile` | — |
+| `int[] ContactsMs` | — |
+| `string? GlbClipName = null` | — |
+| `int? LengthMs = null` | — |
+| `int? CancelMs = null` | — |
+| `float[][]? Positions = null` | — |
+| `Dictionary<string, int[]>? Events = null` | — |
+| `double[][]? MeleeWindows = null` | — |
+| `bool Loop = false` | — |
+| `int BlendInMs = 0` | — |
+| `int BlendOutMs = 0` | — |
+
+---
+
+### `AnimationRigPatch`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationPatchDocument.cs`
+
+```csharp
+public sealed record AnimationRigPatch(AnimationClipPatch[]? Clips = null, Dictionary<string, ClipView>? Views = null, Dictionary<string, Dictionary<string, ActionEntry[]>>? Actions = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `AnimationClipPatch[]? Clips = null` | — |
+| `Dictionary<string, ClipView>? Views = null` | — |
+| `Dictionary<string, Dictionary<string, ActionEntry[]>>? Actions = null` | — |
+
+---
+
+### `AnimationPatchDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationPatchDocument.cs`
+
+```csharp
+public sealed record AnimationPatchDocument(int SchemaVersion, string ModId, Dictionary<string, AnimationRigPatch> Rigs)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int SchemaVersion` | — |
+| `string ModId` | — |
+| `Dictionary<string, AnimationRigPatch> Rigs` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public byte[] Write()` | — |
+| `public static AnimationPatchDocument Parse(ReadOnlySpan<byte> json)` | — |
+| `public void Validate()` | — |
+| `public static string ValidatePath(string? path, string extension)` | — |
+
+---
+
+### `AnimationPatchInput`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationPatchDocument.cs`
+
+One validated patch with its GLBs resolved relative to the patch file.
+
+```csharp
+public sealed record AnimationPatchInput(AnimationPatchDocument Document, IReadOnlyDictionary<string, GlbScene> Scenes)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `AnimationPatchDocument Document` | — |
+| `IReadOnlyDictionary<string, GlbScene> Scenes` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static AnimationPatchInput Load(string root, string relative, string modId, ICollection<string>? inputs = null)` | — |
+
+---
+
+### `AnimationConflict`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationPatchMerger.cs`
+
+```csharp
+public sealed record AnimationConflict(string First, string Second, string Resource)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string First` | — |
+| `string Second` | — |
+| `string Resource` | — |
+
+---
+
+### `AnimationRigResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationPatchMerger.cs`
+
+```csharp
+public sealed record AnimationRigResult(byte[] Ast, byte[] Amd, byte[] Act, byte[]? Controller, RigContacts Contacts)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte[] Ast` | — |
+| `byte[] Amd` | — |
+| `byte[] Act` | — |
+| `byte[]? Controller` | — |
+| `RigContacts Contacts` | — |
+
+---
+
+### `AnimationPatchMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/AnimationPatchMerger.cs`
+
+```csharp
+public static class AnimationPatchMerger
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static List<AnimationConflict> Conflicts(IEnumerable<AnimationPatchInput> inputs)` | — |
+| `public static Dictionary<string, byte[]> Merge(IDat64Source stock, IReadOnlyList<AnimationPatchInput> inputs, string? oozWorker = null)` | — |
+| `public static AnimationRigResult MergeRig(string ao, byte[] ast, byte[] amd, byte[] act, Func<byte[]?> readController, IEnumerable<(AnimationRigPatch Patch, IReadOnlyDictionary<string, GlbScene> Scenes)> patches, string? oozWorker = null)` | — |
+
+---
+
+### `CharacterRig`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/CharacterRigCatalog.cs`
+
+```csharp
+public sealed record CharacterRig(string ClassName, string Attribute, string Model)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ClassName` | — |
+| `string Attribute` | — |
+| `string Model` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string AoPath { get; }` | — |
+| `public string ControllerPath { get; }` | — |
+| `public string ActPath { get; }` | — |
+| `public string AstPath { get; }` | — |
+| `public string AmdPath { get; }` | — |
+
+---
+
+### `CharacterRigCatalog`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/CharacterRigCatalog.cs`
+
+```csharp
+public static class CharacterRigCatalog
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static IReadOnlyList<CharacterRig> Players { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static CharacterRig Resolve(string key)` | — |
+| `public static IReadOnlyList<CharacterRig> Expand(string key)` | — |
+
+---
+
+### `PlayerClipCompiler`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/PlayerClipCompiler.cs`
+
+```csharp
+public static class PlayerClipCompiler
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static AstAnimationClip Compile(AstSkeleton skeleton, GlbScene scene, AnimationClipPatch patch)` | — |
+
+---
+
+### `PoeActPatcher`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/PoeActPatcher.cs`
+
+Edits the stance tree in .act and its associated view and Melee declarations in NoWind.ao.
+
+```csharp
+public static partial class PoeActPatcher
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static byte[] Patch(ReadOnlySpan<byte> stock, RigContacts contacts, string ao)` | — |
+| `public static void Verify(ReadOnlySpan<byte> act, string? ao = null, RigContacts? contacts = null)` | — |
+| `public static byte[] PatchController(ReadOnlySpan<byte> stock, RigContacts rig, IReadOnlyDictionary<string, int> lengths)` | — |
+
+---
+
+### `PoeAmdMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/PoeAmdMerger.cs`
+
+```csharp
+public static class PoeAmdMerger
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static byte[] Append(ReadOnlySpan<byte> stock, IReadOnlyList<AstAnimationClip> clips, bool overrideStock = false)` | Preserves existing indices. Metadata replacement requires an explicit opt-in. |
+| `public static void Verify(AstValidationInfo ast, AmdDocument amd, RigContacts? contacts = null)` | — |
+
+---
+
+### `PoeAstV12Patcher`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Animation` · **Source:** `LocalExile.Client.AssetPipeline/Animation/PoeAstV12Patcher.cs`
+
+Stock v12 AST with its seek table. Offsets in the clip table address the uncompressed stream.
+
+```csharp
+public sealed class PoeAstV12Patcher
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public PoeAstV12Patcher(ReadOnlySpan<byte> astBytes, string? oozWorker = null)` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public AstSkeleton Skeleton { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static AstValidationInfo Verify(ReadOnlySpan<byte> astBytes, string? oozWorker = null)` | — |
+| `public byte[] ExportRig(string? referenceClip = null)` | — |
+| `public byte[] Append(IReadOnlyList<AstAnimationClip> clips)` | — |
 
 ---
 
@@ -1429,6 +1858,13 @@ public sealed class DirectoryDat64Source: IDat64Source, IDisposable
 | Constructor | Summary |
 |---|---|
 | `public DirectoryDat64Source(string rootDir)` | — |
+| `public DirectoryDat64Source(string rootDir, string? oozWorker)` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? OozWorker { get; }` | LocalExile's stock decoder, for both Client and the Tools/re extracted tree. |
 
 **Methods:**
 
@@ -1437,6 +1873,7 @@ public sealed class DirectoryDat64Source: IDat64Source, IDisposable
 | `public bool TryReadTable(string tableName, out byte[] bytes)` | — |
 | `public IEnumerable<KeyValuePair<string, byte[]>> ReadLocalizedSiblings(string tableName)` | — |
 | `public byte[]? ReadStockAsset(string virtualPath)` | — |
+| `public string? FindLooseAsset(string virtualPath)` | — |
 | `public void Dispose()` | — |
 
 ---
@@ -3038,6 +3475,12 @@ public sealed record AstBoneTrack(int BoneIndex, IReadOnlyList<AstVec3Keyframe> 
 | `IReadOnlyList<AstVec3Keyframe> TranslationKeys` | — |
 | `byte TrackKind = 0` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public uint Flags { get; init; }` | — |
+
 ---
 
 ### `AstAnimationClip`
@@ -3062,6 +3505,7 @@ public sealed record AstAnimationClip(string Name, byte Fps, byte Playback, IRea
 
 | Property | Summary |
 |---|---|
+| `public string? SecondName { get; init; }` | — |
 | `public IReadOnlyList<AmdClipEvent> Events { get; init; }` | The clip's timed `.amd` events (for example `contact`), written by `PoeAstWriter.BuildAmd(IReadOnlyList<AstAnimationClip>)`. |
 
 ---
@@ -3697,6 +4141,7 @@ public static class PoeToGlbExporter
 
 | Method | Summary |
 |---|---|
+| `public static byte[] ExportRig(AstSkeleton skeleton)` | Exports an armature without a dummy mesh, optionally with reference animations. |
 | `public static Vector3 PoeToGltfAxes(Vector3 p)` | — |
 | `public static Matrix4x4 ConvertMatrixPoeToGltf(Matrix4x4 poe)` | — |
 | `public static Quaternion ConvertQuaternionPoeToGltf(Quaternion q)` | — |

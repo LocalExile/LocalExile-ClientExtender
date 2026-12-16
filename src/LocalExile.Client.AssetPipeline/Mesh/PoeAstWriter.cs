@@ -43,7 +43,10 @@ public sealed record AstBoneTrack(
     IReadOnlyList<AstVec3Keyframe> ScaleKeys,
     IReadOnlyList<AstQuatKeyframe> RotationKeys,
     IReadOnlyList<AstVec3Keyframe> TranslationKeys,
-    byte TrackKind = 0);
+    byte TrackKind = 0)
+{
+    public uint Flags { get; init; }
+}
 
 public sealed record AstAnimationClip(
     string Name,
@@ -52,6 +55,8 @@ public sealed record AstAnimationClip(
     IReadOnlyList<AstBoneTrack> Tracks,
     float? DurationSeconds = null)
 {
+    public string? SecondName { get; init; }
+
     /// <summary>The clip's timed <c>.amd</c> events (for example <c>contact</c>), written by <see cref="PoeAstWriter.BuildAmd(IReadOnlyList{AstAnimationClip})"/>.</summary>
     public IReadOnlyList<AmdClipEvent> Events { get; init; } = [];
 }
@@ -246,45 +251,52 @@ public static class PoeAstWriter
             bw.Write((byte)animNameBytes.Length);
             bw.Write(animNameBytes);
 
-            foreach (AstBoneTrack track in clip.Tracks)
-            {
-                if ((uint)track.BoneIndex >= (uint)bones.Count)
-                {
-                    throw new ArgumentOutOfRangeException(
-                        nameof(animations),
-                        $"Animation '{clip.Name}' track bone index {track.BoneIndex} out of range [0..{bones.Count - 1}].");
-                }
-
-                // Track header (version <= 9: 29 bytes, 0x142bf73d3):
-                // kind(1), boneIndex(4), 6 x keyCount(4)
-                bw.Write(track.TrackKind);
-                bw.Write((uint)track.BoneIndex);
-                bw.Write((uint)track.ScaleKeys.Count);
-                bw.Write((uint)track.RotationKeys.Count);
-                bw.Write((uint)track.TranslationKeys.Count);
-                bw.Write(0u);
-                bw.Write(0u);
-                bw.Write(0u);
-
-                foreach (AstVec3Keyframe sk in track.ScaleKeys)
-                {
-                    WriteVec3Key(bw, sk.Frame, sk.Value);
-                }
-
-                foreach (AstQuatKeyframe rk in track.RotationKeys)
-                {
-                    WriteQuatKey(bw, rk.Frame, rk.Value.X, rk.Value.Y, rk.Value.Z, rk.Value.W);
-                }
-
-                foreach (AstVec3Keyframe tk in track.TranslationKeys)
-                {
-                    WriteVec3Key(bw, tk.Frame, tk.Value);
-                }
-            }
+            WriteTracks(bw, clip, bones.Count, AstVersion);
         }
 
         bw.Flush();
         return ms.ToArray();
+    }
+
+    internal static void WriteTracks(BinaryWriter bw, AstAnimationClip clip, int boneCount, byte version)
+    {
+        foreach (AstBoneTrack track in clip.Tracks)
+        {
+            if ((uint)track.BoneIndex >= (uint)boneCount)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(clip),
+                    $"Animation '{clip.Name}' track bone index {track.BoneIndex} out of range [0..{boneCount - 1}].");
+            }
+
+            // v10+ adds a flags word after the six key counts.
+            // kind(1), boneIndex(4), 6 x keyCount(4)
+            bw.Write(track.TrackKind);
+            bw.Write((uint)track.BoneIndex);
+            bw.Write((uint)track.ScaleKeys.Count);
+            bw.Write((uint)track.RotationKeys.Count);
+            bw.Write((uint)track.TranslationKeys.Count);
+            bw.Write(0u);
+            bw.Write(0u);
+            bw.Write(0u);
+
+            if (version >= 10) bw.Write(track.Flags);
+
+            foreach (AstVec3Keyframe sk in track.ScaleKeys)
+            {
+                WriteVec3Key(bw, sk.Frame, sk.Value);
+            }
+
+            foreach (AstQuatKeyframe rk in track.RotationKeys)
+            {
+                WriteQuatKey(bw, rk.Frame, rk.Value.X, rk.Value.Y, rk.Value.Z, rk.Value.W);
+            }
+
+            foreach (AstVec3Keyframe tk in track.TranslationKeys)
+            {
+                WriteVec3Key(bw, tk.Frame, tk.Value);
+            }
+        }
     }
 
     /// <summary>
@@ -457,8 +469,17 @@ public static class PoeAstWriter
     public static AstSkeleton Read(
         ReadOnlySpan<byte> astBytes,
         Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor = null,
-        bool skipTracks = false)
+        bool skipTracks = false) =>
+        ReadCore(astBytes, oodleDecompressor, skipTracks, out _, out _);
+
+    internal readonly record struct ClipHeader(string Name, string? SecondName, int TrackCount, byte Fps, byte Playback, int BlobOffset, int BlobSize);
+
+    internal static AstSkeleton ReadCore(ReadOnlySpan<byte> astBytes,
+        Func<ReadOnlyMemory<byte>, int, byte[]>? oodleDecompressor, bool skipTracks,
+        out int bundleOffset, out List<ClipHeader> animMetas, bool strict = false)
     {
+        bundleOffset = 0;
+        animMetas = [];
         if (astBytes.Length < 8)
         {
             throw new InvalidDataException($"AST file too short ({astBytes.Length} bytes).");
@@ -514,7 +535,7 @@ public static class PoeAstWriter
             pos += nameLen;
         }
 
-        int[] parentIndices = ReconstructParentIndices(siblings, children);
+        int[] parentIndices = ReconstructParentIndices(siblings, children, strict);
         var bones = new AstBone[boneCount];
         for (int b = 0; b < boneCount; b++)
         {
@@ -538,6 +559,7 @@ public static class PoeAstWriter
             }
         }
 
+        if (animCount > (astBytes.Length - pos) / 5) throw new InvalidDataException("Truncated AST clip table.");
         var animations = new List<AstAnimationClip>(animCount);
         if (version == 7)
         {
@@ -579,7 +601,7 @@ public static class PoeAstWriter
         else
         {
             // v8..v12: animation headers precede a single Oodle-compressed PoE bundle containing all track blobs.
-            var animMetas = new List<(string Name, int TrackCount, byte Fps, byte Playback, int BlobOffset, int BlobSize)>(animCount);
+            animMetas.Capacity = animCount;
             for (int a = 0; a < animCount; a++)
             {
                 int trackCount;
@@ -631,10 +653,12 @@ public static class PoeAstWriter
                 }
 
                 string name = Encoding.ASCII.GetString(astBytes.Slice(pos, nameLen));
+                string? secondName = secondNameLen == 0 ? null : Encoding.ASCII.GetString(astBytes.Slice(pos + nameLen, secondNameLen));
                 pos += nameLen + secondNameLen;
-                animMetas.Add((name, trackCount, fps, playback, blobOffset, blobSize));
+                animMetas.Add(new(name, secondName, trackCount, fps, playback, blobOffset, blobSize));
             }
 
+            bundleOffset = pos;
             bool decodeTracks = !skipTracks && animMetas.Exists(m => m.TrackCount > 0);
             byte[]? decompressedBlob = decodeTracks ? DecompressAstBundle(astBytes[pos..], oodleDecompressor, version) : null;
             foreach (var meta in animMetas)
@@ -658,7 +682,7 @@ public static class PoeAstWriter
                     }
                 }
 
-                animations.Add(new AstAnimationClip(meta.Name, meta.Fps, meta.Playback, tracks));
+                animations.Add(new AstAnimationClip(meta.Name, meta.Fps, meta.Playback, tracks) { SecondName = meta.SecondName });
             }
         }
 
@@ -678,7 +702,7 @@ public static class PoeAstWriter
             [.. skeleton.Animations.Select(a => a.Name)]);
     }
 
-    private static List<AstBoneTrack> ReadTracks(
+    internal static List<AstBoneTrack> ReadTracks(
         ReadOnlySpan<byte> data,
         ref int pos,
         int trackCount,
@@ -718,9 +742,10 @@ public static class PoeAstWriter
             uint c4 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 21, 4));
             uint c5 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 25, 4));
             // Note: v10+ track headers include an extra 4-byte field at offset +29 (track flags, not a keyframe array count).
+            uint flags = version >= 10 ? BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos + 29, 4)) : 0;
             pos += headerBytes;
 
-            int trackDataBytes = checked((int)((c0 * 16u) + (c1 * 20u) + (c2 * 16u) + (c3 * 16u) + (c4 * 20u) + (c5 * 16u)));
+            long trackDataBytes = 16L * (c0 + (long)c2 + c3 + c5) + 20L * (c1 + (long)c4);
             if (pos + trackDataBytes > data.Length)
             {
                 throw new InvalidDataException($"AST truncated in animation '{animName}' track {t} keyframes.");
@@ -748,7 +773,7 @@ public static class PoeAstWriter
             }
 
             pos += checked((int)((c3 * 16u) + (c4 * 20u) + (c5 * 16u)));
-            tracks.Add(new AstBoneTrack(checked((int)boneIdx), scaleKeys, rotKeys, transKeys, kind));
+            tracks.Add(new AstBoneTrack(checked((int)boneIdx), scaleKeys, rotKeys, transKeys, kind) { Flags = flags });
         }
 
         return tracks;
@@ -943,7 +968,7 @@ public static class PoeAstWriter
         return (siblings, children);
     }
 
-    private static int[] ReconstructParentIndices(byte[] siblings, byte[] children)
+    private static int[] ReconstructParentIndices(byte[] siblings, byte[] children, bool strict = false)
     {
         int n = siblings.Length;
         int[] parents = new int[n];
@@ -956,6 +981,7 @@ public static class PoeAstWriter
             {
                 if (idx >= n || visited[idx])
                 {
+                    if (strict) throw new InvalidDataException($"AST invalid or repeated bone link {idx}.");
                     break;
                 }
 
@@ -971,6 +997,7 @@ public static class PoeAstWriter
         }
 
         Walk(0, -1);
+        if (strict && visited.Contains(false)) throw new InvalidDataException("AST contains unreachable bones.");
         return parents;
     }
 
@@ -1011,7 +1038,13 @@ public static class PoeAstWriter
 
         foreach (var clip in clips)
         {
-            string playbackWord = clip.Playback == (byte)'o' ? "once" : "loop";
+            string playbackWord = clip.Playback switch
+            {
+                (byte)'o' => "once",
+                (byte)'n' => "loopnoint",
+                (byte)'l' => "loop",
+                _ => throw new ArgumentException($"Invalid playback for '{clip.Name}'.", nameof(clips)),
+            };
             sb.Append('"').Append(clip.Name).Append("\"\r\n");
             sb.Append('\t').Append(playbackWord).Append("\r\n");
             sb.Append('\t').Append(clip.DurationMs.ToString(CultureInfo.InvariantCulture)).Append("\r\n");

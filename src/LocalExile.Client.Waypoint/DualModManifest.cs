@@ -121,6 +121,10 @@ public sealed record NativeClientManifest
     [JsonPropertyName("textPatches")]
     public IReadOnlyList<string> TextPatches { get; init; } = [];
 
+    /// <summary>Payload-relative animation patches. Each GLB is relative to its patch file.</summary>
+    [JsonPropertyName("animationPatches")]
+    public IReadOnlyList<string> AnimationPatches { get; init; } = [];
+
     [JsonPropertyName("rawAccess")]
     public bool RawAccess { get; init; }
 
@@ -153,6 +157,16 @@ public sealed record NativeClientManifest
 /// </summary>
 public sealed partial record DualModManifest
 {
+    /// <summary>Returns the safe, package-relative payload path with forward slashes.</summary>
+    public static string ResolveNormalizedPayloadDir(NativeClientManifest? client)
+    {
+        string path = string.IsNullOrWhiteSpace(client?.PayloadDir) ? "client" : client.PayloadDir.Replace('\\', '/');
+        if (!DualModPackageValidator.IsSafeRelativeVirtualPath(path) || path.Any(char.IsControl) ||
+            path.Split('/').Any(part => part != part.Trim() || part.EndsWith('.')))
+            throw new InvalidDataException($"Unsafe payloadDir '{path}'.");
+        return path;
+    }
+
     public const int MaxManifestBytes = 128 * 1024;
     public const long MaxPackageBytes = 64L * 1024 * 1024;
     public const int MaxPackageFiles = 2000;
