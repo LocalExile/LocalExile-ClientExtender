@@ -243,6 +243,17 @@ public sealed class UnservedSpritePatchTests
                     p => p.Contains("merge-fingerprint", StringComparison.OrdinalIgnoreCase));
             }
 
+            // A stray corrupt mod.json in another folder must NOT prevent healthy mods' cache from mounting at startup.
+            string strayBroken = Directory.CreateDirectory(Path.Combine(modsDir, "stray-broken")).FullName;
+            File.WriteAllText(Path.Combine(strayBroken, "mod.json"), "{ invalid json");
+            using (var bridge = new SimulatedNativeBridge())
+            using (var host = new ClientHostRuntime(bridge, new ClientHostOptions { ModsRootDirectory = modsDir }))
+            {
+                Assert.NotNull(host.MergedCacheMount);
+                Assert.True(host.MergedCacheMount!.Mounted);
+            }
+            Directory.Delete(strayBroken, recursive: true);
+
             // Now break the enabled mod's declared patch: startup rebuild fails on the bridge-owned cache,
             // so the host must refuse to mount the known-stale cache.
             File.Delete(patchPath);

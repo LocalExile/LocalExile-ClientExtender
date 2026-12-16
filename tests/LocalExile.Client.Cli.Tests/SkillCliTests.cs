@@ -357,6 +357,19 @@ public sealed class SkillCliTests
             Assert.False(valRes.Ok);
             Assert.Contains(valRes.Diagnostics, d => d.Code == "LECE003" && d.Message.Contains("broken-installed", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(valRes.Conflicts, c => c.Code == "CNF012" && c.Resource.Equals("fireball", StringComparison.OrdinalIgnoreCase));
+
+            // Repairing/upgrading a mod whose installed mod.json is corrupt must exclude its own folder instead of emitting LECE003.
+            string corruptSameIdDir = Directory.CreateDirectory(Path.Combine(modsDir, "candidate-pkg")).FullName;
+            File.WriteAllText(Path.Combine(corruptSameIdDir, "mod.json"), "{ corrupt");
+            var repairRes = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "validate-package",
+                RootDirectory = root,
+                PackageDirectory = candidateDir,
+                EnabledModIds = ["candidate-pkg"],
+            });
+            Assert.True(repairRes.Ok, repairRes.Error);
+            Assert.DoesNotContain(repairRes.Diagnostics, d => d.Code == "LECE003");
         }
         finally { Directory.Delete(root, true); }
     }

@@ -139,9 +139,10 @@ public static class LeceCacheBridge
 
         if (!status.HasMergedContent)
         {
-            // Preserve manually built .merged-cache/ directories (e.g. `nativemods merge`) that lack a bridge fingerprint.
+            // Preserve manually built .merged-cache/ directories (e.g. `nativemods merge`) that lack a bridge fingerprint,
+            // and never auto-clean when an unreadable manifest was skipped during discovery.
             if (!status.MergedCachePresent || string.IsNullOrWhiteSpace(status.MergedCacheDirectory) ||
-                !IsBridgeOwnedCache(status.MergedCacheDirectory))
+                !IsBridgeOwnedCache(status.MergedCacheDirectory) || status.Warnings.Count > 0)
             {
                 return null;
             }
@@ -159,7 +160,8 @@ public static class LeceCacheBridge
     public static BridgeResponse CheckCache(BridgeRequest request)
     {
         var (clientDir, modsDir, mergedCacheDir, stockDir, sourceKind) = ResolveDirectories(request);
-        List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods);
+        var warnings = new List<string>();
+        List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods, manifestWarnings: warnings);
         bool hasContent = activeMods.Any(m => m.HasMergedContent);
         bool hasOfflineMarker = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, OfflineNodeMarkerFileName));
         bool cachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName));
@@ -208,6 +210,7 @@ public static class LeceCacheBridge
             IncludedMods = rowMap?.Mods ?? activeMods.Select(m => m.ModId).ToArray(),
             MergedTables = rowMap?.Tables.Keys.Order(StringComparer.Ordinal).ToArray() ?? [],
             GeneratedOverlays = rowMap?.GeneratedOverlays.Select(o => o.VirtualPath).Order(StringComparer.Ordinal).ToArray() ?? [],
+            Warnings = warnings,
         };
     }
 
@@ -236,10 +239,23 @@ public static class LeceCacheBridge
     public static BridgeResponse RebuildCache(BridgeRequest request)
     {
         var (clientDir, modsDir, mergedCacheDir, stockDir, sourceKind) = ResolveDirectories(request);
-        List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods);
+        var warnings = new List<string>();
+        List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods, manifestWarnings: warnings);
         bool hasContent = activeMods.Any(m => m.HasMergedContent);
         if (!hasContent)
         {
+            if (warnings.Count > 0)
+            {
+                return new BridgeResponse
+                {
+                    Ok = false,
+                    Error = string.Join("; ", warnings),
+                    MergedCachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName)),
+                    StockDatSourceKind = sourceKind,
+                    MergedCacheDirectory = mergedCacheDir,
+                    Warnings = warnings,
+                };
+            }
             return CleanCache(request);
         }
 
@@ -252,7 +268,6 @@ public static class LeceCacheBridge
         var datPatches = new List<DatPatchDocument>();
         var spritePatches = new List<ModSpriteSheetPatch>();
         var textPatches = new List<TextAssetPatchDocument>();
-        var warnings = new List<string>();
 
         foreach (DiscoveredClientMod mod in activeMods)
         {
@@ -599,7 +614,8 @@ public static class LeceCacheBridge
         IReadOnlyList<string>? explicitEnabledIds,
         bool includeStandaloneMods,
         Action<string, string>? onModError = null,
-        string? excludeModId = null)
+        string? excludeModId = null,
+        List<string>? manifestWarnings = null)
     {
         if (!Directory.Exists(modsDir)) return [];
 
@@ -643,6 +659,7 @@ public static class LeceCacheBridge
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {
                 if (isParked ||
+                    (excludeModId is not null && string.Equals(folderName, excludeModId, StringComparison.OrdinalIgnoreCase)) ||
                     (explicitEnabled is not null && !explicitEnabled.Contains(folderName)) ||
                     (explicitEnabled is null && stateEnabled is not null && stateEnabled.TryGetValue(folderName, out bool folderEn) && !folderEn))
                 {
@@ -651,7 +668,10 @@ public static class LeceCacheBridge
 
                 string msg = $"Installed mod '{folderName}' has an unreadable mod.json: {ex.Message}";
                 if (onModError is not null) { onModError(manifestPath, msg); continue; }
-                throw new InvalidDataException(msg, ex);
+                // Skip unreadable manifests during runtime cache discovery (matching ClientModLoader) so one broken mod
+                // never blocks healthy mods' merged tables, while recording a warning to prevent unintended auto-cleanup.
+                manifestWarnings?.Add(msg);
+                continue;
             }
 
             if (excludeModId is not null && string.Equals(manifest.Id, excludeModId, StringComparison.OrdinalIgnoreCase))
