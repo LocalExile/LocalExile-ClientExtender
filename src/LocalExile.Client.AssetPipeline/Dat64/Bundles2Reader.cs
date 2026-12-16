@@ -495,10 +495,10 @@ public sealed class Bundles2Reader : IGameArchiveReader
         return data;
     }
 
-    private static string? DiscoverOozWorker(string clientDirectory)
+    internal static string? DiscoverOozWorker(string clientDirectory)
     {
-        string full = Path.GetFullPath(clientDirectory);
-        string? parent = Path.GetDirectoryName(full.TrimEnd(Path.DirectorySeparatorChar));
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(clientDirectory));
+        string? parent = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(parent))
         {
             string candidate = Path.Combine(parent, "Tools", "ooz", "ooz_worker.mjs");

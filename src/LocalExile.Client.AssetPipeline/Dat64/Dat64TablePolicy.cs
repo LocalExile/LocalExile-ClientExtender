@@ -21,9 +21,24 @@ public sealed record Dat64TablePolicy
     public IReadOnlyList<string> CompositeUniqueColumns { get; private init; } = [];
     public IReadOnlyDictionary<string, int> ArrayMaxLengths { get; private init; } = FrozenDictionary<string, int>.Empty;
 
+    public string? EnumColumn { get; private init; }
+    public string? EnumBounds => EnumColumn switch
+    {
+        "SkillTotemsKey" => "1..21 excluding 14",
+        "SkillMinesKey" => "1..7",
+        _ => null,
+    };
+
+    public bool AllowsEnum(int value) => EnumColumn switch
+    {
+        "SkillTotemsKey" => value is >= 1 and <= 21 and not 14,
+        "SkillMinesKey" => value is >= 1 and <= 7,
+        _ => true,
+    };
+
     internal static readonly (string Left, string Right)[] ParallelArrays =
     [
-        ("ConstantStats", "ConstantStatsValues"), ("CostAmounts", "CostTypes"), ("Stats", "StatValues"),
+        ("StatsKeys", "StatsValuesPermille"), ("ConstantStats", "ConstantStatsValues"), ("CostAmounts", "CostTypes"), ("Stats", "StatValues"),
         ("FloatStats", "BaseResolvedValues"), ("FloatStats", "FloatStatsValues"), ("FloatStats", "InterpolationBases"),
         ("AdditionalStats", "AdditionalStatsValues"),
         ("SpawnWeight_Tags", "SpawnWeight_Values"), ("SpawnWeight_TagsKeys", "SpawnWeight_Values"),
@@ -54,8 +69,8 @@ public sealed record Dat64TablePolicy
             "MiscObjectsArtVariations", "MonsterVarietiesArtVariations");
         Register(new() { CompositeUniqueColumns = ["Buff", "__col2"] }, "BuffVisualsArtVariations");
         Register(new() { CompositeUniqueColumns = ["ItemExperienceType", "ItemCurrentLevel"] }, "ItemExperiencePerLevel");
-        Register(new() { CompositeUniqueColumns = ["SkillTotemsKey", "TotemSkinId"] }, "SkillTotemVariations");
-        Register(new() { CompositeUniqueColumns = ["SkillMinesKey", "__col1"] }, "SkillMineVariations");
+        Register(new() { EnumColumn = "SkillTotemsKey", CompositeUniqueColumns = ["SkillTotemsKey", "TotemSkinId"] }, "SkillTotemVariations");
+        Register(new() { EnumColumn = "SkillMinesKey", CompositeUniqueColumns = ["SkillMinesKey", "__col1"] }, "SkillMineVariations");
         Register(new() { ArrayMaxLengths = new Dictionary<string, int> { ["ProjectileArt"] = 4 } }, "SkillArtVariations");
 
         const Dat64Hash32Policy content = Dat64Hash32Policy.Murmur2Utf8SeedC58F1A7B;

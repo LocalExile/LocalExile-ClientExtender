@@ -13,6 +13,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="LocalExile.Client.Tests" />
     <ProjectReference Include="..\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj" />
+    <ProjectReference Include="..\LocalExile.Client.Waypoint\LocalExile.Client.Waypoint.csproj" />
     <EmbeddedResource Include="../../data/schemas/poe-3.29-dat-schema.json" LogicalName="LocalExile.Client.Host.Schemas.poe-3.29-dat-schema.json" />
   </ItemGroup>
 </Project>

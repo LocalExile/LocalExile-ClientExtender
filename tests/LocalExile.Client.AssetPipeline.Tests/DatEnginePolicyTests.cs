@@ -243,7 +243,7 @@ public sealed class DatEnginePolicyTests
     {
         var registry = Dat64SchemaRegistry.LoadFromJson("""
             {"tables":[
-              {"name":"ActionTypes","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u16"}]},
+              {"name":"GameObjectTasks","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u16"}]},
               {"name":"Pet","columns":[{"name":"Id","type":"string"},{"name":"HASH32","type":"u32"},{"name":"HASH16","type":"u16"}]},
               {"name":"MiscObjects","columns":[{"name":"Id","type":"string"},{"name":"EffectVirtualPath","type":"string"},
                 {"name":"EffectHASH32","type":"u32"},{"name":"ObjectHASH32","type":"u32"}]},
@@ -252,11 +252,11 @@ public sealed class DatEnginePolicyTests
             """);
         var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
         {
-            ["ActionTypes"] = Table(10), ["Pet"] = Table(14), ["MiscObjects"] = Table(24), ["Mods"] = Table(14),
+            ["GameObjectTasks"] = Table(10), ["Pet"] = Table(14), ["MiscObjects"] = Table(24), ["Mods"] = Table(14),
         });
         var patch = DatPatchDocument.Parse("""
             {"modId":"test","tables":{
-              "ActionTypes":{"append":[{"key":"action","fields":{"Id":"Sweep"}}]},
+              "GameObjectTasks":{"append":[{"key":"action","fields":{"Id":"Sweep"}}]},
               "Pet":{"append":[{"key":"first","fields":{"Id":"First","HASH32":1230318748}},
                                {"key":"second","fields":{"Id":"Strength1"}}]},
               "MiscObjects":{"append":[{"key":"object","fields":{"Id":"LegacyWaypointEffect","EffectVirtualPath":"Sweep"}}]},
@@ -268,7 +268,7 @@ public sealed class DatEnginePolicyTests
         var pet = result.RowMap.Tables["Pet"].Entries["second"];
         Assert.Equal(1230318749u, pet.Hash32);
         Assert.Equal(PoeHashing.FoldHash16(1230318749u), pet.Hash16);
-        Assert.Equal((ushort)36657, result.RowMap.Tables["ActionTypes"].Entries["action"].Hash16);
+        Assert.Equal((ushort)36657, result.RowMap.Tables["GameObjectTasks"].Entries["action"].Hash16);
         Assert.Equal((ushort)22101, result.RowMap.Tables["Mods"].Entries["mod"].Hash16);
         Assert.Equal(3406667097u, result.RowMap.Tables["Mods"].Entries["mod"].Hash32);
         var misc = Dat64Table.Parse(result.MergedTables["MiscObjects"]);
