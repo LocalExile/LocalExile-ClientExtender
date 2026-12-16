@@ -1,8 +1,12 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Extend;
 using Xunit;
 
 namespace LocalExile.Client.Tests;
@@ -102,7 +106,6 @@ public sealed class ActionServicesTests
         try
         {
             Assert.True(SpinWait.SpinUntil(() => host.Loader.GetMod(manifest.Id) is null, TimeSpan.FromSeconds(5)));
-            Assert.False(host.Loader.ExecuteFaultIsolated(manifest.Id, () => mod.Events.Add("late callback")));
             Assert.False(unload.IsCompleted);
         }
         finally { release.Set(); }
@@ -168,6 +171,262 @@ public sealed class ActionServicesTests
         using (bridge.ActionPresentation.SuppressClientPredictedProjectile("IceShot"))
             Assert.Equal(ProjectilePolicyMode.SuppressClientPredicted, bridge.EvalProjectilePolicy("IceShot", 1).Mode);
         Assert.Equal(1, bridge.EvalProjectilePolicy("IceShot", 1).ArtVariationIndex);
+        Assert.Throws<InvalidOperationException>(() => bridge.RegisterAdapter("Custom59906", _ => { }));
+    }
+
+    private sealed class TestCustomControl(Action onDestroy) : ICustomUiControl
+    {
+        public string ControlTypeName => "ActionLifecycleTestControl";
+        public void OnInitialize(IUiControl hostControl) { }
+        public void OnPropertyChanged(string propertyName, string value) { }
+        public void OnFrame(float deltaSeconds) { }
+        public void OnDestroy() => onDestroy();
+    }
+
+    private sealed class LoadAndUnloadCallbackMod : IClientMod
+    {
+        public bool LoadSchedulerRan { get; private set; }
+        public bool ControlDestroyed { get; private set; }
+        public IActionPresentationService? Presentation { get; private set; }
+
+        public void Load(IClientContext context)
+        {
+            Presentation = context.ActionPresentation;
+            context.Scheduler.RunOnGameThread(() => LoadSchedulerRan = true);
+            context.Game.UiControls.Register("ActionLifecycleTestControl", () => new TestCustomControl(() => ControlDestroyed = true));
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteFaultIsolatedRunsDuringLoadAndCustomUiControlOnDestroyDuringUnload()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        var mod = new LoadAndUnloadCallbackMod();
+        var manifest = ClientModManifest.Parse("""
+            {"id":"lifecycle-callbacks","name":"Lifecycle","version":"1.0.0","nativeClient":{
+             "ActionAliases":[{"NewActionId":"Pr3CaseAlias","BaseActionId":"BurningArrow","Mode":"Ranged1"}]}}
+            """);
+        Assert.Single(manifest.ActionAliases);
+        Assert.Equal("Pr3CaseAlias", manifest.ActionAliases[0].NewActionId);
+        Assert.Equal(ActionRegistrationMode.Ranged1, manifest.ActionAliases[0].Mode);
+
+        // Run Load() on the game thread so RunOnGameThread executes inline before the mod enters _mods.
+        host.TickFrame(0.016f);
+        host.Loader.LoadInProcessMod(manifest, mod);
+        Assert.True(mod.LoadSchedulerRan);
+        bridge.SimulateNativeCustomControlCreated("ActionLifecycleTestControl", "ctrl_1");
+
+        // Repeatedly creating and disposing individual policies must prune ScopedActions._leases.
+        for (int i = 0; i < 64; i++)
+        {
+            using var transient = mod.Presentation!.SuppressClientPredictedProjectile("Fireball");
+        }
+        var loaded = host.Loader.GetMod(manifest.Id)!;
+        var leasesField = loaded.Actions.GetType().GetField("_leases", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var leases = (List<IDisposable>)leasesField.GetValue(loaded.Actions)!;
+        Assert.Single(leases); // Only the declared manifest alias remains tracked.
+
+        Assert.True((await host.Loader.UnloadModAsync(manifest.Id)).UnloadedCleanly);
+        Assert.True(mod.ControlDestroyed);
+    }
+
+    private static readonly Lock MockActionGate = new();
+    private static string? s_mockAliasName;
+    private static string? s_mockAliasBase;
+    private static uint s_mockAliasMode;
+    private static ulong s_mockNextHandle;
+    private static readonly List<ulong> s_mockUnregistered = [];
+    private static readonly List<ulong> s_mockCleared = [];
+    private static int s_mockListCalls;
+    private static bool s_mockFailSubscribe;
+    private static unsafe delegate* unmanaged[Cdecl]<ushort, uint, nint, void> s_mockAdapterCb;
+    private static nint s_mockAdapterCtx;
+    private static NmProjectilePolicy s_mockLastProjectile;
+    private static NmAnimationOverride s_mockLastAnimation;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockActionRegisterAlias(byte* name, byte* baseName, uint mode, ulong* outHandle)
+    {
+        s_mockAliasName = Marshal.PtrToStringUTF8((nint)name);
+        s_mockAliasBase = Marshal.PtrToStringUTF8((nint)baseName);
+        s_mockAliasMode = mode;
+        *outHandle = ++s_mockNextHandle;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static NmStatus MockActionUnregister(ulong handle)
+    {
+        s_mockUnregistered.Add(handle);
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockActionQueryHash(byte* id, ushort* outHash, byte* outFound)
+    {
+        *outHash = 42851;
+        *outFound = Marshal.PtrToStringUTF8((nint)id) == "Pr3Arrow" ? (byte)1 : (byte)0;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockActionListRegistered(ushort* outBuf, uint cap, uint* outCount)
+    {
+        s_mockListCalls++;
+        if (outBuf is null)
+        {
+            *outCount = 2;
+            return NmStatus.Ok;
+        }
+        // First buffer attempt simulates a concurrent alias growth (ErrBufferTooSmall retry path).
+        if (s_mockListCalls == 2)
+        {
+            *outCount = 3;
+            return NmStatus.ErrBufferTooSmall;
+        }
+        outBuf[0] = 1045;
+        outBuf[1] = 42851;
+        *outCount = 2; // Simulate shrinking between count and copy to exercise slice path.
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockActionSubscribeAdapter(byte* id, delegate* unmanaged[Cdecl]<ushort, uint, nint, void> cb, nint ctx, ulong* outHandle)
+    {
+        if (s_mockFailSubscribe) return NmStatus.ErrSymbolUnverified;
+        s_mockAdapterCb = cb;
+        s_mockAdapterCtx = ctx;
+        *outHandle = ++s_mockNextHandle;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockActionSetProjectilePolicy(byte* id, NmProjectilePolicy* policy, ulong* outHandle)
+    {
+        s_mockLastProjectile = *policy;
+        *outHandle = ++s_mockNextHandle;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockActionSetAnimationOverride(byte* id, NmAnimationOverride* cfg, ulong* outHandle)
+    {
+        s_mockLastAnimation = *cfg;
+        *outHandle = ++s_mockNextHandle;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static NmStatus MockActionClearOverride(ulong handle)
+    {
+        s_mockCleared.Add(handle);
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockActionGetDiagnostics(NmActionDiagnostics* outDiag)
+    {
+        *outDiag = new NmActionDiagnostics
+        {
+            HookedMask = 0xFFFu,
+            AliasesRegistered = 1,
+            AdaptersRegistered = 2,
+            ProjectilePolicies = 3,
+            AnimationOverrides = 4,
+            LifecycleInvocations = 10,
+            SuppressedPrimaryEmissions = 11,
+            OverriddenProjectileSelects = 12,
+            OverriddenAnimationSelects = 13,
+        };
+        return NmStatus.Ok;
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridgeActionSlotsRoundTripAcrossAllPlatforms()
+    {
+        lock (MockActionGate)
+        {
+            s_mockAliasName = null;
+            s_mockAliasBase = null;
+            s_mockAliasMode = 0;
+            s_mockNextHandle = 0;
+            s_mockUnregistered.Clear();
+            s_mockCleared.Clear();
+            s_mockListCalls = 0;
+            s_mockFailSubscribe = false;
+            s_mockAdapterCb = null;
+            s_mockAdapterCtx = 0;
+
+            NmAbiTable table = new()
+            {
+                AbiVersion = NativeShimConstants.AbiVersion,
+                StructSize = (uint)sizeof(NmAbiTable),
+                ActionRegisterAlias = &MockActionRegisterAlias,
+                ActionUnregister = &MockActionUnregister,
+                ActionQueryHash = &MockActionQueryHash,
+                ActionListRegistered = &MockActionListRegistered,
+                ActionSubscribeAdapter = &MockActionSubscribeAdapter,
+                ActionSetProjectilePolicy = &MockActionSetProjectilePolicy,
+                ActionSetAnimationOverride = &MockActionSetAnimationOverride,
+                ActionClearOverride = &MockActionClearOverride,
+                ActionGetDiagnostics = &MockActionGetDiagnostics,
+            };
+
+            using (var bridge = new NativeShimBridge((nint)(&table)))
+            {
+                var alias = bridge.RegisterAlias("Pr3Arrow", "BurningArrow", ActionRegistrationMode.Ranged1);
+                Assert.Equal("Pr3Arrow", s_mockAliasName);
+                Assert.Equal("BurningArrow", s_mockAliasBase);
+                Assert.Equal(2u, s_mockAliasMode);
+
+                Assert.Equal(new ActionQueryResult(42851, true), bridge.QueryAction("Pr3Arrow"));
+                Assert.Equal(new ushort[] { 1045, 42851 }, bridge.ListRegisteredActionHashes());
+                Assert.Equal(3, s_mockListCalls);
+
+                // Failed subscribe must roll back s_adapters cleanly.
+                s_mockFailSubscribe = true;
+                Assert.Throws<InvalidOperationException>(() => bridge.RegisterAdapter("Pr3Arrow", _ => { }));
+                s_mockFailSubscribe = false;
+
+                var received = new List<ActionLifecycleEvent>();
+                using var adapter = bridge.RegisterAdapter("Pr3Arrow", received.Add);
+                s_mockAdapterCb(42851, (uint)ActionLifecyclePhase.EmitPrimary, s_mockAdapterCtx);
+                Assert.Single(received);
+                Assert.Equal(new ActionLifecycleEvent("Pr3Arrow", 42851, ActionLifecyclePhase.EmitPrimary), received[0]);
+
+                var proj = bridge.ActionPresentation.OverrideProjectileRow("Pr3Arrow", 12, 3);
+                Assert.Equal((uint)ProjectilePolicyMode.OverrideRow, s_mockLastProjectile.Mode);
+                Assert.Equal(12, s_mockLastProjectile.ProjectileRowIndex);
+                Assert.Equal(3, s_mockLastProjectile.ArtVariationIndex);
+
+                var anim = bridge.SetAnimationOverride("Pr3Arrow", new("Run", SpeedMultiplier: 1.75f, WeaponClassFallback: 9, SuppressStockOverride: true));
+                Assert.Equal(4, s_mockLastAnimation.AnimationId);
+                Assert.Equal(1.75f, s_mockLastAnimation.SpeedMultiplier);
+                Assert.Equal(9, s_mockLastAnimation.WeaponClassFallback);
+                Assert.Equal(1u, s_mockLastAnimation.Flags);
+                fixed (byte* namePtr = s_mockLastAnimation.AnimationName)
+                    Assert.Equal("Run", Marshal.PtrToStringUTF8((nint)namePtr));
+
+                var diag = bridge.GetDiagnostics();
+                Assert.Equal(new ActionDiagnostics(0xFFFu, 1, 2, 3, 4, 10, 11, 12, 13), diag);
+
+                // Leave alias, proj, anim undisposed so bridge.Dispose() must release all tracked handles.
+                GC.KeepAlive(alias);
+                GC.KeepAlive(proj);
+                GC.KeepAlive(anim);
+            }
+
+            Assert.Contains(1ul, s_mockUnregistered);
+            Assert.Contains(2ul, s_mockUnregistered);
+            Assert.Contains(3ul, s_mockCleared);
+            Assert.Contains(4ul, s_mockCleared);
+
+            // Null slot guard throws NotSupportedException.
+            table.ActionGetDiagnostics = null;
+            using var incomplete = new NativeShimBridge((nint)(&table));
+            Assert.Throws<NotSupportedException>(() => incomplete.GetDiagnostics());
+        }
     }
 
     [Fact]
@@ -176,8 +435,12 @@ public sealed class ActionServicesTests
         if (!OperatingSystem.IsLinux()) return;
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "NativeMods.slnx"))) root = root.Parent;
-        string path = Path.Combine(root!.FullName, "build/native-shim-linux/libLocalExile.ClientHost.so");
-        if (!File.Exists(path)) return; // Standalone managed CI can run without CMake.
+        string? path = new[]
+        {
+            Path.Combine(root!.FullName, "build/native-shim/libLocalExile.ClientHost.so"),
+            Path.Combine(root!.FullName, "build/native-shim-linux/libLocalExile.ClientHost.so"),
+        }.FirstOrDefault(File.Exists);
+        if (path is null) return; // Standalone managed CI can run without CMake.
         nint lib = NativeLibrary.Load(path);
         try
         {

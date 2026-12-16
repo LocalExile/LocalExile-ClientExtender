@@ -1727,7 +1727,7 @@ public sealed class ClientModLoader : IDisposable
     public bool ExecuteFaultIsolated(string modId, Action callback)
     {
         LoadedClientMod? mod = GetMod(modId);
-        if (mod is null || mod.IsUnloading || mod.IsDisabled)
+        if (mod is not null && mod.IsDisabled)
         {
             return false;
         }
@@ -2005,7 +2005,11 @@ public sealed class ClientModLoader : IDisposable
                     }
                     if (full is not null) break;
                 }
-                if (full is null) continue;
+                if (full is null)
+                {
+                    _runtime.Log("WARN", mod.Manifest.Id, $"Declared datPatch '{path}' was not found while loading action aliases.");
+                    continue;
+                }
                 var patch = DatPatchDocument.LoadFromFile(full);
                 if (!patch.ModId.Equals(mod.Manifest.Id, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Unexpected modId in '{path}'.");

@@ -348,6 +348,15 @@ public sealed record ClientModManifest(
 
         bool enabled = (GetBool(root, "enabled") ?? true) && (GetBool(clientSection, "enabled") ?? true);
 
+        ActionAliasDeclaration[] actionAliases = [];
+        if (TryGetPropertyIgnoreCase(clientSection, "actionAliases", out JsonElement aliasesElement))
+        {
+            actionAliases = aliasesElement.Deserialize<ActionAliasDeclaration[]>(s_caseInsensitiveJson) is { } parsed &&
+                            parsed.All(a => a is not null)
+                ? parsed
+                : throw new JsonException("actionAliases requires an array of non-null objects.");
+        }
+
         return new ClientModManifest(
             Id: id,
             Name: name,
@@ -366,11 +375,7 @@ public sealed record ClientModManifest(
             BundleSha256: bundleSha256,
             DatPatches: datPatches)
         {
-            ActionAliases = clientSection.TryGetProperty("actionAliases", out var aliases)
-                ? (aliases.Deserialize<ActionAliasDeclaration[]>() is { } parsed && parsed.All(a => a is not null)
-                    ? parsed
-                    : throw new JsonException("actionAliases requires an array of non-null objects."))
-                : [],
+            ActionAliases = actionAliases,
             OptionalDepends = optionalDepends,
             Conflicts = conflicts,
             LoadAfter = loadAfter,
@@ -393,6 +398,29 @@ public sealed record ClientModManifest(
         }
 
         return rootList;
+    }
+
+    private static readonly JsonSerializerOptions s_caseInsensitiveJson = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (JsonProperty prop in element.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
     }
 
     private static string? GetString(JsonElement element, string propertyName)

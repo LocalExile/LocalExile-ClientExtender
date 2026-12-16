@@ -17,7 +17,8 @@ public sealed partial class SimulatedNativeBridge : IActionRegistry, IActionPres
     public IDisposable RegisterAlias(string newActionId, string baseActionId, ActionRegistrationMode mode = ActionRegistrationMode.Both)
     {
         ushort hash = ActionValidation.Hash(newActionId), parent = ActionValidation.Hash(baseActionId);
-        if (!Enum.IsDefined(mode) || hash == 0) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (hash == 0) throw new ArgumentException("ActionTypes HASH16 cannot be zero.", nameof(newActionId));
         lock (_actionGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -44,9 +45,19 @@ public sealed partial class SimulatedNativeBridge : IActionRegistry, IActionPres
 
     public IDisposable RegisterAdapter(string actionId, Action<ActionLifecycleEvent> callback)
     {
-        ActionValidation.Hash(actionId);
+        ushort hash = ActionValidation.Hash(actionId);
         ArgumentNullException.ThrowIfNull(callback);
-        return AddAction(_adapters, (actionId, callback, new object()));
+        lock (_actionGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_aliases.TryGetValue(hash, out var alias) && alias.NewActionId != actionId)
+                throw new InvalidOperationException($"ActionTypes HASH16 collision for '{actionId}'.");
+            if (!_aliases.ContainsKey(hash) && ActionCatalog.Factories.TryGetValue(hash, out var stock) && stock != actionId)
+                throw new InvalidOperationException($"ActionTypes HASH16 collision for '{actionId}'.");
+            var item = (actionId, callback, new object());
+            _adapters.Add(item);
+            return new ActionDisposable(() => { lock (_actionGate) _adapters.Remove(item); });
+        }
     }
 
     public ActionQueryResult QueryAction(string actionId)
