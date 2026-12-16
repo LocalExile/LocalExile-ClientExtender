@@ -181,4 +181,183 @@ public sealed class SkillCliTests
         }
         finally { Directory.Delete(root, true); }
     }
+
+    [Fact]
+    public void BridgeGuardsExportOverwriteManualCacheStockUpdatesOfflineTablesDependenciesAndValidation()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string clientDir = Directory.CreateDirectory(Path.Combine(root, "Client")).FullName;
+            string dataDir = Directory.CreateDirectory(Path.Combine(clientDir, "Data")).FullName;
+            string modsDir = Directory.CreateDirectory(Path.Combine(clientDir, "Mods")).FullName;
+
+            byte[] MakeClientStrings(int rowCount)
+            {
+                int stride = AssetPipeline.Dat64.Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("ClientStrings").RowStride;
+                byte[] dat = new byte[4 + (stride * rowCount) + 8 + 4];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(dat, rowCount);
+                dat.AsSpan(4 + (stride * rowCount), 8).Fill(0xBB);
+                return dat;
+            }
+            string stockCsPath = Path.Combine(dataDir, "clientstrings.datc64");
+            File.WriteAllBytes(stockCsPath, MakeClientStrings(1));
+
+            // 1. Reverse-alphabetical manifest.Depends ('alpha' depends on 'zeta') must match WaypointModInstaller ordering.
+            string alphaDir = Directory.CreateDirectory(Path.Combine(modsDir, "alpha", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "alpha", "mod.json"), """
+                {"schemaVersion":1,"id":"alpha","name":"Alpha","version":"1.0.0","depends":["zeta"],
+                 "nativeClient":{"datPatches":["patches/a.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(alphaDir, "a.datpatch.json"), """
+                {"modId":"alpha","tables":{"ClientStrings":{"append":[{"key":"k_alpha","fields":{"Id":"AlphaKey","Text":"A"}}]}}}
+                """);
+            string zetaDir = Directory.CreateDirectory(Path.Combine(modsDir, "zeta", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "zeta", "mod.json"), """
+                {"schemaVersion":1,"id":"zeta","name":"Zeta","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/z.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(zetaDir, "z.datpatch.json"), """
+                {"modId":"zeta","tables":{"ClientStrings":{"append":[{"key":"k_zeta","fields":{"Id":"ZetaKey","Text":"Z"}}]}}}
+                """);
+
+            // Refuses to overwrite a non-empty export directory containing unrelated files.
+            string unrelatedExport = Directory.CreateDirectory(Path.Combine(root, "unrelated-export")).FullName;
+            string preciousFile = Path.Combine(unrelatedExport, "keep-me.txt");
+            File.WriteAllText(preciousFile, "important");
+            var badExport = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                ServerExportDirectory = unrelatedExport,
+            });
+            Assert.False(badExport.Ok);
+            Assert.True(File.Exists(preciousFile));
+            Assert.False(Directory.Exists(Path.Combine(modsDir, ".merged-cache")));
+
+            // Refuses overlapping serverExportDirectory inside Client/.
+            var overlapExport = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                ServerExportDirectory = Path.Combine(clientDir, "export-inside-client"),
+            });
+            Assert.False(overlapExport.Ok);
+
+            // Clean rebuild places 'zeta' before 'alpha' per manifest.Depends.
+            var built = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+            });
+            Assert.True(built.Ok, built.Error);
+            var rowMap = AssetPipeline.Dat64.ContentRowMap.Parse(
+                File.ReadAllText(Path.Combine(modsDir, ".merged-cache", "content-row-map.json")));
+            Assert.Equal(1, rowMap.Tables["ClientStrings"].Entries["k_zeta"].RowIndex);
+            Assert.Equal(2, rowMap.Tables["ClientStrings"].Entries["k_alpha"].RowIndex);
+
+            // 2. Updating stock ClientStrings.datc64 in place must invalidate check-cache.
+            File.WriteAllBytes(stockCsPath, MakeClientStrings(2));
+            var afterStockUpdate = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "check-cache",
+                RootDirectory = root,
+            });
+            Assert.True(afterStockUpdate.Ok);
+            Assert.False(afterStockUpdate.IsCurrent);
+
+            // Rebuild again, then corrupt cached ClientStrings.datc64 -> TableSha256 mismatch must mark stale.
+            Assert.True(LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new() { Action = "rebuild-cache", RootDirectory = root }).Ok);
+            string cachedCs = Path.Combine(modsDir, ".merged-cache", "Data", "ClientStrings.datc64");
+            byte[] corrupted = File.ReadAllBytes(cachedCs);
+            corrupted[^1] ^= 0xFF;
+            File.WriteAllBytes(cachedCs, corrupted);
+            Assert.False(LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new() { Action = "check-cache", RootDirectory = root }).IsCurrent);
+
+            // 3. Offline-only node table in installed mod must be rejected, never published with .offline-node-dat.
+            string nodeDir = Directory.CreateDirectory(Path.Combine(modsDir, "node-bad", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "node-bad", "mod.json"), """
+                {"schemaVersion":1,"id":"node-bad","name":"Node Bad","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/n.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(nodeDir, "n.datpatch.json"), """
+                {"modId":"node-bad","tables":{"MapConnections":{"append":[{"key":"c1","fields":{}}]}}}
+                """);
+            var offlineReply = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+            });
+            Assert.False(offlineReply.Ok);
+            Assert.Contains("offline-only", offlineReply.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(Path.Combine(modsDir, ".merged-cache", ".offline-node-dat")));
+            Directory.Delete(Path.Combine(modsDir, "node-bad"), true);
+
+            // 4. Failed overlay-only rebuild must preserve existing cache and fail closed with warnings.
+            string overlayOnlyDir = Directory.CreateDirectory(Path.Combine(modsDir, "sprite-only")).FullName;
+            File.WriteAllText(Path.Combine(overlayOnlyDir, "mod.json"), """
+                {"schemaVersion":1,"id":"sprite-only","name":"Sprite Only","version":"1.0.0",
+                 "nativeClient":{"spritePatches":[{"name":"Mods/S1","texture":"Art/a.dds","x1":0,"y1":0,"x2":4,"y2":4}]}}
+                """);
+            Assert.True(LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                EnabledModIds = ["alpha", "zeta"],
+            }).Ok);
+            string preservedRowMap = Path.Combine(modsDir, ".merged-cache", "content-row-map.json");
+            Assert.True(File.Exists(preservedRowMap));
+            var failedOverlay = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                EnabledModIds = ["sprite-only"],
+            });
+            Assert.False(failedOverlay.Ok);
+            Assert.NotEmpty(failedOverlay.Warnings);
+            Assert.True(File.Exists(preservedRowMap));
+
+            // 5. Manually built .merged-cache (no .merge-fingerprint.json) must NOT be deleted by EnsureMergedCacheUpToDate.
+            File.Delete(Path.Combine(modsDir, ".merged-cache", LocalExile.Client.Waypoint.LeceCacheBridge.MergeFingerprintFileName));
+            File.WriteAllText(Path.Combine(modsDir, ".client-mod-state.json"), """{"alpha":false,"zeta":false,"sprite-only":false}""");
+            Assert.Null(LocalExile.Client.Waypoint.LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, modsDir));
+            Assert.True(File.Exists(preservedRowMap));
+
+            // 6. ValidatePackage must report broken enabled installed mod instead of silently returning Ok=true,
+            //    and still detect CNF012 statFilterOverrides conflicts against healthy installed mods.
+            string healthyModDir = Directory.CreateDirectory(Path.Combine(modsDir, "filter-owner", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "filter-owner", "mod.json"), """
+                {"schemaVersion":1,"id":"filter-owner","name":"Filter Owner","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/f.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(healthyModDir, "f.datpatch.json"), """
+                {"modId":"filter-owner","statFilterOverrides":[{"skillId":"fireball","filters":["$spell_damage"]}]}
+                """);
+            string brokenModDir = Directory.CreateDirectory(Path.Combine(modsDir, "broken-installed")).FullName;
+            File.WriteAllText(Path.Combine(brokenModDir, "mod.json"), """
+                {"schemaVersion":1,"id":"broken-installed","name":"Broken","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/missing.datpatch.json"]}}
+                """);
+            string candidateDir = Directory.CreateDirectory(Path.Combine(root, "candidate-pkg")).FullName;
+            Directory.CreateDirectory(Path.Combine(candidateDir, "client", "patches"));
+            File.WriteAllText(Path.Combine(candidateDir, "mod.json"), """
+                {"schemaVersion":1,"id":"candidate-pkg","name":"Candidate","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/c.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(candidateDir, "client", "patches", "c.datpatch.json"), """
+                {"modId":"candidate-pkg","statFilterOverrides":[{"skillId":"fireball","filters":["$spell_damage"]}]}
+                """);
+            var valRes = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "validate-package",
+                RootDirectory = root,
+                PackageDirectory = candidateDir,
+                EnabledModIds = ["filter-owner", "broken-installed"],
+            });
+            Assert.False(valRes.Ok);
+            Assert.Contains(valRes.Diagnostics, d => d.Code == "LECE003" && d.Message.Contains("broken-installed", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(valRes.Conflicts, c => c.Code == "CNF012" && c.Resource.Equals("fireball", StringComparison.OrdinalIgnoreCase));
+        }
+        finally { Directory.Delete(root, true); }
+    }
 }
