@@ -145,21 +145,33 @@ public static class NativeModsCliApp
 
     private static int RunValidateSkills(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        if (args.Length is not (1 or 3) || (args.Length == 3 && args[1] != "--stock"))
-            throw new CliUsageException("Usage: nativemods validate-skills <patchOrModDir> [--stock <stockDir>]");
-        var files = ResolvePatchInputPaths([args[0]]);
-        if (files.Count == 0) throw new InvalidDataException("No .datpatch.json files found.");
-        using var stock = args.Length == 3 ? new DirectoryDat64Source(ResolveStockRootDirectory(args[2])) : null;
-        var result = DatPatchValidator.ValidateFiles(files, combineModFiles: true, stock: stock);
+        const string usage = "Usage: nativemods validate-skills <patchOrModDir> [--stock <stockDir>] [--against <patchOrModDir>...]";
+        if (args.Length == 0) throw new CliUsageException(usage);
+        string? stockDir = null;
+        var companions = new List<string>();
+        for (int i = 1; i < args.Length; i++)
+        {
+            string flag = args[i];
+            if (flag == "--stock") stockDir = RequireValue(args, ref i, flag);
+            else if (flag is "--against" or "-a")
+                companions.AddRange(RequireValue(args, ref i, flag).Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            else throw new CliUsageException(usage);
+        }
+        var files = ResolveValidationInputs(args[0]);
+        if (files.Count == 0) throw new InvalidDataException("No .datpatch.json files or action aliases found.");
+        using var stock = stockDir is null ? null : new DirectoryDat64Source(ResolveStockRootDirectory(stockDir));
+        var result = DatPatchValidator.ValidateFiles(files, companions.SelectMany(ResolveValidationInputs).ToArray(),
+            combineModFiles: true, stock: stock);
         foreach (var d in result.Diagnostics)
             (d.Severity == DiagnosticSeverity.Error ? stderr : stdout).WriteLine($"{d.Code} {d.FilePath} {d.Message}");
-        foreach (var conflict in result.Conflicts) stderr.WriteLine(conflict.Message);
+        foreach (var conflict in result.Conflicts) stderr.WriteLine($"{conflict.Code} {conflict.Message}");
         if (!result.IsValid) return ExitFailure;
         if (stock is not null)
         {
             DatPatchMerger.Merge(stock, result.ParsedDocuments, options: new() { SynchronizeLocalizedSiblings = false });
         }
-        stdout.WriteLine($"Validated {files.Count} skill patch file(s).");
+        int patchCount = files.Count(path => path.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase));
+        stdout.WriteLine($"Validated {patchCount} skill patch file(s).");
         return ExitSuccess;
     }
 
@@ -173,7 +185,8 @@ public static class NativeModsCliApp
         {
             var table = registry.GetRequiredTable(name);
             var policy = table.Policy;
-            string access = Dat64SchemaRegistry.CanAppend(table) ? "append" : "reference-only";
+            string access = table.Name == "ActionTypes" ? "append with actionAliases" :
+                Dat64SchemaRegistry.CanAppend(table) ? "append" : "reference-only";
             var details = new List<string> { $"{name} {access}", $"stride={table.RowStride}", $"rows={policy.MaxTotalRows}",
                 policy.RowIndexWidth.ToString(), $"HASH32={policy.Hash32}", $"HASH16={policy.Hash16}" };
             if (policy.CompositeUniqueColumns.Count > 0) details.Add($"key=({string.Join(", ", policy.CompositeUniqueColumns)})");
@@ -305,7 +318,7 @@ public static class NativeModsCliApp
 
         if (string.IsNullOrWhiteSpace(modDir))
         {
-            throw new CliUsageException("Usage: nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+            throw new CliUsageException("Usage: nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         }
 
         SemVer currentSdk = SemVer.Parse(SdkVersion.Current);
@@ -324,7 +337,8 @@ public static class NativeModsCliApp
         string fullModDir = Path.GetFullPath(modDir);
 
         // 1. Package & manifest & payload .ui validation via DualModPackageValidator.
-        ValidationReport pkgReport = DualModPackageValidator.ValidatePackageDirectory(fullModDir, currentSdk);
+        bool standalone = File.Exists(fullModDir) && fullModDir.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase);
+        ValidationReport pkgReport = standalone ? new([]) : DualModPackageValidator.ValidatePackageDirectory(fullModDir, currentSdk);
         var allDiagnostics = new List<ValidationDiagnostic>(pkgReport.Diagnostics);
         var allConflicts = new List<CrossModConflict>();
 
@@ -351,9 +365,8 @@ public static class NativeModsCliApp
         }
 
         // 3. Validate .datpatch.json files (and cross-mod conflicts against --against dirs).
-        List<string> primaryPatchFiles = Directory.Exists(fullModDir)
-            ? EnumerateProjectFiles(fullModDir, "*.datpatch.json")
-            : [];
+        List<string> primaryPatchFiles = standalone || Directory.Exists(fullModDir) ? ResolveValidationInputs(fullModDir) : [];
+        int patchCount = primaryPatchFiles.Count(p => p.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase));
         var companionPatchFiles = new List<string>();
         var manifestsForConflictCheck = new List<DualModManifest>();
 
@@ -365,6 +378,11 @@ public static class NativeModsCliApp
         foreach (string otherDir in againstDirs)
         {
             string fullOther = Path.GetFullPath(otherDir);
+            if (File.Exists(fullOther) && fullOther.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase))
+            {
+                companionPatchFiles.Add(fullOther);
+                continue;
+            }
             if (!Directory.Exists(fullOther))
             {
                 allDiagnostics.Add(new(DiagnosticSeverity.Error, "CLI001", $"Companion --against directory not found: '{otherDir}'.", otherDir));
@@ -380,17 +398,17 @@ public static class NativeModsCliApp
                 allDiagnostics.Add(new(DiagnosticSeverity.Error, "CLI002", $"Companion --against directory '{otherDir}' is missing a valid mod.json.", otherDir));
             }
 
-            companionPatchFiles.AddRange(EnumerateProjectFiles(fullOther, "*.datpatch.json"));
+            companionPatchFiles.AddRange(ResolveValidationInputs(fullOther));
         }
 
         if (manifestsForConflictCheck.Count > 1)
         {
-            allConflicts.AddRange(DualModPackageValidator.DetectConflicts(manifestsForConflictCheck));
+            allConflicts.AddRange(DualModPackageValidator.DetectConflicts(manifestsForConflictCheck).Where(c => c.Code != "CNF014"));
         }
 
         if (primaryPatchFiles.Count > 0 || companionPatchFiles.Count > 0)
         {
-            DatPatchValidationResult patchResult = DatPatchValidator.ValidateFiles(primaryPatchFiles, companionPatchFiles, schema);
+            DatPatchValidationResult patchResult = DatPatchValidator.ValidateFiles(primaryPatchFiles, companionPatchFiles, schema, combineModFiles: true);
             allDiagnostics.AddRange(patchResult.Diagnostics);
             allConflicts.AddRange(patchResult.Conflicts);
         }
@@ -408,7 +426,7 @@ public static class NativeModsCliApp
                 ErrorCount = errorCount,
                 WarningCount = warningCount,
                 ConflictCount = allConflicts.Count,
-                PatchFileCount = primaryPatchFiles.Count,
+                PatchFileCount = patchCount,
                 Diagnostics = allDiagnostics,
                 Conflicts = allConflicts,
             };
@@ -433,7 +451,7 @@ public static class NativeModsCliApp
             string status = isValid ? "VALID" : "FAILED";
             stdout.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"Validation {status}: {errorCount} error(s), {warningCount} warning(s), {allConflicts.Count} conflict(s), {primaryPatchFiles.Count} .datpatch.json file(s) checked."));
+                $"Validation {status}: {errorCount} error(s), {warningCount} warning(s), {allConflicts.Count} conflict(s), {patchCount} .datpatch.json file(s) checked."));
         }
 
         return isValid ? ExitSuccess : ExitFailure;
@@ -1217,6 +1235,20 @@ public static class NativeModsCliApp
         return results;
     }
 
+    private static List<string> ResolveValidationInputs(string input)
+    {
+        var files = ResolvePatchInputPaths([input]);
+        // A manifest can own hashes even when the mod supplies no DAT files.
+        if (!Directory.Exists(input)) return files;
+        foreach (string manifestPath in EnumerateProjectFiles(input, "mod.json"))
+        {
+            string modDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
+            if (files.Any(path => path.StartsWith(modDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) continue;
+            if (TryLoadManifest(modDir)?.NativeClient?.ActionAliases.Count > 0) files.Add(manifestPath);
+        }
+        return files;
+    }
+
     private static DualModManifest? TryLoadManifest(string modDir)
     {
         string path = Path.Combine(modDir, "mod.json");
@@ -1261,9 +1293,9 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods new dual <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new content <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods new overlay <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
-        writer.WriteLine("  nativemods validate-skills <patchOrModDir> [--stock <stockDir>]");
+        writer.WriteLine("  nativemods validate-skills <patchOrModDir> [--stock <stockDir>] [--against <patchOrModDir>...]");
         writer.WriteLine("  nativemods inspect-skill-tables");
-        writer.WriteLine("  nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+        writer.WriteLine("  nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--json] <patchOrModDir>...");
         writer.WriteLine("  nativemods build [modDir] [--configuration <Release|Debug>] [--output <dir>] [--skip-validate] [--json]");
         writer.WriteLine("  nativemods pack [modDir] [--out <dirOrZip>] [--compression <stored|deflate|brotli>] [--zip] [--no-bundle] [--json]");
@@ -1279,7 +1311,7 @@ public static class NativeModsCliApp
 
     private static void PrintValidateUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: nativemods validate <modDir> [--against <otherModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
+        writer.WriteLine("Usage: nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
     }
 
     private static void PrintMergeUsage(TextWriter writer)

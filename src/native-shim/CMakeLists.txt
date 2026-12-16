@@ -82,6 +82,20 @@ else()
     target_compile_options(lece_imgui PRIVATE -w)
 endif()
 
+# Share the offline 3.29 factory and animation catalogs with the managed simulator.
+set(action_catalog "${CMAKE_CURRENT_BINARY_DIR}/action_catalog.hpp")
+set(catalog_source "")
+foreach(name IN ITEMS action-factories action-reserved animation-ids)
+    set(path "${CMAKE_CURRENT_SOURCE_DIR}/../../data/addresses/${name}-3.29.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+    file(STRINGS "${path}" ids)
+    string(REPLACE "-" "_" variable "${name}")
+    string(REPLACE ";" "\",\"" ids "${ids}")
+    string(APPEND catalog_source "constexpr const char* ${variable}[] = {\"${ids}\"};\n")
+endforeach()
+file(GENERATE OUTPUT "${action_catalog}" CONTENT "${catalog_source}")
+set_source_files_properties(src/action_services.cpp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+
 set(SHIM_SOURCES
     src/address_table.cpp
     src/hook_engine.cpp
@@ -101,6 +115,7 @@ set(SHIM_SOURCES
     src/phase4_services.cpp
     src/phase5_services.cpp
     src/phase6_services.cpp
+    src/action_services.cpp
     src/coreclr_bootstrap.cpp
     src/shim_logger.cpp
     src/client_host_shim.cpp
@@ -180,6 +195,7 @@ if(BUILD_TESTING)
             src/phase4_services.cpp
             src/phase5_services.cpp
             src/phase6_services.cpp
+            src/action_services.cpp
             src/coreclr_bootstrap.cpp
             src/shim_logger.cpp
             src/client_host_shim.cpp

@@ -3,6 +3,8 @@
 #include "overlay_vulkan.hpp"
 #include "overlay_runtime.hpp"
 #include "address_table.hpp"
+#include "action_services.hpp"
+#include <map>
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
@@ -84,7 +86,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1800u);
+    CHECK(sizeof(nm_abi_table_t) == 1872u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_screens_extra_t) == 16u);
     CHECK(offsetof(nm_screens_extra_t, active_stash_tab_flags) == 4u);
@@ -110,7 +112,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_native_ruleset_callbacks_t) == 64u);
     CHECK(sizeof(nm_custom_ui_control_callbacks_t) == 32u);
     CHECK(table->abi_version == NM_ABI_VERSION);
-    CHECK(NM_ABI_VERSION == 0x00000900u);
+    CHECK(NM_ABI_VERSION == 0x00000A00u);
     CHECK(table->get_host_info != nullptr);
     CHECK(table->lookup_symbol != nullptr);
     CHECK(table->install_inline_hook != nullptr);
@@ -353,7 +355,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 543u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -522,7 +524,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 543u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -573,7 +575,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 543u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -582,14 +584,11 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 528u);
+        CHECK(tbl != nullptr && cnt == 543u);
         for (uint32_t i = 0; i < cnt; ++i) {
-            if (tbl[i].kind == NM_SYM_CODE) {
-                CHECK(tbl[i].status != NM_SYM_STATUS_UNVERIFIED && tbl[i].rva != 0ull);
-            } else {
-                // Non-code symbols must either be verified with non-zero RVA or explicitly UNVERIFIED with rva==0.
-                CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
-            }
+            CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
+            if (tbl[i].kind == NM_SYM_CODE && !tbl[i].rva)
+                CHECK(std::strncmp(tbl[i].name, "skills.action_", 14) == 0);
             if (tbl[i].kind == NM_SYM_VTABLE || tbl[i].kind == NM_SYM_DATA) {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
@@ -5633,7 +5632,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 543u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -5733,7 +5732,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 543u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -6852,8 +6851,8 @@ int test_abi_090_stage1_services() {
     using nativemods::Phase6Services;
 
     // 1. Exact ABI 0.9.0 Stage 1 struct sizes, flag bits, and tail slot offsets (slots 162..200)
-    CHECK(NM_ABI_VERSION == 0x00000900u);
-    CHECK(sizeof(nm_abi_table_t) == 1800u);
+    CHECK(NM_ABI_VERSION == 0x00000A00u);
+    CHECK(sizeof(nm_abi_table_t) == 1872u);
     CHECK(NM_PANEL_ESCAPE_MENU == (1u << 17));
     CHECK(sizeof(nm_inventory_info_t) == 24u);
     CHECK(sizeof(nm_item_extra_t) == 32u);
@@ -7360,9 +7359,9 @@ int test_abi_090_stage2_gamestate() {
     using nativemods::HookEngine;
     using nativemods::Phase6Services;
 
-    // 1. Exact ABI 0.9.0 Stage 2 struct layouts & appended slot offsets (slots 201..222; table is 224 slots, 1800 bytes)
-    CHECK(NM_ABI_VERSION == 0x00000900u);
-    CHECK(sizeof(nm_abi_table_t) == 1800u);
+    // 1. Exact ABI 0.9.0 Stage 2 struct layouts & appended slot offsets (slots 201..222; table is 233 slots, 1872 bytes)
+    CHECK(NM_ABI_VERSION == 0x00000A00u);
+    CHECK(sizeof(nm_abi_table_t) == 1872u);
     CHECK(sizeof(nm_item_details_t) == 320u);
     CHECK(sizeof(nm_item_mod_t) == 192u);
     CHECK(sizeof(nm_item_sockets_t) == 80u);
@@ -7826,11 +7825,232 @@ int64_t NM_CALL fake_oodle_decompress(
     return raw_len;
 }
 
+int test_action_detours() {
+    using namespace nativemods::actions;
+    reset();
+    static uint16_t looked_up;
+    static unsigned emissions, preloads;
+    static uint32_t variant;
+    static Row* (*resolve_art)(Row*, Word, Word, Word, Word, uint32_t, Word, uint8_t, Word);
+    auto fake_find = +[](const FactoryMap* map, const Factory** out, const Key* key) {
+        looked_up = key->hash;
+        *out = map->begin;
+        return out;
+    };
+    auto fake_lookup = +[](uint16_t, void* ctx, void*, uint8_t) { return ctx; };
+    auto fake_preload = +[](uint16_t, void*, void*, void*) { ++preloads; };
+    auto fake_select = +[](Word) {};
+    auto fake_arrow = +[](Word, Row* row, Word, Word) { return row; };
+    auto fake_burning = +[](Word, Row* row) { return row; };
+    static void* emitted_action;
+    auto fake_emit = +[](void* action, uint64_t b, float c, uint64_t d, uint64_t e, uint64_t f, uint32_t g, uint8_t h) {
+        ++emissions;
+        if (b == 0x200000002ull && c == 3.25f && d == 4 && e == 5 && f == 0x600000006ull && g == 7 && h == 8)
+            emitted_action = action;
+    };
+    auto fake_animation = +[](Word, uint32_t, Word, Word) -> uint32_t { return 2; };
+    auto fake_art = +[](Word, Row* row, uint32_t index, uint8_t, Word) {
+        return resolve_art(row, 0, 0, 0, 0, index, 0, 0, 0);
+    };
+    auto fake_inner = +[](Row* row, Word, Word, Word, Word, uint32_t index, Word, uint8_t, Word) {
+        variant = index;
+        row->value = index < 3 ? 1 : 0;
+        return row;
+    };
+    auto fake_timing = +[](Word) { return 1.0f; };
+    Factory stock{1045, 1, {}, &emissions, &preloads};
+    FactoryMap map{&stock, &stock + 1};
+    std::map<std::string, void*> sites;
+    bind_sites(&map, 1, [&](const char* name, void* detour, void** original) {
+        const std::string site = name;
+        sites[site] = detour;
+        if (site == "skills.action_factory_find") *original = reinterpret_cast<void*>(fake_find);
+        else if (site == "skills.action_factory_lookup") *original = reinterpret_cast<void*>(fake_lookup);
+        else if (site == "skills.action_factory_preload") *original = reinterpret_cast<void*>(fake_preload);
+        else if (site == "skills.action_select_projectile") *original = reinterpret_cast<void*>(fake_select);
+        else if (site == "skills.action_proj_arrow_select") *original = reinterpret_cast<void*>(fake_arrow);
+        else if (site == "skills.action_burning_arrow_select") *original = reinterpret_cast<void*>(fake_burning);
+        else if (site == "skills.action_proj_emit_primary") *original = reinterpret_cast<void*>(fake_emit);
+        else if (site == "skills.action_select_animation") *original = reinterpret_cast<void*>(fake_animation);
+        else if (site == "skills.action_resolve_art_variation") *original = reinterpret_cast<void*>(fake_art);
+        else if (site == "skills.action_resolve_proj_art") *original = reinterpret_cast<void*>(fake_inner);
+        else *original = reinterpret_cast<void*>(fake_timing);
+        return true;
+    });
+    auto hook = [&]<class F>(const char* name, F) { return reinterpret_cast<F>(sites.at(std::string("skills.action_") + name)); };
+    resolve_art = hook("resolve_proj_art", fake_inner);
+    uint64_t token{};
+    CHECK(nm_action_register_alias("Pr3Arrow", "BurningArrow", 2, &token) == NM_OK);
+    uint32_t phases = 0;
+    CHECK(nm_action_subscribe_adapter("Pr3Arrow", [](uint16_t, uint32_t phase, void* ctx) {
+        *static_cast<uint32_t*>(ctx) |= 1u << phase;
+    }, &phases, &token) == NM_OK);
+    const Factory* result{};
+    Key key{42851, 0, 0};
+    hook("factory_find", fake_find)(&map, &result, &key);
+    CHECK(looked_up == 42851);
+    key.ranged = 1;
+    hook("factory_find", fake_find)(&map, &result, &key);
+    CHECK(looked_up == 1045 && key.hash == 42851 && result == &stock);
+    CHECK(hook("factory_lookup", fake_lookup)(42851, &map, nullptr, 0) == &map);
+    hook("factory_preload", fake_preload)(42851, nullptr, nullptr, nullptr);
+    CHECK(preloads == 1);
+
+    // Real in-memory layout, including the unaligned GrantedEffects.ActiveSkill reference.
+    struct Action { Word prefix[0x6b]; Row selected; } action{};
+    Word a = reinterpret_cast<Word>(&action);
+    Word skill[12]{}, granted[16]{}, ge = reinterpret_cast<Word>(granted);
+    action.prefix[0x1e] = reinterpret_cast<Word>(skill);
+    skill[8] = Word{42851} << 16;
+    skill[9] = reinterpret_cast<Word>(&ge);
+    const char16_t* name = u"test_arrow";
+    Word active = reinterpret_cast<Word>(&name);
+    std::memcpy(reinterpret_cast<uint8_t*>(granted) + 0x63, &active, sizeof(active));
+    uint8_t rows[234 * 2]{};
+    Word first = reinterpret_cast<Word>(rows);
+    Word table[]{first, first + sizeof(rows)}, owner[6]{};
+    owner[5] = reinterpret_cast<Word>(table);
+    Row row{first, reinterpret_cast<Word>(owner)};
+    nm_projectile_policy_t p{NM_PROJ_POLICY_OVERRIDE_ROW, 1, 2, 0};
+    CHECK(nm_action_set_projectile_policy("Pr3Arrow", &p, &token) == NM_OK);
+    action.selected = row;
+    hook("select_projectile", fake_select)(a);
+    CHECK(action.selected.value == first + 234 && action.selected.owner == row.owner);
+    CHECK(hook("proj_arrow_select", fake_arrow)(a, &row, 0, 0)->value == first + 234);
+    row.value = first;
+    CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first + 234);
+    table[1] = first + 234;
+    row.value = first;
+    CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first);
+    row.owner = 0;
+    CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first);
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 2);
+    p.mode = NM_PROJ_POLICY_OVERRIDE_ART_VARIATION;
+    p.art_variation_index = 9;
+    CHECK(nm_action_set_projectile_policy("test_arrow", &p, &token) == NM_OK);
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 1, 1, 0)->value && variant == 1);
+    p.mode = NM_PROJ_POLICY_SUPPRESS_CLIENT_PREDICTED;
+    CHECK(nm_action_set_projectile_policy("test_arrow", &p, &token) == NM_OK);
+    hook("proj_emit_primary", fake_emit)(&action, 0x200000002ull, 3.25f, 4, 5, 0x600000006ull, 7, 8);
+    CHECK(emissions == 0);
+    CHECK(nm_action_clear_override(token) == NM_OK);
+    hook("proj_emit_primary", fake_emit)(&action, 0x200000002ull, 3.25f, 4, 5, 0x600000006ull, 7, 8);
+    CHECK(emissions == 1 && emitted_action == &action);
+    nm_animation_override_t cfg{10, 2, -1, 0, {}};
+    CHECK(nm_action_set_animation_override("Pr3Arrow", &cfg, &token) == NM_OK);
+    CHECK(hook("select_animation", fake_animation)(a, 3, 0, 0) == 10);
+    CHECK(hook("animation_duration", fake_timing)(a) == 1 && hook("animation_rate", fake_timing)(a) == 1);
+    nm_action_diagnostics_t d{};
+    CHECK(nm_action_get_diagnostics(&d) == NM_OK && d.hooked_mask == 0xfff && phases == 31);
+    CHECK(d.overridden_projectile_selects == 3 && d.suppressed_primary_emissions == 1);
+    reset();
+    bind_sites(nullptr, 0, [](const char* site, void*, void**) {
+        return std::strcmp(site, "skills.action_proj_emit_primary") != 0;
+    });
+    uint16_t hash{};
+    uint8_t found{};
+    uint32_t count{};
+    CHECK(nm_action_query_hash("BurningArrow", &hash, &found) == NM_OK && hash == 1045 && found);
+    CHECK(nm_action_list_registered(nullptr, 0, &count) == NM_OK && count > 1);
+    CHECK(nm_action_register_alias("Pr3Arrow", "BurningArrow", 2, &token) == NM_ERR_SYMBOL_UNVERIFIED);
+    CHECK(nm_action_subscribe_adapter("BurningArrow", [](uint16_t, uint32_t, void*) {}, nullptr, &token)
+          == NM_ERR_SYMBOL_UNVERIFIED);
+    reset();
+    ++g_tests_passed;
+    return 0;
+}
+
+int test_action_services() {
+    const nm_abi_table_t* table = nullptr;
+    CHECK(nm_get_abi_table(&table) == NM_OK && table->abi_version == 0x00000A00u);
+    CHECK(sizeof(nm_projectile_policy_t) == 16 && sizeof(nm_animation_override_t) == 80);
+    CHECK(sizeof(nm_action_diagnostics_t) == 56);
+    CHECK(offsetof(nm_abi_table_t, action_register_alias) == 1800);
+    CHECK(offsetof(nm_abi_table_t, action_get_diagnostics) == 1864);
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, NM_NOMINAL_IMAGE_BASE, 0, nullptr) == NM_OK);
+    uint64_t alias = 0, other = 0, adapter = 0, policy = 0, animation = 0;
+    uint16_t hash = 0;
+    uint8_t found = 0;
+    char oversized[256];
+    std::memset(oversized, 'x', sizeof(oversized));
+    CHECK(table->action_query_hash(oversized, &hash, &found) == NM_ERR_INVALID_ARG);
+    oversized[255] = 0;
+    CHECK(table->action_query_hash(oversized, &hash, &found) == NM_OK);
+#if defined(_WIN32)
+    CHECK(table->action_query_hash(reinterpret_cast<const char*>(1), &hash, &found) == NM_ERR_INVALID_ARG);
+#endif
+    CHECK(table->action_query_hash("BurningArrow", &hash, &found) == NM_OK && hash == 1045 && found);
+    CHECK(table->action_register_alias("BurningArrow", "Fireball", 0, &alias) == NM_ERR_ALREADY_EXISTS);
+    CHECK(table->action_register_alias("Pr3Arrow", "Missing", 0, &alias) == NM_ERR_NOT_FOUND);
+    CHECK(table->action_register_alias("Pr3Arrow", "BurningArrow", 3, &alias) == NM_ERR_INVALID_ARG);
+    CHECK(table->action_register_alias("Alias535", "BurningArrow", 2, &alias) == NM_OK);
+    CHECK(table->action_register_alias("Alias540", "IceShot", 1, &other) == NM_ERR_ALREADY_EXISTS);
+    CHECK(table->action_query_hash("Alias535", &hash, &found) == NM_OK && hash == 62136 && found);
+    uint32_t count = 0;
+    CHECK(table->action_list_registered(nullptr, 0, &count) == NM_OK && count > 1);
+    std::vector<uint16_t> hashes(count);
+    CHECK(table->action_list_registered(hashes.data(), count - 1, &count) == NM_ERR_BUFFER_TOO_SMALL);
+    CHECK(table->action_list_registered(hashes.data(), count, &count) == NM_OK);
+    CHECK(std::binary_search(hashes.begin(), hashes.end(), hash));
+
+    uint32_t phases = 0;
+    auto callback = [](uint16_t h, uint32_t phase, void* ctx) {
+        if (h == 62136) *static_cast<uint32_t*>(ctx) |= 1u << phase;
+    };
+    CHECK(table->action_subscribe_adapter("Alias535", callback, &phases, &adapter) == NM_OK);
+    for (uint32_t i = 0; i <= NM_ACTION_PHASE_EMIT_PRIMARY; ++i)
+        CHECK(nm_test_dispatch_action_lifecycle("Alias535", i) == NM_OK);
+    CHECK(phases == 31 && nm_test_dispatch_action_lifecycle("Alias535", 5) == NM_ERR_INVALID_ARG);
+
+    nm_projectile_policy_t p{NM_PROJ_POLICY_OVERRIDE_ROW, -1, 2, 0}, actual{};
+    CHECK(table->action_set_projectile_policy("Alias535", &p, &policy) == NM_ERR_INVALID_ARG);
+    p.projectile_row_index = 4;
+    p.flags = 1;
+    CHECK(table->action_set_projectile_policy("Alias535", &p, &policy) == NM_ERR_INVALID_ARG);
+    p.flags = 0;
+    CHECK(table->action_set_projectile_policy("Alias535", &p, &policy) == NM_OK);
+    CHECK(nm_test_eval_projectile_policy("Alias535", 0, &actual) == NM_OK && actual.mode == NM_PROJ_POLICY_STOCK);
+    CHECK(nm_test_eval_projectile_policy("Alias535", 4, &actual) == NM_OK && actual.mode == NM_PROJ_POLICY_STOCK);
+    CHECK(nm_test_eval_projectile_policy("Alias535", 5, &actual) == NM_OK && actual.projectile_row_index == 4);
+    p.mode = NM_PROJ_POLICY_OVERRIDE_ART_VARIATION;
+    CHECK(table->action_set_projectile_policy("Alias535", &p, &other) == NM_OK);
+    CHECK(nm_test_eval_projectile_policy("Alias535", 5, &actual) == NM_OK && actual.art_variation_index == 2);
+    CHECK(table->action_clear_override(other) == NM_OK);
+    p.mode = NM_PROJ_POLICY_SUPPRESS_CLIENT_PREDICTED;
+    CHECK(table->action_set_projectile_policy("Alias535", &p, &other) == NM_OK);
+    CHECK(nm_test_eval_projectile_policy("Alias535", 5, &actual) == NM_OK && actual.mode == p.mode);
+    CHECK(nm_test_eval_projectile_policy("Fireball", 5, &actual) == NM_OK && actual.mode == NM_PROJ_POLICY_STOCK);
+    nm_animation_override_t cfg{-1, 0, -1, 0, "Run"}, result{};
+    CHECK(table->action_set_animation_override("Alias535", &cfg, &animation) == NM_ERR_INVALID_ARG);
+    cfg.speed_multiplier = 1.5f;
+    cfg.flags = 2;
+    CHECK(table->action_set_animation_override("Alias535", &cfg, &animation) == NM_ERR_INVALID_ARG);
+    cfg.flags = 0;
+    CHECK(table->action_set_animation_override("Alias535", &cfg, &animation) == NM_OK);
+    CHECK(nm_test_eval_animation_override("Alias535", &result) == NM_OK && result.animation_id == 4 && result.speed_multiplier == 1.5f);
+    nm_action_diagnostics_t d{};
+    CHECK(table->action_get_diagnostics(&d) == NM_OK && d.hooked_mask == 0);
+    CHECK(d.aliases_registered == 1 && d.adapters_registered == 1 && d.lifecycle_invocations == 5);
+    CHECK(d.projectile_policies == 2 && d.animation_overrides == 1 && d.suppressed_primary_emissions == 1);
+    CHECK(d.overridden_animation_selects == 1 && d.overridden_projectile_selects == 1);
+    CHECK(table->action_unregister(adapter) == NM_OK && table->action_unregister(alias) == NM_OK);
+    phases = 0;
+    CHECK(nm_test_dispatch_action_lifecycle("Alias535", 0) == NM_OK && phases == 0);
+    CHECK(table->action_query_hash("Alias535", &hash, &found) == NM_OK && !found);
+    CHECK(table->action_clear_override(other) == NM_OK);
+    CHECK(table->action_clear_override(animation) == NM_OK);
+    CHECK(nm_test_eval_animation_override("Alias535", &result) == NM_ERR_NOT_FOUND);
+    CHECK(nm_shutdown() == NM_OK);
+    CHECK(table->action_get_diagnostics(&d) == NM_OK && !d.projectile_policies && !d.lifecycle_invocations);
+    ++g_tests_passed;
+    return 0;
+}
+
 int test_files_oodle_decompress() {
     using nativemods::oodle_decompress_guarded;
     const uint64_t fake = reinterpret_cast<uint64_t>(&fake_oodle_decompress);
 
-    // 1. Slot, export and status code (ABI 0.9.0 slot 223, 1800 B table)
+    // 1. Slot, export and status code (ABI 0.9.0 slot 223, 1872 B table)
     CHECK(offsetof(nm_abi_table_t, files_oodle_decompress) == 8u + 223u * 8u);
     const nm_abi_table_t* tbl = nullptr;
     CHECK(nm_get_abi_table(&tbl) == NM_OK && tbl != nullptr);
@@ -9068,6 +9288,8 @@ int main(int argc, char** argv) {
     if (test_abi_090_stage2_gamestate() != 0) return 1;
     if (test_read_original_code_under_hooks() != 0) return 1;
     if (test_files_oodle_decompress() != 0) return 1;
+    if (test_action_services() != 0) return 1;
+    if (test_action_detours() != 0) return 1;
     if (test_tooltip_rebuild_identity_and_invalidation() != 0) return 1;
     if (test_ui_mount_guard() != 0) return 1;
     if (test_overlay_dir_batch_registration_and_lifo() != 0) return 1;

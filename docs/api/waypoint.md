@@ -3,7 +3,7 @@
 
 # Waypoint Integration API Reference
 
-> **Assembly:** `LocalExile.Client.Waypoint` · **Public types:** `43`
+> **Assembly:** `LocalExile.Client.Waypoint` · **Public types:** `48`
 >
 > Dual-side `mod.json` manifest models (`DualModManifest`, `NativeClientManifest`), package & `.ui` validation (`DualModPackageValidator`, `UiLayoutLinter`), stored-block `NMB1` bundling (`ModBundlePacker`), SemVer ranges, PE patcher bridge, and installer/extender management (`WaypointModInstaller`, `WaypointExtenderManager`).
 
@@ -29,6 +29,11 @@
 | [`CrossModConflict`](#crossmodconflict) | `record` | `LocalExile.Client.Waypoint` | A conflict detected between two installed or candidate dual-side mods. |
 | [`PackageValidationOptions`](#packagevalidationoptions) | `record` | `LocalExile.Client.Waypoint` | Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (64 MB / 512 files / 256 KB manifest). |
 | [`DualModPackageValidator`](#dualmodpackagevalidator) | `class` | `LocalExile.Client.Waypoint` | Validates dual-side mod manifests, payloads, `.ui` layouts, namespace rules, SDK SemVer compatibility, SHA-256 digests, and cross-mod collisions. |
+| [`LeceCacheBridge`](#lececachebridge) | `class` | `LocalExile.Client.Waypoint` | Stable JSON bridge owned by LECE for building, checking, cleaning, and validating `Client/Mods/.merged-cache/`. Invoked directly by `nativemods rebuild-cache`, by LECE's own `ClientHostRuntime` startup check, and by launchers such as Waypoint via an isolated `AssemblyLoadContext` so launchers never vendor DAT merger code. |
+| [`LeceCacheBridge.BridgeRequest`](#lececachebridgebridgerequest) | `record` | `LocalExile.Client.Waypoint` | — |
+| [`LeceCacheBridge.BridgeDiagnostic`](#lececachebridgebridgediagnostic) | `record` | `LocalExile.Client.Waypoint` | — |
+| [`LeceCacheBridge.BridgeConflict`](#lececachebridgebridgeconflict) | `record` | `LocalExile.Client.Waypoint` | — |
+| [`LeceCacheBridge.BridgeResponse`](#lececachebridgebridgeresponse) | `record` | `LocalExile.Client.Waypoint` | — |
 | [`BundleCompressionMode`](#bundlecompressionmode) | `enum` | `LocalExile.Client.Waypoint` | Block encoding mode used inside `NMB1` mod bundles. |
 | [`BundleFileEntry`](#bundlefileentry) | `record` | `LocalExile.Client.Waypoint` | Metadata for a single file stored inside a NativeMods prototype bundle. |
 | [`ModBundleManifest`](#modbundlemanifest) | `record` | `LocalExile.Client.Waypoint` | Companion `manifest.json` written beside `<id>-<hash>.bundle.bin`. |
@@ -235,6 +240,7 @@ public sealed record NativeClientManifest
 | `public IReadOnlyList<string> Overlays { get; init; }` | — |
 | `public IReadOnlyList<string> Replaces { get; init; }` | — |
 | `public IReadOnlyList<string> DatPatches { get; init; }` | Relative paths under `PayloadDir` to declarative `.datpatch.json` files merged conflict-free into `Client/Mods/.merged-cache/` by `DatPatchMerger`. |
+| `public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; }` | Native action aliases registered by the client host at mod load. |
 | `public IReadOnlyList<SpritePatchDeclaration> SpritePatches { get; init; }` | Declarative UI sprite sheet definitions merged into `Client/Mods/.merged-cache/art/uiimages1.txt` (strict No-BOM UTF-16LE CRLF) with cross-mod duplicate-name conflict detection. |
 | `public IReadOnlyList<string> TextPatches { get; init; }` | Relative paths under `PayloadDir` to structural anchor-based `.textpatch.json` files merged into `Client/Mods/.merged-cache/` by `TextAssetPatcher` (for `.ui`, `.ot`, `.ao`). |
 | `public bool RawAccess { get; init; }` | — |
@@ -474,12 +480,7 @@ public static class DualModPackageValidator
 | Member | Summary |
 |---|---|
 | `public static readonly IReadOnlySet<string> AppendableRegistryTables` | Tables admitted for append by Waypoint, excluding offline-only node tables. |
-
-**Properties:**
-
-| Property | Summary |
-|---|---|
-| `public static readonly IReadOnlySet<string> ClosedRegistryTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Tables bound to compiled enums or fixed-size structures in 3.29 that cannot safely accept appended rows (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows where 0x5b43 is compiled `StatId::INVALID` across 35+ sites and 4 fixed-size tables OOB on `statId >= 0x5b43`). |
+| `public static readonly IReadOnlySet<string> ClosedRegistryTables = Dat64SchemaRegistry.ClosedRegistryTables` | Tables bound to compiled enums or fixed-size structures in 3.29 that cannot safely accept appended rows (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows where 0x5b43 is compiled `StatId::INVALID` across 35+ sites and 4 fixed-size tables OOB on `statId >= 0x5b43`). |
 
 **Methods:**
 
@@ -499,6 +500,136 @@ public static class DualModPackageValidator
 | `public static string ComputeFileSha256(string path)` | — |
 | `public static VfxValidationResult ValidateVfxAsDelivered(string fullPath)` | Runs `VfxAssetParser` over a `.pet`, `.epk` or `.trl` file as the game gets it: decoded like the packer and the Waypoint installer decode it, then re-encoded as UTF-16LE with a BOM and CRLF. |
 | `public static string ReadTextAutoEncoding(string path)` | Reads a text file from disk, auto-detecting UTF-16LE/BE (with or without BOM) or UTF-8 and stripping leading BOM characters. |
+
+---
+
+### `LeceCacheBridge`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/LeceCacheBridge.cs`
+
+Stable JSON bridge owned by LECE for building, checking, cleaning, and validating `Client/Mods/.merged-cache/`. Invoked directly by `nativemods rebuild-cache`, by LECE's own `ClientHostRuntime` startup check, and by launchers such as Waypoint via an isolated `AssemblyLoadContext` so launchers never vendor DAT merger code.
+
+```csharp
+public static class LeceCacheBridge
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string ContentRowMapFileName = "content-row-map.json"` | — |
+| `public const string MergeFingerprintFileName = ".merge-fingerprint.json"` | — |
+| `public const string ClientModStateFileName = ".client-mod-state.json"` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string InvokeJson(string requestJson)` | Stable string-in / string-out JSON entrypoint for isolated launcher / ALC invocation. |
+| `public static BridgeResponse Execute(BridgeRequest request)` | Executes a structured cache/validation request directly in-process. |
+| `public static BridgeResponse? EnsureMergedCacheUpToDate(string clientDirectory, string? modsDirectory = null)` | Ensures `Client/Mods/.merged-cache/` matches all enabled/present client mods when a stock archive source is available. Safe to invoke on LECE startup (returns `null` if no rebuild was needed). |
+| `public static BridgeResponse CheckCache(BridgeRequest request)` | — |
+| `public static BridgeResponse CleanCache(BridgeRequest request)` | — |
+| `public static BridgeResponse RebuildCache(BridgeRequest request)` | — |
+| `public static BridgeResponse ValidatePackage(BridgeRequest request)` | — |
+
+---
+
+### `LeceCacheBridge.BridgeRequest`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/LeceCacheBridge.cs`
+
+```csharp
+public sealed record BridgeRequest
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required string Action { get; init; }` | — |
+| `public string? RootDirectory { get; init; }` | — |
+| `public string? ClientDirectory { get; init; }` | — |
+| `public string? ModsDirectory { get; init; }` | — |
+| `public string? StockClientDirectory { get; init; }` | — |
+| `public string? ServerExportDirectory { get; init; }` | — |
+| `public string? PackageDirectory { get; init; }` | — |
+| `public IReadOnlyList<string>? EnabledModIds { get; init; }` | — |
+| `public bool IncludeStandaloneMods { get; init; }` | — |
+
+---
+
+### `LeceCacheBridge.BridgeDiagnostic`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/LeceCacheBridge.cs`
+
+```csharp
+public sealed record BridgeDiagnostic(string Severity, string Code, string Message, string? Path = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Severity` | — |
+| `string Code` | — |
+| `string Message` | — |
+| `string? Path = null` | — |
+
+---
+
+### `LeceCacheBridge.BridgeConflict`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/LeceCacheBridge.cs`
+
+```csharp
+public sealed record BridgeConflict(string Code, string Kind, string ModA, string ModB, string Resource, string Message)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Code` | — |
+| `string Kind` | — |
+| `string ModA` | — |
+| `string ModB` | — |
+| `string Resource` | — |
+| `string Message` | — |
+
+---
+
+### `LeceCacheBridge.BridgeResponse`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/LeceCacheBridge.cs`
+
+```csharp
+public sealed record BridgeResponse
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required bool Ok { get; init; }` | — |
+| `public string? Error { get; init; }` | — |
+| `public bool Rebuilt { get; init; }` | — |
+| `public bool Cleaned { get; init; }` | — |
+| `public bool IsCurrent { get; init; }` | — |
+| `public bool MergedCachePresent { get; init; }` | — |
+| `public bool HasMergedContent { get; init; }` | — |
+| `public string? StockDatSourceKind { get; init; }` | — |
+| `public string? MergedCacheDirectory { get; init; }` | — |
+| `public string? ContentRowMapDigest { get; init; }` | — |
+| `public string? GameplayDigest { get; init; }` | — |
+| `public string? CosmeticDigest { get; init; }` | — |
+| `public string? AreaRowsDigest { get; init; }` | — |
+| `public IReadOnlyList<string> IncludedMods { get; init; }` | — |
+| `public IReadOnlyList<string> MergedTables { get; init; }` | — |
+| `public IReadOnlyList<string> GeneratedOverlays { get; init; }` | — |
+| `public IReadOnlyList<string> Warnings { get; init; }` | — |
+| `public IReadOnlyList<BridgeDiagnostic> Diagnostics { get; init; }` | — |
+| `public IReadOnlyList<BridgeConflict> Conflicts { get; init; }` | — |
 
 ---
 
@@ -999,6 +1130,8 @@ public sealed record InstallOptions
 | `public SemVer? CurrentSdkVersion { get; init; }` | Current NativeMods Client SDK version used to check `nativeClient.sdkVersionRange`. |
 | `public bool PackClientBundle { get; init; }` | Whether to also pack `client/` into a deterministic `.bundle.bin` + `manifest.json` under `Client/Mods/<id>/`. |
 | `public bool DeployLooseOverlays { get; init; }` | Whether to also deploy loose UTF-16LE BOM CRLF text overlays under `Client/Mods/<id>/files/`. |
+| `public bool DeployServerFiles { get; init; }` | Disable when the launcher deploys the server half separately. |
+| `public bool UpdateModState { get; init; }` | Disable when the launcher manages the server's mod-state.txt. |
 | `public bool AllowConflicts { get; init; }` | When false, cross-mod conflicts abort installation rather than warning. |
 | `public bool AllowRawAccess { get; init; }` | When false (the safe default), mods requesting `rawAccess: true` are blocked until explicitly approved by the player. |
 | `public bool? EnableOnInstall { get; init; }` | Whether to enable the mod in `Mods/Binaries/mod-state.txt` upon install (null uses manifest default). |
@@ -1216,5 +1349,6 @@ public sealed class WaypointModInstaller
 | `public UninstallResult Uninstall(string modId, string localExileRoot, InstallOptions? options)` | Cleanly uninstalls a dual-side mod and rebuilds (or removes) `Client/Mods/.merged-cache/` using optional stock source settings from `options`. |
 | `public static Dictionary<string, bool> ReadModStateChoices(string serverBinariesRoot)` | Reads `Mods/Binaries/mod-state.txt` using Waypoint's exact format. |
 | `public static string MergeUserSettingsOnUpgrade(string existingUserJson, string incomingDefaultJson)` | Non-destructively merges a user's existing `settings.json` with an upgraded package's incoming defaults: every customized user value is preserved while brand-new keys introduced in the upgrade are added cleanly. |
+| `public static DatPatchDocument? ConsolidateModDatPatches(string modId, IReadOnlyList<string> manifestDepends, IReadOnlyList<DatPatchDocument> docs, IReadOnlyList<LocalExile.Client.Sdk.Engine.ActionAliasDeclaration>? manifestAliases = null)` | Combine a single mod's ordered patch files before cross-table reservation. |
 
 ---

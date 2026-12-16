@@ -5,6 +5,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
+using DatPatchDocument = LocalExile.Client.AssetPipeline.Dat64.DatPatchDocument;
+using LocalExile.Client.AssetPipeline.Text;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
@@ -273,6 +275,9 @@ public sealed class LoadedClientMod
     internal Lock SyncRoot { get; } = new();
     internal ClientModLoadContext? LoadContext { get; set; }
     internal IClientMod? Instance { get; set; }
+    internal bool ResourcesDisposed { get; set; }
+    internal volatile bool IsUnloading;
+    internal ScopedActions Actions { get; set; } = null!;
     internal List<IDisposable> TrackedDisposables { get; } = [];
     internal List<Action<float>> FrameCallbacks { get; } = [];
 
@@ -843,7 +848,16 @@ public sealed class ClientModLoader : IDisposable
             TrackModDisposable(loaded, _runtime.FileOverlayService.RegisterDirectoryForMod(manifest.Id, payloadDir, priority: 0));
         }
 
-        WarnUnservedSpritePatches(manifest.Id, fullDir, payloadDir);
+        try
+        {
+            RegisterDeclaredActions(loaded);
+            WarnUnservedSpritePatches(manifest.Id, fullDir, payloadDir);
+        }
+        catch
+        {
+            DisposeTracked(loaded);
+            throw;
+        }
 
         if (!string.IsNullOrWhiteSpace(assemblyPath))
         {
@@ -1213,6 +1227,7 @@ public sealed class ClientModLoader : IDisposable
 
         try
         {
+            RegisterDeclaredActions(loaded);
             var context = new ScopedClientContext(_runtime, this, loaded);
             instance.Load(context);
         }
@@ -1288,8 +1303,11 @@ public sealed class ClientModLoader : IDisposable
             {
                 return (false, null, null);
             }
+            loaded.IsUnloading = true;
         }
 
+        // Native unregister waits on dispatch_gate. Never wait with the loader lock held.
+        loaded.Actions.Dispose();
         try
         {
             loaded.Instance?.Unload();
@@ -1709,7 +1727,7 @@ public sealed class ClientModLoader : IDisposable
     public bool ExecuteFaultIsolated(string modId, Action callback)
     {
         LoadedClientMod? mod = GetMod(modId);
-        if (mod is not null && mod.IsDisabled)
+        if (mod is null || mod.IsUnloading || mod.IsDisabled)
         {
             return false;
         }
@@ -1765,7 +1783,7 @@ public sealed class ClientModLoader : IDisposable
         bool disposeImmediately = false;
         lock (mod.SyncRoot)
         {
-            if (mod.IsDisabled)
+            if (mod.IsUnloading || mod.IsDisabled || mod.ResourcesDisposed)
             {
                 disposeImmediately = true;
             }
@@ -1953,11 +1971,35 @@ public sealed class ClientModLoader : IDisposable
         });
     }
 
+    private void RegisterDeclaredActions(LoadedClientMod mod)
+    {
+        mod.Actions = new ScopedActions(_runtime.Bridge, this, mod);
+        TrackModDisposable(mod, mod.Actions);
+        var aliases = new List<ActionAliasDeclaration>(mod.Manifest.ActionAliases);
+        if (mod.PayloadDirectory is { } root)
+        {
+            foreach (string path in mod.Manifest.EffectiveDatPatches)
+            {
+                string relative = TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(path);
+                string full = Path.Combine(root, relative);
+                if (!File.Exists(full)) full = Path.Combine(root, relative.ToLowerInvariant());
+                if (!File.Exists(full)) continue;
+                var patch = DatPatchDocument.LoadFromFile(full);
+                if (!patch.ModId.Equals(mod.Manifest.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Unexpected modId in '{path}'.");
+                aliases.AddRange(patch.ActionAliases);
+            }
+        }
+        foreach (var alias in aliases.Distinct())
+            mod.Actions.RegisterAlias(alias.NewActionId, alias.BaseActionId, alias.Mode);
+    }
+
     private static void DisposeTracked(LoadedClientMod mod)
     {
         IDisposable[] snapshot;
         lock (mod.SyncRoot)
         {
+            mod.ResourcesDisposed = true;
             snapshot = [.. mod.TrackedDisposables];
             mod.TrackedDisposables.Clear();
         }
@@ -2457,6 +2499,8 @@ internal sealed class ScopedGameServices : IGameServices
         track(ui);
         Ui = ui;
         Chat = new TrackedChatService(runtime.Chat, loader, mod.Manifest.Id, track);
+        Actions = mod.Actions;
+        ActionPresentation = mod.Actions;
         Files = new TrackedFileOverlayService(runtime.FileOverlayService, mod.Manifest.Id, track);
         Scripts = new TrackedScriptService(runtime.Scripts, loader, mod.Manifest.Id, track);
         var audio = new TrackedAudioService(runtime.Audio);
@@ -2515,6 +2559,8 @@ internal sealed class ScopedGameServices : IGameServices
     public IUiService Ui { get; }
     public IClipboardService Clipboard => _runtime.Clipboard;
     public IChatService Chat { get; }
+    public IActionRegistry Actions { get; }
+    public IActionPresentationService ActionPresentation { get; }
     public IFileOverlayService Files { get; }
     public IScriptService Scripts { get; }
     public IAudioService Audio { get; }

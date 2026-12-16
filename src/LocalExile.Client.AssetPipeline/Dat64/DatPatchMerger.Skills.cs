@@ -42,7 +42,8 @@ public static partial class DatPatchMerger
             ulong index = BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(action.Offset));
             if (index == Dat64Table.NullForeignRow || index == 0xFEFEFEFEUL)
                 throw new InvalidOperationException($"ActiveSkills.ActionType cannot be null ({modId}, {context}).");
-            lookup.ValidateStockRowIndex("ActionTypes", unchecked((long)index), modId, $"ActiveSkills.ActionType {context}");
+            if (!lookup.IsKnownRow("ActionTypes", index, stockOnly: false))
+                throw new InvalidOperationException($"Invalid stock row index {index} for ActiveSkills.ActionType ({modId}, {context}).");
         }
 
         if (schema.Name.Equals("SkillArtVariations", StringComparison.OrdinalIgnoreCase) &&

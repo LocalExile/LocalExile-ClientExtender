@@ -107,7 +107,8 @@ public sealed class AddressSymbolRecord
 
     public ulong? RvaValue => string.IsNullOrWhiteSpace(Rva) ? null : HexParsers.ParseHexUInt64(Rva);
     public ulong? VaValue => string.IsNullOrWhiteSpace(Va) ? null : HexParsers.ParseHexUInt64(Va);
-    public bool IsVerified => RvaValue.HasValue && !string.Equals(Status, "unverified_3_29_3c", StringComparison.Ordinal);
+    public bool IsVerified => RvaValue.HasValue &&
+        Status is "verified" or "live_verified" or "static_verified" or "doc_verified" or "code_shared_3_29_3c";
 }
 
 public sealed class StructOffsetRecord

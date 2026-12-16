@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
+using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Client.Waypoint;
 using Xunit;
 
 namespace LocalExile.Client.Cli.Tests;
@@ -16,7 +18,7 @@ public sealed class SkillCliTests
         Assert.Contains("Murmur2Utf8SeedC58F1A7B", text);
         Assert.Contains("key=(Id, Variant)", text);
         Assert.Contains("SkillTotemsKey 1..21 excluding 14", text);
-        Assert.Contains("ActionTypes reference-only", text);
+        Assert.Contains("ActionTypes append with actionAliases", text);
     }
 
     [Fact]
@@ -45,6 +47,98 @@ public sealed class SkillCliTests
             Assert.Contains("SkillMinesKey", error.ToString());
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ManifestOnlyAliasAuthorizesRowsInBridgeAndBothCliValidators()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string client = Directory.CreateDirectory(Path.Combine(root, "Client")).FullName;
+            string data = Directory.CreateDirectory(Path.Combine(client, "Data")).FullName;
+            string stock = Path.Combine(data, "actiontypes.datc64");
+            int stride = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("ActionTypes").RowStride;
+            byte[] variable = new byte[12];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(variable, Dat64Table.Sentinel);
+            File.WriteAllBytes(stock, new Dat64Table(1, stride, new byte[stride], variable).Serialize());
+
+            string dir = Path.Combine(client, "Mods", "demo");
+            string payload = Directory.CreateDirectory(Path.Combine(dir, "client", "Mods", "demo")).FullName;
+            string patch = Path.Combine(payload, "skill.datpatch.json");
+            File.WriteAllText(patch, """
+                {"modId":"demo","tables":{"ActionTypes":{"append":[{"key":"arrow","fields":{"Id":"Alias535"}}]}}}
+                """);
+            var manifest = new DualModManifest
+            {
+                Id = "demo", Name = "Demo", Version = "1.0.0", Author = "Test", Description = "Test arrows",
+                CompatibleClientVersions = ["0.5.2-beta"], Kind = "feature",
+                NativeClient = new NativeClientManifest
+                {
+                    DatPatches = ["Mods/demo/skill.datpatch.json"], ActionAliases = [new("Alias535", "Fireball")],
+                },
+            };
+            string manifestPath = Path.Combine(dir, "mod.json");
+            File.WriteAllText(manifestPath, manifest.ToJson());
+            var request = new LeceCacheBridge.BridgeRequest { Action = "validate-package", RootDirectory = root, PackageDirectory = dir };
+            var validation = LeceCacheBridge.Execute(request);
+            Assert.True(validation.Ok, validation.Error);
+            var rebuilt = LeceCacheBridge.Execute(request with { Action = "rebuild-cache" });
+            Assert.True(rebuilt.Rebuilt, rebuilt.Error);
+            Assert.Contains("ActionTypes", rebuilt.MergedTables);
+            var map = ContentRowMap.Parse(File.ReadAllText(Path.Combine(rebuilt.MergedCacheDirectory!, LeceCacheBridge.ContentRowMapFileName)));
+            Assert.Equal((ushort)62136, map.Tables["ActionTypes"].Entries["arrow"].Hash16);
+            Assert.True(LeceCacheBridge.CheckCache(request).IsCurrent);
+            File.SetLastWriteTimeUtc(stock, File.GetLastWriteTimeUtc(stock).AddMinutes(1));
+            Assert.False(LeceCacheBridge.CheckCache(request).IsCurrent);
+            using var errors = new StringWriter();
+            Assert.Equal(0, NativeModsCliApp.Run(["rebuild-cache", "--root", root], TextWriter.Null, errors));
+            Assert.True(LeceCacheBridge.CheckCache(request).IsCurrent);
+            foreach (string relative in new[] { "Game.exe", "Content.ggpk", "Bundles2/_.index.bin" })
+            {
+                string path = Path.Combine(client, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, [1]);
+                Assert.False(LeceCacheBridge.CheckCache(request).IsCurrent);
+                File.Delete(path);
+                Assert.True(LeceCacheBridge.CheckCache(request).IsCurrent);
+            }
+
+            foreach (string command in new[] { "validate", "validate-skills" })
+            foreach (string input in new[] { dir, patch })
+                Assert.True(NativeModsCliApp.Run([command, input], TextWriter.Null, errors) == 0, errors.ToString());
+
+            Assert.True(NativeModsCliApp.Run(["validate-skills", patch, "--stock", client], TextWriter.Null, errors) == 0,
+                errors.ToString());
+
+            // This companion has no patch file. The candidate now declares its alias only in the patch.
+            string other = Directory.CreateDirectory(Path.Combine(client, "Mods", "other")).FullName;
+            File.WriteAllText(Path.Combine(other, "mod.json"), (manifest with
+            {
+                Id = "other", NativeClient = new() { ActionAliases = [new("Alias540", "IceShot")] },
+            }).ToJson());
+            File.WriteAllText(manifestPath, (manifest with { NativeClient = manifest.NativeClient with { ActionAliases = [] } }).ToJson());
+            File.WriteAllText(patch, (DatPatchDocument.LoadFromFile(patch) with { ActionAliases = manifest.NativeClient.ActionAliases }).ToJson());
+            foreach (string command in new[] { "validate", "validate-skills" })
+            {
+                using var collision = new StringWriter();
+                Assert.Equal(1, NativeModsCliApp.Run([command, dir, "--against", other], TextWriter.Null, collision));
+                Assert.Contains("CNF014", collision.ToString());
+            }
+            foreach (string action in new[] { "validate-package", "rebuild-cache" })
+            {
+                var result = LeceCacheBridge.Execute(request with { Action = action });
+                Assert.False(result.Ok);
+                Assert.Equal("CNF014", Assert.Single(result.Conflicts).Code);
+            }
+            var reverse = LeceCacheBridge.ValidatePackage(request with { PackageDirectory = other });
+            Assert.Equal("CNF014", Assert.Single(reverse.Conflicts).Code);
+            Assert.True(LeceCacheBridge.CheckCache(request with { EnabledModIds = ["other"] }).HasMergedContent);
+            using var combined = new StringWriter();
+            Assert.Equal(1, NativeModsCliApp.Run(["validate-skills", Path.Combine(client, "Mods")], TextWriter.Null, combined));
+            Assert.Contains("CNF014", combined.ToString());
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     [Fact]

@@ -238,6 +238,9 @@ public sealed record ClientModManifest(
     /// <summary>Gets the non-null list of declarative <c>.datpatch.json</c> paths.</summary>
     public IReadOnlyList<string> EffectiveDatPatches => DatPatches ?? [];
 
+    /// <summary>Factories to register while this mod is loaded.</summary>
+    public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; } = [];
+
     /// <summary>Gets the non-null optional dependency list.</summary>
     public IReadOnlyList<string> EffectiveOptionalDepends => OptionalDepends ?? [];
 
@@ -363,6 +366,9 @@ public sealed record ClientModManifest(
             BundleSha256: bundleSha256,
             DatPatches: datPatches)
         {
+            ActionAliases = clientSection.TryGetProperty("actionAliases", out var aliases)
+                ? aliases.Deserialize<ActionAliasDeclaration[]>() ?? throw new JsonException("actionAliases requires an array.")
+                : [],
             OptionalDepends = optionalDepends,
             Conflicts = conflicts,
             LoadAfter = loadAfter,
@@ -448,6 +454,12 @@ public sealed record ClientModManifest(
 /// </summary>
 public interface IClientContext
 {
+    /// <summary>Action aliases and lifecycle callbacks scoped to this mod.</summary>
+    IActionRegistry Actions => Game.Actions;
+
+    /// <summary>Client animation and projectile policies scoped to this mod.</summary>
+    IActionPresentationService ActionPresentation => Game.ActionPresentation;
+
     /// <summary>The parsed manifest for this client mod.</summary>
     ClientModManifest Manifest { get; }
 
@@ -515,6 +527,12 @@ public interface IClientContext
 /// </summary>
 public interface IGameServices
 {
+    /// <summary>Action aliases and lifecycle callbacks scoped to this mod.</summary>
+    IActionRegistry Actions => throw new NotSupportedException();
+
+    /// <summary>Client animation and projectile policies scoped to this mod.</summary>
+    IActionPresentationService ActionPresentation => throw new NotSupportedException();
+
     /// <summary>Native UI window and control bridge.</summary>
     IUiService Ui { get; }
 

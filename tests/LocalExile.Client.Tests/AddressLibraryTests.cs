@@ -195,8 +195,8 @@ public sealed class AddressLibraryTests
         Assert.Equal(784, sizeof(NmItemFilterState));
         Assert.Equal(72, sizeof(NmItemFilterResult));
         Assert.Equal(120, sizeof(NmCameraState));
-        Assert.Equal(1800, sizeof(NmAbiTable));
-        Assert.Equal(0x00000900u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1872, sizeof(NmAbiTable));
+        Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
         Assert.Equal("LocalExile.Client.Host.NativeEntryPoint", typeof(NativeEntryPoint).FullName);
 
         NmAbiTable table = default;
@@ -592,9 +592,16 @@ public sealed class AddressLibraryTests
         Assert.Equal((int)NmStatus.ErrInvalidArg, NativeEntryPoint.InitializeManaged(legacy080Ptr));
         Assert.Throws<InvalidOperationException>(() => new NativeShimBridge(legacy080Ptr));
 
+        NmAbiTable legacy090 = default;
+        legacy090.StructSize = 1800;
+        legacy090.AbiVersion = 0x00000900u;
+        nint legacy090Ptr = (nint)(&legacy090);
+        Assert.Equal((int)NmStatus.ErrInvalidArg, NativeEntryPoint.InitializeManaged(legacy090Ptr));
+        Assert.Throws<InvalidOperationException>(() => new NativeShimBridge(legacy090Ptr));
+
         NmAbiTable future = default;
         future.StructSize = (uint)sizeof(NmAbiTable);
-        future.AbiVersion = 0x00000A00u;
+        future.AbiVersion = 0x00000B00u;
         nint futurePtr = (nint)(&future);
         Assert.Equal((int)NmStatus.ErrInvalidArg, NativeEntryPoint.InitializeManaged(futurePtr));
         Assert.Throws<InvalidOperationException>(() => new NativeShimBridge(futurePtr));

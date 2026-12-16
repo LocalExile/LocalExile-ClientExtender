@@ -1297,6 +1297,10 @@ public sealed class WaypointModInstaller
         var patches = new List<DatPatchDocument>();
         foreach (InstalledDualModRecord mod in installedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
         {
+            // Manifest-only aliases reserve hashes even when this mod has no DAT files.
+            if (mod.DatPatches is not { Count: > 0 } && mod.Manifest.NativeClient?.DatPatches.Count is not > 0 &&
+                mod.Manifest.NativeClient?.ActionAliases is not { Count: > 0 })
+                continue;
             if (TryLoadInstalledModDatPatch(localExileRoot, mod) is { } doc)
             {
                 patches.Add(doc);
@@ -1314,7 +1318,7 @@ public sealed class WaypointModInstaller
 
         if (patchPaths.Count == 0)
         {
-            return null;
+            return ConsolidateModDatPatches(installed.Id, installed.Manifest.Depends, [], installed.Manifest.NativeClient?.ActionAliases);
         }
 
         string clientModDir = !string.IsNullOrWhiteSpace(installed.ClientDir)
@@ -1353,13 +1357,13 @@ public sealed class WaypointModInstaller
             docs.Add(doc);
         }
 
-        return ConsolidateModDatPatches(installed.Id, installed.Manifest.Depends, docs);
+        return ConsolidateModDatPatches(installed.Id, installed.Manifest.Depends, docs, installed.Manifest.NativeClient?.ActionAliases);
     }
 
     private static DatPatchDocument? TryLoadPackageDatPatch(string packageDir, DualModManifest manifest)
     {
         NativeClientManifest? nc = manifest.NativeClient;
-        if (nc is null || nc.DatPatches.Count == 0)
+        if (nc is null)
         {
             return null;
         }
@@ -1387,16 +1391,17 @@ public sealed class WaypointModInstaller
             }
         }
 
-        return ConsolidateModDatPatches(manifest.Id, manifest.Depends, docs);
+        return ConsolidateModDatPatches(manifest.Id, manifest.Depends, docs, nc.ActionAliases);
     }
 
     /// <summary>Combine a single mod's ordered patch files before cross-table reservation.</summary>
     public static DatPatchDocument? ConsolidateModDatPatches(
         string modId,
         IReadOnlyList<string> manifestDepends,
-        IReadOnlyList<DatPatchDocument> docs)
+        IReadOnlyList<DatPatchDocument> docs,
+        IReadOnlyList<LocalExile.Client.Sdk.Engine.ActionAliasDeclaration>? manifestAliases = null)
     {
-        if (docs.Count == 0)
+        if (docs.Count == 0 && manifestAliases is not { Count: > 0 })
         {
             return null;
         }
@@ -1473,6 +1478,7 @@ public sealed class WaypointModInstaller
             ModId = modId,
             Depends = depends,
             Tables = finalTables,
+            ActionAliases = [.. (manifestAliases ?? []).Concat(docs.SelectMany(d => d.ActionAliases)).Distinct()],
             AllocateDeadStat = mergedDeadStats,
             StatDescriptions = mergedStatDescriptions,
             VoiceLines = mergedVoiceLines,

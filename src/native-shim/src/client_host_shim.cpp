@@ -294,6 +294,16 @@ const nm_abi_table_t kAbiTable = {
     &nm_net_unregister_packet_observer,
     /* ABI 0.9.0: slot 223 */
     &nm_files_oodle_decompress,
+    /* ABI 0.10.0: slots 224..232 */
+    &nm_action_register_alias,
+    &nm_action_unregister,
+    &nm_action_query_hash,
+    &nm_action_list_registered,
+    &nm_action_subscribe_adapter,
+    &nm_action_set_projectile_policy,
+    &nm_action_set_animation_override,
+    &nm_action_clear_override,
+    &nm_action_get_diagnostics,
 };
 
 #if defined(_WIN32)
@@ -1838,8 +1848,8 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
 
 static_assert(sizeof(nm_overlay_state_t) == 64u, "nm_overlay_state_t must be 64 bytes");
 static_assert(sizeof(nm_overlay_config_t) == 32u, "nm_overlay_config_t must be 32 bytes");
-static_assert(NM_ABI_VERSION == 0x00000900u, "NM_ABI_VERSION must be 0.9.0");
-static_assert(sizeof(nm_abi_table_t) == 1800u, "nm_abi_table_t must be 1800 bytes (8 + 224*8)");
+static_assert(NM_ABI_VERSION == 0x00000A00u, "NM_ABI_VERSION must be 0.10.0");
+static_assert(sizeof(nm_abi_table_t) == 1872u, "nm_abi_table_t must be 1872 bytes (8 + 233*8)");
 
 NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;

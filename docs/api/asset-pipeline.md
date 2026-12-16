@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `146`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `177`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -20,6 +20,7 @@
 | [`FmodFsb5Info`](#fmodfsb5info) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Parsed `FSB5` embedded sample bank header inside an FMOD `.bank` `SND` chunk. |
 | [`FmodBankInfo`](#fmodbankinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Read-only inspection summary of an FMOD Studio `.bank` or `.strings.bank` file (RIFF `FEV` header, bank GUID, event GUIDs, string-table metadata, and embedded `FSB5` header). |
 | [`FmodBankInspector`](#fmodbankinspector) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Pure-C# read-only inspector for FMOD Studio `.bank` and `.strings.bank` files (matching Path of Exile 3.29.3d `FMOD/Desktop/*.bank` RIFF `FEV` containers). |
+| [`ActionCatalog`](#actioncatalog) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | 3.29 factory names from constant registrations at Game.exe RVA 1947300. ActionTypes IDs with no constant registration are reserved against collisions. Animation names are indexed in Animation.datc64 row order. |
 | [`AreaRow`](#arearow) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | One appended `WorldAreas` row as the area digest sees it. |
 | [`AreaRowsDigest`](#arearowsdigest) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | SHA-256 over the appended `WorldAreas` rows (row index, Id, HASH16, the stock area it copies, sorted overrides). A server computes the same digest from its mod areas, so a client whose new areas differ is told apart from one whose other mod content differs. The server side must keep `CanonicalText` byte for byte the same. |
 | [`Bundles2Reader`](#bundles2reader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Read-only Path of Exile 3.29 Steam `Bundles2/` file reader implementing `IGameArchiveReader`. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. Supports bounded thread-safe LRU bundle-file + chunk caching and full virtual path enumeration via `Bundles2/_.index.bin`'s embedded path representation table. |
@@ -33,6 +34,11 @@
 | [`Dat64SchemaRegistry`](#dat64schemaregistry) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Registry of Path of Exile 3.29 `.datc64` table schemas, appendability policy, and verified dead `Stats` slots. |
 | [`Dat64Table`](#dat64table) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Binary representation of a Path of Exile 3.29 `.datc64` table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (UTF-16LE strings terminated by 4 zero bytes and counted arrays). |
 | [`Dat64TablePatcher`](#dat64tablepatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Non-destructive `.datc64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays. |
+| [`Dat64RowIndexWidth`](#dat64rowindexwidth) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
+| [`Dat64Hash32Policy`](#dat64hash32policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
+| [`Dat64Hash16Policy`](#dat64hash16policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
+| [`Dat64TablePolicy`](#dat64tablepolicy) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | 3.29.3d policies independent of the supplied DAT layout. Unknown tables retain the wire cap. |
+| [`Dat64TableClassification`](#dat64tableclassification) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`DatPatchDocument`](#datpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative `.datpatch.json` document allowing a mod to compose append-only registry entries, safe in-place stock row edits, and 30-slot dead-stat allocations with Route A `StatDescriptions` overlays. |
 | [`DatTablePatch`](#dattablepatch) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative append and in-place modify operations for a single `.datc64` table. |
 | [`DatAppendEntry`](#datappendentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A single row to append to an appendable `.datc64` table. |
@@ -42,14 +48,19 @@
 | [`DeadStatDescriptionSpec`](#deadstatdescriptionspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Tooltip description specification emitted into a Route A `Metadata/StatDescriptions/*.txt` overlay targeting the allocated dead stat's stock `Stats[row].Id`. |
 | [`MultiStatDescriptionSpec`](#multistatdescriptionspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` entry (e.g. `\t2 <minStat> <maxStat>` for min/max damage ranges). |
 | [`DeadStatDescriptionVariant`](#deadstatdescriptionvariant) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A single condition/text variant line in a PoE `Metadata/StatDescriptions/*.txt` block. |
+| [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
+| [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
+| [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`IDat64Source`](#idat64source) | `interface` | `LocalExile.Client.AssetPipeline.Dat64` | Abstraction for loading stock baseline `.datc64` table bytes by logical table name (e.g. `"BaseItemTypes"`). |
 | [`InMemoryDat64Source`](#inmemorydat64source) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | In-memory `IDat64Source` backed by a table-name dictionary (ideal for tests and programmatic merging). |
 | [`DirectoryDat64Source`](#directorydat64source) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Directory-backed `IDat64Source` supporting loose `Data/<Table>.datc64`, direct `<Table>.datc64`, standalone `Content.ggpk` (`GgpkReader`), or live read-only extraction from PoE 3.29 `Bundles2/_.index.bin` (`Bundles2Reader`). |
 | [`ContentRowMapEntry`](#contentrowmapentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Recorded metadata for a single merged content entry in `content-row-map.json`. |
+| [`ContentModifiedRowEntry`](#contentmodifiedrowentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`ContentTableRowMap`](#contenttablerowmap) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Per-table summary and symbolic entry mapping recorded in `content-row-map.json`. |
 | [`GeneratedOverlayEntry`](#generatedoverlayentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Metadata for a generated Route A text overlay (e.g. `Metadata/StatDescriptions/<mod>_custom_stats.txt`). |
 | [`ContentRowMap`](#contentrowmap) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Deterministic `content-row-map.json` manifest + SHA-256 handshake digest emitted by `DatPatchMerger` so client and server can verify exact row-ID and hash parity at handshake. |
 | [`DatPatchMergeResult`](#datpatchmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Complete output of a multi-mod `DatPatchMerger` run. |
+| [`MergeOptions`](#mergeoptions) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`DatPatchMerger`](#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Schema-driven multi-mod `.datc64` delta merger. Deterministically merges append/modify/allocateDeadStat patches from multiple mods into a single conflict-free set of `.datc64` binaries, Route A `Metadata/StatDescriptions/*.txt` overlays, and a SHA-256-digested `content-row-map.json`. |
 | [`GgpkFileEntry`](#ggpkfileentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Metadata for a single `FILE` record indexed inside a Path of Exile `Content.ggpk` container. |
 | [`GgpkReader`](#ggpkreader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Standalone pure-C# read-only `Content.ggpk` (`GGPK`/`PDIR`/`FILE`/`FREE`) container reader implementing `IGameArchiveReader`. Supports both direct GGPK tree reads and transparent `Bundles2/_.index.bin` bundle unwrapping when present inside the GGPK. |
@@ -140,11 +151,31 @@
 | [`MinimapAtlasBuilder`](#minimapatlasbuilder) | `class` | `LocalExile.Client.AssetPipeline.Minimap` | Packs the minimap images of new tiles into the files the client's minimap geometry layer reads: one `.mtp` per tile directory plus its pages, laid out as stock packs are (1 pixel of clear border around each image, power-of-two pages without mipmaps, at most `MaxPageSide` pixels a side). |
 | [`MinimapTileEntry`](#minimaptileentry) | `record` | `LocalExile.Client.AssetPipeline.Minimap` | One image of a tile in a minimap tile pack: the rectangle on page `ImageIndex` that the minimap draws for tile `TdtPath` placed at rotation `Rotation`. The rectangle is `40 * Size` pixels wide and `Height` pixels tall, with the tile's ground diamond at its bottom. |
 | [`MinimapTilePack`](#minimaptilepack) | `class` | `LocalExile.Client.AssetPipeline.Minimap` | A Path of Exile 3.29 minimap tile pack (`Minimap/<tile directory>.mtp`): the pages (`Minimap/*.dds`) and, per tile file of one `.tdt` directory and rotation, the rectangle the minimap's geometry layer draws. Layout (little-endian): `u32 version`; `u32 imageCount` and that many `u32` character offsets of the page names; `u32 entryCount` and that many 20-byte entries (`u32` tdt name offset, `u8` rotation, `u8` page, `u16` height, size, top, left, right, bottom, reserved); then `u32` character count and the UTF-16LE string table of NUL-terminated names. |
+| [`SkillLevelCurveBuilder`](#skilllevelcurvebuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`ActiveSkillBuilder`](#activeskillbuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`SkillGemBuilder`](#skillgembuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`SupportGemBuilder`](#supportgembuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`CustomBuffBuilder`](#custombuffbuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`CustomProjectileBuilder`](#customprojectilebuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`SkillPatchExpander`](#skillpatchexpander) | `class` | `LocalExile.Client.AssetPipeline.Skills` | Lower declarative inputs into ordinary rows before the merger reserves any indices. |
+| [`SkillPatchValidator`](#skillpatchvalidator) | `class` | `LocalExile.Client.AssetPipeline.Skills` | Offline checks shared by the author CLI and Waypoint. Stock row lookups are resolved at merge time. |
+| [`SkillEffectSpec`](#skilleffectspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | Shared by standalone active skills, active gems and support gems. Stat keys are stock IDs or $ref:Stats:key. |
+| [`SkillFloatStat`](#skillfloatstat) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`SkillLevelSpec`](#skilllevelspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`GemSpec`](#gemspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`SkillGemSpec`](#skillgemspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`SupportGemSpec`](#supportgemspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`ActiveSkillSpec`](#activeskillspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | ActionType accepts a stock action ID, row number, or explicit lookup. |
+| [`SkillArtSpec`](#skillartspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | Optional art links. Arrays accept stock row numbers, composite lookups or $ref strings. |
+| [`CustomBuffSpec`](#custombuffspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`CustomProjectileSpec`](#customprojectilespec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`SkillStatFilterSpec`](#skillstatfilterspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
 | [`SpriteSheetEntry`](#spritesheetentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single sprite definition row in Path of Exile 3.29's `art/uiimages1.txt`: `"<Name>" "<TexturePath>" <X1> <Y1> <X2> <Y2>`. |
 | [`ModSpriteSheetPatch`](#modspritesheetpatch) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative sprite sheet additions contributed by a single mod. |
 | [`SpriteSheetConflict`](#spritesheetconflict) | `record` | `LocalExile.Client.AssetPipeline.Text` | A duplicate sprite name collision detected across mods or against stock `art/uiimages1.txt`. |
 | [`SpriteSheetMergeResult`](#spritesheetmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Deterministic result of merging multiple mods' sprite definitions into `art/uiimages1.txt`. |
 | [`SpriteSheetMerger`](#spritesheetmerger) | `class` | `LocalExile.Client.AssetPipeline.Text` | Multi-mod declarative sprite sheet merger for Path of Exile 3.29's `art/uiimages1.txt`. Always emits strictly BOM-less UTF-16LE with CRLF line endings (matching stock 3.29.3d) and detects duplicate sprite name collisions across mods. |
+| [`StatDescriptionsMerger`](#statdescriptionsmerger) | `class` | `LocalExile.Client.AssetPipeline.Text` | — |
 | [`TextPatchOperationKind`](#textpatchoperationkind) | `enum` | `LocalExile.Client.AssetPipeline.Text` | Structural text patch operation kind supported by `TextAssetPatcher`. |
 | [`TextPatchOperation`](#textpatchoperation) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single anchor-based structural mutation operation targeting a PoE text asset (`.ui`, `.ot`, `.ao`, etc.). |
 | [`TextAssetPatchDocument`](#textassetpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative `.textpatch.json` document describing anchor-based structural patches for a stock PoE text asset. |
@@ -322,6 +353,33 @@ public static class FmodBankInspector
 ---
 
 ## Namespace `LocalExile.Client.AssetPipeline.Dat64`
+
+### `ActionCatalog`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/ActionAliases.cs`
+
+3.29 factory names from constant registrations at Game.exe RVA 1947300. ActionTypes IDs with no constant registration are reserved against collisions. Animation names are indexed in Animation.datc64 row order.
+
+```csharp
+public static class ActionCatalog
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static IReadOnlyDictionary<ushort, string> Factories { get; }` | — |
+| `public static IReadOnlySet<ushort> Reserved { get; }` | — |
+| `public static IReadOnlyDictionary<string, int> Animations { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool ValidId(string? id)` | — |
+| `public static IEnumerable<string> Validate(IEnumerable<DatPatchDocument> patches, IDat64Source? source = null, Dat64SchemaRegistry? registry = null)` | — |
+
+---
 
 ### `AreaRow`
 
@@ -688,6 +746,8 @@ public sealed class Dat64TableSchema
 | `public int ValidFor { get; }` | — |
 | `public int RowStride { get; }` | — |
 | `public IReadOnlyList<Dat64ColumnSchema> Columns { get; }` | — |
+| `public Dat64TablePolicy Policy { get; }` | — |
+| `public IReadOnlyList<string> CompositeUniqueColumns { get; }` | — |
 | `public Dat64ColumnSchema? PrimaryIdColumn { get; }` | — |
 | `public Dat64ColumnSchema? Hash32Column { get; }` | — |
 | `public Dat64ColumnSchema? Hash16Column { get; }` | — |
@@ -718,7 +778,7 @@ public sealed class Dat64SchemaRegistry
 
 | Member | Summary |
 |---|---|
-| `public const int MaxTotalRows = 65_535` | — |
+| `public const int MaxTotalRows = ushort.MaxValue` | — |
 | `public const int StockStatsRowCount329 = 23_362` | — |
 | `public const int ForbiddenDummyStatRow = 464` | — |
 | `public const int MtxTypesShortIdOffset = 137` | — |
@@ -733,8 +793,11 @@ public sealed class Dat64SchemaRegistry
 
 | Property | Summary |
 |---|---|
+| `public static string SchemaFingerprint { get; }` | — |
+| `public static IReadOnlySet<string> SkillTables { get; }` | — |
 | `public static IReadOnlySet<string> AppendableRegistryTables { get; }` | The registry tables admitted for append by the bundled 3.29 schemas. Includes offline-only node tables that Waypoint does not install. Admission covers table merging; runtime behavior depends on the consuming game data. Closed tables (`Stats` fixed 23,362 rows, `ItemClasses` 103-entry enum) and PoE 2-only tables (`CraftableModTypes`) are strictly excluded. |
-| `public static IReadOnlySet<string> ClosedRegistryTables { get; }` | Closed tables that MUST NEVER accept appended rows in 3.29.3d (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows). |
+| `public static IReadOnlyDictionary<string, string> RestrictedTables { get; }` | Closed tables that MUST NEVER accept appended rows in 3.29.3d (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows). |
+| `public static IReadOnlySet<string> ClosedRegistryTables { get; }` | — |
 | `public static IReadOnlyList<int> DeadStatSlots { get; }` | The 30 live-verified dead `Stats.datc64` stock rows (`old_do_not_use_*` / `currently_unused_*`) with zero references in `Mods.sql`, `LocalExile`, and `Game.exe`'s virtual stat graph. Row `464` (`dummy_stat_display_nothing`, 375 stock refs) is strictly excluded. |
 | `public static IReadOnlySet<int> DeadStatSlotSet { get; }` | — |
 | `public IReadOnlyDictionary<string, Dat64TableSchema> Tables { get; }` | — |
@@ -743,7 +806,10 @@ public sealed class Dat64SchemaRegistry
 
 | Method | Summary |
 |---|---|
+| `public static int GetMaxTotalRows(string tableName)` | — |
+| `public static bool CanAppend(Dat64TableSchema schema)` | — |
 | `public static bool IsOfflineOnlyTable(string tableName)` | Whether a table is available for offline node-data tooling only. |
+| `public string ComputeFingerprint()` | Deterministic SHA-256 fingerprint of this registry's table schemas and policies. |
 | `public static Dat64SchemaRegistry LoadDefault329()` | — |
 | `public static Dat64SchemaRegistry LoadFromFile(string path)` | — |
 | `public static Dat64SchemaRegistry LoadFromJson(string json)` | — |
@@ -960,6 +1026,117 @@ public sealed class Dat64TablePatcher
 | `public static void WriteForeignRow(Span<byte> row, int columnOffset, ulong? targetRowIndex)` | — |
 | `public static void WriteArrayHeader(Span<byte> row, int columnOffset, ulong count, ulong varOffset)` | — |
 | `public Dat64Table BuildAndVerify()` | Finalizes the patched table and performs a full binary round-trip verification. |
+| `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Check all typed array columns together, preserving existing sharing between untouched stock rows. |
+
+---
+
+### `Dat64RowIndexWidth`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64TablePolicy.cs`
+
+```csharp
+public enum Dat64RowIndexWidth
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `U16` | — |
+| `U32` | — |
+
+---
+
+### `Dat64Hash32Policy`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64TablePolicy.cs`
+
+```csharp
+public enum Dat64Hash32Policy
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None` | — |
+| `Murmur2Utf8Seed0` | — |
+| `Murmur2Utf8SeedC58F1A7B` | — |
+| `ForeignMtxTypeHash32` | — |
+| `UniqueSeed0` | — |
+
+---
+
+### `Dat64Hash16Policy`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64TablePolicy.cs`
+
+```csharp
+public enum Dat64Hash16Policy
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None` | — |
+| `FoldMurmur2SeedC58F1A7BUnique` | — |
+| `FoldMurmur2SeedC58F1A7BNonUnique` | — |
+| `FoldFromHash32` | — |
+| `ActionHash16FoldUnique` | — |
+
+---
+
+### `Dat64TablePolicy`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64TablePolicy.cs`
+
+3.29.3d policies independent of the supplied DAT layout. Unknown tables retain the wire cap.
+
+```csharp
+public sealed record Dat64TablePolicy
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public Dat64RowIndexWidth RowIndexWidth { get; }` | — |
+| `public int MaxTotalRows { get; }` | — |
+| `public Dat64Hash32Policy Hash32 { get; }` | — |
+| `public Dat64Hash16Policy Hash16 { get; }` | — |
+| `public string? Hash32SourceColumn { get; }` | — |
+| `public string? Hash16SourceColumn { get; }` | — |
+| `public IReadOnlyList<(string Column, string Source, Dat64Hash32Policy Policy)> AdditionalHashes { get; }` | — |
+| `public IReadOnlyList<string> CompositeUniqueColumns { get; }` | — |
+| `public IReadOnlyDictionary<string, int> ArrayMaxLengths { get; }` | — |
+| `public string? EnumColumn { get; }` | — |
+| `public string? EnumBounds { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool AllowsEnum(int value)` | — |
+| `public static Dat64TablePolicy ForTable(string tableName)` | — |
+
+---
+
+### `Dat64TableClassification`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64TablePolicy.cs`
+
+```csharp
+public static class Dat64TableClassification
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool IsCosmeticOnlyTable(string tableName)` | — |
+| `public static bool IsCosmeticOnlyOverlay(string path)` | — |
+| `public static bool IsCosmeticOnlyModification(string tableName, IReadOnlyList<string> modifiedColumns)` | — |
 
 ---
 
@@ -986,10 +1163,17 @@ public sealed record DatPatchDocument
 | `public int SchemaVersion { get; init; }` | Schema version of this `.datpatch.json` file (currently `1`). |
 | `public required string ModId { get; init; }` | Unique mod identifier owning this patch document. |
 | `public IReadOnlyList<string> Depends { get; init; }` | Optional mod IDs that should be merged before this mod (deterministic topological sort). |
+| `public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; }` | Native action aliases registered by the client host at mod load. |
 | `public IReadOnlyDictionary<string, DatTablePatch> Tables { get; init; }` | Per-table patch operations keyed by `.datc64` table name (e.g. `BaseItemTypes`, `CurrencyItems`, `Mods`). |
 | `public IReadOnlyList<DeadStatAllocationSpec> AllocateDeadStat { get; init; }` | Custom tooltip stat allocations carved out of the 30 live-verified dead `Stats.datc64` stock rows (keeping stock `Stats[row].Id` intact for `LocalExile`'s `Stat.Checksum` and emitting Route A `Metadata/StatDescriptions/<mod>_custom_stats.txt` overlays). |
 | `public IReadOnlyList<MultiStatDescriptionSpec> StatDescriptions { get; init; }` | Standalone single- or multi-stat `Metadata/StatDescriptions/*.txt` blocks (e.g. `\t2 <stat1> <stat2>` min/max damage ranges) referencing allocated dead stats via `$ref:Stats:<key>` or stock `Stats.Id` names. |
 | `public IReadOnlyList<VoiceLineSpec> VoiceLines { get; init; }` | New NPC voice lines, expanded at merge time into `NPCTextAudio` append entries (see `VoiceLineSpec`). |
+| `public IReadOnlyList<SkillGemSpec> SkillGems { get; init; }` | — |
+| `public IReadOnlyList<SupportGemSpec> SupportGems { get; init; }` | — |
+| `public IReadOnlyList<ActiveSkillSpec> ActiveSkills { get; init; }` | — |
+| `public IReadOnlyList<CustomBuffSpec> CustomBuffs { get; init; }` | — |
+| `public IReadOnlyList<CustomProjectileSpec> CustomProjectiles { get; init; }` | — |
+| `public IReadOnlyList<SkillStatFilterSpec> StatFilterOverrides { get; init; }` | — |
 
 **Methods:**
 
@@ -1038,7 +1222,7 @@ public sealed record DatAppendEntry
 | `public required string Key { get; init; }` | Symbolic entry key unique per `(table, key)` across all merged mods. Referenced via `"$ref:TableName:EntryKey"` and exported in `content-row-map.json`. |
 | `public int? CloneFromRow { get; init; }` | Optional stock row index to deep-clone before applying `Fields` overrides. |
 | `public string? CloneFromId { get; init; }` | Optional stock row primary ID (e.g. `BaseItemTypes.Id`) to deep-clone before applying `Fields`. |
-| `public IReadOnlyDictionary<string, JsonElement> Fields { get; init; }` | Field overrides keyed by schema column name (e.g. `"Name"`, `"__col18"`) or byte offset (`"@137"` / `"offset:137"`). Values may use symbolic cross-table references `"$ref:TableName:EntryKey"`, stock ID lookups `"$lookup:TableName:RowId"`, or inline array operation objects (`appendItems`/`removeItems`/`setIndex`). |
+| `public IReadOnlyDictionary<string, JsonElement> Fields { get; init; }` | Field overrides keyed by schema column name (e.g. `"Name"`, `"__col18"`) or byte offset (`"@137"` / `"offset:137"`). Values may use symbolic cross-table references `"$ref:TableName:EntryKey"`, stock ID lookups `"$lookup:TableName:RowId"`, named predicates such as `"$lookup:GrantedEffectsPerLevel:GrantedEffect=$ref:GrantedEffects:key&Level=1"`, or inline array operation objects (`appendItems`/`removeItems`/`setIndex`). |
 | `public IReadOnlyDictionary<string, DatArrayOperation> ArrayOps { get; init; }` | Optional explicit incremental array operations (`appendItems`, `removeItems`, `setIndex`) applied to typed array columns without replacing the entire array. |
 
 ---
@@ -1137,6 +1321,7 @@ public sealed record DeadStatDescriptionSpec
 | `public IReadOnlyList<string> Handlers { get; init; }` | Optional shorthand handlers when using `Template` (e.g. `["negate 1"]`). |
 | `public IReadOnlyList<DeadStatDescriptionVariant> Variants { get; init; }` | Explicit multi-variant stat description rules (takes precedence over `Template` when non-empty). |
 | `public IReadOnlyList<string> AdditionalStats { get; init; }` | Optional additional stat references (`$ref:Stats:<key>` or stock `Stats.Id` names) paired with this stat to emit a multi-stat block (`\t2 <stat1> <stat2>`). |
+| `public IReadOnlyDictionary<string, IReadOnlyList<DeadStatDescriptionVariant>> Languages { get; init; }` | — |
 
 ---
 
@@ -1155,7 +1340,8 @@ public sealed record MultiStatDescriptionSpec
 | Property | Summary |
 |---|---|
 | `public IReadOnlyList<string> Stats { get; init; }` | Ordered stat identifiers (`$ref:Stats:<key>` resolving to allocated dead slot stock IDs, or literal stock `Stats.Id` names). |
-| `public required DeadStatDescriptionSpec Description { get; init; }` | Display template or conditional variants for this stat group. |
+| `public string? Identifier { get; init; }` | Display template or conditional variants for this stat group. |
+| `public required DeadStatDescriptionSpec Description { get; init; }` | — |
 | `public string? OutputPath { get; init; }` | Optional virtual path for the generated overlay; defaults to `Metadata/StatDescriptions/<modId>_custom_stats.txt`. |
 
 ---
@@ -1180,6 +1366,36 @@ public sealed record DeadStatDescriptionVariant
 
 ---
 
+### `DatPatchMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.Keys.cs`
+
+```csharp
+public static partial class DatPatchMerger
+```
+
+---
+
+### `DatPatchMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.Manifest.cs`
+
+```csharp
+public static partial class DatPatchMerger
+```
+
+---
+
+### `DatPatchMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.Skills.cs`
+
+```csharp
+public static partial class DatPatchMerger
+```
+
+---
+
 ### `IDat64Source`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.cs`
@@ -1195,6 +1411,8 @@ public interface IDat64Source
 | Method | Summary |
 |---|---|
 | `bool TryReadTable(string tableName, out byte[] bytes)` | — |
+| `byte[]? ReadStockAsset(string virtualPath)` | — |
+| `IEnumerable<KeyValuePair<string, byte[]>> ReadLocalizedSiblings(string tableName)` | Localized virtual paths and their stock bytes. Legacy sources expose logical tables only. |
 
 ---
 
@@ -1218,6 +1436,8 @@ public sealed class InMemoryDat64Source: IDat64Source
 
 | Method | Summary |
 |---|---|
+| `public byte[]? ReadStockAsset(string virtualPath)` | — |
+| `public IEnumerable<KeyValuePair<string, byte[]>> ReadLocalizedSiblings(string tableName)` | — |
 | `public bool TryReadTable(string tableName, out byte[] bytes)` | — |
 
 ---
@@ -1243,6 +1463,8 @@ public sealed class DirectoryDat64Source: IDat64Source, IDisposable
 | Method | Summary |
 |---|---|
 | `public bool TryReadTable(string tableName, out byte[] bytes)` | — |
+| `public IEnumerable<KeyValuePair<string, byte[]>> ReadLocalizedSiblings(string tableName)` | — |
+| `public byte[]? ReadStockAsset(string virtualPath)` | — |
 | `public void Dispose()` | — |
 
 ---
@@ -1267,6 +1489,38 @@ public sealed record ContentRowMapEntry
 | `public ushort? Hash16 { get; init; }` | — |
 | `public string? StockId { get; init; }` | — |
 
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool TryGetUInt16RowIndex(out ushort index)` | — |
+| `public ushort RequireUInt16RowIndex()` | — |
+
+---
+
+### `ContentModifiedRowEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.cs`
+
+```csharp
+public sealed record ContentModifiedRowEntry
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public ContentModifiedRowEntry(string modId, int rowIndex, string? key, IReadOnlyList<string> columns)` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string ModId { get; init; }` | — |
+| `public int RowIndex { get; init; }` | — |
+| `public string? Key { get; init; }` | — |
+| `public IReadOnlyList<string> Columns { get; init; }` | — |
+
 ---
 
 ### `ContentTableRowMap`
@@ -1283,6 +1537,8 @@ public sealed record ContentTableRowMap
 
 | Property | Summary |
 |---|---|
+| `public string? RelativePath { get; init; }` | — |
+| `public IReadOnlyList<ContentModifiedRowEntry>? ModifiedRows { get; init; }` | — |
 | `public required int StockRowCount { get; init; }` | — |
 | `public required int MergedRowCount { get; init; }` | — |
 | `public required string TableSha256 { get; init; }` | — |
@@ -1329,6 +1585,10 @@ public sealed record ContentRowMap
 
 | Property | Summary |
 |---|---|
+| `public string? ClientBuild { get; init; }` | — |
+| `public string? SchemaFingerprint { get; init; }` | — |
+| `public string? GameplayDigest { get; init; }` | — |
+| `public string? CosmeticDigest { get; init; }` | — |
 | `public int SchemaVersion { get; init; }` | — |
 | `public required string Digest { get; init; }` | — |
 | `public required IReadOnlyList<string> Mods { get; init; }` | — |
@@ -1364,6 +1624,30 @@ public sealed record DatPatchMergeResult(IReadOnlyDictionary<string, byte[]> Mer
 | `ContentRowMap RowMap` | — |
 | `string RowMapJson` | — |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<string> Warnings { get; init; }` | — |
+
+---
+
+### `MergeOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatPatchMerger.cs`
+
+```csharp
+public sealed record MergeOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool SynchronizeLocalizedSiblings { get; init; }` | — |
+| `public IReadOnlyDictionary<string, byte[]>? AdditionalOverlays { get; init; }` | — |
+| `public IReadOnlyList<string> OverlayMods { get; init; }` | — |
+
 ---
 
 ### `DatPatchMerger`
@@ -1373,17 +1657,17 @@ public sealed record DatPatchMergeResult(IReadOnlyDictionary<string, byte[]> Mer
 Schema-driven multi-mod `.datc64` delta merger. Deterministically merges append/modify/allocateDeadStat patches from multiple mods into a single conflict-free set of `.datc64` binaries, Route A `Metadata/StatDescriptions/*.txt` overlays, and a SHA-256-digested `content-row-map.json`.
 
 ```csharp
-public static class DatPatchMerger
+public static partial class DatPatchMerger
 ```
 
 **Methods:**
 
 | Method | Summary |
 |---|---|
-| `public static DatPatchMergeResult Merge(IDat64Source source, IReadOnlyList<DatPatchDocument> patches, Dat64SchemaRegistry? schemaRegistry = null, string? outputDirectory = null)` | Merges an ordered/unordered set of `DatPatchDocument` patches against stock `.datc64` tables and optionally writes the output directory. Node DAT outputs require a new or empty standalone directory and cannot be mounted as a runtime `Client/Mods/.merged-cache/`. |
+| `public static DatPatchMergeResult Merge(IDat64Source source, IReadOnlyList<DatPatchDocument> patches, Dat64SchemaRegistry? schemaRegistry = null, string? outputDirectory = null, MergeOptions? options = null)` | Merges an ordered/unordered set of `DatPatchDocument` patches against stock `.datc64` tables and optionally writes the output directory. Node DAT outputs require a new or empty standalone directory and cannot be mounted as a runtime `Client/Mods/.merged-cache/`. |
 | `public static byte[] BuildStatDescriptionsOverlayBytes(IReadOnlyList<(string StockId, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes mapping single-stat display templates onto stock dead-slot `Stats[row].Id` identifiers. |
 | `public static byte[] BuildMultiStatDescriptionsOverlayBytes(IReadOnlyList<(IReadOnlyList<string> StatIds, DeadStatDescriptionSpec Spec)> blocks)` | Generates UTF-16LE (with BOM `FF FE` and `CRLF` line endings) PoE 3.29 `Metadata/StatDescriptions/*.txt` overlay bytes supporting both single-stat (`\t1 <stat>`) and multi-stat (`\t2 <stat1> <stat2>`) min/max range templates. |
-| `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row shares a non-empty variable-section offset on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`), and that no appended row shares any other array (`string[]`, `i32[]`, ...) with another row (a shared `WorldAreas.LoadingScreens` crashes 3.29.3d on area entry). |
+| `public static void VerifyNoPointerArrayAliasing(Dat64TableSchema schema, Dat64Table table, int stockRowCount, IReadOnlySet<int>? modifiedRows = null)` | Verifies that no appended or modified row overlaps a non-empty variable-section range on any `foreignrow[]` or `row[]` column with any other row in the table (preventing PoE 3.29's in-place pointer resolution crash at `Game.patched.exe + 0x129838`), and that no appended row shares any other array (`string[]`, `i32[]`, ...) with another row (a shared `WorldAreas.LoadingScreens` crashes 3.29.3d on area entry). |
 
 ---
 
@@ -1606,6 +1890,7 @@ public static class PoeHashing
 
 | Member | Summary |
 |---|---|
+| `public const uint ContentHash32Seed = 0xC58F1A7Bu` | — |
 | `public const ulong BundleIndexSeed = 0x1337B33FUL` | — |
 
 **Methods:**
@@ -1613,6 +1898,10 @@ public static class PoeHashing
 | Method | Summary |
 |---|---|
 | `public static uint Hash32(string text)` | MurmurHash2 (32-bit, seed 0) over narrow UTF-8 bytes (`Game.exe 0x140df6e10`). Used for `MtxTypes.HASH32`, `MtxTypeGameSpecific.HASH32`, and `0x02bb` object type hashes. |
+| `public static uint Hash32Content(string text)` | — |
+| `public static ushort Hash16Content(string text)` | — |
+| `public static ushort Hash16ActionFold(string text)` | — |
+| `public static uint Hash32Seed0(string text)` | — |
 | `public static ushort FoldHash16(uint hash32)` | 16-bit XOR fold used for `Pet.HASH16`: `(HASH32 >> 16) ^ (HASH32 & 0xFFFF)`. |
 | `public static uint MurmurHash2(ReadOnlySpan<byte> data, uint seed = 0)` | 32-bit MurmurHash2 over raw bytes. |
 | `public static ulong MurmurHash64A(ReadOnlySpan<byte> data, ulong seed = BundleIndexSeed)` | MurmurHash64A used by PoE 3.29 `Bundles2/_.index.bin` file path hashing (seed `0x1337b33f`). |
@@ -3572,6 +3861,522 @@ public sealed class MinimapTilePack
 
 ---
 
+## Namespace `LocalExile.Client.AssetPipeline.Skills`
+
+### `SkillLevelCurveBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillBuilders.cs`
+
+```csharp
+public sealed class SkillLevelCurveBuilder
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public SkillLevelCurveBuilder Add(SkillLevelSpec level)` | — |
+| `public SkillLevelCurveBuilder Through(int lastLevel, Func<int, SkillLevelSpec> create)` | — |
+| `public IReadOnlyList<SkillLevelSpec> Build()` | — |
+
+---
+
+### `ActiveSkillBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillBuilders.cs`
+
+```csharp
+public sealed class ActiveSkillBuilder(string id, string name, object actionType)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string id` | — |
+| `string name` | — |
+| `object actionType` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public ActiveSkillBuilder WithDescription(string text)` | — |
+| `public ActiveSkillBuilder WithIcon(string path)` | — |
+| `public ActiveSkillBuilder WithTypes(params string[] types)` | — |
+| `public ActiveSkillBuilder WithCastTime(int milliseconds)` | — |
+| `public ActiveSkillBuilder WithArt(SkillArtSpec art, params string[] variants)` | — |
+| `public ActiveSkillBuilder WithProjectile(CustomProjectileSpec projectile)` | — |
+| `public ActiveSkillBuilder WithLevels(IReadOnlyList<SkillLevelSpec> levels)` | — |
+| `public ActiveSkillSpec Build()` | — |
+
+---
+
+### `SkillGemBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillBuilders.cs`
+
+```csharp
+public sealed class SkillGemBuilder(string id, string name)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string id` | — |
+| `string name` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public SkillGemBuilder WithRequirements(int strength, int dexterity, int intelligence)` | — |
+| `public SkillGemBuilder WithActiveSkill(ActiveSkillSpec value)` | — |
+| `public SkillGemBuilder WithLevels(IReadOnlyList<SkillLevelSpec> value)` | — |
+| `public SkillGemBuilder WithVisual(object value)` | — |
+| `public SkillGemBuilder WithTags(params string[] value)` | — |
+| `public SkillGemBuilder WithConstantStat(string stat, int value)` | — |
+| `public SkillGemBuilder WithQualityStat(string stat, int permille)` | — |
+| `public SkillGemSpec Build()` | — |
+
+---
+
+### `SupportGemBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillBuilders.cs`
+
+```csharp
+public sealed class SupportGemBuilder(string id, string name)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string id` | — |
+| `string name` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public SupportGemBuilder WithLetter(string letter)` | — |
+| `public SupportGemBuilder WithText(string text)` | — |
+| `public SupportGemBuilder WithTypes(params string[] types)` | — |
+| `public SupportGemBuilder WithTags(params string[] tags)` | — |
+| `public SupportGemBuilder WithLevels(IReadOnlyList<SkillLevelSpec> levels)` | — |
+| `public SupportGemSpec Build()` | — |
+
+---
+
+### `CustomBuffBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillBuilders.cs`
+
+```csharp
+public sealed class CustomBuffBuilder(string id, string name)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string id` | — |
+| `string name` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public CustomBuffBuilder WithVisual(string icon, params string[] packs)` | — |
+| `public CustomBuffBuilder WithStats(params string[] stats)` | — |
+| `public CustomBuffBuilder WithStacking(int mode, int limit)` | — |
+| `public CustomBuffBuilder WithWireFlags(bool recovery, bool hasUInt16)` | — |
+| `public CustomBuffSpec Build()` | — |
+
+---
+
+### `CustomProjectileBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillBuilders.cs`
+
+```csharp
+public sealed class CustomProjectileBuilder(string id)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string id` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public CustomProjectileBuilder WithArt(params string[] paths)` | — |
+| `public CustomProjectileBuilder WithSpeed(int speed)` | — |
+| `public CustomProjectileBuilder WithVariant(string artId, int variant, string? stockVariantName = null)` | — |
+| `public CustomProjectileSpec Build()` | — |
+
+---
+
+### `SkillPatchExpander`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillPatchExpander.cs`
+
+Lower declarative inputs into ordinary rows before the merger reserves any indices.
+
+```csharp
+public static class SkillPatchExpander
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static DatPatchDocument Expand(DatPatchDocument doc)` | — |
+
+---
+
+### `SkillPatchValidator`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillPatchValidator.cs`
+
+Offline checks shared by the author CLI and Waypoint. Stock row lookups are resolved at merge time.
+
+```csharp
+public static class SkillPatchValidator
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyList<string> Validate(DatPatchDocument expanded, Dat64SchemaRegistry registry, Func<string, bool>? hasAsset = null, IDat64Source? stock = null)` | — |
+
+---
+
+### `SkillEffectSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+Shared by standalone active skills, active gems and support gems. Stat keys are stock IDs or $ref:Stats:key.
+
+```csharp
+public abstract record SkillEffectSpec(string Id)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int CastTime { get; init; }` | — |
+| `public int Attribute { get; init; }` | — |
+| `public IReadOnlyList<SkillLevelSpec> Levels { get; init; }` | — |
+| `public IReadOnlyList<string> ImplicitStats { get; init; }` | — |
+| `public IReadOnlyDictionary<string, int> ConstantStats { get; init; }` | — |
+| `public IReadOnlyDictionary<string, int> QualityStats { get; init; }` | — |
+| `public float BaseEffectiveness { get; init; }` | — |
+| `public float IncrementalEffectiveness { get; init; }` | — |
+
+---
+
+### `SkillFloatStat`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public sealed record SkillFloatStat(float Value, int Resolved, int InterpolationBase = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float Value` | — |
+| `int Resolved` | — |
+| `int InterpolationBase = 0` | — |
+
+---
+
+### `SkillLevelSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public sealed record SkillLevelSpec(int Level)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Level` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public float PlayerLevelReq { get; init; }` | — |
+| `public int CostMultiplier { get; init; }` | — |
+| `public int Cooldown { get; init; }` | — |
+| `public int StoredUses { get; init; }` | — |
+| `public int SpellCritChance { get; init; }` | — |
+| `public int DamageEffectiveness { get; init; }` | — |
+| `public int BaseMultiplier { get; init; }` | — |
+| `public IReadOnlyDictionary<string, int> Costs { get; init; }` | — |
+| `public IReadOnlyDictionary<string, SkillFloatStat> FloatStats { get; init; }` | — |
+| `public IReadOnlyDictionary<string, int> AdditionalStats { get; init; }` | — |
+| `public IReadOnlyList<string> AdditionalFlags { get; init; }` | — |
+
+---
+
+### `GemSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public abstract record GemSpec(string Id, string Name): SkillEffectSpec(Id)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `string Name` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? BaseItemId { get; init; }` | — |
+| `public string? CloneFromId { get; init; }` | — |
+| `public object? ItemVisualIdentity { get; init; }` | — |
+| `public int StrengthRequirementPercent { get; init; }` | — |
+| `public int DexterityRequirementPercent { get; init; }` | — |
+| `public int IntelligenceRequirementPercent { get; init; }` | — |
+| `public int ItemColor { get; init; }` | — |
+| `public object ItemExperienceType { get; init; }` | — |
+| `public IReadOnlyList<string> GemTags { get; init; }` | — |
+| `public bool IsVaalVariant { get; init; }` | — |
+
+---
+
+### `SkillGemSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public sealed record SkillGemSpec(string Id, string Name, ActiveSkillSpec ActiveSkill): GemSpec(Id, Name)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `string Name` | — |
+| `ActiveSkillSpec ActiveSkill` | — |
+
+---
+
+### `SupportGemSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public sealed record SupportGemSpec(string Id, string Name): GemSpec(Id, Name)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `string Name` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string SupportGemLetter { get; init; }` | — |
+| `public string SupportText { get; init; }` | — |
+| `public IReadOnlyList<string> AllowedActiveSkillTypes { get; init; }` | — |
+| `public IReadOnlyList<string> ExcludedActiveSkillTypes { get; init; }` | — |
+| `public IReadOnlyList<string> AddedActiveSkillTypes { get; init; }` | — |
+
+---
+
+### `ActiveSkillSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+ActionType accepts a stock action ID, row number, or explicit lookup.
+
+```csharp
+public sealed record ActiveSkillSpec(string Id, string DisplayedName, object ActionType): SkillEffectSpec(Id)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `string DisplayedName` | — |
+| `object ActionType` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Description { get; init; }` | — |
+| `public string IconDdsFile { get; init; }` | — |
+| `public IReadOnlyList<int> ActiveSkillTargetTypes { get; init; }` | — |
+| `public IReadOnlyList<string> ActiveSkillTypes { get; init; }` | — |
+| `public IReadOnlyList<string> WeaponRestrictions { get; init; }` | — |
+| `public int SkillTotemId { get; init; }` | — |
+| `public bool IsManuallyCasted { get; init; }` | — |
+| `public IReadOnlyList<int> StatContextFlags { get; init; }` | — |
+| `public SkillArtSpec? Art { get; init; }` | — |
+| `public IReadOnlyList<CustomProjectileSpec> Projectiles { get; init; }` | — |
+| `public IReadOnlyList<string> Variants { get; init; }` | — |
+
+---
+
+### `SkillArtSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+Optional art links. Arrays accept stock row numbers, composite lookups or $ref strings.
+
+```csharp
+public sealed record SkillArtSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public object? Stat { get; init; }` | — |
+| `public IReadOnlyList<object> AnimatedArt { get; init; }` | — |
+| `public IReadOnlyList<object> BeamArt { get; init; }` | — |
+| `public IReadOnlyList<object> ObjectArt { get; init; }` | — |
+| `public IReadOnlyList<object> EffectPacksArt { get; init; }` | — |
+| `public IReadOnlyList<object> BuffVisuals { get; init; }` | — |
+| `public IReadOnlyList<object> MonsterVarieties { get; init; }` | — |
+| `public IReadOnlyList<object> Mtx { get; init; }` | — |
+
+---
+
+### `CustomBuffSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public sealed record CustomBuffSpec(string Id, string Name)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `string Name` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Description { get; init; }` | — |
+| `public string BuffDDSFile { get; init; }` | — |
+| `public IReadOnlyList<string> EPKFiles { get; init; }` | — |
+| `public bool IsRecovery { get; init; }` | — |
+| `public bool HasWireUInt16 { get; init; }` | — |
+| `public IReadOnlyList<string> GrantedStats { get; init; }` | — |
+| `public int MergeMode { get; init; }` | — |
+| `public int BuffLimit { get; init; }` | — |
+| `public string Id2 { get; init; }` | — |
+| `public bool CancelOnDeath { get; init; }` | — |
+| `public bool Invisible { get; init; }` | — |
+| `public int? ArtVariant { get; init; }` | — |
+
+---
+
+### `CustomProjectileSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public sealed record CustomProjectileSpec(string Id)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string StockTemplate = "Metadata/Projectiles/Projectile"` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string InheritsFrom { get; init; }` | — |
+| `public IReadOnlyList<string> AOFiles { get; init; }` | — |
+| `public IReadOnlyList<string> LoopAnimationIds { get; init; }` | — |
+| `public IReadOnlyList<string> ImpactAnimationIds { get; init; }` | — |
+| `public int ProjectileSpeed { get; init; }` | — |
+| `public int CollisionRadius { get; init; }` | — |
+| `public string? ArtId { get; init; }` | — |
+| `public int Variant { get; init; }` | — |
+| `public string? StockVariantName { get; init; }` | — |
+
+---
+
+### `SkillStatFilterSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Skills` · **Source:** `LocalExile.Client.AssetPipeline/Skills/SkillSpecs.cs`
+
+```csharp
+public sealed record SkillStatFilterSpec(string SkillId)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string SkillId` | — |
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string DefaultParent = "Metadata/StatDescriptions/skill_stat_descriptions.txt"` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? Parent { get; init; }` | Optional parent stat descriptions include path. When null, preserves the stock skill's existing parent header (or defaults to `DefaultParent` for new skills). |
+| `public IReadOnlyList<MultiStatDescriptionSpec> Descriptions { get; init; }` | — |
+| `public IReadOnlyList<string> Filters { get; init; }` | — |
+
+---
+
 ## Namespace `LocalExile.Client.AssetPipeline.Text`
 
 ### `SpriteSheetEntry`
@@ -3685,6 +4490,28 @@ public static class SpriteSheetMerger
 | `public static IReadOnlyList<SpriteSheetConflict> DetectConflicts(IEnumerable<ModSpriteSheetPatch> modPatches, IReadOnlyList<SpriteSheetEntry>? stockEntries = null, bool allowOverrideStock = false)` | Detects duplicate sprite names across mods (and optionally against stock entries when `allowOverrideStock` is `false`). |
 | `public static SpriteSheetMergeResult Merge(ReadOnlySpan<byte> stockUiImagesBytes, IReadOnlyList<ModSpriteSheetPatch> modPatches, bool allowOverrideStock = false, string? outputMergedCacheDir = null)` | Deterministically merges multiple mods' sprite definitions on top of optional stock `art/uiimages1.txt` bytes, encoding the result as strictly BOM-less UTF-16LE CRLF and optionally writing `<outputMergedCacheDir>/art/uiimages1.txt`. |
 | `public static byte[] EncodeNoBomUtf16LeCrlf(IReadOnlyList<SpriteSheetEntry> entries)` | Encodes a list of `SpriteSheetEntry` records into PoE 3.29's exact BOM-less UTF-16LE CRLF `art/uiimages1.txt` wire format. |
+
+---
+
+### `StatDescriptionsMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/StatDescriptionsMerger.cs`
+
+```csharp
+public static class StatDescriptionsMerger
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string FilterPath = Directory + "skillpopup_stat_filters.txt"` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyDictionary<string, byte[]> Merge(byte[] stock, IEnumerable<DatPatchDocument> documents, Func<string, string, string>? resolveStat = null)` | — |
 
 ---
 

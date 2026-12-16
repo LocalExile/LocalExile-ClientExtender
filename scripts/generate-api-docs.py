@@ -137,6 +137,7 @@ def classify_file_to_page(assembly: str, rel_path: str) -> str:
             "Engine/WorldAudioStatsLifecycle.cs",
             "Engine/ItemFilterTypes.cs",
             "Engine/CameraTypes.cs",
+            "Engine/ActionTypes.cs",
         ):
             return "sdk-world-filter-stats-camera"
         if (

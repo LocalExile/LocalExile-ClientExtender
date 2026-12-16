@@ -44,7 +44,7 @@ public sealed class SkillAuthoringTests
         {
             var schema = Registry.GetRequiredTable(table);
             Assert.Equal(stride, schema.RowStride);
-            Assert.Equal(table is not ("ActionTypes" or "ActiveSkillType" or "CostTypes" or "GemTags"), Dat64SchemaRegistry.CanAppend(schema));
+            Assert.Equal(table is not ("ActiveSkillType" or "CostTypes" or "GemTags"), Dat64SchemaRegistry.CanAppend(schema));
             VerifyBytes(Blank(table), stride);
         }
 
@@ -247,6 +247,45 @@ public sealed class SkillAuthoringTests
             },
         }));
         Assert.Contains(field, Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(Source(patch), [patch])).Message);
+    }
+
+    [Theory]
+    [InlineData("""{"Id":"Pr3Arrow","@8":1}""", "HASH16")]
+    [InlineData("""{"Id":"Pr3Arrow","offset:8":1}""", "HASH16")]
+    [InlineData("""{"Id":"Pr3Arrow","Unknown":1}""", "Unknown column")]
+    [InlineData("""{"Id":"Pr3Arrow","@10":1}""", "boolean")]
+    [InlineData("""{"Id":12}""", "requires a string")]
+    [InlineData("{}", "Id must be explicit")]
+    public void InvalidActionRowsFailOfflineAndAtMerge(string fields, string message)
+    {
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"demo","actionAliases":[{"newActionId":"Pr3Arrow","baseActionId":"Fireball"}],
+             "tables":{"ActionTypes":{"append":[{"key":"arrow","fields":FIELDS}]}}}
+            """.Replace("FIELDS", fields, StringComparison.Ordinal));
+        Assert.Contains(SkillPatchValidator.Validate(patch, Registry), e => e.Contains(message, StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(Source(patch), [patch]));
+    }
+
+    [Fact]
+    public void ActionAliasUsesExactHashAndResolvesReservedRow()
+    {
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"arrows","actionAliases":[{"newActionId":"Pr3Arrow","baseActionId":"Fireball","mode":"Ranged1"}],
+             "tables":{"ActionTypes":{"append":[{"key":"arrow","fields":{"Id":"Pr3Arrow"}}]},
+              "ActiveSkills":{"append":[{"key":"skill","fields":{"Id":"new_arrow","ActionType":"$ref:ActionTypes:arrow"}}]}}}
+            """);
+        var result = DatPatchMerger.Merge(Source(patch), [patch]);
+        Assert.Equal(42851, Dat64Table.Parse(result.MergedTables["ActionTypes"]).ReadUInt16(1, 8));
+        Assert.Equal(1ul, Dat64Table.Parse(result.MergedTables["ActiveSkills"]).ReadForeignRow(1, Offset("ActiveSkills", "ActionType")));
+        Assert.Equal((ushort)42851, result.RowMap.Tables["ActionTypes"].Entries["arrow"].Hash16);
+        foreach (var bad in new[]
+        {
+            patch with { ActionAliases = [] },
+            patch with { ActionAliases = [new("Pr3Arrow", "InvalidBase")] },
+            patch with { ActionAliases = [new("Fireball", "Pr3Arrow")] },
+            patch with { ActionAliases = [new("Alias535", "Fireball"), new("Alias540", "Fireball")] },
+        })
+            Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(Source(bad), [bad]));
     }
 
     [Fact]

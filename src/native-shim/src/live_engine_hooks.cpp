@@ -1,6 +1,7 @@
 #include "live_engine_hooks.hpp"
 
 #include "address_table.hpp"
+#include "action_services.hpp"
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
@@ -1606,6 +1607,8 @@ void LiveEngineHooks::install_live_hooks(
         return;
     }
 
+    actions::install(build_id, image_base, hooks, installed_handles_);
+
     // 2. UI root observer hook
     const bool ok_ui = arm_live_hook(build_id, image_base, hooks, installed_handles_, "ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load);
     logger_logf("INFO", "[UI] Armed Control::Load root observer (%s)", ok_ui ? "OK" : "SKIP");
@@ -1651,6 +1654,7 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
 #endif
     }
     installed_handles_.clear();
+    actions::reset();
     hooks_ = nullptr;
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
+using LocalExile.Client.Sdk.Engine;
 
 namespace LocalExile.Client.Waypoint;
 
@@ -141,7 +142,7 @@ public static class LeceCacheBridge
         List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods);
         bool hasContent = activeMods.Any(m => m.HasMergedContent);
         bool cachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName));
-        string fingerprint = ComputeInputFingerprint(activeMods, stockDir);
+        string fingerprint = ComputeInputFingerprint(activeMods, clientDir, stockDir);
 
         string? savedFingerprint = ReadSavedFingerprint(mergedCacheDir);
         bool isCurrent = hasContent
@@ -203,7 +204,7 @@ public static class LeceCacheBridge
 
     public static BridgeResponse RebuildCache(BridgeRequest request)
     {
-        var (_, modsDir, mergedCacheDir, stockDir, sourceKind) = ResolveDirectories(request);
+        var (clientDir, modsDir, mergedCacheDir, stockDir, sourceKind) = ResolveDirectories(request);
         List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods);
         bool hasContent = activeMods.Any(m => m.HasMergedContent);
         if (!hasContent)
@@ -218,15 +219,26 @@ public static class LeceCacheBridge
 
         foreach (DiscoveredClientMod mod in activeMods)
         {
-            if (mod.DatPatches.Count > 0)
-            {
-                datPatches.Add(ConsolidateModPatches(mod.ModId, mod.DatPatches));
-            }
+            if (mod.ConsolidateModPatches() is { } patch) datPatches.Add(patch);
             spritePatches.AddRange(mod.SpritePatches);
             textPatches.AddRange(mod.TextPatches);
         }
 
-        if (datPatches.Count > 0 && stockDir is null)
+        var conflicts = DualModPackageValidator.DetectDatPatchConflicts(datPatches);
+        if (conflicts.Count > 0)
+        {
+            return new BridgeResponse
+            {
+                Ok = false,
+                Error = string.Join("; ", conflicts.Select(c => c.Message)),
+                Conflicts = conflicts.Select(ToBridgeConflict).ToArray(),
+                HasMergedContent = true,
+                StockDatSourceKind = sourceKind,
+                MergedCacheDirectory = mergedCacheDir,
+            };
+        }
+
+        if (activeMods.Any(m => m.DatPatches.Count > 0) && stockDir is null)
         {
             return new BridgeResponse
             {
@@ -307,7 +319,7 @@ public static class LeceCacheBridge
 
             warnings.AddRange(result.Warnings);
 
-            string fingerprint = ComputeInputFingerprint(activeMods, stockDir);
+            string fingerprint = ComputeInputFingerprint(activeMods, clientDir, stockDir);
             File.WriteAllText(
                 Path.Combine(stagingDir, MergeFingerprintFileName),
                 JsonSerializer.Serialize(new { schemaVersion = 1, fingerprint, digest = result.RowMap.Digest, gameplayDigest = result.RowMap.GameplayDigest }, JsonOptions));
@@ -370,19 +382,18 @@ public static class LeceCacheBridge
 
                 if (candidateManifest.NativeClient is not null)
                 {
-                    var candidatePatches = new List<(string, DatPatchDocument)>();
+                    var candidatePatches = new List<DatPatchDocument>();
                     foreach (string rel in candidateManifest.NativeClient.DatPatches)
                     {
                         string? full = ResolveModFile(pkgDir, rel, candidateManifest.NativeClient.PayloadDir);
                         if (full is not null)
                         {
-                            candidatePatches.Add((full, DatPatchDocument.LoadFromFile(full)));
+                            candidatePatches.Add(DatPatchDocument.LoadFromFile(full));
                         }
                     }
-                    if (candidatePatches.Count > 0)
-                    {
-                        allPatches.Add(ConsolidateModPatches(candidateManifest.Id, candidatePatches));
-                    }
+                    if (WaypointModInstaller.ConsolidateModDatPatches(candidateManifest.Id, candidateManifest.Depends,
+                            candidatePatches, candidateManifest.NativeClient.ActionAliases) is { } candidate)
+                        allPatches.Add(candidate);
                 }
 
                 foreach (DiscoveredClientMod existing in DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods))
@@ -396,13 +407,11 @@ public static class LeceCacheBridge
                     {
                         allManifests.Add(DualModManifest.LoadFromFile(existingManifestPath));
                     }
-                    if (existing.DatPatches.Count > 0)
-                    {
-                        allPatches.Add(ConsolidateModPatches(existing.ModId, existing.DatPatches));
-                    }
+                    if (existing.ConsolidateModPatches() is { } patch) allPatches.Add(patch);
                 }
 
-                conflicts.AddRange(DualModPackageValidator.DetectConflicts(allManifests));
+                // All alias sources are combined below, including mods without DAT files.
+                conflicts.AddRange(DualModPackageValidator.DetectConflicts(allManifests).Where(c => c.Code != "CNF014"));
                 if (allPatches.Count > 1)
                 {
                     conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(allPatches));
@@ -421,19 +430,28 @@ public static class LeceCacheBridge
             Ok = ok,
             Error = ok ? null : string.Join("; ", errorMessages),
             Diagnostics = validation.Diagnostics.Select(d => new BridgeDiagnostic(d.Severity.ToString(), d.Code, d.Message, d.FilePath)).ToArray(),
-            Conflicts = conflicts.Select(c => new BridgeConflict(c.Code, c.Kind, c.ModA, c.ModB, c.Resource, c.Message)).ToArray(),
+            Conflicts = conflicts.Select(ToBridgeConflict).ToArray(),
         };
     }
+
+    private static BridgeConflict ToBridgeConflict(CrossModConflict c) =>
+        new(c.Code, c.Kind, c.ModA, c.ModB, c.Resource, c.Message);
 
     private sealed record DiscoveredClientMod(
         string ModId,
         string DirectoryPath,
-        IReadOnlyList<(string FilePath, DatPatchDocument Doc)> DatPatches,
+        IReadOnlyList<string> Depends,
+        IReadOnlyList<DatPatchDocument> DatPatches,
+        IReadOnlyList<ActionAliasDeclaration> ActionAliases,
         IReadOnlyList<ModSpriteSheetPatch> SpritePatches,
         IReadOnlyList<TextAssetPatchDocument> TextPatches,
         IReadOnlyList<string> FingerprintedFiles)
     {
-        public bool HasMergedContent => DatPatches.Count > 0 || SpritePatches.Count > 0 || TextPatches.Count > 0;
+        public bool HasMergedContent => DatPatches.Count > 0 || ActionAliases.Count > 0 ||
+            SpritePatches.Count > 0 || TextPatches.Count > 0;
+
+        public DatPatchDocument? ConsolidateModPatches() =>
+            WaypointModInstaller.ConsolidateModDatPatches(ModId, Depends, DatPatches, ActionAliases);
     }
 
     private static (string ClientDir, string ModsDir, string MergedCacheDir, string? StockDir, string SourceKind) ResolveDirectories(BridgeRequest request)
@@ -552,7 +570,7 @@ public static class LeceCacheBridge
                 continue;
             }
 
-            var datDocs = new List<(string, DatPatchDocument)>();
+            var datDocs = new List<DatPatchDocument>();
             var spriteList = new List<ModSpriteSheetPatch>();
             var textList = new List<TextAssetPatchDocument>();
             var files = new List<string> { manifestPath };
@@ -562,7 +580,7 @@ public static class LeceCacheBridge
                 string? full = ResolveModFile(modDir, rel, manifest.NativeClient.PayloadDir);
                 if (full is not null)
                 {
-                    datDocs.Add((full, DatPatchDocument.LoadFromFile(full)));
+                    datDocs.Add(DatPatchDocument.LoadFromFile(full));
                     files.Add(full);
                 }
             }
@@ -584,7 +602,8 @@ public static class LeceCacheBridge
                 }
             }
 
-            discovered[manifest.Id] = new DiscoveredClientMod(manifest.Id, modDir, datDocs, spriteList, textList, files);
+            discovered[manifest.Id] = new DiscoveredClientMod(manifest.Id, modDir, manifest.Depends, datDocs,
+                manifest.NativeClient.ActionAliases ?? [], spriteList, textList, files);
         }
 
         return discovered.Values.OrderBy(m => m.ModId, StringComparer.OrdinalIgnoreCase).ToList();
@@ -670,81 +689,33 @@ public static class LeceCacheBridge
         }
     }
 
-    private static DatPatchDocument ConsolidateModPatches(string modId, IReadOnlyList<(string FilePath, DatPatchDocument Doc)> docs)
-    {
-        if (docs.Count == 1 && docs[0].Doc.ModId.Equals(modId, StringComparison.OrdinalIgnoreCase))
-        {
-            return docs[0].Doc;
-        }
-
-        var depends = new List<string>();
-        var tables = new Dictionary<string, DatTablePatch>(StringComparer.OrdinalIgnoreCase);
-        var deadStats = new List<DeadStatAllocationSpec>();
-        var statDescs = new List<MultiStatDescriptionSpec>();
-        var voiceLines = new List<VoiceLineSpec>();
-        var skillGems = new List<AssetPipeline.Skills.SkillGemSpec>();
-        var supportGems = new List<AssetPipeline.Skills.SupportGemSpec>();
-        var activeSkills = new List<AssetPipeline.Skills.ActiveSkillSpec>();
-        var customBuffs = new List<AssetPipeline.Skills.CustomBuffSpec>();
-        var customProjectiles = new List<AssetPipeline.Skills.CustomProjectileSpec>();
-        var statFilters = new List<AssetPipeline.Skills.SkillStatFilterSpec>();
-
-        foreach (var (_, doc) in docs)
-        {
-            foreach (string dep in doc.Depends)
-                if (!depends.Contains(dep, StringComparer.OrdinalIgnoreCase)) depends.Add(dep);
-            deadStats.AddRange(doc.AllocateDeadStat);
-            statDescs.AddRange(doc.StatDescriptions);
-            voiceLines.AddRange(doc.VoiceLines);
-            skillGems.AddRange(doc.SkillGems);
-            supportGems.AddRange(doc.SupportGems);
-            activeSkills.AddRange(doc.ActiveSkills);
-            customBuffs.AddRange(doc.CustomBuffs);
-            customProjectiles.AddRange(doc.CustomProjectiles);
-            statFilters.AddRange(doc.StatFilterOverrides);
-
-            foreach (var (tableName, patch) in doc.Tables)
-            {
-                if (patch is null) continue;
-                if (!tables.TryGetValue(tableName, out DatTablePatch? existing))
-                {
-                    tables[tableName] = patch;
-                }
-                else
-                {
-                    tables[tableName] = new DatTablePatch
-                    {
-                        Append = [.. existing.Append, .. patch.Append],
-                        Modify = [.. existing.Modify, .. patch.Modify],
-                    };
-                }
-            }
-        }
-
-        return new DatPatchDocument
-        {
-            SchemaVersion = DatPatchDocument.CurrentSchemaVersion,
-            ModId = modId,
-            Depends = depends,
-            Tables = tables,
-            AllocateDeadStat = deadStats,
-            StatDescriptions = statDescs,
-            VoiceLines = voiceLines,
-            SkillGems = skillGems,
-            SupportGems = supportGems,
-            ActiveSkills = activeSkills,
-            CustomBuffs = customBuffs,
-            CustomProjectiles = customProjectiles,
-            StatFilterOverrides = statFilters,
-        };
-    }
-
-    private static string ComputeInputFingerprint(IReadOnlyList<DiscoveredClientMod> mods, string? stockDir)
+    private static string ComputeInputFingerprint(IReadOnlyList<DiscoveredClientMod> mods, string clientDir, string? stockDir)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Feed(string s) => hash.AppendData(Encoding.UTF8.GetBytes(s + "\n"));
         Feed($"schema:{Dat64SchemaRegistry.LoadDefault329().ComputeFingerprint()}");
+        Feed($"merger:{typeof(DatPatchMerger).Assembly.ManifestModule.ModuleVersionId}");
         Feed($"stock:{DetectStockSourceKind(stockDir)}");
+        void FeedStockFile(string path)
+        {
+            var file = new FileInfo(path);
+            if (file.Exists)
+                Feed($"stock-file:{Path.GetRelativePath(clientDir, path)}:{file.Length}:{file.LastWriteTimeUtc.Ticks}");
+        }
+
+        FeedStockFile(Path.Combine(clientDir, "Game.exe"));
+        if (stockDir is not null)
+        {
+            if (stockDir != clientDir) FeedStockFile(Path.Combine(stockDir, "Game.exe"));
+            FeedStockFile(Path.Combine(stockDir, "Bundles2", "_.index.bin"));
+            FeedStockFile(Path.Combine(stockDir, "Content.ggpk"));
+            foreach (string dir in new[] { stockDir, Path.Combine(stockDir, "Data") })
+            {
+                if (!Directory.Exists(dir)) continue;
+                foreach (string path in Directory.EnumerateFiles(dir, "*.datc64").Order(StringComparer.Ordinal))
+                    FeedStockFile(path);
+            }
+        }
         foreach (DiscoveredClientMod mod in mods)
         {
             Feed($"mod:{mod.ModId}");

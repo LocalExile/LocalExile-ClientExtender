@@ -1,3 +1,4 @@
+using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.AssetPipeline.Skills;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -473,7 +474,11 @@ public static class DualModPackageValidator
             try
             {
                 DatPatchDocument? doc = ValidateDatPatchJsonCore(
-                    () => DatPatchDocument.LoadFromFile(fullPatchPath), manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey);
+                    () =>
+                    {
+                        var patch = DatPatchDocument.LoadFromFile(fullPatchPath);
+                        return patch with { ActionAliases = [.. (nc.ActionAliases ?? []).Concat(patch.ActionAliases).Distinct()] };
+                    }, manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey);
                 if (doc is not null)
                 {
                     parsedModPatches.Add(doc);
@@ -568,6 +573,7 @@ public static class DualModPackageValidator
         var controlOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var registryOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var spriteOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var actionOwners = new Dictionary<ushort, (string Mod, ActionAliasDeclaration Alias)>();
 
         foreach (var mod in list)
         {
@@ -580,6 +586,8 @@ public static class DualModPackageValidator
 
             if (mod.NativeClient is not { } nc)
                 continue;
+
+            CheckActionConflicts(mod.Id, nc.ActionAliases, actionOwners, conflicts);
 
             // Check both replaces and overlays for virtual path collisions
             var allPaths = nc.Replaces.Concat(nc.Overlays)
@@ -721,6 +729,7 @@ public static class DualModPackageValidator
         int totalDeadStats = 0;
         string? firstDeadStatMod = null;
 
+        var actionOwners = new Dictionary<ushort, (string Mod, ActionAliasDeclaration Alias)>();
         var filterOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (DatPatchDocument input in patches)
         {
@@ -736,6 +745,7 @@ public static class DualModPackageValidator
                 conflicts.Add(new("CNF013", "InvalidDatPatch", input.ModId, input.ModId, input.ModId, ex.Message));
                 continue;
             }
+            CheckActionConflicts(patch.ModId, patch.ActionAliases, actionOwners, conflicts);
             foreach (var filter in patch.StatFilterOverrides)
             {
                 if (string.IsNullOrWhiteSpace(filter.SkillId)) continue;
@@ -1158,6 +1168,22 @@ public static class DualModPackageValidator
         return doc;
     }
 
+    private static void CheckActionConflicts(string modId, IReadOnlyList<ActionAliasDeclaration>? aliases,
+        Dictionary<ushort, (string Mod, ActionAliasDeclaration Alias)> owners, List<CrossModConflict> conflicts)
+    {
+        foreach (var alias in aliases ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(alias?.NewActionId)) continue;
+            ushort hash = PoeHashing.Hash16ActionFold(alias.NewActionId);
+            if (owners.TryAdd(hash, (modId, alias))) continue;
+            var previous = owners[hash];
+            // Each file can inherit the same manifest declaration.
+            if (previous.Mod == modId && previous.Alias == alias) continue;
+            conflicts.Add(new("CNF014", "ActionAliases", alias.NewActionId, previous.Mod, modId,
+                $"ActionTypes HASH16 collision 0x{hash:X4} between '{previous.Alias.NewActionId}' and '{alias.NewActionId}'."));
+        }
+    }
+
     private static void ValidateIntraModDatPatchCollisions(
         string modId,
         IReadOnlyList<DatPatchDocument> modPatches,
@@ -1166,7 +1192,12 @@ public static class DualModPackageValidator
         IReadOnlyList<CrossModConflict> internalConflicts = DetectDatPatchConflicts(modPatches);
         foreach (CrossModConflict conflict in internalConflicts)
         {
-            string code = conflict.Code == "CNF007" ? "DAT007" : "DAT009";
+            string code = conflict.Code switch
+            {
+                "CNF007" => "DAT007",
+                "CNF014" => "DAT036",
+                _ => "DAT009",
+            };
             diagnostics.Add(new(
                 DiagnosticSeverity.Error,
                 code,
@@ -1507,6 +1538,9 @@ public static class DualModPackageValidator
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC011", $"Unsafe replaces virtual path '{path}'.", path));
         }
 
+        foreach (var error in ActionCatalog.Validate([new DatPatchDocument { ModId = manifest.Id, ActionAliases = nc.ActionAliases }]))
+            diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error));
+
         foreach (string patchPath in nc.DatPatches)
         {
             if (!IsSafeRelativeVirtualPath(patchPath))
@@ -1594,6 +1628,12 @@ public static class DualModPackageValidator
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC028",
                     $"Content registry table '{reg.Table}' is supported only by the standalone DAT merger; Waypoint cannot install it."));
+            }
+            else if (reg.Table.Equals("ActionTypes", StringComparison.OrdinalIgnoreCase) &&
+                     !(nc.ActionAliases?.Any(a => a?.NewActionId == reg.EntryId) ?? false))
+            {
+                diagnostics.Add(new(DiagnosticSeverity.Error, "NC016",
+                    $"ActionTypes entry '{reg.EntryId}' requires a matching actionAliases declaration."));
             }
             else if (ClosedRegistryTables.Contains(reg.Table))
             {

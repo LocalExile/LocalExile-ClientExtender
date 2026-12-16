@@ -94,6 +94,18 @@ grep -q "nm_register_file_overlay_dir" <<< "${SHIM_PE}"
 grep -q "nm_audio_play_ogg" <<< "${SHIM_PE}"
 grep -q "nm_ui_create_window" <<< "${SHIM_PE}"
 for ov_export in \
+    nm_action_register_alias \
+    nm_action_unregister \
+    nm_action_query_hash \
+    nm_action_list_registered \
+    nm_action_subscribe_adapter \
+    nm_action_set_projectile_policy \
+    nm_action_set_animation_override \
+    nm_action_clear_override \
+    nm_action_get_diagnostics \
+    nm_test_dispatch_action_lifecycle \
+    nm_test_eval_projectile_policy \
+    nm_test_eval_animation_override \
     nm_overlay_get_state \
     nm_overlay_set_visible \
     nm_overlay_set_config \
@@ -107,7 +119,7 @@ for ov_export in \
     nm_overlay_set_window_mode \
     nm_overlay_send_input; do
     if ! grep -qw "${ov_export}" <<< "${SHIM_PE}"; then
-        echo "ERROR: LocalExile.ClientHost.dll is missing required overlay export: ${ov_export}" >&2
+        echo "ERROR: LocalExile.ClientHost.dll is missing required shim export: ${ov_export}" >&2
         exit 1
     fi
 done

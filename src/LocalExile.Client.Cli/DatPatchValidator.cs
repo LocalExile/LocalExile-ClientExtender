@@ -53,35 +53,30 @@ public static class DatPatchValidator
         var parsedPrimary = new List<(string FilePath, DatPatchDocument Doc)>();
         var parsedAll = new List<(string FilePath, DatPatchDocument Doc, bool IsPrimary)>();
 
-        foreach (string file in primaryPatchFiles)
+        foreach (var (files, primary) in new[] { (primaryPatchFiles, true), (companionPatchFiles ?? [], false) })
         {
-            if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc) && doc is not null)
+            var parsed = new List<(string FilePath, DatPatchDocument Doc)>();
+            foreach (string file in files)
             {
-                parsedPrimary.Add((file, doc));
-                parsedAll.Add((file, doc, true));
+                if (TryParsePatchFile(file, diagnostics, out var doc) && doc is not null)
+                    parsed.Add((file, doc));
             }
+
+            if (combineModFiles)
+            {
+                parsed = parsed.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.Count() == 1 ? group.First() :
+                        (group.First().FilePath, WaypointModInstaller.ConsolidateModDatPatches(
+                            group.Key, [], group.Select(p => p.Doc).ToArray())!)).ToList();
+            }
+            if (primary) parsedPrimary.AddRange(parsed);
+            parsedAll.AddRange(parsed.Select(p => (p.FilePath, p.Doc, primary)));
         }
 
-        if (companionPatchFiles is not null)
-        {
-            foreach (string file in companionPatchFiles)
-            {
-                if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc) && doc is not null)
-                {
-                    parsedAll.Add((file, doc, false));
-                }
-            }
-        }
-
-        if (combineModFiles)
-        {
-            var combined = parsedPrimary.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase)
-                .Select(group => (FilePath: group.First().FilePath, Doc: WaypointModInstaller.ConsolidateModDatPatches(
-                    group.Key, [], group.Select(p => p.Doc).ToArray())!)).ToList();
-            parsedPrimary = combined;
-            parsedAll.RemoveAll(p => p.IsPrimary);
-            parsedAll.InsertRange(0, combined.Select(p => (p.FilePath, p.Doc, true)));
-        }
+        // Keep the CLI's detailed DPF diagnostics for other resources.
+        var aliases = parsedAll.Where(p => p.Doc.ActionAliases.Count > 0)
+            .Select(p => new DatPatchDocument { ModId = p.Doc.ModId, ActionAliases = p.Doc.ActionAliases });
+        conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(aliases));
 
         // First pass: register every symbolic (Table, EntryKey) across the combined set and detect cross-mod collisions.
         var modOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -466,7 +461,24 @@ public static class DatPatchValidator
 
         try
         {
+            if (Path.GetFileName(filePath).Equals("mod.json", StringComparison.OrdinalIgnoreCase))
+            {
+                var manifest = DualModManifest.LoadFromFile(filePath);
+                doc = WaypointModInstaller.ConsolidateModDatPatches(manifest.Id, [], [], manifest.NativeClient?.ActionAliases);
+                return true;
+            }
+
             doc = SkillPatchExpander.Expand(DatPatchDocument.LoadFromFile(filePath));
+            for (var dir = new FileInfo(filePath).Directory; dir is not null; dir = dir.Parent)
+            {
+                string path = Path.Combine(dir.FullName, "mod.json");
+                if (!File.Exists(path)) continue;
+                var manifest = DualModManifest.LoadFromFile(path);
+                if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase) &&
+                    manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
+                    doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                break;
+            }
             return true;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)

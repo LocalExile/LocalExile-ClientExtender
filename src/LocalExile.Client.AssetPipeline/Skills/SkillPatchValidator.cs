@@ -12,7 +12,7 @@ public static class SkillPatchValidator
     public static IReadOnlyList<string> Validate(DatPatchDocument expanded, Dat64SchemaRegistry registry,
         Func<string, bool>? hasAsset = null, IDat64Source? stock = null)
     {
-        var errors = new List<string>();
+        var errors = new List<string>(ActionCatalog.Validate([expanded], stock, registry));
         if (expanded.StatFilterOverrides.Count > 0)
         {
             try
@@ -27,7 +27,7 @@ public static class SkillPatchValidator
         {
             if (patch is null || !registry.TryGetTable(table, out var schema) || schema is null) continue;
             if (!Dat64SchemaRegistry.SkillTables.Contains(schema.Name) && schema.Name is not
-                ("BaseItemTypes" or "BuffDefinitions" or "BuffVisuals" or "Projectiles" or "MtxTypes" or
+                ("ActionTypes" or "BaseItemTypes" or "BuffDefinitions" or "BuffVisuals" or "Projectiles" or "MtxTypes" or
                  "MtxTypeGameSpecific" or "ItemisedVisualEffect" or "ItemVisualEffect")) continue;
             foreach (var row in patch.Append)
                 CheckRow(schema, row.Fields, row.ArrayOps, row.CloneFromRow is null && row.CloneFromId is null);
@@ -112,6 +112,7 @@ public static class SkillPatchValidator
                         Require(name, " (0x01c1 wire contract)");
                     break;
                 case "Projectiles": Require("InheritsFrom"); break;
+                case "ActionTypes":
                 case "MtxTypes": Require("Id"); break;
                 case "MtxTypeGameSpecific": Require("Type"); break;
                 case "ItemisedVisualEffect": Require("Mtx"); break;
@@ -164,7 +165,7 @@ public static class SkillPatchValidator
                     var parts = value.GetString()!.Split(':', 3);
                     if (parts.Length == 3 && parts[1].Equals(target, StringComparison.OrdinalIgnoreCase) &&
                         !string.IsNullOrWhiteSpace(parts[2]) && (parts[0].Equals("$lookup", StringComparison.OrdinalIgnoreCase) ||
-                        (target != "ActionTypes" && parts[0].Equals("$ref", StringComparison.OrdinalIgnoreCase)))) return;
+                        parts[0].Equals("$ref", StringComparison.OrdinalIgnoreCase))) return;
                 }
                 errors.Add($"{field} requires a valid {target} reference.");
             }

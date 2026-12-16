@@ -58,7 +58,7 @@ public sealed class RealAddressLibraryIntegrationTests
     }
 
     [Fact]
-    public void Real3293cJson_LoadsAllSymbolsVerifiedForBoth3293cBuilds()
+    public void Real3293cJson_RejectsUnverifiedSymbolsForBoth3293cBuilds()
     {
         string addressesDir = FindAddressesDirectory();
         JsonAddressLibrary lib3d = JsonAddressLibrary.LoadFromFile(Path.Combine(addressesDir, "3.29.3d.json"));
@@ -80,11 +80,19 @@ public sealed class RealAddressLibraryIntegrationTests
             Assert.True(lib.MatchesExecutableSha256(expectedSha));
             Assert.False(lib.MatchesExecutableSha256(otherSha));
 
-            Assert.Equal(528, lib.Entries.Count);
+            Assert.Equal(543, lib.Entries.Count);
             AddressEntry[] unverified = lib.Entries.Where(static e => !e.IsVerified).ToArray();
-            Assert.Equal(12, unverified.Length);
-            Assert.All(unverified, static e =>
+            Assert.Equal(27, unverified.Length);
+            Assert.Equal(14, unverified.Count(e => e.Kind == "code"));
+            Assert.All(unverified, e =>
             {
+                Assert.False(lib.TryResolveRva(e.Name, out _));
+                if (e.Kind == "code")
+                {
+                    Assert.StartsWith("skills.action_", e.Name);
+                    Assert.Equal("unverified", e.Status);
+                    return;
+                }
                 Assert.Equal("unverified_3_29_3c", e.Status);
                 Assert.Null(e.Rva);
                 Assert.True(e.Kind is "vtable" or "data", $"Unexpected unverified non-vtable/data symbol '{e.Name}' ({e.Kind}).");
@@ -230,9 +238,8 @@ public sealed class RealAddressLibraryIntegrationTests
             }
             else
             {
-                // 3.29.3c verifies 516/528 symbols (all code + ported tables); 12 new 1.6.0 P2 vtables remain intentionally unverified (null RVA).
                 Assert.Equal(516, loaded.Entries.Count(static e => e.IsVerified));
-                Assert.All(loaded.Entries.Where(static e => !e.IsVerified), static e =>
+                Assert.All(loaded.Entries.Where(static e => !e.IsVerified && e.Kind != "code"), static e =>
                 {
                     Assert.Equal("unverified_3_29_3c", e.Status);
                     Assert.Null(e.Rva);

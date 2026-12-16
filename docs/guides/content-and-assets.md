@@ -1,6 +1,6 @@
 # Brand-New Content, Assets, Overlays, Audio & Packaging
 
-Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **88 appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
+Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **89 appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
 
 [← Documentation Home](../README.md) · [AssetPipeline API Reference](../api/asset-pipeline.md) · [Waypoint API Reference](../api/waypoint.md) · [Capabilities & Limits](capabilities-and-limits.md)
 
@@ -343,7 +343,7 @@ Waypoint and `nativemods deploy` support 78 appendable tables. The ten additiona
 
 | Operation / Feature | Semantics & Automatic Safety Invariants |
 |---|---|
-| **`append`** | Appends rows to any of the **88 appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), `ItemisedVisualEffect` for cosmetic visual/slot links, the [skill and art tables](#skills-gems-and-tooltip-filters), and the [node tables](#node-tables)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling except on the two 32-bit level tables. Hard-rejects closed `Stats`/`ItemClasses` appends. |
+| **`append`** | Appends rows to any of the **89 appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), `ItemisedVisualEffect` for cosmetic visual/slot links, the [skill and art tables](#skills-gems-and-tooltip-filters), [gated ActionTypes](#action-aliases-and-client-prediction), and the [node tables](#node-tables)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling except on the two 32-bit level tables. Hard-rejects closed `Stats`/`ItemClasses` appends. |
 | **`modify` & `arrayOps`** | In-place column updates by `rowIndex` or `id` (e.g., raising currency `StackSize` / `CurrencyTab_StackSize` to `65535`, or safe non-ID edits on existing `Mods` / `Stats` rows), plus **`1.6.0` incremental array operations** (`DatArrayOperation`: `appendItems`, `removeItems`, `setIndex` inline in `fields` or via `arrayOps`, preserving `IsInterval` 2-element pairs and zero `foreignrow[]` aliasing). Protects `Stats.Id` and `Stats.HASH32` from mutation. Cross-mod collisions on `(Table, Row/Id, Column)` are caught at validation (`CNF010` / `DPF006`). |
 | **`allocateDeadStat` & Multi-Stat `StatDescriptions`** | Allocates a deterministic slot from the **30 verified dead stock `Stats` rows** (`old_do_not_use_*` / `currently_unused_*`, strictly excluding row `464`), **preserves each row's stock `Stats[row].Id` & `HASH32`**, wires `$ref:Stats:<key>` into `Mods.datc64`, and emits UTF-16LE BOM+CRLF **`Metadata/StatDescriptions/<mod>_custom_stats.txt`** overlays — including **`1.6.0` multi-stat templates** (`\t2 <stat1> <stat2>` min/max ranges via `statDescriptions` and `allocateDeadStat.additionalStats`). |
 | **Upfront Type & Range Validation (`1.6.0`)** | `DatPatchValidator` catches field type mismatches (`DAT027`), numeric overflow/underflow (`DAT028`), invalid `$lookup` syntax/table mismatches (`DAT029`), `arrayOps`/`IsInterval` errors (`DAT030`), `statDescriptions` errors (`DAT031`) and malformed `voiceLines` (`DAT032`) at `nativemods validate` time. |
@@ -387,13 +387,65 @@ Run `nativemods inspect-skill-tables` to see the schema strides, row limits, com
 }
 ```
 
-The gem ID keys the new base item, gem, gem effect, granted effect, stat set and quality rows. Level keys use `EmberBolt.1`, `EmberBolt.2` and so on. The nested active skill owns its own ID. Put cast time, attribute, constant stats, quality stats and the consecutive level curve on the gem. A standalone `activeSkills` entry takes the same effect fields directly. Use `supportGems` with `supportGemLetter`, `supportText` and `allowedActiveSkillTypes` for supports. Active and support bases default to the Fireball and Added Fire Damage item templates. Supply `cloneFromId` or `itemVisualIdentity` to change them. Actions must already exist in `ActionTypes`. These rows describe client data. Server gameplay and native action registration are separate.
+The gem ID keys the new base item, gem, gem effect, granted effect, stat set and quality rows. Level keys use `EmberBolt.1`, `EmberBolt.2` and so on. The nested active skill owns its own ID. Put cast time, attribute, constant stats, quality stats and the consecutive level curve on the gem. A standalone `activeSkills` entry takes the same effect fields directly. Use `supportGems` with `supportGemLetter`, `supportText` and `allowedActiveSkillTypes` for supports. Active and support bases default to the Fireball and Added Fire Damage item templates. Supply `cloneFromId` or `itemVisualIdentity` to change them. Use a stock action or [declare an action alias](#action-aliases-and-client-prediction).
 
 Use `customProjectiles` to add an arrow variant. Set `artId`, `variant` and `stockVariantName` on a projectile. The first free 3.29.3d indices are 2 for `burning_arrow`, 6 for `caustic_arrow` and 5 for `ice_shot`. The existing projectile slot stays in place. The default parent `Metadata/Projectiles/Projectile` needs no custom object template. For `customBuffs`, supply `id`, `name`, `grantedStats`, `isRecovery`, `__col44`, `id2`, `mergeMode` and `buffLimit` to match the server's buff message.
 
 Each skill can have one filter owner. The merger preserves existing filters, adds identifiers from the descriptions and writes both the scoped description file and the merged popup filter as UTF-16LE with BOM and CRLF. Use `$ref:Stats:key` for allocated dead slots. Explicit `variants` and `languages` accept lists of rules with `condition`, `text` and `handlers`. Each condition needs one token per stat, for example `1|# #`.
 
 Use `nativemods rebuild-cache --root <localExileDir>` (or `--check` / `--server-export-dir <dir>` / `--json`) to build or verify `Client/Mods/.merged-cache/` directly through LECE. Launchers such as Waypoint invoke LECE's `LocalExile.Client.Waypoint.LeceCacheBridge.InvokeJson(...)` directly from `Client/nativemods-host/` instead of vendoring DAT merger code.
+
+### Action aliases and client prediction
+
+C ABI 0.10.0 adds slots 224–232 and preserves slots 0–223. Deploy the matching host and shim together. The SDK stays on its 1.x version line. Mods can use `IActionRegistry` and `IActionPresentationService` through `IClientContext.Actions` and `IClientContext.ActionPresentation` without requesting raw access.
+
+Pair every new `ActionTypes.Id` with an `actionAliases` declaration. This example reuses Burning Arrow's native factory and gives the appended row the symbolic key `arrow`.
+
+```json
+{
+  "modId": "ember",
+  "actionAliases": [
+    { "newActionId": "Pr3Arrow", "baseActionId": "BurningArrow", "mode": "Both" }
+  ],
+  "tables": {
+    "ActionTypes": {
+      "append": [
+        { "key": "arrow", "fields": { "Id": "Pr3Arrow" } }
+      ]
+    },
+    "ActiveSkills": {
+      "append": [
+        {
+          "key": "ember",
+          "cloneFromId": "burning_arrow",
+          "fields": { "Id": "ember_arrow", "ActionType": "$ref:ActionTypes:arrow" }
+        }
+      ]
+    }
+  }
+}
+```
+
+Declare the patch in `nativeClient.datPatches`. You can also put the same `actionAliases` array under `nativeClient` in the mod manifest. The host registers aliases before the mod's `Load` method and disposes registrations in reverse order on unload. A runtime-only alias can use `context.Actions.RegisterAlias("ModArrow", "BurningArrow")`. Offline validation still requires a declaration to authorize a DAT append.
+
+IDs are case-sensitive printable ASCII strings without spaces, up to 255 bytes. Use a stock factory or an earlier compatible alias as the base. `Both` is the default, and `Ranged0` or `Ranged1` restricts factory lookup to one branch. The merger computes the exact `Hash16ActionFold(Id)` and rejects zero, stock overrides and sibling collisions. Leave `HASH16` out of the patch. Use `QueryAction` or `ListRegisteredActionHashes` to inspect factory availability. On 3.29.3c these queries use the embedded stock catalog. Live alias registration, adapters and presentation overrides remain disabled until the factory map and hook sites are verified.
+
+When the server sends the custom projectile, suppress the client's predicted primary emission for the skill. This leaves the server-spawned projectile visible. For example, in `Load(IClientContext context)` with the `LocalExile.Client.Sdk.Engine` namespace imported, use the following calls.
+
+```csharp
+context.ActionPresentation.SuppressClientPredictedProjectile("ember_arrow");
+context.Actions.RegisterAdapter("Pr3Arrow", e =>
+{
+    if (e.Phase == ActionLifecyclePhase.EmitPrimary)
+        context.Logger.Info("Ember Arrow reached primary emission");
+});
+```
+
+For client prediction with a custom visual, use `OverrideProjectileRow("ember_arrow", rowIndex, artVariationIndex: 2)` with the merged `Projectiles` row index. An out-of-range row or unresolved variant keeps the stock selection. To change only the art index, use `SetProjectilePolicy("ember_arrow", new(ProjectilePolicyMode.OverrideArtVariation, ArtVariationIndex: 2))`. Exact skill IDs take precedence over action IDs. The latest registration for a given ID wins until disposed.
+
+`SetAnimationOverride("ember_arrow", new(AnimationName: "SpellProjectile", SpeedMultiplier: 1.2f))` selects a stock Animation name. Numeric IDs range from 0 through 178. Playback scaling applies to the verified arrow animation timing calls. A fallback is an Animation row index used when the stock weapon selection returns no animation. These settings affect client presentation. Server gameplay still needs its own implementation.
+
+`context.Actions.GetDiagnostics()` reports active handles, lifecycle calls, suppressed emissions and override counts. The hook mask uses bits 0–1 for lookup and preload, 2–4 for projectile selection, 5 for primary emission, 6 for animation selection, 7–8 for art, 9 for factory branch lookup and 10–11 for animation duration and rate. The simulator reports zero installed hooks.
 
 ### New NPC Voice Lines (`voiceLines`)
 
