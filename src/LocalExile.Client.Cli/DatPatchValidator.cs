@@ -55,7 +55,7 @@ public static class DatPatchValidator
 
         foreach (string file in primaryPatchFiles)
         {
-            if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc) && doc is not null)
+            if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc, expand: !combineModFiles) && doc is not null)
             {
                 parsedPrimary.Add((file, doc));
                 parsedAll.Add((file, doc, true));
@@ -66,7 +66,7 @@ public static class DatPatchValidator
         {
             foreach (string file in companionPatchFiles)
             {
-                if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc) && doc is not null)
+                if (TryParsePatchFile(file, diagnostics, out DatPatchDocument? doc, expand: true) && doc is not null)
                 {
                     parsedAll.Add((file, doc, false));
                 }
@@ -75,9 +75,21 @@ public static class DatPatchValidator
 
         if (combineModFiles)
         {
-            var combined = parsedPrimary.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase)
-                .Select(group => (FilePath: group.First().FilePath, Doc: WaypointModInstaller.ConsolidateModDatPatches(
-                    group.Key, [], group.Select(p => p.Doc).ToArray())!)).ToList();
+            var combined = new List<(string FilePath, DatPatchDocument Doc)>();
+            foreach (var group in parsedPrimary.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase))
+            {
+                string firstFile = group.First().FilePath;
+                DatPatchDocument merged = WaypointModInstaller.ConsolidateModDatPatches(
+                    group.Key, [], group.Select(p => p.Doc).ToArray())!;
+                try
+                {
+                    combined.Add((firstFile, SkillPatchExpander.Expand(merged)));
+                }
+                catch (Exception ex) when (ex is InvalidDataException or JsonException)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT002", $"Failed to expand .datpatch.json: {ex.Message}", firstFile));
+                }
+            }
             parsedPrimary = combined;
             parsedAll.RemoveAll(p => p.IsPrimary);
             parsedAll.InsertRange(0, combined.Select(p => (p.FilePath, p.Doc, true)));
@@ -428,19 +440,38 @@ public static class DatPatchValidator
         foreach (var (filePath, doc) in parsedPrimary)
         {
             string root = Path.GetDirectoryName(Path.GetFullPath(filePath))!;
+            string? payloadDir = null;
             for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
             {
-                if (File.Exists(Path.Combine(dir.FullName, "mod.json")))
+                string modJson = Path.Combine(dir.FullName, "mod.json");
+                if (File.Exists(modJson))
                 {
                     root = dir.FullName;
+                    try
+                    {
+                        payloadDir = DualModManifest.LoadFromFile(modJson).NativeClient?.PayloadDir;
+                    }
+                    catch
+                    {
+                        // Manifest parse errors are reported by manifest validation.
+                    }
                     break;
                 }
                 if (!dir.Name.Equals("client", StringComparison.OrdinalIgnoreCase)) continue;
                 root = dir.FullName;
                 break;
             }
-            bool HasAsset(string path) => File.Exists(Path.Combine(root, path)) ||
-                File.Exists(Path.Combine(root, "client", path)) || File.Exists(Path.Combine(root, path.ToLowerInvariant()));
+            var assetRoots = new List<string> { root, Path.Combine(root, "files"), Path.Combine(root, "client") };
+            if (!string.IsNullOrWhiteSpace(payloadDir))
+            {
+                string normPayload = DualModPackageValidator.NormalizeVirtualPath(payloadDir);
+                if (DualModPackageValidator.IsSafeRelativeVirtualPath(normPayload))
+                {
+                    assetRoots.Insert(0, Path.Combine(root, normPayload.Replace('/', Path.DirectorySeparatorChar)));
+                }
+            }
+            bool HasAsset(string path) => assetRoots.Any(baseDir =>
+                File.Exists(Path.Combine(baseDir, path)) || File.Exists(Path.Combine(baseDir, path.ToLowerInvariant())));
             foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);
@@ -455,7 +486,8 @@ public static class DatPatchValidator
     private static bool TryParsePatchFile(
         string filePath,
         List<ValidationDiagnostic> diagnostics,
-        out DatPatchDocument? doc)
+        out DatPatchDocument? doc,
+        bool expand = true)
     {
         doc = null;
         if (!File.Exists(filePath))
@@ -466,7 +498,8 @@ public static class DatPatchValidator
 
         try
         {
-            doc = SkillPatchExpander.Expand(DatPatchDocument.LoadFromFile(filePath));
+            DatPatchDocument parsed = DatPatchDocument.LoadFromFile(filePath);
+            doc = expand ? SkillPatchExpander.Expand(parsed) : parsed;
             return true;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)

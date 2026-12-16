@@ -360,4 +360,45 @@ public sealed class SkillCliTests
         }
         finally { Directory.Delete(root, true); }
     }
+
+    [Fact]
+    public void ValidateSkillsCombinesMultiFileVariantsAndHonorsCustomPayloadDir()
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            // Custom payloadDir asset must be found by CLI validator without false DAT035.
+            string modRoot = Directory.CreateDirectory(Path.Combine(dir, "custom-payload")).FullName;
+            Directory.CreateDirectory(Path.Combine(modRoot, "payload", "Art", "Mods", "demo"));
+            Directory.CreateDirectory(Path.Combine(modRoot, "payload", "patches"));
+            File.WriteAllBytes(Path.Combine(modRoot, "payload", "Art", "Mods", "demo", "icon.dds"), [1]);
+            File.WriteAllText(Path.Combine(modRoot, "mod.json"), """
+                {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.0.0",
+                 "nativeClient":{"payloadDir":"payload","datPatches":["patches/a.datpatch.json","patches/b.datpatch.json"]}}
+                """);
+            // Descending arrow variants split across two files (slot 3 then slot 2) must expand after combining.
+            File.WriteAllText(Path.Combine(modRoot, "payload", "patches", "a.datpatch.json"), """
+                {"modId":"demo","skillGems":[{"id":"G1","name":"G1","activeSkill":{"id":"g1","displayedName":"G1","actionType":"Fireball","icon_DDSFile":"Art/Mods/demo/icon.dds"}}],
+                 "customProjectiles":[{"id":"Metadata/Projectiles/Mods/demo/P3","artId":"burning_arrow","variant":3,"stockVariantName":"Third"}]}
+                """);
+            File.WriteAllText(Path.Combine(modRoot, "payload", "patches", "b.datpatch.json"), """
+                {"modId":"demo","customProjectiles":[{"id":"Metadata/Projectiles/Mods/demo/P2","artId":"burning_arrow","variant":2,"stockVariantName":"Second"}]}
+                """);
+
+            using var err = new StringWriter();
+            Assert.Equal(0, NativeModsCliApp.Run(["validate-skills", modRoot], TextWriter.Null, err));
+            Assert.Equal(string.Empty, err.ToString());
+
+            var combined = DatPatchValidator.ValidateFiles(
+                [Path.Combine(modRoot, "payload", "patches", "a.datpatch.json"),
+                 Path.Combine(modRoot, "payload", "patches", "b.datpatch.json")],
+                combineModFiles: true);
+            Assert.True(combined.IsValid, string.Join("; ", combined.Diagnostics.Select(d => d.Message)));
+            var modifies = combined.ParsedDocuments[0].Tables["SkillArtVariations"].Modify;
+            Assert.Equal(2, modifies.Count);
+            Assert.Equal("Second", modifies[0].Fields["Variants"].GetProperty("appendItems")[0].GetString());
+            Assert.Equal("Third", modifies[1].Fields["Variants"].GetProperty("appendItems")[0].GetString());
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

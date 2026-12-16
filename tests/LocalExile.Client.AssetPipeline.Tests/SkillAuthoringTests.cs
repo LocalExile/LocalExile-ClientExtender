@@ -389,7 +389,82 @@ public sealed class SkillAuthoringTests
         // Brand-new skill defaults to skill_stat_descriptions.txt.
         string newBlock = Encoding.Unicode.GetString(result.GeneratedOverlays["Metadata/StatDescriptions/b_new_bolt_stat_descriptions.txt"]);
         Assert.Contains("include \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"", newBlock);
+        // Copy-child override always inherits the stock parent chain regardless of mod sort order.
+        string dupBlock = Encoding.Unicode.GetString(result.GeneratedOverlays["Metadata/StatDescriptions/b_dup_skill_stat_descriptions.txt"]);
+        Assert.Contains("include \"Metadata/StatDescriptions/debuff_skill_stat_descriptions.txt\"", dupBlock);
+        Assert.DoesNotContain("a_burning_arrow_stat_descriptions.txt", dupBlock);
+        var reversed = DatPatchMerger.Merge(stock, [a with { ModId = "z" }, b with { ModId = "a" }]);
+        string dupReversedBlock = Encoding.Unicode.GetString(reversed.GeneratedOverlays["Metadata/StatDescriptions/a_dup_skill_stat_descriptions.txt"]);
+        Assert.Contains("include \"Metadata/StatDescriptions/debuff_skill_stat_descriptions.txt\"", dupReversedBlock);
+        Assert.DoesNotContain("z_burning_arrow_stat_descriptions.txt", dupReversedBlock);
+        string reversedFilter = Encoding.Unicode.GetString(reversed.GeneratedOverlays[path]);
+        Assert.Contains("dup_skill \"Metadata/StatDescriptions/a_dup_skill_stat_descriptions.txt\"\r\n{\r\n\t$damage\r\n\tbonus\r\n}", reversedFilter);
         Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(stock, [a, a with { ModId = "other" }]));
+    }
+
+    [Fact]
+    public void ExpanderPreservesRawModifyOrderExplicitIdLookupsAndExtensionlessPortalOt()
+    {
+        // 1. Raw SkillArtVariations modify stays before generated customProjectiles variant edits.
+        var mixed = DatPatchDocument.Parse("""
+            {
+              "modId": "mixed-art",
+              "tables": {
+                "SkillArtVariations": {
+                  "modify": [{ "id": "caustic_arrow", "arrayOps": { "Variants": { "appendItems": ["RawSlot"] } } }]
+                }
+              },
+              "customProjectiles": [
+                { "id": "Metadata/Projectiles/Mods/mixed/P2", "artId": "caustic_arrow", "variant": 2, "stockVariantName": "GenSlot" }
+              ]
+            }
+            """);
+        var expanded = SkillPatchExpander.Expand(mixed);
+        Assert.Equal(2, expanded.Tables["SkillArtVariations"].Modify.Count);
+        Assert.Null(expanded.Tables["SkillArtVariations"].Modify[0].ProjectileVariantIndex);
+        Assert.Equal(2, expanded.Tables["SkillArtVariations"].Modify[1].ProjectileVariantIndex);
+
+        var artTable = new Dat64TablePatcher(Dat64Table.Parse(Blank("SkillArtVariations")));
+        var artRow = artTable.CreateBlankRow(Registry.GetRequiredTable("SkillArtVariations"));
+        artTable.SetStringFresh(artRow, Offset("SkillArtVariations", "Id"), "caustic_arrow");
+        artTable.SetStringArray(artRow, Offset("SkillArtVariations", "Variants"), ["Default"]);
+        artTable.UpdateRow(0, artRow);
+        var merged = DatPatchMerger.Merge(new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["SkillArtVariations"] = artTable.BuildAndVerify().Serialize(),
+            ["Projectiles"] = Blank("Projectiles"),
+            ["ProjectilesArtVariations"] = Blank("ProjectilesArtVariations"),
+        }), [mixed]);
+        var variants = Dat64Table.Parse(merged.MergedTables["SkillArtVariations"]).ReadStringArray(0, Offset("SkillArtVariations", "Variants"));
+        Assert.Equal(["Default", "RawSlot", "GenSlot"], variants);
+
+        // 2. Explicit "Id=123" stays a $lookup instead of becoming row index 123.
+        var explicitId = new DatPatchDocument
+        {
+            ModId = "id-lookup",
+            ActiveSkills = [new ActiveSkillSpec("s1", "S1", "Id=123")],
+        };
+        var expId = SkillPatchExpander.Expand(explicitId);
+        Assert.Equal("$lookup:ActionTypes:Id=123", expId.Tables["ActiveSkills"].Append[0].Fields["ActionType"].GetString());
+
+        // 3. Extensionless MicrotransactionPortalVariations.OTFile (stock format) validates cleanly.
+        var portal = DatPatchDocument.Parse("""
+            {"modId":"portal","tables":{"MicrotransactionPortalVariations":{"append":[{"key":"p1","fields":{"MtxTypeGameSpecific":0,"OTFile":"metadata/miscellaneousobjects/ancestralmapdeviceapparition"}}]}}}
+            """);
+        Assert.Empty(SkillPatchValidator.Validate(portal, Registry));
+
+        // 4. BOM-only stock emits no leading blank line, and malformed duplicate headers do not delete later blocks.
+        var bomOnly = StatDescriptionsMerger.Merge([0xFF, 0xFE], [DatPatchDocument.Parse("""
+            {"modId":"clean","statFilterOverrides":[{"skillId":"ice_shot","filters":["$cold"]}]}
+            """)]);
+        Assert.StartsWith("\uFEFFice_shot ", Encoding.Unicode.GetString(bomOnly[StatDescriptionsMerger.FilterPath]));
+        byte[] malformedStock = Encoding.Unicode.GetBytes(
+            "\uFEFFdup \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"\r\n{\r\n\t$a\r\n}\r\ndup \"malformed_no_brace\"\r\nkeep \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"\r\n{\r\n\t$keep\r\n}\r\n");
+        var guarded = StatDescriptionsMerger.Merge(malformedStock, [DatPatchDocument.Parse("""
+            {"modId":"safe","statFilterOverrides":[{"skillId":"dup","filters":["$b"]}]}
+            """)]);
+        Assert.Contains("keep \"Metadata/StatDescriptions/skill_stat_descriptions.txt\"\r\n{\r\n\t$keep\r\n}",
+            Encoding.Unicode.GetString(guarded[StatDescriptionsMerger.FilterPath]));
     }
 }
 
