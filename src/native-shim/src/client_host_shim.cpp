@@ -1,5 +1,6 @@
 #include "nativemods_abi.h"
 
+#include "action_services.hpp"
 #include "address_table.hpp"
 #include "coreclr_bootstrap.hpp"
 #include "exception_wall.hpp"
@@ -517,12 +518,16 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     uint64_t      image_base,
     uint32_t      image_size,
     const char*   exe_sha256_or_null) {
+    if (actions::in_detour()) {
+        return NM_ERR_INVALID_ARG;
+    }
     if (build_id == NM_BUILD_UNKNOWN) {
         return NM_ERR_UNSUPPORTED_BUILD;
     }
     if (image_base == 0) {
         return NM_ERR_INVALID_ARG;
     }
+    actions::TeardownGuard teardown;
 
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
@@ -615,6 +620,8 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
 }
 
 NM_API nm_status_t NM_CALL nm_shutdown(void) {
+    if (actions::in_detour()) return NM_ERR_INVALID_ARG;
+    actions::TeardownGuard teardown;
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
     s.initialized = false;

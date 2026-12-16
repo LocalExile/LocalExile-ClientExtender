@@ -7993,7 +7993,14 @@ int test_action_detours() {
     variant = 99;
     CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first && variant == 0);
     burning_calls_art = false;
-    // Standalone art lookup also respects out-of-range row policy when action.selected exposes table bounds.
+    // Standalone art lookup respects out-of-range row policy, null owner, and invalid table bounds.
+    variant = 99;
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 0);
+    action.selected.owner = 0;
+    variant = 99;
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 0);
+    action.selected.owner = reinterpret_cast<Word>(owner);
+    table[1] = first + 100; // Invalid Projectiles stride -> must fail closed to stock variant 0.
     variant = 99;
     CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 0);
     row.owner = 0;
@@ -8001,11 +8008,23 @@ int test_action_detours() {
     table[1] = first + sizeof(rows);
     row.value = first;
     row.owner = reinterpret_cast<Word>(owner);
+    // Even when the table has enough rows, null action+0x360 owner must fail closed to stock variant 0.
+    action.selected.owner = 0;
+    variant = 99;
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 0);
+    action.selected.owner = reinterpret_cast<Word>(owner);
     // Reentrant nested detour_art must restore outer current_variant via RAII VariantGuard.
     nest_art_once = true;
     CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && nested_outer_variant == 2);
     CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 2);
     p.mode = NM_PROJ_POLICY_OVERRIDE_ART_VARIATION;
+    p.art_variation_index = 2;
+    action.selected.owner = 0; // OverrideArtVariation remains independent of action+0x360 bounds.
+    CHECK(nm_action_set_projectile_policy("test_arrow", &p, &token) == NM_OK);
+    variant = 99;
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 2);
+    CHECK(nm_action_clear_override(token) == NM_OK);
+    action.selected.owner = reinterpret_cast<Word>(owner);
     p.art_variation_index = 9;
     CHECK(nm_action_set_projectile_policy("test_arrow", &p, &token) == NM_OK);
     CHECK(hook("resolve_art_variation", fake_art)(a, &row, 1, 1, 0)->value && variant == 1);
@@ -8089,15 +8108,57 @@ int test_action_detours() {
     CHECK(invoke_timing(hook("animation_rate", fake_timing), a) == 2.0f);
     CHECK(hook("animation_rate", fake_timing)(a) == 1.0f);
 
-    // Verify quiesce() + reset() drain an in-flight detour callback AND original call before returning.
+    // Verify reentrant nm_shutdown / nm_initialize_for_build from an action callback fail closed without teardown.
     reset();
-    static std::atomic<bool> in_orig{false}, release_orig{false}, orig_done{false};
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, NM_NOMINAL_IMAGE_BASE, 0, nullptr) == NM_OK);
+    static nm_status_t reentrant_shutdown_rc = NM_OK;
+    static nm_status_t reentrant_init_rc = NM_OK;
+    static nm_status_t host_info_rc = NM_ERR_NOT_INITIALIZED;
+    reentrant_shutdown_rc = NM_OK;
+    reentrant_init_rc = NM_OK;
+    host_info_rc = NM_ERR_NOT_INITIALIZED;
+    bind_sites(&map, 0, [&](const char* name, void* detour, void** original) {
+        sites[name] = detour;
+        if (std::strcmp(name, "skills.action_factory_lookup") == 0) *original = reinterpret_cast<void*>(fake_lookup);
+        else *original = reinterpret_cast<void*>(fake_timing);
+        return true;
+    });
+    uint64_t reent_sub = 0;
+    CHECK(nm_action_subscribe_adapter(
+              "BurningArrow",
+              [](uint16_t, uint32_t, void*) {
+                  reentrant_shutdown_rc = nm_shutdown();
+                  reentrant_init_rc = nm_initialize_for_build(NM_BUILD_SYNTHETIC, NM_NOMINAL_IMAGE_BASE, 0, nullptr);
+              },
+              nullptr, &reent_sub) == NM_OK);
+    CHECK(hook("factory_lookup", fake_lookup)(1045, &map, nullptr, 0) == &map);
+    CHECK(reentrant_shutdown_rc == NM_ERR_INVALID_ARG && reentrant_init_rc == NM_ERR_INVALID_ARG);
+    reentrant_shutdown_rc = NM_OK;
+    reentrant_init_rc = NM_OK;
+    CHECK(nm_test_dispatch_action_lifecycle("BurningArrow", 0) == NM_OK);
+    CHECK(reentrant_shutdown_rc == NM_ERR_INVALID_ARG && reentrant_init_rc == NM_ERR_INVALID_ARG);
+    CHECK(nm_action_unregister(reent_sub) == NM_OK);
+
+    // Verify concurrent nm_shutdown() drains an in-flight callback calling nm_get_host_info() AND the original call.
+    static std::atomic<bool> in_cb{false}, release_cb{false}, in_orig{false}, release_orig{false}, orig_done{false};
+    in_cb = false;
+    release_cb = false;
     in_orig = false;
     release_orig = false;
     orig_done = false;
+    auto wait_until = [](const std::atomic<bool>& flag) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!flag.load(std::memory_order_acquire)) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::yield();
+        }
+        return true;
+    };
     auto blocking_lookup = +[](uint16_t, void* ctx, void*, uint8_t) -> void* {
         in_orig.store(true, std::memory_order_release);
-        while (!release_orig.load(std::memory_order_acquire)) std::this_thread::yield();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!release_orig.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
         orig_done.store(true, std::memory_order_release);
         return ctx;
     };
@@ -8107,20 +8168,39 @@ int test_action_detours() {
         else *original = reinterpret_cast<void*>(fake_timing);
         return true;
     });
+    uint64_t shutdown_sub = 0;
+    CHECK(nm_action_subscribe_adapter(
+              "BurningArrow",
+              [](uint16_t, uint32_t, void*) {
+                  in_cb.store(true, std::memory_order_release);
+                  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                  while (!release_cb.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+                      std::this_thread::yield();
+                  nm_host_info_t info{};
+                  info.struct_size = sizeof(info);
+                  host_info_rc = nm_get_host_info(&info);
+              },
+              nullptr, &shutdown_sub) == NM_OK);
     std::thread worker([&] { (void)hook("factory_lookup", fake_lookup)(1045, &map, nullptr, 0); });
-    while (!in_orig.load(std::memory_order_acquire)) std::this_thread::yield();
-    std::atomic<bool> reset_finished{false};
+    const bool entered_cb = wait_until(in_cb);
+    std::atomic<bool> shutdown_finished{false};
+    nm_status_t shutdown_rc = NM_ERR_INVALID_ARG;
     std::thread teardown([&] {
-        quiesce();
-        reset();
-        reset_finished.store(true, std::memory_order_release);
+        shutdown_rc = nm_shutdown();
+        shutdown_finished.store(true, std::memory_order_release);
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    CHECK(!reset_finished.load(std::memory_order_acquire));
+    const bool still_waiting_during_cb = !shutdown_finished.load(std::memory_order_acquire);
+    release_cb.store(true, std::memory_order_release);
+    const bool entered_orig = wait_until(in_orig);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const bool still_waiting_during_orig = !shutdown_finished.load(std::memory_order_acquire);
     release_orig.store(true, std::memory_order_release);
     worker.join();
     teardown.join();
-    CHECK(orig_done.load(std::memory_order_acquire) && reset_finished.load(std::memory_order_acquire));
+    CHECK(entered_cb && still_waiting_during_cb && entered_orig && still_waiting_during_orig);
+    CHECK(host_info_rc == NM_OK && orig_done.load(std::memory_order_acquire));
+    CHECK(shutdown_finished.load(std::memory_order_acquire) && shutdown_rc == NM_OK);
 
     reset();
     bind_sites(nullptr, 0, [](const char* site, void*, void**) {
@@ -8240,23 +8320,29 @@ int test_action_services() {
               "BurningArrow",
               [](uint16_t, uint32_t, void*) {
                   cb_entered.store(true, std::memory_order_release);
-                  while (!cb_release.load(std::memory_order_acquire)) std::this_thread::yield();
+                  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                  while (!cb_release.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+                      std::this_thread::yield();
                   cb_exited.store(true, std::memory_order_release);
               },
               nullptr, &drain_handle) == NM_OK);
     std::thread cb_worker([&] { (void)nm_test_dispatch_action_lifecycle("BurningArrow", 0); });
-    while (!cb_entered.load(std::memory_order_acquire)) std::this_thread::yield();
+    const auto cb_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!cb_entered.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < cb_deadline)
+        std::this_thread::yield();
+    const bool cb_did_enter = cb_entered.load(std::memory_order_acquire);
     std::atomic<bool> unreg_done{false};
     std::thread unreg_worker([&] {
         (void)table->action_unregister(drain_handle);
         unreg_done.store(true, std::memory_order_release);
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    CHECK(!unreg_done.load(std::memory_order_acquire));
+    const bool waited_for_cb = !unreg_done.load(std::memory_order_acquire);
     cb_release.store(true, std::memory_order_release);
     cb_worker.join();
     unreg_worker.join();
-    CHECK(cb_exited.load(std::memory_order_acquire) && unreg_done.load(std::memory_order_acquire));
+    CHECK(cb_did_enter && waited_for_cb && cb_exited.load(std::memory_order_acquire) &&
+          unreg_done.load(std::memory_order_acquire));
     phases = 0;
     CHECK(nm_test_dispatch_action_lifecycle("Alias535", 0) == NM_OK && phases == 0);
     CHECK(table->action_query_hash("Alias535", &hash, &found) == NM_OK && !found);
