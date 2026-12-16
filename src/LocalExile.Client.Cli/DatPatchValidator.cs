@@ -443,6 +443,7 @@ public static class DatPatchValidator
         {
             string root = Path.GetDirectoryName(Path.GetFullPath(filePath))!;
             DualModManifest? manifest = null;
+            string? looseClient = null;
             for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
             {
                 string modJson = Path.Combine(dir.FullName, "mod.json");
@@ -459,11 +460,11 @@ public static class DatPatchValidator
                     }
                     break;
                 }
-                if (!dir.Name.Equals("client", StringComparison.OrdinalIgnoreCase) ||
-                    (dir.Parent is not null && File.Exists(Path.Combine(dir.Parent.FullName, "mod.json")))) continue;
-                root = dir.FullName;
-                break;
+                // A declared payload can itself end in client, e.g. assets/client.
+                if (dir.Name.Equals("client", StringComparison.OrdinalIgnoreCase))
+                    looseClient ??= dir.FullName;
             }
+            if (manifest is null && looseClient is not null) root = looseClient;
             string? payloadDir = manifest?.NativeClient?.PayloadDir;
             var assetRoots = new List<string> { root, Path.Combine(root, "files"), Path.Combine(root, "client") };
             if (!string.IsNullOrWhiteSpace(payloadDir))

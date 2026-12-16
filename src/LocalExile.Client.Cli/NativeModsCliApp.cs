@@ -464,7 +464,7 @@ public static class NativeModsCliApp
                     if (warned) continue;
                     warned = true;
                 }
-                if (diagnostic.Code == "VFX004" && !reported.Add(diagnostic)) continue;
+                if (diagnostic.Code is "VFX004" or "PAY001" && !reported.Add(diagnostic)) continue;
                 if (diagnostic.Code == "DAT035" && payloadFullDir is not null && diagnostic.FilePath is { } path)
                 {
                     string relative = Path.GetRelativePath(payloadFullDir, path).Replace('\\', '/');

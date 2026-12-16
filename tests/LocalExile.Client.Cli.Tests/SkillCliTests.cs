@@ -24,6 +24,7 @@ public sealed class SkillCliTests
     [Theory]
     [InlineData("client")]
     [InlineData("client-assets")]
+    [InlineData("assets/client")]
     public void RuntimeEffectsUseOnlyThePatchPayload(string payload)
     {
         string dir = Directory.CreateTempSubdirectory().FullName;
