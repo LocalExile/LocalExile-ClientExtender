@@ -1446,13 +1446,36 @@ public static class DualModPackageValidator
         int stmtFirstLine = 0;
         bool stmtHasNonIdentFirst = false;
         bool stmtAssigned = false;
+        string? prevLineSingleIdent = null;
+        int prevLineSingleIdentLine = 0;
 
-        void ResetStatement()
+        void ResetStatement(bool clearPrevLine = true)
         {
             stmtFirstIdent = null;
             stmtFirstLine = 0;
             stmtHasNonIdentFirst = false;
             stmtAssigned = false;
+            if (clearPrevLine)
+            {
+                prevLineSingleIdent = null;
+                prevLineSingleIdentLine = 0;
+            }
+        }
+
+        void OnNewLine()
+        {
+            if (braceDepth > 0 && !stmtAssigned && !stmtHasNonIdentFirst && stmtFirstIdent is not null)
+            {
+                prevLineSingleIdent = stmtFirstIdent;
+                prevLineSingleIdentLine = stmtFirstLine;
+            }
+            else if (stmtAssigned || stmtHasNonIdentFirst)
+            {
+                prevLineSingleIdent = null;
+                prevLineSingleIdentLine = 0;
+            }
+
+            ResetStatement(clearPrevLine: false);
         }
 
         while (i < len)
@@ -1462,14 +1485,14 @@ public static class DualModPackageValidator
             if (c == '\r')
             {
                 if (i + 1 < len && actText[i + 1] == '\n') i++;
-                if (stmtAssigned) ResetStatement();
+                OnNewLine();
                 line++;
                 i++;
                 continue;
             }
             if (c == '\n')
             {
-                if (stmtAssigned) ResetStatement();
+                OnNewLine();
                 line++;
                 i++;
                 continue;
@@ -1512,6 +1535,8 @@ public static class DualModPackageValidator
             // Quoted string literal
             if (c == '"')
             {
+                prevLineSingleIdent = null;
+                prevLineSingleIdentLine = 0;
                 if (braceDepth > 0 && !stmtAssigned) stmtHasNonIdentFirst = true;
                 i++;
                 while (i < len)
@@ -1569,18 +1594,27 @@ public static class DualModPackageValidator
                 bool isDoubleEquals = i + 1 < len && actText[i + 1] == '=';
                 if (isDoubleEquals)
                 {
+                    prevLineSingleIdent = null;
+                    prevLineSingleIdentLine = 0;
                     if (braceDepth > 0 && !stmtAssigned) stmtHasNonIdentFirst = true;
                     i += 2;
                     continue;
                 }
 
-                if (braceDepth > 0 && !stmtAssigned && !stmtHasNonIdentFirst && stmtFirstIdent is not null)
+                if (braceDepth > 0 && !stmtAssigned && !stmtHasNonIdentFirst)
                 {
-                    if (!ActNonActionKeywords.Contains(stmtFirstIdent))
+                    string? keyIdent = stmtFirstIdent ?? prevLineSingleIdent;
+                    int keyLine = stmtFirstIdent is not null ? stmtFirstLine : prevLineSingleIdentLine;
+                    if (keyIdent is not null)
                     {
-                        keys.Add((stmtFirstIdent, stmtFirstLine));
+                        if (!ActNonActionKeywords.Contains(keyIdent))
+                        {
+                            keys.Add((keyIdent, keyLine));
+                        }
+                        stmtAssigned = true;
+                        prevLineSingleIdent = null;
+                        prevLineSingleIdentLine = 0;
                     }
-                    stmtAssigned = true;
                 }
                 i++;
                 continue;
@@ -1592,6 +1626,8 @@ public static class DualModPackageValidator
                 int identLine = line;
                 i++;
                 while (i < len && (char.IsLetterOrDigit(actText[i]) || actText[i] == '_')) i++;
+                prevLineSingleIdent = null;
+                prevLineSingleIdentLine = 0;
                 if (braceDepth > 0 && !stmtAssigned)
                 {
                     if (stmtFirstIdent is null && !stmtHasNonIdentFirst)
@@ -1609,6 +1645,8 @@ public static class DualModPackageValidator
                 continue;
             }
 
+            prevLineSingleIdent = null;
+            prevLineSingleIdentLine = 0;
             if (braceDepth > 0 && !stmtAssigned)
             {
                 stmtHasNonIdentFirst = true;

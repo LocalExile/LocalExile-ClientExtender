@@ -150,6 +150,79 @@ public sealed class GatewaySessionTransitionTests
         GatewayBridgeBus.Clear(domainKey);
     }
 
+    [Fact]
+    public async Task PlayerLeaving_LateEventForReplacedConnectionId_DoesNotEvictReplacementPlayer()
+    {
+        var adapter = new StubGatewayAdapter();
+        string domainKey = $"late-leave-{Guid.NewGuid():N}";
+
+        using LocalExileGatewayHost host = LocalExileGatewayHost.Create(new StubModContext("test-mod"), b => b
+            .WithAdapter(adapter)
+            .WithBus(attach: true, domainKey: domainKey));
+
+        var oldPlayer = new StubPlayer("127.0.0.1:54001", 40, "ExileOld");
+        var replacementPlayer = new StubPlayer("127.0.0.1:54001", 40, "ExileNew");
+        string connId = adapter.GetConnectionId(oldPlayer);
+
+        await adapter.FirePlayerEnteredAsync(oldPlayer);
+        await SendHandshakeAsync(adapter, oldPlayer);
+
+        // Replacement player takes over the same ConnectionId before oldPlayer's leave completes.
+        await adapter.FirePlayerEnteredAsync(replacementPlayer);
+        await SendHandshakeAsync(adapter, replacementPlayer);
+
+        await adapter.FirePlayerLeavingAsync(oldPlayer, "left the area");
+
+        Assert.True(host.TryGetPlayer(connId, out object? tracked));
+        Assert.Same(replacementPlayer, tracked);
+        Assert.Single(host.Bridge.Sessions);
+        Assert.Equal(connId, host.Bridge.Sessions.Single().ConnectionId);
+
+        GatewayBridgeBus.Clear(domainKey);
+    }
+
+    [Fact]
+    public async Task PlayerEntered_PreservesActiveCoopPeer_AndLogsPruneFaultToModContextLogger()
+    {
+        var adapter = new StubGatewayAdapter();
+        string domainKey = $"coop-prune-log-{Guid.NewGuid():N}";
+        var modContext = new StubModContext("test-mod");
+
+        using LocalExileGatewayHost host = LocalExileGatewayHost.Create(modContext, b => b
+            .WithAdapter(adapter)
+            .WithBus(attach: true, domainKey: domainKey));
+
+        var activeCoopPeer = new StubPlayer("127.0.0.1:55001", 50, "CoopFriend");
+        var faultingStale = new StubPlayer("127.0.0.1:55002", 51, "StaleFault");
+        var closedStale = new StubPlayer("127.0.0.1:55003", 52, "StaleClosed");
+        string coopConn = adapter.GetConnectionId(activeCoopPeer);
+        string closedConn = adapter.GetConnectionId(closedStale);
+
+        await adapter.FirePlayerEnteredAsync(activeCoopPeer);
+        await SendHandshakeAsync(adapter, activeCoopPeer);
+        await adapter.FirePlayerEnteredAsync(faultingStale);
+        await SendHandshakeAsync(adapter, faultingStale);
+        await adapter.FirePlayerEnteredAsync(closedStale);
+        await SendHandshakeAsync(adapter, closedStale);
+
+        faultingStale.ThrowOnClosedCheck = true;
+        closedStale.Closed = true;
+
+        var enteringPlayer = new StubPlayer("127.0.0.1:55004", 53, "NewExile");
+        string enteringConn = adapter.GetConnectionId(enteringPlayer);
+        await adapter.FirePlayerEnteredAsync(enteringPlayer);
+        await SendHandshakeAsync(adapter, enteringPlayer);
+
+        Assert.True(host.TryGetPlayer(coopConn, out _));
+        Assert.Contains(host.Bridge.Sessions, s => s.ConnectionId == coopConn);
+        Assert.False(host.TryGetPlayer(closedConn, out _));
+        Assert.DoesNotContain(host.Bridge.Sessions, s => s.ConnectionId == closedConn);
+        Assert.True(host.TryGetPlayer(enteringConn, out _));
+        Assert.Contains(modContext.Logs, msg => msg.Contains("Failed to prune stale session", StringComparison.Ordinal));
+
+        GatewayBridgeBus.Clear(domainKey);
+    }
+
     private static Task SendHandshakeAsync(StubGatewayAdapter adapter, StubPlayer player)
     {
         ModEnvelope hsEnv = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, new ClientHandshake(
@@ -162,6 +235,8 @@ public sealed class GatewaySessionTransitionTests
     private sealed class StubModContext(string id)
     {
         public string Id { get; } = id;
+        public List<string> Logs { get; } = [];
+        public void Log(string message) => Logs.Add(message);
     }
 
     private sealed class StubPlayer(string remote, int id, string characterName)
@@ -181,7 +256,8 @@ public sealed class GatewaySessionTransitionTests
 
         public bool SupportsCoreClientChannel => true;
         public string? TryGetOwnerId(object modContext) => (modContext as StubModContext)?.Id;
-        public Action<string>? TryGetLogger(object modContext) => null;
+        public Action<string>? TryGetLogger(object modContext) =>
+            modContext is StubModContext ctx ? ctx.Log : null;
         public string GetConnectionId(object player) { var p = (StubPlayer)player; return $"{p.Remote}#{p.Id}"; }
         public string GetCharacterName(object player) => ((StubPlayer)player).CharacterName;
         public bool IsPlayerClosed(object player)

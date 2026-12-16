@@ -112,6 +112,41 @@ public sealed class MonsterModdingGapsTests
     }
 
     [Fact]
+    public void ExtractActActionKeys_HandlesSemicolonLessDirectivesAndMultilineStrings()
+    {
+        string act = """
+            animated_object "Metadata/Monsters/Mods/test-monster/Goblin.ao"
+            {
+                movement_speed 330
+
+                Idle = "idle_01";
+                Run =
+                "
+                    run_01 : speed=380,
+                    gallop_01 : min_speed=540
+                "
+                Emerge = "emerge_01"
+                    effect_detached "Metadata/Effects/foo.ao" "release"
+                Walk = "walk_01"
+                then "walk_02"
+                Death = "death_01"
+
+                stance stance2
+                {
+                    movement_speed 55
+                    BadStanceKey = "waddle_01";
+                }
+            }
+            action_set monster
+            """;
+
+        IReadOnlyList<(string Key, int LineNumber)> extracted = DualModPackageValidator.ExtractActActionKeys(act);
+        Assert.Equal(
+            [("Idle", 5), ("Run", 6), ("Emerge", 11), ("Walk", 13), ("Death", 15), ("BadStanceKey", 20)],
+            extracted);
+    }
+
+    [Fact]
     public void Validate_WithStockAnimationDat_RejectsInvalidActKeysWithAct001_AndAcceptsValidKeys()
     {
         string tempDir = CreateTempDir("act-validate");

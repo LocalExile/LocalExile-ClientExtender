@@ -570,6 +570,7 @@ public sealed class LocalExileGatewayHost : IDisposable
     private readonly Lock _gate = new();
     private readonly ILocalExileGatewayAdapter _adapter;
     private readonly LocalExileGatewayHostOptions _options;
+    private readonly Action<string>? _logger;
     private readonly bool _ownsBridge;
     private int _disposed;
 
@@ -601,7 +602,7 @@ public sealed class LocalExileGatewayHost : IDisposable
             ? resolvedOwner
             : throw new ArgumentException("OwnerId could not be resolved from modContext or options.", nameof(options));
 
-        Action<string>? logger = _options.Log ?? _adapter.TryGetLogger(modContext);
+        _logger = _options.Log ?? _adapter.TryGetLogger(modContext);
 
         Sink = new LocalExileGatewaySink(
             connId => _players.TryGetValue(connId, out object? p) ? p : null,
@@ -638,7 +639,7 @@ public sealed class LocalExileGatewayHost : IDisposable
                 },
                 domainKey: _options.BusDomainKey,
                 onDispatchError: _options.OnBusDispatchError ?? ((owner, ex) =>
-                    logger?.Invoke($"[gateway-bus] participant '{owner}' failed: {ex.Message}")));
+                    _logger?.Invoke($"[gateway-bus] participant '{owner}' failed: {ex.Message}")));
         }
 
         HookGatewayTransportAndLifecycle();
@@ -983,7 +984,7 @@ public sealed class LocalExileGatewayHost : IDisposable
             }
             catch (Exception ex)
             {
-                _options.Log?.Invoke($"[gateway-host] Failed to prune stale session '{entry.Key}': {ex.Message}");
+                _logger?.Invoke($"[gateway-host] Failed to prune stale session '{entry.Key}': {ex.Message}");
             }
         }
     }
