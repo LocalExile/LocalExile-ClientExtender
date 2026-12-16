@@ -345,9 +345,11 @@ public sealed record ContentModifiedRowEntry
     }
 
     /// <summary>Identifier of the mod that edited the stock row.</summary>
+    [JsonPropertyName("modId")]
     public string ModId { get; init; }
 
     /// <summary>Zero-based row index of the edited stock row.</summary>
+    [JsonPropertyName("rowIndex")]
     public int RowIndex
     {
         get;
@@ -355,9 +357,11 @@ public sealed record ContentModifiedRowEntry
     }
 
     /// <summary>Optional symbolic or primary key of the edited stock row.</summary>
+    [JsonPropertyName("key")]
     public string? Key { get; init; }
 
     /// <summary>Resolved DAT column names modified on this stock row.</summary>
+    [JsonPropertyName("columns")]
     public IReadOnlyList<string> Columns { get; init; }
 }
 
@@ -367,9 +371,11 @@ public sealed record ContentModifiedRowEntry
 public sealed record ContentTableMap
 {
     /// <summary>Virtual path of the merged DAT table.</summary>
+    [JsonPropertyName("relativePath")]
     public string? RelativePath { get; init; }
 
     /// <summary>Stock edits in deterministic application order.</summary>
+    [JsonPropertyName("modifiedRows")]
     public IReadOnlyList<ContentModifiedRowEntry>? ModifiedRows { get; init; }
 
     /// <summary>Number of rows in the stock 3.29 <c>.datc64</c> table prior to merging.</summary>
@@ -414,16 +420,20 @@ public sealed record ContentRowMap
     /// <summary>Current JSON schema version for <c>content-row-map.json</c>.</summary>
     public const int CurrentSchemaVersion = 1;
 
-    /// <summary>Client version targeted by the merger.</summary>
-    public string? ClientBuild { get; init; } = "3.29.3d";
+    /// <summary>Client version targeted by the merger, or <c>null</c> for legacy manifests.</summary>
+    [JsonPropertyName("clientBuild")]
+    public string? ClientBuild { get; init; }
 
-    /// <summary>SHA-256 of the embedded schema.</summary>
+    /// <summary>Deterministic SHA-256 fingerprint of the merged schema and table policies.</summary>
+    [JsonPropertyName("schemaFingerprint")]
     public string? SchemaFingerprint { get; init; }
 
     /// <summary>SHA-256 of gameplay content.</summary>
+    [JsonPropertyName("gameplayDigest")]
     public string? GameplayDigest { get; init; }
 
     /// <summary>SHA-256 of client presentation content.</summary>
+    [JsonPropertyName("cosmeticDigest")]
     public string? CosmeticDigest { get; init; }
 
     /// <summary>Canonical filename stored inside <c>Client/Mods/.merged-cache/</c>.</summary>

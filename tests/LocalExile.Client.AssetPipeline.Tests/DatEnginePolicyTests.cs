@@ -223,8 +223,19 @@ public sealed class DatEnginePolicyTests
         Assert.Empty(appendOnly.RowMap.Tables[name].ModifiedRows!);
         Assert.Contains("\"modifiedRows\": []", appendOnly.RowMapJson);
         var legacy = ServerContentRowMap.Parse("""{"schemaVersion":1,"digest":"legacy","mods":[],"tables":{},"generatedOverlays":[]}""");
+        Assert.Null(legacy.ClientBuild);
+        Assert.Null(legacy.SchemaFingerprint);
         Assert.Null(legacy.GameplayDigest);
         Assert.Null(legacy.CosmeticDigest);
+        Assert.Equal(Dat64SchemaRegistry.LoadDefault329().ComputeFingerprint(), Dat64SchemaRegistry.SchemaFingerprint);
+        // Default STJ serialization on SDK ContentRowMap preserves camelCase via [JsonPropertyName] on all fields.
+        string sdkDefaultJson = JsonSerializer.Serialize(map.RowMap);
+        Assert.Contains("\"clientBuild\":", sdkDefaultJson, StringComparison.Ordinal);
+        Assert.Contains("\"schemaFingerprint\":", sdkDefaultJson, StringComparison.Ordinal);
+        Assert.Contains("\"gameplayDigest\":", sdkDefaultJson, StringComparison.Ordinal);
+        Assert.Contains("\"cosmeticDigest\":", sdkDefaultJson, StringComparison.Ordinal);
+        Assert.Contains("\"relativePath\":", sdkDefaultJson, StringComparison.Ordinal);
+        Assert.Contains("\"modifiedRows\":", sdkDefaultJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -606,5 +617,19 @@ public sealed class DatEnginePolicyTests
         byte[] varSec = new byte[24];
         BinaryPrimitives.WriteUInt64LittleEndian(varSec, Dat64Table.Sentinel);
         Assert.Throws<InvalidDataException>(() => DatPatchMerger.VerifyNoPointerArrayAliasing(arrSchema, new Dat64Table(1, 16, fixedRows, varSec), 0));
+    }
+
+    [Fact]
+    public void DeadStatWithoutColumnOverridesOmitsEmptyModifiedRowEntry()
+    {
+        var statsSchema = Default.GetRequiredTable("Stats");
+        byte[] stockStats = Table(statsSchema.RowStride, 100);
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"dead-stat-test","allocateDeadStat":[{"key":"no_override_stat","preferredSlot":99}]}
+            """);
+        var merged = DatPatchMerger.Merge(Source("Stats", stockStats), [patch]);
+        Assert.Equal(99, merged.RowMap.Tables["Stats"].Entries["no_override_stat"].RowIndex);
+        Assert.Empty(merged.RowMap.Tables["Stats"].ModifiedRows!);
+        Assert.NotNull(merged.RowMap.GameplayDigest);
     }
 }

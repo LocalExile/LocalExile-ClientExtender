@@ -290,7 +290,7 @@ public sealed record GeneratedOverlayEntry
 public sealed record ContentRowMap
 {
     public const int CurrentSchemaVersion = 1;
-    public string? ClientBuild { get; init; } = "3.29.3d";
+    public string? ClientBuild { get; init; }
     public string? SchemaFingerprint { get; init; }
     public string? GameplayDigest { get; init; }
     public string? CosmeticDigest { get; init; }
@@ -642,10 +642,13 @@ public static partial class DatPatchMerger
             TableMergeState statsState = tableStates["Stats"];
             byte[] rowBytes = statsState.Patcher.CloneRow(rowIndex);
 
-            IReadOnlyList<string> editedColumns = ApplyDeadStatNonIdOverrides(statsState, rowBytes, mod.ModId, spec, reservedSymbols, lookupContext);
-            statsState.Patcher.UpdateRow(rowIndex, rowBytes);
-            statsState.ModifiedRows.Add(rowIndex);
-            statsState.Edits.Add(new(mod.ModId, rowIndex, spec.Key.Trim(), editedColumns));
+            string[] editedColumns = ApplyDeadStatNonIdOverrides(statsState, rowBytes, mod.ModId, spec, reservedSymbols, lookupContext);
+            if (editedColumns.Length > 0)
+            {
+                statsState.Patcher.UpdateRow(rowIndex, rowBytes);
+                statsState.ModifiedRows.Add(rowIndex);
+                statsState.Edits.Add(new(mod.ModId, rowIndex, spec.Key.Trim(), editedColumns));
+            }
 
             statsState.RowMapEntries[spec.Key.Trim()] = new ContentRowMapEntry
             {
@@ -1249,6 +1252,7 @@ public static partial class DatPatchMerger
         }
         var rowMap = new ContentRowMap
         {
+            ClientBuild = "3.29.3d",
             Digest = digest,
             SchemaFingerprint = registry.ComputeFingerprint(),
             GameplayDigest = hasGameplay ? Convert.ToHexStringLower(gameplay.GetHashAndReset()) : null,

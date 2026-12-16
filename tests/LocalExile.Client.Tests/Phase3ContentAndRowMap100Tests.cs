@@ -294,6 +294,26 @@ public sealed class Phase3ContentAndRowMap100Tests
         Assert.DoesNotContain("gameplayContentDigest", legacy.PayloadJson, StringComparison.OrdinalIgnoreCase);
         await bridge.HandleIncomingEnvelopeAsync("legacy", legacy);
         Assert.Single(errors);
+
+        // Runtime digest rotation via SetExpectedContentRowMapDigest clears stale gameplay expectation; cosmetic-only bound map allows stock clients.
+        var cosmeticOnly = new ContentRowMap { Digest = SampleDigestA, CosmeticDigest = SampleDigestB };
+        bridge.SetExpectedContentRowMap(cosmeticOnly);
+        Assert.Null(bridge.ExpectedGameplayContentDigest);
+        await bridge.HandleIncomingEnvelopeAsync("stock-on-cosmetic", MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel,
+            hello with { GameplayContentDigest = null, CosmeticContentDigest = null, ContentRowMapDigest = null }));
+        Assert.Single(errors);
+
+        bridge.SetExpectedContentRowMap(new ContentRowMap { Digest = SampleDigestA, GameplayDigest = SampleDigestB });
+        Assert.Equal(SampleDigestB, bridge.ExpectedGameplayContentDigest);
+        bridge.SetExpectedContentRowMapDigest(SampleDigestA);
+        Assert.Null(bridge.ExpectedGameplayContentDigest);
+        await bridge.HandleIncomingEnvelopeAsync("rotated-mismatch", MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel,
+            hello with { GameplayContentDigest = SampleDigestB, ContentRowMapDigest = SampleDigestB }));
+        Assert.Equal(2, errors.Count);
+        Assert.Equal(SampleDigestA, errors[^1].ExpectedDigest);
+
+        bridge.SetExpectedGameplayContentDigest($"  {SampleDigestB}  ");
+        Assert.Equal(SampleDigestB, bridge.ExpectedGameplayContentDigest);
     }
 
     [Fact]

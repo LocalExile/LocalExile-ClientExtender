@@ -27,6 +27,7 @@ public sealed class ClientBridgeHost : IDisposable
     private GatewayBridgeRegistration? _busRegistration;
     private string? _defaultChannel;
     private string? _expectedContentRowMapDigest;
+    private string? _expectedGameplayContentDigest;
     private ContentRowMap? _contentRowMap;
     private long _sequence;
     private uint _transferId;
@@ -39,7 +40,7 @@ public sealed class ClientBridgeHost : IDisposable
     public string? ExpectedContentRowMapDigest => Volatile.Read(ref _expectedContentRowMapDigest);
 
     /// <summary>Gameplay SHA-256 expected by the server, when configured.</summary>
-    public string? ExpectedGameplayContentDigest => _options.ExpectedGameplayContentDigest ?? ContentRowMap?.GameplayDigest;
+    public string? ExpectedGameplayContentDigest => Volatile.Read(ref _expectedGameplayContentDigest);
 
     /// <summary>Optional <see cref="ContentRowMap"/> bound to this bridge for server-side row/hash resolution.</summary>
     public ContentRowMap? ContentRowMap => Volatile.Read(ref _contentRowMap);
@@ -88,6 +89,9 @@ public sealed class ClientBridgeHost : IDisposable
             ? _options.ExpectedContentRowMapDigest.Trim()
             : (!string.IsNullOrWhiteSpace(_options.ContentRowMap?.Digest) ? _options.ContentRowMap.Digest.Trim() : null);
         _expectedContentRowMapDigest = configuredDigest;
+        _expectedGameplayContentDigest = !string.IsNullOrWhiteSpace(_options.ExpectedGameplayContentDigest)
+            ? _options.ExpectedGameplayContentDigest.Trim()
+            : (!string.IsNullOrWhiteSpace(_options.ContentRowMap?.GameplayDigest) ? _options.ContentRowMap.GameplayDigest.Trim() : null);
         if (_options.HostRulesetId > IRulesetRegistry.MaxRulesetId)
         {
             throw new ArgumentOutOfRangeException(nameof(options), $"HostRulesetId 0x{_options.HostRulesetId:X2} exceeds maximum 0x{IRulesetRegistry.MaxRulesetId:X2}.");
@@ -114,11 +118,19 @@ public sealed class ClientBridgeHost : IDisposable
     {
         Volatile.Write(ref _contentRowMap, rowMap);
         Volatile.Write(ref _expectedContentRowMapDigest, string.IsNullOrWhiteSpace(rowMap?.Digest) ? null : rowMap.Digest.Trim());
+        Volatile.Write(ref _expectedGameplayContentDigest, string.IsNullOrWhiteSpace(rowMap?.GameplayDigest) ? null : rowMap.GameplayDigest.Trim());
     }
 
     /// <summary>Sets or clears the expected SHA-256 <c>content-row-map.json</c> digest enforced during client handshakes.</summary>
-    public void SetExpectedContentRowMapDigest(string? digest) =>
+    public void SetExpectedContentRowMapDigest(string? digest)
+    {
         Volatile.Write(ref _expectedContentRowMapDigest, string.IsNullOrWhiteSpace(digest) ? null : digest.Trim());
+        Volatile.Write(ref _expectedGameplayContentDigest, null);
+    }
+
+    /// <summary>Sets or clears the expected gameplay content SHA-256 digest enforced during client handshakes.</summary>
+    public void SetExpectedGameplayContentDigest(string? digest) =>
+        Volatile.Write(ref _expectedGameplayContentDigest, string.IsNullOrWhiteSpace(digest) ? null : digest.Trim());
 
     /// <summary>
     /// Attaches this bridge to the process-wide cross-<c>AssemblyLoadContext</c> <see cref="GatewayBridgeBus"/> so
@@ -1545,10 +1557,20 @@ public sealed class ClientBridgeHost : IDisposable
 
     private void VerifyContentRowMapDigest(ClientSession session, ClientHandshake handshake)
     {
+        string? expectedGameplay = ExpectedGameplayContentDigest;
+        string? expectedFull = ExpectedContentRowMapDigest;
+        // Align with LocalExile: a cosmetic-only bound map (cosmeticDigest without gameplayDigest) imposes no gameplay parity requirement.
+        if (string.IsNullOrWhiteSpace(expectedGameplay) &&
+            ContentRowMap is { GameplayDigest: null, CosmeticDigest: not null } bound &&
+            string.Equals(expectedFull, bound.Digest?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
         // Prefer gameplay parity when negotiated. Legacy clients can still prove parity with the full map.
-        bool gameplay = !string.IsNullOrWhiteSpace(ExpectedGameplayContentDigest) &&
-            (!string.IsNullOrWhiteSpace(handshake.GameplayContentDigest) || ExpectedContentRowMapDigest is null);
-        string? expected = gameplay ? ExpectedGameplayContentDigest : ExpectedContentRowMapDigest;
+        bool gameplay = !string.IsNullOrWhiteSpace(expectedGameplay) &&
+            (!string.IsNullOrWhiteSpace(handshake.GameplayContentDigest) || string.IsNullOrWhiteSpace(expectedFull));
+        string? expected = gameplay ? expectedGameplay : expectedFull;
         if (string.IsNullOrWhiteSpace(expected))
         {
             return;
