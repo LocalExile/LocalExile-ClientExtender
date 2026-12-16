@@ -79,6 +79,14 @@ bool atlas_spawn_widget(Slot& slot, Spawn spawn, Hide hide) {
     return false;
 }
 
+template <typename Write, typename Show>
+bool atlas_set_beacon_line(void* line, const std::wstring& text, Write write, Show show) {
+    if (!line) return text.empty();
+    const bool ok = text.empty() || write(line, text);
+    show(line, ok && !text.empty());
+    return ok;
+}
+
 constexpr uint32_t atlas_counter_style_flags(uint32_t flags) noexcept {
     // Registration belongs to the individual element, not its visual style.
     return flags & ~(1u << 19);

@@ -44,7 +44,7 @@ private:
 
 // Initialization and shutdown advance the epoch under the host's init mutex.
 struct HookStartup {
-    uint64_t epoch = 0;
+    std::atomic<uint64_t> epoch{0};
 
     std::unique_lock<std::mutex> enter(std::mutex& mutex, uint64_t expected) const {
         std::unique_lock lock(mutex);
@@ -108,6 +108,9 @@ public:
 // Test-only fault injection and counters for the prologue rewrite (HookEngine::patch_prologue, Windows).
 // Production never sets the fail_* counters; each positive value makes that many next operations fail.
 namespace hook_test {
+#if defined(NATIVEMODS_SHIM_STATIC)
+inline void (*before_widget_mutation)() = nullptr;
+#endif
 inline std::atomic<int>      fail_protect{0};        // VirtualProtect(RWX) on the target
 inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread

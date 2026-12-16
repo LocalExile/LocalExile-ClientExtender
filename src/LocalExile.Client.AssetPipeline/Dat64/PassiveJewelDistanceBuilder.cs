@@ -444,7 +444,7 @@ public static class PassiveJewelDistanceBuilder
                 // but still need their own world position as the centre of their distance list.
                 if (!allNodePositions.TryGetValue(socketId, out centre))
                 {
-                    return [];
+                    throw new InvalidDataException($"Socket {socketId} has no world position or override.");
                 }
 
                 if (!double.IsFinite(centre.X) || !double.IsFinite(centre.Y))

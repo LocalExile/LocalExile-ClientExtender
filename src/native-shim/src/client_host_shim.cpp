@@ -537,9 +537,11 @@ static nm_status_t initialize_for_build(
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
-    ++s.startup.epoch;
     s.initialized = false;
+    ++s.startup.epoch;
     if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
+    nativemods::atlas_widget_clear_all();
     if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     s.phase6.reset(&s.hooks);
@@ -642,8 +644,8 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     actions::TeardownGuard teardown;
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
-    ++s.startup.epoch;
     s.initialized = false;
+    ++s.startup.epoch;
     if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
@@ -2568,27 +2570,43 @@ NM_API void NM_CALL nm_dispatch_packet_observed(
     state().phase6.dispatch_packet_observed(direction, opcode, ruleset_id, payload, payload_len);
 }
 
+static std::unique_lock<std::mutex> enter_widget_mutation() {
+    auto& s = state();
+    const auto epoch = s.startup.epoch.load();
+    if (!s.initialized) return {};
+#if defined(NATIVEMODS_SHIM_STATIC)
+    if (hook_test::before_widget_mutation) hook_test::before_widget_mutation();
+#endif
+    auto lock = s.startup.enter(s.init_mutex, epoch);
+    if (!lock || !s.initialized) return {};
+    return lock;
+}
+
 NM_API nm_status_t NM_CALL nm_atlas_widget_register(
     const nm_atlas_widget_desc_t* desc,
     uint32_t*                     out_widget_id) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
     return atlas_widget_register(desc, out_widget_id);
 }
 
 NM_API nm_status_t NM_CALL nm_atlas_widget_update(
     uint32_t                      widget_id,
     const nm_atlas_widget_desc_t* desc) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
     return atlas_widget_update(widget_id, desc);
 }
 
 NM_API nm_status_t NM_CALL nm_atlas_widget_unregister(uint32_t widget_id) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
     return atlas_widget_unregister(widget_id);
 }
 
 NM_API nm_status_t NM_CALL nm_atlas_widget_clear_all(void) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
     atlas_widget_clear_all();
     return NM_OK;
 }
@@ -2596,7 +2614,8 @@ NM_API nm_status_t NM_CALL nm_atlas_widget_clear_all(void) {
 NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
     nm_atlas_widget_click_fn callback,
     void*                    user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
     atlas_widget_set_click_callback(callback, user_data);
     return NM_OK;
 }

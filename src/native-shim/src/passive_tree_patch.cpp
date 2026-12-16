@@ -514,7 +514,7 @@ HookOriginal<MainInvSendPickUpFn>           g_orig_main_inv_send_pickup;
 std::atomic<GetAbsolutePositionFn>     g_get_absolute_position{nullptr};
 std::atomic<NodeMapFindFn>             g_node_map_find{nullptr};
 std::atomic<uint32_t>                  g_active_calls{0};
-thread_local const void*               t_active_passive_tree = nullptr;
+thread_local const void*           t_active_passive_tree = nullptr;
 thread_local bool                      t_in_ascendancy_jewel_pass = false;
 thread_local const void*               t_last_client_data = nullptr;
 thread_local const void*               t_last_main_tree_state = nullptr;
@@ -531,15 +531,18 @@ struct AscendancyJewelPassScope {
     AscendancyJewelPassScope& operator=(const AscendancyJewelPassScope&) = delete;
 };
 
+struct ActiveCallGuard {
+    ActiveCallGuard() noexcept { ++g_active_calls; }
+    ~ActiveCallGuard() noexcept { --g_active_calls; }
+};
+
 struct ActiveTreeScope {
     const void* prev;
     explicit ActiveTreeScope(const void* tree) noexcept : prev(t_active_passive_tree) {
-        g_active_calls.fetch_add(1u, std::memory_order_acq_rel);
         t_active_passive_tree = tree;
     }
     ~ActiveTreeScope() noexcept {
         t_active_passive_tree = prev;
-        g_active_calls.fetch_sub(1u, std::memory_order_release);
     }
     ActiveTreeScope(const ActiveTreeScope&) = delete;
     ActiveTreeScope& operator=(const ActiveTreeScope&) = delete;
@@ -552,6 +555,7 @@ void detour_find_connected_nodes(
     void* out_nodes,
     void* start_node,
     void* predicate) {
+    ActiveCallGuard active;
     ActiveTreeScope scope(tree_this);
     FindConnectedNodesFn orig = g_orig_find_connected_nodes.load();
     if (orig) {
@@ -560,6 +564,7 @@ void detour_find_connected_nodes(
 }
 
 void detour_atlas_mastery_click(void* tree_ui, void* node_ui, void* event_arg) {
+    ActiveCallGuard active;
     if (!atlas_mastery_node_has_subtree(node_ui)) {
         return;
     }
@@ -570,6 +575,7 @@ void detour_atlas_mastery_click(void* tree_ui, void* node_ui, void* event_arg) {
 }
 
 void detour_draw_jewel_radius(void* ctx, void* node_ui) {
+    ActiveCallGuard active;
     DrawJewelRadiusFn orig = g_orig_draw_jewel_radius.load();
     if (!orig) {
         return;
@@ -609,6 +615,7 @@ struct RenderCtxGuard {
 };
 
 void detour_draw_jewel_radii(void* render_ctx, void* tree_ui, uint32_t pass_idx) {
+    ActiveCallGuard active;
     DrawJewelRadiiFn orig = g_orig_draw_jewel_radii.load();
     if (!orig) {
         return;
@@ -624,6 +631,7 @@ void detour_draw_jewel_radii(void* render_ctx, void* tree_ui, uint32_t pass_idx)
 }
 
 void detour_render_ascendancy_panels(void* tree_ui, void* render_ctx) {
+    ActiveCallGuard active;
     RenderAscendancyPanelsFn orig = g_orig_render_ascendancy_panels.load();
     if (orig) {
         orig(tree_ui, render_ctx);
@@ -718,6 +726,7 @@ void position_mastery_popup(void* popup, void* node_ui) {
 }
 
 void detour_open_mastery_popup(void* popup, void* tree, void* node_ui, void* effects, void* arg4) {
+    ActiveCallGuard active;
     OpenMasteryPopupFn orig = g_orig_open_mastery_popup.load();
     if (!orig) {
         return;
@@ -735,6 +744,7 @@ extern "C" uint64_t lece_resolve_cluster_slot_node_index(const void* slot_row) {
 }
 
 void* detour_get_main_passive_tree_state(void* player) {
+    ActiveCallGuard active;
     GetMainPassiveTreeStateFn orig = g_orig_get_main_passive_tree_state.load();
     void* result = orig ? orig(player) : nullptr;
     if (player && result) {
@@ -751,6 +761,7 @@ void* detour_get_main_passive_tree_state(void* player) {
 }
 
 uint8_t detour_passive_tree_state_is_allocated(void* tree_state, const void* node_ref) {
+    ActiveCallGuard active;
     atlas_cluster_observe_main_psg(tree_state);
     PassiveTreeStateIsAllocatedFn orig = g_orig_passive_tree_state_is_allocated.load();
     if (!orig) {
@@ -772,6 +783,7 @@ uint8_t detour_passive_tree_state_is_allocated(void* tree_state, const void* nod
 }
 
 void detour_brequel_update_node(void* canvas, void* tree_state, void* node_ui) {
+    ActiveCallGuard active;
     void* client_data = nullptr;
     if (should_init_brequel_jewel_slot_client_data(canvas, node_ui, client_data)) {
         NodeSetClientDataFn set_cd = g_node_set_client_data.load(std::memory_order_acquire);
@@ -786,6 +798,7 @@ void detour_brequel_update_node(void* canvas, void* tree_state, void* node_ui) {
 }
 
 void detour_main_inv_send_pickup(void* inv_ui, uint32_t item_id, uint16_t flags) {
+    ActiveCallGuard active;
     MainInvSendPickUpFn orig = g_orig_main_inv_send_pickup.load();
     GetInGameUiFn       get_ui     = g_get_ingame_ui.load(std::memory_order_acquire);
     MainInvLookupItemFn lookup_ui  = g_main_inv_lookup_item.load(std::memory_order_acquire);
@@ -1532,6 +1545,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
         }
     }
 
+    const HookEngine::InlineBody entry{{}, {}, &g_active_calls};
     if (!st.atlas_mastery_installed) {
         AtlasMasteryClickLocation atlas_loc{};
         if (!find_atlas_mastery_click_location(text_ptr, text_size, atlas_loc)) {
@@ -1544,7 +1558,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 "488bc448895818488950104889480855",
                 reinterpret_cast<void*>(&detour_atlas_mastery_click),
                 g_orig_atlas_mastery_click.slot(),
-                &atlas_hook);
+                &atlas_hook, &entry);
             if (hook_st != NM_OK || atlas_hook == NM_HOOK_INVALID) {
                 g_orig_atlas_mastery_click.reset();
                 logger_logf("WARN", "[PASSIVE_TREE] Failed to hook AtlasPassiveTreeMasteryClick (status=%d)",
@@ -1576,7 +1590,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 "488bc4448940185553565741544155",
                 reinterpret_cast<void*>(&detour_draw_jewel_radii),
                 g_orig_draw_jewel_radii.slot(),
-                &radii_hook);
+                &radii_hook, &entry);
             if (radii_st != NM_OK || radii_hook == NM_HOOK_INVALID) {
                 if (st.draw_jewel_radii_hook_handle == NM_HOOK_INVALID) g_orig_draw_jewel_radii.reset();
                 logger_logf("WARN", "[PASSIVE_TREE] Failed to hook DrawJewelRadii (status=%d)",
@@ -1588,7 +1602,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                     "4c8bdc564881ec8000000049895310",
                     reinterpret_cast<void*>(&detour_draw_jewel_radius),
                     g_orig_draw_jewel_radius.slot(),
-                    &radius_hook);
+                    &radius_hook, &entry);
                 if (radius_st != NM_OK || radius_hook == NM_HOOK_INVALID) {
                     if (hooks.remove(radii_hook) != NM_OK) {
                         st.draw_jewel_radii_hook_handle = radii_hook;
@@ -1605,7 +1619,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                         "488bc4488958104889701855574154",
                         reinterpret_cast<void*>(&detour_render_ascendancy_panels),
                         g_orig_render_ascendancy_panels.slot(),
-                        &panels_hook);
+                        &panels_hook, &entry);
                     if (panels_st != NM_OK || panels_hook == NM_HOOK_INVALID) {
                         if (hooks.remove(radius_hook) != NM_OK) {
                             st.draw_jewel_radius_hook_handle = radius_hook;
@@ -1653,7 +1667,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 "488bc4488958084889701848897820",
                 reinterpret_cast<void*>(&detour_open_mastery_popup),
                 g_orig_open_mastery_popup.slot(),
-                &popup_hook);
+                &popup_hook, &entry);
             if (popup_st != NM_OK || popup_hook == NM_HOOK_INVALID) {
                 g_orig_open_mastery_popup.reset();
                 g_get_absolute_position.store(nullptr, std::memory_order_release);
@@ -1690,7 +1704,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 "488b8120030000",
                 reinterpret_cast<void*>(&detour_get_main_passive_tree_state),
                 g_orig_get_main_passive_tree_state.slot(),
-                &get_main_hook);
+                &get_main_hook, &entry);
             if (get_main_st != NM_OK || get_main_hook == NM_HOOK_INVALID) {
                 if (st.get_main_tree_state_hook_handle == NM_HOOK_INVALID) g_orig_get_main_passive_tree_state.reset();
                 g_base_passive_tree_state_is_allocated.store(nullptr, std::memory_order_release);
@@ -1703,7 +1717,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                     "48895c24085556574154415541564157",
                     reinterpret_cast<void*>(&detour_passive_tree_state_is_allocated),
                     g_orig_passive_tree_state_is_allocated.slot(),
-                    &is_alloc_hook);
+                    &is_alloc_hook, &entry);
                 if (is_alloc_st != NM_OK || is_alloc_hook == NM_HOOK_INVALID) {
                     if (hooks.remove(get_main_hook) != NM_OK) {
                         st.get_main_tree_state_hook_handle = get_main_hook;
@@ -1747,7 +1761,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 "48895c2410488974241855574156488b",
                 reinterpret_cast<void*>(&detour_brequel_update_node),
                 g_orig_brequel_update_node.slot(),
-                &brequel_hook);
+                &brequel_hook, &entry);
             if (brequel_st != NM_OK || brequel_hook == NM_HOOK_INVALID) {
                 g_orig_brequel_update_node.reset();
                 g_node_set_client_data.store(nullptr, std::memory_order_release);
@@ -1794,7 +1808,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 "48895c2408488974241048897c241855",
                 reinterpret_cast<void*>(&detour_main_inv_send_pickup),
                 g_orig_main_inv_send_pickup.slot(),
-                &pick_hook);
+                &pick_hook, &entry);
             if (pick_st != NM_OK || pick_hook == NM_HOOK_INVALID) {
                 g_orig_main_inv_send_pickup.reset();
                 g_main_inv_lookup_item.store(nullptr, std::memory_order_release);

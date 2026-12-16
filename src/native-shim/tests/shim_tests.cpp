@@ -3933,11 +3933,22 @@ namespace {
 std::atomic<bool> entry_parked{false}, release_entry{false};
 std::atomic<uint32_t> entry_active{0}, original_calls{0};
 
-int NM_CALL parked_entry_detour(int x) {
+int park_phase = 0;
+void park_entry(int phase) {
+    if (park_phase != phase) return;
     entry_parked.store(true);
     while (!release_entry.load()) {}
+}
+
+int NM_CALL parked_entry_detour(int x) {
+    if (park_phase == 0) {
+        entry_parked.store(true);
+        while (!release_entry.load()) {}
+    }
     ++entry_active;
+    park_entry(1);
     const auto orig = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_unanchored_slot).load());
+    park_entry(2);
     const int result = orig ? orig(x) : -1;
     if (orig) ++original_calls;
     --entry_active;
@@ -4009,8 +4020,10 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
     CHECK(ok);
     CHECK(g_spin_bad.load() == 0);
 
-    // A caller has passed the entry jump but has not incremented the batch counter.
-    {
+    // Park at entry, before the stock load (mastery click), and after the load (draw).
+    for (park_phase = 0; park_phase < 3; ++park_phase) {
+        entry_parked = release_entry = false;
+        original_calls = 0;
         const HookEngine::InlineBody entry{{}, {}, &entry_active};
         nm_hook_handle_t handle = NM_HOOK_INVALID;
         CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&parked_entry_detour),
@@ -4018,7 +4031,7 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
         int result = 0;
         std::thread caller([&] { result = reinterpret_cast<TailCheckFn>(f.code_page)(10); });
         while (!entry_parked.load()) std::this_thread::yield();
-        const bool retained = entry_active.load() == 0 && f.engine.remove(handle) == NM_ERR_ALLOC_FAILED;
+        const bool retained = entry_active.load() == (park_phase == 0 ? 0u : 1u) && f.engine.remove(handle) == NM_ERR_ALLOC_FAILED;
         release_entry.store(true);
         caller.join();
         CHECK(retained && result == 17 && original_calls.load() == 1);
@@ -10849,7 +10862,7 @@ int test_atlas_central_widgets_registry_and_abi() {
     for (int stop = 0; stop < 3; ++stop) {
         HookStartup startup;
         std::mutex mutex;
-        const auto epoch = startup.epoch;
+        const auto epoch = startup.epoch.load();
         HookBatch<1> batches[3];
         int handles = 0;
         auto remove = [&](auto) { --handles; return true; };
@@ -10968,6 +10981,20 @@ int test_atlas_central_widgets_registry_and_abi() {
         slot.widget_id = 1;
         CHECK(atlas_spawn_widget(slot, spawn, hide));
         CHECK(slot.initialized && visible && counter == 1 && tooltip == 2 && children == 2);
+    }
+    {
+        uint64_t synced = 0;
+        int child = 0, writes = 0;
+        bool visible = true;
+        auto reconcile = [&](const auto&) {
+            return atlas_set_beacon_line(&child, L"New title", [&](void* line, const auto&) {
+                return line == &child && ++writes > 1;
+            }, [&](void*, bool show) { visible = show; });
+        };
+        atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(!visible && !synced && writes == 1);
+        atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(visible && synced == atlas_widget_registry_generation() && writes == 2);
     }
     CHECK(atlas_counter_style_flags(0x80042u) == 0x42u);
     CHECK(atlas_beacon_sprite_offset(false) == 0x330u);
@@ -11110,6 +11137,23 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) == NM_OK);
     CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
     CHECK(!atlas_widget_dispatch_click(beacon_id));
+#if defined(NATIVEMODS_SHIM_STATIC)
+    // Force a complete host replacement between admission and publication.
+    hook_test::before_widget_mutation = [] {
+        if (nm_shutdown() != NM_OK ||
+            nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) != NM_OK)
+            std::abort();
+    };
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_ERR_NOT_INITIALIZED);
+    CHECK(atlas_widget_registry_count() == 0u);
+    CHECK(nm_atlas_widget_update(beacon_id, &beacon) == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_widget_unregister(beacon_id) == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_widget_clear_all() == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_widget_set_click_callback(+on_click, &click_state) == NM_ERR_NOT_INITIALIZED);
+    hook_test::before_widget_mutation = nullptr;
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(beacon_id));
+#endif
     CHECK(nm_shutdown() == NM_OK);
 
     ++g_tests_passed;

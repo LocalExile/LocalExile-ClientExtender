@@ -277,6 +277,7 @@ public sealed class LoadedClientMod
     internal IClientMod? Instance { get; set; }
     internal bool ResourcesDisposed { get; set; }
     internal volatile bool IsUnloading;
+    internal List<int> WidgetCallbackThreads { get; } = [];
     internal ScopedActions Actions { get; set; } = null!;
     internal List<IDisposable> TrackedDisposables { get; } = [];
     internal List<Action<float>> FrameCallbacks { get; } = [];
@@ -1306,6 +1307,13 @@ public sealed class ClientModLoader : IDisposable
             loaded.IsUnloading = true;
         }
 
+        // A callback can request its own unload. Only wait for other threads.
+        lock (loaded.WidgetCallbackThreads)
+        {
+            while (loaded.WidgetCallbackThreads.Exists(id => id != Environment.CurrentManagedThreadId))
+                Monitor.Wait(loaded.WidgetCallbackThreads);
+        }
+
         // Native unregister waits on dispatch_gate. Never wait with the loader lock held.
         loaded.Actions?.Dispose();
         try
@@ -1744,9 +1752,31 @@ public sealed class ClientModLoader : IDisposable
         }
     }
 
-    internal void RecordExternalFault(string modId, Exception ex)
+    internal void ExecuteWidgetCallback(LoadedClientMod owner, Action callback)
     {
-        LoadedClientMod? mod = GetMod(modId);
+        var threads = owner.WidgetCallbackThreads;
+        lock (threads)
+        {
+            if (GetMod(owner.Manifest.Id) != owner || owner.IsUnloading || owner.IsDisabled) return;
+            threads.Add(Environment.CurrentManagedThreadId);
+        }
+
+        try { callback(); }
+        catch (Exception ex) { RecordFault(owner.Manifest.Id, owner, ex); }
+        finally
+        {
+            lock (threads)
+            {
+                threads.Remove(Environment.CurrentManagedThreadId);
+                Monitor.PulseAll(threads);
+            }
+        }
+    }
+
+    internal void RecordExternalFault(string modId, Exception ex) => RecordFault(modId, GetMod(modId), ex);
+
+    private void RecordFault(string modId, LoadedClientMod? mod, Exception ex)
+    {
         bool disabledNow = false;
         if (mod is not null)
         {
@@ -2640,7 +2670,7 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedAtlasWidgetService(
+    internal sealed class TrackedAtlasWidgetService(
         IAtlasWidgetService inner,
         ClientModLoader loader,
         LoadedClientMod mod,
@@ -2662,7 +2692,7 @@ internal sealed class ScopedGameServices : IGameServices
 
         private IAtlasWidgetHandle Track(IAtlasWidgetHandle handle)
         {
-            if (!handle.IsRegistered) return handle;
+            if (handle.WidgetId == 0) return handle;
             var tracked = new FaultIsolatedAtlasWidgetHandle(handle, loader, mod);
             track(tracked);
             return tracked;
@@ -2676,7 +2706,7 @@ internal sealed class ScopedGameServices : IGameServices
             }
 
             Action onClick = options.OnClick;
-            return options with { OnClick = () => loader.ExecuteFaultIsolated(mod.Manifest.Id, onClick) };
+            return options with { OnClick = () => loader.ExecuteWidgetCallback(mod, onClick) };
         }
 
         private sealed class FaultIsolatedAtlasWidgetHandle(
@@ -2694,7 +2724,7 @@ internal sealed class ScopedGameServices : IGameServices
                 if (options.OnClick is not null)
                 {
                     Action onClick = options.OnClick;
-                    options = options with { OnClick = () => loader.ExecuteFaultIsolated(mod.Manifest.Id, onClick) };
+                    options = options with { OnClick = () => loader.ExecuteWidgetCallback(mod, onClick) };
                 }
 
                 innerHandle.UpdateBeacon(options);

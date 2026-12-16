@@ -31,7 +31,85 @@ public sealed class AtlasWidgetServiceTests
     private sealed class WidgetMod : IClientMod
     {
         public IAtlasWidgetService Widgets { get; private set; } = null!;
+        public Action? OnUnload { get; set; }
         public void Load(IClientContext context) => Widgets = context.Game.AtlasWidgets;
+        public void Unload() => OnUnload?.Invoke();
+    }
+
+    private sealed class DroppingService(IAtlasWidgetService inner, SimulatedNativeBridge bridge) : IAtlasWidgetService
+    {
+        public bool IsAvailable => inner.IsAvailable;
+        public Action? CopiedClick { get; private set; }
+        public IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)
+        {
+            CopiedClick = options.OnClick;
+            var handle = inner.RegisterBeacon(options);
+            bridge.EnableSimulatedAtlasWidgets = false;
+            return handle;
+        }
+        public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options) => inner.RegisterCounter(options);
+    }
+
+    [Fact]
+    public async Task ReadinessLossStillTracksBeaconAndRevokesCopiedClickOnUnload()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        host.Start();
+        var mod = new WidgetMod();
+        var manifest = new ClientModManifest("widgets", "Widgets", "1.0.0");
+        var owner = host.Loader.LoadInProcessMod(manifest, mod);
+        var service = new DroppingService(host.AtlasWidgets, bridge);
+        var scoped = new ScopedGameServices.TrackedAtlasWidgetService(service, host.Loader, owner,
+            handle => ClientModLoader.TrackModDisposable(owner, handle));
+        int calls = 0;
+        var beacon = scoped.RegisterBeacon(new AtlasBeaconOptions("A", "B", OnClick: () => calls++));
+        Assert.False(beacon.IsRegistered);
+        Assert.Contains(beacon, owner.TrackedDisposables);
+        bridge.EnableSimulatedAtlasWidgets = true;
+        beacon.UpdateBeacon(new AtlasBeaconOptions("C", "D", OnClick: () => calls++));
+        mod.OnUnload = () => bridge.SimulateAtlasWidgetClick(beacon.WidgetId);
+        await host.Loader.UnloadModAsync("widgets");
+        Assert.Empty(bridge.GetSimulatedAtlasWidgets());
+        host.Loader.LoadInProcessMod(manifest, new WidgetMod());
+        service.CopiedClick!();
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task UnloadDrainsAdmittedBeaconBeforeCleanupAndFaultStaysWithOwner()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        host.Start();
+        var manifest = new ClientModManifest("widgets", "Widgets", "1.0.0");
+        var mod = new WidgetMod();
+        var owner = host.Loader.LoadInProcessMod(manifest, mod);
+        using var entered = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        using var unloaded = new ManualResetEventSlim();
+        mod.OnUnload = unloaded.Set;
+        var beacon = mod.Widgets.RegisterBeacon(new AtlasBeaconOptions("A", "B", OnClick: () =>
+        {
+            entered.Set();
+            resume.Wait(TimeSpan.FromSeconds(10));
+            throw new InvalidOperationException("old click");
+        }));
+        var click = Task.Run(() => bridge.SimulateAtlasWidgetClick(beacon.WidgetId));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        var unload = Task.Run(() => host.Loader.UnloadModAsync("widgets"));
+        LoadedClientMod replacement;
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => owner.IsUnloading, TimeSpan.FromSeconds(5)));
+            replacement = host.Loader.LoadInProcessMod(manifest, new WidgetMod());
+            Assert.False(unloaded.IsSet);
+        }
+        finally { resume.Set(); }
+        await Task.WhenAll(click, unload);
+        Assert.True(unloaded.IsSet);
+        Assert.Equal(1, owner.FaultCount);
+        Assert.Equal(0, replacement.FaultCount);
     }
 
     [Fact]

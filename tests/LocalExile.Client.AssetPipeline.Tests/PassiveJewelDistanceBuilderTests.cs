@@ -276,6 +276,21 @@ public sealed class PassiveJewelDistanceBuilderTests
         Assert.Equal((ushort)100, rebuilt.Lists[1].Entries[0].PassiveSkillGraphId);
         Assert.Equal(20f, rebuilt.Lists[1].Entries[0].Distance);
 
+        allPos.Remove(200);
+        foreach (var exclusions in new[] { new HashSet<uint>(), excluded })
+        {
+            var error = Assert.Throws<InvalidDataException>(() => PassiveJewelDistanceBuilder.Rebuild(
+                stockPjd, allPos, [200u], exclusions, null, mergedPs, psSchema, stockSlots, mergedSlots, slotSchema));
+            Assert.Contains("200", error.Message);
+        }
+        var overrides = new Dictionary<uint, (double, double)> { [200] = (20, 0) };
+        Assert.Equal(rebuiltBytes, PassiveJewelDistanceBuilder.Rebuild(
+            stockPjd, allPos, [200u], excluded, overrides, mergedPs, psSchema, stockSlots, mergedSlots, slotSchema));
+        allPos[200] = (10000, 0);
+        var distant = PassiveJewelDistanceBuilder.Rebuild(
+            stockPjd, allPos, [200u], excluded, null, mergedPs, psSchema, stockSlots, mergedSlots, slotSchema);
+        Assert.Empty(PassiveJewelDistanceBuilder.Parse(distant).Lists[1].Entries);
+
         // Non-finite coordinates on an excluded socket in allNodePositions must still be rejected.
         var badPos = new Dictionary<uint, (double, double)> { [100] = (0, 0), [200] = (double.NaN, 0) };
         Assert.Throws<InvalidDataException>(() => PassiveJewelDistanceBuilder.Rebuild(

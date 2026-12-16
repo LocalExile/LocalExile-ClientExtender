@@ -692,9 +692,9 @@ std::wstring build_beacon_tooltip_title(const AtlasWidgetRecord& rec) {
     return title;
 }
 
-void apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) {
+bool apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) {
     if (!tracker || !is_readable(tracker, kTrackerAppearProgressOffset + sizeof(float))) {
-        return;
+        return false;
     }
     auto* b = reinterpret_cast<uint8_t*>(tracker);
     b[kTrackerUnlockedOffset] = 1u;
@@ -721,14 +721,12 @@ void apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) 
     g_rt.fn_opacity_scale(tracker);
 
     auto set_line = [&](size_t offset, const std::wstring& text) {
-        if (void* line = *reinterpret_cast<void* const*>(b + offset)) {
-            set_text_element_text(line, text);
-            g_rt.fn_set_visible(line, !text.empty());
-        }
+        return atlas_set_beacon_line(*reinterpret_cast<void* const*>(b + offset), text,
+                                     set_text_element_text, g_rt.fn_set_visible);
     };
-    set_line(kTrackerTooltipTextOffset, build_beacon_tooltip_title(rec));
-    set_line(0x2c8u, build_beacon_tooltip_body(rec));
-    set_line(0x2d0u, L""); // Stock disabled-reason text must never describe the template boss.
+    const bool title_ok = set_line(kTrackerTooltipTextOffset, build_beacon_tooltip_title(rec));
+    const bool body_ok = set_line(0x2c8u, build_beacon_tooltip_body(rec));
+    set_line(0x2d0u, L""); // Hide the template boss's disabled reason.
 
     void* notches = *reinterpret_cast<void* const*>(b + kTrackerNotchesOffset);
     if (notches && is_readable(notches, kNotchesCountOffset + sizeof(int32_t))) {
@@ -743,6 +741,7 @@ void apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) 
             *reinterpret_cast<float*>(n + kNotchesFillRatioOffset)   = compute_progress_ratio(rec.progress, clamped_max);
         }
     }
+    return title_ok && body_ok;
 }
 
 void hide_instance_unlocked(LiveWidgetInstance& inst) noexcept {
@@ -822,7 +821,7 @@ bool spawn_beacon_instance_unlocked(
     }
     reinterpret_cast<uint8_t*>(beacon)[kTrackerDirtyOffset] = 1u;
 
-    apply_beacon_visuals_unlocked(beacon, rec);
+    if (!apply_beacon_visuals_unlocked(beacon, rec)) return false;
 
     out_inst.widget_id       = rec.widget_id;
     out_inst.kind            = NM_ATLAS_WIDGET_BEACON;
@@ -1046,7 +1045,10 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
                     inst.pos_initialized = true;
                 }
                 if (inst.kind == NM_ATLAS_WIDGET_BEACON) {
-                    apply_beacon_visuals_unlocked(inst.elem, rec);
+                    if (!apply_beacon_visuals_unlocked(inst.elem, rec)) {
+                        all_materialized = false;
+                        continue;
+                    }
                     inst.last_progress = rec.progress;
                     inst.last_max      = rec.max_progress;
                     inst.last_active   = rec.is_active;
@@ -1151,7 +1153,7 @@ struct BeaconApplyCtx {
 int64_t NM_CALL apply_beacon_guarded_cb(void* ctx) {
     try {
         auto* c = reinterpret_cast<BeaconApplyCtx*>(ctx);
-        apply_beacon_visuals_unlocked(c->tracker, c->rec);
+        if (apply_beacon_visuals_unlocked(c->tracker, c->rec)) return 1;
     } catch (...) {
     }
     return 0;
@@ -1188,7 +1190,8 @@ void detour_tracker_refresh(void* self) {
         if (find_widget_record_copy(wid, ctx.rec)) {
             int64_t dummy = 0;
             nm_exception_info_t exc{};
-            (void)invoke_guarded(&apply_beacon_guarded_cb, &ctx, &dummy, &exc);
+            if (invoke_guarded(&apply_beacon_guarded_cb, &ctx, &dummy, &exc) != NM_OK || !dummy)
+                g_rt.synced_generation = 0;
         }
         return;
     }
@@ -1206,7 +1209,8 @@ void detour_tracker_update_progress(void* self) {
         if (find_widget_record_copy(wid, ctx.rec)) {
             int64_t dummy = 0;
             nm_exception_info_t exc{};
-            (void)invoke_guarded(&apply_beacon_guarded_cb, &ctx, &dummy, &exc);
+            if (invoke_guarded(&apply_beacon_guarded_cb, &ctx, &dummy, &exc) != NM_OK || !dummy)
+                g_rt.synced_generation = 0;
         }
         return;
     }
