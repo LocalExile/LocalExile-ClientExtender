@@ -45,7 +45,9 @@ public static class PoeAmdFile
 
     /// <summary>Parses an <c>.amd</c> file.</summary>
     /// <exception cref="InvalidDataException">The text is not an <c>.amd</c> file this reader understands.</exception>
-    public static AmdDocument Read(ReadOnlySpan<byte> amdBytes)
+    public static AmdDocument Read(ReadOnlySpan<byte> amdBytes) => Read(amdBytes, out _, out _);
+
+    internal static AmdDocument Read(ReadOnlySpan<byte> amdBytes, out List<int> starts, out int end)
     {
         if (amdBytes.Length >= 2 && amdBytes[0] == 0xFF && amdBytes[1] == 0xFE)
         {
@@ -77,7 +79,7 @@ public static class PoeAmdFile
             throw new InvalidDataException(".amd file has no clip count line after the version line.");
         }
 
-        var starts = new List<int>();
+        starts = [];
         for (int i = 2; i < lines.Length - 1; i++)
         {
             if (QuotedName.IsMatch(lines[i].Trim()) && Playbacks.Contains(lines[i + 1].Trim(), StringComparer.Ordinal))
@@ -92,7 +94,7 @@ public static class PoeAmdFile
         }
 
         int lastStart = starts.Count > 0 ? starts[^1] : 2;
-        int end = lines.Length;
+        end = lines.Length;
         for (int i = lastStart; i < lines.Length; i++)
         {
             if (lines[i].StartsWith("BoneGroups", StringComparison.Ordinal))

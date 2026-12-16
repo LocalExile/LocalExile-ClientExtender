@@ -1,4 +1,5 @@
 using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.AssetPipeline.Animation;
 using LocalExile.Client.AssetPipeline.Skills;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -306,14 +307,15 @@ public static class DualModPackageValidator
         }
 
         // Inspect payloadDir (default "client")
-        string payloadDirRel = string.IsNullOrWhiteSpace(nc.PayloadDir) ? "client" : nc.PayloadDir;
-        if (!IsSafeRelativeVirtualPath(payloadDirRel))
+        string payloadDirRel;
+        try { payloadDirRel = DualModManifest.ResolveNormalizedPayloadDir(nc); }
+        catch (InvalidDataException ex)
         {
-            diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001", $"Unsafe payloadDir '{payloadDirRel}'."));
+            diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001", ex.Message));
             return new ValidationReport(diagnostics);
         }
 
-        string payloadFullDir = Path.Combine(packageDir, Path.Combine(payloadDirRel.Replace('\\', '/').Split('/')));
+        string payloadFullDir = Path.Combine(packageDir, payloadDirRel);
         var actualPayloadFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(payloadFullDir))
         {
@@ -337,7 +339,7 @@ public static class DualModPackageValidator
                 }
             }
         }
-        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0)
+        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.AnimationPatches is { Count: > 0 })
         {
             diagnostics.Add(new(DiagnosticSeverity.Error, "PAY002",
                 $"Manifest declares overlays/replaces/datPatches/textPatches but payload directory '{payloadDirRel}/' does not exist."));
@@ -359,6 +361,20 @@ public static class DualModPackageValidator
             nc.TextPatches.Select(NormalizeVirtualPath),
             StringComparer.OrdinalIgnoreCase);
 
+        var animationFiles = new List<string>();
+        try
+        {
+            var inputs = LoadAnimations(payloadFullDir, manifest, animationFiles);
+            foreach (var conflict in DetectAnimationConflicts(inputs))
+                diagnostics.Add(new(DiagnosticSeverity.Error, "ANI002", conflict.Message));
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or JsonException or UnauthorizedAccessException)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "ANI001", ex.Message));
+        }
+        var declaredAnimations = animationFiles.Select(f => NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, f)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         // Enforce path namespace rule: every file in client/ MUST either be under a Mods/<namespace>/ segment,
         // be explicitly declared in nativeClient.replaces, or be a declared datPatches/textPatches file!
         foreach (string virtualPath in actualPayloadFiles.Keys.Order(StringComparer.OrdinalIgnoreCase))
@@ -368,7 +384,7 @@ public static class DualModPackageValidator
             bool isDeclaredDatPatch = declaredDatPatches.Contains(virtualPath);
             bool isDeclaredTextPatch = declaredTextPatches.Contains(virtualPath);
 
-            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch)
+            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch && !declaredAnimations.Contains(virtualPath))
             {
                 diagnostics.Add(new(
                     DiagnosticSeverity.Error,
@@ -1343,6 +1359,30 @@ public static class DualModPackageValidator
         }
     }
 
+    public static List<AnimationPatchInput> LoadAnimations(string payload, DualModManifest manifest, ICollection<string>? files = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        if (manifest.NativeClient is not { } nc) return [];
+        if (nc.AnimationPatches == null) throw new InvalidDataException("animationPatches must be an array.");
+        if (nc.AnimationPatches.Count == 0) return [];
+        _ = DualModManifest.ResolveNormalizedPayloadDir(nc);
+        if (!IsPhysicalPath(payload))
+            throw new InvalidDataException($"Unsafe animation payload '{payload}'.");
+        try
+        {
+            return nc.AnimationPatches.Select(path => AnimationPatchInput.Load(payload, path, manifest.Id, files)).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
+            or JsonException or NotSupportedException or OverflowException or InvalidOperationException)
+        {
+            throw new InvalidDataException($"Cannot load animations for mod '{manifest.Id}': {ex.Message}", ex);
+        }
+    }
+
+    public static List<CrossModConflict> DetectAnimationConflicts(IEnumerable<AnimationPatchInput> inputs) =>
+        AnimationPatchMerger.Conflicts(inputs).Select(c => new CrossModConflict("CNF015", "Animation", c.Resource,
+            c.First, c.Second, $"Duplicate animation '{c.Resource}' in '{c.First}' and '{c.Second}'.")).ToList();
+
     public static string NormalizeVirtualPath(string path) =>
         path.Replace('\\', '/').Trim().TrimStart('/');
 
@@ -1580,6 +1620,10 @@ public static class DualModPackageValidator
                     $"Invalid spritePatches coordinates ({sprite.X1}, {sprite.Y1}, {sprite.X2}, {sprite.Y2}) for sprite '{sprite.Name}'."));
             }
         }
+
+        foreach (string path in nc.AnimationPatches ?? [])
+            if (!IsSafeRelativeVirtualPath(path) || !path.EndsWith(".animpatch.json", StringComparison.OrdinalIgnoreCase))
+                diagnostics.Add(new(DiagnosticSeverity.Error, "ANI001", $"Unsafe or invalid animation patch path '{path}'."));
 
         foreach (string textPatchPath in nc.TextPatches)
         {

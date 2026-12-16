@@ -1,0 +1,229 @@
+using System.Numerics;
+using System.Text;
+using LocalExile.Client.AssetPipeline.Animation;
+using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Client.AssetPipeline.Mesh;
+using Xunit;
+
+namespace LocalExile.Client.AssetPipeline.Tests;
+
+public sealed class PlayerAnimationTests
+{
+    private static AstAnimationClip Wave(string name) => new(name, 30, (byte)'o',
+        [new(0, [new(0, Vector3.One), new(30, new Vector3(1, 2, 3))],
+            [new(0, Quaternion.Identity), new(30, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.7f))],
+            [new(0, Vector3.Zero), new(30, new(5, 1, 7))])]);
+
+    [Fact]
+    public void StockPlayerRoundTrips()
+    {
+        string root = Environment.GetEnvironmentVariable("LOCALEXILE_EXTRACTED_FILES") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Git/LocalExile/Tools/re/out/full/content/files");
+        if (!Directory.Exists(root))
+        {
+            if (Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR") is not { Length: > 0 } stockRoot) return;
+            root = stockRoot;
+        }
+        using var source = new DirectoryDat64Source(root);
+        Assert.Equal(7, CharacterRigCatalog.Players.Count);
+        foreach (var player in CharacterRigCatalog.Players)
+        {
+            byte[] Read(string path) => source.ReadStockAsset(path) ?? throw new FileNotFoundException(path);
+            Assert.Contains(player.Attribute + "NoWind", Encoding.Unicode.GetString(Read(player.AoPath)), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(player.AmdPath, Encoding.Unicode.GetString(Read(player.ControllerPath)), StringComparison.OrdinalIgnoreCase);
+            var stock = Read(player.AstPath);
+            var rig = new PoeAstV12Patcher(stock, source.OozWorker);
+            var scene = GlbParser.Parse(rig.ExportRig());
+            Assert.Equal(rig.Skeleton.Bones.Select(b => b.Name), scene.Nodes!.Select(n => n.Name));
+            Assert.Equal(rig.Skeleton.Bones.Select(b => b.ParentIndex), scene.Nodes!.Select(n => n.ParentIndex));
+            Assert.InRange(PoeGlbRoundTrip.RestPoseError(scene), 0, 0.001f);
+            var animated = GlbParser.Parse(PoeToGlbExporter.ExportRig(rig.Skeleton with { Animations = [Wave("test")] }));
+            var clip = PlayerClipCompiler.Compile(rig.Skeleton, animated, new("test", "test.glb", []));
+            var wave = Wave("test").Tracks[0];
+            Assert.Equal(wave.ScaleKeys, clip.Tracks[0].ScaleKeys);
+            Assert.Equal(wave.TranslationKeys, clip.Tracks[0].TranslationKeys);
+            Assert.Equal(wave.RotationKeys.Count, clip.Tracks[0].RotationKeys.Count);
+            for (int i = 0; i < wave.RotationKeys.Count; ++i)
+            {
+                var key = clip.Tracks[0].RotationKeys[i];
+                Assert.Equal(wave.RotationKeys[i].Frame, key.Frame);
+                Assert.Equal(1f, Math.Abs(Quaternion.Dot(wave.RotationKeys[i].Value, key.Value)), 5);
+            }
+
+            var result = rig.Append([clip]);
+            var after = new PoeAstV12Patcher(result, source.OozWorker);
+            var info = PoeAstV12Patcher.Verify(result, source.OozWorker);
+            Assert.Equal("test", info.AnimationNames[^1]);
+            var original = rig.Decompress();
+            var raw = after.Decompress();
+            Assert.True(raw.AsSpan(0, original.Length).SequenceEqual(original));
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            PoeAstWriter.WriteTracks(writer, clip, info.BoneCount, 12);
+            Assert.True(raw.AsSpan(original.Length).SequenceEqual(stream.ToArray()));
+            int untouched = 0;
+            int chunkCount = (original.Length + 0x3ffff) / 0x40000;
+            for (int i = 0; i < original.Length / 0x40000; ++i)
+                untouched += BitConverter.ToInt32(stock, rig.PayloadOffset - 4 * (chunkCount - i));
+            Assert.True(result.AsSpan(after.PayloadOffset, untouched).SequenceEqual(stock.AsSpan(rig.PayloadOffset, untouched)));
+            var amd = Read(player.AmdPath);
+            if (player.ClassName == "witch")
+            {
+                const string derived = "moving_shield_down";
+                Assert.Equal("moving_shield", rig.Skeleton.Animations.Single(a => a.Name == derived).SecondName);
+                var reference = GlbParser.Parse(rig.ExportRig(derived));
+                var animation = Assert.Single(reference.Animations!);
+                var height = animation.Channels.Single(c => c.TargetNodeIndex == 0 && c.Path == "translation");
+                Assert.All(Enumerable.Range(0, height.InputTimes.Count), i =>
+                    Assert.InRange(height.OutputValues[3 * i + 1], 84.33f, 84.35f));
+                var compiled = PlayerClipCompiler.Compile(rig.Skeleton, reference, new("copy", "derived.glb", []));
+                AssertReferenceKeys(animation, compiled);
+
+                var bow = new ClipContacts(1066, [399], Events: new() { ["arrow_appear"] = [766] });
+                var stockAmd = PoeAmdFile.Read(amd);
+                Assert.Equal("arrow_appear", stockAmd.Clips.Single(c => c.Name == "attack1_bow").Events[0].Name);
+                PoeAmdMerger.Verify(PoeAstWriter.Inspect(stock), stockAmd, new(new() { ["attack1_bow"] = bow }));
+                var contacts = new RigContacts(Actions: new() { ["Default"] = new() { ["WaveAct"] = [new("test")] } });
+                PoeActPatcher.Patch(Read(player.ActPath), contacts, player.AoPath, out var canonical);
+                var json = AnimationContactsExporter.Write(new(1, new() { [player.AoPath] = canonical }));
+                Assert.Equal("Unarmed", Assert.Single(AnimationContactsExporter.Read(json).Rigs[player.AoPath].Actions!).Key);
+            }
+            byte[] merged = PoeAmdMerger.Append(amd, [clip]);
+            PoeAmdMerger.Verify(info, PoeAmdFile.Read(merged));
+            Assert.Throws<InvalidDataException>(() => PoeAmdMerger.Append(merged, [clip]));
+            var timing = new RigContacts(Views: new() { ["short_test"] = new("test", 0, 500) },
+                Actions: new() { ["Shield"] = new() { ["TestAction"] = [new("short_test", BudgetSeconds: 0.4)] } },
+                MeleeWindows: new() { ["test"] = [[200, 300]] });
+            byte[] act = PoeActPatcher.Patch(Read(player.ActPath), timing, player.AoPath);
+            PoeActPatcher.Verify(act, player.AoPath, timing);
+            byte[] controller = PoeActPatcher.PatchController(Read(player.ControllerPath), timing, new Dictionary<string, int> { ["test"] = 1000 });
+            Assert.Contains("short_test", Encoding.Unicode.GetString(controller), StringComparison.Ordinal);
+        }
+    }
+
+    private static void AssertReferenceKeys(GlbAnimationClip source, AstAnimationClip compiled)
+    {
+        foreach (var channel in source.Channels)
+        {
+            var track = compiled.Tracks[channel.TargetNodeIndex];
+            var values = channel.OutputValues;
+            for (int i = 0; i < channel.InputTimes.Count; ++i)
+            {
+                float frame = channel.InputTimes[i] * compiled.Fps;
+                if (channel.Path == "rotation")
+                {
+                    int p = 4 * i;
+                    var expected = new Quaternion(-values[p + 2], values[p], -values[p + 1], values[p + 3]);
+                    var key = track.RotationKeys[i];
+                    Assert.Equal(frame, key.Frame, 4);
+                    Assert.Equal(1f, Math.Abs(Quaternion.Dot(expected, key.Value)), 5);
+                }
+                else
+                {
+                    int p = 3 * i;
+                    bool scale = channel.Path == "scale";
+                    var expected = scale ? new Vector3(values[p + 2], values[p], values[p + 1])
+                        : new Vector3(-values[p + 2], values[p], -values[p + 1]);
+                    var key = (scale ? track.ScaleKeys : track.TranslationKeys)[i];
+                    Assert.Equal(frame, key.Frame, 4);
+                    Assert.Equal(expected, key.Value);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void SingleKeyAtZeroCompilesAsOneFrame()
+    {
+        var pose = Wave("pose") with { Tracks = [new(0, [], [], [new(0, new Vector3(1, 2, 3))])] };
+        var skeleton = new AstSkeleton(12, [new("root", -1, Matrix4x4.Identity)], [pose]);
+        var scene = GlbParser.Parse(PoeToGlbExporter.ExportRig(skeleton));
+        var patch = new AnimationClipPatch("hold", "pose.glb", []);
+        var clip = PlayerClipCompiler.Compile(skeleton, scene, patch, out int length);
+        Assert.Equal(33, length);
+        Assert.Equal(1f, clip.Tracks[0].TranslationKeys[^1].Frame);
+        Assert.Equal(new Vector3(1, 2, 3), clip.Tracks[0].TranslationKeys[^1].Value);
+        Assert.Equal(33, Assert.Single(PoeAmdFile.Read(PoeAstWriter.BuildAmd([clip])).Clips).LengthMs);
+        Assert.Throws<InvalidDataException>(() => PlayerClipCompiler.Compile(skeleton, scene, patch with { LengthMs = 0 }));
+    }
+
+    [Fact]
+    public void EventComparisonPreservesMultiplicity()
+    {
+        var clip = Wave("bow") with { Events = [new("arrow_appear", 766, default), new("contact", 399, default),
+            new("arrow_appear", 766, default)] };
+        var amd = PoeAmdFile.Read(PoeAstWriter.BuildAmd([clip]));
+        var info = new AstValidationInfo(12, 1, 1, ["bow"]);
+        var timing = new ClipContacts(1000, [399], Events: new() { ["arrow_appear"] = [766, 766] });
+        var rig = new RigContacts(new() { ["bow"] = timing });
+        PoeAmdMerger.Verify(info, amd, rig);
+        timing.Events!["arrow_appear"] = [766];
+        Assert.Throws<InvalidDataException>(() => PoeAmdMerger.Verify(info, amd, rig));
+    }
+
+    [Fact]
+    public void ExpandedAliasesClaimTheSameResources()
+    {
+        static AnimationPatchInput Input(string id, string key, AnimationRigPatch patch) =>
+            new(new(1, id, new() { [key] = patch }), new Dictionary<string, GlbScene>());
+        var first = Input("all", "all-players", new([new("Wave", "wave.glb", [])],
+            Actions: new() { ["Default"] = new() { ["WaveAction"] = [new("Wave")] } }));
+        var second = Input("witch", "Metadata/Characters/Int/Int.ao", new(Views: new() { ["wave"] = new("idle") },
+            Actions: new() { ["Unarmed"] = new() { ["waveaction"] = [new("idle")] } }));
+        var conflicts = AnimationPatchMerger.Conflicts([first, second]);
+        Assert.Equal(2, conflicts.Count);
+        Assert.All(conflicts, c => Assert.Equal(("all", "witch"), (c.First, c.Second)));
+    }
+
+    [Fact]
+    public void ContactsContract()
+    {
+        var valid = new ClipContacts(850, [320], [[0, 10, 0]], new() { ["contact"] = [320], ["sound"] = [150] }, 412, 680);
+        static AnimationContactsOverlay Wrap(RigContacts rig) => new(1, new() { ["Metadata/Characters/Int/Int.ao"] = rig });
+        static void Reject(RigContacts rig) => Assert.Throws<InvalidDataException>(() => AnimationContactsExporter.Write(Wrap(rig)));
+        var overlay = Wrap(new(new() { ["Slash"] = valid }, new() { ["Fast"] = new("Slash", 0, 600) },
+            new() { ["Default"] = new() { ["Act"] = [new("Slash", BudgetSeconds: .85)] } }, new() { ["Slash"] = [[.25, .45]] }));
+        byte[] data = AnimationContactsExporter.Write(overlay);
+        Assert.Equal("""{"schemaVersion":1,"rigs":{"Metadata/Characters/Int/Int.ao":{"clips":{"Slash":{"lengthMs":850,"contactsMs":[320],"positions":[[0,10,0]],"events":{"contact":[320],"sound":[150]},"index":412,"cancelMs":680}},"views":{"Fast":{"source":"Slash","beginMs":0,"endMs":600}},"actions":{"Default":{"Act":[{"animation":"Slash","budgetSeconds":0.85}]}},"meleeWindows":{"Slash":[[0.25,0.45]]}}}}""",
+            Encoding.UTF8.GetString(data));
+        Assert.Equal(data, AnimationContactsExporter.Write(AnimationContactsExporter.Read(data)));
+        foreach (var bad in new ClipContacts[]
+        {
+            valid with { LengthMs = 0 }, valid with { ContactsMs = null! }, valid with { ContactsMs = [3, 1], Events = null },
+            valid with { ContactsMs = [-1] }, valid with { ContactsMs = [851] }, valid with { Positions = [[1, 2]] },
+            valid with { Positions = [[float.NaN, 0, 0]] }, valid with { CancelMs = -1 }, valid with { CancelMs = 851 },
+            valid with { Events = new() { ["contact"] = [] } }, valid with { Events = new() { ["lock_cancelling"] = [681] } },
+            valid with { Events = new() { ["sound"] = null! } }, valid with { Events = new() { ["sound"] = [900] } },
+            valid with { Events = new() { [" "] = [] } },
+        }) Reject(new(new() { ["Slash"] = bad }));
+        Reject(new(new() { [" "] = valid }));
+        foreach (var bad in new double[][] { [2, 1], [-1, 2], [1], [0, double.PositiveInfinity] })
+            Reject(new(MeleeWindows: new() { ["test"] = [bad] }));
+        foreach (var bad in new ClipView[] { new(" "), new("test", -1), new("test", 5, 5) })
+            Reject(new(Views: new() { ["test"] = bad }));
+        foreach (var bad in new ActionEntry[][] { [], [new()], [new("x", "y")], [new("x", BudgetSeconds: 0)], [null!] })
+            Reject(new(Actions: new() { ["Default"] = new() { ["action"] = bad } }));
+        foreach (string json in new[] { "null", "{}", "{", """{"schemaVersion":2,"rigs":{}}""", """{"schemaVersion":1,"rigs":{" ":{}}}""" })
+            Assert.Throws<InvalidDataException>(() => AnimationContactsExporter.Read(Encoding.UTF8.GetBytes(json)));
+    }
+
+    [Fact]
+    public void CompilerRejectsMissingRootUnknownChannelsAndNonFiniteKeys()
+    {
+        var skeleton = new AstSkeleton(12, [new("root", -1, Matrix4x4.Identity)], [Wave("source")]);
+        var scene = GlbParser.Parse(PoeToGlbExporter.ExportRig(skeleton));
+        var anim = scene.Animations![0];
+        var patch = new AnimationClipPatch("new", "wave.glb", [], LengthMs: 500);
+        void Reject(GlbScene input) => Assert.Throws<InvalidDataException>(() => PlayerClipCompiler.Compile(skeleton, input, patch));
+        Reject(scene with { Nodes = [scene.Nodes![0] with { Name = "bad" }] });
+        Reject(scene with { Nodes = [scene.Nodes![0] with { Name = "other" }, scene.Nodes[0]] });
+        foreach (float v in new[] { float.NaN, 0, float.PositiveInfinity })
+        {
+            var channel = anim.Channels.First(c => c.Path == "rotation") with { OutputValues = [0, 0, 0, v, 0, 0, 0, 1] };
+            Reject(scene with { Animations = [anim with { Channels = [channel] }] });
+        }
+        var clip = PlayerClipCompiler.Compile(skeleton, scene, patch);
+        Assert.Equal(15, clip.Tracks[0].TranslationKeys[^1].Frame);
+        Assert.Equal(new Vector3(5, 1, 7), clip.Tracks[0].TranslationKeys[^1].Value);
+    }
+}

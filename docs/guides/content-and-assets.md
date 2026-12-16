@@ -752,6 +752,105 @@ See [Waypoint Integration](../architecture/waypoint-integration.md) for the comp
 
 ---
 
+## 8. Animate a player rig in Blender
+
+This workflow targets the seven 3.29.3d player rigs. Use a stock client directory containing `Bundles2` or `Content.ggpk`, or the extracted directory containing `Art` and `Metadata`. Set `LOCALEXILE_STOCK_CLIENT_DIR` to reuse the stock decoder for standalone verification. The player files contain mixed Oodle codecs. Install Node.js and the dependencies of LocalExile's `Tools/ooz/ooz_worker.mjs` for chunks unsupported by OozSharp. The tools discover the worker beside `Client` and in the standard extraction tree. For a different layout, set `LOCALEXILE_OOZ_WORKER` to the absolute path of your trusted worker or pass `--ooz <worker.mjs>` to a rig command.
+
+| Class | Attribute alias | Model directory | Action file |
+| --- | --- | --- | --- |
+| Witch | Int | Witch | Int.act |
+| Marauder | Str | Warrior | Str.act |
+| Ranger | Dex | Hunter | Dex.act |
+| Duelist | StrDex | Swordsman | StrDex.act |
+| Shadow | DexInt | Trickster | DexInt.act |
+| Templar | StrInt | Templar | StrInt.act |
+| Scion | StrDexInt | Adventurer | StrDexInt.act |
+
+### Export, animate and verify
+
+Start in a separate working directory. The example uses the Witch. Add `--reference-clip attack1_unarmed` to include a stock reference animation. You can also supply a v12 AST file as the first argument.
+
+```bash
+export LOCALEXILE_STOCK_CLIENT_DIR=/path/to/LocalExile/Client
+nativemods export-character-rig witch --stock "$LOCALEXILE_STOCK_CLIENT_DIR" --out Witch.glb
+```
+
+1. Import `Witch.glb` with Blender's glTF importer. Select the **Blender** bone heuristic to keep the original local axes. Keep the armature at its original scale and preserve bone names, parents and rest pose.
+2. In Pose Mode, create an Action and key the bones. Keep the root bone in the export. Animate the bones directly and bake any constraints. Leave object transforms alone.
+3. Export a binary glTF with the armature, skins, animations, sampling and +Y up enabled. Export only the new Action to `Slash.glb`, or select it with `--glb-clip-name` when the GLB contains several Actions. LINEAR and STEP channels are supported. Bake cubic curves before export.
+4. Import into a scratch directory. This example retimes the animation to 850 ms, adds contact and cancellation markers, binds an action and saves a reusable patch template.
+
+```bash
+nativemods import-player-clip Slash.glb --rig witch --stock "$LOCALEXILE_STOCK_CLIENT_DIR" \
+  --clip-name MyCustomSlash --length-ms 850 --contacts 320 --cancel 680 \
+  --action Unarmed:MyCustomAction --mod-id custom-slash --out-dir preview
+nativemods verify-player-rig preview/rig.ast --amd preview/rig.amd --act preview/Int.act \
+  --contacts preview/animation-contacts.json --json
+```
+
+Use comma-separated milliseconds for multiple contacts. Omitting `--length-ms` uses the GLB duration. A file supplied to `--rig` can use the stock companions for its class. Supply `--amd` and `--act` for a custom rig with different companion paths. The verifier checks every Oodle chunk, track bounds, skeleton links and supplied sidecars. For a multi-rig contacts file, pass the corresponding ACT or specify `--ao Metadata/Characters/Int/Int.ao`.
+
+### Package the source files
+
+Copy only `preview/player.animpatch.json` and `preview/Slash.glb` into your mod's `client/animations/` directory. Add the following property to the existing `nativeClient` section in `mod.json`.
+
+```json
+"animationPatches": ["animations/player.animpatch.json"]
+```
+
+The patch's `modId` must match the manifest. GLB paths are relative to the patch file. Absolute paths, parent traversal and linked inputs are rejected. Use a class name, its attribute alias, the exact AO path, or `all-players` for shared bindings and animations targeting bones common to every class. For class-specific motion, use separate GLBs.
+
+```json
+{
+  "schemaVersion": 1,
+  "modId": "custom-slash",
+  "rigs": {
+    "witch": {
+      "clips": [{
+        "name": "MyCustomSlash",
+        "glbFile": "Slash.glb",
+        "lengthMs": 850,
+        "contactsMs": [320],
+        "positions": [[0, 10, 0]],
+        "cancelMs": 680,
+        "events": { "sound": [150] },
+        "meleeWindows": [[250, 450]],
+        "loop": false,
+        "blendInMs": 30,
+        "blendOutMs": 60
+      }],
+      "views": {
+        "MyCustomSlash_Fast": { "source": "MyCustomSlash", "beginMs": 0, "endMs": 600 }
+      },
+      "actions": {
+        "Unarmed": {
+          "MyCustomAction": [{ "animation": "MyCustomSlash", "budgetSeconds": 0.85 }]
+        },
+        "Shield": {
+          "MyShieldAction": [{ "alias": "MyCustomAction" }]
+        }
+      }
+    }
+  }
+}
+```
+
+Use `glbClipName` to select a source Action. Unanimated channels use the stock bind pose. Blends fade from or to that pose. Contacts must be sorted and within the clip. Positions use PoE rig coordinates in contact order. Window endpoints and view bounds use milliseconds. Only `budgetSeconds` uses seconds. Each action entry selects either an animation or an alias. Multiple animations form a `then` sequence. The merger writes ACT stance names with their stock casing in `animation-contacts.json`. Both `Default` and `unarmed` map to `Unarmed`. A binding still needs a matching action identifier in the game.
+
+### Rebuild the client cache and export the server bundle
+
+```bash
+nativemods validate ./custom-slash
+nativemods deploy ./custom-slash --target /path/to/LocalExile --stock "$LOCALEXILE_STOCK_CLIENT_DIR"
+nativemods rebuild-cache --client-dir "$LOCALEXILE_STOCK_CLIENT_DIR" \
+  --stock "$LOCALEXILE_STOCK_CLIENT_DIR" --server-export-dir ./server-bundle
+nativemods rebuild-cache --client-dir "$LOCALEXILE_STOCK_CLIENT_DIR" --check
+```
+
+Enabled mods share one append pass per rig. Existing clip indices and complete compressed chunks remain intact. The partial tail and new tracks use stored Oodle blocks. Duplicate clip or view names and duplicate bindings in one stance fail the merge. The cache contains the resulting AST, AMD and ACT at their game paths. Stock 3.29.3d stores views in the inherited `NoWind.ao` AnimationController and melee patterns in its Melee component. Patches using these features also generate that AO. Window times are converted to clip fractions for the client's stock-style right-facing cone pattern.
+
+Use the exported bundle from the same rebuild on the server. The row map records SHA-256 hashes for the overlays. The root `animation-contacts.json` contributes to the gameplay digest. Changing only keyframe values leaves that digest unchanged when timing, bindings and clip indices stay the same.
+
 ## Related API Reference
 
 - [AssetPipeline API Reference](../api/asset-pipeline.md)

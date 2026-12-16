@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LocalExile.Client.AssetPipeline.Animation;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
 using LocalExile.Client.Sdk.Engine;
@@ -118,7 +119,8 @@ public static class LeceCacheBridge
             StockClientDirectory = clientDirectory,
         };
         BridgeResponse status = CheckCache(checkReq);
-        if (!status.Ok || status.IsCurrent)
+        if (!status.Ok) return status;
+        if (status.IsCurrent)
         {
             return null;
         }
@@ -136,7 +138,19 @@ public static class LeceCacheBridge
         return RebuildCache(checkReq with { Action = "rebuild-cache" });
     }
 
-    public static BridgeResponse CheckCache(BridgeRequest request)
+    private static BridgeResponse RunCacheOperation(BridgeRequest request, Func<BridgeRequest, BridgeResponse> operation)
+    {
+        try { return operation(request); }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException
+            or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
+        {
+            return new BridgeResponse { Ok = false, IsCurrent = false, Error = ex.Message };
+        }
+    }
+
+    public static BridgeResponse CheckCache(BridgeRequest request) => RunCacheOperation(request, CheckCacheCore);
+
+    private static BridgeResponse CheckCacheCore(BridgeRequest request)
     {
         var (clientDir, modsDir, mergedCacheDir, stockDir, sourceKind) = ResolveDirectories(request);
         List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods);
@@ -155,6 +169,18 @@ public static class LeceCacheBridge
             try
             {
                 rowMap = ContentRowMap.Parse(File.ReadAllText(Path.Combine(mergedCacheDir, ContentRowMapFileName)));
+                if (isCurrent)
+                {
+                    isCurrent = (!activeMods.Any(m => m.Animations.Count > 0) ||
+                        rowMap.GeneratedOverlays.Any(o => o.VirtualPath == AnimationContactsExporter.FileName)) &&
+                        rowMap.GeneratedOverlays.All(entry =>
+                        {
+                            if (!DualModPackageValidator.IsSafeRelativeVirtualPath(entry.VirtualPath)) return false;
+                            string path = Path.Combine(mergedCacheDir, entry.VirtualPath.Replace('\\', '/'));
+                            return File.Exists(path) && DualModPackageValidator.IsPhysicalPath(path) &&
+                                entry.Sha256.Equals(DualModPackageValidator.ComputeFileSha256(path), StringComparison.OrdinalIgnoreCase);
+                        });
+                }
             }
             catch
             {
@@ -202,7 +228,9 @@ public static class LeceCacheBridge
         };
     }
 
-    public static BridgeResponse RebuildCache(BridgeRequest request)
+    public static BridgeResponse RebuildCache(BridgeRequest request) => RunCacheOperation(request, RebuildCacheCore);
+
+    private static BridgeResponse RebuildCacheCore(BridgeRequest request)
     {
         var (clientDir, modsDir, mergedCacheDir, stockDir, sourceKind) = ResolveDirectories(request);
         List<DiscoveredClientMod> activeMods = DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods);
@@ -224,7 +252,9 @@ public static class LeceCacheBridge
             textPatches.AddRange(mod.TextPatches);
         }
 
-        var conflicts = DualModPackageValidator.DetectDatPatchConflicts(datPatches);
+        var animations = activeMods.SelectMany(m => m.Animations).ToList();
+        var conflicts = DualModPackageValidator.DetectDatPatchConflicts(datPatches).ToList();
+        conflicts.AddRange(DualModPackageValidator.DetectAnimationConflicts(animations));
         if (conflicts.Count > 0)
         {
             return new BridgeResponse
@@ -237,6 +267,9 @@ public static class LeceCacheBridge
                 MergedCacheDirectory = mergedCacheDir,
             };
         }
+
+        if (animations.Count > 0 && stockDir is null)
+            return new BridgeResponse { Ok = false, Error = "Animation patches require a stock client or extracted files.", HasMergedContent = true };
 
         if (activeMods.Any(m => m.DatPatches.Count > 0) && stockDir is null)
         {
@@ -297,6 +330,14 @@ public static class LeceCacheBridge
                     foreach (TextAssetPatchDocument doc in group) includedOverlayMods.Add(doc.ModId);
                     extraOverlays[txtRes.VirtualPath] = txtRes.EncodedBytes;
                 }
+            }
+
+            if (animations.Count > 0)
+            {
+                foreach (var pair in AnimationPatchMerger.Merge(dirSource!, animations))
+                    if (!extraOverlays.TryAdd(pair.Key, pair.Value))
+                        throw new InvalidDataException($"Conflicting animation overlay '{pair.Key}'.");
+                foreach (var input in animations) includedOverlayMods.Add(input.Document.ModId);
             }
 
             if (datPatches.Count == 0 && extraOverlays.Count == 0)
@@ -378,6 +419,8 @@ public static class LeceCacheBridge
                 DualModManifest candidateManifest = DualModManifest.LoadFromFile(manifestPath);
                 var (_, modsDir, _, _, _) = ResolveDirectories(request);
                 var allManifests = new List<DualModManifest> { candidateManifest };
+                string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(candidateManifest.NativeClient);
+                var animationInputs = DualModPackageValidator.LoadAnimations(Path.Combine(pkgDir, payloadDir), candidateManifest);
                 var allPatches = new List<DatPatchDocument>();
 
                 if (candidateManifest.NativeClient is not null)
@@ -385,7 +428,7 @@ public static class LeceCacheBridge
                     var candidatePatches = new List<DatPatchDocument>();
                     foreach (string rel in candidateManifest.NativeClient.DatPatches)
                     {
-                        string? full = ResolveModFile(pkgDir, rel, candidateManifest.NativeClient.PayloadDir);
+                        string? full = ResolveModFile(pkgDir, rel, payloadDir);
                         if (full is not null)
                         {
                             candidatePatches.Add(DatPatchDocument.LoadFromFile(full));
@@ -407,9 +450,11 @@ public static class LeceCacheBridge
                     {
                         allManifests.Add(DualModManifest.LoadFromFile(existingManifestPath));
                     }
+                    animationInputs.AddRange(existing.Animations);
                     if (existing.ConsolidateModPatches() is { } patch) allPatches.Add(patch);
                 }
 
+                conflicts.AddRange(DualModPackageValidator.DetectAnimationConflicts(animationInputs));
                 // All alias sources are combined below, including mods without DAT files.
                 conflicts.AddRange(DualModPackageValidator.DetectConflicts(allManifests).Where(c => c.Code != "CNF014"));
                 if (allPatches.Count > 1)
@@ -417,9 +462,11 @@ public static class LeceCacheBridge
                     conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(allPatches));
                 }
             }
-            catch
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException
+                or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
             {
-                // Manifest parse / patch load errors are already surfaced by ValidatePackageDirectory.
+                if (validation.IsValid)
+                    validation = new ValidationReport([.. validation.Diagnostics, new(DiagnosticSeverity.Error, "ANI001", ex.Message)]);
             }
         }
 
@@ -445,10 +492,11 @@ public static class LeceCacheBridge
         IReadOnlyList<ActionAliasDeclaration> ActionAliases,
         IReadOnlyList<ModSpriteSheetPatch> SpritePatches,
         IReadOnlyList<TextAssetPatchDocument> TextPatches,
+        IReadOnlyList<AnimationPatchInput> Animations,
         IReadOnlyList<string> FingerprintedFiles)
     {
         public bool HasMergedContent => DatPatches.Count > 0 || ActionAliases.Count > 0 ||
-            SpritePatches.Count > 0 || TextPatches.Count > 0;
+            SpritePatches.Count > 0 || TextPatches.Count > 0 || Animations.Count > 0;
 
         public DatPatchDocument? ConsolidateModPatches() =>
             WaypointModInstaller.ConsolidateModDatPatches(ModId, Depends, DatPatches, ActionAliases);
@@ -498,7 +546,7 @@ public static class LeceCacheBridge
         if (File.Exists(Path.Combine(candidate, "Content.ggpk")) ||
             File.Exists(Path.Combine(candidate, "Bundles2", "_.index.bin")) ||
             HasLooseDatFiles(Path.Combine(candidate, "Data")) ||
-            HasLooseDatFiles(candidate))
+            HasLooseDatFiles(candidate) || HasLooseRigs(candidate))
         {
             return candidate;
         }
@@ -511,8 +559,11 @@ public static class LeceCacheBridge
         if (HasLooseDatFiles(Path.Combine(stockDir, "Data")) || HasLooseDatFiles(stockDir)) return "loose";
         if (File.Exists(Path.Combine(stockDir, "Content.ggpk"))) return "ggpk";
         if (File.Exists(Path.Combine(stockDir, "Bundles2", "_.index.bin"))) return "bundles2";
-        return "none";
+        return HasLooseRigs(stockDir) ? "loose" : "none";
     }
+
+    internal static bool HasLooseRigs(string dir) => Directory.Exists(Path.Combine(dir, "Art", "Models", "Characters")) ||
+        Directory.Exists(Path.Combine(dir, "art", "models", "characters"));
 
     private static bool HasLooseDatFiles(string dir) =>
         Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.datc64", SearchOption.TopDirectoryOnly).Any();
@@ -574,10 +625,11 @@ public static class LeceCacheBridge
             var spriteList = new List<ModSpriteSheetPatch>();
             var textList = new List<TextAssetPatchDocument>();
             var files = new List<string> { manifestPath };
+            string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient);
 
             foreach (string rel in manifest.NativeClient.DatPatches)
             {
-                string? full = ResolveModFile(modDir, rel, manifest.NativeClient.PayloadDir);
+                string? full = ResolveModFile(modDir, rel, payloadDir);
                 if (full is not null)
                 {
                     datDocs.Add(DatPatchDocument.LoadFromFile(full));
@@ -594,7 +646,7 @@ public static class LeceCacheBridge
 
             foreach (string rel in manifest.NativeClient.TextPatches)
             {
-                string? full = ResolveModFile(modDir, rel, manifest.NativeClient.PayloadDir);
+                string? full = ResolveModFile(modDir, rel, payloadDir);
                 if (full is not null)
                 {
                     textList.Add(TextAssetPatchDocument.LoadFromFile(full));
@@ -602,14 +654,18 @@ public static class LeceCacheBridge
                 }
             }
 
+            string installed = Path.Combine(modDir, "files");
+            string payload = Directory.Exists(installed) ? installed :
+                Path.Combine(modDir, payloadDir);
+            var animations = DualModPackageValidator.LoadAnimations(payload, manifest, files);
             discovered[manifest.Id] = new DiscoveredClientMod(manifest.Id, modDir, manifest.Depends, datDocs,
-                manifest.NativeClient.ActionAliases ?? [], spriteList, textList, files);
+                manifest.NativeClient.ActionAliases ?? [], spriteList, textList, animations, files);
         }
 
         return discovered.Values.OrderBy(m => m.ModId, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static string? ResolveModFile(string modDir, string relativePath, string? payloadDir = null)
+    private static string? ResolveModFile(string modDir, string relativePath, string payloadDir)
     {
         string norm = DualModPackageValidator.NormalizeVirtualPath(relativePath);
         if (!DualModPackageValidator.IsSafeRelativeVirtualPath(norm)) return null;
@@ -619,16 +675,7 @@ public static class LeceCacheBridge
         string relExact = norm.Replace('/', Path.DirectorySeparatorChar);
         string relLower = norm.ToLowerInvariant().Replace('/', Path.DirectorySeparatorChar);
 
-        var candidateBases = new List<string> { Path.Combine(modDir, "files"), modDir };
-        if (!string.IsNullOrWhiteSpace(payloadDir))
-        {
-            string normPayload = DualModPackageValidator.NormalizeVirtualPath(payloadDir);
-            if (DualModPackageValidator.IsSafeRelativeVirtualPath(normPayload))
-            {
-                candidateBases.Add(Path.Combine(modDir, normPayload.Replace('/', Path.DirectorySeparatorChar)));
-            }
-        }
-        candidateBases.Add(Path.Combine(modDir, "client"));
+        string[] candidateBases = [Path.Combine(modDir, "files"), modDir, Path.Combine(modDir, payloadDir), Path.Combine(modDir, "client")];
 
         foreach (string baseDir in candidateBases)
         {
@@ -709,6 +756,12 @@ public static class LeceCacheBridge
             if (stockDir != clientDir) FeedStockFile(Path.Combine(stockDir, "Game.exe"));
             FeedStockFile(Path.Combine(stockDir, "Bundles2", "_.index.bin"));
             FeedStockFile(Path.Combine(stockDir, "Content.ggpk"));
+            var rigs = mods.SelectMany(m => m.Animations).SelectMany(a => a.Document.Rigs.Keys)
+                .SelectMany(CharacterRigCatalog.Expand).Distinct().OrderBy(r => r.AoPath, StringComparer.Ordinal);
+            using var source = new DirectoryDat64Source(stockDir);
+            foreach (var rig in rigs)
+                foreach (var path in new[] { rig.AstPath, rig.AmdPath, rig.ActPath, rig.ControllerPath })
+                    if (source.FindLooseAsset(path) is { } file) FeedStockFile(file);
             foreach (string dir in new[] { stockDir, Path.Combine(stockDir, "Data") })
             {
                 if (!Directory.Exists(dir)) continue;

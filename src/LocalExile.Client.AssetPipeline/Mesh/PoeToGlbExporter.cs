@@ -59,6 +59,26 @@ public sealed record PoeGlbExportResult(byte[] Glb, IReadOnlyList<string> Notice
 /// </summary>
 public static class PoeToGlbExporter
 {
+    /// <summary>Exports an armature without a dummy mesh, optionally with reference animations.</summary>
+    public static byte[] ExportRig(AstSkeleton skeleton)
+    {
+        ArgumentNullException.ThrowIfNull(skeleton);
+        var bin = new BinBuilder();
+        JsonArray accessors = [], views = [], nodes = [], roots = [], skins = [], animations = [];
+        BuildSkeleton(skeleton, bin, accessors, views, nodes, roots, skins);
+        BuildAnimations(skeleton, bin, accessors, views, animations, []);
+        var root = new JsonObject
+        {
+            ["asset"] = new JsonObject { ["version"] = "2.0" },
+            ["scene"] = 0,
+            ["scenes"] = new JsonArray(new JsonObject { ["nodes"] = roots }),
+            ["nodes"] = nodes, ["skins"] = skins, ["accessors"] = accessors, ["bufferViews"] = views,
+            ["buffers"] = new JsonArray(new JsonObject { ["byteLength"] = bin.Length }),
+        };
+        if (animations.Count > 0) root["animations"] = animations;
+        return WriteGlb(root, bin.ToArray());
+    }
+
     public static Vector3 PoeToGltfAxes(Vector3 p) => new(p.Y, -p.Z, -p.X);
 
     public static Matrix4x4 ConvertMatrixPoeToGltf(Matrix4x4 poe) =>
@@ -580,6 +600,58 @@ public static class PoeToGlbExporter
         skins.Add(skin);
     }
 
+    // glTF channels are absolute local transforms. A flagged identity track holds the
+    // bind pose, while absent channels inherit from the nearest named base clip.
+    internal static AstAnimationClip ResolveTracks(AstSkeleton skeleton, AstAnimationClip clip,
+        Func<string, AstAnimationClip?> findBase)
+    {
+        if (clip.SecondName == null && !clip.Tracks.Any(t => t.Flags == 1)) return clip;
+        var tracks = new Dictionary<int, AstBoneTrack>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (AstAnimationClip? current = clip; current != null;
+            current = current.SecondName is { } name ? findBase(name) : null)
+        {
+            if (!seen.Add(current.Name)) throw new InvalidDataException($"Cyclic AST base clip '{current.Name}'.");
+            float ratio = current.Fps == 0 ? 1 : (float)clip.Fps / current.Fps;
+            var bones = new HashSet<int>();
+            foreach (var source in current.Tracks)
+            {
+                int index = source.BoneIndex;
+                if (!bones.Add(index)) throw new InvalidDataException($"Duplicate bone track in '{current.Name}'.");
+                var track = source;
+                if (source.Flags == 1 && (uint)index < (uint)skeleton.Bones.Count)
+                {
+                    var bone = skeleton.Bones[index];
+                    if (!Matrix4x4.Decompose(bone.BindPoseLocalMatrix, out var scale, out var rotation, out var translation))
+                        throw new InvalidDataException($"Cannot decompose bind transform for '{bone.Name}'.");
+                    float end = Math.Max(source.ScaleKeys.Count > 0 ? source.ScaleKeys[^1].Frame : 0,
+                        Math.Max(source.RotationKeys.Count > 0 ? source.RotationKeys[^1].Frame : 0,
+                            source.TranslationKeys.Count > 0 ? source.TranslationKeys[^1].Frame : 0));
+                    float[] frames = end > 0 ? [0, end] : [0];
+                    track = new(index, frames.Select(f => new AstVec3Keyframe(f, scale)).ToArray(),
+                        frames.Select(f => new AstQuatKeyframe(f, rotation)).ToArray(),
+                        frames.Select(f => new AstVec3Keyframe(f, translation)).ToArray());
+                }
+                if (ratio != 1)
+                    track = track with
+                    {
+                        ScaleKeys = track.ScaleKeys.Select(k => k with { Frame = k.Frame * ratio }).ToArray(),
+                        RotationKeys = track.RotationKeys.Select(k => k with { Frame = k.Frame * ratio }).ToArray(),
+                        TranslationKeys = track.TranslationKeys.Select(k => k with { Frame = k.Frame * ratio }).ToArray(),
+                    };
+                if (tracks.TryGetValue(index, out var child))
+                    track = child with
+                    {
+                        ScaleKeys = child.ScaleKeys.Count == 0 ? track.ScaleKeys : child.ScaleKeys,
+                        RotationKeys = child.RotationKeys.Count == 0 ? track.RotationKeys : child.RotationKeys,
+                        TranslationKeys = child.TranslationKeys.Count == 0 ? track.TranslationKeys : child.TranslationKeys,
+                    };
+                tracks[index] = track;
+            }
+        }
+        return clip with { Tracks = tracks.Values.ToArray(), SecondName = null };
+    }
+
     private static void BuildAnimations(
         AstSkeleton skeleton,
         BinBuilder bin,
@@ -589,8 +661,10 @@ public static class PoeToGlbExporter
         List<string> notices)
     {
         int droppedKeys = 0;
-        foreach (AstAnimationClip clip in skeleton.Animations)
+        foreach (AstAnimationClip animation in skeleton.Animations)
         {
+            var clip = ResolveTracks(skeleton, animation, name => skeleton.Animations.FirstOrDefault(
+                a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
             float fps = clip.Fps > 0 ? clip.Fps : 30f;
             var samplers = new JsonArray();
             var channels = new JsonArray();

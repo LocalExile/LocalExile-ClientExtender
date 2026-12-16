@@ -1,0 +1,126 @@
+using System.Numerics;
+using LocalExile.Client.AssetPipeline.Mesh;
+
+namespace LocalExile.Client.AssetPipeline.Animation;
+
+public static class PlayerClipCompiler
+{
+    private const byte Fps = 30;
+
+    internal static (GlbAnimationClip Animation, int Length) Select(GlbScene scene, AnimationClipPatch patch)
+    {
+        var candidates = scene.Animations?.Where(a => patch.GlbClipName == null || a.Name == patch.GlbClipName).ToArray();
+        if (candidates is not [var animation] || animation.Channels.Count == 0)
+            throw new InvalidDataException($"'{patch.GlbFile}' must have one matching animation. Specify glbClipName for multiple actions.");
+        foreach (var ch in animation.Channels)
+        {
+            int components = ch.Path == "rotation" ? 4 : 3;
+            if (ch.Path is not ("translation" or "rotation" or "scale") || ch.Interpolation is not ("LINEAR" or "STEP") ||
+                ch.InputTimes.Count == 0 || ch.OutputValues.Count != ch.InputTimes.Count * components ||
+                !ch.OutputValues.All(float.IsFinite) || (uint)ch.TargetNodeIndex >= (uint)(scene.Nodes?.Count ?? 0))
+                throw new InvalidDataException($"Invalid {ch.Path} channel in '{animation.Name}'. Bake TRS keys as LINEAR.");
+            float last = -1;
+            for (int i = 0; i < ch.InputTimes.Count; ++i)
+            {
+                float time = ch.InputTimes[i];
+                if (!float.IsFinite(time) || time < 0 || time <= last)
+                    throw new InvalidDataException($"Invalid key time for '{animation.Name}'.");
+                last = time;
+                if (components == 4)
+                {
+                    var v = ch.OutputValues;
+                    int p = i * 4;
+                    float norm = new Quaternion(v[p], v[p + 1], v[p + 2], v[p + 3]).LengthSquared();
+                    if (!float.IsFinite(norm) || norm < 1e-12f)
+                        throw new InvalidDataException($"Invalid quaternion for '{animation.Name}'.");
+                }
+            }
+        }
+        int length = patch.LengthMs ?? (animation.DurationSeconds == 0 ? 1000 / Fps : (int)Math.Round(animation.DurationSeconds * 1000d));
+        if (length <= 0 || patch.BlendInMs + (long)patch.BlendOutMs > length)
+            throw new InvalidDataException($"Invalid length or blend duration for '{patch.Name}'.");
+        AnimationContactsExporter.Validate(new(1, new() { ["rig"] = new(new() { [patch.Name] = patch.Contacts(length) }) }));
+        return (animation, length);
+    }
+
+    public static AstAnimationClip Compile(AstSkeleton skeleton, GlbScene scene, AnimationClipPatch patch) =>
+        Compile(skeleton, scene, patch, out _);
+
+    internal static AstAnimationClip Compile(AstSkeleton skeleton, GlbScene scene, AnimationClipPatch patch, out int lengthMs)
+    {
+        ArgumentNullException.ThrowIfNull(skeleton);
+        ArgumentNullException.ThrowIfNull(scene);
+        ArgumentNullException.ThrowIfNull(patch);
+        if (!AnimationPatchDocument.Token(patch.Name)) throw new InvalidDataException($"Invalid clip name '{patch.Name}'.");
+        var (animation, length) = Select(scene, patch);
+        lengthMs = length;
+        var nodes = scene.Nodes!;
+        var bones = skeleton.Bones;
+        var names = bones.Select((b, i) => (b.Name, i)).ToDictionary(b => b.Name, b => b.i, StringComparer.OrdinalIgnoreCase);
+        foreach (var root in bones.Where(b => b.ParentIndex < 0))
+            if (!nodes.Any(n => n.Name.Equals(root.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException($"Missing root bone '{root.Name}' in '{patch.GlbFile}'.");
+        if (scene.Skins is [var skin])
+            foreach (int index in skin.JointNodeIndices)
+                if (!names.ContainsKey(nodes[index].Name))
+                    throw new InvalidDataException($"Unknown skin bone '{nodes[index].Name}' in '{patch.GlbFile}'.");
+        var channels = new Dictionary<(int, string), GlbAnimationChannel>();
+        foreach (var ch in animation.Channels)
+        {
+            var node = nodes[ch.TargetNodeIndex];
+            if (!names.TryGetValue(node.Name, out int index))
+                throw new InvalidDataException($"Unknown animated bone '{node.Name}' in '{patch.GlbFile}'.");
+            if (!channels.TryAdd((index, ch.Path), ch))
+                throw new InvalidDataException($"Duplicate channel '{node.Name}/{ch.Path}'.");
+        }
+
+        float seconds = patch.LengthMs == null && animation.DurationSeconds == 0 ? 1f / Fps : length / 1000f;
+        float end = seconds * Fps;
+        float factor = animation.DurationSeconds > 0 ? seconds / animation.DurationSeconds : 1;
+        if (!float.IsFinite(factor)) throw new InvalidDataException("Animation duration is too small to rescale.");
+        var tracks = new List<AstBoneTrack>();
+        for (int i = 0; i < bones.Count; ++i)
+        {
+            if (!Matrix4x4.Decompose(bones[i].BindPoseLocalMatrix, out var scale, out var rotation, out var translation))
+                throw new InvalidDataException($"Cannot decompose bind transform for '{bones[i].Name}'.");
+            AstVec3Keyframe[] Vec(string path, Vector3 bind)
+            {
+                if (!channels.TryGetValue((i, path), out var channel)) return [new(0, bind), new(end, bind)];
+                var keys = path == "scale" ? GlbToAstConverter.ConvertScaleChannel(channel, Fps)
+                    : GlbToAstConverter.ConvertTranslationChannel(channel, Fps, Vector3.Zero, 1);
+                return Transform(keys.Take(channel.InputTimes.Count).Select(k => (Frame(k.Frame), k.Value)).ToList(),
+                    channel.Interpolation, bind, Vector3.Lerp, (frame, v) => new AstVec3Keyframe(frame, v));
+            }
+            AstQuatKeyframe[] rot = [new(0, rotation), new(end, rotation)];
+            if (channels.TryGetValue((i, "rotation"), out var channel))
+                rot = Transform(GlbToAstConverter.ConvertRotationChannel(channel, Fps).Take(channel.InputTimes.Count)
+                    .Select(k => (Frame(k.Frame), k.Value)).ToList(), channel.Interpolation, rotation, Quaternion.Slerp,
+                    (frame, q) => new AstQuatKeyframe(frame, Quaternion.Normalize(q)));
+            tracks.Add(new(i, Vec("scale", scale), rot, Vec("translation", translation)));
+        }
+        return new(patch.Name, Fps, (byte)(patch.Loop ? 'l' : 'o'), tracks, seconds);
+
+        float Frame(float source) => source > 0 && source == animation.DurationSeconds * Fps ? end : source * factor;
+
+        // Keep key times between frames. Insert blend boundaries even for a constant channel.
+        TKey[] Transform<T, TKey>(List<(float Frame, T Value)> keys, string interpolation, T bind, Func<T, T, float, T> lerp, Func<float, T, TKey> make)
+        {
+            float fadeIn = patch.BlendInMs * (Fps / 1000f), fadeOut = patch.BlendOutMs * (Fps / 1000f);
+            IEnumerable<float> samples = keys.Select(k => k.Frame);
+            if (interpolation == "STEP")
+                samples = samples.Concat(keys.Skip(1).Select(k => MathF.BitDecrement(k.Frame)));
+            var times = samples.Append(0).Append(end).Append(fadeIn).Append(end - fadeOut)
+                .Select(t => Math.Clamp(t, 0, end)).Distinct().Order();
+            int j = 0;
+            return times.Select(t =>
+            {
+                while (j + 1 < keys.Count && keys[j + 1].Frame <= t) ++j;
+                var (f, value) = keys[j];
+                if (interpolation != "STEP" && t > f && j + 1 < keys.Count)
+                    value = lerp(value, keys[j + 1].Value, (t - f) / (keys[j + 1].Frame - f));
+                float weight = t < fadeIn ? t / fadeIn : t > end - fadeOut ? (end - t) / fadeOut : 1;
+                return make(t, weight < 1 ? lerp(bind, value, weight) : value);
+            }).ToArray();
+        }
+    }
+}

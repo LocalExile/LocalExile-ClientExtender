@@ -1,0 +1,199 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace LocalExile.Client.AssetPipeline.Animation;
+
+/// <summary>Edits the stance tree in .act and its associated view and Melee declarations in NoWind.ao.</summary>
+public static partial class PoeActPatcher
+{
+    private sealed record Stance(string Name, int Start, string? Parent)
+    {
+        public Dictionary<string, List<string>> Bindings { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    [GeneratedRegex("""//[^\r\n]*|"(?:[^"\\]|\\.)*"|[\w.-]+|[{}=;]""")]
+    private static partial Regex Tokens();
+
+    private static Dictionary<string, Stance> Parse(string text, string? ao)
+    {
+        var tokens = Tokens().Matches(text).Where(m => !m.Value.StartsWith("//", StringComparison.Ordinal)).ToArray();
+        if (tokens.Length < 4 || tokens[0].Value != "animated_object" || tokens[2].Value != "{" ||
+            ao != null && !tokens[1].Value.Trim('"').Equals(ao, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Invalid ACT animated_object header, expected '{ao}'.");
+        var stances = new Dictionary<string, Stance>(StringComparer.OrdinalIgnoreCase);
+        int cursor = 2;
+        Visit("Unarmed", null, 0);
+        return stances;
+
+        void Visit(string name, string? parent, int depth)
+        {
+            if (depth > 100) throw new InvalidDataException("ACT stance depth exceeded.");
+            var stance = new Stance(name, tokens[cursor++].Index + 1, parent);
+            if (!stances.TryAdd(name, stance)) throw new InvalidDataException($"Duplicate stance '{name}'.");
+            List<string>? values = null;
+            while (cursor < tokens.Length)
+            {
+                string token = tokens[cursor++].Value;
+                if (token == "}") return;
+                if (token == "stance" && cursor + 1 < tokens.Length && tokens[cursor + 1].Value == "{")
+                {
+                    string child = tokens[cursor++].Value;
+                    Visit(child, name, depth + 1);
+                }
+                else if (token == "{")
+                {
+                    int level = 1;
+                    while (cursor < tokens.Length && level > 0)
+                    {
+                        string part = tokens[cursor++].Value;
+                        level += part == "{" ? 1 : part == "}" ? -1 : 0;
+                    }
+                }
+                else if (cursor + 1 < tokens.Length && tokens[cursor].Value == "=" && tokens[cursor + 1].Value.StartsWith('"'))
+                {
+                    cursor++;
+                    values = [tokens[cursor++].Value.Trim('"')];
+                    stance.Bindings[token] = values;
+                }
+                else if (token == "then" && cursor < tokens.Length && tokens[cursor].Value.StartsWith('"'))
+                    values?.Add(tokens[cursor++].Value.Trim('"'));
+            }
+            throw new InvalidDataException($"Unclosed ACT stance '{name}'.");
+        }
+    }
+
+    internal static string RootName(string name) => name.Equals("Default", StringComparison.OrdinalIgnoreCase) ? "Unarmed" : name;
+
+    private static string Value(ActionEntry e) => (e.Animation ?? "@" + e.Alias) +
+        (e.BudgetSeconds is double budget ? ":attack_time=" + budget.ToString("R", CultureInfo.InvariantCulture) : "");
+
+    public static byte[] Patch(ReadOnlySpan<byte> stock, RigContacts contacts, string ao) =>
+        Patch(stock, contacts, ao, out _);
+
+    internal static byte[] Patch(ReadOnlySpan<byte> stock, RigContacts contacts, string ao, out RigContacts canonical)
+    {
+        ArgumentNullException.ThrowIfNull(contacts);
+        string text = Encoding.Unicode.GetString(stock);
+        var stances = Parse(text, ao);
+        var bindings = new Dictionary<string, Dictionary<string, ActionEntry[]>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, actions) in contacts.Actions ?? [])
+        {
+            string key = RootName(name);
+            string exact = stances.TryGetValue(key, out var existing) ? existing.Name : key;
+            if (!bindings.TryGetValue(exact, out var target)) bindings.Add(exact, target = new(StringComparer.OrdinalIgnoreCase));
+            foreach (var (action, entries) in actions)
+                if (!target.TryAdd(action, entries)) throw new InvalidDataException($"Duplicate ACT action '{exact}/{action}'.");
+        }
+        canonical = contacts with { Actions = bindings };
+        var edits = new Dictionary<int, StringBuilder>();
+        foreach (var (name, actions) in bindings)
+        {
+            string key = RootName(name);
+            bool create = !stances.TryGetValue(key, out var stance);
+            stance ??= stances["Unarmed"];
+            if (!edits.TryGetValue(stance.Start, out var body)) edits.Add(stance.Start, body = new());
+            if (create) body.Append("\r\n\tstance ").Append(name).Append("\r\n\t{");
+            foreach (var (action, entries) in actions)
+            {
+                if (!create && stance.Bindings.ContainsKey(action))
+                    throw new InvalidDataException($"ACT action '{key}/{action}' already exists.");
+                body.Append("\r\n\t").Append(action).Append(" = \"")
+                    .AppendJoin("\";\r\n\tthen \"", entries.Select(Value)).Append("\";");
+            }
+            if (create) body.Append("\r\n\t}");
+        }
+        foreach (var edit in edits.OrderByDescending(e => e.Key)) text = text.Insert(edit.Key, edit.Value.ToString());
+        byte[] result = Encoding.Unicode.GetBytes(text);
+        Verify(result, ao, canonical);
+        return result;
+    }
+
+    public static void Verify(ReadOnlySpan<byte> act, string? ao = null, RigContacts? contacts = null)
+    {
+        if (act.Length % 2 != 0) throw new InvalidDataException("Invalid UTF-16LE ACT.");
+        var stances = Parse(Encoding.Unicode.GetString(act), ao);
+        foreach (var (name, actions) in contacts?.Actions ?? [])
+            foreach (var (action, entries) in actions)
+            {
+                string key = RootName(name);
+                if (!stances.TryGetValue(key, out var stance) || !stance.Bindings.TryGetValue(action, out var actual) ||
+                    !actual.SequenceEqual(entries.Select(Value)))
+                    throw new InvalidDataException($"ACT binding mismatch for '{name}/{action}'.");
+                foreach (var entry in entries)
+                {
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { action };
+                    for (string? alias = entry.Alias; alias != null;)
+                    {
+                        if (!seen.Add(alias)) throw new InvalidDataException($"Cyclic ACT alias '{alias}'.");
+                        Stance? current = stance;
+                        while (current != null && !current.Bindings.ContainsKey(alias))
+                            current = current.Parent is null ? null : stances[current.Parent];
+                        if (current == null) throw new InvalidDataException($"Unknown ACT alias '{alias}'.");
+                        string first = current.Bindings[alias][0];
+                        alias = first.StartsWith('@') ? first[1..].Split(':')[0] : null;
+                    }
+                }
+            }
+    }
+
+    [GeneratedRegex(@"\bview_name\s*=\s*""([^""]+)""")]
+    private static partial Regex ViewNames();
+    [GeneratedRegex(@"(?m)^\uFEFF?AnimationController\s*\{")]
+    private static partial Regex Controller();
+    [GeneratedRegex(@"(?m)^Melee\s*\{\s*animations\s*=\s*'\s*\[")]
+    private static partial Regex Melee();
+
+    public static byte[] PatchController(ReadOnlySpan<byte> stock, RigContacts rig, IReadOnlyDictionary<string, int> lengths)
+    {
+        ArgumentNullException.ThrowIfNull(rig);
+        ArgumentNullException.ThrowIfNull(lengths);
+        string text = Encoding.Unicode.GetString(stock);
+        var views = ViewNames().Matches(text).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var lines = new StringBuilder();
+        foreach (var (name, view) in rig.Views ?? [])
+        {
+            if (!views.Add(name) || lengths.ContainsKey(name) || !lengths.TryGetValue(view.Source, out int length) ||
+                view.BeginMs >= length || view.EndMs > length)
+                throw new InvalidDataException($"Duplicate or out-of-range view '{name}' of '{view.Source}'.");
+            lines.Append("\tview_of = \"").Append(view.Source).Append("\"\r\n\t\tview_name = \"").Append(name).Append("\"\r\n");
+            if (view.BeginMs != 0) lines.Append(CultureInfo.InvariantCulture, $"\t\tview_begin = {view.BeginMs}\r\n");
+            if (view.EndMs != null) lines.Append(CultureInfo.InvariantCulture, $"\t\tview_end = {view.EndMs}\r\n");
+        }
+        foreach (var actions in (rig.Actions ?? []).Values)
+            foreach (var e in actions.Values.SelectMany(entries => entries))
+                if (e.Animation is { } target && !lengths.ContainsKey(target) && !views.Contains(target))
+                    throw new InvalidDataException($"Unknown animation or view '{target}'.");
+        if (lines.Length > 0)
+        {
+            var match = Controller().Match(text);
+            int insert = match.Success ? text.IndexOf("\n}", match.Index, StringComparison.Ordinal) : -1;
+            if (insert < 0) throw new InvalidDataException("Missing AnimationController block.");
+            text = text.Insert(insert + 1, lines.ToString());
+        }
+        if (rig.MeleeWindows is { Count: > 0 })
+        {
+            var match = Melee().Match(text);
+            if (!match.Success) throw new InvalidDataException("Missing Melee animations array.");
+            int index = match.Index + match.Length;
+            // NoWind.ao stores normalized progress and requires a pattern shape. Use the
+            // stock Witch right-facing cone for windows without authored geometry.
+            var added = rig.MeleeWindows.Select(pair => new
+            {
+                name = pair.Key,
+                melee_data = new
+                {
+                    damage_patterns = pair.Value.Select(w => new
+                    {
+                        shape = "Cone", direction = "Right", width = 50, angle = 1.134, length = 150,
+                        key_frames = new[] { new[] { w[0] / lengths[pair.Key], 0 }, new[] { w[1] / lengths[pair.Key], 1 } },
+                    }),
+                },
+            });
+            string json = JsonSerializer.Serialize(added);
+            text = text.Insert(index, json[1..^1] + (text.AsSpan(index).TrimStart().StartsWith("]", StringComparison.Ordinal) ? "" : ","));
+        }
+        return Encoding.Unicode.GetBytes(text);
+    }
+}

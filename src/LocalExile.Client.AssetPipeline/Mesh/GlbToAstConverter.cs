@@ -373,7 +373,7 @@ public static class GlbToAstConverter
         return new AstAnimationClip(clipName, fps, playback, tracks, DurationSeconds: 1f);
     }
 
-    private static AstVec3Keyframe[] ConvertScaleChannel(GlbAnimationChannel ch, byte fps)
+    internal static AstVec3Keyframe[] ConvertScaleChannel(GlbAnimationChannel ch, byte fps)
     {
         int count = ch.InputTimes.Count;
         bool cubic = string.Equals(ch.Interpolation, "CUBICSPLINE", StringComparison.OrdinalIgnoreCase);
@@ -401,7 +401,7 @@ public static class GlbToAstConverter
         return keys.Count > 0 ? [.. keys] : [new(0f, Vector3.One), new(fps, Vector3.One)];
     }
 
-    private static AstQuatKeyframe[] ConvertRotationChannel(GlbAnimationChannel ch, byte fps)
+    internal static AstQuatKeyframe[] ConvertRotationChannel(GlbAnimationChannel ch, byte fps)
     {
         int count = ch.InputTimes.Count;
         bool cubic = string.Equals(ch.Interpolation, "CUBICSPLINE", StringComparison.OrdinalIgnoreCase);
@@ -438,7 +438,7 @@ public static class GlbToAstConverter
         return keys.Count > 0 ? [.. keys] : [new(0f, Quaternion.Identity), new(fps, Quaternion.Identity)];
     }
 
-    private static AstVec3Keyframe[] ConvertTranslationChannel(
+    internal static AstVec3Keyframe[] ConvertTranslationChannel(
         GlbAnimationChannel ch,
         byte fps,
         Vector3 gltfCenterOffset,

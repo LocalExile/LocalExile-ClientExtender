@@ -65,6 +65,20 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
     private IGameArchiveReader? _archive;
     private ILookup<string, string>? _localizedArchivePaths;
 
+    /// <summary>LocalExile's stock decoder, for both Client and the Tools/re extracted tree.</summary>
+    public string? OozWorker => ResolveOozWorker(_rootDir);
+
+    internal static string? ResolveOozWorker(string? directory)
+    {
+        if (Environment.GetEnvironmentVariable("LOCALEXILE_OOZ_WORKER") is { Length: > 0 } configured) return configured;
+        if (string.IsNullOrWhiteSpace(directory)) return null;
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        string suffix = Path.Combine("Tools", "re", "out", "full", "content", "files");
+        if (root.EndsWith(Path.DirectorySeparatorChar + suffix, StringComparison.OrdinalIgnoreCase))
+            root = Path.Combine(root[..^suffix.Length], "Client");
+        return Bundles2Reader.DiscoverOozWorker(root);
+    }
+
     public DirectoryDat64Source(string rootDir)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDir);
@@ -168,11 +182,24 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
         }
     }
 
+    private string AssetRoot => Path.GetFileName(Path.TrimEndingDirectorySeparator(_rootDir)).Equals("Data", StringComparison.OrdinalIgnoreCase)
+        ? Path.GetFullPath(Path.Combine(_rootDir, "..")) : _rootDir;
+
     public byte[]? ReadStockAsset(string virtualPath)
     {
         string path = Text.TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(virtualPath);
-        string root = Path.GetFileName(Path.TrimEndingDirectorySeparator(_rootDir)).Equals("Data", StringComparison.OrdinalIgnoreCase)
-            ? Path.GetFullPath(Path.Combine(_rootDir, "..")) : _rootDir;
+        string root = AssetRoot;
+        if (FindLooseAsset(path) is { } file) return File.ReadAllBytes(file);
+        string ggpk = File.Exists(root) ? root : Path.Combine(root, "Content.ggpk");
+        if (File.Exists(ggpk)) _archive ??= GgpkReader.Open(ggpk);
+        else if (File.Exists(Path.Combine(root, "Bundles2", "_.index.bin"))) _archive ??= Bundles2Reader.Open(root);
+        return _archive is not null && _archive.TryReadFile(path, out var bytes) ? bytes : null;
+    }
+
+    public string? FindLooseAsset(string virtualPath)
+    {
+        string path = Text.TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(virtualPath);
+        string root = AssetRoot;
         string[] parts = path.Split('/');
         string? dir = root;
         foreach (string part in parts[..^1])
@@ -180,14 +207,10 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
             dir = FindLooseEntry(dir, part, directories: true);
             if (dir is null) break;
         }
-        if (dir is not null && FindLooseEntry(dir, parts[^1]) is { } file) return File.ReadAllBytes(file);
-        string ggpk = File.Exists(root) ? root : Path.Combine(root, "Content.ggpk");
-        if (File.Exists(ggpk)) _archive ??= GgpkReader.Open(ggpk);
-        else if (File.Exists(Path.Combine(root, "Bundles2", "_.index.bin"))) _archive ??= Bundles2Reader.Open(root);
-        return _archive is not null && _archive.TryReadFile(path, out var bytes) ? bytes : null;
+        return dir is null ? null : FindLooseEntry(dir, parts[^1]);
     }
 
-    private static string? FindLooseEntry(string directory, string name, bool directories = false)
+    internal static string? FindLooseEntry(string directory, string name, bool directories = false)
     {
         if (!Directory.Exists(directory))
         {
@@ -211,7 +234,7 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
 
             if (found is not null)
             {
-                throw new InvalidDataException($"Ambiguous loose stock path '{Path.Combine(directory, name)}'.");
+                throw new InvalidDataException($"Ambiguous loose asset path '{Path.Combine(directory, name)}'.");
             }
 
             found = entry;
