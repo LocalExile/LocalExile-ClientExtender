@@ -194,14 +194,10 @@ public sealed record DatPatchDocument
         }
     }
 
-    public static DatPatchDocument LoadFromFile(string path)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Parse(File.ReadAllText(path));
-    }
+    public static DatPatchDocument LoadStandaloneMergeInput(string path) => LoadFromFile(path);
 
-    /// <summary>Reads an author-supplied standalone merge input with bounded, strict decoding.</summary>
-    public static DatPatchDocument LoadStandaloneMergeInput(string path)
+    /// <summary>Reads a DAT patch with bounded, strict decoding.</summary>
+    public static DatPatchDocument LoadFromFile(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using FileStream file = File.OpenRead(path);

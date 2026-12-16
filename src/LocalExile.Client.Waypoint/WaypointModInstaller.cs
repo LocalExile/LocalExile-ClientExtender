@@ -1363,12 +1363,12 @@ public sealed class WaypointModInstaller
         return result;
     }
 
-    private static string ReadInstalledPatch(string exactPath, string lowerPath)
+    private static T ReadInstalledPatch<T>(string exactPath, string lowerPath, Func<string, T> read)
     {
-        try { return File.ReadAllText(exactPath); }
+        try { return read(exactPath); }
         catch (Exception ex) when (exactPath != lowerPath && ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return File.ReadAllText(lowerPath);
+            return read(lowerPath);
         }
     }
 
@@ -1395,7 +1395,7 @@ public sealed class WaypointModInstaller
                 string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
                 string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
                 string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-                docs.Add(TextAssetPatchDocument.Parse(ReadInstalledPatch(exactPath, lowerPath)));
+                docs.Add(TextAssetPatchDocument.Parse(ReadInstalledPatch(exactPath, lowerPath, File.ReadAllText)));
             }
         }
 
@@ -1563,7 +1563,7 @@ public sealed class WaypointModInstaller
             DatPatchDocument doc;
             try
             {
-                doc = DatPatchDocument.Parse(ReadInstalledPatch(exactPath, lowerPath));
+                doc = ReadInstalledPatch(exactPath, lowerPath, DatPatchDocument.LoadFromFile);
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {

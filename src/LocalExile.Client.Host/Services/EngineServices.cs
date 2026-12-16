@@ -360,7 +360,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 root.Remove(name);
             return ContentRowMap.Parse(root.ToJsonString());
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         {
             return null;
         }

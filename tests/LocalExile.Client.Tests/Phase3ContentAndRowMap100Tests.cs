@@ -271,6 +271,48 @@ public sealed class Phase3ContentAndRowMap100Tests
     }
 
     [Theory]
+    [InlineData("""{"\uD800":1}""")]
+    [InlineData("""{"\uDC00":1}""")]
+    [InlineData("\"\\uD800\"")]
+    [InlineData("\"\\uDC00\"")]
+    public void MalformedUnrelatedTextDuringDigestRecoveryWarnsAndClearsClaim(string other)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(cache.FullName, ContentRowMap.FileName);
+            string invalid = $$"""{"digest":"abc","areaRowsDigest":42,"other":{{other}}}""";
+            File.WriteAllText(path, invalid);
+            int warnings = 0;
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = cache.FullName,
+                LogSink = (level, _, message) =>
+                {
+                    if (level == "WARN" && message.Contains("area digest", StringComparison.Ordinal)) warnings++;
+                },
+            });
+            Assert.Equal(1, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+
+            var map = BindAreaTable(new ContentRowMap
+            {
+                Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache.FullName) },
+            });
+            File.WriteAllText(path, map.ToJson());
+            runtime.MountMergedCache(cache.FullName);
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            File.WriteAllText(path, invalid);
+            runtime.MountMergedCache(cache.FullName);
+            Assert.Equal(2, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+        }
+        finally { cache.Delete(true); }
+    }
+
+    [Theory]
     [InlineData(false, @"\uD800")]
     [InlineData(false, @"\uDC00")]
     [InlineData(true, @"\uD800")]

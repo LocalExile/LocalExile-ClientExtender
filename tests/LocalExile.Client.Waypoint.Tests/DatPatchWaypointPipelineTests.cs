@@ -442,8 +442,11 @@ public sealed class DatPatchWaypointPipelineTests
             }
 
             File.WriteAllBytes(installedPatch, before[installedPatch]);
-            File.AppendAllText(installedPatch, new string(' ', 16 * 1024 * 1024));
+            File.AppendAllText(installedPatch, new string(' ', 16 * 1024 * 1024 - before[installedPatch].Length));
             Assert.Equal(betaReport.MergedCacheDigest, installer.RebuildMergedCache(localExileRoot, stock).Digest);
+            File.AppendAllText(installedPatch, " ");
+            var oversized = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));
+            Assert.Contains("16 MiB", oversized.Message);
 
             File.Delete(installedPatch);
             Assert.DoesNotContain(installer.AuditPackage(pkgCollisionDir, localExileRoot, installOpts)
@@ -645,6 +648,73 @@ public sealed class DatPatchWaypointPipelineTests
         finally { Directory.Delete(dir, true); }
     }
 
+    private static string Patch(string id, int hash) => $$"""
+        { "schemaVersion": 1, "modId": "{{id}}", "tables": { "WorldAreas": { "append": [
+          { "key": "{{id}}", "cloneFromRow": 0, "fields": { "Id": "{{id}}", "HASH16": {{hash}} } }
+        ] } } }
+        """;
+    private static InMemoryDat64Source Stock(bool malformed, byte id = 65)
+    {
+        var row = new byte[662];
+        BinaryPrimitives.WriteUInt64LittleEndian(row, 8);
+        byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, id, malformed ? (byte)0xD8 : (byte)0, 0, 0];
+        return new(new Dictionary<string, byte[]>
+        {
+            ["WorldAreas"] = new Dat64Table(1, row.Length, row, variables).Serialize(),
+        });
+    }
+    private static string[] Snapshot(string directory) => Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
+        .Order(StringComparer.Ordinal)
+        .Select(path => $"{Path.GetRelativePath(directory, path)}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))}")
+        .ToArray();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MalformedDatEncodingRejectsInstallAndRebuildWithoutPublication(bool utf16)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string install = Path.Combine(root.FullName, "install");
+            string package = Path.Combine(root.FullName, "package");
+            const string id = "area-encoding";
+            string patch = Patch(id, 1234).Replace($"\"Id\": \"{id}\"", "\"Id\": \"AreaX\"");
+            CreateModPackage(package, id, patch);
+            string input = Path.Combine(package, "client", "Mods", id, "content.datpatch.json");
+            Encoding encoding = utf16 ? Encoding.Unicode : new UTF8Encoding(false);
+            File.WriteAllText(input, patch.Replace("AreaX", "Area\U0001F600\uFFFD"), encoding);
+            var installer = new WaypointModInstaller();
+            var options = new InstallOptions { Dat64Source = Stock(false) };
+            var result = installer.Install(package, install, options);
+            Assert.True(result.Succeeded, result.ToHumanReadableSummary());
+            var rebuilt = installer.RebuildMergedCache(install, Stock(false));
+            Assert.True(rebuilt.Built);
+            string table = Assert.Single(Directory.GetFiles(rebuilt.MergedCacheDirectory, "*", SearchOption.AllDirectories),
+                path => path.EndsWith("WorldAreas.datc64", StringComparison.OrdinalIgnoreCase));
+            Assert.True(File.ReadAllBytes(table).AsSpan().IndexOf(Encoding.Unicode.GetBytes("Area\U0001F600\uFFFD")) >= 0);
+
+            byte[] malformed = [.. encoding.GetPreamble(), .. encoding.GetBytes(patch)];
+            int offset = malformed.AsSpan().IndexOf(encoding.GetBytes("X"));
+            if (utf16) malformed[offset + 1] = 0xD8;
+            else malformed[offset] = 0xFF;
+            File.WriteAllBytes(input, malformed);
+            string[] before = Snapshot(install);
+            var rejected = installer.Install(package, install, options);
+            Assert.False(rejected.Succeeded);
+            Assert.Contains("malformed text encoding", rejected.ToHumanReadableSummary());
+            Assert.Equal(before, Snapshot(install));
+
+            string installed = Assert.Single(Directory.GetFiles(install, "content.datpatch.json", SearchOption.AllDirectories));
+            File.WriteAllBytes(installed, malformed);
+            before = Snapshot(install);
+            var error = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(install, Stock(false)));
+            Assert.Contains("malformed text encoding", error.Message);
+            Assert.Equal(before, Snapshot(install));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task Upgrade_ValidatesStockIdentityAndRetainedPatchesBeforeReplacingAnyFiles()
     {
@@ -654,26 +724,6 @@ public sealed class DatPatchWaypointPipelineTests
         string retained = Path.Combine(root, "retained");
         const string modId = "area-upgrade";
         const string retainedId = "area-retained";
-        static string Patch(string id, int hash) => $$"""
-            { "schemaVersion": 1, "modId": "{{id}}", "tables": { "WorldAreas": { "append": [
-              { "key": "{{id}}", "cloneFromRow": 0, "fields": { "Id": "{{id}}", "HASH16": {{hash}} } }
-            ] } } }
-            """;
-        static InMemoryDat64Source Stock(bool malformed, byte id = 65)
-        {
-            var row = new byte[662];
-            BinaryPrimitives.WriteUInt64LittleEndian(row, 8);
-            byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, id, malformed ? (byte)0xD8 : (byte)0, 0, 0];
-            return new(new Dictionary<string, byte[]>
-            {
-                ["WorldAreas"] = new Dat64Table(1, row.Length, row, variables).Serialize(),
-            });
-        }
-        static string[] Snapshot(string directory) => Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
-            .Order(StringComparer.Ordinal)
-            .Select(path => $"{Path.GetRelativePath(directory, path)}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))}")
-            .ToArray();
-
         try
         {
             CreateModPackage(package, modId, Patch(modId, 1234));
