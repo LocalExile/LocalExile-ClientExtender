@@ -797,7 +797,16 @@ public static partial class DatPatchMerger
                     if (schema.Hash32Column is { } modH32)
                     {
                         bool explicitH32 = fieldOffsets.Contains(modH32.Offset);
-                        if (schema.Policy.Hash32 == Dat64Hash32Policy.ForeignMtxTypeHash32)
+                        if (schema.Policy.Hash32 == Dat64Hash32Policy.None)
+                        {
+                            bool idWritten = schema.PrimaryIdColumn is { } uncfgIdCol && fieldOffsets.Contains(uncfgIdCol.Offset);
+                            if (explicitH32 || idWritten)
+                            {
+                                throw new InvalidOperationException(
+                                    $"No verified HASH32 policy registered for '{schema.Name}'; modifying identity or HASH32 on row {targetRow} in mod '{mod.ModId}' is not allowed.");
+                            }
+                        }
+                        else if (schema.Policy.Hash32 == Dat64Hash32Policy.ForeignMtxTypeHash32)
                         {
                             bool typeChanged = schema.TryResolveColumn("Type", out var typeCol) && typeCol is not null &&
                                 fieldOffsets.Contains(typeCol.Offset);
@@ -833,6 +842,15 @@ public static partial class DatPatchMerger
                     if (schema.Hash16Column is { } modH16)
                     {
                         bool explicitH16 = fieldOffsets.Contains(modH16.Offset);
+                        if (schema.Policy.Hash16 == Dat64Hash16Policy.None)
+                        {
+                            bool idWritten = schema.PrimaryIdColumn is { } uncfgIdCol && fieldOffsets.Contains(uncfgIdCol.Offset);
+                            if (explicitH16 || idWritten)
+                            {
+                                throw new InvalidOperationException(
+                                    $"No verified HASH16 policy registered for '{schema.Name}'; modifying identity or HASH16 on row {targetRow} in mod '{mod.ModId}' is not allowed.");
+                            }
+                        }
                         if (schema.Policy.Hash16 == Dat64Hash16Policy.FoldFromHash32 && schema.Hash32Column is { } foldH32)
                         {
                             bool h32Changed = fieldOffsets.Contains(foldH32.Offset);
@@ -904,6 +922,7 @@ public static partial class DatPatchMerger
             }
         }
 
+        ValidateModifiedMtxTypeCoherence(tableStates, registry, source, auxReadTables);
         foreach (var state in tableStates.Values)
         {
             state.IndexOccupiedHashes();
@@ -3070,7 +3089,8 @@ public static partial class DatPatchMerger
         }
 
         string targetTable = remainder[..sep].Trim();
-        string targetRowId = TrimUnescaped(remainder[(sep + 1)..]);
+        string rawPayload = remainder[(sep + 1)..];
+        string targetRowId = IndexOfUnescaped(rawPayload, '=') >= 0 ? TrimUnescaped(rawPayload) : rawPayload.Trim();
         if (string.IsNullOrWhiteSpace(targetTable) || string.IsNullOrWhiteSpace(targetRowId))
         {
             throw new InvalidOperationException(
@@ -3309,6 +3329,77 @@ public static partial class DatPatchMerger
         }
 
         return false;
+    }
+
+    private static void ValidateModifiedMtxTypeCoherence(
+        Dictionary<string, TableMergeState> loadedStates,
+        Dat64SchemaRegistry registry,
+        IDat64Source source,
+        Dictionary<string, Dat64Table> auxReadTables)
+    {
+        if (!loadedStates.TryGetValue("MtxTypes", out TableMergeState? mtxState) ||
+            mtxState.ModifiedRows.Count == 0 ||
+            mtxState.Schema.Hash32Column is not { } mtxH32Col)
+        {
+            return;
+        }
+
+        Dictionary<int, uint>? changedMtxHashes = null;
+        foreach (int row in mtxState.ModifiedRows)
+        {
+            uint stockHash = mtxState.StockTable.ReadUInt32(row, mtxH32Col.Offset);
+            uint currentHash = BinaryPrimitives.ReadUInt32LittleEndian(mtxState.Patcher.GetFixedRowSpan(row).Slice(mtxH32Col.Offset, 4));
+            if (currentHash != stockHash)
+            {
+                changedMtxHashes ??= new Dictionary<int, uint>();
+                changedMtxHashes[row] = currentHash;
+            }
+        }
+
+        if (changedMtxHashes is null ||
+            !registry.TryGetTable("MtxTypeGameSpecific", out Dat64TableSchema? gsSchema) ||
+            gsSchema is null ||
+            !gsSchema.TryResolveColumn("Type", out Dat64ColumnSchema? typeCol) ||
+            typeCol is null ||
+            gsSchema.Hash32Column is not { } gsH32Col)
+        {
+            return;
+        }
+
+        if (loadedStates.TryGetValue("MtxTypeGameSpecific", out TableMergeState? gsState))
+        {
+            for (int r = 0; r < gsState.Patcher.RowCount; r++)
+            {
+                CheckRow(r, gsState.Patcher.GetFixedRowSpan(r));
+            }
+            return;
+        }
+
+        if (TryGetReadOnlyStockTable("MtxTypeGameSpecific", source, loadedStates, auxReadTables) is { } stockGs &&
+            stockGs.RowStride == gsSchema.RowStride)
+        {
+            for (int r = 0; r < stockGs.RowCount; r++)
+            {
+                CheckRow(r, stockGs.GetRowSpan(r));
+            }
+        }
+
+        void CheckRow(int gsRowIndex, ReadOnlySpan<byte> rowSpan)
+        {
+            ulong typeIdx = BinaryPrimitives.ReadUInt64LittleEndian(rowSpan.Slice(typeCol.Offset, 8));
+            if (typeIdx == Dat64Table.NullForeignRow || typeIdx > int.MaxValue ||
+                !changedMtxHashes.TryGetValue((int)typeIdx, out uint expectedHash))
+            {
+                return;
+            }
+
+            uint actualHash = BinaryPrimitives.ReadUInt32LittleEndian(rowSpan.Slice(gsH32Col.Offset, 4));
+            if (actualHash != expectedHash)
+            {
+                throw new InvalidOperationException(
+                    $"Modified MtxTypes[{typeIdx}].HASH32 (0x{expectedHash:X8}) leaves MtxTypeGameSpecific[{gsRowIndex}].HASH32 (0x{actualHash:X8}) stale. Update referencing MtxTypeGameSpecific rows or keep MtxTypes identity unchanged.");
+            }
+        }
     }
 
     private static long ReadHash16(Dat64ColumnSchema column, ReadOnlySpan<byte> row) => column.Type switch

@@ -121,7 +121,10 @@ public sealed class ClientBridgeHost : IDisposable
         Volatile.Write(ref _expectedGameplayContentDigest, string.IsNullOrWhiteSpace(rowMap?.GameplayDigest) ? null : rowMap.GameplayDigest.Trim());
     }
 
-    /// <summary>Sets or clears the expected SHA-256 <c>content-row-map.json</c> digest enforced during client handshakes.</summary>
+    /// <summary>
+    /// Sets or clears the expected SHA-256 <c>content-row-map.json</c> digest enforced during client handshakes.
+    /// Also clears any previously configured expected gameplay content digest so callers cannot leave a stale value.
+    /// </summary>
     public void SetExpectedContentRowMapDigest(string? digest)
     {
         Volatile.Write(ref _expectedContentRowMapDigest, string.IsNullOrWhiteSpace(digest) ? null : digest.Trim());
@@ -1561,7 +1564,9 @@ public sealed class ClientBridgeHost : IDisposable
         string? expectedFull = ExpectedContentRowMapDigest;
         // Align with LocalExile: a cosmetic-only bound map (cosmeticDigest without gameplayDigest) imposes no gameplay parity requirement.
         if (string.IsNullOrWhiteSpace(expectedGameplay) &&
-            ContentRowMap is { GameplayDigest: null, CosmeticDigest: not null } bound &&
+            ContentRowMap is { } bound &&
+            string.IsNullOrWhiteSpace(bound.GameplayDigest) &&
+            !string.IsNullOrWhiteSpace(bound.CosmeticDigest) &&
             string.Equals(expectedFull, bound.Digest?.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             return;

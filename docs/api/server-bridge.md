@@ -201,7 +201,7 @@ public sealed class ClientBridgeHost: IDisposable
 | Method | Summary |
 |---|---|
 | `public void SetExpectedContentRowMap(ContentRowMap? rowMap)` | Binds a server-loaded `ContentRowMap` and enforces its digest on future handshakes. |
-| `public void SetExpectedContentRowMapDigest(string? digest)` | Sets or clears the expected SHA-256 `content-row-map.json` digest enforced during client handshakes. |
+| `public void SetExpectedContentRowMapDigest(string? digest)` | Sets or clears the expected SHA-256 `content-row-map.json` digest enforced during client handshakes. Also clears any previously configured expected gameplay content digest so callers cannot leave a stale value. |
 | `public void SetExpectedGameplayContentDigest(string? digest)` | Sets or clears the expected gameplay content SHA-256 digest enforced during client handshakes. |
 | `public GatewayBridgeRegistration AttachToGatewayBus(string ownerId, Action<string, string?, object?>? onGatewayContext = null, string? domainKey = null, Action<string, Exception>? onDispatchError = null)` | Attaches this bridge to the process-wide cross-`AssemblyLoadContext` `GatewayBridgeBus` so multiple LocalExile server mods loaded simultaneously receive fanned-out `ClientHandshake`, `ClientUiEventNotification`, and mod-channel packets over `0x02CA` and `/nm` while emitting only a single deduplicated `ServerHandshake` on the wire. Dispose the returned handle when the mod unloads. |
 | `public IClientSession For(string connectionId)` | Gets or creates the `IClientSession` for `connectionId`. |
