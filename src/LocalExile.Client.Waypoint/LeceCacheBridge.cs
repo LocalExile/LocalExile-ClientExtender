@@ -139,12 +139,16 @@ public static class LeceCacheBridge
 
         if (!status.HasMergedContent)
         {
-            // Preserve manually built .merged-cache/ directories (e.g. `nativemods merge`) that lack a bridge fingerprint,
-            // and never auto-clean when an unreadable manifest was skipped during discovery.
+            // Preserve manually built .merged-cache/ directories (e.g. `nativemods merge`) that lack a bridge fingerprint.
             if (!status.MergedCachePresent || string.IsNullOrWhiteSpace(status.MergedCacheDirectory) ||
-                !IsBridgeOwnedCache(status.MergedCacheDirectory) || status.Warnings.Count > 0)
+                !IsBridgeOwnedCache(status.MergedCacheDirectory))
             {
                 return null;
+            }
+            // If unreadable manifests left zero active merged mods, preserve the directory on disk without mounting it as current.
+            if (status.Warnings.Count > 0)
+            {
+                return status with { Ok = false, Error = string.Join("; ", status.Warnings) };
             }
             return CleanCache(checkReq with { Action = "clean-cache" });
         }

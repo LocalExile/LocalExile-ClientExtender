@@ -254,6 +254,18 @@ public sealed class UnservedSpritePatchTests
             }
             Directory.Delete(strayBroken, recursive: true);
 
+            // Corrupting the sole merged mod's manifest must preserve .merged-cache on disk while refusing to mount it.
+            string demoManifestPath = Path.Combine(modsDir, "demo-host", "mod.json");
+            string validManifest = File.ReadAllText(demoManifestPath);
+            File.WriteAllText(demoManifestPath, "{ invalid json");
+            using (var bridge = new SimulatedNativeBridge())
+            using (var host = new ClientHostRuntime(bridge, new ClientHostOptions { ModsRootDirectory = modsDir }))
+            {
+                Assert.Null(host.MergedCacheMount);
+                Assert.True(Directory.Exists(Path.Combine(modsDir, ".merged-cache")));
+            }
+            File.WriteAllText(demoManifestPath, validManifest);
+
             // Now break the enabled mod's declared patch: startup rebuild fails on the bridge-owned cache,
             // so the host must refuse to mount the known-stale cache.
             File.Delete(patchPath);
