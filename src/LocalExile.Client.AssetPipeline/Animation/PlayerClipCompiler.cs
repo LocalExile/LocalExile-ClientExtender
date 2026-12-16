@@ -109,13 +109,35 @@ public static class PlayerClipCompiler
 
         float Frame(float source) => source > 0 && source == animation.DurationSeconds * Fps ? end : source * factor;
 
-        // Keep key times between frames. Insert blend boundaries even for a constant channel.
+        // Keep key times between frames. Resample blended LINEAR windows so sparse curves do not collapse.
         TKey[] Transform<T, TKey>(List<(float Frame, T Value)> keys, string interpolation, T bind, Func<T, T, float, T> lerp, Func<float, T, TKey> make)
         {
             float fadeIn = patch.BlendInMs * (Fps / 1000f), fadeOut = patch.BlendOutMs * (Fps / 1000f);
-            IEnumerable<float> samples = keys.Select(k => k.Frame);
+            var samples = new List<float>(keys.Select(k => k.Frame));
             if (interpolation == "STEP")
-                samples = samples.Concat(keys.Skip(1).Select(k => MathF.BitDecrement(k.Frame)));
+            {
+                for (int i = 1; i < keys.Count; ++i)
+                {
+                    float prevKey = keys[i - 1].Frame, frame = keys[i].Frame;
+                    float prev = MathF.BitDecrement(frame / Fps) * Fps;
+                    if (prev >= frame || prev / Fps >= frame / Fps) prev = MathF.BitDecrement(frame);
+                    while (prev / Fps >= frame / Fps && prev > prevKey) prev = MathF.BitDecrement(prev);
+                    samples.Add(prev > prevKey ? prev : MathF.BitDecrement(frame));
+                }
+            }
+            else
+            {
+                void SampleBlend(float start, float stop)
+                {
+                    if (stop <= start) return;
+                    int first = (int)MathF.Floor(start) + 1;
+                    int last = (int)MathF.Ceiling(stop) - 1;
+                    if (first > last) samples.Add((start + stop) * 0.5f);
+                    else for (int f = first; f <= last; ++f) samples.Add(f);
+                }
+                SampleBlend(0, fadeIn);
+                SampleBlend(end - fadeOut, end);
+            }
             var times = samples.Append(0).Append(end).Append(fadeIn).Append(end - fadeOut)
                 .Select(t => Math.Clamp(t, 0, end)).Distinct().Order();
             int j = 0;

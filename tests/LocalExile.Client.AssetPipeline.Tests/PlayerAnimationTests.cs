@@ -334,4 +334,76 @@ public sealed class PlayerAnimationTests
             Directory.Delete(temp, recursive: true);
         }
     }
+
+    [Fact]
+    public void BlendResamplesSparseLinearAndStepPreservesFrame31Transition()
+    {
+        var bindMatrix = Matrix4x4.CreateScale(new Vector3(1, 2, 1)) *
+            Matrix4x4.CreateFromQuaternion(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.5f)) *
+            Matrix4x4.CreateTranslation(new Vector3(0, 10, 0));
+        var skeleton = new AstSkeleton(12, [new("root", -1, Matrix4x4.Identity), new("arm", 0, bindMatrix)], []);
+
+        // Sparse 2-key LINEAR motion (0 -> 10 over 1000 ms) with full BlendOutMs = 1000 must preserve interior peak (~2.5 at frame 15).
+        var baseScene = GlbParser.Parse(PoeToGlbExporter.ExportRig(skeleton));
+        var sparseLinear = baseScene with
+        {
+            Animations = [new("swing", 1f, [new(0, "translation", "LINEAR", [0f, 1f], [0f, 0f, 0f, 10f, 0f, 0f])])],
+        };
+        var blended = PlayerClipCompiler.Compile(skeleton, sparseLinear, new("swing", "swing.glb", [], BlendOutMs: 1000));
+        var mid = blended.Tracks[0].TranslationKeys.Single(k => MathF.Abs(k.Frame - 15f) < 0.001f);
+        Assert.InRange(mid.Value.Y, 2.49f, 2.51f);
+        Assert.Equal(0f, blended.Tracks[0].TranslationKeys[0].Value.Y, 4);
+        Assert.Equal(0f, blended.Tracks[0].TranslationKeys[^1].Value.Y, 4);
+
+        // Unanimated child bone inherits exact non-identity bind pose.
+        Assert.Equal(new Vector3(0, 10, 0), blended.Tracks[1].TranslationKeys[0].Value);
+        Assert.Equal(new Vector3(1, 2, 1), blended.Tracks[1].ScaleKeys[0].Value);
+
+        // STEP transition at frame 31 must produce a distinct timestamp in float32 seconds on ExportRig round-trip.
+        var stepScene = sparseLinear with
+        {
+            Animations = [new("snap", 31f / 30f, [new(0, "translation", "STEP", [0f, 31f / 30f], [0f, 0f, 0f, 5f, 0f, 0f])])],
+        };
+        var stepped = PlayerClipCompiler.Compile(skeleton, stepScene, new("snap", "snap.glb", [], LengthMs: (int)Math.Round(31000d / 30d)));
+        var reexported = GlbParser.Parse(PoeToGlbExporter.ExportRig(skeleton with { Animations = [stepped] }));
+        var ch = reexported.Animations![0].Channels.Single(c => c.TargetNodeIndex == 0 && c.Path == "translation");
+        Assert.Equal(3, ch.InputTimes.Count);
+        Assert.True(ch.InputTimes[1] < ch.InputTimes[2]);
+        Assert.Equal(0f, ch.OutputValues[3], 4);
+        Assert.Equal(5f, ch.OutputValues[6], 4);
+    }
+
+    [Fact]
+    public void PatcherRejectsMissingAndCyclicSecondName()
+    {
+        var clip = Wave("base");
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms);
+        w.Write(new byte[] { 12, 1, 0, 1, 0, 0, 0, 0, 255, 255 });
+        for (int i = 0; i < 16; ++i) w.Write(i % 5 == 0 ? 1f : 0f);
+        w.Write((ushort)4);
+        w.Write("root"u8);
+        using var trackMs = new MemoryStream();
+        using var tw = new BinaryWriter(trackMs);
+        PoeAstWriter.WriteTracks(tw, clip, 1, 12);
+        byte[] trackBytes = trackMs.ToArray();
+        w.Write(new byte[] { 1, 0, 30, (byte)'o', 0, 4, 0 });
+        w.Write(0);
+        w.Write(trackBytes.Length);
+        w.Write("base"u8);
+        int comp = trackBytes.Length + 2;
+        foreach (int n in new[] { trackBytes.Length, comp, 52, 12, 1, trackBytes.Length, 0, comp, 0, 1, 262144, 0, 0, 0, 0, comp }) w.Write(n);
+        w.Write((ushort)0x06cc);
+        w.Write(trackBytes);
+
+        var rig = new PoeAstV12Patcher(ms.ToArray());
+        Assert.Throws<InvalidDataException>(() => rig.Append([clip with { Name = "orphan", SecondName = "missing" }]));
+        Assert.Throws<InvalidDataException>(() => rig.Append([
+            clip with { Name = "cycleA", SecondName = "cycleB" },
+            clip with { Name = "cycleB", SecondName = "cycleA" },
+        ]));
+        Assert.Throws<InvalidDataException>(() => rig.Append([clip with { Name = "wrongcase", SecondName = "BASE" }]));
+        byte[] ok = rig.Append([clip with { Name = "derived", SecondName = "base" }]);
+        Assert.Equal(2, PoeAstV12Patcher.Verify(ok).AnimationCount);
+    }
 }

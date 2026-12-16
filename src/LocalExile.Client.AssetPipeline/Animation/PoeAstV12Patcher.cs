@@ -66,7 +66,22 @@ public sealed class PoeAstV12Patcher
             offset += h.BlobSize;
         }
         if (offset != rawSize) throw new InvalidDataException("AST clip table does not cover the track stream.");
+        var bases = headers.ToDictionary(h => h.Name, h => h.SecondName, StringComparer.Ordinal);
+        foreach (var h in headers)
+            ValidateBaseChain(h.Name, h.SecondName, bases);
         file = astBytes.ToArray();
+    }
+
+    private static void ValidateBaseChain(string name, string? secondName, Dictionary<string, string?> bases)
+    {
+        if (secondName == null) return;
+        var seen = new HashSet<string>(StringComparer.Ordinal) { name };
+        for (string? cur = secondName; cur != null;)
+        {
+            if (!bases.TryGetValue(cur, out string? next) || !seen.Add(cur))
+                throw new InvalidDataException($"Unknown or cyclic AST base clip '{cur}' referenced by '{name}'.");
+            cur = next;
+        }
     }
 
     private static byte[] Decode(Bundles2Reader.HybridOodleDecoder decoder, ReadOnlySpan<byte> chunk, int length)
@@ -165,8 +180,8 @@ public sealed class PoeAstV12Patcher
         var reference = ReadClip(index, data);
         var resolved = PoeToGlbExporter.ResolveTracks(Skeleton, reference, name =>
         {
-            int parent = headers.FindIndex(h => h.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            return parent < 0 ? null : ReadClip(parent, data);
+            int parent = headers.FindIndex(h => h.Name.Equals(name, StringComparison.Ordinal));
+            return parent >= 0 ? ReadClip(parent, data) : throw new InvalidDataException($"Unknown base clip '{name}'.");
         });
         return PoeToGlbExporter.ExportRig(Skeleton with { Animations = [resolved] });
     }
@@ -193,12 +208,20 @@ public sealed class PoeAstV12Patcher
         w.Write(checked(headers.Count + clips.Count));
         w.Write(file, 7, bundle - 7);
         var names = headers.Select(h => h.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var bases = headers.ToDictionary(h => h.Name, h => h.SecondName, StringComparer.Ordinal);
         foreach (var clip in clips)
         {
             if (!AnimationPatchDocument.Token(clip.Name) ||
                 !names.Add(clip.Name) || clip.Tracks.Count is 0 or > 255 || clip.Fps == 0 ||
                 clip.Playback is not ((byte)'o' or (byte)'l' or (byte)'n'))
                 throw new InvalidDataException($"Invalid or duplicate AST clip '{clip.Name}'.");
+            if (clip.SecondName != null && !AnimationPatchDocument.Token(clip.SecondName))
+                throw new InvalidDataException($"Invalid base clip name '{clip.SecondName}'.");
+            bases.Add(clip.Name, clip.SecondName);
+        }
+        foreach (var clip in clips) ValidateBaseChain(clip.Name, clip.SecondName, bases);
+        foreach (var clip in clips)
+        {
             ValidateTracks(clip, Skeleton.Bones.Count);
             int start = checked((int)tail.Length);
             PoeAstWriter.WriteTracks(tracks, clip, Skeleton.Bones.Count, 12);
@@ -207,8 +230,6 @@ public sealed class PoeAstV12Patcher
             w.Write(clip.Fps);
             w.Write(clip.Playback);
             w.Write((byte)0);
-            if (clip.SecondName != null && !AnimationPatchDocument.Token(clip.SecondName))
-                throw new InvalidDataException($"Invalid base clip name '{clip.SecondName}'.");
             w.Write((byte)clip.Name.Length);
             w.Write((byte)(clip.SecondName?.Length ?? 0));
             w.Write(checked(keep * Block + start));
