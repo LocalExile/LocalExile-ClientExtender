@@ -515,4 +515,96 @@ public sealed class DatEnginePolicyTests
         var badH16Append = Append("DropEffects", new { Id = "X", HASH16 = 42 });
         Assert.Contains("No verified HASH16 policy", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(customSrc, [badH16Append], customReg)).Message);
     }
+
+    [Fact]
+    public void SpacedLanguageFoldersSyncWhileBalanceAndArchiveRootSubdirsAreIgnored()
+    {
+        const string name = "ClientStrings";
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[{"name":"ClientStrings","columns":[{"name":"Id","type":"string"},{"name":"Text","type":"string"},{"name":"HASH32","type":"u32"}]}]}
+            """);
+        byte[] stock = Table(20);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["Data/ClientStrings.datc64"] = stock,
+            ["data/traditional chinese/clientstrings.datc64"] = stock,
+            ["data/traditional chinese/clientstrings.datcl64"] = stock,
+            ["data/balance/clientstrings.datc64"] = stock,
+        });
+        var merged = DatPatchMerger.Merge(source, [Append(name, new { Id = "NewId", Text = "Hello" })], registry);
+        Assert.Contains("Data/traditional chinese/clientstrings.datc64", merged.GeneratedOverlays.Keys);
+        Assert.Contains("Data/traditional chinese/clientstrings.datcl64", merged.GeneratedOverlays.Keys);
+        Assert.DoesNotContain(merged.GeneratedOverlays.Keys, k => k.Contains("balance", StringComparison.OrdinalIgnoreCase));
+
+        // Client root containing a Content.ggpk without loose Data/ must not treat arbitrary client subfolders as locales.
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            byte[] emptyGgpk = [12, 0, 0, 0, (byte)'G', (byte)'G', (byte)'P', (byte)'K', 4, 0, 0, 0];
+            File.WriteAllBytes(Path.Combine(root, "Content.ggpk"), emptyGgpk);
+            Directory.CreateDirectory(Path.Combine(root, "Backup"));
+            File.WriteAllBytes(Path.Combine(root, "Backup", "ClientStrings.datc64"), stock);
+            using (var archiveOnly = new DirectoryDat64Source(root))
+            {
+                Assert.Empty(archiveOnly.ReadLocalizedSiblings(name));
+            }
+            Directory.CreateDirectory(Path.Combine(root, "Data", "Traditional Chinese"));
+            File.WriteAllBytes(Path.Combine(root, "Data", "ClientStrings.datc64"), stock);
+            File.WriteAllBytes(Path.Combine(root, "Data", "Traditional Chinese", "ClientStrings.datc64"), stock);
+            using var dirSource = new DirectoryDat64Source(root);
+            var disk = DatPatchMerger.Merge(dirSource, [Append(name, new { Id = "NewId", Text = "Hello" })], registry);
+            Assert.Contains("Data/Traditional Chinese/ClientStrings.datc64", disk.GeneratedOverlays.Keys);
+            Assert.DoesNotContain(disk.GeneratedOverlays.Keys, k => k.Contains("Backup", StringComparison.OrdinalIgnoreCase));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void ForwardLookupCanonicalizesHexDefaultsAndEscapedWhitespaceAndCompanionArraysAreChecked()
+    {
+        var registry = Dat64SchemaRegistry.LoadFromJson("""
+            {"tables":[
+              {"name":"Tags","columns":[{"name":"Id","type":"string"}]},
+              {"name":"ProjectilesArtVariations","columns":[{"name":"Id","type":"string"},{"name":"Variant","type":"i32"}]},
+              {"name":"BuffDefinitions","columns":[{"name":"HexMatch","type":"i32"},{"name":"DefaultMatch","type":"i32"},{"name":"SpaceMatch","type":"i32"}]}
+            ]}
+            """);
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["Tags"] = Table(8), ["ProjectilesArtVariations"] = Table(12), ["BuffDefinitions"] = Table(12),
+        });
+        var patch = DatPatchDocument.Parse("""
+            {"modId":"test","tables":{
+              "Tags":{"append":[{"key":"t","fields":{"Id":"Trailing "}}]},
+              "ProjectilesArtVariations":{"append":[
+                {"key":"hex","fields":{"Id":"same","Variant":"0x65"}},
+                {"key":"def","fields":{"Id":"zero"}}]},
+              "BuffDefinitions":{"append":[{"key":"b","fields":{
+                "HexMatch":"$lookup:ProjectilesArtVariations:Id=same&Variant=101",
+                "DefaultMatch":"$lookup:ProjectilesArtVariations:Id=zero&Variant=0",
+                "SpaceMatch":"$lookup:Tags:Id=Trailing\\ "}}]}
+            }}
+            """);
+        var defs = Dat64Table.Parse(DatPatchMerger.Merge(source, [patch], registry).MergedTables["BuffDefinitions"]);
+        Assert.Equal(1, defs.ReadInt32(1, 0));
+        Assert.Equal(2, defs.ReadInt32(1, 4));
+        Assert.Equal(1, defs.ReadInt32(1, 8));
+
+        // Companion array checks on GrantedEffectStatSetsPerLevel (FloatStatsValues, InterpolationBases, StatInterpolations sum).
+        const string ssName = "GrantedEffectStatSetsPerLevel";
+        var ssStock = Source(ssName, Table(Default.GetRequiredTable(ssName).RowStride));
+        var badFsv = Append(ssName, new { StatSet = 1, GemLevel = 2, FloatStats = (int[])[0], BaseResolvedValues = (float[])[1f], FloatStatsValues = Array.Empty<int>(), InterpolationBases = (int[])[0], StatInterpolations = (int[])[1] });
+        Assert.Contains("FloatStatsValues", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(ssStock, [badFsv])).Message);
+        var badInterp = Append(ssName, new { StatSet = 1, GemLevel = 2, FloatStats = (int[])[0], BaseResolvedValues = (float[])[1f], FloatStatsValues = (int[])[1], InterpolationBases = (int[])[0], AdditionalStats = (int[])[1], AdditionalStatsValues = (int[])[2], StatInterpolations = (int[])[1] });
+        Assert.Contains("StatInterpolations", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(ssStock, [badInterp])).Message);
+
+        // Sentinel-overlap check (< 8) in VerifyNoPointerArrayAliasing.
+        var arrSchema = Dat64SchemaRegistry.LoadFromJson("""{"tables":[{"name":"Test","columns":[{"type":"i32","array":true}]}]}""").GetRequiredTable("Test");
+        byte[] fixedRows = new byte[16];
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRows, 1);
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRows.AsSpan(8), 4);
+        byte[] varSec = new byte[24];
+        BinaryPrimitives.WriteUInt64LittleEndian(varSec, Dat64Table.Sentinel);
+        Assert.Throws<InvalidDataException>(() => DatPatchMerger.VerifyNoPointerArrayAliasing(arrSchema, new Dat64Table(1, 16, fixedRows, varSec), 0));
+    }
 }

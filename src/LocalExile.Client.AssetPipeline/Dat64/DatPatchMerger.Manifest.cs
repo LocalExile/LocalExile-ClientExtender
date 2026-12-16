@@ -84,8 +84,17 @@ public static partial class DatPatchMerger
     {
         string[] parts = path.Replace('\\', '/').Split('/');
         if (parts[0].Equals("Data", StringComparison.OrdinalIgnoreCase)) parts = parts[1..];
-        if (parts.Length is < 1 or > 2 || (parts.Length == 2 &&
-            (parts[0].Length == 0 || !parts[0].All(c => char.IsLetterOrDigit(c) || c is '-' or '_')))) return false;
+        if (parts.Length is < 1 or > 2) return false;
+        if (parts.Length == 2)
+        {
+            string folder = parts[0];
+            if (folder.Length == 0 || char.IsWhiteSpace(folder[0]) || char.IsWhiteSpace(folder[^1]) ||
+                folder.Equals("Balance", StringComparison.OrdinalIgnoreCase) ||
+                !folder.All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or ' '))
+            {
+                return false;
+            }
+        }
         return parts[^1].Equals(tableName + ".datcl64", StringComparison.OrdinalIgnoreCase) ||
                (parts.Length == 2 && parts[^1].Equals(tableName + ".datc64", StringComparison.OrdinalIgnoreCase));
     }

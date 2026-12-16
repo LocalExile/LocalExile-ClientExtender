@@ -129,8 +129,15 @@ public sealed class DirectoryDat64Source : IDat64Source, IDisposable
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(_rootDir))
         {
-            string root = FindLooseEntry(_rootDir, "Data", directories: true) ?? _rootDir;
-            foreach (string dir in Directory.EnumerateDirectories(root).Prepend(root))
+            bool hasArchive = File.Exists(Path.Combine(_rootDir, "Content.ggpk")) ||
+                File.Exists(Path.Combine(_rootDir, "Bundles2", "_.index.bin"));
+            string? looseDataDir = FindLooseEntry(_rootDir, "Data", directories: true);
+            string root = looseDataDir ?? _rootDir;
+            // Only scan subdirectories of a loose Data/ folder (or standalone loose-data root without an archive).
+            IEnumerable<string> dirs = looseDataDir is not null || !hasArchive
+                ? Directory.EnumerateDirectories(root).Prepend(root)
+                : [root];
+            foreach (string dir in dirs)
             {
                 foreach (string extension in new[] { ".datc64", ".datcl64" })
                 {
@@ -3059,7 +3066,7 @@ public static partial class DatPatchMerger
         }
 
         string targetTable = remainder[..sep].Trim();
-        string targetRowId = remainder[(sep + 1)..].Trim();
+        string targetRowId = TrimUnescaped(remainder[(sep + 1)..]);
         if (string.IsNullOrWhiteSpace(targetTable) || string.IsNullOrWhiteSpace(targetRowId))
         {
             throw new InvalidOperationException(
@@ -3656,6 +3663,7 @@ public static partial class DatPatchMerger
         Dictionary<(string Table, string Key), ReservedRow> reservedSymbols)
     {
         private readonly Dictionary<(string Table, bool Strict), Dictionary<string, int>> _cachedIdMaps = new();
+        private int _predicateDepth;
 
         public void ValidateStockRowIndex(string? tableName, long row, string modId, string context)
         {
@@ -3700,7 +3708,19 @@ public static partial class DatPatchMerger
                 Dat64Table stock = TryGetReadOnlyStockTable(canonical, source, loadedStates, auxReadTables)
                     ?? throw new FileNotFoundException($"Missing lookup table '{canonical}'.");
                 loadedStates.TryGetValue(canonical, out var state);
-                return ResolvePredicates(schema, stock, state, rowId, modId, context, reservedSymbols);
+                if (_predicateDepth >= 8)
+                {
+                    throw new InvalidOperationException($"Nested $lookup depth exceeded while resolving '$lookup:{canonical}:{rowId}' in mod '{modId}'.");
+                }
+                _predicateDepth++;
+                try
+                {
+                    return ResolvePredicates(schema, stock, state, rowId, modId, context, reservedSymbols, this);
+                }
+                finally
+                {
+                    _predicateDepth--;
+                }
             }
 
             if ((!requireExactStride || IsNodeTable(canonical)) &&

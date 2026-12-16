@@ -24,8 +24,10 @@ public sealed record Dat64TablePolicy
     internal static readonly (string Left, string Right)[] ParallelArrays =
     [
         ("ConstantStats", "ConstantStatsValues"), ("CostAmounts", "CostTypes"), ("Stats", "StatValues"),
-        ("FloatStats", "BaseResolvedValues"), ("AdditionalStats", "AdditionalStatsValues"),
+        ("FloatStats", "BaseResolvedValues"), ("FloatStats", "FloatStatsValues"), ("FloatStats", "InterpolationBases"),
+        ("AdditionalStats", "AdditionalStatsValues"),
         ("SpawnWeight_Tags", "SpawnWeight_Values"), ("SpawnWeight_TagsKeys", "SpawnWeight_Values"),
+        ("GenerationWeight_TagsKeys", "GenerationWeight_Values"),
     ];
 
     private static readonly Dat64TablePolicy Default = new();

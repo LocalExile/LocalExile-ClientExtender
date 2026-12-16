@@ -1202,7 +1202,7 @@ public sealed class Dat64TablePatcher
                 {
                     continue;
                 }
-                if (width == 0 || start > (ulong)table.VariableSection.Length ||
+                if (width == 0 || start < Dat64Table.SentinelLength || start > (ulong)table.VariableSection.Length ||
                     count > ((ulong)table.VariableSection.Length - start) / width)
                 {
                     throw new InvalidDataException($"Invalid range in {schema.Name}[{row}].{column.Name}.");
