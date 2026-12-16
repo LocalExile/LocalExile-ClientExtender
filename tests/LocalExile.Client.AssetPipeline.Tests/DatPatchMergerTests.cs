@@ -9,12 +9,17 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 public sealed class DatPatchMergerTests
 {
     [Fact]
-    public void Parse_PassiveJewelSlotsAreReadOnly()
+    public void Parse_ReferenceOnlyTablesAreReadOnly()
     {
         var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse("""
-            {"modId":"test","tables":{"PassiveJewelSlots":{"modify":[{"rowIndex":0,"fields":{"Slot":0}}]}}}
+            {"modId":"test","tables":{"PassiveSkillOverrideTypes":{"modify":[{"rowIndex":0,"fields":{"Id":"x"}}]}}}
             """));
         Assert.Contains("read-only", error.Message);
+
+        var villageError = Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse("""
+            {"modId":"test","tables":{"VillageBaseStats":{"modify":[{"rowIndex":0,"fields":{"Id":"x"}}]}}}
+            """));
+        Assert.Contains("read-only", villageError.Message);
     }
 
     [Fact]
@@ -685,21 +690,28 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 89 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + 10 node tables + 41 skill and art tables + gated ActionTypes) must be present
+        // All 101 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + 22 node tables + 41 skill and art tables + gated ActionTypes) must be present
         // in the bundled schema.
-        Assert.Equal(89, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        Assert.Equal(101, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         (string Name, int Stride)[] nodeTables =
         [
             ("PassiveSkills", 354), ("PassiveSkillMasteryGroups", 81), ("PassiveSkillMasteryEffects", 70),
-            ("PassiveSkillOverrides", 156), ("PassiveSkillTattoos", 68),
+            ("PassiveJewelSlots", 77), ("PassiveSkillOverrides", 156), ("PassiveSkillTattoos", 68),
             ("AlternatePassiveSkills", 184), ("PassiveTreeExpansionSkills", 64),
             ("MapDeviceRecipes", 154), ("MapPins", 140), ("MapConnections", 120),
+            ("MemoryLineType", 118), ("DelveRooms", 40),
+            ("LabyrinthSection", 40), ("LabyrinthSectionLayout", 108),
         ];
         foreach (var (nodeTable, stride) in nodeTables)
         {
             Assert.Contains(nodeTable, Dat64SchemaRegistry.AppendableRegistryTables);
             Assert.Equal(stride, schema.GetRequiredTable(nodeTable).RowStride);
+        }
+        foreach (string extraNodeTable in new[] { "PantheonPanelLayout", "VillageShippingPorts", "DeepwaterRooms", "SanctumRoomTypes", "SanctumRooms", "IncursionRooms", "DelveFeatures" })
+        {
+            Assert.Contains(extraNodeTable, Dat64SchemaRegistry.AppendableRegistryTables);
+            Assert.True(schema.GetRequiredTable(extraNodeTable).RowStride > 0);
         }
         foreach (string tableName in Dat64SchemaRegistry.AppendableRegistryTables)
         {
@@ -724,8 +736,7 @@ public sealed class DatPatchMergerTests
         Assert.DoesNotContain("Stats", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("ItemClasses", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("CraftableModTypes", Dat64SchemaRegistry.AppendableRegistryTables);
-        Assert.DoesNotContain("PassiveJewelSlots", Dat64SchemaRegistry.AppendableRegistryTables);
-        Assert.Equal(77, schema.GetRequiredTable("PassiveJewelSlots").RowStride);
+        Assert.DoesNotContain("VillageBaseStats", Dat64SchemaRegistry.AppendableRegistryTables);
 
         // Verified 3.29.3d exact strides
         Assert.Equal(374, schema.GetRequiredTable("BaseItemTypes").RowStride);
@@ -1266,6 +1277,31 @@ public sealed class DatPatchMergerTests
         InvalidOperationException ex464 = Assert.Throws<InvalidOperationException>(() =>
             DatPatchMerger.Merge(stock, [mod464]));
         Assert.Contains("464", ex464.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Merge_RejectsAnExplicitBaseItemTypesHash32ThatIsNotMurmurOfTheId()
+    {
+        InMemoryDat64Source stock = BuildSyntheticStockSource();
+        string Doc(string hash) => $$"""
+        {
+          "schemaVersion": 1,
+          "modId": "hash-check",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [ { "key": "k", "cloneFromId": "Metadata/Items/Currency/CurrencyRemoveMod",
+                "fields": { "Id": "Metadata/Items/Currency/HashCheck", "HASH32": {{hash}} } } ]
+            }
+          }
+        }
+        """;
+
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(Doc("516848240"))]));
+        Assert.Contains("does not match Murmur(Id)", ex.Message, StringComparison.Ordinal);
+
+        uint good = PoeHashing.Hash32("Metadata/Items/Currency/HashCheck");
+        DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(Doc(good.ToString(CultureInfo.InvariantCulture)))]);
     }
 
     [Fact]

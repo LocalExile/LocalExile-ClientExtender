@@ -2543,6 +2543,7 @@ internal sealed class ScopedGameServices : IGameServices
         track(player);
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
+        AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, track);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2618,6 +2619,7 @@ internal sealed class ScopedGameServices : IGameServices
     public IPlayerService Player { get; }
     public ITerrainService Terrain => _runtime.Terrain;
     public IPassiveTreeService PassiveTree => _runtime.PassiveTree;
+    public IAtlasWidgetService AtlasWidgets { get; }
     public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
@@ -2635,6 +2637,25 @@ internal sealed class ScopedGameServices : IGameServices
             {
                 _loader.UnregisterFrameCallback(_mod, value);
             }
+        }
+    }
+
+    private sealed class TrackedAtlasWidgetService(IAtlasWidgetService inner, Action<IDisposable> track) : IAtlasWidgetService
+    {
+        public bool IsAvailable => inner.IsAvailable;
+
+        public IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)
+        {
+            IAtlasWidgetHandle handle = inner.RegisterBeacon(options);
+            track(handle);
+            return handle;
+        }
+
+        public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)
+        {
+            IAtlasWidgetHandle handle = inner.RegisterCounter(options);
+            track(handle);
+            return handle;
         }
     }
 

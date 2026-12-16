@@ -3238,6 +3238,43 @@ NM_API nm_status_t NM_CALL nm_files_oodle_decompress(
     uint8_t*       out_raw,
     size_t         raw_len);
 
+/* Central Atlas Widgets API (beacons & counter plaques cloned from Maven's tracker). */
+typedef enum nm_atlas_widget_kind_t {
+    NM_ATLAS_WIDGET_BEACON  = 1,
+    NM_ATLAS_WIDGET_COUNTER = 2
+} nm_atlas_widget_kind_t;
+
+/* Fixed-layout descriptor for registering/updating a Central Atlas widget (672 bytes). */
+typedef struct nm_atlas_widget_desc_t {
+    uint32_t struct_size;       /* +0x000 sizeof(nm_atlas_widget_desc_t) */
+    uint32_t kind;              /* +0x004 nm_atlas_widget_kind_t */
+    int32_t  progress;          /* +0x008 beacon progress numerator (>= 0) */
+    int32_t  max_progress;      /* +0x00c beacon progress denominator (>= 0) */
+    uint8_t  is_active;         /* +0x010 non-zero when beacon glow/active state is enabled */
+    uint8_t  reserved[3];       /* +0x011 zero-padded */
+    float    offset_x;          /* +0x014 horizontal offset relative to Maven tracker */
+    float    offset_y;          /* +0x018 vertical offset relative to Maven tracker */
+    uint32_t reserved2;         /* +0x01c zero-padded */
+    char     title[64];         /* +0x020 UTF-8 beacon title (fallback label when max_progress == 0) */
+    char     tooltip[256];      /* +0x060 UTF-8 default hover tooltip */
+    char     active_tooltip[256]; /* +0x160 UTF-8 active-state beacon tooltip (optional) */
+    char     text[64];          /* +0x260 UTF-8 counter plaque text */
+} nm_atlas_widget_desc_t;
+
+typedef void (NM_CALL *nm_atlas_widget_click_fn)(uint32_t widget_id, void* user_data);
+
+NM_API nm_status_t NM_CALL nm_atlas_widget_register(
+    const nm_atlas_widget_desc_t* desc,
+    uint32_t*                     out_widget_id);
+NM_API nm_status_t NM_CALL nm_atlas_widget_update(
+    uint32_t                      widget_id,
+    const nm_atlas_widget_desc_t* desc);
+NM_API nm_status_t NM_CALL nm_atlas_widget_unregister(uint32_t widget_id);
+NM_API nm_status_t NM_CALL nm_atlas_widget_clear_all(void);
+NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
+    nm_atlas_widget_click_fn callback,
+    void*                    user_data);
+
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,

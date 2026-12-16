@@ -1107,6 +1107,162 @@ public sealed partial class SimulatedNativeBridge
         cb?.Invoke(fixedDt);
     }
 
+    private readonly Dictionary<uint, SimulatedAtlasWidget> _simAtlasWidgets = [];
+    private uint _nextSimAtlasWidgetId = 1;
+    private Action<uint>? _simAtlasWidgetClickCallback;
+
+    /// <summary>Snapshot of a custom Central Atlas widget registered against <see cref="SimulatedNativeBridge"/>.</summary>
+    public sealed record SimulatedAtlasWidget(
+        uint WidgetId,
+        LocalExile.Client.Sdk.AtlasWidgetKind Kind,
+        string Title,
+        string Text,
+        string Tooltip,
+        string ActiveTooltip,
+        int Progress,
+        int MaxProgress,
+        bool IsActive,
+        float OffsetX,
+        float OffsetY);
+
+    /// <inheritdoc/>
+    public bool SupportsAtlasWidgets => true;
+
+    /// <inheritdoc/>
+    public uint RegisterAtlasWidget(
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        string? title,
+        string? text,
+        string? tooltip,
+        string? activeTooltip,
+        int progress,
+        int maxProgress,
+        bool isActive,
+        float offsetX,
+        float offsetY)
+    {
+        lock (_gate)
+        {
+            uint id = _nextSimAtlasWidgetId++;
+            _simAtlasWidgets[id] = new SimulatedAtlasWidget(
+                id,
+                kind,
+                title ?? string.Empty,
+                text ?? string.Empty,
+                tooltip ?? string.Empty,
+                activeTooltip ?? string.Empty,
+                progress,
+                maxProgress,
+                isActive,
+                offsetX,
+                offsetY);
+            return id;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool UpdateAtlasWidget(
+        uint widgetId,
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        string? title,
+        string? text,
+        string? tooltip,
+        string? activeTooltip,
+        int progress,
+        int maxProgress,
+        bool isActive,
+        float offsetX,
+        float offsetY)
+    {
+        lock (_gate)
+        {
+            if (!_simAtlasWidgets.ContainsKey(widgetId))
+            {
+                return false;
+            }
+
+            _simAtlasWidgets[widgetId] = new SimulatedAtlasWidget(
+                widgetId,
+                kind,
+                title ?? string.Empty,
+                text ?? string.Empty,
+                tooltip ?? string.Empty,
+                activeTooltip ?? string.Empty,
+                progress,
+                maxProgress,
+                isActive,
+                offsetX,
+                offsetY);
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool UnregisterAtlasWidget(uint widgetId)
+    {
+        lock (_gate)
+        {
+            return _simAtlasWidgets.Remove(widgetId);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void ClearAtlasWidgets()
+    {
+        lock (_gate)
+        {
+            _simAtlasWidgets.Clear();
+        }
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterAtlasWidgetClickCallback(Action<uint> onClick)
+    {
+        ArgumentNullException.ThrowIfNull(onClick);
+        lock (_gate)
+        {
+            _simAtlasWidgetClickCallback = onClick;
+        }
+
+        return new ActionDisposable(() =>
+        {
+            lock (_gate)
+            {
+                if (_simAtlasWidgetClickCallback == onClick)
+                {
+                    _simAtlasWidgetClickCallback = null;
+                }
+            }
+        });
+    }
+
+    /// <summary>Returns a snapshot of all currently registered simulated Central Atlas widgets.</summary>
+    public IReadOnlyList<SimulatedAtlasWidget> GetSimulatedAtlasWidgets()
+    {
+        lock (_gate)
+        {
+            return [.. _simAtlasWidgets.Values.OrderBy(w => w.WidgetId)];
+        }
+    }
+
+    /// <summary>Dispatches a simulated player click on a registered Central Atlas widget.</summary>
+    public bool SimulateAtlasWidgetClick(uint widgetId)
+    {
+        Action<uint>? cb;
+        lock (_gate)
+        {
+            if (!_simAtlasWidgets.ContainsKey(widgetId))
+            {
+                return false;
+            }
+
+            cb = _simAtlasWidgetClickCallback;
+        }
+
+        cb?.Invoke(widgetId);
+        return cb is not null;
+    }
+
     private static List<ItemModInfo> FilterModsByMask(List<ItemModInfo> mods, ItemModKindMask mask)
     {
         if (mask == ItemModKindMask.All)

@@ -284,6 +284,9 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Character and Atlas passive skill tree allocation and search service (SDK 1.6.0+).</summary>
     public PassiveTreeService PassiveTree { get; }
 
+    /// <summary>Custom Central Atlas beacons and counter plaques service (SDK 1.6.0+).</summary>
+    public AtlasWidgetService AtlasWidgets { get; }
+
     /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
     public PacketObserverService PacketObserver { get; }
 
@@ -357,6 +360,7 @@ public sealed class ClientHostRuntime : IDisposable
         Player = new PlayerService(_bridge, Lifecycle, Log);
         Terrain = new TerrainService(_bridge, Lifecycle);
         PassiveTree = new PassiveTreeService(_bridge);
+        AtlasWidgets = new AtlasWidgetService(_bridge, Log);
         PacketObserver = new PacketObserverService(_bridge, Log);
         Rulesets = new RulesetRegistry(_bridge);
         Opcodes = new OpcodeRegistry(_bridge);
@@ -1316,6 +1320,7 @@ public sealed class ClientHostRuntime : IDisposable
         ItemFilter.Dispose();
         Player.Dispose();
         Buffs.Dispose();
+        AtlasWidgets.Dispose();
         World.Dispose();
         Stats.Dispose();
         Toasts.Dispose();

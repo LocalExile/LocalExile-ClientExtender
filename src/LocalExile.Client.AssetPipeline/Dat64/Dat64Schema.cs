@@ -242,9 +242,10 @@ public sealed class Dat64SchemaRegistry
 
     internal static readonly IReadOnlySet<string> ReferenceOnlyTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "PassiveJewelSlots", "PassiveSkillOverrideTypes", "AlternatePassiveAdditions", "AlternateTreeVersions",
+        "PassiveSkillOverrideTypes", "AlternatePassiveAdditions", "AlternateTreeVersions",
         "PassiveTreeExpansionJewels", "PassiveTreeExpansionSpecialSkills", "PassiveTreeExpansionJewelSizes",
         "BrequelPassiveSubTrees", "BrequelTreeSlots", "BrequelGrafts", "AtlasVoidstoneSlots", "CostTypes",
+        "VillageBaseStats",
     };
 
     public static IReadOnlySet<string> SkillTables { get; } = new[]
@@ -350,6 +351,7 @@ public sealed class Dat64SchemaRegistry
         "PassiveSkills",
         "PassiveSkillMasteryGroups",
         "PassiveSkillMasteryEffects",
+        "PassiveJewelSlots",
         "PassiveSkillOverrides",
         "PassiveSkillTattoos",
         "AlternatePassiveSkills",
@@ -357,6 +359,18 @@ public sealed class Dat64SchemaRegistry
         "MapDeviceRecipes",
         "MapPins",
         "MapConnections",
+        // Node-system displays & generated/league node tables (offline-only via DatPatchMerger):
+        "MemoryLineType",
+        "PantheonPanelLayout",
+        "VillageShippingPorts",
+        "DeepwaterRooms",
+        "SanctumRoomTypes",
+        "SanctumRooms",
+        "IncursionRooms",
+        "DelveFeatures",
+        "DelveRooms",
+        "LabyrinthSection",
+        "LabyrinthSectionLayout",
     };
 
     // Additional policy targets can be supplied by a full 3.29 schema before their layouts are bundled.

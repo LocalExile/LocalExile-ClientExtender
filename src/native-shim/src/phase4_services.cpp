@@ -4287,7 +4287,7 @@ nm_status_t Phase4Services::tooltip_invalidate_hovered(uint32_t* out_invalidated
         };
 
         c->invalidated = Phase4Services::collect_and_invalidate_item_popups_raw(
-            ui_mgr, lay, (ws_dtor != 0) ? destroy_cb : nullptr, &ws_dtor);
+            ui_mgr, lay, (ws_dtor != 0) ? +destroy_cb : nullptr, &ws_dtor);
         return 0;
     };
 

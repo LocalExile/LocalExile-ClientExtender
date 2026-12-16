@@ -1,0 +1,71 @@
+#pragma once
+
+#include "nativemods_abi.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace nativemods {
+
+class HookEngine;
+
+// Code offsets inside PoE's .text section for the 3.29.3d Central Atlas Widget hooks
+// (beacons + counter plaques cloned from Maven's PrimordialBossTracker template).
+struct AtlasWidgetsPatchLocations {
+    size_t atlas_screen_ctor_offset           = 0;
+    size_t atlas_screen_update_offset         = 0;
+    size_t tracker_refresh_offset             = 0;
+    size_t tracker_update_progress_offset     = 0;
+    size_t get_primordial_tooltip_offset      = 0;
+    size_t tracker_onclick_offset             = 0;
+    size_t ui_element_clone_offset            = 0;
+    size_t ui_element_add_child_offset        = 0;
+    size_t label_set_alignment_offset         = 0;
+    size_t tracker_set_progress_text_offset   = 0;
+    size_t wstring_assign_offset              = 0;
+};
+
+// Pure, platform-independent snapshot of a registered Central Atlas widget.
+struct AtlasWidgetRecord {
+    uint32_t    widget_id     = 0;
+    uint32_t    kind          = NM_ATLAS_WIDGET_BEACON;
+    int32_t     progress      = 0;
+    int32_t     max_progress  = 0;
+    bool        is_active     = false;
+    float       offset_x      = 0.0f;
+    float       offset_y      = 0.0f;
+    std::string title;
+    std::string tooltip;
+    std::string active_tooltip;
+    std::string text;
+};
+
+// Locate all Central Atlas Widget patch sites inside a .text buffer (fail-closed).
+bool find_atlas_widgets_patch_locations(
+    const uint8_t*             code,
+    size_t                     code_size,
+    AtlasWidgetsPatchLocations& out) noexcept;
+
+// Pure UTF-8 -> UTF-16LE conversion helper (bounded, handles BMP + surrogate pairs).
+std::u16string utf8_to_u16_bounded(const std::string& utf8, size_t max_code_units = 512);
+
+// Thread-safe dynamic Central Atlas Widget registry (zero hardcoded widgets by default).
+nm_status_t atlas_widget_register(const nm_atlas_widget_desc_t* desc, uint32_t* out_widget_id) noexcept;
+nm_status_t atlas_widget_update(uint32_t widget_id, const nm_atlas_widget_desc_t* desc) noexcept;
+nm_status_t atlas_widget_unregister(uint32_t widget_id) noexcept;
+void        atlas_widget_clear_all() noexcept;
+void        atlas_widget_set_click_callback(nm_atlas_widget_click_fn callback, void* user_data) noexcept;
+
+// Registry inspection & deterministic click dispatch (used by runtime hooks and unit tests).
+size_t                         atlas_widget_registry_count() noexcept;
+uint64_t                       atlas_widget_registry_generation() noexcept;
+std::vector<AtlasWidgetRecord> atlas_widget_registry_snapshot();
+bool                           atlas_widget_dispatch_click(uint32_t widget_id) noexcept;
+
+// Live Win64 hook lifecycle (fail-closed, gated on NM_BUILD_3_29_3D_328228).
+bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) noexcept;
+void uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept;
+
+} // namespace nativemods

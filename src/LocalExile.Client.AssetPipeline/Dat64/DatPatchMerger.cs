@@ -431,8 +431,12 @@ public static partial class DatPatchMerger
     private static readonly HashSet<string> NodeTableNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "PassiveSkills", "PassiveSkillMasteryGroups", "PassiveSkillMasteryEffects",
-        "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills",
+        "PassiveJewelSlots", "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills",
         "PassiveTreeExpansionSkills", "MapDeviceRecipes", "MapPins", "MapConnections",
+        "MemoryLineType", "PantheonPanelLayout", "VillageShippingPorts",
+        "DeepwaterRooms", "SanctumRoomTypes", "SanctumRooms",
+        "IncursionRooms", "DelveFeatures", "DelveRooms",
+        "LabyrinthSection", "LabyrinthSectionLayout",
     };
 
     internal static bool IsNodeTable(string tableName) => NodeTableNames.Contains(tableName);
@@ -1138,6 +1142,17 @@ public static partial class DatPatchMerger
                     {
                         throw new InvalidOperationException(
                             $"{state.Schema.Name}.HASH32 (0x{hash32:X8}) does not match referenced MtxTypes.HASH32 (0x{expectedMtxHash:X8}) while appending '{entry.Key}' for mod '{mod.ModId}'.");
+                    }
+
+                    // The client resolves item bases by Murmur(Id); any other BaseItemTypes HASH32 makes the item invisible.
+                    if (state.Schema.Name.Equals("BaseItemTypes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uint expected = ComputeAutoHash32(state, rowBytes, entry.Key, tableStates, registry, source, auxReadTables);
+                        if (hash32 != expected)
+                        {
+                            throw new InvalidOperationException(
+                                $"BaseItemTypes.HASH32 0x{hash32:X8} for '{entry.Key}' in mod '{mod.ModId}' does not match Murmur(Id) 0x{expected:X8}; omit HASH32 to auto-compute it.");
+                        }
                     }
                 }
                 else

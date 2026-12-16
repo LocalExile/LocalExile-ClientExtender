@@ -2,6 +2,8 @@
 
 #include "action_services.hpp"
 #include "address_table.hpp"
+#include "atlas_cluster_jewels.hpp"
+#include "atlas_widgets_patch.hpp"
 #include "coreclr_bootstrap.hpp"
 #include "exception_wall.hpp"
 #include "frame_queue.hpp"
@@ -11,6 +13,7 @@
 #include "live_engine_hooks.hpp"
 #include "overlay_and_channels.hpp"
 #include "overlay_runtime.hpp"
+#include "passive_tree_patch.hpp"
 #include "phase1_services.hpp"
 #include "phase2_services.hpp"
 #include "phase4_services.hpp"
@@ -533,6 +536,9 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
     s.initialized = false;
+    nativemods::uninstall_atlas_widgets_patch(&s.hooks);
+    nativemods::uninstall_atlas_cluster_hooks(&s.hooks);
+    nativemods::passive_tree_patch::uninstall(&s.hooks);
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -625,6 +631,9 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
     s.initialized = false;
+    nativemods::uninstall_atlas_widgets_patch(&s.hooks);
+    nativemods::uninstall_atlas_cluster_hooks(&s.hooks);
+    nativemods::passive_tree_patch::uninstall(&s.hooks);
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -2544,6 +2553,39 @@ NM_API void NM_CALL nm_dispatch_packet_observed(
     state().phase6.dispatch_packet_observed(direction, opcode, ruleset_id, payload, payload_len);
 }
 
+NM_API nm_status_t NM_CALL nm_atlas_widget_register(
+    const nm_atlas_widget_desc_t* desc,
+    uint32_t*                     out_widget_id) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return atlas_widget_register(desc, out_widget_id);
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_widget_update(
+    uint32_t                      widget_id,
+    const nm_atlas_widget_desc_t* desc) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return atlas_widget_update(widget_id, desc);
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_widget_unregister(uint32_t widget_id) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return atlas_widget_unregister(widget_id);
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_widget_clear_all(void) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    atlas_widget_clear_all();
+    return NM_OK;
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
+    nm_atlas_widget_click_fn callback,
+    void*                    user_data) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    atlas_widget_set_click_callback(callback, user_data);
+    return NM_OK;
+}
+
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,
     const char* runtimeconfig_path_utf8,
@@ -2742,6 +2784,11 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         s.phase4.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         s.phase5.install_live_hooks(detected_build, base, s.hooks, s.allocator, s.phase4);
         s.phase6.install_live_hooks(detected_build, base, s.hooks, s.allocator);
+        if (detected_build == NM_BUILD_3_29_3D_328228) {
+            (void)nativemods::passive_tree_patch::install(base, s.hooks);
+        }
+        (void)nativemods::install_atlas_cluster_hooks(detected_build, base, s.hooks);
+        (void)nativemods::install_atlas_widgets_patch(detected_build, base, s.hooks);
         overlay::OverlayRuntime::instance().start_live_hooks(&s.hooks);
         if (xinput_throttle_enabled_by_env()) {
             xinput_throttle_install(s.hooks);

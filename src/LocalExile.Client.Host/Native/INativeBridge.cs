@@ -954,6 +954,45 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Registers a read-only native stock packet/ruleset observer (<c>net_register_packet_observer</c>) (SDK 1.6.0+).</summary>
     IDisposable RegisterPacketObserver(PacketObserverFlags flags, Action<ObservedPacketEventArgs> callback) => NoopDisposable.Instance;
+
+    /// <summary><see langword="true"/> when the bridge supports Central Atlas custom beacons and counter plaques.</summary>
+    bool SupportsAtlasWidgets => false;
+
+    /// <summary>Registers a custom Central Atlas widget and returns its native widget id, or <c>0</c> if unavailable.</summary>
+    uint RegisterAtlasWidget(
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        string? title,
+        string? text,
+        string? tooltip,
+        string? activeTooltip,
+        int progress,
+        int maxProgress,
+        bool isActive,
+        float offsetX,
+        float offsetY) => 0;
+
+    /// <summary>Updates an existing custom Central Atlas widget.</summary>
+    bool UpdateAtlasWidget(
+        uint widgetId,
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        string? title,
+        string? text,
+        string? tooltip,
+        string? activeTooltip,
+        int progress,
+        int maxProgress,
+        bool isActive,
+        float offsetX,
+        float offsetY) => false;
+
+    /// <summary>Unregisters a custom Central Atlas widget by id.</summary>
+    bool UnregisterAtlasWidget(uint widgetId) => false;
+
+    /// <summary>Clears all registered custom Central Atlas widgets.</summary>
+    void ClearAtlasWidgets() { }
+
+    /// <summary>Registers a click callback for custom Central Atlas widgets.</summary>
+    IDisposable RegisterAtlasWidgetClickCallback(Action<uint> onClick) => NoopDisposable.Instance;
 }
 
 /// <summary>
@@ -5762,6 +5801,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             }
 
             DisposeAbi090Locked();
+            DisposeAtlasWidgetsLocked();
 
             _leagueFillCallbacks.Clear();
             _keyCallbacks.Clear();

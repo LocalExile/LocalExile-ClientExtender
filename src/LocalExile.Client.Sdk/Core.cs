@@ -665,6 +665,9 @@ public interface IGameServices
     /// <summary>Character and Atlas passive skill tree allocation and search highlight service (SDK 1.6.0+).</summary>
     IPassiveTreeService PassiveTree => NullPassiveTreeService.Instance;
 
+    /// <summary>Custom Central Atlas beacons and counter plaques service (SDK 1.6.0+).</summary>
+    IAtlasWidgetService AtlasWidgets => NullAtlasWidgetService.Instance;
+
     /// <summary>Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+).</summary>
     IPacketObserverService PacketObserver => NullPacketObserverService.Instance;
 
