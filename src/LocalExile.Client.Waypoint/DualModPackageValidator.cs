@@ -38,6 +38,9 @@ public sealed record PackageValidationOptions(
 {
     /// <summary>Default Waypoint package validation limits (64 MB, 512 files, 256 KB manifest).</summary>
     public static PackageValidationOptions Default { get; } = new();
+
+    /// <summary>Optional companion mod DAT patches available in dependency order during action-alias validation.</summary>
+    internal IReadOnlyList<DatPatchDocument>? CompanionPatches { get; init; }
 }
 
 /// <summary>
@@ -71,7 +74,13 @@ public static class DualModPackageValidator
     /// <summary>
     /// Validates a <see cref="DualModManifest"/> without inspecting disk files.
     /// </summary>
-    public static ValidationReport ValidateManifest(DualModManifest manifest, SemVer? currentSdkVersion = null)
+    public static ValidationReport ValidateManifest(DualModManifest manifest, SemVer? currentSdkVersion = null) =>
+        ValidateManifest(manifest, currentSdkVersion, companionPatches: null);
+
+    internal static ValidationReport ValidateManifest(
+        DualModManifest manifest,
+        SemVer? currentSdkVersion,
+        IReadOnlyList<DatPatchDocument>? companionPatches)
     {
         var diagnostics = new List<ValidationDiagnostic>();
 
@@ -135,7 +144,7 @@ public static class DualModPackageValidator
 
         if (manifest.NativeClient is { } nc)
         {
-            ValidateNativeClientSection(manifest, nc, currentSdkVersion, diagnostics);
+            ValidateNativeClientSection(manifest, nc, currentSdkVersion, companionPatches, diagnostics);
         }
 
         return new ValidationReport(diagnostics);
@@ -200,7 +209,7 @@ public static class DualModPackageValidator
             return new ValidationReport(diagnostics);
         }
 
-        diagnostics.AddRange(ValidateManifest(manifest, currentSdkVersion).Diagnostics);
+        diagnostics.AddRange(ValidateManifest(manifest, currentSdkVersion, options.CompanionPatches).Diagnostics);
 
         // Enforce Waypoint package size/file/symlink safety limits across the entire package
         long totalBytes = 0;
@@ -477,8 +486,17 @@ public static class DualModPackageValidator
                     () =>
                     {
                         var patch = DatPatchDocument.LoadFromFile(fullPatchPath);
-                        return patch with { ActionAliases = [.. (nc.ActionAliases ?? []).Concat(patch.ActionAliases).Distinct()] };
-                    }, manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey);
+                        var mergedDepends = (manifest.Depends ?? []).Concat(patch.Depends ?? [])
+                            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                        if (patch.ActionAliases is null)
+                            return patch with { Depends = mergedDepends };
+                        return patch with
+                        {
+                            Depends = mergedDepends,
+                            ActionAliases = [.. (nc.ActionAliases ?? []).Concat(patch.ActionAliases).Distinct()],
+                        };
+                    }, manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey,
+                    companionPatches: options.CompanionPatches);
                 if (doc is not null)
                 {
                     parsedModPatches.Add(doc);
@@ -926,7 +944,8 @@ public static class DualModPackageValidator
         string? filePath,
         List<ValidationDiagnostic> diagnostics,
         Dat64SchemaRegistry? schemaRegistryOverride = null,
-        Func<string, bool>? hasAsset = null)
+        Func<string, bool>? hasAsset = null,
+        IReadOnlyList<DatPatchDocument>? companionPatches = null)
     {
         DatPatchDocument doc;
         try
@@ -954,7 +973,7 @@ public static class DualModPackageValidator
         }
 
         Dat64SchemaRegistry schemaRegistry = schemaRegistryOverride ?? Dat64SchemaRegistry.LoadDefault329();
-        foreach (var error in SkillPatchValidator.Validate(doc, schemaRegistry, hasAsset))
+        foreach (var error in SkillPatchValidator.Validate(doc, schemaRegistry, hasAsset, stock: null, companionPatches))
             diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
 
         var seenEntries = new HashSet<(string Table, string Key)>(TableKeyComparer.Instance);
@@ -1464,6 +1483,7 @@ public static class DualModPackageValidator
         DualModManifest manifest,
         NativeClientManifest nc,
         SemVer? currentSdkVersion,
+        IReadOnlyList<DatPatchDocument>? companionPatches,
         List<ValidationDiagnostic> diagnostics)
     {
         if (!SemVerRange.TryParse(nc.SdkVersionRange, out var range) || range is null)
@@ -1538,7 +1558,9 @@ public static class DualModPackageValidator
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC011", $"Unsafe replaces virtual path '{path}'.", path));
         }
 
-        foreach (var error in ActionCatalog.Validate([new DatPatchDocument { ModId = manifest.Id, ActionAliases = nc.ActionAliases }]))
+        foreach (var error in ActionCatalog.Validate(
+                     new DatPatchDocument { ModId = manifest.Id, Depends = manifest.Depends, ActionAliases = nc.ActionAliases },
+                     companionPatches))
             diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error));
 
         foreach (string patchPath in nc.DatPatches)

@@ -384,9 +384,13 @@ public sealed class ActionServicesTests
                 Assert.Equal(new ushort[] { 1045, 42851 }, bridge.ListRegisteredActionHashes());
                 Assert.Equal(3, s_mockListCalls);
 
-                // Failed subscribe must roll back s_adapters cleanly.
+                // Failed subscribe must roll back s_adapters cleanly (no leaked rooted callback token).
+                var adaptersField = typeof(NativeShimBridge).GetField("s_adapters", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var adaptersDict = (System.Collections.IDictionary)adaptersField.GetValue(null)!;
+                int beforeFailedSubscribe = adaptersDict.Count;
                 s_mockFailSubscribe = true;
                 Assert.Throws<InvalidOperationException>(() => bridge.RegisterAdapter("Pr3Arrow", _ => { }));
+                Assert.Equal(beforeFailedSubscribe, adaptersDict.Count);
                 s_mockFailSubscribe = false;
 
                 var received = new List<ActionLifecycleEvent>();

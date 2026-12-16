@@ -17,5 +17,7 @@
     <PackageReference Include="OozSharp" Version="3.1.0" />
     <EmbeddedResource Include="../../data/schemas/poe-3.29-dat-schema.json" LogicalName="LocalExile.Client.AssetPipeline.Schemas.poe-3.29-dat-schema.json" />
     <InternalsVisibleTo Include="LocalExile.Client.AssetPipeline.Tests" />
+    <InternalsVisibleTo Include="LocalExile.Client.Waypoint" />
+    <InternalsVisibleTo Include="nativemods" />
   </ItemGroup>
 </Project>

@@ -74,7 +74,7 @@ public static class DatPatchValidator
         }
 
         // Keep the CLI's detailed DPF diagnostics for other resources.
-        var aliases = parsedAll.Where(p => p.Doc.ActionAliases.Count > 0)
+        var aliases = parsedAll.Where(p => p.Doc.ActionAliases is { Count: > 0 })
             .Select(p => new DatPatchDocument { ModId = p.Doc.ModId, ActionAliases = p.Doc.ActionAliases });
         conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(aliases));
 
@@ -436,34 +436,9 @@ public static class DatPatchValidator
             }
             bool HasAsset(string path) => File.Exists(Path.Combine(root, path)) ||
                 File.Exists(Path.Combine(root, "client", path)) || File.Exists(Path.Combine(root, path.ToLowerInvariant()));
-            HashSet<string>? companionSatisfiedErrors = null;
-            if (parsedAll.Count > 1 && doc.ActionAliases.Count > 0)
-            {
-                var peerBases = new Dictionary<string, LocalExile.Client.Sdk.Engine.ActionRegistrationMode>(StringComparer.Ordinal);
-                foreach (var (_, peer, _) in parsedAll)
-                {
-                    if (peer.ModId.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase)) continue;
-                    foreach (var alias in peer.ActionAliases)
-                    {
-                        if (alias is not null && ActionCatalog.ValidId(alias.NewActionId) && Enum.IsDefined(alias.Mode))
-                            peerBases.TryAdd(alias.NewActionId, alias.Mode);
-                    }
-                }
-                foreach (var alias in doc.ActionAliases)
-                {
-                    if (alias is not null && peerBases.TryGetValue(alias.BaseActionId, out var mode) &&
-                        (mode == LocalExile.Client.Sdk.Engine.ActionRegistrationMode.Both || mode == alias.Mode))
-                    {
-                        companionSatisfiedErrors ??= new HashSet<string>(StringComparer.Ordinal);
-                        companionSatisfiedErrors.Add($"Unknown or incompatible actionAliases base '{alias.BaseActionId}' in '{doc.ModId}'.");
-                    }
-                }
-            }
-            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock))
-            {
-                if (companionSatisfiedErrors?.Contains(error) == true) continue;
+            var companions = parsedAll.Where(p => !ReferenceEquals(p.Doc, doc)).Select(p => p.Doc).ToList();
+            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock, companions))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
-            }
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);
         }
 
@@ -471,6 +446,21 @@ public static class DatPatchValidator
             diagnostics,
             conflicts,
             parsedPrimary.Select(p => p.Doc).ToList());
+    }
+
+    internal static List<DatPatchDocument> LoadCompanionDocuments(IReadOnlyList<string> companionPatchFiles)
+    {
+        var parsed = new List<DatPatchDocument>();
+        var ignoredDiagnostics = new List<ValidationDiagnostic>();
+        foreach (string file in companionPatchFiles)
+        {
+            if (TryParsePatchFile(file, ignoredDiagnostics, out var doc) && doc is not null)
+                parsed.Add(doc);
+        }
+        return parsed.GroupBy(d => d.ModId, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.Count() == 1 ? group.First() :
+                WaypointModInstaller.ConsolidateModDatPatches(group.Key, [], group.ToArray())!)
+            .ToList();
     }
 
     private static bool TryParsePatchFile(
@@ -490,7 +480,7 @@ public static class DatPatchValidator
             if (Path.GetFileName(filePath).Equals("mod.json", StringComparison.OrdinalIgnoreCase))
             {
                 var manifest = DualModManifest.LoadFromFile(filePath);
-                doc = WaypointModInstaller.ConsolidateModDatPatches(manifest.Id, [], [], manifest.NativeClient?.ActionAliases);
+                doc = WaypointModInstaller.ConsolidateModDatPatches(manifest.Id, manifest.Depends ?? [], [], manifest.NativeClient?.ActionAliases);
                 return true;
             }
 
@@ -502,9 +492,13 @@ public static class DatPatchValidator
                 try
                 {
                     var manifest = DualModManifest.LoadFromFile(path);
-                    if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase) &&
-                        manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
-                        doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                    if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (manifest.Depends is { Count: > 0 } deps)
+                            doc = doc with { Depends = [.. deps.Concat(doc.Depends ?? []).Distinct(StringComparer.OrdinalIgnoreCase)] };
+                        if (doc.ActionAliases is not null && manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
+                            doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
                 {

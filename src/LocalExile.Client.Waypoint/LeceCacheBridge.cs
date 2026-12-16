@@ -368,20 +368,56 @@ public static class LeceCacheBridge
         }
 
         string pkgDir = Path.GetFullPath(request.PackageDirectory);
-        ValidationReport validation = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
-
         var conflicts = new List<CrossModConflict>();
+        var existingManifests = new List<DualModManifest>();
+        var existingPatches = new List<DatPatchDocument>();
+        DualModManifest? candidateManifest = null;
         string manifestPath = Path.Combine(pkgDir, "mod.json");
-        if (File.Exists(manifestPath) &&
+        bool hasContext = File.Exists(manifestPath) &&
             (!string.IsNullOrWhiteSpace(request.RootDirectory) ||
              !string.IsNullOrWhiteSpace(request.ClientDirectory) ||
-             !string.IsNullOrWhiteSpace(request.ModsDirectory)))
+             !string.IsNullOrWhiteSpace(request.ModsDirectory));
+
+        if (hasContext)
         {
             try
             {
-                DualModManifest candidateManifest = DualModManifest.LoadFromFile(manifestPath);
+                candidateManifest = DualModManifest.LoadFromFile(manifestPath);
                 var (_, modsDir, _, _, _) = ResolveDirectories(request);
+                foreach (DiscoveredClientMod existing in DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods))
+                {
+                    if (string.Equals(existing.ModId, candidateManifest.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    string existingManifestPath = Path.Combine(existing.DirectoryPath, "mod.json");
+                    if (File.Exists(existingManifestPath))
+                    {
+                        existingManifests.Add(DualModManifest.LoadFromFile(existingManifestPath));
+                    }
+                    if (existing.ConsolidateModPatches() is { } patch) existingPatches.Add(patch);
+                }
+            }
+            catch
+            {
+                // Manifest parse / patch load errors are already surfaced by ValidatePackageDirectory.
+                candidateManifest = null;
+                existingManifests.Clear();
+                existingPatches.Clear();
+            }
+        }
+
+        PackageValidationOptions? validationOptions = existingPatches.Count > 0
+            ? new PackageValidationOptions { CompanionPatches = existingPatches }
+            : null;
+        ValidationReport validation = DualModPackageValidator.ValidatePackageDirectory(pkgDir, currentSdkVersion: null, options: validationOptions);
+
+        if (candidateManifest is not null)
+        {
+            try
+            {
                 var allManifests = new List<DualModManifest> { candidateManifest };
+                allManifests.AddRange(existingManifests);
                 var allPatches = new List<DatPatchDocument>();
 
                 if (candidateManifest.NativeClient is not null)
@@ -400,19 +436,7 @@ public static class LeceCacheBridge
                         allPatches.Add(candidate);
                 }
 
-                foreach (DiscoveredClientMod existing in DiscoverEnabledMods(modsDir, request.EnabledModIds, request.IncludeStandaloneMods))
-                {
-                    if (string.Equals(existing.ModId, candidateManifest.Id, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-                    string existingManifestPath = Path.Combine(existing.DirectoryPath, "mod.json");
-                    if (File.Exists(existingManifestPath))
-                    {
-                        allManifests.Add(DualModManifest.LoadFromFile(existingManifestPath));
-                    }
-                    if (existing.ConsolidateModPatches() is { } patch) allPatches.Add(patch);
-                }
+                allPatches.AddRange(existingPatches);
 
                 // All alias sources are combined below, including mods without DAT files.
                 conflicts.AddRange(DualModPackageValidator.DetectConflicts(allManifests).Where(c => c.Code != "CNF014"));
