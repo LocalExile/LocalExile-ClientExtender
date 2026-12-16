@@ -408,13 +408,14 @@ public static class NativeModsCliApp
         allDiagnostics.AddRange(pkgReport.Diagnostics);
         var allConflicts = new List<CrossModConflict>();
 
+        string? payloadFullDir = null;
         // 2. Lint any stray .ui files outside payloadDir that DualModPackageValidator did not inspect.
         if (Directory.Exists(fullModDir))
         {
             DualModManifest? primaryManifest = TryLoadManifest(fullModDir);
             string payloadSubDir = pkgReport.Errors.Any(d => d.Code == "PAY001") ? "client"
                 : DualModManifest.ResolveNormalizedPayloadDir(primaryManifest?.NativeClient);
-            string payloadFullDir = Path.GetFullPath(Path.Combine(fullModDir, payloadSubDir));
+            payloadFullDir = Path.GetFullPath(Path.Combine(fullModDir, payloadSubDir));
 
             foreach (string uiFile in EnumerateProjectFiles(fullModDir, "*.ui"))
             {
@@ -453,7 +454,24 @@ public static class NativeModsCliApp
         if (primaryPatchFiles.Count > 0 || companionPatchFiles.Count > 0)
         {
             DatPatchValidationResult patchResult = DatPatchValidator.ValidateFiles(primaryPatchFiles, companionPatchFiles, schema, combineModFiles: true);
-            allDiagnostics.AddRange(patchResult.Diagnostics);
+            // Both passes check effect references. The package audit uses payload-relative paths.
+            var reported = pkgReport.Diagnostics.ToHashSet();
+            bool warned = reported.Any(d => d.Code == "VFX005");
+            foreach (var diagnostic in patchResult.Diagnostics)
+            {
+                if (diagnostic.Code == "VFX005")
+                {
+                    if (warned) continue;
+                    warned = true;
+                }
+                if (diagnostic.Code == "VFX004" && !reported.Add(diagnostic)) continue;
+                if (diagnostic.Code == "DAT035" && payloadFullDir is not null && diagnostic.FilePath is { } path)
+                {
+                    string relative = Path.GetRelativePath(payloadFullDir, path).Replace('\\', '/');
+                    if (reported.Contains(diagnostic with { FilePath = relative })) continue;
+                }
+                allDiagnostics.Add(diagnostic);
+            }
             allConflicts.AddRange(patchResult.Conflicts);
         }
 
