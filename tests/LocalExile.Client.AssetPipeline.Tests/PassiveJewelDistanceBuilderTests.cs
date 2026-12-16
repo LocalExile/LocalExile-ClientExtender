@@ -7,6 +7,40 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 public sealed class PassiveJewelDistanceBuilderTests
 {
     [Fact]
+    public void Parse_RejectsRepeatedSpansOverTheDecodedBudget()
+    {
+        byte[] bytes = new byte[6 + 256 * 6 + 256 * 8];
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes, 256);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), 256);
+        for (int i = 0; i < 256; i++)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(10 + 6 * i), 256);
+        }
+        var error = Assert.Throws<InvalidDataException>(() => PassiveJewelDistanceBuilder.Parse(bytes));
+        Assert.Contains("Decoded", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Rebuild_StopsAtTheCumulativeEntryLimit()
+    {
+        var schema = Dat64SchemaRegistry.LoadDefault329();
+        var skills = schema.GetRequiredTable("PassiveSkills");
+        var slots = schema.GetRequiredTable("PassiveJewelSlots");
+        Assert.True(skills.TryResolveColumn("PassiveSkillGraphId", out var gid));
+        Assert.True(slots.TryResolveColumn("Slot", out var slot));
+        var ids = Enumerable.Range(1, 256).Select(static i => (uint)i).ToArray();
+        var positions = ids.ToDictionary(static id => id, static _ => (0d, 0d));
+        var error = Assert.Throws<InvalidDataException>(() => PassiveJewelDistanceBuilder.Rebuild(
+            new byte[6], positions, ids, new HashSet<uint>(), null,
+            BuildTable(skills.RowStride, 256, (i, row) =>
+                BinaryPrimitives.WriteUInt16LittleEndian(row.AsSpan(gid!.Offset), (ushort)ids[i])), skills,
+            BuildTable(slots.RowStride, 0, static (_, _) => { }),
+            BuildTable(slots.RowStride, 256, (i, row) =>
+                BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(slot!.Offset), (ulong)i)), slots));
+        Assert.Contains("Generated", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ParseAndSerialize_RoundTripsValidDocument()
     {
         var original = new PassiveJewelDistanceDocument(

@@ -8,6 +8,13 @@ namespace LocalExile.Client.Host.Tests;
 public sealed class AtlasWidgetServiceTests
 {
     [Fact]
+    public void WidgetGuideRangeExcludesReleased172()
+    {
+        Assert.Equal(SdkVersion.Parsed > new Version(1, 7, 2) && SdkVersion.Parsed < new Version(2, 0, 0),
+            SdkVersion.IsCompatible(">1.7.2 <2.0.0"));
+    }
+
+    [Fact]
     public void StartsWithZeroWidgetsRegistered()
     {
         var bridge = new SimulatedNativeBridge();

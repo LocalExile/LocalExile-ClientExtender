@@ -8,16 +8,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
-#include <unordered_map>
 #include <vector>
 
 #if defined(_WIN32)
@@ -323,7 +319,7 @@ constexpr size_t kMaxRegisteredAtlasWidgets = 32;
 std::mutex                     g_registry_mutex;
 std::vector<AtlasWidgetRecord> g_registry;
 uint32_t                       g_next_widget_id = 1;
-uint64_t                       g_registry_gen   = 1;
+std::atomic<uint64_t>          g_registry_gen{1};
 
 std::mutex                 g_click_cb_mutex;
 nm_atlas_widget_click_fn   g_click_callback  = nullptr;
@@ -392,11 +388,10 @@ bool find_widget_record_copy(uint32_t widget_id, AtlasWidgetRecord& out) noexcep
 // Live Win64 hooks (3.29.3d verified offsets & signatures)
 // ---------------------------------------------------------------------------
 
-std::atomic<bool> g_installed{false};
+HookBatch<6> g_hooks;
 
 #if defined(_WIN32)
 
-std::atomic<bool> g_installing{false};
 
 // Verified 3.29.3d struct offsets & allocator sizes.
 constexpr size_t   kPrimordialBossOptionRowSize    = 0x90u;
@@ -483,7 +478,7 @@ struct LiveWidgetInstance {
     int32_t                           boss_id         = 0;
     void*                             elem            = nullptr;
     void*                             counter_tooltip = nullptr;
-    std::unique_ptr<BeaconRowStorage> row_storage;
+    BeaconRowStorage                  row_storage;
     std::string                       last_text;
     std::string                       last_tooltip;
     int32_t                           last_progress   = -1;
@@ -495,11 +490,6 @@ struct LiveWidgetInstance {
 };
 
 struct RuntimeState {
-    std::mutex            install_mu;
-    std::atomic<uint32_t> active_calls{0};
-    std::atomic<bool>     reset_pending{false};
-    bool                  removing = false;
-
     // Original trampolines (published atomically before hook jump goes live)
     HookOriginal<AtlasScreenCtorFn>         orig_atlas_ctor;
     HookOriginal<AtlasScreenUpdateFn>       orig_atlas_update;
@@ -507,14 +497,6 @@ struct RuntimeState {
     HookOriginal<TrackerUpdateProgressFn>   orig_tracker_progress;
     HookOriginal<GetPrimordialTooltipFn>    orig_get_tooltip;
     HookOriginal<TrackerOnClickFn>          orig_tracker_on_click;
-
-    // Hook handles
-    nm_hook_handle_t handle_atlas_ctor       = NM_HOOK_INVALID;
-    nm_hook_handle_t handle_atlas_update     = NM_HOOK_INVALID;
-    nm_hook_handle_t handle_tracker_refresh  = NM_HOOK_INVALID;
-    nm_hook_handle_t handle_tracker_progress = NM_HOOK_INVALID;
-    nm_hook_handle_t handle_get_tooltip      = NM_HOOK_INVALID;
-    nm_hook_handle_t handle_tracker_on_click = NM_HOOK_INVALID;
 
     // Decoded direct helpers
     TrackerRefreshFn          fn_opacity_scale   = nullptr;
@@ -533,27 +515,16 @@ struct RuntimeState {
     // Game-thread only. Teardown drains detours before touching live UI state.
     void*                                              atlas_screen      = nullptr;
     uint64_t                                           synced_generation = 0;
-    std::unordered_map<uint32_t, LiveWidgetInstance>   instances;
-    // Retired BeaconRowStorage buffers kept alive until a new AtlasScreen replaces the
-    // previous one (since spawned PrimordialBossTracker children remain owned by AtlasScreen
-    // and hold a raw pointer to row_storage at +0x2f0).
-    std::vector<std::unique_ptr<BeaconRowStorage>>     retired_rows;
+    // Screen-owned children cannot be deleted here. Reuse up to 32 of each kind.
+    std::array<LiveWidgetInstance, 2 * kMaxRegisteredAtlasWidgets> instances{};
+    bool has_widgets = false;
 };
 
 RuntimeState g_rt;
 
-void finish_widget_reset() noexcept;
-
 struct ActiveCallGuard {
-    ActiveCallGuard() noexcept {
-        g_rt.active_calls.fetch_add(1u, std::memory_order_acq_rel);
-    }
-    ~ActiveCallGuard() noexcept {
-        if (g_rt.active_calls.fetch_sub(1u, std::memory_order_acq_rel) == 1u &&
-            g_rt.reset_pending.load(std::memory_order_acquire)) {
-            finish_widget_reset();
-        }
-    }
+    ActiveCallGuard() noexcept { ++g_hooks.active; }
+    ~ActiveCallGuard() noexcept { --g_hooks.active; }
 };
 
 bool is_readable(const void* p, size_t len) noexcept {
@@ -813,7 +784,7 @@ bool spawn_beacon_instance_unlocked(
         return false;
     }
 
-    auto row_storage = std::make_unique<BeaconRowStorage>();
+    auto* row_storage = &out_inst.row_storage;
     std::memcpy(row_storage->bytes.data(), template_row, kPrimordialBossOptionRowSize);
     const int32_t boss_id = kSyntheticBossIdBase + static_cast<int32_t>(rec.widget_id);
     *reinterpret_cast<int32_t*>(row_storage->bytes.data())       = boss_id;
@@ -830,6 +801,7 @@ bool spawn_beacon_instance_unlocked(
     }
     *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(beacon) + kUiElementSizeFieldOffset) =
         kPrimordialTrackerAllocSize;
+    out_inst.elem = beacon;
     add_child_to_parent(atlas_screen, beacon);
 
     const float pos_x = kMavenAnchorX + rec.offset_x;
@@ -853,9 +825,7 @@ bool spawn_beacon_instance_unlocked(
     out_inst.widget_id       = rec.widget_id;
     out_inst.kind            = NM_ATLAS_WIDGET_BEACON;
     out_inst.boss_id         = boss_id;
-    out_inst.elem            = beacon;
     out_inst.counter_tooltip = nullptr;
-    out_inst.row_storage     = std::move(row_storage);
     out_inst.last_progress   = rec.progress;
     out_inst.last_max        = rec.max_progress;
     out_inst.last_active     = rec.is_active;
@@ -873,11 +843,13 @@ void set_counter_font(void* element, const uint8_t* stock) noexcept {
     if (!set_font || !is_readable(stock + kUiElementFontHandleOffset, sizeof(AtlasCounterFont))) return;
 
     alignas(16) AtlasCounterFont copy{};
-    copy_atlas_counter_font(copy, *reinterpret_cast<const AtlasCounterFont*>(stock + kUiElementFontHandleOffset),
+    const auto* current = reinterpret_cast<const AtlasCounterFont*>(
+        static_cast<const uint8_t*>(element) + kUiElementFontHandleOffset);
+    if (!copy_atlas_counter_font(copy, *reinterpret_cast<const AtlasCounterFont*>(stock + kUiElementFontHandleOffset),
         [](void* dst, const char16_t* src, size_t len) {
             g_rt.fn_wstring_assign(dst, reinterpret_cast<const wchar_t*>(src), len);
         },
-        [](uint8_t* asset) { InterlockedIncrement(reinterpret_cast<LONG*>(asset + 0x3c)); });
+        [](uint8_t* asset) { InterlockedIncrement(reinterpret_cast<LONG*>(asset + 0x3c)); }, current->asset)) return;
     set_font(element, &copy);
 }
 
@@ -893,6 +865,11 @@ bool spawn_counter_instance_unlocked(
         return false;
     }
 
+    // Finish allocating mod strings before either child is attached.
+    out_inst.last_text = rec.text;
+    out_inst.last_tooltip = rec.tooltip;
+    const auto text = utf8_to_wstring_bounded(rec.text, 128);
+    const auto tooltip = utf8_to_wstring_bounded(rec.tooltip, 512);
     void* mem = alloc_ui_object(kUiTextElementAllocSize);
     if (!mem) {
         return false;
@@ -903,6 +880,7 @@ bool spawn_counter_instance_unlocked(
     }
     *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(counter) + kUiElementSizeFieldOffset) =
         kUiTextElementAllocSize;
+    out_inst.elem = counter;
     add_child_to_parent(atlas_screen, counter);
 
     // Enable background frame mode (matches AtlasScreen::ctor 0x140784EA9).
@@ -956,7 +934,7 @@ bool spawn_counter_instance_unlocked(
     if (g_rt.fn_set_interactive) {
         g_rt.fn_set_interactive(counter, 1u);
     }
-    set_text_element_text(counter, utf8_to_wstring_bounded(rec.text, 128));
+    set_text_element_text(counter, text);
 
     // Attach hover tooltip text element above the counter plaque.
     void* tip_txt = nullptr;
@@ -966,6 +944,7 @@ bool spawn_counter_instance_unlocked(
         if (tip_txt) {
             *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(tip_txt) + kUiElementSizeFieldOffset) =
                 kUiTextElementAllocSize;
+            out_inst.counter_tooltip = tip_txt;
             add_child_to_parent(atlas_screen, tip_txt);
 
             auto* tip_frame = reinterpret_cast<uint8_t*>(tip_txt) + kUiElementFrameSubobjOffset;
@@ -997,7 +976,7 @@ bool spawn_counter_instance_unlocked(
                 }
             }
             g_rt.fn_set_pos(tip_txt, pos_x, pos_y - 96.0f);
-            set_text_element_text(tip_txt, utf8_to_wstring_bounded(rec.tooltip, 512));
+            set_text_element_text(tip_txt, tooltip);
             if (g_rt.fn_set_visible) {
                 g_rt.fn_set_visible(tip_txt, 0u);
             }
@@ -1007,10 +986,6 @@ bool spawn_counter_instance_unlocked(
     out_inst.widget_id       = rec.widget_id;
     out_inst.kind            = NM_ATLAS_WIDGET_COUNTER;
     out_inst.boss_id         = 0;
-    out_inst.elem            = counter;
-    out_inst.counter_tooltip = tip_txt;
-    out_inst.last_text       = rec.text;
-    out_inst.last_tooltip    = rec.tooltip;
     out_inst.last_offset_x   = rec.offset_x;
     out_inst.last_offset_y   = rec.offset_y;
     out_inst.pos_initialized = true;
@@ -1021,53 +996,55 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
     if (!atlas_screen) {
         return;
     }
-    const uint64_t current_gen = atlas_widget_registry_generation();
-    const std::vector<AtlasWidgetRecord> desired = atlas_widget_registry_snapshot();
 
     if (atlas_screen != g_rt.atlas_screen) {
-        g_rt.instances.clear();
-        g_rt.retired_rows.clear();
+        g_rt.instances = {};
+        g_rt.has_widgets = false;
         g_rt.atlas_screen      = atlas_screen;
         g_rt.synced_generation = 0;
     }
 
-    const bool need_sync = (g_rt.synced_generation != current_gen);
-    if (need_sync) {
-        // Hide and drop any instances no longer in the desired set, or whose kind changed.
-        std::unordered_map<uint32_t, const AtlasWidgetRecord*> desired_map;
-        desired_map.reserve(desired.size());
-        for (const auto& rec : desired) {
-            desired_map.emplace(rec.widget_id, &rec);
-        }
-
-        for (auto it = g_rt.instances.begin(); it != g_rt.instances.end();) {
-            auto found = desired_map.find(it->first);
-            if (found == desired_map.end() || found->second->kind != it->second.kind) {
-                hide_instance_unlocked(it->second);
-                if (it->second.row_storage) {
-                    g_rt.retired_rows.push_back(std::move(it->second.row_storage));
-                }
-                it = g_rt.instances.erase(it);
-            } else {
-                ++it;
+    atlas_reconcile_if_changed(g_rt.synced_generation, [&](const auto& desired) {
+        for (auto& inst : g_rt.instances) {
+            if (!inst.widget_id) continue;
+            if (std::none_of(desired.begin(), desired.end(), [&](const auto& rec) {
+                    return rec.widget_id == inst.widget_id && rec.kind == inst.kind;
+                })) {
+                hide_instance_unlocked(inst);
+                inst.widget_id = 0;
+                inst.pos_initialized = false;
             }
         }
 
         bool all_materialized = true;
         for (const auto& rec : desired) {
-            auto it = g_rt.instances.find(rec.widget_id);
-            if (it == g_rt.instances.end()) {
-                LiveWidgetInstance inst{};
-                bool ok = (rec.kind == NM_ATLAS_WIDGET_COUNTER)
-                    ? spawn_counter_instance_unlocked(atlas_screen, rec, inst)
-                    : spawn_beacon_instance_unlocked(atlas_screen, rec, inst);
-                if (ok) {
-                    g_rt.instances.emplace(rec.widget_id, std::move(inst));
-                } else {
+            auto* slot = atlas_widget_slot(g_rt.instances, rec.widget_id, rec.kind);
+            if (!slot) {
+                all_materialized = false;
+                continue;
+            }
+            auto& inst = *slot;
+            const bool reused = !inst.widget_id;
+            inst.widget_id = rec.widget_id;
+            inst.kind = rec.kind;
+            if (!inst.elem) {
+                if (!atlas_spawn_widget(inst, [&] {
+                        return rec.kind == NM_ATLAS_WIDGET_COUNTER
+                            ? spawn_counter_instance_unlocked(atlas_screen, rec, inst)
+                            : spawn_beacon_instance_unlocked(atlas_screen, rec, inst);
+                    }, hide_instance_unlocked)) {
                     all_materialized = false;
                 }
             } else {
-                LiveWidgetInstance& inst = it->second;
+                if (reused) {
+                    if (inst.kind == NM_ATLAS_WIDGET_BEACON) {
+                        inst.boss_id = kSyntheticBossIdBase + static_cast<int32_t>(rec.widget_id);
+                        std::memcpy(inst.row_storage.bytes.data(), &inst.boss_id, sizeof(inst.boss_id));
+                    } else {
+                        g_rt.fn_set_visible(inst.elem, 1u);
+                        g_rt.fn_set_interactive(inst.elem, 1u);
+                    }
+                }
                 const float pos_x = kMavenAnchorX + rec.offset_x;
                 const float pos_y = kMavenAnchorY + rec.offset_y;
                 if (!inst.pos_initialized || inst.last_offset_x != rec.offset_x || inst.last_offset_y != rec.offset_y) {
@@ -1099,11 +1076,11 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
             }
         }
 
-        // Only latch synced_generation if every registered widget materialized (never drop widgets permanently).
-        if (all_materialized) {
-            g_rt.synced_generation = current_gen;
-        }
-    }
+        g_rt.has_widgets = !desired.empty();
+        return all_materialized;
+    });
+
+    if (!g_rt.has_widgets) return;
 
     // Per-frame maintenance: sync InGameState* onto beacons and toggle counter hover tooltips.
     const auto screen_addr = reinterpret_cast<uintptr_t>(atlas_screen);
@@ -1119,7 +1096,8 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
         }
     }
 
-    for (auto& [wid, inst] : g_rt.instances) {
+    for (auto& inst : g_rt.instances) {
+        if (!inst.widget_id) continue;
         if (inst.kind == NM_ATLAS_WIDGET_BEACON && inst.elem && stock_gs) {
             auto* b = reinterpret_cast<uint8_t*>(inst.elem);
             if (is_readable(b + kTrackerGameStateOffset, sizeof(void*)) &&
@@ -1153,13 +1131,13 @@ bool find_custom_beacon_widget_id(const void* tracker, uint32_t& out_widget_id) 
     if (!tracker) {
         return false;
     }
-    for (const auto& [wid, inst] : g_rt.instances) {
+    for (const auto& inst : g_rt.instances) {
         if (inst.kind == NM_ATLAS_WIDGET_BEACON && inst.elem == tracker) {
-            out_widget_id = wid;
+            out_widget_id = inst.widget_id;
             return true;
         }
     }
-    // During construction the tracker may not have been inserted into instances yet.
+    // The tracker constructor can call Refresh before returning its element pointer.
     int32_t boss_id = 0;
     guarded_access([&] {
         const auto* slot = static_cast<const uint8_t*>(tracker) + kTrackerRowPtrOffset;
@@ -1192,8 +1170,8 @@ void* detour_atlas_screen_ctor(void* self) {
     void* result = orig ? orig(self) : self;
     // Always reset cached live UI pointers on new AtlasScreen construction (prevents heap-reuse UAF).
     {
-        g_rt.instances.clear();
-        g_rt.retired_rows.clear();
+        g_rt.instances = {};
+        g_rt.has_widgets = false;
         g_rt.atlas_screen      = result;
         g_rt.synced_generation = 0;
     }
@@ -1208,6 +1186,8 @@ void detour_atlas_screen_update(void* self, void* arg2, float dt, void* arg4) {
     if (auto orig = g_rt.orig_atlas_update.load()) {
         orig(self, arg2, dt, arg4);
     }
+    if (self == g_rt.atlas_screen && !g_rt.has_widgets &&
+        g_rt.synced_generation == atlas_widget_registry_generation()) return;
     int64_t dummy = 0;
     nm_exception_info_t exc{};
     (void)invoke_guarded(&sync_widgets_guarded_cb, self, &dummy, &exc);
@@ -1288,22 +1268,7 @@ void detour_tracker_on_click(void* self) {
     }
 }
 
-void drain_and_reset_widgets() noexcept {
-    // Shutdown can race a callback waiting on the host. Let the last detour finish cleanup in that case.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    while (g_rt.active_calls.load(std::memory_order_acquire) != 0u &&
-           std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    g_rt.reset_pending.store(true, std::memory_order_release);
-    finish_widget_reset();
-}
-
-void finish_widget_reset() noexcept {
-    std::lock_guard<std::mutex> lock(g_rt.install_mu);
-    if (!g_rt.reset_pending.load(std::memory_order_acquire) ||
-        g_rt.active_calls.load(std::memory_order_acquire) != 0u) return;
-
+void reset_widgets() noexcept {
     g_rt.orig_atlas_ctor.reset();
     g_rt.orig_atlas_update.reset();
     g_rt.orig_tracker_refresh.reset();
@@ -1311,16 +1276,8 @@ void finish_widget_reset() noexcept {
     g_rt.orig_get_tooltip.reset();
     g_rt.orig_tracker_on_click.reset();
 
-    for (auto& [wid, inst] : g_rt.instances) {
-        if (inst.row_storage) {
-            g_rt.retired_rows.push_back(std::move(inst.row_storage));
-        }
-    }
-    g_rt.instances.clear();
-    g_rt.atlas_screen      = nullptr;
+    // A reinstallation on the same screen must reuse its existing children.
     g_rt.synced_generation = 0;
-    g_rt.removing = false;
-    g_rt.reset_pending.store(false, std::memory_order_release);
 }
 
 bool locate_text_section(uintptr_t module_base, const uint8_t*& out_code, size_t& out_size) noexcept {
@@ -1598,8 +1555,7 @@ size_t atlas_widget_registry_count() noexcept {
 }
 
 uint64_t atlas_widget_registry_generation() noexcept {
-    std::lock_guard<std::mutex> lock(g_registry_mutex);
-    return g_registry_gen;
+    return g_registry_gen.load(std::memory_order_acquire);
 }
 
 std::vector<AtlasWidgetRecord> atlas_widget_registry_snapshot() {
@@ -1636,26 +1592,12 @@ bool atlas_widget_dispatch_click(uint32_t widget_id) noexcept {
 }
 
 bool atlas_widgets_is_ready() noexcept {
-    return g_installed.load(std::memory_order_acquire);
+    return g_hooks.ready();
 }
 
-bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) noexcept {
-    if (build_id != NM_BUILD_3_29_3D_328228) {
-        return false;
-    }
-#if !defined(_WIN32)
-    (void)image_base;
-    (void)hooks;
-    return false;
-#else
-    if (g_installing.exchange(true, std::memory_order_acq_rel)) return false;
-    struct InstallingGuard {
-        ~InstallingGuard() { g_installing.store(false, std::memory_order_release); }
-    } installing_guard;
-    if (g_installed.load(std::memory_order_acquire)) {
-        return true;
-    }
-
+#if defined(_WIN32)
+template <typename Add>
+static bool arm_atlas_widgets_patch(uint64_t image_base, HookEngine& hooks, Add add) noexcept {
     const uint8_t* code = nullptr;
     size_t code_size = 0;
     bool located = false;
@@ -1677,11 +1619,6 @@ bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, Ho
     };
 
     {
-        std::lock_guard<std::mutex> lock(g_rt.install_mu);
-        if (g_installed.load(std::memory_order_relaxed)) {
-            return true;
-        }
-        if (g_rt.removing || g_rt.reset_pending.load(std::memory_order_acquire)) return false;
         g_rt.fn_opacity_scale   = reinterpret_cast<TrackerRefreshFn>(addr(loc.tracker_update_opacity_scale_offset));
         g_rt.fn_tracker_ctor    = reinterpret_cast<TrackerCtorFn>(addr(loc.tracker_ctor_offset));
         g_rt.fn_alloc_get       = reinterpret_cast<UiAllocatorGetFn>(addr(loc.ui_allocator_get_offset));
@@ -1696,108 +1633,49 @@ bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, Ho
         g_rt.fn_wstring_assign  = reinterpret_cast<GameWstringAssignFn>(addr(loc.game_wstring_assign_offset));
     }
 
-    // Install hooks WITHOUT holding g_rt.install_mu (avoids lock-order inversion with HookEngine).
-    nm_hook_handle_t h_ctor    = NM_HOOK_INVALID;
-    nm_hook_handle_t h_update  = NM_HOOK_INVALID;
-    nm_hook_handle_t h_refresh = NM_HOOK_INVALID;
-    nm_hook_handle_t h_prog    = NM_HOOK_INVALID;
-    nm_hook_handle_t h_tooltip = NM_HOOK_INVALID;
-    nm_hook_handle_t h_onclick = NM_HOOK_INVALID;
-
-    auto rollback = [&]() noexcept {
-        auto rm = [&](nm_hook_handle_t& h) noexcept {
-            if (h != NM_HOOK_INVALID) {
-                hooks.remove(h);
-                h = NM_HOOK_INVALID;
-            }
-        };
-        rm(h_onclick);
-        rm(h_tooltip);
-        rm(h_prog);
-        rm(h_refresh);
-        rm(h_update);
-        rm(h_ctor);
-        drain_and_reset_widgets();
-    };
-
-    auto install_one = [&](size_t off, void* detour, nm_hook_handle_t& h_out, auto& orig_slot, const char* name) -> bool {
+    auto install_one = [&](size_t off, void* detour, auto& orig_slot, const char* name) -> bool {
         nm_hook_handle_t h = NM_HOOK_INVALID;
         if (hooks.install_inline(reinterpret_cast<uint64_t>(addr(off)), nullptr, detour, orig_slot.slot(), &h) != NM_OK) {
             logger_logf("WARN", "atlas_widgets_patch: HookEngine::install_inline failed for %s", name);
             return false;
         }
-        h_out = h;
-        return true;
+        return add(h);
     };
 
-    if (!install_one(loc.atlas_screen_ctor_offset, reinterpret_cast<void*>(&detour_atlas_screen_ctor), h_ctor, g_rt.orig_atlas_ctor, "AtlasScreen::ctor") ||
-        !install_one(loc.atlas_screen_update_offset, reinterpret_cast<void*>(&detour_atlas_screen_update), h_update, g_rt.orig_atlas_update, "AtlasScreen::Update") ||
-        !install_one(loc.tracker_refresh_offset, reinterpret_cast<void*>(&detour_tracker_refresh), h_refresh, g_rt.orig_tracker_refresh, "PrimordialBossTracker::Refresh") ||
-        !install_one(loc.tracker_update_progress_offset, reinterpret_cast<void*>(&detour_tracker_update_progress), h_prog, g_rt.orig_tracker_progress, "PrimordialBossTracker::UpdateProgress") ||
-        !install_one(loc.get_primordial_tooltip_offset, reinterpret_cast<void*>(&detour_get_primordial_tooltip), h_tooltip, g_rt.orig_get_tooltip, "GetPrimordialTooltip") ||
-        !install_one(loc.tracker_onclick_offset, reinterpret_cast<void*>(&detour_tracker_on_click), h_onclick, g_rt.orig_tracker_on_click, "PrimordialBossTracker::OnClick")) {
-        rollback();
+    if (!install_one(loc.atlas_screen_ctor_offset, reinterpret_cast<void*>(&detour_atlas_screen_ctor), g_rt.orig_atlas_ctor, "AtlasScreen::ctor") ||
+        !install_one(loc.atlas_screen_update_offset, reinterpret_cast<void*>(&detour_atlas_screen_update), g_rt.orig_atlas_update, "AtlasScreen::Update") ||
+        !install_one(loc.tracker_refresh_offset, reinterpret_cast<void*>(&detour_tracker_refresh), g_rt.orig_tracker_refresh, "PrimordialBossTracker::Refresh") ||
+        !install_one(loc.tracker_update_progress_offset, reinterpret_cast<void*>(&detour_tracker_update_progress), g_rt.orig_tracker_progress, "PrimordialBossTracker::UpdateProgress") ||
+        !install_one(loc.get_primordial_tooltip_offset, reinterpret_cast<void*>(&detour_get_primordial_tooltip), g_rt.orig_get_tooltip, "GetPrimordialTooltip") ||
+        !install_one(loc.tracker_onclick_offset, reinterpret_cast<void*>(&detour_tracker_on_click), g_rt.orig_tracker_on_click, "PrimordialBossTracker::OnClick")) {
         return false;
     }
+    return true;
+}
+#endif
 
-    {
-        std::lock_guard<std::mutex> lock(g_rt.install_mu);
-        g_rt.handle_atlas_ctor       = h_ctor;
-        g_rt.handle_atlas_update     = h_update;
-        g_rt.handle_tracker_refresh  = h_refresh;
-        g_rt.handle_tracker_progress = h_prog;
-        g_rt.handle_get_tooltip      = h_tooltip;
-        g_rt.handle_tracker_on_click = h_onclick;
-        g_installed.store(true, std::memory_order_release);
+bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) noexcept {
+    if (build_id != NM_BUILD_3_29_3D_328228) {
+        return false;
     }
-
+#if !defined(_WIN32)
+    (void)image_base;
+    (void)hooks;
+    return false;
+#else
+    auto install = [&](auto add) { return arm_atlas_widgets_patch(image_base, hooks, add); };
+    if (!g_hooks.install(install, [&](auto h) { return hooks.remove(h) == NM_OK; }, reset_widgets)) return false;
     logger_logf("INFO", "atlas_widgets_patch: installed 6 Central Atlas Widget hooks on 3.29.3d");
     return true;
 #endif
 }
 
-void uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept {
-#if !defined(_WIN32)
-    (void)hooks;
-    g_installed.store(false, std::memory_order_release);
+bool uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept {
+#if defined(_WIN32)
+    return g_hooks.uninstall([&](auto h) { return hooks && hooks->remove(h) == NM_OK; }, reset_widgets);
 #else
-    nm_hook_handle_t h_ctor    = NM_HOOK_INVALID;
-    nm_hook_handle_t h_update  = NM_HOOK_INVALID;
-    nm_hook_handle_t h_refresh = NM_HOOK_INVALID;
-    nm_hook_handle_t h_prog    = NM_HOOK_INVALID;
-    nm_hook_handle_t h_tooltip = NM_HOOK_INVALID;
-    nm_hook_handle_t h_onclick = NM_HOOK_INVALID;
-
-    {
-        std::lock_guard<std::mutex> lock(g_rt.install_mu);
-        if (!g_installed.exchange(false, std::memory_order_acq_rel)) {
-            return;
-        }
-        g_rt.removing = true;
-        h_ctor    = g_rt.handle_atlas_ctor;       g_rt.handle_atlas_ctor       = NM_HOOK_INVALID;
-        h_update  = g_rt.handle_atlas_update;     g_rt.handle_atlas_update     = NM_HOOK_INVALID;
-        h_refresh = g_rt.handle_tracker_refresh;  g_rt.handle_tracker_refresh  = NM_HOOK_INVALID;
-        h_prog    = g_rt.handle_tracker_progress; g_rt.handle_tracker_progress = NM_HOOK_INVALID;
-        h_tooltip = g_rt.handle_get_tooltip;      g_rt.handle_get_tooltip      = NM_HOOK_INVALID;
-        h_onclick = g_rt.handle_tracker_on_click; g_rt.handle_tracker_on_click = NM_HOOK_INVALID;
-    }
-
-    // Remove hooks WITHOUT holding g_rt.install_mu.
-    if (hooks) {
-        auto rm = [hooks](nm_hook_handle_t h) noexcept {
-            if (h != NM_HOOK_INVALID) {
-                hooks->remove(h);
-            }
-        };
-        rm(h_onclick);
-        rm(h_tooltip);
-        rm(h_prog);
-        rm(h_refresh);
-        rm(h_update);
-        rm(h_ctor);
-    }
-
-    drain_and_reset_widgets();
+    (void)hooks;
+    return true;
 #endif
 }
 

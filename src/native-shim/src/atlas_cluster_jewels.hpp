@@ -1,10 +1,14 @@
 #pragma once
 
 #include "nativemods_abi.h"
+#include "readable_cache.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 namespace nativemods {
@@ -28,12 +32,124 @@ inline AtlasStaticEdge atlas_static_edge(const uint8_t* row, const uint8_t* star
     return row[0x54] ? AtlasStaticEdge::Icon : AtlasStaticEdge::Neighbor; // PassiveSkills.IsJustIcon
 }
 
+inline bool atlas_valid_span(const void* begin, const void* end, size_t stride, size_t limit) noexcept {
+    const auto b = reinterpret_cast<uintptr_t>(begin);
+    const auto e = reinterpret_cast<uintptr_t>(end);
+    return stride && (b == 0) == (e == 0) && e >= b && b % std::min(stride, sizeof(void*)) == 0 &&
+           (e - b) % stride == 0 && (e - b) / stride <= limit;
+}
+
+template <typename Visit>
+bool atlas_visit_edges(void* const* begin, void* const* end, size_t endpoint, Visit visit) {
+    if (!atlas_valid_span(begin, end, sizeof(void*), 64)) return false;
+    if (begin == end) return true;
+    const size_t count = static_cast<size_t>(end - begin);
+    if (!ptr_readable_cached(begin, count * sizeof(void*))) return false;
+    for (size_t i = 0; i < count; ++i) {
+        auto edge = static_cast<void**>(begin[i]);
+        if (!ptr_readable_cached(edge, (endpoint + 1) * sizeof(void*)) || !visit(edge[endpoint])) return false;
+    }
+    return true;
+}
+
+template <typename Build>
+uint8_t atlas_retry_build(void*& owner, uint8_t& failed, void* atlas, Build build) noexcept {
+    void* previous = owner;
+    const auto flag = failed;
+    uint8_t result = 0;
+    owner = atlas;
+    failed = 0;
+    if (!guarded_access([&] { result = build(); }) || !result) {
+        owner = previous;
+        failed = flag;
+        return 0;
+    }
+    return result;
+}
+
+template <typename Visit, typename Destroy>
+void atlas_visit_owned(Visit visit, Destroy destroy) noexcept {
+    guarded_access(visit);
+    guarded_access(destroy);
+}
+
+struct AtlasAttachment {
+    std::atomic<void*> renderer{nullptr};
+    std::atomic<void*> graph{nullptr};
+
+    void clear() noexcept {
+        renderer.store(nullptr);
+        graph.store(nullptr);
+    }
+
+    template <typename Attach>
+    void bind(void* view, void* atlas, Attach attach) noexcept {
+        if (renderer.load() == view && graph.load() == atlas) return;
+        bool complete = false;
+        guarded_access([&] { complete = attach(); });
+        if (complete) {
+            renderer.store(view);
+            graph.store(atlas);
+        }
+    }
+};
+
+// Only compare owner keys. Replay always uses the live owner from the building graph.
+class AtlasPendingSync {
+    struct Entry {
+        uint64_t revision;
+        std::vector<uint16_t> ids;
+    };
+    uint64_t next = 0;
+    std::unordered_map<void*, Entry> entries;
+
+public:
+    uint64_t replace(void* owner) {
+        entries[owner] = {++next, {}};
+        return next;
+    }
+
+    void retire(void* owner) {
+        if (owner) entries.erase(owner);
+        else entries.clear();
+    }
+
+    uint64_t revision(void* owner) const {
+        auto it = entries.find(owner);
+        return it == entries.end() ? 0 : it->second.revision;
+    }
+
+    bool publish(void* owner, uint64_t sync, std::vector<uint16_t>& ids) {
+        auto it = entries.find(owner);
+        if (it == entries.end() || it->second.revision != sync) return false;
+        it->second.ids.swap(ids);
+        return true;
+    }
+
+    bool take(void* owner, uint64_t sync, uint16_t id) {
+        auto it = entries.find(owner);
+        return it != entries.end() && it->second.revision == sync && std::erase(it->second.ids, id);
+    }
+};
+
+template <typename Static>
+void atlas_partition_ids(const uint16_t* ids, size_t count, Static is_static,
+                         std::vector<uint16_t>& stock, std::vector<uint16_t>& clusters) {
+    for (size_t i = 0; i < count; ++i) {
+        (is_static(ids[i]) ? stock : clusters).push_back(ids[i]);
+    }
+    for (auto* list : {&stock, &clusters}) {
+        std::sort(list->begin(), list->end());
+        list->erase(std::unique(list->begin(), list->end()), list->end());
+    }
+}
+
 struct AtlasClusterNeighbor {
     uint16_t id = 0;
     bool     is_cluster = false;
 };
 
-using AtlasClusterNeighborFn = std::function<void(uint16_t node_id, std::vector<AtlasClusterNeighbor>& out_neighbors)>;
+using AtlasClusterNeighborFn = std::function<bool(uint16_t node_id, std::vector<AtlasClusterNeighbor>& out_neighbors)>;
 
 // Binary search over a sorted uint16_t allocated-node vector (matches AtlasPassiveSkillGraph::IsAllocated).
 bool atlas_allocated_contains(const uint16_t* begin, const uint16_t* end, uint16_t id) noexcept;
@@ -59,7 +175,7 @@ bool atlas_can_refund_cluster_node(
 
 // Returns true iff an allocated static Atlas node can be refunded without disconnecting any other
 // allocated static Atlas node from the Atlas root (anchor nodes are those adjacent to the root node).
-using AtlasStaticNeighborFn = std::function<void(uint16_t node_id, std::vector<uint16_t>& out_neighbors, bool& out_adjacent_to_root)>;
+using AtlasStaticNeighborFn = std::function<bool(uint16_t node_id, std::vector<uint16_t>& out_neighbors, bool& out_adjacent_to_root)>;
 bool atlas_can_refund_static_node(
     const std::vector<uint16_t>& static_allocated,
     uint16_t                     target_id,
@@ -74,7 +190,7 @@ bool atlas_cluster_filter_matches_view(const void* cg_owner_psg, const void* vie
 
 // Live Win64 hook lifecycle (fail-closed, gated on NM_BUILD_3_29_3D_328228).
 bool install_atlas_cluster_hooks(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) noexcept;
-void uninstall_atlas_cluster_hooks(HookEngine* hooks) noexcept;
+bool uninstall_atlas_cluster_hooks(HookEngine* hooks) noexcept;
 
 // Cooperative callbacks invoked by passive_tree_patch's single PassiveTreeState::IsAllocated hook
 // so passive_tree_patch and atlas_cluster_jewels never double-hook 0x141efc8d0.

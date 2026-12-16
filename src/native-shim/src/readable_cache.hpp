@@ -79,6 +79,26 @@ inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
 #endif
 }
 
+#if defined(_WIN32)
+inline bool ptr_writable(const void* ptr, size_t len) noexcept {
+    uintptr_t at = reinterpret_cast<uintptr_t>(ptr);
+    const uintptr_t end = at + len;
+    if (!at || end < at) return false;
+    while (at < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(at), &mbi, sizeof(mbi)) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+            !(mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+            return false;
+        }
+        const auto next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (next <= at) return false;
+        at = next;
+    }
+    return true;
+}
+#endif
+
 // Keep locks and cleanup scopes outside the callback: VEH recovery skips unwinding.
 template <typename Fn>
 bool guarded_access(Fn fn) noexcept {

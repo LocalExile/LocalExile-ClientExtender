@@ -2,7 +2,7 @@
 
 This guide documents every passive-tree, Atlas, and generated/league node system supported by **LECE (LocalExile Client Extender)** on Path of Exile **3.29.3d**: exact `.datc64` tables, required fields and foreign-key references, client vs. server responsibilities, what works out-of-the-box vs. what relies on LECE native-shim hooks, and known engine ceilings.
 
-> **Zero test/PoC data shipped:** All engine patches and APIs documented here are completely passive until a mod supplies `.datpatch.json` / `.psg` / `.pjd` assets or registers widgets via `IGameServices.AtlasWidgets`. Deployments without passive/Atlas mods retain 100% stock behavior.
+> The supported client installs native patches at startup, including Atlas allocation sync, even without mods. No custom data or widgets ship by default. Custom graph gameplay requires matching server data and rules. Widgets alone require no new server opcode.
 
 ---
 
@@ -12,7 +12,7 @@ This guide documents every passive-tree, Atlas, and generated/league node system
 |---|---|---|---|---|
 | **1. Character Passive Tree** | `PassiveSkills`, `PassiveSkillMasteryGroups`, `PassiveSkillMasteryEffects`, `PassiveSkillOverrides`, `PassiveSkillTattoos`, `AlternatePassiveSkills`, `PassiveJewelSlots`, `PassiveTreeExpansionSkills` | `Metadata/PassiveSkillGraph.psg`, `Data/PassiveJewelDistanceList.pjd` | `passive_tree_patch` (`FindConnectedNodes` Bug 1 + Bug 2) | Standard nodes/notables/keystones/masteries/jewels work out-of-the-box; >6 large cluster sockets & non-contiguous `PassiveSkills` row indices require `passive_tree_patch`; jewel radius requires `.pjd` rebuild (`PassiveJewelDistanceBuilder`). |
 | **2. Ascendancy & Bloodline Trees** | `PassiveSkills` (`AscendancyKey`, `IsAscendancyStartingNode`, `DescendancyKey`), `PassiveSkillMasteryGroups`, `PassiveJewelSlots` | `Metadata/PassiveSkillGraph.psg`, `Data/PassiveJewelDistanceList.pjd` | `passive_tree_patch` (Ascendancy mastery popup + Ascendancy jewel radius pass) | Ascendancy & Bloodline nodes render out-of-the-box; Ascendancy mastery popup positioning and main-tree jewel radius rendering use `passive_tree_patch` + `.pjd` world-position projection. |
-| **3. Atlas Passive Tree** | `PassiveSkills` (`SkillType=1`, `AtlasGroup`), `PassiveJewelSlots`, `PassiveTreeExpansionSkills` | `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` | `passive_tree_patch` (`AtlasPassiveTreeMasteryClick` null-guard, `GetMainPassiveTreeState`/`IsAllocated` redirect) + `atlas_cluster_jewels` (11 hooks) | Normal/notable/keystone/gateway nodes work out-of-the-box; Atlas jewel sockets and Atlas Cluster Jewels require `passive_tree_patch` + `atlas_cluster_jewels`. |
+| **3. Atlas Passive Tree** | `PassiveSkills` (`SkillType=1`, `AtlasGroup`), `PassiveJewelSlots`, `PassiveTreeExpansionSkills` | `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` | `passive_tree_patch` (`AtlasPassiveTreeMasteryClick` null-guard, `GetMainPassiveTreeState`/`IsAllocated` redirect) + `atlas_cluster_jewels` (13 hooks) | Normal/notable/keystone/gateway nodes work out-of-the-box; Atlas jewel sockets and Atlas Cluster Jewels require `passive_tree_patch` + `atlas_cluster_jewels`. |
 | **4. Genesis / Brequel Tree** | `PassiveSkills` (`SkillType=2`), `PassiveJewelSlots` | `Metadata/LeagueSkillGraphs/ChayulaTreePassiveSkillGraph.psg` | `passive_tree_patch` (lazy `SetClientData`, Wombgift virtual cursor bypass, `IsAllocated`/`GetMainPassiveTreeState` redirect) | Standard Genesis nodes & `Forsaken Technique`-style choice hubs work out-of-the-box; Genesis jewel sockets require `passive_tree_patch`. |
 | **5. Atlas of Worlds** | `AtlasNode`, `MapPins`, `MapConnections`, `MapDeviceRecipes` | `Data/AtlasNode.datc64`, `Data/MapPins.datc64`, `Data/MapConnections.datc64` | `atlas_widgets_patch` (6 hooks, dynamic zero-default registry) | Map nodes, links, and completion tracking work via DAT + server; custom central Atlas beacons & counter plaques use `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). |
 | **6. Generated & League Node Systems** | `IncursionRooms`, `DelveFeatures`, `DelveRooms`, `LabyrinthSection`, `LabyrinthSectionLayout`, `SanctumRoomTypes`, `SanctumRooms`, `DeepwaterRooms`, `VillageShippingPorts` (+ `VillageBaseStats` read-only), `PantheonPanelLayout`, `MemoryLineType` | Respective `Data/*.datc64` tables | None (data-driven) | All listed tables are appendable in `DatPatchMerger` (offline node tables); gameplay generation/rewards remain server-authoritative in LocalExile. |
@@ -42,6 +42,8 @@ This guide documents every passive-tree, Atlas, and generated/league node system
   - Set `IsExpansion = true` and link `PassiveJewelSlots.ClusterJewelSize` (`Large` / `Medium` / `Small`), `StartIndices`, `ProxySlot` (`IsProxyPassive = true` proxy node), and `ReplacesSlot` for sub-sockets.
 
 ### Native-Shim Fixes (`passive_tree_patch`)
+
+The two `FindConnectedNodes` changes install together with the entry hook. The shim skips this patch when it cannot suspend threads safely (including the Wine/Proton freeze bypass) or detects a call already in progress.
 On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs that break custom cluster sockets:
 1. **Bug 1 (non-contiguous row index):** Stock code computes `node->index` from raw `PassiveSkills.dat` row arithmetic instead of looking up `slot_row` in `mainGraph->nodeMap`. `passive_tree_patch` replaces the 54-byte sequence with a safe `mainGraph->nodeMap.find` lookup (`resolve_cluster_slot_node_index_with`).
 2. **Bug 2 (6-socket bitset ceiling):** Stock `visitedCluster` allocates `6 * 39 = 234` (`0xea`) bits, truncating expansion graphs beyond 6 large cluster sockets. `passive_tree_patch` expands this to `16 * 39 = 624` (`0x270`) bits (safely below the engine's `0x3e8` cluster flag offset).
@@ -99,7 +101,7 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
   - Stock `PassiveTreeState::IsAllocated` and `GetMainPassiveTreeState` assume jewel sockets live on the character passive tree.
   - **Hook (`passive_tree_patch`):** Redirects `GetMainPassiveTreeState` and `PassiveTreeState::IsAllocated` (`0x141efc8d0`, single unified hook shared with `atlas_cluster_jewels`) to the active Atlas tree state when querying Atlas jewel socket nodes.
 - **Atlas Cluster Jewel Sockets (`atlas_cluster_jewels`):**
-  - `atlas_cluster_jewels` installs 11 fail-closed hooks on `3.29.3d` (coordinating with `passive_tree_patch`'s single `IsAllocated` hook) to enable slotting, allocating, refunding, and rendering Cluster Jewels on the Atlas passive tree:
+  - `atlas_cluster_jewels` installs 13 fail-closed hooks on `3.29.3d` (coordinating with `passive_tree_patch`'s single `IsAllocated` hook) to enable slotting, allocating, refunding, and rendering Cluster Jewels on the Atlas passive tree:
     - Enforces adjacency & point-budget allocation checks (`atlas_can_allocate_cluster_node`).
     - Enforces connectivity-preserving refund validation (`atlas_can_refund_cluster_node`) and blocks refunding a socket while child cluster nodes remain allocated (`atlas_should_block_socket_refund`).
     - Scopes cluster graph filtering strictly to the active Atlas tree view (`atlas_cluster_filter_matches_view`).
@@ -139,9 +141,11 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 
 ### Central Atlas Beacons & Counter Plaques API (`IGameServices.AtlasWidgets`)
 
+**Unreleased.** Build against the matching development SDK, host and shim. Released SDK 1.7.2 lacks this API. For distribution, set the manifest `sdkVersionRange` lower bound to the first release containing all three components once available. A range such as `>1.7.2 <2.0.0` excludes 1.7.2 but does not guarantee widget support.
+
 LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas Beacons** (interactive boss-tracker buttons with progress counter and active glow state) and **Counter Plaques** (centered text plaques with hover-only tooltips) alongside the stock primordial boss trackers (Maven / Searing Exarch / Eater of Worlds) on the Atlas of Worlds screen.
 
-- **Zero hardcoded widgets:** No beacons or counter plaques are registered by default. When no mod registers widgets, the native hooks take a lock-free fast-path no-op.
+- **Zero hardcoded widgets:** No beacons or counter plaques are registered by default. After reconciliation, idle screen updates check an atomic generation without copying the registry. Active counters still update hover state every frame.
 - **Thread-safe & automatic cleanup:** Widgets are registered through `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). Every returned `IAtlasWidgetHandle` is tracked per mod by `ClientModLoader` and automatically unregistered when the mod unloads or the host shuts down.
 - **Native rendering details (`atlas_widgets_patch`):**
   - 6 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`).
@@ -154,11 +158,13 @@ LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas 
 ```csharp
 using LocalExile.Client.Sdk;
 
+namespace Examples.Atlas;
+
 public sealed class MyAtlasMod : IClientMod
 {
     private IAtlasWidgetHandle? _beacon;
     private IAtlasWidgetHandle? _counter;
-    private int _witnessed;
+    private const int Witnessed = 0;
     private bool _active;
 
     public void Load(IClientContext context)
@@ -172,7 +178,7 @@ public sealed class MyAtlasMod : IClientMod
             Title: "Shaper Witness",
             Tooltip: "Click to toggle Shaper witnessing your maps.",
             ActiveTooltip: "Active: Shaper is witnessing Tier 14+ maps.",
-            Progress: _witnessed,
+            Progress: Witnessed,
             MaxProgress: 10,
             IsActive: _active,
             OffsetX: -120f,
@@ -193,7 +199,7 @@ public sealed class MyAtlasMod : IClientMod
             Title: "Shaper Witness",
             Tooltip: "Click to toggle Shaper witnessing your maps.",
             ActiveTooltip: "Active: Shaper is witnessing Tier 14+ maps.",
-            Progress: _witnessed,
+            Progress: Witnessed,
             MaxProgress: 10,
             IsActive: _active,
             OffsetX: -120f,

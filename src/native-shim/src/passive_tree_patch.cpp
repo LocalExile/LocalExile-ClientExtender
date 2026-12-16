@@ -6,13 +6,10 @@
 #include "shim_logger.hpp"
 
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <mutex>
-#include <thread>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -885,22 +882,6 @@ bool is_range_readable(const void* ptr, size_t len) noexcept {
     return true;
 }
 
-bool write_code_bytes(uint64_t address, const void* bytes, size_t len) noexcept {
-    if (address == 0 || !bytes || len == 0) {
-        return false;
-    }
-    void* dst = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
-    DWORD old_protect = 0;
-    if (!VirtualProtect(dst, len, PAGE_EXECUTE_READWRITE, &old_protect)) {
-        return false;
-    }
-    std::memcpy(dst, bytes, len);
-    FlushInstructionCache(GetCurrentProcess(), dst, len);
-    DWORD ignored = 0;
-    VirtualProtect(dst, len, old_protect, &ignored);
-    return true;
-}
-
 bool locate_text_section(uint64_t image_base, const uint8_t*& out_ptr, size_t& out_size) noexcept {
     out_ptr = nullptr;
     out_size = 0;
@@ -964,7 +945,7 @@ bool locate_text_section(uint64_t image_base, const uint8_t*& out_ptr, size_t& o
 }
 
 struct PatchState {
-    std::mutex       mutex;
+    std::atomic_flag busy = ATOMIC_FLAG_INIT;
     bool             find_connected_installed           = false;
     bool             atlas_mastery_installed            = false;
     bool             ascendancy_jewel_radius_installed  = false;
@@ -982,10 +963,13 @@ struct PatchState {
     nm_hook_handle_t is_allocated_hook_handle           = NM_HOOK_INVALID;
     nm_hook_handle_t brequel_update_node_hook_handle    = NM_HOOK_INVALID;
     nm_hook_handle_t main_inv_send_pickup_hook_handle   = NM_HOOK_INVALID;
-    uint64_t         bug2_imm_addr = 0;
-    uint64_t         bug1_addr = 0;
-    uint8_t          orig_bug2_bytes[4]{};
-    uint8_t          orig_bug1_bytes[kBug1PatchSize]{};
+};
+
+struct PatchOperation {
+    PatchState& state;
+    const bool acquired;
+    explicit PatchOperation(PatchState& st) : state(st), acquired(!st.busy.test_and_set()) {}
+    ~PatchOperation() { if (acquired) state.busy.clear(); }
 };
 
 PatchState& patch_state() {
@@ -1491,7 +1475,8 @@ uint64_t resolve_cluster_slot_node_index_with(
 bool install(uint64_t image_base, HookEngine& hooks) noexcept {
 #if defined(_WIN32)
     auto& st = patch_state();
-    std::lock_guard<std::mutex> lock(st.mutex);
+    PatchOperation operation(st);
+    if (!operation.acquired) return false;
     if (st.find_connected_installed && st.atlas_mastery_installed &&
         st.ascendancy_jewel_radius_installed && st.ascendancy_mastery_popup_installed &&
         st.atlas_jewel_socket_installed && st.brequel_jewel_slot_installed &&
@@ -1521,58 +1506,28 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
             g_node_map_find.store(reinterpret_cast<NodeMapFindFn>(static_cast<uintptr_t>(find_addr)),
                                   std::memory_order_release);
 
+            uint8_t bug1_patch[kBug1PatchSize];
+            build_bug1_patch_bytes(reinterpret_cast<uintptr_t>(&lece_resolve_cluster_slot_node_index), bug1_patch);
+            const uint32_t bits = kPatchedClusterBitsetBits;
+            const HookEngine::InlineBody body{{bug2_imm_addr, &bits, sizeof(bits)},
+                                              {bug1_addr, bug1_patch, sizeof(bug1_patch)}, &g_active_calls};
             nm_hook_handle_t hook_handle = NM_HOOK_INVALID;
             const nm_status_t hook_st = hooks.install_inline(
                 entry_addr,
                 "48895c241048896c2418488974242057",
                 reinterpret_cast<void*>(&detour_find_connected_nodes),
                 g_orig_find_connected_nodes.slot(),
-                &hook_handle);
+                &hook_handle, &body);
             if (hook_st != NM_OK || hook_handle == NM_HOOK_INVALID) {
                 g_node_map_find.store(nullptr, std::memory_order_release);
                 g_orig_find_connected_nodes.reset();
                 logger_logf("WARN", "[PASSIVE_TREE] Failed to hook FindConnectedNodes entry (status=%d)",
                             static_cast<int>(hook_st));
             } else {
-                std::memcpy(st.orig_bug2_bytes,
-                            reinterpret_cast<const void*>(static_cast<uintptr_t>(bug2_imm_addr)), 4);
-                std::memcpy(st.orig_bug1_bytes,
-                            reinterpret_cast<const void*>(static_cast<uintptr_t>(bug1_addr)), kBug1PatchSize);
-
-                const uint32_t patched_bits = kPatchedClusterBitsetBits;
-                if (!write_code_bytes(bug2_imm_addr, &patched_bits, sizeof(patched_bits))) {
-                    (void)hooks.remove(hook_handle);
-                    g_orig_find_connected_nodes.reset();
-                    g_node_map_find.store(nullptr, std::memory_order_release);
-                    logger_logf("WARN", "[PASSIVE_TREE] Failed to patch visitedCluster capacity");
-                } else {
-                    uint8_t bug1_patch[kBug1PatchSize];
-                    build_bug1_patch_bytes(
-                        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&lece_resolve_cluster_slot_node_index)),
-                        bug1_patch);
-                    if (!write_code_bytes(bug1_addr, bug1_patch, sizeof(bug1_patch))) {
-                        (void)write_code_bytes(bug2_imm_addr, st.orig_bug2_bytes, sizeof(st.orig_bug2_bytes));
-                        (void)hooks.remove(hook_handle);
-                        g_orig_find_connected_nodes.reset();
-                        g_node_map_find.store(nullptr, std::memory_order_release);
-                        logger_logf("WARN", "[PASSIVE_TREE] Failed to patch slotRow node->index lookup");
-                    } else {
-                        st.entry_hook_handle        = hook_handle;
-                        st.bug2_imm_addr            = bug2_imm_addr;
-                        st.bug1_addr                = bug1_addr;
-                        st.find_connected_installed = true;
-
-                        logger_logf(
-                            "INFO",
-                            "[PASSIVE_TREE] Patched FindConnectedNodes (entry=+0x%llx bug2=+0x%llx [%u->%u] bug1=+0x%llx nodeMapFind=+0x%llx)",
-                            static_cast<unsigned long long>(entry_addr - image_base),
-                            static_cast<unsigned long long>(bug2_imm_addr - image_base),
-                            kStockClusterBitsetBits,
-                            kPatchedClusterBitsetBits,
-                            static_cast<unsigned long long>(bug1_addr - image_base),
-                            static_cast<unsigned long long>(find_addr - image_base));
-                    }
-                }
+                st.entry_hook_handle = hook_handle;
+                st.find_connected_installed = true;
+                logger_logf("INFO", "[PASSIVE_TREE] Patched FindConnectedNodes at +0x%llx",
+                            static_cast<unsigned long long>(entry_addr - image_base));
             }
         }
     }
@@ -1623,7 +1578,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 g_orig_draw_jewel_radii.slot(),
                 &radii_hook);
             if (radii_st != NM_OK || radii_hook == NM_HOOK_INVALID) {
-                g_orig_draw_jewel_radii.reset();
+                if (st.draw_jewel_radii_hook_handle == NM_HOOK_INVALID) g_orig_draw_jewel_radii.reset();
                 logger_logf("WARN", "[PASSIVE_TREE] Failed to hook DrawJewelRadii (status=%d)",
                             static_cast<int>(radii_st));
             } else {
@@ -1635,9 +1590,12 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                     g_orig_draw_jewel_radius.slot(),
                     &radius_hook);
                 if (radius_st != NM_OK || radius_hook == NM_HOOK_INVALID) {
-                    (void)hooks.remove(radii_hook);
-                    g_orig_draw_jewel_radii.reset();
-                    g_orig_draw_jewel_radius.reset();
+                    if (hooks.remove(radii_hook) != NM_OK) {
+                        st.draw_jewel_radii_hook_handle = radii_hook;
+                        st.ascendancy_jewel_radius_installed = true;
+                    }
+                    if (st.draw_jewel_radii_hook_handle == NM_HOOK_INVALID) g_orig_draw_jewel_radii.reset();
+                    if (st.draw_jewel_radius_hook_handle == NM_HOOK_INVALID) g_orig_draw_jewel_radius.reset();
                     logger_logf("WARN", "[PASSIVE_TREE] Failed to hook DrawJewelRadius (status=%d)",
                                 static_cast<int>(radius_st));
                 } else {
@@ -1649,10 +1607,16 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                         g_orig_render_ascendancy_panels.slot(),
                         &panels_hook);
                     if (panels_st != NM_OK || panels_hook == NM_HOOK_INVALID) {
-                        (void)hooks.remove(radius_hook);
-                        (void)hooks.remove(radii_hook);
-                        g_orig_draw_jewel_radius.reset();
-                        g_orig_draw_jewel_radii.reset();
+                        if (hooks.remove(radius_hook) != NM_OK) {
+                            st.draw_jewel_radius_hook_handle = radius_hook;
+                            st.ascendancy_jewel_radius_installed = true;
+                        }
+                        if (hooks.remove(radii_hook) != NM_OK) {
+                            st.draw_jewel_radii_hook_handle = radii_hook;
+                            st.ascendancy_jewel_radius_installed = true;
+                        }
+                        if (st.draw_jewel_radius_hook_handle == NM_HOOK_INVALID) g_orig_draw_jewel_radius.reset();
+                        if (st.draw_jewel_radii_hook_handle == NM_HOOK_INVALID) g_orig_draw_jewel_radii.reset();
                         g_orig_render_ascendancy_panels.reset();
                         logger_logf("WARN", "[PASSIVE_TREE] Failed to hook RenderAscendancyPanels (status=%d)",
                                     static_cast<int>(panels_st));
@@ -1728,7 +1692,7 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                 g_orig_get_main_passive_tree_state.slot(),
                 &get_main_hook);
             if (get_main_st != NM_OK || get_main_hook == NM_HOOK_INVALID) {
-                g_orig_get_main_passive_tree_state.reset();
+                if (st.get_main_tree_state_hook_handle == NM_HOOK_INVALID) g_orig_get_main_passive_tree_state.reset();
                 g_base_passive_tree_state_is_allocated.store(nullptr, std::memory_order_release);
                 logger_logf("WARN", "[PASSIVE_TREE] Failed to hook Player::GetMainPassiveTreeState (status=%d)",
                             static_cast<int>(get_main_st));
@@ -1741,8 +1705,11 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
                     g_orig_passive_tree_state_is_allocated.slot(),
                     &is_alloc_hook);
                 if (is_alloc_st != NM_OK || is_alloc_hook == NM_HOOK_INVALID) {
-                    (void)hooks.remove(get_main_hook);
-                    g_orig_get_main_passive_tree_state.reset();
+                    if (hooks.remove(get_main_hook) != NM_OK) {
+                        st.get_main_tree_state_hook_handle = get_main_hook;
+                        st.atlas_jewel_socket_installed = true;
+                    }
+                    if (st.get_main_tree_state_hook_handle == NM_HOOK_INVALID) g_orig_get_main_passive_tree_state.reset();
                     g_orig_passive_tree_state_is_allocated.reset();
                     g_base_passive_tree_state_is_allocated.store(nullptr, std::memory_order_release);
                     logger_logf("WARN", "[PASSIVE_TREE] Failed to hook PassiveTreeState::IsAllocated (status=%d)",
@@ -1859,85 +1826,47 @@ bool install(uint64_t image_base, HookEngine& hooks) noexcept {
 #endif
 }
 
-void uninstall(HookEngine* hooks) noexcept {
+bool uninstall(HookEngine* hooks) noexcept {
 #if defined(_WIN32)
     auto& st = patch_state();
-    std::lock_guard<std::mutex> lock(st.mutex);
-    if (!hooks) {
-        return;
-    }
+    PatchOperation operation(st);
+    if (!operation.acquired) return false;
+    if (!hooks) return false;
+    auto remove = [&](nm_hook_handle_t& h) {
+        if (h == NM_HOOK_INVALID) return true;
+        if (hooks->remove(h) != NM_OK) return false;
+        h = NM_HOOK_INVALID;
+        return true;
+    };
     if (st.find_connected_installed) {
-        // Wait briefly for any in-flight FindConnectedNodes call to exit before restoring inline code bytes.
-        for (int i = 0; i < 100 && g_active_calls.load(std::memory_order_acquire) != 0; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        if (g_active_calls.load(std::memory_order_acquire) != 0) {
-            logger_logf("WARN", "[PASSIVE_TREE] FindConnectedNodes still active on uninstall; keeping inline patch live");
-        } else {
-            const bool restored_bug1 = write_code_bytes(st.bug1_addr, st.orig_bug1_bytes, sizeof(st.orig_bug1_bytes));
-            const bool restored_bug2 = write_code_bytes(st.bug2_imm_addr, st.orig_bug2_bytes, sizeof(st.orig_bug2_bytes));
-            if (!restored_bug1 || !restored_bug2) {
-                logger_logf("WARN", "[PASSIVE_TREE] Partial restore failure (bug1=%d bug2=%d); keeping hook state live",
-                            restored_bug1 ? 1 : 0, restored_bug2 ? 1 : 0);
-            } else {
-                if (st.entry_hook_handle != NM_HOOK_INVALID) {
-                    (void)hooks->remove(st.entry_hook_handle);
-                }
-                st.entry_hook_handle        = NM_HOOK_INVALID;
-                st.bug2_imm_addr            = 0;
-                st.bug1_addr                = 0;
-                st.find_connected_installed = false;
-                if (g_active_calls.load(std::memory_order_acquire) == 0) {
-                    g_orig_find_connected_nodes.reset();
-                    g_node_map_find.store(nullptr, std::memory_order_release);
-                }
-            }
-        }
+        if (!remove(st.entry_hook_handle)) return false;
+        st.find_connected_installed = false;
+        g_orig_find_connected_nodes.reset();
+        g_node_map_find.store(nullptr, std::memory_order_release);
     }
     if (st.atlas_mastery_installed) {
-        if (st.atlas_mastery_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.atlas_mastery_hook_handle);
-        }
-        st.atlas_mastery_hook_handle = NM_HOOK_INVALID;
+        if (!remove(st.atlas_mastery_hook_handle)) return false;
         st.atlas_mastery_installed   = false;
         g_orig_atlas_mastery_click.reset();
     }
     if (st.ascendancy_jewel_radius_installed) {
-        if (st.render_asc_panels_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.render_asc_panels_hook_handle);
-        }
-        if (st.draw_jewel_radius_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.draw_jewel_radius_hook_handle);
-        }
-        if (st.draw_jewel_radii_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.draw_jewel_radii_hook_handle);
-        }
-        st.render_asc_panels_hook_handle     = NM_HOOK_INVALID;
-        st.draw_jewel_radius_hook_handle     = NM_HOOK_INVALID;
-        st.draw_jewel_radii_hook_handle      = NM_HOOK_INVALID;
+        if (!remove(st.render_asc_panels_hook_handle)) return false;
+        if (!remove(st.draw_jewel_radius_hook_handle)) return false;
+        if (!remove(st.draw_jewel_radii_hook_handle)) return false;
         st.ascendancy_jewel_radius_installed = false;
         g_orig_render_ascendancy_panels.reset();
         g_orig_draw_jewel_radius.reset();
         g_orig_draw_jewel_radii.reset();
     }
     if (st.ascendancy_mastery_popup_installed) {
-        if (st.open_mastery_popup_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.open_mastery_popup_hook_handle);
-        }
-        st.open_mastery_popup_hook_handle     = NM_HOOK_INVALID;
+        if (!remove(st.open_mastery_popup_hook_handle)) return false;
         st.ascendancy_mastery_popup_installed = false;
         g_orig_open_mastery_popup.reset();
         g_get_absolute_position.store(nullptr, std::memory_order_release);
     }
     if (st.atlas_jewel_socket_installed) {
-        if (st.is_allocated_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.is_allocated_hook_handle);
-        }
-        if (st.get_main_tree_state_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.get_main_tree_state_hook_handle);
-        }
-        st.is_allocated_hook_handle        = NM_HOOK_INVALID;
-        st.get_main_tree_state_hook_handle = NM_HOOK_INVALID;
+        if (!remove(st.is_allocated_hook_handle)) return false;
+        if (!remove(st.get_main_tree_state_hook_handle)) return false;
         st.atlas_jewel_socket_installed    = false;
         g_orig_passive_tree_state_is_allocated.reset();
         g_orig_get_main_passive_tree_state.reset();
@@ -1946,19 +1875,13 @@ void uninstall(HookEngine* hooks) noexcept {
         t_last_main_tree_state = nullptr;
     }
     if (st.brequel_jewel_slot_installed) {
-        if (st.brequel_update_node_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.brequel_update_node_hook_handle);
-        }
-        st.brequel_update_node_hook_handle = NM_HOOK_INVALID;
+        if (!remove(st.brequel_update_node_hook_handle)) return false;
         st.brequel_jewel_slot_installed    = false;
         g_orig_brequel_update_node.reset();
         g_node_set_client_data.store(nullptr, std::memory_order_release);
     }
     if (st.brequel_jewel_pickup_installed) {
-        if (st.main_inv_send_pickup_hook_handle != NM_HOOK_INVALID) {
-            (void)hooks->remove(st.main_inv_send_pickup_hook_handle);
-        }
-        st.main_inv_send_pickup_hook_handle = NM_HOOK_INVALID;
+        if (!remove(st.main_inv_send_pickup_hook_handle)) return false;
         st.brequel_jewel_pickup_installed   = false;
         g_orig_main_inv_send_pickup.reset();
         g_main_inv_lookup_item.store(nullptr, std::memory_order_release);
@@ -1969,12 +1892,14 @@ void uninstall(HookEngine* hooks) noexcept {
 #else
     (void)hooks;
 #endif
+    return true;
 }
 
 bool is_installed() noexcept {
 #if defined(_WIN32)
     auto& st = patch_state();
-    std::lock_guard<std::mutex> lock(st.mutex);
+    PatchOperation operation(st);
+    if (!operation.acquired) return false;
     return st.find_connected_installed || st.atlas_mastery_installed ||
            st.ascendancy_jewel_radius_installed || st.ascendancy_mastery_popup_installed ||
            st.atlas_jewel_socket_installed || st.brequel_jewel_slot_installed ||

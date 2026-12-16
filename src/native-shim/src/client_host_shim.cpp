@@ -536,9 +536,9 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
     s.initialized = false;
-    nativemods::uninstall_atlas_widgets_patch(&s.hooks);
-    nativemods::uninstall_atlas_cluster_hooks(&s.hooks);
-    nativemods::passive_tree_patch::uninstall(&s.hooks);
+    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -631,11 +631,11 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
     s.initialized = false;
-    nativemods::uninstall_atlas_widgets_patch(&s.hooks);
+    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
-    nativemods::uninstall_atlas_cluster_hooks(&s.hooks);
-    nativemods::passive_tree_patch::uninstall(&s.hooks);
+    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();

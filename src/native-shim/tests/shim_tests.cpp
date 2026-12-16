@@ -4021,6 +4021,41 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
             fault->store(0);
             f.engine.sweep_retired_now();
         }
+        // A body patch cannot relocate a thread paused in the body. Neither edit may leak.
+        auto* code = static_cast<uint8_t*>(f.code_page);
+        std::atomic<uint32_t> active{0};
+        const uint8_t first = 0x41, second = 0x42;
+        const HookEngine::InlineBody body{{f.target_addr + 32, &first, 1},
+                                          {f.target_addr + 64, &second, 1}, &active};
+        nm_hook_handle_t body_handle = NM_HOOK_INVALID;
+        auto arm = [&] {
+            return f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                           &g_unanchored_slot, &body_handle, &body);
+        };
+        moved.Rip = f.target_addr + 64;
+        CHECK(SetThreadContext(parked, &moved));
+        CHECK(arm() == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == 0 && code[64] == 0 && std::memcmp(code, f.original, 19) == 0);
+        CHECK(SetThreadContext(parked, &saved));
+        ht::fail_protect.store(1);
+        CHECK(arm() == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == 0 && code[64] == 0);
+        CHECK(arm() == NM_OK);
+        active.store(1);
+        f.engine.remove_all();
+        CHECK(code[32] == first && code[64] == second);
+        CHECK(reinterpret_cast<TailCheckFn>(code)(10) == 17);
+        active.store(0);
+        CHECK(SetThreadContext(parked, &moved));
+        CHECK(f.engine.remove(body_handle) == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == first && code[64] == second);
+        moved.Rip = f.target_addr;
+        CHECK(SetThreadContext(parked, &moved));
+        CHECK(f.engine.remove(body_handle) == NM_OK);
+        CHECK(code[32] == 0 && code[64] == 0 && std::memcmp(code, f.original, 19) == 0);
+        moved.Rip = inside;
+        CHECK(SetThreadContext(parked, &moved));
+
         // Moving fails on the second of two parked threads: the first, already moved, must be put back.
         HANDLE parked2 = CreateThread(nullptr, 0, &wait_event_thread, pev, CREATE_SUSPENDED, nullptr);
         CHECK(parked2 != nullptr);
@@ -10529,6 +10564,72 @@ static int test_passive_tree_find_connected_nodes_patch() {
 int test_atlas_cluster_jewels() {
     using namespace nativemods;
 
+    {
+        int a = 0, b = 0;
+        AtlasPendingSync sync;
+        std::vector<uint16_t> ids{235};
+        const auto old = sync.replace(&a);
+        CHECK(sync.publish(&a, old, ids));
+        const auto other = sync.replace(&b);
+        CHECK(!sync.take(&b, other, 235));
+        sync.retire(&a);
+        const auto recycled = sync.replace(&a);
+        CHECK(!sync.take(&a, old, 235) && !sync.take(&a, recycled, 235));
+        ids = {235};
+        CHECK(sync.publish(&a, recycled, ids));
+        const auto empty = sync.replace(&a);
+        CHECK(!sync.publish(&a, recycled, ids));
+        CHECK(!sync.take(&a, empty, 235));
+        ids = {235};
+        CHECK(sync.publish(&b, other, ids));
+        CHECK(sync.take(&b, other, 235) && !sync.take(&b, other, 235));
+        sync.retire(nullptr);
+        CHECK(sync.revision(&b) == 0);
+
+        const uint16_t repeated[]{50000, 235, 235, 50000, 234};
+        std::vector<uint16_t> allocated;
+        for (int pass = 0; pass < 2; ++pass) {
+            std::vector<uint16_t> stock, clusters;
+            atlas_partition_ids(repeated, std::size(repeated), [](auto id) { return id == 50000; }, stock, clusters);
+            allocated = stock;
+            for (auto id : clusters) allocated.insert(std::lower_bound(allocated.begin(), allocated.end(), id), id);
+            CHECK((allocated == std::vector<uint16_t>{234, 235, 50000}));
+            CHECK(10 - allocated.size() == 7);
+        }
+        CHECK(std::erase(allocated, 50000) == 1 && allocated.size() == 2);
+
+        void* edge[]{&a, &b};
+        void* edges[65]{};
+        std::fill_n(edges, 65, static_cast<void*>(edge));
+        auto visit = [&](void* node) { return node == &b; };
+        CHECK(atlas_visit_edges(edges, edges + 64, 1, visit));
+        CHECK(!atlas_visit_edges(edges, edges + 65, 1, visit));
+        edges[1] = nullptr;
+        CHECK(!atlas_visit_edges(edges, edges + 2, 1, visit));
+
+        AtlasAttachment attached;
+        int adds = 0;
+        attached.bind(&a, &b, [] { return false; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        CHECK(adds == 1);
+
+        uint8_t flag = 7;
+        void* owner = &a;
+        CHECK(!atlas_retry_build(owner, flag, &b, [] { return 0; }));
+        CHECK(owner == &a && flag == 7);
+        CHECK(!atlas_retry_build(owner, flag, &b, []() -> uint8_t { throw SimulatedMsvcException("build"); }));
+        CHECK(owner == &a && flag == 7);
+        int destroys = 0;
+        atlas_visit_owned([] { throw SimulatedMsvcException("callback"); }, [&] { ++destroys; });
+        CHECK(destroys == 1);
+
+        alignas(void*) uint8_t bytes[65 * sizeof(void*)]{};
+        CHECK(!atlas_valid_span(bytes, bytes + 3, 2, 4096));
+        CHECK(!atlas_valid_span(bytes + 1, bytes + 3, 2, 4096));
+        CHECK(!atlas_valid_span(bytes, bytes + sizeof(bytes), sizeof(void*), 64));
+        CHECK(atlas_valid_span(bytes, bytes + 64 * sizeof(void*), sizeof(void*), 64));
+    }
     const std::vector<uint16_t> alloc = {234, 235, 29045, 50000};
     CHECK(atlas_allocated_contains(alloc.data(), alloc.data() + alloc.size(), 234));
     CHECK(atlas_allocated_contains(alloc.data(), alloc.data() + alloc.size(), 50000));
@@ -10555,10 +10656,14 @@ int test_atlas_cluster_jewels() {
             out.push_back({235, true});
             out.push_back({234, true});
         }
+        return true;
     };
     CHECK(atlas_can_refund_cluster_node(alloc.data(), alloc.data() + alloc.size(), 235, ring_neighbors));
     CHECK(!atlas_can_refund_cluster_node(alloc.data(), alloc.data() + alloc.size(), 234, ring_neighbors));
     const std::vector<uint16_t> single = {234, 50000};
+    CHECK(!atlas_can_refund_cluster_node(single.data(), single.data() + single.size(), 234,
+        [](uint16_t, auto&) { return false; }));
+    CHECK(!atlas_can_refund_static_node({234, 235}, 234, [](uint16_t, auto&, bool&) { return false; }));
     CHECK(atlas_can_refund_cluster_node(single.data(), single.data() + single.size(), 234, ring_neighbors));
     const std::vector<uint16_t> cycle = {234, 235, 236, 50000};
     CHECK(atlas_can_refund_cluster_node(cycle.data(), cycle.data() + cycle.size(), 235, ring_neighbors));
@@ -10702,6 +10807,58 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(nm_atlas_widgets_is_ready() == 0u);
     uninstall_atlas_widgets_patch(&engine);
 
+    {
+        HookBatch<2> batch;
+        int originals = 1, attempts = 0;
+        auto remove = [&](auto h) { return h == 42 && ++attempts > 1; };
+        auto reset = [&] { originals = 0; };
+        CHECK(!batch.install([&](auto add) {
+            add(42);
+            batch.uninstall(remove, reset); // shutdown between install and publication
+            return true;
+        }, remove, reset));
+        CHECK(!batch.ready() && originals == 1 && attempts == 1);
+        CHECK(batch.uninstall(remove, reset) && originals == 0 && attempts == 2);
+        originals = 1;
+        CHECK(batch.install([](auto add) { return add(42); }, remove, reset));
+        ++batch.active;
+        CHECK(!batch.uninstall(remove, reset) && originals == 1 && attempts == 2);
+        --batch.active;
+        CHECK(batch.uninstall(remove, reset) && originals == 0 && attempts == 3);
+    }
+    {
+        struct Slot { uint32_t widget_id{}, kind{}; void* elem{}; int row{}; bool pos_initialized{}; };
+        std::array<Slot, 64> slots{};
+        int children = 0, hidden = 0;
+        auto* first = atlas_widget_slot(slots, 1, NM_ATLAS_WIDGET_BEACON);
+        CHECK(first != nullptr);
+        first->widget_id = 1;
+        first->kind = NM_ATLAS_WIDGET_BEACON;
+        CHECK(!atlas_spawn_widget(*first, [&]() -> bool {
+            first->elem = &first->row;
+            ++children;
+            throw std::bad_alloc();
+        }, [&](auto&) { ++hidden; }));
+        CHECK(!first->widget_id && hidden == 1);
+        for (uint32_t id = 1; id <= 5000; ++id) {
+            auto* slot = atlas_widget_slot(slots, id, NM_ATLAS_WIDGET_BEACON);
+            CHECK(slot == first && slot->elem == &slot->row);
+            slot->widget_id = id;
+            slot->widget_id = 0;
+        }
+        CHECK(children == 1);
+        uint64_t synced = atlas_widget_registry_generation();
+        int copies = 0;
+        auto reconcile = [&](const auto&) { ++copies; return true; };
+        for (int i = 0; i < 100; ++i) atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(copies == 0);
+        uint32_t last = 0;
+        CHECK(nm_atlas_widget_register(&beacon, &last) == NM_OK);
+        CHECK(nm_atlas_widget_unregister(last) == NM_OK);
+        atlas_reconcile_if_changed(synced, reconcile);
+        atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(copies == 1);
+    }
     CHECK(atlas_counter_style_flags(0x80042u) == 0x42u);
     CHECK(atlas_beacon_sprite_offset(false) == 0x330u);
     CHECK(atlas_beacon_sprite_offset(true) == 0x350u);
@@ -10721,11 +10878,16 @@ int test_atlas_central_widgets_registry_and_abi() {
             dst->len = dst->cap = len;
         };
         auto retain = [](uint8_t* asset) { ++*asset; };
-        copy_atlas_counter_font(counter_font, stock, assign, retain);
-        copy_atlas_counter_font(tip_font, stock, assign, retain);
+        CHECK(copy_atlas_counter_font(counter_font, stock, assign, retain, nullptr));
+        CHECK(copy_atlas_counter_font(tip_font, stock, assign, retain, nullptr));
+        CHECK(!copy_atlas_counter_font(tip_font, stock, assign, retain, stock.asset));
         CHECK(refs == 3 && counter_font.asset == stock.asset && tip_font.asset == stock.asset);
         CHECK(names[0] == stock.ptr && names[1] == stock.ptr && tip_font.style == stock.style);
         CHECK(counter_font.ptr != stock.ptr && tip_font.ptr != stock.ptr && counter_font.ptr != tip_font.ptr);
+        CHECK(index == 2);
+        --*counter_font.asset;
+        --*tip_font.asset;
+        CHECK(refs == 1);
     }
 
     CHECK(kInventoryTypePassiveJewels == 23);
@@ -10750,6 +10912,7 @@ int test_atlas_central_widgets_registry_and_abi() {
             root = atlas_static_edge(row, start) == AtlasStaticEdge::Root;
             if (id == 100) out.push_back(42692);
             if (id == 42692) out.push_back(100);
+            return true;
         };
         CHECK(atlas_can_refund_static_node(allocated, 100, neighbors));
         CHECK(atlas_can_refund_static_node(allocated, 44775, neighbors));
@@ -10765,11 +10928,22 @@ int test_atlas_central_widgets_registry_and_abi() {
         DWORD old = 0;
         CHECK(VirtualProtect(pages + 0x10000, 0x10000, PAGE_READONLY, &old));
         CHECK(VirtualProtect(pages + 0x20000, 0x10000, PAGE_NOACCESS, &old));
+        CHECK(ptr_writable(pages, 0x10000));
+        CHECK(!ptr_writable(pages + 0xfffe, 4));
+        CHECK(!ptr_writable(pages + 0x10000, sizeof(void*)));
         CHECK(ptr_readable_cached(pages + 0xffff, 2));
         CHECK(ptr_readable_cached(pages, 0x20000));
         CHECK(!ptr_readable_cached(pages, 0x20001));
         CHECK(VirtualProtect(pages, 0x10000, PAGE_NOACCESS, &old));
         CHECK(!guarded_access([&] { (void)*static_cast<volatile uint8_t*>(pages); }));
+        int a = 0, b = 0, destroys = 0;
+        void* owner = &a;
+        uint8_t flag = 1;
+        auto fault = [&]() -> uint8_t { return *static_cast<volatile uint8_t*>(pages); };
+        CHECK(!atlas_retry_build(owner, flag, &b, fault));
+        CHECK(owner == &a && flag == 1);
+        atlas_visit_owned(fault, [&] { ++destroys; });
+        CHECK(destroys == 1);
         CHECK(VirtualFree(pages, 0, MEM_RELEASE));
     }
 #endif
@@ -10783,6 +10957,7 @@ int test_atlas_central_widgets_registry_and_abi() {
             if (id == 10u) { out.push_back(20u); }
             else if (id == 20u) { out.push_back(10u); out.push_back(30u); }
             else if (id == 30u) { out.push_back(20u); }
+            return true;
         };
         CHECK(atlas_can_refund_static_node(static_alloc, 30u, get_nb));
         CHECK(!atlas_can_refund_static_node(static_alloc, 20u, get_nb));

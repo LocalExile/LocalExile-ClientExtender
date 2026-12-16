@@ -244,7 +244,7 @@ uint64_t resolve_cluster_slot_node_index_with(
 bool install(uint64_t image_base, HookEngine& hooks) noexcept;
 
 // Restores patched code bytes and removes the FindConnectedNodes entry hook.
-void uninstall(HookEngine* hooks) noexcept;
+bool uninstall(HookEngine* hooks) noexcept;
 
 bool is_installed() noexcept;
 

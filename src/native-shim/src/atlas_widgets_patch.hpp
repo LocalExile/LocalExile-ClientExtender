@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nativemods_abi.h"
+#include "readable_cache.hpp"
 
 #include <array>
 #include <cstddef>
@@ -27,13 +28,37 @@ struct AtlasCounterFont {
 static_assert(sizeof(AtlasCounterFont) == 0x50 && offsetof(AtlasCounterFont, asset) == 0x40);
 
 template <typename Assign, typename Retain>
-void copy_atlas_counter_font(AtlasCounterFont& dst, const AtlasCounterFont& src, Assign assign, Retain retain) {
+bool copy_atlas_counter_font(AtlasCounterFont& dst, const AtlasCounterFont& src, Assign assign, Retain retain,
+                             const uint8_t* current_asset) {
+    // SetFont returns without consuming either resource when the asset matches.
+    if (current_asset == src.asset) return false;
     dst = {};
     dst.cap = 7;
     assign(&dst, src.cap > 7 ? src.ptr : src.buf, src.len);
     dst.style = src.style;
     dst.asset = src.asset;
     if (dst.asset) retain(dst.asset);
+    return true;
+}
+
+template <typename Slot, size_t N>
+Slot* atlas_widget_slot(std::array<Slot, N>& slots, uint32_t id, uint32_t kind) noexcept {
+    Slot* available = nullptr;
+    for (auto& slot : slots) {
+        if (slot.widget_id == id && slot.kind == kind) return &slot;
+        if (!slot.widget_id && (!slot.elem || slot.kind == kind) && (!available || slot.elem)) available = &slot;
+    }
+    return available;
+}
+
+template <typename Slot, typename Spawn, typename Hide>
+bool atlas_spawn_widget(Slot& slot, Spawn spawn, Hide hide) {
+    bool attached = false;
+    if (guarded_access([&] { attached = spawn(); }) && attached) return true;
+    hide(slot);
+    slot.widget_id = 0;
+    slot.pos_initialized = false;
+    return false;
 }
 
 constexpr uint32_t atlas_counter_style_flags(uint32_t flags) noexcept {
@@ -108,11 +133,17 @@ void        atlas_widget_set_click_callback(nm_atlas_widget_click_fn callback, v
 size_t                         atlas_widget_registry_count() noexcept;
 uint64_t                       atlas_widget_registry_generation() noexcept;
 std::vector<AtlasWidgetRecord> atlas_widget_registry_snapshot();
+
+template <typename Reconcile>
+void atlas_reconcile_if_changed(uint64_t& synced, Reconcile reconcile) {
+    const auto current = atlas_widget_registry_generation();
+    if (current != synced && reconcile(atlas_widget_registry_snapshot())) synced = current;
+}
 bool                           atlas_widget_dispatch_click(uint32_t widget_id) noexcept;
 
 // Live Win64 hook lifecycle (fail-closed, gated on NM_BUILD_3_29_3D_328228).
 bool atlas_widgets_is_ready() noexcept;
 bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) noexcept;
-void uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept;
+bool uninstall_atlas_widgets_patch(HookEngine* hooks) noexcept;
 
 } // namespace nativemods

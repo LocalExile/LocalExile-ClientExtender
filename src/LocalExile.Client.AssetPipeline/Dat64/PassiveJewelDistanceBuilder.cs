@@ -83,6 +83,7 @@ public static class PassiveJewelDistanceBuilder
         }
 
         int entriesOffset = 6 + 6 * listCount;
+        int remaining = ushort.MaxValue;
         var lists = new List<PassiveJewelDistanceList>(listCount);
         for (int i = 0; i < listCount; i++)
         {
@@ -97,6 +98,12 @@ public static class PassiveJewelDistanceBuilder
                     $"PassiveJewelDistanceList.pjd list {i} (socket {id}) range [{start}..{start + count}) exceeds total entries {totalEntries}.");
             }
 
+            // Overlapping spans still consume space in the decoded document.
+            if (count > remaining)
+            {
+                throw new InvalidDataException("Decoded .pjd entries exceed uint16 max.");
+            }
+            remaining -= count;
             var entries = new PassiveJewelDistanceEntry[count];
             for (int j = 0; j < count; j++)
             {
@@ -419,7 +426,7 @@ public static class PassiveJewelDistanceBuilder
             targetPositions[gid] = pos;
         }
 
-        PassiveJewelDistanceEntry[] ComputeEntries(uint socketId)
+        PassiveJewelDistanceEntry[] ComputeEntries(uint socketId, int budget = ushort.MaxValue)
         {
             (double X, double Y) centre;
             if (socketWorldPositionOverrides is not null && socketWorldPositionOverrides.TryGetValue(socketId, out var overrideCentre))
@@ -454,6 +461,10 @@ public static class PassiveJewelDistanceBuilder
                 float dist = (float)Math.Sqrt(dx * dx + dy * dy);
                 if (float.IsFinite(dist) && dist <= reach)
                 {
+                    if (list.Count == budget)
+                    {
+                        throw new InvalidDataException("Generated .pjd entries exceed uint16 max.");
+                    }
                     list.Add(new PassiveJewelDistanceEntry(dist, (ushort)gid));
                 }
             }
@@ -521,6 +532,7 @@ public static class PassiveJewelDistanceBuilder
             updatedLists.Add(doc.Lists[i]);
         }
 
+        int remaining = ushort.MaxValue - doc.Lists.Sum(static list => list.Entries.Count);
         var seenNewSockets = new HashSet<uint>();
         foreach (uint socketId in newSocketGraphIds)
         {
@@ -532,7 +544,9 @@ public static class PassiveJewelDistanceBuilder
             {
                 throw new InvalidDataException($"Duplicate socket graph id {socketId} in newSocketGraphIds.");
             }
-            updatedLists.Add(new PassiveJewelDistanceList((ushort)socketId, ComputeEntries(socketId)));
+            var entries = ComputeEntries(socketId, remaining);
+            remaining -= entries.Length;
+            updatedLists.Add(new PassiveJewelDistanceList((ushort)socketId, entries));
         }
 
         for (int i = stockSlotCount; i < doc.Lists.Count; i++)
