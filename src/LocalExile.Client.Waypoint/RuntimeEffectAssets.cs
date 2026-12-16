@@ -14,7 +14,7 @@ internal sealed class RuntimeEffectAssets
     private bool _warned;
 
     internal RuntimeEffectAssets(DualModManifest manifest, string packageDir, Func<string, bool> inPayload,
-        List<ValidationDiagnostic> diagnostics)
+        List<ValidationDiagnostic> diagnostics, bool includeManifestChecks = true)
     {
         _id = manifest.Id;
         _inPayload = inPayload;
@@ -23,18 +23,35 @@ internal sealed class RuntimeEffectAssets
         _managed = new(() => HasManagedAssembly(packageDir, client?.Assembly));
         if (client?.RuntimeAssets is not { } paths) return;
 
+        if (includeManifestChecks)
+            ValidateManifestDeclarations(manifest, diagnostics);
+
         _declared = new(StringComparer.OrdinalIgnoreCase);
-        if (paths.Count > 0 && !_managed.Value)
+        if (paths.Count > 0 && DualModManifest.IsSafeAssemblyFileName(client.Assembly) && !_managed.Value)
             diagnostics.Add(new(DiagnosticSeverity.Error, "VFX004",
                 "runtimeAssets requires a managed nativeClient.assembly in the package."));
         foreach (string path in paths)
         {
-            if (!IsOwnedEffect(path) || !_declared.Add(path))
-                diagnostics.Add(new(DiagnosticSeverity.Error, "VFX004",
-                    $"Invalid or duplicate runtimeAssets entry '{path}'. Use a unique effect path under Metadata/Effects/Mods/{_id}/ or Mods/{_id}/."));
-            else if (inPayload(path))
+            if (IsOwnedEffect(_id, path) && _declared.Add(path) && inPayload(path))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "VFX004",
                     $"Runtime asset '{path}' is also in the package. Declare only generated effects."));
+        }
+    }
+
+    internal static void ValidateManifestDeclarations(DualModManifest manifest, List<ValidationDiagnostic> diagnostics)
+    {
+        if (manifest.NativeClient is not { RuntimeAssets: { } paths } client) return;
+
+        if (paths.Count > 0 && !DualModManifest.IsSafeAssemblyFileName(client.Assembly))
+            diagnostics.Add(new(DiagnosticSeverity.Error, "VFX004",
+                "runtimeAssets requires a managed nativeClient.assembly in the package."));
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string path in paths)
+        {
+            if (!IsOwnedEffect(manifest.Id, path) || !seen.Add(path))
+                diagnostics.Add(new(DiagnosticSeverity.Error, "VFX004",
+                    $"Invalid or duplicate runtimeAssets entry '{path}'. Use a unique effect path under Metadata/Effects/Mods/{manifest.Id}/ or Mods/{manifest.Id}/."));
         }
     }
 
@@ -58,21 +75,24 @@ internal sealed class RuntimeEffectAssets
         return true;
     }
 
-    internal bool IsOwnedEffect(string? path)
+    internal bool IsOwnedEffect(string? path) => IsOwnedEffect(_id, path);
+
+    internal static bool IsOwnedEffect(string modId, string? path)
     {
-        if (!DualModManifest.IsValidId(_id) || string.IsNullOrEmpty(path) ||
-            !(path.StartsWith($"Metadata/Effects/Mods/{_id}/", StringComparison.OrdinalIgnoreCase) ||
-              path.StartsWith($"Mods/{_id}/", StringComparison.OrdinalIgnoreCase)) ||
+        if (!DualModManifest.IsValidId(modId) || string.IsNullOrEmpty(path) ||
+            !(path.StartsWith($"Metadata/Effects/Mods/{modId}/", StringComparison.OrdinalIgnoreCase) ||
+              path.StartsWith($"Mods/{modId}/", StringComparison.OrdinalIgnoreCase)) ||
             !(path.EndsWith(".epk", StringComparison.OrdinalIgnoreCase) ||
               path.EndsWith(".pet", StringComparison.OrdinalIgnoreCase) ||
               path.EndsWith(".trl", StringComparison.OrdinalIgnoreCase)))
             return false;
 
         // Require the full ID, canonical separators and one unambiguous namespace.
+        int suffixStart = path.StartsWith("Mods/", StringComparison.OrdinalIgnoreCase) ? 2 : 4;
         string[] parts = path.Split('/');
         return parts[^1].Length > 4 && parts.All(p => p.Length > 0 && p == p.Trim() && !p.EndsWith('.') &&
             p.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ' ')) &&
-            parts.Count(p => p.Equals("Mods", StringComparison.OrdinalIgnoreCase)) == 1;
+            !parts.Skip(suffixStart).Any(p => p.Equals("Mods", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool HasManagedAssembly(string root, string? assembly)
@@ -83,7 +103,7 @@ internal sealed class RuntimeEffectAssets
             string file = Path.Combine(root, assembly!);
             if (!File.Exists(file) || !DualModPackageValidator.IsPhysicalPath(file)) return false;
             using var stream = File.OpenRead(file);
-            using var pe = new PEReader(stream);
+            using var pe = new PEReader(stream, PEStreamOptions.PrefetchMetadata);
             return pe.PEHeaders.CorHeader is { } header && (header.Flags & CorFlags.ILOnly) != 0 &&
                 pe.HasMetadata && pe.GetMetadataReader().IsAssembly;
         }

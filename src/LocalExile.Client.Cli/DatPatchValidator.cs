@@ -484,10 +484,11 @@ public static class DatPatchValidator
                 // A patch in the declared payload must see the same effects as the package audit.
                 // Keep loose patch and deployed files/ lookups for the other CLI layouts.
                 Func<string, bool> hasEffect = HasAsset;
+                bool validPayload = true;
                 try
                 {
                     string payload = Path.Combine(root, DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient));
-                    string relative = Path.GetRelativePath(payload, filePath);
+                    string relative = Path.GetRelativePath(payload, Path.GetFullPath(filePath));
                     if (DualModPackageValidator.IsSafeRelativeVirtualPath(relative))
                     {
                         var files = new Lazy<HashSet<string>>(() => Directory.EnumerateFiles(payload, "*",
@@ -499,11 +500,15 @@ public static class DatPatchValidator
                 }
                 catch (InvalidDataException ex)
                 {
+                    validPayload = false;
                     diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001", ex.Message));
                 }
 
-                var effects = new RuntimeEffectAssets(manifest, root, hasEffect, diagnostics);
-                resolve = path => effects.IsOwnedEffect(path) ? effects.HasAsset(path) : HasAsset(path);
+                if (validPayload)
+                {
+                    var effects = new RuntimeEffectAssets(manifest, root, hasEffect, diagnostics);
+                    resolve = path => effects.IsOwnedEffect(path) ? effects.HasAsset(path) : HasAsset(path);
+                }
             }
             foreach (string error in SkillPatchValidator.Validate(doc, registry, resolve, stock, companions))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));

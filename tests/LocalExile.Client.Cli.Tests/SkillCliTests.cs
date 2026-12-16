@@ -77,6 +77,48 @@ public sealed class SkillCliTests
     }
 
     [Fact]
+    public void MultiPatchValidateDeduplicatesDat035OntoOwningPatchFile()
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            const string dll = "test-aura.Client.dll";
+            File.Copy(typeof(SkillCliTests).Assembly.Location, Path.Combine(dir, dll));
+            string patchesDir = Directory.CreateDirectory(Path.Combine(dir, "client", "patches")).FullName;
+            File.WriteAllText(Path.Combine(patchesDir, "a.datpatch.json"), """
+                {"schemaVersion":1,"modId":"test-aura","tables":{"BuffVisuals":{"append":[
+                  {"key":"stock_glow","cloneFromId":"celestial_spectres","fields":{"Id":"test_stock","EPKFile":"Metadata/Effects/Spells/fireball/fireball.epk"}}]}}}
+                """);
+            File.WriteAllText(Path.Combine(patchesDir, "b.datpatch.json"), """
+                {"schemaVersion":1,"modId":"test-aura","tables":{"BuffVisuals":{"append":[
+                  {"key":"missing_glow","cloneFromId":"celestial_spectres","fields":{"Id":"test_missing","EPKFile":"Metadata/Effects/Mods/test-aura/missing.epk"}}]}}}
+                """);
+            File.WriteAllText(Path.Combine(dir, "mod.json"), JsonSerializer.Serialize(new
+            {
+                id = "test-aura", version = "1.0.0", compatibleClientVersions = (string[])["0.8.0-beta"],
+                nativeClient = new
+                {
+                    assembly = dll,
+                    datPatches = (string[])["patches/a.datpatch.json", "patches/b.datpatch.json"],
+                    runtimeAssets = Array.Empty<string>(),
+                }
+            }));
+
+            using var output = new StringWriter();
+            Assert.Equal(1, NativeModsCliApp.Run(["validate", dir, "--json"], output, TextWriter.Null));
+            using var json = JsonDocument.Parse(output.ToString());
+            var diags = json.RootElement.GetProperty("diagnostics").EnumerateArray().ToList();
+            var single = Assert.Single(diags);
+            Assert.Equal("DAT035", single.GetProperty("code").GetString());
+            Assert.Equal("patches/b.datpatch.json", single.GetProperty("filePath").GetString());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ValidateSkillsExpandsAndChecksAssetsAndWireFields()
     {
         string dir = Directory.CreateTempSubdirectory().FullName;

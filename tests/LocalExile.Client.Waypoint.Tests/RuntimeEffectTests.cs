@@ -106,4 +106,70 @@ public sealed class RuntimeEffectTests : IDisposable
         Assert.False(result.IsValid);
         Assert.DoesNotContain(result.Warnings, d => d.Code == "VFX005");
     }
+
+    [Fact]
+    public void ValidateManifestEnforcesRuntimeAssetsWithoutDuplicatesInPackageAudit()
+    {
+        var baseManifest = new DualModManifest
+        {
+            Id = "test-aura", Name = "Aura", Version = "1.0.0", CompatibleClientVersions = Versions,
+            NativeClient = new NativeClientManifest { RuntimeAssets = [] }
+        };
+        Assert.Empty(DualModPackageValidator.ValidateManifest(baseManifest).Errors);
+
+        var noAsm = baseManifest with
+        {
+            NativeClient = new NativeClientManifest { RuntimeAssets = [Effect] }
+        };
+        Assert.Single(DualModPackageValidator.ValidateManifest(noAsm).Errors, d => d.Code == "VFX004");
+
+        var badPaths = baseManifest with
+        {
+            NativeClient = new NativeClientManifest
+            {
+                Assembly = "test-aura.Client.dll",
+                RuntimeAssets =
+                [
+                    "Metadata\\Effects\\Mods\\test-aura\\glow.epk",
+                    " Mods/test-aura/glow.epk",
+                    "/Mods/test-aura/glow.epk",
+                    "Mods/test-aura//glow.epk",
+                    "Mods/test-aura/./glow.epk",
+                    "Mods/test-aura/.epk",
+                    "Mods/test-aura/trail.trl",
+                    "MODS/TEST-AURA/TRAIL.TRL",
+                ]
+            }
+        };
+        Assert.Equal(7, DualModPackageValidator.ValidateManifest(badPaths).Errors.Count(d => d.Code == "VFX004"));
+
+        // Package audit must not duplicate manifest-level VFX004 diagnostics.
+        var noAsmPkg = Audit(JsonSerializer.Serialize(new[] { Effect }), assembly: null);
+        Assert.Single(noAsmPkg.Errors, d => d.Code == "VFX004");
+
+        // Stock effects pass cleanly under strict empty runtimeAssets.
+        var stockEffect = Audit("[]", path: "Metadata/Effects/Spells/fireball/fireball.epk");
+        Assert.Empty(stockEffect.Diagnostics);
+
+        // Case-insensitive matching works for declared effects.
+        var mixedCase = Audit(JsonSerializer.Serialize(new[] { Effect.ToUpperInvariant() }));
+        Assert.Empty(mixedCase.Diagnostics);
+    }
+
+    [Fact]
+    public void ModNamedModsCanOwnEffectsWithoutAllowingNestedModsSegment()
+    {
+        var valid = new DualModManifest
+        {
+            Id = "mods", Name = "Mods", Version = "1.0.0", CompatibleClientVersions = Versions,
+            NativeClient = new NativeClientManifest { Assembly = "mods.Client.dll", RuntimeAssets = ["Mods/mods/glow.trl"] }
+        };
+        Assert.Empty(DualModPackageValidator.ValidateManifest(valid).Errors);
+
+        var nested = valid with
+        {
+            NativeClient = new NativeClientManifest { Assembly = "mods.Client.dll", RuntimeAssets = ["Mods/mods/Mods/other/glow.trl"] }
+        };
+        Assert.Single(DualModPackageValidator.ValidateManifest(nested).Errors, d => d.Code == "VFX004");
+    }
 }

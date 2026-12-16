@@ -454,8 +454,15 @@ public static class NativeModsCliApp
         if (primaryPatchFiles.Count > 0 || companionPatchFiles.Count > 0)
         {
             DatPatchValidationResult patchResult = DatPatchValidator.ValidateFiles(primaryPatchFiles, companionPatchFiles, schema, combineModFiles: true);
-            // Both passes check effect references. The package audit uses payload-relative paths.
+            // Both passes check effect references. The package audit uses payload-relative paths,
+            // while combineModFiles collapses multi-patch errors onto the first patch path.
             var reported = pkgReport.Diagnostics.ToHashSet();
+            var reportedDat035 = new Dictionary<(DiagnosticSeverity Severity, string Message), int>();
+            foreach (var d in pkgReport.Diagnostics)
+            {
+                if (d.Code == "DAT035")
+                    reportedDat035[(d.Severity, d.Message)] = reportedDat035.GetValueOrDefault((d.Severity, d.Message)) + 1;
+            }
             bool warned = reported.Any(d => d.Code == "VFX005");
             foreach (var diagnostic in patchResult.Diagnostics)
             {
@@ -468,7 +475,13 @@ public static class NativeModsCliApp
                 if (diagnostic.Code == "DAT035" && payloadFullDir is not null && diagnostic.FilePath is { } path)
                 {
                     string relative = Path.GetRelativePath(payloadFullDir, path).Replace('\\', '/');
-                    if (reported.Contains(diagnostic with { FilePath = relative })) continue;
+                    var key = (diagnostic.Severity, diagnostic.Message);
+                    if (DualModPackageValidator.IsSafeRelativeVirtualPath(relative) &&
+                        reportedDat035.TryGetValue(key, out int count) && count > 0)
+                    {
+                        reportedDat035[key] = count - 1;
+                        continue;
+                    }
                 }
                 allDiagnostics.Add(diagnostic);
             }

@@ -491,7 +491,8 @@ public static class DualModPackageValidator
         }
 
         // Check declared datPatches exist in client/ and validate their JSON syntax, schema tables, & dead-stat slots.
-        var effects = new RuntimeEffectAssets(manifest, packageDir, actualPayloadFiles.ContainsKey, diagnostics);
+        var effects = new RuntimeEffectAssets(manifest, packageDir, actualPayloadFiles.ContainsKey, diagnostics,
+            includeManifestChecks: false);
         var parsedModPatches = new List<DatPatchDocument>();
         foreach (string patchPath in declaredDatPatches.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
@@ -1894,6 +1895,8 @@ public static class DualModPackageValidator
             if (!IsSafeRelativeVirtualPath(path))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC011", $"Unsafe replaces virtual path '{path}'.", path));
         }
+
+        RuntimeEffectAssets.ValidateManifestDeclarations(manifest, diagnostics);
 
         foreach (var error in ActionCatalog.Validate(
                      new DatPatchDocument { ModId = manifest.Id, Depends = manifest.Depends, ActionAliases = nc.ActionAliases },
