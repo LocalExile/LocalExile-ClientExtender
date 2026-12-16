@@ -4,8 +4,8 @@ using System.Text;
 namespace LocalExile.Client.AssetPipeline.Dat64;
 
 /// <summary>
-/// Non-destructive <c>.datc64</c> patcher: preserves every existing row and variable-section offset byte-for-byte
-/// while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays.
+/// Non-destructive <c>.datc64</c> / <c>.datcl64</c> patcher: preserves every existing row and variable-section offset byte-for-byte
+/// while appending brand-new rows, NUL-terminated strings (UTF-16LE for <c>.datc64</c>, UTF-32LE for <c>.datcl64</c>), and typed arrays.
 /// </summary>
 public sealed class Dat64TablePatcher
 {
@@ -615,7 +615,7 @@ public sealed class Dat64TablePatcher
     }
 
     /// <summary>
-    /// Appends a UTF-16LE string terminated by 4 zero bytes (<c>0x0000 0x0000</c>), matching real 3.29.3d <c>.datc64</c> tables.
+    /// Appends a NUL-terminated string (UTF-16LE for <c>.datc64</c>, UTF-32LE for <c>.datcl64</c>, both ending with 4 zero bytes).
     /// Returns its byte offset relative to the start of the variable-data sentinel.
     /// </summary>
     public ulong AppendString(string value)
@@ -638,7 +638,7 @@ public sealed class Dat64TablePatcher
     }
 
     /// <summary>
-    /// Always appends a brand-new UTF-16LE string terminated by 4 zero bytes at a fresh variable-section offset
+    /// Always appends a brand-new NUL-terminated string (UTF-16LE or UTF-32LE) at a fresh variable-section offset
     /// without reusing any cached offset.
     /// </summary>
     public ulong AppendStringFresh(string value)

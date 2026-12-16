@@ -694,6 +694,7 @@ public static partial class DatPatchMerger
         // WorldAreas columns a modify changed, per stock row: an area cloned from that row carries them in its digest.
         var modifiedAreaOffsets = new Dictionary<int, HashSet<int>>();
         var nodeClaims = new Dictionary<(string Table, int Row, int Offset), string>();
+        var deferredMtxAutoHashRows = new HashSet<int>();
         foreach (DatPatchDocument mod in orderedMods)
         {
             foreach (string rawTableName in mod.Tables.Keys
@@ -810,19 +811,41 @@ public static partial class DatPatchMerger
                         {
                             bool typeChanged = schema.TryResolveColumn("Type", out var typeCol) && typeCol is not null &&
                                 fieldOffsets.Contains(typeCol.Offset);
-                            if (!explicitH32 && typeChanged)
+                            if (explicitH32)
                             {
-                                uint recomputed = ComputeAutoHash32(state, rowBytes, ctx, tableStates, registry, source, auxReadTables);
-                                Dat64TablePatcher.WriteUInt32(rowBytes, modH32.Offset, recomputed);
-                                fieldOffsets.Add(modH32.Offset);
-                            }
-                            else if (explicitH32 && TryResolveForeignMtxHash32(state, rowBytes, tableStates, registry, source, auxReadTables, out uint expectedMtxHash))
-                            {
-                                uint actualH32 = BinaryPrimitives.ReadUInt32LittleEndian(rowBytes.AsSpan(modH32.Offset, 4));
-                                if (actualH32 != expectedMtxHash)
+                                deferredMtxAutoHashRows.Remove(targetRow);
+                                if (TryResolveForeignMtxHash32(state, rowBytes, tableStates, registry, source, auxReadTables, out uint expectedMtxHash))
                                 {
-                                    throw new InvalidOperationException(
-                                        $"{schema.Name}.HASH32 (0x{actualH32:X8}) does not match referenced MtxTypes.HASH32 (0x{expectedMtxHash:X8}) while modifying row {targetRow} in mod '{mod.ModId}'.");
+                                    uint actualH32 = BinaryPrimitives.ReadUInt32LittleEndian(rowBytes.AsSpan(modH32.Offset, 4));
+                                    if (actualH32 != expectedMtxHash)
+                                    {
+                                        throw new InvalidOperationException(
+                                            $"{schema.Name}.HASH32 (0x{actualH32:X8}) does not match referenced MtxTypes.HASH32 (0x{expectedMtxHash:X8}) while modifying row {targetRow} in mod '{mod.ModId}'.");
+                                    }
+                                }
+                            }
+                            else if (typeChanged)
+                            {
+                                if (TryResolveForeignMtxHash32(state, rowBytes, tableStates, registry, source, auxReadTables, out uint resolvedMtxHash))
+                                {
+                                    Dat64TablePatcher.WriteUInt32(rowBytes, modH32.Offset, resolvedMtxHash);
+                                    fieldOffsets.Add(modH32.Offset);
+                                    deferredMtxAutoHashRows.Remove(targetRow);
+                                }
+                                else if (typeCol is not null &&
+                                         tableStates.TryGetValue("MtxTypes", out var mtxTargetState) &&
+                                         BinaryPrimitives.ReadUInt64LittleEndian(rowBytes.AsSpan(typeCol.Offset, 8)) is ulong targetTypeIdx &&
+                                         targetTypeIdx >= (ulong)mtxTargetState.Patcher.RowCount &&
+                                         targetTypeIdx < (ulong)mtxTargetState.NextReservedRowIndex)
+                                {
+                                    // Forward reference to an appended MtxTypes row: resolve HASH32 once MtxTypes appends materialize in Pass 2c.
+                                    deferredMtxAutoHashRows.Add(targetRow);
+                                }
+                                else
+                                {
+                                    uint recomputed = ComputeAutoHash32(state, rowBytes, ctx, tableStates, registry, source, auxReadTables);
+                                    Dat64TablePatcher.WriteUInt32(rowBytes, modH32.Offset, recomputed);
+                                    fieldOffsets.Add(modH32.Offset);
                                 }
                             }
                         }
@@ -922,18 +945,23 @@ public static partial class DatPatchMerger
             }
         }
 
-        ValidateModifiedMtxTypeCoherence(tableStates, registry, source, auxReadTables);
         foreach (var state in tableStates.Values)
         {
             state.IndexOccupiedHashes();
         }
 
         // 7. Pass 2c — Apply append entries in exact reserved order, deep-copying variable slices & auto-allocating hashes.
-        // MtxTypes first: an appended MtxTypeGameSpecific row copies HASH32 from its MtxTypes row, which must exist by then.
+        // MtxTypes first: an appended MtxTypeGameSpecific row (or deferred modify) copies HASH32 from its MtxTypes row, which must exist by then.
         var areaRows = new List<AreaRow>();
+        bool resolvedDeferredMtx = false;
         foreach (var (mod, state, entry, reservedRowIndex) in stagedAppends
                      .OrderBy(a => a.State.Schema.Name.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
         {
+            if (!resolvedDeferredMtx && !state.Schema.Name.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase))
+            {
+                ResolveDeferredMtxGameSpecificModifies(tableStates, registry, source, auxReadTables, deferredMtxAutoHashRows);
+                resolvedDeferredMtx = true;
+            }
             byte[] rowBytes;
             bool isArea = state.Schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase);
             string copyOf = string.Empty;
@@ -1118,7 +1146,8 @@ public static partial class DatPatchMerger
             }
 
             // Enforce unique MtxTypes.__col18 (offset 137) on MtxTypes appends.
-            if (state.Schema.Name.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase))
+            if (state.Schema.Name.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase) &&
+                rowBytes.Length >= Dat64SchemaRegistry.MtxTypesShortIdOffset + 8)
             {
                 ulong shortIdOff = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(
                     rowBytes.AsSpan(Dat64SchemaRegistry.MtxTypesShortIdOffset, 8));
@@ -1174,6 +1203,12 @@ public static partial class DatPatchMerger
                     AreaOverrideTexts(state, rowBytes, explicitlyWrittenOffsets)));
             }
         }
+
+        if (!resolvedDeferredMtx)
+        {
+            ResolveDeferredMtxGameSpecificModifies(tableStates, registry, source, auxReadTables, deferredMtxAutoHashRows);
+        }
+        ValidateFinalMtxTypeCoherence(tableStates, registry, source, auxReadTables);
 
         // 8. Finalize, round-trip verify, and run schema-wide zero-aliasing verification on every merged table.
         var mergedTableBytes = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -3331,33 +3366,56 @@ public static partial class DatPatchMerger
         return false;
     }
 
-    private static void ValidateModifiedMtxTypeCoherence(
+    private static void ResolveDeferredMtxGameSpecificModifies(
+        Dictionary<string, TableMergeState> loadedStates,
+        Dat64SchemaRegistry registry,
+        IDat64Source source,
+        Dictionary<string, Dat64Table> auxReadTables,
+        HashSet<int> deferredRows)
+    {
+        if (deferredRows.Count == 0 ||
+            !loadedStates.TryGetValue("MtxTypeGameSpecific", out TableMergeState? gsState) ||
+            gsState.Schema.Hash32Column is not { } gsH32Col)
+        {
+            return;
+        }
+
+        foreach (int row in deferredRows.Order())
+        {
+            byte[] rowBytes = gsState.Patcher.CloneRow(row);
+            uint recomputed = ComputeAutoHash32(gsState, rowBytes, $"modify row {row}", loadedStates, registry, source, auxReadTables);
+            Dat64TablePatcher.WriteUInt32(rowBytes, gsH32Col.Offset, recomputed);
+            gsState.Patcher.UpdateRow(row, rowBytes);
+
+            int editIdx = gsState.Edits.FindLastIndex(e => e.RowIndex == row);
+            if (editIdx >= 0 && !gsState.Edits[editIdx].Columns.Contains(gsH32Col.Name, StringComparer.Ordinal))
+            {
+                var edit = gsState.Edits[editIdx];
+                gsState.Edits[editIdx] = edit with { Columns = [.. edit.Columns, gsH32Col.Name] };
+            }
+        }
+
+        deferredRows.Clear();
+        gsState.IndexOccupiedHashes();
+    }
+
+    private static void ValidateFinalMtxTypeCoherence(
         Dictionary<string, TableMergeState> loadedStates,
         Dat64SchemaRegistry registry,
         IDat64Source source,
         Dictionary<string, Dat64Table> auxReadTables)
     {
-        if (!loadedStates.TryGetValue("MtxTypes", out TableMergeState? mtxState) ||
-            mtxState.ModifiedRows.Count == 0 ||
-            mtxState.Schema.Hash32Column is not { } mtxH32Col)
+        loadedStates.TryGetValue("MtxTypes", out TableMergeState? mtxState);
+        loadedStates.TryGetValue("MtxTypeGameSpecific", out TableMergeState? gsState);
+
+        bool mtxModified = mtxState is not null && mtxState.ModifiedRows.Count > 0;
+        bool gsTouched = gsState is not null && (gsState.ModifiedRows.Count > 0 || gsState.Patcher.RowCount > gsState.StockTable.RowCount);
+        if (!mtxModified && !gsTouched)
         {
             return;
         }
 
-        Dictionary<int, uint>? changedMtxHashes = null;
-        foreach (int row in mtxState.ModifiedRows)
-        {
-            uint stockHash = mtxState.StockTable.ReadUInt32(row, mtxH32Col.Offset);
-            uint currentHash = BinaryPrimitives.ReadUInt32LittleEndian(mtxState.Patcher.GetFixedRowSpan(row).Slice(mtxH32Col.Offset, 4));
-            if (currentHash != stockHash)
-            {
-                changedMtxHashes ??= new Dictionary<int, uint>();
-                changedMtxHashes[row] = currentHash;
-            }
-        }
-
-        if (changedMtxHashes is null ||
-            !registry.TryGetTable("MtxTypeGameSpecific", out Dat64TableSchema? gsSchema) ||
+        if (!registry.TryGetTable("MtxTypeGameSpecific", out Dat64TableSchema? gsSchema) ||
             gsSchema is null ||
             !gsSchema.TryResolveColumn("Type", out Dat64ColumnSchema? typeCol) ||
             typeCol is null ||
@@ -3366,38 +3424,69 @@ public static partial class DatPatchMerger
             return;
         }
 
-        if (loadedStates.TryGetValue("MtxTypeGameSpecific", out TableMergeState? gsState))
+        if (gsState is not null)
         {
             for (int r = 0; r < gsState.Patcher.RowCount; r++)
             {
-                CheckRow(r, gsState.Patcher.GetFixedRowSpan(r));
+                ReadOnlySpan<byte> span = gsState.Patcher.GetFixedRowSpan(r);
+                ulong typeIdx = BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(typeCol.Offset, 8));
+                bool rowTouched = gsState.ModifiedRows.Contains(r) || r >= gsState.StockTable.RowCount;
+                bool targetModified = mtxModified && typeIdx != Dat64Table.NullForeignRow && typeIdx <= int.MaxValue &&
+                    mtxState!.ModifiedRows.Contains((int)typeIdx);
+                if (!rowTouched && !targetModified)
+                {
+                    continue;
+                }
+
+                CheckRow(r, span, gsState);
             }
             return;
         }
 
         if (TryGetReadOnlyStockTable("MtxTypeGameSpecific", source, loadedStates, auxReadTables) is { } stockGs &&
-            stockGs.RowStride == gsSchema.RowStride)
+            stockGs.RowStride == gsSchema.RowStride &&
+            mtxState is not null &&
+            mtxState.Schema.Hash32Column is { } mtxH32Col)
         {
             for (int r = 0; r < stockGs.RowCount; r++)
             {
-                CheckRow(r, stockGs.GetRowSpan(r));
+                ReadOnlySpan<byte> span = stockGs.GetRowSpan(r);
+                ulong typeIdx = BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(typeCol.Offset, 8));
+                if (typeIdx == Dat64Table.NullForeignRow || typeIdx > int.MaxValue ||
+                    !mtxState.ModifiedRows.Contains((int)typeIdx))
+                {
+                    continue;
+                }
+
+                uint expectedHash = BinaryPrimitives.ReadUInt32LittleEndian(mtxState.Patcher.GetFixedRowSpan((int)typeIdx).Slice(mtxH32Col.Offset, 4));
+                uint actualHash = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(gsH32Col.Offset, 4));
+                if (actualHash != expectedHash)
+                {
+                    throw new InvalidOperationException(
+                        $"Modified MtxTypes[{typeIdx}].HASH32 (0x{expectedHash:X8}) leaves MtxTypeGameSpecific[{r}].HASH32 (0x{actualHash:X8}) stale. Update referencing MtxTypeGameSpecific rows or keep MtxTypes identity unchanged.");
+                }
             }
         }
 
-        void CheckRow(int gsRowIndex, ReadOnlySpan<byte> rowSpan)
+        void CheckRow(int gsRowIndex, ReadOnlySpan<byte> rowSpan, TableMergeState state)
         {
             ulong typeIdx = BinaryPrimitives.ReadUInt64LittleEndian(rowSpan.Slice(typeCol.Offset, 8));
-            if (typeIdx == Dat64Table.NullForeignRow || typeIdx > int.MaxValue ||
-                !changedMtxHashes.TryGetValue((int)typeIdx, out uint expectedHash))
+            if (typeIdx == Dat64Table.NullForeignRow)
             {
                 return;
+            }
+
+            if (!TryResolveForeignMtxHash32(state, rowSpan, loadedStates, registry, source, auxReadTables, out uint expectedHash))
+            {
+                throw new InvalidOperationException(
+                    $"MtxTypeGameSpecific[{gsRowIndex}].Type references missing MtxTypes row {typeIdx}.");
             }
 
             uint actualHash = BinaryPrimitives.ReadUInt32LittleEndian(rowSpan.Slice(gsH32Col.Offset, 4));
             if (actualHash != expectedHash)
             {
                 throw new InvalidOperationException(
-                    $"Modified MtxTypes[{typeIdx}].HASH32 (0x{expectedHash:X8}) leaves MtxTypeGameSpecific[{gsRowIndex}].HASH32 (0x{actualHash:X8}) stale. Update referencing MtxTypeGameSpecific rows or keep MtxTypes identity unchanged.");
+                    $"MtxTypeGameSpecific[{gsRowIndex}].HASH32 (0x{actualHash:X8}) does not match referenced MtxTypes[{typeIdx}].HASH32 (0x{expectedHash:X8}).");
             }
         }
     }

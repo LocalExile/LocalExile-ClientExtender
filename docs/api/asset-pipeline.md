@@ -32,7 +32,7 @@
 | [`Dat64TableSchema`](#dat64tableschema) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Schema layout for a single Path of Exile 3.29 `.datc64` table. |
 | [`Dat64SchemaRegistry`](#dat64schemaregistry) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Registry of Path of Exile 3.29 `.datc64` table schemas, appendability policy, and verified dead `Stats` slots. |
 | [`Dat64Table`](#dat64table) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Binary representation of a Path of Exile 3.29 `.datc64` (UTF-16LE) or `.datcl64` (UTF-32LE) table: `u32 rowCount`, `rowCount * rowStride` fixed row bytes, an 8-byte `0xBBBBBBBBBBBBBBBB` sentinel, and the variable-length data section (NUL-terminated strings and counted arrays). |
-| [`Dat64TablePatcher`](#dat64tablepatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Non-destructive `.datc64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays. |
+| [`Dat64TablePatcher`](#dat64tablepatcher) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Non-destructive `.datc64` / `.datcl64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, NUL-terminated strings (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`), and typed arrays. |
 | [`Dat64RowIndexWidth`](#dat64rowindexwidth) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`Dat64Hash32Policy`](#dat64hash32policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`Dat64Hash16Policy`](#dat64hash16policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
@@ -853,7 +853,7 @@ public sealed class Dat64Table
 | `public ulong[] ReadRowArray(int rowIndex, int columnOffset)` | — |
 | `public string[] ReadStringArray(int rowIndex, int columnOffset)` | — |
 | `public ulong[] ReadForeignRowArray(int rowIndex, int columnOffset)` | — |
-| `public int FindRowByString(int stringColumnOffset, string value, StringComparison comparison = StringComparison.Ordinal)` | Finds the first row whose UTF-16LE string at `stringColumnOffset` equals `value`. |
+| `public int FindRowByString(int stringColumnOffset, string value, StringComparison comparison = StringComparison.Ordinal)` | Finds the first row whose string at `stringColumnOffset` equals `value`. |
 
 ---
 
@@ -861,7 +861,7 @@ public sealed class Dat64Table
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Dat64TablePatcher.cs`
 
-Non-destructive `.datc64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, UTF-16LE strings (with PoE's 4-byte double-NUL terminator), and typed arrays.
+Non-destructive `.datc64` / `.datcl64` patcher: preserves every existing row and variable-section offset byte-for-byte while appending brand-new rows, NUL-terminated strings (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`), and typed arrays.
 
 ```csharp
 public sealed class Dat64TablePatcher
@@ -922,8 +922,8 @@ public sealed class Dat64TablePatcher
 | `public (ulong Count, byte[] RawBytes) ReadRawArrayFromRow(ReadOnlySpan<byte> row, int columnOffset, int itemByteSize)` | — |
 | `public byte[] CreateBlankRow(Dat64TableSchema schema)` | Creates a blank schema-initialized row with null row/foreignrow/enumrow sentinels, fresh empty strings, and fresh empty array headers so no column references invalid or aliased variable-section memory. |
 | `public void UpdateRow(int rowIndex, ReadOnlySpan<byte> rowBytes)` | Overwrites an existing row's fixed bytes in place (used for safe `modify` operations). |
-| `public ulong AppendString(string value)` | Appends a UTF-16LE string terminated by 4 zero bytes (`0x0000 0x0000`), matching real 3.29.3d `.datc64` tables. Returns its byte offset relative to the start of the variable-data sentinel. |
-| `public ulong AppendStringFresh(string value)` | Always appends a brand-new UTF-16LE string terminated by 4 zero bytes at a fresh variable-section offset without reusing any cached offset. |
+| `public ulong AppendString(string value)` | Appends a NUL-terminated string (UTF-16LE for `.datc64`, UTF-32LE for `.datcl64`, both ending with 4 zero bytes). Returns its byte offset relative to the start of the variable-data sentinel. |
+| `public ulong AppendStringFresh(string value)` | Always appends a brand-new NUL-terminated string (UTF-16LE or UTF-32LE) at a fresh variable-section offset without reusing any cached offset. |
 | `public (ulong Count, ulong Offset) AppendBoolArray(ReadOnlySpan<bool> values)` | Appends a `bool[]` array (1 byte per element) to the variable section. |
 | `public (ulong Count, ulong Offset) AppendSByteArray(ReadOnlySpan<sbyte> values)` | Appends an `i8[]` array (1 byte per element) to the variable section. |
 | `public (ulong Count, ulong Offset) AppendByteArray(ReadOnlySpan<byte> values)` | Appends a `u8[]` array (1 byte per element) to the variable section. |

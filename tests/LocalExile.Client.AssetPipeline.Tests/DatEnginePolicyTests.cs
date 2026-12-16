@@ -553,7 +553,7 @@ public sealed class DatEnginePolicyTests
         Assert.Contains("leaves MtxTypeGameSpecific[0].HASH32", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [staleMtxMod], registry)).Message);
         var crossModA = Patch("MtxTypeGameSpecific", new { modify = new[] { new { rowIndex = 0, fields = new { Type = 1 } } } }, mod: "mod-a");
         var crossModB = Patch("MtxTypes", new { modify = new[] { new { rowIndex = 1, fields = new { Id = "RenamedMtx1" } } } }, mod: "mod-b");
-        Assert.Contains("leaves MtxTypeGameSpecific[0].HASH32", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [crossModA, crossModB], registry)).Message);
+        Assert.Contains("does not match referenced MtxTypes[1].HASH32", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [crossModA, crossModB], registry)).Message);
         uint renamedHash = PoeHashing.Hash32Seed0("RenamedMtx0");
         var coherentMtx = DatPatchDocument.Parse(JsonSerializer.Serialize(new
         {
@@ -566,6 +566,65 @@ public sealed class DatEnginePolicyTests
         }));
         var coherentRes = DatPatchMerger.Merge(source, [coherentMtx], registry);
         Assert.Equal(renamedHash, Dat64Table.Parse(coherentRes.MergedTables["MtxTypeGameSpecific"]).ReadUInt32(0, 16));
+
+        // 7b. Restoring a modified MtxTypes.HASH32 back to stock after an earlier mod copied the temporary value fails loudly.
+        var restoreModA = DatPatchDocument.Parse(JsonSerializer.Serialize(new
+        {
+            modId = "mod-a",
+            tables = new Dictionary<string, object>
+            {
+                ["MtxTypes"] = new { modify = new[] { new { rowIndex = 1, fields = new { HASH32 = 3003u } } } },
+                ["MtxTypeGameSpecific"] = new { modify = new[] { new { rowIndex = 0, fields = new { Type = 1 } } } },
+            },
+        }));
+        var restoreModB = Patch("MtxTypes", new { modify = new[] { new { rowIndex = 1, fields = new { HASH32 = 2002u } } } }, mod: "mod-b");
+        Assert.Contains("does not match referenced MtxTypes[1].HASH32", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [restoreModA, restoreModB], registry)).Message);
+
+        // 7c. Modifying MtxTypeGameSpecific.Type to a forward-appended MtxTypes row resolves HASH32 automatically and rejects wrong explicit HASH32.
+        var forwardAuto = DatPatchDocument.Parse(JsonSerializer.Serialize(new
+        {
+            modId = "fwd-auto",
+            tables = new Dictionary<string, object>
+            {
+                ["MtxTypes"] = new { append = new[] { new { key = "new_mtx", fields = new { Id = "ForwardAppendedMtx" } } } },
+                ["MtxTypeGameSpecific"] = new { modify = new[] { new { rowIndex = 0, fields = new { Type = "$ref:MtxTypes:new_mtx" } } } },
+            },
+        }));
+        var forwardRes = DatPatchMerger.Merge(source, [forwardAuto], registry);
+        uint expectedFwdHash = PoeHashing.Hash32Seed0("ForwardAppendedMtx");
+        Assert.Equal(expectedFwdHash, Dat64Table.Parse(forwardRes.MergedTables["MtxTypeGameSpecific"]).ReadUInt32(0, 16));
+        Assert.Contains("HASH32", forwardRes.RowMap.Tables["MtxTypeGameSpecific"].ModifiedRows!.Single().Columns);
+
+        var forwardBadExplicit = DatPatchDocument.Parse(JsonSerializer.Serialize(new
+        {
+            modId = "fwd-bad",
+            tables = new Dictionary<string, object>
+            {
+                ["MtxTypes"] = new { append = new[] { new { key = "new_mtx", fields = new { Id = "ForwardAppendedMtx" } } } },
+                ["MtxTypeGameSpecific"] = new { modify = new[] { new { rowIndex = 0, fields = new { Type = "$ref:MtxTypes:new_mtx", HASH32 = 9999u } } } },
+            },
+        }));
+        Assert.Contains("does not match referenced MtxTypes[2].HASH32", Assert.Throws<InvalidOperationException>(() => DatPatchMerger.Merge(source, [forwardBadExplicit], registry)).Message);
+
+        // 7d. Full bundled 3.29 MTX schema forward-reference modify + append.
+        var fullMtx = Default.GetRequiredTable("MtxTypes");
+        var fullGs = Default.GetRequiredTable("MtxTypeGameSpecific");
+        var fullMtxSrc = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["MtxTypes"] = Table(fullMtx.RowStride, 1),
+            ["MtxTypeGameSpecific"] = Table(fullGs.RowStride, 1),
+        });
+        var fullFwd = DatPatchDocument.Parse(JsonSerializer.Serialize(new
+        {
+            modId = "fwd-full",
+            tables = new Dictionary<string, object>
+            {
+                ["MtxTypes"] = new { append = new[] { new { key = "new_mtx", fields = new { Id = "FullSchemaMtx", __col18 = "FullMtxShort" } } } },
+                ["MtxTypeGameSpecific"] = new { modify = new[] { new { rowIndex = 0, fields = new { Type = "$ref:MtxTypes:new_mtx" } } } },
+            },
+        }));
+        var fullFwdRes = DatPatchMerger.Merge(fullMtxSrc, [fullFwd]);
+        Assert.Equal(PoeHashing.Hash32Seed0("FullSchemaMtx"), Dat64Table.Parse(fullFwdRes.MergedTables["MtxTypeGameSpecific"]).ReadUInt32(0, fullGs.Hash32Column!.Offset));
 
         // 8. Renaming Mods.Id recomputes HASH32 while preserving historical stock HASH16.
         var modRename = Patch("Mods", new { modify = new[] { new { rowIndex = 0, fields = new { Id = "RenamedMod0" } } } });

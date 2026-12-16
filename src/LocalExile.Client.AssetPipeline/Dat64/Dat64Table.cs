@@ -634,7 +634,7 @@ public sealed class Dat64Table
     }
 
     /// <summary>
-    /// Finds the first row whose UTF-16LE string at <paramref name="stringColumnOffset"/> equals <paramref name="value"/>.
+    /// Finds the first row whose string at <paramref name="stringColumnOffset"/> equals <paramref name="value"/>.
     /// </summary>
     public int FindRowByString(int stringColumnOffset, string value, StringComparison comparison = StringComparison.Ordinal)
     {
