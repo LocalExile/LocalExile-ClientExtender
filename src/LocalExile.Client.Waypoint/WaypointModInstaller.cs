@@ -1365,11 +1365,72 @@ public sealed class WaypointModInstaller
 
     private static T ReadInstalledPatch<T>(string exactPath, string lowerPath, Func<string, T> read)
     {
+        if (exactPath != lowerPath && ResolveOnDiskSpelling(exactPath, lowerPath) is { } onDiskPath)
+        {
+            return read(onDiskPath);
+        }
+
         try { return read(exactPath); }
         catch (Exception ex) when (exactPath != lowerPath && ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return read(lowerPath);
         }
+    }
+
+    private static string? ResolveOnDiskSpelling(string exactPath, string lowerPath)
+    {
+        char[] seps = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
+        string[] exactParts = exactPath.Split(seps, StringSplitOptions.RemoveEmptyEntries);
+        string[] lowerParts = lowerPath.Split(seps, StringSplitOptions.RemoveEmptyEntries);
+        if (exactParts.Length != lowerParts.Length || exactParts.Length == 0)
+            return null;
+
+        int common = 0;
+        while (common < exactParts.Length && string.Equals(exactParts[common], lowerParts[common], StringComparison.Ordinal))
+            common++;
+
+        string current = Path.GetPathRoot(exactPath) ?? "";
+        int start = 0;
+        if (!string.IsNullOrEmpty(current) && exactParts.Length > 0
+            && string.Equals(exactParts[0], current.TrimEnd(seps), StringComparison.Ordinal))
+        {
+            start = 1;
+        }
+        for (int i = start; i < common; i++)
+            current = string.IsNullOrEmpty(current) ? exactParts[i] : Path.Combine(current, exactParts[i]);
+
+        for (int i = common; i < exactParts.Length; i++)
+        {
+            if (string.IsNullOrEmpty(current) || !Directory.Exists(current))
+                return null;
+
+            string? exactMatch = null;
+            string? lowerMatch = null;
+            try
+            {
+                foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+                {
+                    string name = Path.GetFileName(entry);
+                    if (string.Equals(name, exactParts[i], StringComparison.Ordinal))
+                    {
+                        exactMatch = entry;
+                        break;
+                    }
+                    if (lowerMatch is null && string.Equals(name, lowerParts[i], StringComparison.Ordinal))
+                        lowerMatch = entry;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            current = exactMatch ?? lowerMatch ?? "";
+            if (string.IsNullOrEmpty(current))
+                return null;
+        }
+
+        return current;
     }
 
     private static List<TextAssetPatchDocument> CollectInstalledModTextPatches(
