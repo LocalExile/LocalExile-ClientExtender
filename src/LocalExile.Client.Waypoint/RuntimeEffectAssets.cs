@@ -58,7 +58,7 @@ internal sealed class RuntimeEffectAssets
         return true;
     }
 
-    private bool IsOwnedEffect(string? path)
+    internal bool IsOwnedEffect(string? path)
     {
         if (!DualModManifest.IsValidId(_id) || string.IsNullOrEmpty(path) ||
             !(path.StartsWith($"Metadata/Effects/Mods/{_id}/", StringComparison.OrdinalIgnoreCase) ||

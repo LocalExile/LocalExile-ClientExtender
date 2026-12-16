@@ -771,7 +771,7 @@ When your managed client DLL generates a virtual effect during loading, add its 
 - Ship the managed DLL named in `nativeClient.assembly`. Keep physical files in the payload and out of this list.
   A declaration cannot replace an overlay, texture or DAT patch. Keep the entire manifest within 128 KiB.
 - Supplying the array enables strict checks. Missing eligible effects referenced by DAT patches or packaged
-  effects must be declared. Use `[]` if all effects ship in the package.
+  effects must be declared. Use `[]` if all effects ship in the package. An explicit `null` is invalid.
 - Older packages that omit the field can pass with one `VFX005` warning for missing mod-owned DAT effects
   when a managed DLL is present. Invalid declarations fail validation.
 

@@ -479,7 +479,31 @@ public static class DatPatchValidator
             var companions = parsedAll.Where(p => !ReferenceEquals(p.Doc, doc)).Select(p => p.Doc).ToList();
             Func<string, bool> resolve = HasAsset;
             if (manifest?.NativeClient is not null && string.Equals(manifest.Id, doc.ModId, StringComparison.OrdinalIgnoreCase))
-                resolve = new RuntimeEffectAssets(manifest, root, HasAsset, diagnostics).HasAsset;
+            {
+                // A patch in the declared payload must see the same effects as the package audit.
+                // Keep loose patch and deployed files/ lookups for the other CLI layouts.
+                Func<string, bool> hasEffect = HasAsset;
+                try
+                {
+                    string payload = Path.Combine(root, DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient));
+                    string relative = Path.GetRelativePath(payload, filePath);
+                    if (DualModPackageValidator.IsSafeRelativeVirtualPath(relative))
+                    {
+                        var files = new Lazy<HashSet<string>>(() => Directory.EnumerateFiles(payload, "*",
+                                new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
+                            .Select(f => DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(payload, f)))
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase));
+                        hasEffect = path => files.Value.Contains(path);
+                    }
+                }
+                catch (InvalidDataException ex)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY001", ex.Message));
+                }
+
+                var effects = new RuntimeEffectAssets(manifest, root, hasEffect, diagnostics);
+                resolve = path => effects.IsOwnedEffect(path) ? effects.HasAsset(path) : HasAsset(path);
+            }
             foreach (string error in SkillPatchValidator.Validate(doc, registry, resolve, stock, companions))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);

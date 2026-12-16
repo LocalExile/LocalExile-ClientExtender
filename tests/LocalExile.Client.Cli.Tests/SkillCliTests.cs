@@ -21,6 +21,60 @@ public sealed class SkillCliTests
         Assert.Contains("ActionTypes append with actionAliases", text);
     }
 
+    [Theory]
+    [InlineData("client")]
+    [InlineData("client-assets")]
+    public void RuntimeEffectsUseOnlyThePatchPayload(string payload)
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            const string effect = "Metadata/Effects/Mods/test-aura/glow.epk";
+            const string dll = "test-aura.Client.dll";
+            File.Copy(typeof(SkillCliTests).Assembly.Location, Path.Combine(dir, dll));
+            string patch = Path.Combine(Directory.CreateDirectory(Path.Combine(dir, payload, "patches")).FullName, "glow.datpatch.json");
+            File.WriteAllText(patch, """
+                {"schemaVersion":1,"modId":"test-aura","tables":{"BuffVisuals":{"append":[
+                  {"key":"glow","cloneFromId":"celestial_spectres","fields":{"Id":"test_glow","EPKFile":"Metadata/Effects/Mods/test-aura/glow.epk"}}]}}}
+                """);
+            // A separate deployed copy under files/ is outside this package's payload.
+            string other = Path.Combine(dir, "files", effect);
+            Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+            File.WriteAllText(other, "unrelated");
+
+            void Check(string[]? declarations, int exitCode, string? expected)
+            {
+                var client = new Dictionary<string, object>
+                {
+                    ["assembly"] = dll, ["payloadDir"] = payload, ["datPatches"] = new[] { "patches/glow.datpatch.json" }
+                };
+                if (declarations is not null) client["runtimeAssets"] = declarations;
+                File.WriteAllText(Path.Combine(dir, "mod.json"), JsonSerializer.Serialize(new
+                {
+                    id = "test-aura", version = "1.0.0", compatibleClientVersions = (string[])["0.8.0-beta"], nativeClient = client
+                }));
+                foreach (string input in new[] { dir, patch })
+                {
+                    using var output = new StringWriter();
+                    Assert.Equal(exitCode, NativeModsCliApp.Run(["validate", input, "--json"], output, TextWriter.Null));
+                    using var json = JsonDocument.Parse(output.ToString());
+                    var codes = json.RootElement.GetProperty("diagnostics").EnumerateArray()
+                        .Select(d => d.GetProperty("code").GetString());
+                    if (expected is null) Assert.Empty(codes);
+                    else Assert.Equal(expected, Assert.Single(codes));
+                }
+            }
+
+            Check(null, 0, "VFX005");
+            Check([effect], 0, null);
+            Check([], 1, "DAT035");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     [Fact]
     public void ValidateSkillsExpandsAndChecksAssetsAndWireFields()
     {
