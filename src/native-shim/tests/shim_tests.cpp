@@ -10668,9 +10668,27 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(nm_atlas_widget_clear_all() == NM_OK);
     CHECK(atlas_widget_registry_count() == 0u);
 
-    // UTF-8 -> UTF-16LE conversion sanity (ASCII + truncation bound).
+    // UTF-8 -> UTF-16LE conversion sanity (ASCII, multi-byte, surrogate boundary, invalid sequences).
     CHECK(utf8_to_u16_bounded("Atlas 3/7") == u"Atlas 3/7");
     CHECK(utf8_to_u16_bounded("abcdefgh", 4u) == u"abcd");
+    // 2-byte (é = U+00E9), 3-byte (漢 = U+6F22), 4-byte (🔥 = U+1F525 -> D83D DD25).
+    CHECK(utf8_to_u16_bounded("\xC3\xA9\xE6\xBC\xA2\xF0\x9F\x94\xA5", 16u) ==
+          std::u16string({0x00E9u, 0x6F22u, 0xD83Du, 0xDD25u}));
+    // Never emit a lone high surrogate when max_code_units lands mid-surrogate-pair.
+    CHECK(utf8_to_u16_bounded("A\xF0\x9F\x94\xA5", 2u) == u"A");
+    CHECK(utf8_to_u16_bounded("A\xF0\x9F\x94\xA5", 3u) ==
+          std::u16string({u'A', 0xD83Du, 0xDD25u}));
+    // Invalid sequences: lone continuation, overlong 2-byte NUL, truncated 3-byte, UTF-8 surrogate (U+D800), >U+10FFFF.
+    CHECK(utf8_to_u16_bounded(std::string("a\x80" "b", 3u), 16u) ==
+          std::u16string({u'a', 0xFFFDu, u'b'}));
+    CHECK(utf8_to_u16_bounded(std::string("\xC0\x80", 2u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu}));
+    CHECK(utf8_to_u16_bounded(std::string("\xE6\xBC", 2u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu}));
+    CHECK(utf8_to_u16_bounded(std::string("\xED\xA0\x80", 3u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu, 0xFFFDu}));
+    CHECK(utf8_to_u16_bounded(std::string("\xF4\x90\x80\x80", 4u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu, 0xFFFDu, 0xFFFDu}));
 
     // Fail-closed build gate & empty pattern check.
     CHECK(nm_atlas_widgets_is_ready() == 0u);

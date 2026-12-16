@@ -371,13 +371,18 @@ void apply_desc(AtlasWidgetRecord& rec, const nm_atlas_widget_desc_t& desc) {
 }
 
 #if defined(_WIN32)
-bool find_widget_record_copy(uint32_t widget_id, AtlasWidgetRecord& out) {
-    std::lock_guard<std::mutex> lock(g_registry_mutex);
-    for (const auto& rec : g_registry) {
-        if (rec.widget_id == widget_id) {
-            out = rec;
-            return true;
+// noexcept: called directly from game-thread detours; mutex/std::string copy failures must never unwind
+// into game frames, so any exception degrades to "record not found".
+bool find_widget_record_copy(uint32_t widget_id, AtlasWidgetRecord& out) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(g_registry_mutex);
+        for (const auto& rec : g_registry) {
+            if (rec.widget_id == widget_id) {
+                out = rec;
+                return true;
+            }
         }
+    } catch (...) {
     }
     return false;
 }

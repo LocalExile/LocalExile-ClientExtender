@@ -140,6 +140,132 @@ public sealed class AtlasWidgetServiceTests
     }
 
     [Fact]
+    public void NullAtlasWidgetHandleRejectsWrongKindUpdates()
+    {
+        using IAtlasWidgetHandle nullBeacon = NullAtlasWidgetService.Instance.RegisterBeacon(new AtlasBeaconOptions("A", "B"));
+        using IAtlasWidgetHandle nullCounter = NullAtlasWidgetService.Instance.RegisterCounter(new AtlasCounterOptions("1/2"));
+
+        // Matching-kind updates are safe no-ops; mismatched-kind updates throw InvalidOperationException.
+        nullBeacon.UpdateBeacon(new AtlasBeaconOptions("A2", "B2"));
+        nullCounter.UpdateCounter(new AtlasCounterOptions("2/2"));
+        Assert.Throws<InvalidOperationException>(() => nullBeacon.UpdateCounter(new AtlasCounterOptions("x")));
+        Assert.Throws<InvalidOperationException>(() => nullCounter.UpdateBeacon(new AtlasBeaconOptions("x", "y")));
+    }
+
+    [Fact]
+    public void SimulatedBridgeTruncatesMultiByteUtf8OnCodePointBoundaries()
+    {
+        var bridge = new SimulatedNativeBridge();
+        // 3-byte UTF-8 char ('\u6F22' = 0xE6 0xBC 0xA2): 21 chars = 63 bytes, 22 chars = 66 bytes.
+        // Prepend 1 ASCII byte so the 63-byte cap lands inside the 21st 3-byte char (1 + 20*3 = 61 bytes).
+        string longTitle = "A" + new string('\u6F22', 30);
+        // 4-byte UTF-8 surrogate pair ("\U0001F525" = 0xF0 0x9F 0x94 0xA5): 1 + 15*4 = 61 bytes <= 63.
+        string longText = "B" + string.Concat(Enumerable.Repeat("\U0001F525", 25));
+        // 255-byte cap: 2 ASCII + 84 * 3-byte = 254 bytes <= 255; next char would reach 257.
+        string longTooltip = "CD" + new string('\u6F22', 100);
+        // 255-byte cap with 4-byte emoji: 1 ASCII + 63 * 4-byte = 253 bytes <= 255; next emoji would reach 257.
+        string longActiveTooltip = "E" + string.Concat(Enumerable.Repeat("\U0001F525", 80));
+
+        uint id = bridge.RegisterAtlasWidget(
+            AtlasWidgetKind.Beacon,
+            longTitle,
+            longText,
+            longTooltip,
+            longActiveTooltip,
+            1,
+            4,
+            true,
+            0f,
+            0f);
+        Assert.NotEqual(0u, id);
+
+        SimulatedNativeBridge.SimulatedAtlasWidget w = Assert.Single(bridge.GetSimulatedAtlasWidgets());
+        Assert.Equal("A" + new string('\u6F22', 20), w.Title);
+        Assert.Equal(61, System.Text.Encoding.UTF8.GetByteCount(w.Title));
+        Assert.Equal("B" + string.Concat(Enumerable.Repeat("\U0001F525", 15)), w.Text);
+        Assert.Equal(61, System.Text.Encoding.UTF8.GetByteCount(w.Text));
+        Assert.Equal("CD" + new string('\u6F22', 84), w.Tooltip);
+        Assert.Equal(254, System.Text.Encoding.UTF8.GetByteCount(w.Tooltip));
+        Assert.Equal("E" + string.Concat(Enumerable.Repeat("\U0001F525", 63)), w.ActiveTooltip);
+        Assert.Equal(253, System.Text.Encoding.UTF8.GetByteCount(w.ActiveTooltip));
+        Assert.DoesNotContain('\uFFFD', w.Title);
+        Assert.DoesNotContain('\uFFFD', w.Text);
+        Assert.DoesNotContain('\uFFFD', w.Tooltip);
+        Assert.DoesNotContain('\uFFFD', w.ActiveTooltip);
+
+        // Update path enforces the same limits.
+        Assert.True(bridge.UpdateAtlasWidget(
+            id,
+            AtlasWidgetKind.Beacon,
+            longTitle,
+            longText,
+            longTooltip,
+            longActiveTooltip,
+            2,
+            4,
+            false,
+            1f,
+            2f));
+        SimulatedNativeBridge.SimulatedAtlasWidget updated = Assert.Single(bridge.GetSimulatedAtlasWidgets());
+        Assert.Equal(61, System.Text.Encoding.UTF8.GetByteCount(updated.Title));
+        Assert.Equal(253, System.Text.Encoding.UTF8.GetByteCount(updated.ActiveTooltip));
+    }
+
+    [Fact]
+    public void SimulatedBridgeEnforcesMaxWidgetCap()
+    {
+        var bridge = new SimulatedNativeBridge();
+        var ids = new List<uint>(32);
+        for (int i = 0; i < 32; i++)
+        {
+            uint id = bridge.RegisterAtlasWidget(
+                AtlasWidgetKind.Counter,
+                title: null,
+                text: $"{i}/32",
+                tooltip: null,
+                activeTooltip: null,
+                progress: 0,
+                maxProgress: 0,
+                isActive: false,
+                offsetX: 0f,
+                offsetY: 0f);
+            Assert.NotEqual(0u, id);
+            ids.Add(id);
+        }
+
+        // 33rd registration must fail (mirrors native kMaxRegisteredAtlasWidgets = 32).
+        uint overflow = bridge.RegisterAtlasWidget(
+            AtlasWidgetKind.Counter,
+            title: null,
+            text: "33/32",
+            tooltip: null,
+            activeTooltip: null,
+            progress: 0,
+            maxProgress: 0,
+            isActive: false,
+            offsetX: 0f,
+            offsetY: 0f);
+        Assert.Equal(0u, overflow);
+        Assert.Equal(32, bridge.GetSimulatedAtlasWidgets().Count);
+
+        // Unregistering one frees a slot.
+        Assert.True(bridge.UnregisterAtlasWidget(ids[0]));
+        uint replacement = bridge.RegisterAtlasWidget(
+            AtlasWidgetKind.Counter,
+            title: null,
+            text: "replacement",
+            tooltip: null,
+            activeTooltip: null,
+            progress: 0,
+            maxProgress: 0,
+            isActive: false,
+            offsetX: 0f,
+            offsetY: 0f);
+        Assert.NotEqual(0u, replacement);
+        Assert.Equal(32, bridge.GetSimulatedAtlasWidgets().Count);
+    }
+
+    [Fact]
     public unsafe void NmAtlasWidgetDescMatchesNativeAbiOffsets()
     {
         Assert.Equal(672, sizeof(NmAtlasWidgetDesc));
