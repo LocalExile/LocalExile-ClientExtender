@@ -108,14 +108,19 @@ public static class AnimationPatchMerger
         byte[] metadata = PoeAmdMerger.Append(amd, compiled);
         var doc = PoeAmdFile.Read(metadata);
         PoeAmdMerger.Verify(info, doc, contacts);
-        var lengths = doc.Clips.ToDictionary(c => c.Name, c => c.LengthMs, StringComparer.OrdinalIgnoreCase);
+        var lengths = doc.Clips.ToDictionary(c => c.Name, c => c.LengthMs, StringComparer.Ordinal);
+        byte[]? source = readController();
+        bool needsController = views.Count > 0 || windows.Count > 0 || actions.Values.SelectMany(a => a.Values).SelectMany(e => e)
+            .Any(e => e.Animation != null && !lengths.ContainsKey(e.Animation));
         byte[]? controller = null;
-        if (views.Count > 0 || windows.Count > 0 || actions.Values.SelectMany(a => a.Values).SelectMany(e => e)
-            .Any(e => e.Animation != null && !lengths.ContainsKey(e.Animation)))
+        if (source != null)
         {
-            byte[] source = readController() ?? throw new InvalidDataException($"Missing stock animation controller for '{ao}'.");
             var edited = PoeActPatcher.PatchController(source, contacts, lengths);
             if (!source.AsSpan().SequenceEqual(edited)) controller = edited;
+        }
+        else if (needsController)
+        {
+            throw new InvalidDataException($"Missing stock animation controller for '{ao}'.");
         }
         byte[] patchedAct = PoeActPatcher.Patch(act, contacts, ao, out var canonical);
         return new(patched, metadata, patchedAct, controller, canonical);

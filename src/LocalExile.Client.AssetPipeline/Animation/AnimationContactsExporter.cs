@@ -73,7 +73,8 @@ public static class AnimationContactsExporter
                     || actions.Values.Any(entries => entries is not { Length: > 0 } ||
                         entries.Any(e => e is null || e.BudgetSeconds is double b && (!double.IsFinite(b) || b <= 0)
                             || string.IsNullOrWhiteSpace(e.Animation) == string.IsNullOrWhiteSpace(e.Alias)
-                            || (e.Animation is null) == (e.Alias is null))))
+                            || (e.Animation is null) == (e.Alias is null)
+                            || e.Alias is not null && (entries.Length != 1 || e.BudgetSeconds is not null))))
                     throw new InvalidDataException($"Invalid actions for {ao}/{stance}.");
         }
     }

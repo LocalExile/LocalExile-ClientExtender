@@ -406,4 +406,84 @@ public sealed class PlayerAnimationTests
         byte[] ok = rig.Append([clip with { Name = "derived", SecondName = "base" }]);
         Assert.Equal(2, PoeAstV12Patcher.Verify(ok).AnimationCount);
     }
+
+    [Fact]
+    public void ActAndControllerEnforceExactCasingOrderStockStancesAndViewCollision()
+    {
+        const string ao = "Metadata/Characters/Int/Int.ao";
+        byte[] act = Encoding.Unicode.GetBytes(
+            "\uFEFF// comment with \"quote\"\r\nanimated_object \"Metadata/Characters/Int/Int.ao\"\r\n{\r\n\tIdle = \"idle\";\r\n\tMelee = \"atk\";\r\n\tstance Shield\r\n\t{\r\n\t\tBlock = \"blk\";\r\n\t}\r\n}\r\n");
+        byte[] controller = Encoding.Unicode.GetBytes(
+            "\uFEFFAnimationController\r\n{\r\n\tmetadata = \"Art/Models/CHARACTERS/Witch/rig.amd\"\r\n\tview_of = \"atk\"\r\n\t\tview_name = \"slice_sword_01a\"\r\n\t\tview_end = 400\r\n\tsubdivide_animation = \"atk 1\"\r\n}\r\nMelee\r\n{\r\n\tanimations = '[{\"name\":\"atk\",\"melee_data\":{\"damage_patterns\":[]}}]'\r\n}\r\n");
+        var lengths = new Dictionary<string, int>(StringComparer.Ordinal) { ["idle"] = 1000, ["atk"] = 800, ["blk"] = 500, ["MySlash"] = 850 };
+
+        // ReadAo must skip leading comments containing quotes.
+        Assert.Equal(ao, PoeActPatcher.ReadAo(act));
+
+        // Unknown stance, alias in then-chain, alias with budgetSeconds, wrong-case alias, and inherited case mismatch must all fail.
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new(Actions: new() { ["NonexistentStance"] = new() { ["Foo"] = [new("idle")] } }), ao));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new(Actions: new() { ["Unarmed"] = new() { ["Foo"] = [new("idle"), new(Alias: "Melee")] } }), ao));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new(Actions: new() { ["Unarmed"] = new() { ["Foo"] = [new(Alias: "Melee", BudgetSeconds: 0.5)] } }), ao));
+        Assert.Throws<InvalidDataException>(() => AnimationContactsExporter.Write(new(1, new()
+        {
+            [ao] = new(Actions: new() { ["Unarmed"] = new() { ["Foo"] = [new("idle"), new(Alias: "Melee")] } }),
+        })));
+        Assert.Throws<InvalidDataException>(() => AnimationContactsExporter.Write(new(1, new()
+        {
+            [ao] = new(Actions: new() { ["Unarmed"] = new() { ["Foo"] = [new(Alias: "Melee", BudgetSeconds: 0.5)] } }),
+        })));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new(Actions: new() { ["Unarmed"] = new() { ["Foo"] = [new(Alias: "melee")] } }), ao));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.Patch(act,
+            new(Actions: new() { ["Shield"] = new() { ["melee"] = [new("idle")] } }), ao));
+
+        // Valid bindings must insert AFTER stock bindings and BEFORE child stances, and order same-stance aliases after their target.
+        var validAct = new RigContacts(Actions: new()
+        {
+            ["Unarmed"] = new()
+            {
+                ["SecondAlias"] = [new(Alias: "FirstAction")],
+                ["FirstAction"] = [new("MySlash")],
+                ["StockAlias"] = [new(Alias: "Melee")],
+            },
+            ["Shield"] = new()
+            {
+                ["ChildAlias"] = [new(Alias: "FirstAction")],
+            },
+        });
+        string patchedAct = Encoding.Unicode.GetString(PoeActPatcher.Patch(act, validAct, ao));
+        Assert.True(patchedAct.IndexOf("Melee = \"atk\";", StringComparison.Ordinal) < patchedAct.IndexOf("FirstAction = \"MySlash\";", StringComparison.Ordinal));
+        Assert.True(patchedAct.IndexOf("FirstAction = \"MySlash\";", StringComparison.Ordinal) < patchedAct.IndexOf("SecondAlias = \"@FirstAction\";", StringComparison.Ordinal));
+        Assert.True(patchedAct.IndexOf("SecondAlias = \"@FirstAction\";", StringComparison.Ordinal) < patchedAct.IndexOf("stance Shield", StringComparison.Ordinal));
+        Assert.True(patchedAct.IndexOf("Block = \"blk\";", StringComparison.Ordinal) < patchedAct.IndexOf("ChildAlias = \"@FirstAction\";", StringComparison.Ordinal));
+
+        // Controller must reject new clip colliding with stock view_name, and reject case-mismatched view.Source / action.Animation / MeleeWindows.
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new(Clips: new() { ["slice_sword_01a"] = new(500, []) }), lengths));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new(Views: new() { ["Fast"] = new("myslash", 0, 500) }), lengths));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new(Actions: new() { ["Unarmed"] = new() { ["Foo"] = [new("myslash")] } }), lengths));
+        Assert.Throws<InvalidDataException>(() => PoeActPatcher.PatchController(controller,
+            new(MeleeWindows: new() { ["myslash"] = [[100, 200]] }), lengths));
+
+        // Views insert right after metadata (before stock subdivide_animation), with view_begin/view_end, and Melee prepends with comma on non-empty array.
+        var ctlRig = new RigContacts(
+            Views: new() { ["MySlashMid"] = new("MySlash", 100, 600) },
+            MeleeWindows: new() { ["MySlash"] = [[200, 500]] });
+        string patchedCtl = Encoding.Unicode.GetString(PoeActPatcher.PatchController(controller, ctlRig, lengths));
+        Assert.True(patchedCtl.IndexOf("metadata = ", StringComparison.Ordinal) < patchedCtl.IndexOf("view_name = \"MySlashMid\"", StringComparison.Ordinal));
+        Assert.True(patchedCtl.IndexOf("view_name = \"MySlashMid\"", StringComparison.Ordinal) < patchedCtl.IndexOf("subdivide_animation =", StringComparison.Ordinal));
+        Assert.Contains("view_begin = 100", patchedCtl, StringComparison.Ordinal);
+        Assert.Contains("view_end = 600", patchedCtl, StringComparison.Ordinal);
+        int meleeStart = patchedCtl.IndexOf("animations = '[", StringComparison.Ordinal) + "animations = '".Length;
+        int meleeEnd = patchedCtl.IndexOf("]'", meleeStart, StringComparison.Ordinal) + 1;
+        using var meleeDoc = System.Text.Json.JsonDocument.Parse(patchedCtl[meleeStart..meleeEnd]);
+        Assert.Equal(2, meleeDoc.RootElement.GetArrayLength());
+        Assert.Equal("MySlash", meleeDoc.RootElement[0].GetProperty("name").GetString());
+        Assert.Equal("atk", meleeDoc.RootElement[1].GetProperty("name").GetString());
+    }
 }
