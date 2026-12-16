@@ -82,10 +82,15 @@ public sealed class GgpkReader : IGameArchiveReader
             throw new FileNotFoundException($"GGPK archive not found: '{ggpkPath}'.", ggpkPath);
         }
 
+        string? resolvedWorker = oozWorkerScript ??
+            (Path.GetDirectoryName(Path.GetFullPath(ggpkPath)) is { Length: > 0 } dir
+                ? Bundles2Reader.DiscoverOozWorker(dir)
+                : null);
+
         var fs = new FileStream(ggpkPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         try
         {
-            return OpenStream(fs, ownsStream: true, mountEmbeddedBundles, oozWorkerScript, bundleCacheBudgetBytes);
+            return OpenStream(fs, ownsStream: true, mountEmbeddedBundles, resolvedWorker, bundleCacheBudgetBytes);
         }
         catch
         {

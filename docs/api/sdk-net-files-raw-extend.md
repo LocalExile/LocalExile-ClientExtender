@@ -4270,8 +4270,8 @@ public sealed record ContentRowMap
 
 | Property | Summary |
 |---|---|
-| `public string? ClientBuild { get; init; }` | Client version targeted by the merger. |
-| `public string? SchemaFingerprint { get; init; }` | SHA-256 of the embedded schema. |
+| `public string? ClientBuild { get; init; }` | Client version targeted by the merger, or `null` for legacy manifests. |
+| `public string? SchemaFingerprint { get; init; }` | Deterministic SHA-256 fingerprint of the merged schema and table policies. |
 | `public string? GameplayDigest { get; init; }` | SHA-256 of gameplay content. |
 | `public string? CosmeticDigest { get; init; }` | SHA-256 of client presentation content. |
 | `public int SchemaVersion { get; init; }` | Schema version of this row map (currently `1`). |

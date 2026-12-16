@@ -10,9 +10,13 @@ public static class SkillPatchValidator
     private static readonly string[] AssetExtensions = [".ot", ".ao", ".epk", ".pet", ".dds", ".mat"];
 
     public static IReadOnlyList<string> Validate(DatPatchDocument expanded, Dat64SchemaRegistry registry,
-        Func<string, bool>? hasAsset = null, IDat64Source? stock = null)
+        Func<string, bool>? hasAsset = null, IDat64Source? stock = null) =>
+        Validate(expanded, registry, hasAsset, stock, companions: null);
+
+    internal static IReadOnlyList<string> Validate(DatPatchDocument expanded, Dat64SchemaRegistry registry,
+        Func<string, bool>? hasAsset, IDat64Source? stock, IEnumerable<DatPatchDocument>? companions)
     {
-        var errors = new List<string>(ActionCatalog.Validate([expanded], stock, registry));
+        var errors = new List<string>(ActionCatalog.Validate(expanded, companions, stock, registry));
         if (expanded.StatFilterOverrides.Count > 0)
         {
             try
@@ -195,9 +199,9 @@ public static class SkillPatchValidator
                 catch (InvalidDataException ex) { errors.Add($"{field} {ex.Message}"); }
                 return;
             }
-            if (field == "Projectiles.InheritsFrom")
+            if (field is "Projectiles.InheritsFrom" or "MicrotransactionPortalVariations.OTFile")
             {
-                if (path.Equals(CustomProjectileSpec.StockTemplate, StringComparison.OrdinalIgnoreCase)) return;
+                if (field == "Projectiles.InheritsFrom" && path.Equals(CustomProjectileSpec.StockTemplate, StringComparison.OrdinalIgnoreCase)) return;
                 if (!Path.HasExtension(path)) path += ".ot";
                 expected = ".ot";
             }

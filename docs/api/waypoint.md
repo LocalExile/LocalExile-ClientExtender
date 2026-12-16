@@ -529,6 +529,8 @@ public static class LeceCacheBridge
 
 | Method | Summary |
 |---|---|
+| `public static bool HasStockSource(string? directory)` | Returns `true` when `directory` contains a supported stock PoE 3.29 source. |
+| `public static bool IsBridgeOwnedCache(string mergedCacheDir)` | Returns `true` when `mergedCacheDir` was created by `LeceCacheBridge`. |
 | `public static string InvokeJson(string requestJson)` | Stable string-in / string-out JSON entrypoint for isolated launcher / ALC invocation. |
 | `public static BridgeResponse Execute(BridgeRequest request)` | Executes a structured cache/validation request directly in-process. |
 | `public static BridgeResponse? EnsureMergedCacheUpToDate(string clientDirectory, string? modsDirectory = null)` | Ensures `Client/Mods/.merged-cache/` matches all enabled/present client mods when a stock archive source is available. Safe to invoke on LECE startup (returns `null` if no rebuild was needed). |

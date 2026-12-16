@@ -201,7 +201,8 @@ public sealed class ClientBridgeHost: IDisposable
 | Method | Summary |
 |---|---|
 | `public void SetExpectedContentRowMap(ContentRowMap? rowMap)` | Binds a server-loaded `ContentRowMap` and enforces its digest on future handshakes. |
-| `public void SetExpectedContentRowMapDigest(string? digest)` | Sets or clears the expected SHA-256 `content-row-map.json` digest enforced during client handshakes. |
+| `public void SetExpectedContentRowMapDigest(string? digest)` | Sets or clears the expected SHA-256 `content-row-map.json` digest enforced during client handshakes. Also clears any previously configured expected gameplay content digest so callers cannot leave a stale value. |
+| `public void SetExpectedGameplayContentDigest(string? digest)` | Sets or clears the expected gameplay content SHA-256 digest enforced during client handshakes. |
 | `public GatewayBridgeRegistration AttachToGatewayBus(string ownerId, Action<string, string?, object?>? onGatewayContext = null, string? domainKey = null, Action<string, Exception>? onDispatchError = null)` | Attaches this bridge to the process-wide cross-`AssemblyLoadContext` `GatewayBridgeBus` so multiple LocalExile server mods loaded simultaneously receive fanned-out `ClientHandshake`, `ClientUiEventNotification`, and mod-channel packets over `0x02CA` and `/nm` while emitting only a single deduplicated `ServerHandshake` on the wire. Dispose the returned handle when the mod unloads. |
 | `public IClientSession For(string connectionId)` | Gets or creates the `IClientSession` for `connectionId`. |
 | `public IClientSession GetOrCreateSession(string connectionId)` | Gets or creates the `IClientSession` for `connectionId`. |
@@ -4051,7 +4052,7 @@ public sealed class ServerContentRowMap
 | `public ContentRowMap RowMap { get; }` | Underlying parsed `ContentRowMap` manifest. |
 | `public string Digest { get; }` | Deterministic SHA-256 digest of `RowMap` matching `ContentRowMapDigest`. |
 | `public string? ClientBuild { get; }` | Client version targeted by the merger. |
-| `public string? SchemaFingerprint { get; }` | SHA-256 of the embedded schema. |
+| `public string? SchemaFingerprint { get; }` | Deterministic SHA-256 fingerprint of the merged schema and table policies. |
 | `public string? GameplayDigest { get; }` | SHA-256 of gameplay content. |
 | `public string? CosmeticDigest { get; }` | SHA-256 of client presentation content. |
 | `public IReadOnlyList<string> Mods { get; }` | Deterministically ordered mod identifiers included in this merged cache. |

@@ -29,6 +29,14 @@ struct FactoryMap {
 using BindSite = std::function<bool(const char* name, void* detour, void** original)>;
 void bind_sites(const FactoryMap* map, Word timing_site, const BindSite& bind);
 void install(nm_build_id_t build, uint64_t image, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles);
+bool in_detour() noexcept;
+void quiesce();
 void reset();
+struct TeardownGuard {
+    TeardownGuard();
+    ~TeardownGuard();
+    TeardownGuard(const TeardownGuard&) = delete;
+    TeardownGuard& operator=(const TeardownGuard&) = delete;
+};
 } // namespace actions
 } // namespace nativemods

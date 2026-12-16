@@ -155,7 +155,7 @@ public sealed class PlayerAnimationCliTests : IDisposable
         string one = Package("one", "Alpha"), two = Package("two", "Beta");
         var request = new LeceCacheBridge.BridgeRequest
         {
-            Action = "validate-package", ModsDirectory = Mods, StockClientDirectory = Stock, PackageDirectory = one,
+            Action = "validate-package", ClientDirectory = Stock, ModsDirectory = Mods, StockClientDirectory = Stock, PackageDirectory = one,
             ServerExportDirectory = Path.Combine(root, "Server"),
         };
         var validation = LeceCacheBridge.Execute(request);

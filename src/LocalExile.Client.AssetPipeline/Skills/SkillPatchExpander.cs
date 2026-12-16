@@ -203,12 +203,12 @@ public static class SkillPatchExpander
                     throw new InvalidDataException("Stock projectile variants require a stock artId and positive variant.");
                 var old = tables.GetValueOrDefault("SkillArtVariations") ?? new();
                 var edit = new DatModifyEntry { Id = p.ArtId, ProjectileVariantIndex = p.Variant, Fields = Fields(new { Variants = new { appendItems = new[] { name } } }) };
-                // Keep per-ArtId variant appends in ascending slot order so descending declarations never collide.
-                var ordered = old.Modify.Append(edit)
+                // Keep raw authored modifies in original order; sort only generated projectile variant appends after them.
+                var rawModifies = old.Modify.Where(m => m.ProjectileVariantIndex is null);
+                var generatedModifies = old.Modify.Where(m => m.ProjectileVariantIndex is not null).Append(edit)
                     .OrderBy(m => m.Id ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(m => m.ProjectileVariantIndex ?? int.MaxValue)
-                    .ToArray();
-                tables["SkillArtVariations"] = old with { Modify = ordered };
+                    .ThenBy(m => m.ProjectileVariantIndex!.Value);
+                tables["SkillArtVariations"] = old with { Modify = [.. rawModifies, .. generatedModifies] };
             }
         }
     }
@@ -230,7 +230,12 @@ public static class SkillPatchExpander
         if (value is not string id) return value;
         Require(id, table);
         if (id.StartsWith('$')) return id;
-        if (id.StartsWith("Id=", StringComparison.OrdinalIgnoreCase)) id = id[3..];
+        if (id.StartsWith("Id=", StringComparison.OrdinalIgnoreCase))
+        {
+            string explicitId = id[3..];
+            Require(explicitId, table);
+            return $"$lookup:{table}:Id={explicitId.Replace("\\", "\\\\").Replace("&", "\\&").Replace("=", "\\=")}";
+        }
         if (int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out int row)) return row;
         return $"$lookup:{table}:Id={id.Replace("\\", "\\\\").Replace("&", "\\&").Replace("=", "\\=")}";
     }

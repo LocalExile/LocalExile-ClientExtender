@@ -59,7 +59,7 @@ To guarantee your `*LocalExileEntry.cs` file compiles cleanly inside LocalExile'
 python3 scripts/generate-address-table.py --check
 python3 scripts/generate-api-docs.py --check
 
-# 2. .NET 10 solution build & all 15 xUnit test suites (52 projects, TreatWarningsAsErrors=true)
+# 2. .NET 10 solution build & all 16 xUnit test suites (53 projects, TreatWarningsAsErrors=true)
 dotnet build NativeMods.slnx -c Release
 dotnet test NativeMods.slnx -c Release --no-build
 
@@ -99,7 +99,7 @@ Build the real Win64 `LocalExile.ClientHost.dll`, `version.dll` proxy, `r1_wine_
 `scripts/build-win64.sh` automatically:
 1. Cross-compiles `src/native-shim` via MinGW-w64 (`x86_64-w64-mingw32-g++`).
 2. Publishes self-contained `win-x64` `LocalExile.Client.Host` (`hostfxr.dll`, `coreclr.dll`, `clrjit.dll`, etc.).
-3. Stages `addresses/{3.29.3d,3.29.3c}.json` and example client mods.
+3. Stages `addresses/{3.29.3d,3.29.3c,3.29.3c-328126}.json` and example client mods.
 4. Audits PE imports via `x86_64-w64-mingw32-objdump -p`, failing if any non-system MinGW runtime DLL (`libgcc`, `libstdc++`, `libwinpthread`) leaks in.
 
 Run fast Wine smoke checks before touching Proton:

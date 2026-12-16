@@ -58,23 +58,37 @@ public static class DatPatchValidator
             var parsed = new List<(string FilePath, DatPatchDocument Doc)>();
             foreach (string file in files)
             {
-                if (TryParsePatchFile(file, diagnostics, out var doc) && doc is not null)
+                if (TryParsePatchFile(file, diagnostics, out var doc, expand: !combineModFiles) && doc is not null)
                     parsed.Add((file, doc));
             }
 
             if (combineModFiles)
             {
-                parsed = parsed.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase)
-                    .Select(group => group.Count() == 1 ? group.First() :
-                        (group.First().FilePath, WaypointModInstaller.ConsolidateModDatPatches(
-                            group.Key, [], group.Select(p => p.Doc).ToArray())!)).ToList();
+                var combined = new List<(string FilePath, DatPatchDocument Doc)>();
+                foreach (var group in parsed.GroupBy(p => p.Doc.ModId, StringComparer.OrdinalIgnoreCase))
+                {
+                    string firstFile = group.First().FilePath;
+                    DatPatchDocument merged = group.Count() == 1
+                        ? group.First().Doc
+                        : WaypointModInstaller.ConsolidateModDatPatches(
+                            group.Key, [], group.Select(p => p.Doc).ToArray())!;
+                    try
+                    {
+                        combined.Add((firstFile, SkillPatchExpander.Expand(merged)));
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or JsonException)
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, "DAT002", $"Failed to expand .datpatch.json: {ex.Message}", firstFile));
+                    }
+                }
+                parsed = combined;
             }
             if (primary) parsedPrimary.AddRange(parsed);
             parsedAll.AddRange(parsed.Select(p => (p.FilePath, p.Doc, primary)));
         }
 
         // Keep the CLI's detailed DPF diagnostics for other resources.
-        var aliases = parsedAll.Where(p => p.Doc.ActionAliases.Count > 0)
+        var aliases = parsedAll.Where(p => p.Doc.ActionAliases is { Count: > 0 })
             .Select(p => new DatPatchDocument { ModId = p.Doc.ModId, ActionAliases = p.Doc.ActionAliases });
         conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(aliases));
 
@@ -201,19 +215,24 @@ public static class DatPatchValidator
                     continue;
                 }
 
-                if (tablePatch.Append.Count > 0 && Dat64SchemaRegistry.RestrictedTables.TryGetValue(rawTableName.Trim(), out string? reason))
+                string? reason = null;
+                bool restrictedAppend = tablePatch.Append.Count > 0 && Dat64SchemaRegistry.RestrictedTables.TryGetValue(rawTableName.Trim(), out reason);
+                if (restrictedAppend)
                 {
                     if (isPrimary)
                     {
                         diagnostics.Add(new(DiagnosticSeverity.Error, "DAT010",
                             $"Mod '{doc.ModId}' cannot append rows to closed table '{rawTableName}'. {reason}", filePath));
                     }
-                    continue;
+                    if (tablePatch.Modify.Count == 0)
+                    {
+                        continue;
+                    }
                 }
 
                 if (!registry.TryGetTable(rawTableName, out Dat64TableSchema? schema) || schema is null)
                 {
-                    if (isPrimary)
+                    if (isPrimary && !restrictedAppend)
                     {
                         diagnostics.Add(new(DiagnosticSeverity.Error, "DAT009",
                             $"Unknown .datc64 table '{rawTableName}' in mod '{doc.ModId}' (not present in 3.29 schema registry).",
@@ -225,7 +244,7 @@ public static class DatPatchValidator
 
                 string canonicalName = schema.Name;
 
-                if (tablePatch.Append.Count > 0)
+                if (tablePatch.Append.Count > 0 && !restrictedAppend)
                 {
                     if (!Dat64SchemaRegistry.CanAppend(schema) && isPrimary)
                     {
@@ -423,20 +442,40 @@ public static class DatPatchValidator
         foreach (var (filePath, doc) in parsedPrimary)
         {
             string root = Path.GetDirectoryName(Path.GetFullPath(filePath))!;
+            string? payloadDir = null;
             for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
             {
-                if (File.Exists(Path.Combine(dir.FullName, "mod.json")))
+                string modJson = Path.Combine(dir.FullName, "mod.json");
+                if (File.Exists(modJson))
                 {
                     root = dir.FullName;
+                    try
+                    {
+                        payloadDir = DualModManifest.LoadFromFile(modJson).NativeClient?.PayloadDir;
+                    }
+                    catch
+                    {
+                        // Manifest parse errors are reported by manifest validation.
+                    }
                     break;
                 }
                 if (!dir.Name.Equals("client", StringComparison.OrdinalIgnoreCase)) continue;
                 root = dir.FullName;
                 break;
             }
-            bool HasAsset(string path) => File.Exists(Path.Combine(root, path)) ||
-                File.Exists(Path.Combine(root, "client", path)) || File.Exists(Path.Combine(root, path.ToLowerInvariant()));
-            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock))
+            var assetRoots = new List<string> { root, Path.Combine(root, "files"), Path.Combine(root, "client") };
+            if (!string.IsNullOrWhiteSpace(payloadDir))
+            {
+                string normPayload = DualModPackageValidator.NormalizeVirtualPath(payloadDir);
+                if (DualModPackageValidator.IsSafeRelativeVirtualPath(normPayload))
+                {
+                    assetRoots.Insert(0, Path.Combine(root, normPayload.Replace('/', Path.DirectorySeparatorChar)));
+                }
+            }
+            bool HasAsset(string path) => assetRoots.Any(baseDir =>
+                File.Exists(Path.Combine(baseDir, path)) || File.Exists(Path.Combine(baseDir, path.ToLowerInvariant())));
+            var companions = parsedAll.Where(p => !ReferenceEquals(p.Doc, doc)).Select(p => p.Doc).ToList();
+            foreach (string error in SkillPatchValidator.Validate(doc, registry, HasAsset, stock, companions))
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
             ValidatePrimaryDocumentDetails(filePath, doc, registry, symbolOwners, diagnostics);
         }
@@ -447,10 +486,38 @@ public static class DatPatchValidator
             parsedPrimary.Select(p => p.Doc).ToList());
     }
 
+    internal static List<DatPatchDocument> LoadCompanionDocuments(IReadOnlyList<string> companionPatchFiles)
+    {
+        var parsed = new List<DatPatchDocument>();
+        var ignoredDiagnostics = new List<ValidationDiagnostic>();
+        foreach (string file in companionPatchFiles)
+        {
+            if (TryParsePatchFile(file, ignoredDiagnostics, out var doc, expand: false) && doc is not null)
+                parsed.Add(doc);
+        }
+        var result = new List<DatPatchDocument>();
+        foreach (var group in parsed.GroupBy(d => d.ModId, StringComparer.OrdinalIgnoreCase))
+        {
+            DatPatchDocument merged = group.Count() == 1
+                ? group.First()
+                : WaypointModInstaller.ConsolidateModDatPatches(group.Key, [], group.ToArray())!;
+            try
+            {
+                result.Add(SkillPatchExpander.Expand(merged));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException)
+            {
+                // Companion expansion errors are surfaced by ValidateFiles.
+            }
+        }
+        return result;
+    }
+
     private static bool TryParsePatchFile(
         string filePath,
         List<ValidationDiagnostic> diagnostics,
-        out DatPatchDocument? doc)
+        out DatPatchDocument? doc,
+        bool expand = true)
     {
         doc = null;
         if (!File.Exists(filePath))
@@ -464,19 +531,32 @@ public static class DatPatchValidator
             if (Path.GetFileName(filePath).Equals("mod.json", StringComparison.OrdinalIgnoreCase))
             {
                 var manifest = DualModManifest.LoadFromFile(filePath);
-                doc = WaypointModInstaller.ConsolidateModDatPatches(manifest.Id, [], [], manifest.NativeClient?.ActionAliases);
+                doc = WaypointModInstaller.ConsolidateModDatPatches(manifest.Id, manifest.Depends ?? [], [], manifest.NativeClient?.ActionAliases);
                 return true;
             }
 
-            doc = SkillPatchExpander.Expand(DatPatchDocument.LoadFromFile(filePath));
+            DatPatchDocument parsed = DatPatchDocument.LoadFromFile(filePath);
+            doc = expand ? SkillPatchExpander.Expand(parsed) : parsed;
             for (var dir = new FileInfo(filePath).Directory; dir is not null; dir = dir.Parent)
             {
                 string path = Path.Combine(dir.FullName, "mod.json");
                 if (!File.Exists(path)) continue;
-                var manifest = DualModManifest.LoadFromFile(path);
-                if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase) &&
-                    manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
-                    doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                try
+                {
+                    var manifest = DualModManifest.LoadFromFile(path);
+                    if (manifest.Id.Equals(doc.ModId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (manifest.Depends is { Count: > 0 } deps)
+                            doc = doc with { Depends = [.. deps.Concat(doc.Depends ?? []).Distinct(StringComparer.OrdinalIgnoreCase)] };
+                        if (doc.ActionAliases is not null && manifest.NativeClient?.ActionAliases is { Count: > 0 } aliases)
+                            doc = doc with { ActionAliases = [.. aliases.Concat(doc.ActionAliases).Distinct()] };
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "DAT002", $"Failed to parse companion mod.json: {ex.Message}", path));
+                    return false;
+                }
                 break;
             }
             return true;

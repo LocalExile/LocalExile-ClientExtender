@@ -39,6 +39,9 @@ public sealed record PackageValidationOptions(
 {
     /// <summary>Default Waypoint package validation limits (64 MB, 512 files, 256 KB manifest).</summary>
     public static PackageValidationOptions Default { get; } = new();
+
+    /// <summary>Optional companion mod DAT patches available in dependency order during action-alias validation.</summary>
+    internal IReadOnlyList<DatPatchDocument>? CompanionPatches { get; init; }
 }
 
 /// <summary>
@@ -72,7 +75,13 @@ public static class DualModPackageValidator
     /// <summary>
     /// Validates a <see cref="DualModManifest"/> without inspecting disk files.
     /// </summary>
-    public static ValidationReport ValidateManifest(DualModManifest manifest, SemVer? currentSdkVersion = null)
+    public static ValidationReport ValidateManifest(DualModManifest manifest, SemVer? currentSdkVersion = null) =>
+        ValidateManifest(manifest, currentSdkVersion, companionPatches: null);
+
+    internal static ValidationReport ValidateManifest(
+        DualModManifest manifest,
+        SemVer? currentSdkVersion,
+        IReadOnlyList<DatPatchDocument>? companionPatches)
     {
         var diagnostics = new List<ValidationDiagnostic>();
 
@@ -136,7 +145,7 @@ public static class DualModPackageValidator
 
         if (manifest.NativeClient is { } nc)
         {
-            ValidateNativeClientSection(manifest, nc, currentSdkVersion, diagnostics);
+            ValidateNativeClientSection(manifest, nc, currentSdkVersion, companionPatches, diagnostics);
         }
 
         return new ValidationReport(diagnostics);
@@ -201,7 +210,7 @@ public static class DualModPackageValidator
             return new ValidationReport(diagnostics);
         }
 
-        diagnostics.AddRange(ValidateManifest(manifest, currentSdkVersion).Diagnostics);
+        diagnostics.AddRange(ValidateManifest(manifest, currentSdkVersion, options.CompanionPatches).Diagnostics);
 
         // Enforce Waypoint package size/file/symlink safety limits across the entire package
         long totalBytes = 0;
@@ -493,8 +502,17 @@ public static class DualModPackageValidator
                     () =>
                     {
                         var patch = DatPatchDocument.LoadFromFile(fullPatchPath);
-                        return patch with { ActionAliases = [.. (nc.ActionAliases ?? []).Concat(patch.ActionAliases).Distinct()] };
-                    }, manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey);
+                        var mergedDepends = (manifest.Depends ?? []).Concat(patch.Depends ?? [])
+                            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                        if (patch.ActionAliases is null)
+                            return patch with { Depends = mergedDepends };
+                        return patch with
+                        {
+                            Depends = mergedDepends,
+                            ActionAliases = [.. (nc.ActionAliases ?? []).Concat(patch.ActionAliases).Distinct()],
+                        };
+                    }, manifest.Id, patchPath, diagnostics, hasAsset: actualPayloadFiles.ContainsKey,
+                    companionPatches: options.CompanionPatches);
                 if (doc is not null)
                 {
                     parsedModPatches.Add(doc);
@@ -942,7 +960,8 @@ public static class DualModPackageValidator
         string? filePath,
         List<ValidationDiagnostic> diagnostics,
         Dat64SchemaRegistry? schemaRegistryOverride = null,
-        Func<string, bool>? hasAsset = null)
+        Func<string, bool>? hasAsset = null,
+        IReadOnlyList<DatPatchDocument>? companionPatches = null)
     {
         DatPatchDocument doc;
         try
@@ -970,7 +989,7 @@ public static class DualModPackageValidator
         }
 
         Dat64SchemaRegistry schemaRegistry = schemaRegistryOverride ?? Dat64SchemaRegistry.LoadDefault329();
-        foreach (var error in SkillPatchValidator.Validate(doc, schemaRegistry, hasAsset))
+        foreach (var error in SkillPatchValidator.Validate(doc, schemaRegistry, hasAsset, stock: null, companionPatches))
             diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error, filePath));
 
         var seenEntries = new HashSet<(string Table, string Key)>(TableKeyComparer.Instance);
@@ -1504,6 +1523,7 @@ public static class DualModPackageValidator
         DualModManifest manifest,
         NativeClientManifest nc,
         SemVer? currentSdkVersion,
+        IReadOnlyList<DatPatchDocument>? companionPatches,
         List<ValidationDiagnostic> diagnostics)
     {
         if (!SemVerRange.TryParse(nc.SdkVersionRange, out var range) || range is null)
@@ -1578,7 +1598,9 @@ public static class DualModPackageValidator
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC011", $"Unsafe replaces virtual path '{path}'.", path));
         }
 
-        foreach (var error in ActionCatalog.Validate([new DatPatchDocument { ModId = manifest.Id, ActionAliases = nc.ActionAliases }]))
+        foreach (var error in ActionCatalog.Validate(
+                     new DatPatchDocument { ModId = manifest.Id, Depends = manifest.Depends, ActionAliases = nc.ActionAliases },
+                     companionPatches))
             diagnostics.Add(new(DiagnosticSeverity.Error, "DAT035", error));
 
         foreach (string patchPath in nc.DatPatches)
@@ -1668,26 +1690,27 @@ public static class DualModPackageValidator
                 continue;
             }
 
-            if (Dat64SchemaRegistry.IsOfflineOnlyTable(reg.Table))
+            string tableName = reg.Table.Trim();
+            if (Dat64SchemaRegistry.IsOfflineOnlyTable(tableName))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC028",
                     $"Content registry table '{reg.Table}' is supported only by the standalone DAT merger; Waypoint cannot install it."));
             }
-            else if (reg.Table.Equals("ActionTypes", StringComparison.OrdinalIgnoreCase) &&
+            else if (tableName.Equals("ActionTypes", StringComparison.OrdinalIgnoreCase) &&
                      !(nc.ActionAliases?.Any(a => a?.NewActionId == reg.EntryId) ?? false))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC016",
                     $"ActionTypes entry '{reg.EntryId}' requires a matching actionAliases declaration."));
             }
-            else if (ClosedRegistryTables.Contains(reg.Table))
+            else if (ClosedRegistryTables.Contains(tableName))
             {
-                string closedMessage = reg.Table.Equals("Stats", StringComparison.OrdinalIgnoreCase)
+                string closedMessage = tableName.Equals("Stats", StringComparison.OrdinalIgnoreCase)
                     ? "Content registry table 'Stats' is closed in 3.29 (row count must remain 23,362 / 0x5b42 because 0x5b43 is compiled StatId::INVALID across 35+ sites and 4 fixed-size tables OOB on statId >= 0x5b43). " +
                       "Use in-place non-ID column edits, Phase 3 dead-slot allocation (30 unused old_do_not_use_*/currently_unused_* stock rows keeping stock Id + Route A Metadata/StatDescriptions/*.txt overlays), or unbounded high-ID StatsComponent (0x1b3 varint) entity stats instead."
-                    : $"Content registry table '{reg.Table}' is closed. {Dat64SchemaRegistry.RestrictedTables[reg.Table]}";
+                    : $"Content registry table '{reg.Table}' is closed. {Dat64SchemaRegistry.RestrictedTables[tableName]}";
                 diagnostics.Add(new(DiagnosticSeverity.Error, "NC016", closedMessage));
             }
-            else if (!AppendableRegistryTables.Contains(reg.Table))
+            else if (!AppendableRegistryTables.Contains(tableName))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Warning, "NC018",
                     $"Content registry table '{reg.Table}' has not yet been verified appendable in 3.29."));

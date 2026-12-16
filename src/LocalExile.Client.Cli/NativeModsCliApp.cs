@@ -338,9 +338,48 @@ public static class NativeModsCliApp
 
         string fullModDir = Path.GetFullPath(modDir);
 
+        // Collect --against companion inputs up front so package validation sees dependency-ordered companion aliases.
+        var companionPatchFiles = new List<string>();
+        var manifestsForConflictCheck = new List<DualModManifest>();
+        var againstDiagnostics = new List<ValidationDiagnostic>();
+
+        if (Directory.Exists(fullModDir) && TryLoadManifest(fullModDir) is { } mainManifest)
+        {
+            manifestsForConflictCheck.Add(mainManifest);
+        }
+
+        foreach (string otherDir in againstDirs)
+        {
+            string fullOther = Path.GetFullPath(otherDir);
+            if (File.Exists(fullOther) && fullOther.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase))
+            {
+                companionPatchFiles.Add(fullOther);
+                continue;
+            }
+            if (!Directory.Exists(fullOther))
+            {
+                againstDiagnostics.Add(new(DiagnosticSeverity.Error, "CLI001", $"Companion --against directory not found: '{otherDir}'.", otherDir));
+                continue;
+            }
+
+            if (TryLoadManifest(fullOther) is { } otherManifest)
+            {
+                manifestsForConflictCheck.Add(otherManifest);
+            }
+            else
+            {
+                againstDiagnostics.Add(new(DiagnosticSeverity.Error, "CLI002", $"Companion --against directory '{otherDir}' is missing a valid mod.json.", otherDir));
+            }
+
+            companionPatchFiles.AddRange(ResolveValidationInputs(fullOther));
+        }
+
         // 1. Package & manifest & payload .ui validation via DualModPackageValidator.
         bool standalone = File.Exists(fullModDir) && fullModDir.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase);
-        ValidationReport pkgReport = standalone ? new([]) : DualModPackageValidator.ValidatePackageDirectory(fullModDir, currentSdk);
+        PackageValidationOptions? pkgOptions = !standalone && companionPatchFiles.Count > 0
+            ? new PackageValidationOptions { CompanionPatches = DatPatchValidator.LoadCompanionDocuments(companionPatchFiles) }
+            : null;
+        ValidationReport pkgReport = standalone ? new([]) : DualModPackageValidator.ValidatePackageDirectory(fullModDir, currentSdk, pkgOptions);
         var allDiagnostics = new List<ValidationDiagnostic>(pkgReport.Diagnostics);
         var allConflicts = new List<CrossModConflict>();
 
@@ -370,39 +409,7 @@ public static class NativeModsCliApp
         // 3. Validate .datpatch.json files (and cross-mod conflicts against --against dirs).
         List<string> primaryPatchFiles = standalone || Directory.Exists(fullModDir) ? ResolveValidationInputs(fullModDir) : [];
         int patchCount = primaryPatchFiles.Count(p => p.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase));
-        var companionPatchFiles = new List<string>();
-        var manifestsForConflictCheck = new List<DualModManifest>();
-
-        if (Directory.Exists(fullModDir) && TryLoadManifest(fullModDir) is { } mainManifest)
-        {
-            manifestsForConflictCheck.Add(mainManifest);
-        }
-
-        foreach (string otherDir in againstDirs)
-        {
-            string fullOther = Path.GetFullPath(otherDir);
-            if (File.Exists(fullOther) && fullOther.EndsWith(".datpatch.json", StringComparison.OrdinalIgnoreCase))
-            {
-                companionPatchFiles.Add(fullOther);
-                continue;
-            }
-            if (!Directory.Exists(fullOther))
-            {
-                allDiagnostics.Add(new(DiagnosticSeverity.Error, "CLI001", $"Companion --against directory not found: '{otherDir}'.", otherDir));
-                continue;
-            }
-
-            if (TryLoadManifest(fullOther) is { } otherManifest)
-            {
-                manifestsForConflictCheck.Add(otherManifest);
-            }
-            else
-            {
-                allDiagnostics.Add(new(DiagnosticSeverity.Error, "CLI002", $"Companion --against directory '{otherDir}' is missing a valid mod.json.", otherDir));
-            }
-
-            companionPatchFiles.AddRange(ResolveValidationInputs(fullOther));
-        }
+        allDiagnostics.AddRange(againstDiagnostics);
 
         if (manifestsForConflictCheck.Count > 1)
         {
@@ -1255,7 +1262,7 @@ public static class NativeModsCliApp
         {
             string modDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
             if (files.Any(path => path.StartsWith(modDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) continue;
-            if (TryLoadManifest(modDir)?.NativeClient?.ActionAliases.Count > 0) files.Add(manifestPath);
+            if (TryLoadManifest(modDir)?.NativeClient?.ActionAliases?.Count > 0) files.Add(manifestPath);
         }
         return files;
     }

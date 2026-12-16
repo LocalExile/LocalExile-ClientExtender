@@ -9,14 +9,18 @@ internal sealed class ScopedActions(INativeBridge bridge, ClientModLoader loader
     private readonly Lock _gate = new();
     private List<IDisposable>? _leases = [];
 
-    private IDisposable Own(IDisposable lease)
+    private ActionDisposable Own(IDisposable lease)
     {
         lock (_gate)
         {
             if (_leases is not null && !mod.IsUnloading && !mod.IsDisabled)
             {
                 _leases.Add(lease);
-                return lease;
+                return new ActionDisposable(() =>
+                {
+                    lock (_gate) { _leases?.Remove(lease); }
+                    lease.Dispose();
+                });
             }
         }
         lease.Dispose();

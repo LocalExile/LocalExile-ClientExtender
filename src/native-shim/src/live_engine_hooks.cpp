@@ -1638,6 +1638,7 @@ void LiveEngineHooks::install_live_hooks(
 void LiveEngineHooks::reset(HookEngine* hooks) {
     filesystem_hooks_installed_ = false;
     finish_startup_overlay_registration();
+    actions::quiesce();
     if (hooks) {
         for (nm_hook_handle_t h : installed_handles_) {
             (void)hooks->remove(h);

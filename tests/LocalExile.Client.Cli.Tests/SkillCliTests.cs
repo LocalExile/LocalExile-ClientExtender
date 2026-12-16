@@ -275,4 +275,407 @@ public sealed class SkillCliTests
         }
         finally { Directory.Delete(root, true); }
     }
+
+    [Fact]
+    public void NullActionAliasesDoesNotThrowAndCrossModAliasChainValidatesWithCompanion()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string nullMod = Directory.CreateDirectory(Path.Combine(root, "null-aliases")).FullName;
+            File.WriteAllText(Path.Combine(nullMod, "mod.json"), """
+                {"schemaVersion":1,"id":"null-aliases","name":"Null Aliases","version":"1.0.0",
+                 "nativeClient":{"actionAliases":null}}
+                """);
+            using var nullOut = new StringWriter();
+            using var nullErr = new StringWriter();
+            int exitNull = NativeModsCliApp.Run(["validate", nullMod], nullOut, nullErr);
+            Assert.NotEqual(0, exitNull);
+            Assert.Contains("DAT035", nullOut.ToString() + nullErr.ToString(), StringComparison.Ordinal);
+
+            string modsRoot = Directory.CreateDirectory(Path.Combine(root, "Client", "Mods")).FullName;
+            string modA = Directory.CreateDirectory(Path.Combine(modsRoot, "zzz-base")).FullName;
+            File.WriteAllText(Path.Combine(modA, "mod.json"), """
+                {"schemaVersion":1,"id":"zzz-base","name":"Mod A","version":"1.0.0",
+                 "nativeClient":{"actionAliases":[{"newActionId":"Pr3ChainBase","baseActionId":"BurningArrow","mode":"Both"}]}}
+                """);
+            string modB = Directory.CreateDirectory(Path.Combine(root, "aaa-leaf")).FullName;
+            File.WriteAllText(Path.Combine(modB, "mod.json"), """
+                {"schemaVersion":1,"id":"aaa-leaf","name":"Mod B","version":"1.0.0","depends":["zzz-base"],
+                 "nativeClient":{"datPatches":["Mods/aaa-leaf/b.datpatch.json"]}}
+                """);
+            Directory.CreateDirectory(Path.Combine(modB, "client", "Mods", "aaa-leaf"));
+            File.WriteAllText(Path.Combine(modB, "client", "Mods", "aaa-leaf", "b.datpatch.json"), """
+                {"modId":"aaa-leaf",
+                 "actionAliases":[{"newActionId":"Pr3ChainLeaf","baseActionId":"Pr3ChainBase","mode":"Ranged1"}],
+                 "tables":{"ActionTypes":{"append":[{"key":"pr3_chain_leaf","fields":{"Id":"Pr3ChainLeaf"}}]}}}
+                """);
+            using var chainOut = new StringWriter();
+            using var chainErr = new StringWriter();
+            Assert.True(NativeModsCliApp.Run(["validate", modB, "--against", modA], chainOut, chainErr) == 0, chainOut + chainErr.ToString());
+            Assert.True(NativeModsCliApp.Run(["validate-skills", modB, "--against", modA], chainOut, chainErr) == 0, chainOut + chainErr.ToString());
+            var bridgeValid = LeceCacheBridge.ValidatePackage(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "validate-package",
+                PackageDirectory = modB,
+                ModsDirectory = modsRoot,
+                IncludeStandaloneMods = true,
+            });
+            Assert.True(bridgeValid.Ok, bridgeValid.Error + string.Join("; ", bridgeValid.Diagnostics.Select(d => d.Message)));
+
+            // Missing declared depends fails when target ModId sorts before companion ModId (matching DatPatchMerger).
+            string noDepB = Directory.CreateDirectory(Path.Combine(root, "aaa-nodep")).FullName;
+            File.WriteAllText(Path.Combine(noDepB, "mod.json"), """
+                {"schemaVersion":1,"id":"aaa-nodep","name":"No Dep","version":"1.0.0",
+                 "nativeClient":{"actionAliases":[{"newActionId":"Pr3NoDepLeaf","baseActionId":"Pr3ChainBase","mode":"Ranged1"}]}}
+                """);
+            using var noDepErr = new StringWriter();
+            Assert.Equal(1, NativeModsCliApp.Run(["validate", noDepB, "--against", modA], TextWriter.Null, noDepErr));
+            Assert.Contains("DAT035", noDepErr.ToString(), StringComparison.Ordinal);
+
+            // Invalid companion alias must never satisfy a dependent alias.
+            string badComp = Directory.CreateDirectory(Path.Combine(root, "bad-comp")).FullName;
+            File.WriteAllText(Path.Combine(badComp, "mod.json"), """
+                {"schemaVersion":1,"id":"bad-comp","name":"Bad Comp","version":"1.0.0",
+                 "nativeClient":{"actionAliases":[{"newActionId":"Pr3BrokenBase","baseActionId":"MissingFactory","mode":"Both"}]}}
+                """);
+            string depOnBad = Directory.CreateDirectory(Path.Combine(root, "dep-bad")).FullName;
+            File.WriteAllText(Path.Combine(depOnBad, "mod.json"), """
+                {"schemaVersion":1,"id":"dep-bad","name":"Dep Bad","version":"1.0.0","depends":["bad-comp"],
+                 "nativeClient":{"actionAliases":[{"newActionId":"Pr3DepBadLeaf","baseActionId":"Pr3BrokenBase","mode":"Ranged1"}]}}
+                """);
+            using var badCompErr = new StringWriter();
+            Assert.Equal(1, NativeModsCliApp.Run(["validate", depOnBad, "--against", badComp], TextWriter.Null, badCompErr));
+            Assert.Contains("DAT035", badCompErr.ToString(), StringComparison.Ordinal);
+            badCompErr.GetStringBuilder().Clear();
+            Assert.Equal(1, NativeModsCliApp.Run(["validate-skills", depOnBad, "--against", badComp], TextWriter.Null, badCompErr));
+            Assert.Contains("DAT035", badCompErr.ToString(), StringComparison.Ordinal);
+
+            // Compatible sibling alias must not mask an incompatible mode against the same companion base.
+            string modeComp = Directory.CreateDirectory(Path.Combine(root, "mode-comp")).FullName;
+            File.WriteAllText(Path.Combine(modeComp, "mod.json"), """
+                {"schemaVersion":1,"id":"mode-comp","name":"Mode Comp","version":"1.0.0",
+                 "nativeClient":{"actionAliases":[{"newActionId":"Pr3Ranged1Base","baseActionId":"BurningArrow","mode":"Ranged1"}]}}
+                """);
+            string mixedMod = Directory.CreateDirectory(Path.Combine(root, "mixed-mode")).FullName;
+            File.WriteAllText(Path.Combine(mixedMod, "mod.json"), """
+                {"schemaVersion":1,"id":"mixed-mode","name":"Mixed","version":"1.0.0","depends":["mode-comp"],
+                 "nativeClient":{"actionAliases":[
+                   {"newActionId":"Pr3LeafOk","baseActionId":"Pr3Ranged1Base","mode":"Ranged1"},
+                   {"newActionId":"Pr3LeafBad","baseActionId":"Pr3Ranged1Base","mode":"Ranged0"}]}}
+                """);
+            using var mixedErr = new StringWriter();
+            Assert.Equal(1, NativeModsCliApp.Run(["validate", mixedMod, "--against", modeComp], TextWriter.Null, mixedErr));
+            Assert.Contains("DAT035", mixedErr.ToString(), StringComparison.Ordinal);
+            mixedErr.GetStringBuilder().Clear();
+            Assert.Equal(1, NativeModsCliApp.Run(["validate-skills", mixedMod, "--against", modeComp], TextWriter.Null, mixedErr));
+            Assert.Contains("DAT035", mixedErr.ToString(), StringComparison.Ordinal);
+
+            // Malformed alias with null baseActionId alongside a companion emits DAT035 instead of ArgumentNullException.
+            string nullBasePatch = Path.Combine(root, "null-base.datpatch.json");
+            File.WriteAllText(nullBasePatch, """
+                {"modId":"null-base","depends":["zzz-base"],
+                 "actionAliases":[{"newActionId":"BrokenAlias","baseActionId":null}]}
+                """);
+            var nullBaseResult = DatPatchValidator.ValidateFiles([nullBasePatch], [Path.Combine(modA, "mod.json")]);
+            Assert.Contains(nullBaseResult.Diagnostics, d => d.Code == "DAT035");
+
+            // Companion or primary mod.json with "depends": null must not throw NullReferenceException.
+            string nullDepsMod = Directory.CreateDirectory(Path.Combine(root, "null-deps")).FullName;
+            File.WriteAllText(Path.Combine(nullDepsMod, "mod.json"), """
+                {"schemaVersion":1,"id":"null-deps","name":"Null Deps","version":"1.0.0","depends":null,
+                 "nativeClient":{"actionAliases":[{"newActionId":"Pr3NullDepsAlias","baseActionId":"BurningArrow"}]}}
+                """);
+            Assert.Equal(0, NativeModsCliApp.Run(["validate-skills", nullDepsMod], TextWriter.Null, TextWriter.Null));
+
+            // Corrupted companion mod.json attributes DAT002 to mod.json, not the valid .datpatch.json.
+            string badManifestMod = Directory.CreateDirectory(Path.Combine(root, "bad-manifest")).FullName;
+            File.WriteAllText(Path.Combine(badManifestMod, "mod.json"), "{ invalid json");
+            Directory.CreateDirectory(Path.Combine(badManifestMod, "patches"));
+            string goodPatch = Path.Combine(badManifestMod, "patches", "good.datpatch.json");
+            File.WriteAllText(goodPatch, """{"modId":"bad-manifest","tables":{}}""");
+            var parsed = DatPatchValidator.ValidateFiles([goodPatch]);
+            Assert.Contains(parsed.Diagnostics, d => d.Code == "DAT002" && d.FilePath?.EndsWith("mod.json", StringComparison.OrdinalIgnoreCase) == true);
+
+            // Stock fingerprint includes *.datcl64 siblings and treats case-equivalent stockDir/clientDir identically on Windows.
+            string clientDir = Directory.CreateDirectory(Path.Combine(root, "Client")).FullName;
+            string dataDir = Directory.CreateDirectory(Path.Combine(clientDir, "Data")).FullName;
+            string modDir = Directory.CreateDirectory(Path.Combine(clientDir, "Mods", "fp-mod")).FullName;
+            int stride = AssetPipeline.Dat64.Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("ClientStrings").RowStride;
+            byte[] dat = new byte[4 + stride + 8 + 4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(dat, 1);
+            dat.AsSpan(4 + stride, 8).Fill(0xBB);
+            File.WriteAllBytes(Path.Combine(dataDir, "clientstrings.datc64"), dat);
+            string sibling = Path.Combine(dataDir, "clientstrings.datcl64");
+            File.WriteAllBytes(sibling, dat);
+            File.WriteAllText(Path.Combine(clientDir, "Game.exe"), "stub-exe");
+            File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+                {"schemaVersion":1,"id":"fp-mod","name":"FP","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/fp.datpatch.json"]}}
+                """);
+            Directory.CreateDirectory(Path.Combine(modDir, "patches"));
+            File.WriteAllText(Path.Combine(modDir, "patches", "fp.datpatch.json"), """
+                {"modId":"fp-mod","tables":{"ClientStrings":{"append":[{"key":"k1","fields":{"Id":"FpKey","Text":"Hi"}}]}}}
+                """);
+            var rebuilt = LocalExile.Client.Waypoint.LeceCacheBridge.RebuildCache(new()
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                StockClientDirectory = clientDir,
+            });
+            Assert.True(rebuilt.Ok);
+            if (OperatingSystem.IsWindows())
+            {
+                var caseCheck = LocalExile.Client.Waypoint.LeceCacheBridge.CheckCache(new()
+                {
+                    Action = "check-cache",
+                    ClientDirectory = clientDir,
+                    StockClientDirectory = clientDir.ToUpperInvariant(),
+                });
+                Assert.True(caseCheck.Ok && caseCheck.IsCurrent);
+            }
+            File.WriteAllBytes(sibling, [.. dat, 0x00]);
+            var siblingStale = LocalExile.Client.Waypoint.LeceCacheBridge.CheckCache(new()
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                StockClientDirectory = clientDir,
+            });
+            Assert.True(siblingStale.Ok && !siblingStale.IsCurrent);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void BridgeGuardsExportOverwriteManualCacheStockUpdatesOfflineTablesDependenciesAndValidation()
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string clientDir = Directory.CreateDirectory(Path.Combine(root, "Client")).FullName;
+            string dataDir = Directory.CreateDirectory(Path.Combine(clientDir, "Data")).FullName;
+            string modsDir = Directory.CreateDirectory(Path.Combine(clientDir, "Mods")).FullName;
+
+            byte[] MakeClientStrings(int rowCount)
+            {
+                int stride = AssetPipeline.Dat64.Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("ClientStrings").RowStride;
+                byte[] dat = new byte[4 + (stride * rowCount) + 8 + 4];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(dat, rowCount);
+                dat.AsSpan(4 + (stride * rowCount), 8).Fill(0xBB);
+                return dat;
+            }
+            string stockCsPath = Path.Combine(dataDir, "clientstrings.datc64");
+            File.WriteAllBytes(stockCsPath, MakeClientStrings(1));
+
+            // 1. Reverse-alphabetical manifest.Depends ('alpha' depends on 'zeta') must match WaypointModInstaller ordering.
+            string alphaDir = Directory.CreateDirectory(Path.Combine(modsDir, "alpha", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "alpha", "mod.json"), """
+                {"schemaVersion":1,"id":"alpha","name":"Alpha","version":"1.0.0","depends":["zeta"],
+                 "nativeClient":{"datPatches":["patches/a.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(alphaDir, "a.datpatch.json"), """
+                {"modId":"alpha","tables":{"ClientStrings":{"append":[{"key":"k_alpha","fields":{"Id":"AlphaKey","Text":"A"}}]}}}
+                """);
+            string zetaDir = Directory.CreateDirectory(Path.Combine(modsDir, "zeta", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "zeta", "mod.json"), """
+                {"schemaVersion":1,"id":"zeta","name":"Zeta","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/z.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(zetaDir, "z.datpatch.json"), """
+                {"modId":"zeta","tables":{"ClientStrings":{"append":[{"key":"k_zeta","fields":{"Id":"ZetaKey","Text":"Z"}}]}}}
+                """);
+
+            // Refuses to overwrite a non-empty export directory containing unrelated files.
+            string unrelatedExport = Directory.CreateDirectory(Path.Combine(root, "unrelated-export")).FullName;
+            string preciousFile = Path.Combine(unrelatedExport, "keep-me.txt");
+            File.WriteAllText(preciousFile, "important");
+            var badExport = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                ServerExportDirectory = unrelatedExport,
+            });
+            Assert.False(badExport.Ok);
+            Assert.True(File.Exists(preciousFile));
+            Assert.False(Directory.Exists(Path.Combine(modsDir, ".merged-cache")));
+
+            // Refuses overlapping serverExportDirectory inside Client/.
+            var overlapExport = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                ServerExportDirectory = Path.Combine(clientDir, "export-inside-client"),
+            });
+            Assert.False(overlapExport.Ok);
+
+            // Clean rebuild places 'zeta' before 'alpha' per manifest.Depends.
+            var built = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+            });
+            Assert.True(built.Ok, built.Error);
+            var rowMap = AssetPipeline.Dat64.ContentRowMap.Parse(
+                File.ReadAllText(Path.Combine(modsDir, ".merged-cache", "content-row-map.json")));
+            Assert.Equal(1, rowMap.Tables["ClientStrings"].Entries["k_zeta"].RowIndex);
+            Assert.Equal(2, rowMap.Tables["ClientStrings"].Entries["k_alpha"].RowIndex);
+
+            // 2. Updating stock ClientStrings.datc64 in place must invalidate check-cache.
+            File.WriteAllBytes(stockCsPath, MakeClientStrings(2));
+            var afterStockUpdate = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "check-cache",
+                RootDirectory = root,
+            });
+            Assert.True(afterStockUpdate.Ok);
+            Assert.False(afterStockUpdate.IsCurrent);
+
+            // Rebuild again, then corrupt cached ClientStrings.datc64 -> TableSha256 mismatch must mark stale.
+            Assert.True(LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new() { Action = "rebuild-cache", RootDirectory = root }).Ok);
+            string cachedCs = Path.Combine(modsDir, ".merged-cache", "Data", "ClientStrings.datc64");
+            byte[] corrupted = File.ReadAllBytes(cachedCs);
+            corrupted[^1] ^= 0xFF;
+            File.WriteAllBytes(cachedCs, corrupted);
+            Assert.False(LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new() { Action = "check-cache", RootDirectory = root }).IsCurrent);
+
+            // 3. Offline-only node table in installed mod must be rejected, never published with .offline-node-dat.
+            string nodeDir = Directory.CreateDirectory(Path.Combine(modsDir, "node-bad", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "node-bad", "mod.json"), """
+                {"schemaVersion":1,"id":"node-bad","name":"Node Bad","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/n.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(nodeDir, "n.datpatch.json"), """
+                {"modId":"node-bad","tables":{"MapConnections":{"append":[{"key":"c1","fields":{}}]}}}
+                """);
+            var offlineReply = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+            });
+            Assert.False(offlineReply.Ok);
+            Assert.Contains("offline-only", offlineReply.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(Path.Combine(modsDir, ".merged-cache", ".offline-node-dat")));
+            Directory.Delete(Path.Combine(modsDir, "node-bad"), true);
+
+            // 4. Failed overlay-only rebuild must preserve existing cache and fail closed with warnings.
+            string overlayOnlyDir = Directory.CreateDirectory(Path.Combine(modsDir, "sprite-only")).FullName;
+            File.WriteAllText(Path.Combine(overlayOnlyDir, "mod.json"), """
+                {"schemaVersion":1,"id":"sprite-only","name":"Sprite Only","version":"1.0.0",
+                 "nativeClient":{"spritePatches":[{"name":"Mods/S1","texture":"Art/a.dds","x1":0,"y1":0,"x2":4,"y2":4}]}}
+                """);
+            Assert.True(LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                EnabledModIds = ["alpha", "zeta"],
+            }).Ok);
+            string preservedRowMap = Path.Combine(modsDir, ".merged-cache", "content-row-map.json");
+            Assert.True(File.Exists(preservedRowMap));
+            var failedOverlay = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "rebuild-cache",
+                RootDirectory = root,
+                EnabledModIds = ["sprite-only"],
+            });
+            Assert.False(failedOverlay.Ok);
+            Assert.NotEmpty(failedOverlay.Warnings);
+            Assert.True(File.Exists(preservedRowMap));
+
+            // 5. Manually built .merged-cache (no .merge-fingerprint.json) must NOT be deleted by EnsureMergedCacheUpToDate.
+            File.Delete(Path.Combine(modsDir, ".merged-cache", LocalExile.Client.Waypoint.LeceCacheBridge.MergeFingerprintFileName));
+            File.WriteAllText(Path.Combine(modsDir, ".client-mod-state.json"), """{"alpha":false,"zeta":false,"sprite-only":false}""");
+            Assert.Null(LocalExile.Client.Waypoint.LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, modsDir));
+            Assert.True(File.Exists(preservedRowMap));
+
+            // 6. ValidatePackage must report broken enabled installed mod instead of silently returning Ok=true,
+            //    and still detect CNF012 statFilterOverrides conflicts against healthy installed mods.
+            string healthyModDir = Directory.CreateDirectory(Path.Combine(modsDir, "filter-owner", "files", "patches")).FullName;
+            File.WriteAllText(Path.Combine(modsDir, "filter-owner", "mod.json"), """
+                {"schemaVersion":1,"id":"filter-owner","name":"Filter Owner","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/f.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(healthyModDir, "f.datpatch.json"), """
+                {"modId":"filter-owner","statFilterOverrides":[{"skillId":"fireball","filters":["$spell_damage"]}]}
+                """);
+            string brokenModDir = Directory.CreateDirectory(Path.Combine(modsDir, "broken-installed")).FullName;
+            File.WriteAllText(Path.Combine(brokenModDir, "mod.json"), """
+                {"schemaVersion":1,"id":"broken-installed","name":"Broken","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/missing.datpatch.json"]}}
+                """);
+            string candidateDir = Directory.CreateDirectory(Path.Combine(root, "candidate-pkg")).FullName;
+            Directory.CreateDirectory(Path.Combine(candidateDir, "client", "patches"));
+            File.WriteAllText(Path.Combine(candidateDir, "mod.json"), """
+                {"schemaVersion":1,"id":"candidate-pkg","name":"Candidate","version":"1.0.0",
+                 "nativeClient":{"datPatches":["patches/c.datpatch.json"]}}
+                """);
+            File.WriteAllText(Path.Combine(candidateDir, "client", "patches", "c.datpatch.json"), """
+                {"modId":"candidate-pkg","statFilterOverrides":[{"skillId":"fireball","filters":["$spell_damage"]}]}
+                """);
+            var valRes = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "validate-package",
+                RootDirectory = root,
+                PackageDirectory = candidateDir,
+                EnabledModIds = ["filter-owner", "broken-installed"],
+            });
+            Assert.False(valRes.Ok);
+            Assert.Contains(valRes.Diagnostics, d => d.Code == "LECE003" && d.Message.Contains("broken-installed", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(valRes.Conflicts, c => c.Code == "CNF012" && c.Resource.Equals("fireball", StringComparison.OrdinalIgnoreCase));
+
+            // Repairing/upgrading a mod whose installed mod.json is corrupt must exclude its own folder instead of emitting LECE003.
+            string corruptSameIdDir = Directory.CreateDirectory(Path.Combine(modsDir, "candidate-pkg")).FullName;
+            File.WriteAllText(Path.Combine(corruptSameIdDir, "mod.json"), "{ corrupt");
+            var repairRes = LocalExile.Client.Waypoint.LeceCacheBridge.Execute(new()
+            {
+                Action = "validate-package",
+                RootDirectory = root,
+                PackageDirectory = candidateDir,
+                EnabledModIds = ["candidate-pkg"],
+            });
+            Assert.True(repairRes.Ok, repairRes.Error);
+            Assert.DoesNotContain(repairRes.Diagnostics, d => d.Code == "LECE003");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void ValidateSkillsCombinesMultiFileVariantsAndHonorsCustomPayloadDir()
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            // Custom payloadDir asset must be found by CLI validator without false DAT035.
+            string modRoot = Directory.CreateDirectory(Path.Combine(dir, "custom-payload")).FullName;
+            Directory.CreateDirectory(Path.Combine(modRoot, "payload", "Art", "Mods", "demo"));
+            Directory.CreateDirectory(Path.Combine(modRoot, "payload", "patches"));
+            File.WriteAllBytes(Path.Combine(modRoot, "payload", "Art", "Mods", "demo", "icon.dds"), [1]);
+            File.WriteAllText(Path.Combine(modRoot, "mod.json"), """
+                {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.0.0",
+                 "nativeClient":{"payloadDir":"payload","datPatches":["patches/a.datpatch.json","patches/b.datpatch.json"]}}
+                """);
+            // Descending arrow variants split across two files (slot 3 then slot 2) must expand after combining.
+            File.WriteAllText(Path.Combine(modRoot, "payload", "patches", "a.datpatch.json"), """
+                {"modId":"demo","skillGems":[{"id":"G1","name":"G1","activeSkill":{"id":"g1","displayedName":"G1","actionType":"Fireball","icon_DDSFile":"Art/Mods/demo/icon.dds"}}],
+                 "customProjectiles":[{"id":"Metadata/Projectiles/Mods/demo/P3","artId":"burning_arrow","variant":3,"stockVariantName":"Third"}]}
+                """);
+            File.WriteAllText(Path.Combine(modRoot, "payload", "patches", "b.datpatch.json"), """
+                {"modId":"demo","customProjectiles":[{"id":"Metadata/Projectiles/Mods/demo/P2","artId":"burning_arrow","variant":2,"stockVariantName":"Second"}]}
+                """);
+
+            using var err = new StringWriter();
+            Assert.Equal(0, NativeModsCliApp.Run(["validate-skills", modRoot], TextWriter.Null, err));
+            Assert.Equal(string.Empty, err.ToString());
+
+            var combined = DatPatchValidator.ValidateFiles(
+                [Path.Combine(modRoot, "payload", "patches", "a.datpatch.json"),
+                 Path.Combine(modRoot, "payload", "patches", "b.datpatch.json")],
+                combineModFiles: true);
+            Assert.True(combined.IsValid, string.Join("; ", combined.Diagnostics.Select(d => d.Message)));
+            var modifies = combined.ParsedDocuments[0].Tables["SkillArtVariations"].Modify;
+            Assert.Equal(2, modifies.Count);
+            Assert.Equal("Second", modifies[0].Fields["Variants"].GetProperty("appendItems")[0].GetString());
+            Assert.Equal("Third", modifies[1].Fields["Variants"].GetProperty("appendItems")[0].GetString());
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }
