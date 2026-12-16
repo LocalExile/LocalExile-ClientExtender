@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `162`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `163`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -150,6 +150,7 @@
 | [`WorldObjectDeclaration`](#worldobjectdeclaration) | `record` | `LocalExile.Client.Sdk.Extend` | Declares a new server-creatable world object type using one of the 8 carrier dat tables (for example `MiscObjects`). |
 | [`ObjectOverlayDeclaration`](#objectoverlaydeclaration) | `record` | `LocalExile.Client.Sdk.Extend` | Declares an inline `.ot` or `.it` overlay text file. |
 | [`ContentRowEntry`](#contentrowentry) | `record` | `LocalExile.Client.Sdk.Extend` | Recorded row assignment and hash metadata for a single merged `.datc64` content entry loaded from `Client/Mods/.merged-cache/content-row-map.json`. |
+| [`ContentModifiedRowEntry`](#contentmodifiedrowentry) | `record` | `LocalExile.Client.Sdk.Extend` | A stock row edited by a mod, with resolved column names. |
 | [`ContentTableMap`](#contenttablemap) | `record` | `LocalExile.Client.Sdk.Extend` | Per-table merged row counts, SHA-256 checksum, and symbolic key map recorded in `content-row-map.json`. |
 | [`ContentGeneratedOverlay`](#contentgeneratedoverlay) | `record` | `LocalExile.Client.Sdk.Extend` | Metadata for a generated Route A text overlay (such as `Metadata/StatDescriptions/<mod>_custom_stats.txt`) emitted alongside merged `.datc64` files in `.merged-cache/`. |
 | [`ContentRowMap`](#contentrowmap) | `record` | `LocalExile.Client.Sdk.Extend` | Deterministic `content-row-map.json` manifest shared between the client host (`IContentRegistry`) and `ServerBridge` so both sides resolve identical `(table, entryKey)` row indices, hashes, and handshake digests. |
@@ -4170,6 +4171,40 @@ public sealed record ContentRowEntry
 | `public ushort? Hash16 { get; init; }` | Allocated collision-free 16-bit hash (`HASH16`) for tables with a `HASH16` column. |
 | `public string? StockId { get; init; }` | Stock `Stats[row].Id` preserved for dead-stat slot allocations (null for appended rows). |
 
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool TryGetUInt16RowIndex(out ushort index)` | Returns false if the index cannot be represented by a 16-bit field. |
+| `public ushort RequireUInt16RowIndex()` | Returns the row index or throws if it exceeds the width of a 16-bit field. |
+
+---
+
+### `ContentModifiedRowEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Extend` · **Source:** `LocalExile.Client.Sdk/Extend/ExtendRegistries.cs`
+
+A stock row edited by a mod, with resolved column names.
+
+```csharp
+public sealed record ContentModifiedRowEntry
+```
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public ContentModifiedRowEntry(string modId, int rowIndex, string? key, IReadOnlyList<string> columns)` | Creates a recorded stock-row edit entry. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string ModId { get; init; }` | Identifier of the mod that edited the stock row. |
+| `public int RowIndex { get; init; }` | Zero-based row index of the edited stock row. |
+| `public string? Key { get; init; }` | Optional symbolic or primary key of the edited stock row. |
+| `public IReadOnlyList<string> Columns { get; init; }` | Resolved DAT column names modified on this stock row. |
+
 ---
 
 ### `ContentTableMap`
@@ -4186,6 +4221,8 @@ public sealed record ContentTableMap
 
 | Property | Summary |
 |---|---|
+| `public string? RelativePath { get; init; }` | Virtual path of the merged DAT table. |
+| `public IReadOnlyList<ContentModifiedRowEntry>? ModifiedRows { get; init; }` | Stock edits in deterministic application order. |
 | `public required int StockRowCount { get; init; }` | Number of rows in the stock 3.29 `.datc64` table prior to merging. |
 | `public required int MergedRowCount { get; init; }` | Total row count in the merged `.datc64` table. |
 | `public required string TableSha256 { get; init; }` | Lowercase hex SHA-256 checksum of the merged `.datc64` binary. |
@@ -4233,6 +4270,10 @@ public sealed record ContentRowMap
 
 | Property | Summary |
 |---|---|
+| `public string? ClientBuild { get; init; }` | Client version targeted by the merger, or `null` for legacy manifests. |
+| `public string? SchemaFingerprint { get; init; }` | Deterministic SHA-256 fingerprint of the merged schema and table policies. |
+| `public string? GameplayDigest { get; init; }` | SHA-256 of gameplay content. |
+| `public string? CosmeticDigest { get; init; }` | SHA-256 of client presentation content. |
 | `public int SchemaVersion { get; init; }` | Schema version of this row map (currently `1`). |
 | `public required string Digest { get; init; }` | Deterministic lowercase hex SHA-256 handshake digest covering all merged tables and overlays. |
 | `public string? AreaRowsDigest { get; init; }` | SHA-256 over the appended `WorldAreas` rows only (row index, Id, HASH16, copied stock area, sorted overrides), or `null` when no mod appends an area. Lets a server refuse its mod areas to a client whose areas differ without refusing it over unrelated mod content. |
@@ -4412,6 +4453,8 @@ public sealed record ClientHandshake(string ExtenderVersion, string SdkVersion, 
 | Property | Summary |
 |---|---|
 | `public string? AreaRowsDigest { get; init; }` | Optional SHA-256 digest of the appended WorldAreas rows. |
+| `public string? GameplayContentDigest { get; init; }` | Optional gameplay SHA-256 reported by the client. |
+| `public string? CosmeticContentDigest { get; init; }` | Optional client presentation SHA-256. |
 
 ---
 
@@ -4443,6 +4486,7 @@ public sealed record ServerHandshake(string ServerVersion, string BridgeVersion,
 | Property | Summary |
 |---|---|
 | `public string? ExpectedAreaRowsDigest { get; init; }` | Optional SHA-256 digest of the appended WorldAreas rows. |
+| `public string? ExpectedGameplayContentDigest { get; init; }` | Gameplay SHA-256 expected by the server, when configured. |
 
 ---
 

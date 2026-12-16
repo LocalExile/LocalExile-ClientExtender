@@ -180,6 +180,7 @@ public sealed class ClientBridgeHost: IDisposable
 |---|---|
 | `public ClientBridgeOptions Options { get; }` | Active bridge configuration options. |
 | `public string? ExpectedContentRowMapDigest { get; }` | Expected SHA-256 `content-row-map.json` digest enforced during client handshakes, or `null` if unset. |
+| `public string? ExpectedGameplayContentDigest { get; }` | Gameplay SHA-256 expected by the server, when configured. |
 | `public ContentRowMap? ContentRowMap { get; }` | Optional `ContentRowMap` bound to this bridge for server-side row/hash resolution. |
 | `public string? DefaultChannel { get; }` | Default channel used by channel-less `SendAsync` overloads when configured. |
 | `public IReadOnlyCollection<IClientSession> Sessions { get; }` | Snapshot of all tracked sessions. |
@@ -200,7 +201,8 @@ public sealed class ClientBridgeHost: IDisposable
 | Method | Summary |
 |---|---|
 | `public void SetExpectedContentRowMap(ContentRowMap? rowMap)` | Binds a server-loaded `ContentRowMap` and enforces its digest on future handshakes. |
-| `public void SetExpectedContentRowMapDigest(string? digest)` | Sets or clears the expected SHA-256 `content-row-map.json` digest enforced during client handshakes. |
+| `public void SetExpectedContentRowMapDigest(string? digest)` | Sets or clears the expected SHA-256 `content-row-map.json` digest enforced during client handshakes. Also clears any previously configured expected gameplay content digest so callers cannot leave a stale value. |
+| `public void SetExpectedGameplayContentDigest(string? digest)` | Sets or clears the expected gameplay content SHA-256 digest enforced during client handshakes. |
 | `public GatewayBridgeRegistration AttachToGatewayBus(string ownerId, Action<string, string?, object?>? onGatewayContext = null, string? domainKey = null, Action<string, Exception>? onDispatchError = null)` | Attaches this bridge to the process-wide cross-`AssemblyLoadContext` `GatewayBridgeBus` so multiple LocalExile server mods loaded simultaneously receive fanned-out `ClientHandshake`, `ClientUiEventNotification`, and mod-channel packets over `0x02CA` and `/nm` while emitting only a single deduplicated `ServerHandshake` on the wire. Dispose the returned handle when the mod unloads. |
 | `public IClientSession For(string connectionId)` | Gets or creates the `IClientSession` for `connectionId`. |
 | `public IClientSession GetOrCreateSession(string connectionId)` | Gets or creates the `IClientSession` for `connectionId`. |
@@ -1793,6 +1795,7 @@ public sealed record ClientBridgeOptions
 | `public IReadOnlyList<string> RequiredMods { get; init; }` | Optional list of client mod ids requested by the server. |
 | `public string? ExpectedContentRowMapDigest { get; init; }` | Optional SHA-256 digest of the server's expected `content-row-map.json`. When configured (directly or via `ContentRowMap`), `ClientBridgeHost` verifies every incoming `ContentRowMapDigest` and raises `ContentRowMapDigestMismatch` rather than silently desyncing row IDs. |
 | `public string? ExpectedAreaRowsDigest { get; init; }` | Optional area digest advertised to the client. Defaults to the bound content row map's area digest. |
+| `public string? ExpectedGameplayContentDigest { get; init; }` | Gameplay SHA-256 expected by the server, when configured. |
 | `public ContentRowMap? ContentRowMap { get; init; }` | Optional server-loaded `ContentRowMap` whose `Digest` is used when `ExpectedContentRowMapDigest` is not explicitly set. |
 | `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `HostRuleset` when an encoded `NMOD` envelope exceeds `MaxRulesetPayloadBytes` (65,535 B). |
 | `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `ChatFallback`. |
@@ -1950,6 +1953,10 @@ public interface IClientSession: IClientPhase1Session, IClientPhase2Session, ICl
 | `string? ExtenderVersion { get; }` | Extender version reported by this client, or `null` if stock. |
 | `string? ClientSdkVersion { get; }` | Client SDK version reported by this client, or `null` if stock. |
 | `string? ClientContentRowMapDigest { get; }` | SHA-256 `content-row-map.json` digest reported by this client during handshake, or `null` if none. |
+| `string? GameplayContentDigest { get; }` | Optional gameplay SHA-256 reported by the client. |
+| `string? CosmeticContentDigest { get; }` | Optional client presentation SHA-256. |
+| `string? ExpectedGameplayContentDigest { get; }` | Gameplay SHA-256 expected by the server, when configured. |
+| `bool? IsGameplayContentDigestMatched { get; }` | Whether the negotiated gameplay digests agree, or null before negotiation. |
 | `string? ExpectedContentRowMapDigest { get; }` | SHA-256 `content-row-map.json` digest expected by the server bridge, or `null` if not enforced. |
 | `bool? IsContentRowMapDigestMatched { get; }` | `true` if `ClientContentRowMapDigest` matches `ExpectedContentRowMapDigest`, `false` if mismatched, or `null` when the server has no expected digest configured or no handshake was received. |
 | `IReadOnlyCollection<InstalledClientModInfo> InstalledMods { get; }` | Client mods reported as installed and enabled during handshake. |
@@ -4044,6 +4051,10 @@ public sealed class ServerContentRowMap
 |---|---|
 | `public ContentRowMap RowMap { get; }` | Underlying parsed `ContentRowMap` manifest. |
 | `public string Digest { get; }` | Deterministic SHA-256 digest of `RowMap` matching `ContentRowMapDigest`. |
+| `public string? ClientBuild { get; }` | Client version targeted by the merger. |
+| `public string? SchemaFingerprint { get; }` | Deterministic SHA-256 fingerprint of the merged schema and table policies. |
+| `public string? GameplayDigest { get; }` | SHA-256 of gameplay content. |
+| `public string? CosmeticDigest { get; }` | SHA-256 of client presentation content. |
 | `public IReadOnlyList<string> Mods { get; }` | Deterministically ordered mod identifiers included in this merged cache. |
 
 **Methods:**
@@ -4058,6 +4069,8 @@ public sealed class ServerContentRowMap
 | `public bool TryResolveRow(string tableName, string entryKey, [NotNullWhen(true)] out ContentRowEntry? entry)` | Resolves a merged entry by table name and symbolic entry key. |
 | `public ContentRowEntry RequireRow(string tableName, string entryKey)` | Resolves a merged entry or throws `KeyNotFoundException` if absent. |
 | `public int RequireRowIndex(string tableName, string entryKey)` | Resolves the merged row index for `(tableName, entryKey)`. |
+| `public bool TryGetUInt16RowIndex(string tableName, string entryKey, out ushort index)` | Returns false if the index cannot be represented by a 16-bit field. |
+| `public ushort RequireUInt16RowIndex(string tableName, string entryKey)` | Returns the row index or throws if it exceeds the width of a 16-bit field. |
 | `public uint RequireHash32(string tableName, string entryKey)` | Resolves the computed `HASH32` for `(tableName, entryKey)`. |
 | `public ushort RequireHash16(string tableName, string entryKey)` | Resolves the allocated `HASH16` for `(tableName, entryKey)`. |
 | `public string RequireStockId(string tableName, string entryKey)` | Resolves the preserved stock `Stats[row].Id` for a dead-stat allocation. |
@@ -4114,6 +4127,8 @@ public sealed record LiteClientHandshake(string ExtenderVersion, string SdkVersi
 | Property | Summary |
 |---|---|
 | `public string? AreaRowsDigest { get; init; }` | Optional SHA-256 digest of the client's appended WorldAreas rows. |
+| `public string? GameplayContentDigest { get; init; }` | Optional gameplay SHA-256 reported by the client. |
+| `public string? CosmeticContentDigest { get; init; }` | Optional client presentation SHA-256. |
 
 **Methods:**
 
@@ -4168,6 +4183,7 @@ public sealed record LiteBridgeOptions
 | `public IReadOnlyList<string> ServerCapabilities { get; init; }` | Optional server capabilities advertised in `ServerHandshake.serverCapabilities`. |
 | `public string? ExpectedContentRowMapDigest { get; init; }` | Optional expected SHA-256 `content-row-map.json` digest. |
 | `public string? ExpectedAreaRowsDigest { get; init; }` | Optional SHA-256 digest of the server's appended WorldAreas rows. |
+| `public string? ExpectedGameplayContentDigest { get; init; }` | Gameplay SHA-256 expected by the server, when configured. |
 | `public string GatewayBusDomainKey { get; init; }` | Shared `CurrentDomain` slot key for cross-ALC GatewayBus coexistence. |
 | `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum payload bytes per outbound `NMCK` chunk over `HostRuleset` (`0x02C9`). |
 | `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes per outbound `NMCK` chunk over `ChatFallback`. |

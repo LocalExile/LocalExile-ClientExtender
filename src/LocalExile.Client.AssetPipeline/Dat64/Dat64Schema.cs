@@ -129,10 +129,9 @@ public sealed class Dat64TableSchema
                 hash32 = col;
             }
 
-            // PassiveSkillOverrides stores a 16-bit wire identity in a four-byte DAT field.
+            // Several 3.29 tables store a 16-bit wire identity in a four-byte i32/u32 DAT field (e.g. PassiveSkillOverrides, Music, GameObjectTasks, IncursionRooms).
             if (hash16 is null && !col.IsArray &&
-                (col.Type == Dat64ColumnType.U16 ||
-                 (col.Type == Dat64ColumnType.I32 && Name.Equals("PassiveSkillOverrides", StringComparison.OrdinalIgnoreCase))) &&
+                col.Type is Dat64ColumnType.U16 or Dat64ColumnType.I32 or Dat64ColumnType.U32 &&
                 col.Name.Equals("HASH16", StringComparison.OrdinalIgnoreCase))
             {
                 hash16 = col;
@@ -233,14 +232,7 @@ public sealed class Dat64SchemaRegistry
 
     public static int GetMaxTotalRows(string tableName) => Dat64TablePolicy.ForTable(tableName).MaxTotalRows;
 
-    private static readonly Lazy<string> Fingerprint = new(() =>
-    {
-        using Stream stream = typeof(Dat64SchemaRegistry).Assembly.GetManifestResourceStream(EmbeddedSchemaResourceName)
-            ?? throw new InvalidOperationException($"Missing embedded schema {EmbeddedSchemaResourceName}.");
-        return Convert.ToHexStringLower(SHA256.HashData(stream));
-    });
-
-    public static string SchemaFingerprint => Fingerprint.Value;
+    public static string SchemaFingerprint => LoadDefault329().ComputeFingerprint();
 
     public const int StockStatsRowCount329 = 23_362;
     public const int ForbiddenDummyStatRow = 464;
@@ -445,10 +437,22 @@ public sealed class Dat64SchemaRegistry
         foreach (string name in _tables.Keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase))
         {
             Dat64TableSchema t = _tables[name];
-            Feed($"T:{t.Name}:{t.ValidFor}:{t.RowStride}:{t.Policy.RowIndexWidth}:{t.Policy.Hash32}:{t.Policy.Hash16}:{t.Policy.Hash32SourceColumn}:{t.Policy.Hash16SourceColumn}");
+            Feed($"T:{t.Name}:{t.ValidFor}:{t.RowStride}:{t.Policy.RowIndexWidth}:{t.Policy.Hash32}:{t.Policy.IsUniqueHash32}:{t.Policy.Hash16}:{t.Policy.Hash32SourceColumn}:{t.Policy.Hash16SourceColumn}");
+            foreach (var (col, src, pol) in t.Policy.AdditionalHashes)
+            {
+                Feed($"H:{col}:{src}:{pol}");
+            }
+            if (t.Policy.CompositeUniqueColumns.Count > 0)
+            {
+                Feed($"U:{string.Join(',', t.Policy.CompositeUniqueColumns)}");
+            }
+            foreach (var (col, maxLen) in t.Policy.ArrayMaxLengths.OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                Feed($"M:{col}:{maxLen}");
+            }
             foreach (Dat64ColumnSchema c in t.Columns)
             {
-                Feed($"C:{c.Index}:{c.Name}:{c.Type}:{c.IsArray}:{c.IsInterval}:{c.Offset}:{c.Size}:{c.ReferenceTable}");
+                Feed($"C:{c.Index}:{c.Name}:{c.Type}:{c.IsArray}:{c.IsInterval}:{c.IsUnique}:{c.IsLocalized}:{c.Offset}:{c.Size}:{c.ReferenceTable}");
             }
         }
 

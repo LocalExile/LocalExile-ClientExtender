@@ -474,12 +474,7 @@ public static class DualModPackageValidator
 | Member | Summary |
 |---|---|
 | `public static readonly IReadOnlySet<string> AppendableRegistryTables` | Tables admitted for append by Waypoint, excluding offline-only node tables. |
-
-**Properties:**
-
-| Property | Summary |
-|---|---|
-| `public static readonly IReadOnlySet<string> ClosedRegistryTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Tables bound to compiled enums or fixed-size structures in 3.29 that cannot safely accept appended rows (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows where 0x5b43 is compiled `StatId::INVALID` across 35+ sites and 4 fixed-size tables OOB on `statId >= 0x5b43`). |
+| `public static readonly IReadOnlySet<string> ClosedRegistryTables = Dat64SchemaRegistry.ClosedRegistryTables` | Tables bound to compiled enums or fixed-size structures in 3.29 that cannot safely accept appended rows (`ItemClasses` compiled 103-entry enum; `Stats` fixed 23,362 / 0x5b42 rows where 0x5b43 is compiled `StatId::INVALID` across 35+ sites and 4 fixed-size tables OOB on `statId >= 0x5b43`). |
 
 **Methods:**
 

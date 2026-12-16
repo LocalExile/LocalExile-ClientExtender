@@ -792,8 +792,8 @@ public interface IClientSession :
     string? ExpectedGameplayContentDigest => null;
 
     /// <summary>Whether the negotiated gameplay digests agree, or null before negotiation.</summary>
-    bool? IsGameplayContentDigestMatched => ExpectedGameplayContentDigest is { } expected && Handshake is not null
-        ? string.Equals(GameplayContentDigest?.Trim(), expected, StringComparison.OrdinalIgnoreCase) : null;
+    bool? IsGameplayContentDigestMatched => !string.IsNullOrWhiteSpace(ExpectedGameplayContentDigest) && Handshake is not null
+        ? string.Equals(GameplayContentDigest?.Trim(), ExpectedGameplayContentDigest.Trim(), StringComparison.OrdinalIgnoreCase) : null;
 
     /// <summary>SHA-256 <c>content-row-map.json</c> digest expected by the server bridge, or <c>null</c> if not enforced.</summary>
     string? ExpectedContentRowMapDigest { get; }

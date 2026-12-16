@@ -20,7 +20,7 @@ public sealed class ServerContentRowMap
     /// <summary>Client version targeted by the merger.</summary>
     public string? ClientBuild => RowMap.ClientBuild;
 
-    /// <summary>SHA-256 of the embedded schema.</summary>
+    /// <summary>Deterministic SHA-256 fingerprint of the merged schema and table policies.</summary>
     public string? SchemaFingerprint => RowMap.SchemaFingerprint;
 
     /// <summary>SHA-256 of gameplay content.</summary>
