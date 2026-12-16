@@ -1189,7 +1189,7 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_simAtlasWidgets.Count >= MaxSimulatedAtlasWidgets)
+            if (_nextSimAtlasWidgetId == 0 || _simAtlasWidgets.Count >= MaxSimulatedAtlasWidgets)
             {
                 return 0;
             }

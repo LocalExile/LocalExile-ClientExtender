@@ -3934,17 +3934,14 @@ std::atomic<bool> entry_parked{false}, release_entry{false};
 std::atomic<uint32_t> entry_active{0}, original_calls{0};
 
 int park_phase = 0;
-void park_entry(int phase) {
+NM_NOINLINE void park_entry(int phase) {
     if (park_phase != phase) return;
     entry_parked.store(true);
     while (!release_entry.load()) {}
 }
 
 int NM_CALL parked_entry_detour(int x) {
-    if (park_phase == 0) {
-        entry_parked.store(true);
-        while (!release_entry.load()) {}
-    }
+    park_entry(0);
     ++entry_active;
     park_entry(1);
     const auto orig = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_unanchored_slot).load());
@@ -7994,6 +7991,18 @@ float invoke_action_timing_site(nativemods::actions::Word act) {
     return out;
 }
 
+// An unoptimized lambda conversion adds a thunk whose return address is not the timing site.
+static nativemods::actions::Word captured_caller = 0;
+NM_NOINLINE float probe_caller(nativemods::actions::Word) {
+    using nativemods::actions::Word;
+#if defined(_MSC_VER)
+    captured_caller = reinterpret_cast<Word>(_ReturnAddress());
+#else
+    captured_caller = reinterpret_cast<Word>(__builtin_return_address(0));
+#endif
+    return 1.0f;
+}
+
 int test_action_detours() {
     using namespace nativemods::actions;
     reset();
@@ -8228,15 +8237,6 @@ int test_action_detours() {
     CHECK(d.overridden_projectile_selects == 4 && d.suppressed_primary_emissions == 1);
 
     // Verify playback() scaling when NM_ACTION_CALLER matches timing_calls + 18 / + 6.
-    static Word captured_caller = 0;
-    auto probe_caller = +[](Word) -> float {
-#if defined(_MSC_VER)
-        captured_caller = reinterpret_cast<Word>(_ReturnAddress());
-#else
-        captured_caller = reinterpret_cast<Word>(__builtin_return_address(0));
-#endif
-        return 1.0f;
-    };
     auto invoke_timing = [](float (*fn)(Word), Word act) -> float {
         g_action_timing_target = fn;
         return invoke_action_timing_site(act);
@@ -10781,6 +10781,37 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(atlas_widget_registry_count() == 1u);
     CHECK(atlas_widget_registry_generation() == gen0 + 1u);
 
+    const auto half = atlas_progress(100, 200);
+    CHECK(half.count == 100 && half.fill == 0.5f);
+    CHECK(atlas_progress(0, 0).fill == 0.0f && atlas_progress(0, 200).fill == 0.0f);
+    CHECK(atlas_progress(201, 200).fill == 1.0f);
+
+#if defined(_WIN32)
+    auto* pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(pages);
+    auto* tracker = pages + 4096 - 0x328;
+    *reinterpret_cast<void**>(pages + 0x2d8) = pages + 4096;
+    DWORD previous = 0;
+    CHECK(VirtualProtect(pages + 4096, 4096, PAGE_READONLY, &previous));
+    CHECK(!atlas_beacon_writable(pages));
+    CHECK(VirtualProtect(pages + 4096, 4096, PAGE_READWRITE | PAGE_GUARD, &previous));
+    CHECK(!atlas_supply_game_state(tracker, pages));
+    CHECK(!*reinterpret_cast<void**>(tracker + 0x308));
+    CHECK(VirtualProtect(pages + 4096, 4096, PAGE_READWRITE, &previous));
+    CHECK(atlas_beacon_writable(pages) && atlas_supply_game_state(tracker, pages));
+    CHECK(*reinterpret_cast<void**>(tracker + 0x308) == pages && tracker[0x328] == 1);
+    CHECK(VirtualFree(pages, 0, MEM_RELEASE));
+#endif
+
+    auto failed = beacon;
+    failed.progress = 8;
+    std::snprintf(failed.title, sizeof(failed.title), "Changed");
+    std::memset(failed.tooltip, 'x', sizeof(failed.tooltip) - 1);
+    t_fail_alloc_in = 0; // Short title fits inline, long tooltip needs storage.
+    const auto status = nm_atlas_widget_update(beacon_id, &failed);
+    t_fail_alloc_in = -1;
+    CHECK(status == NM_ERR_ALLOC_FAILED && atlas_widget_registry_generation() == gen0 + 1u);
+
     // Register a counter plaque widget via C ABI.
     nm_atlas_widget_desc_t counter{};
     counter.struct_size = sizeof(counter);
@@ -10794,6 +10825,10 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(nm_atlas_widget_register(&counter, &counter_id) == NM_OK);
     CHECK(counter_id != 0u && counter_id != beacon_id);
     CHECK(atlas_widget_registry_count() == 2u);
+
+    const auto unchanged = atlas_widget_registry_snapshot().front();
+    CHECK(unchanged.widget_id == beacon_id && unchanged.progress == beacon.progress);
+    CHECK(unchanged.title == beacon.title && unchanged.tooltip == beacon.tooltip);
 
     // Update beacon progress & active state.
     beacon.progress = 10;
@@ -11132,11 +11167,20 @@ int test_atlas_central_widgets_registry_and_abi() {
     }
 
     CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    const auto stale_id = beacon_id;
     CHECK(nm_shutdown() == NM_OK);
     CHECK(atlas_widget_registry_count() == 0u);
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) == NM_OK);
     CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
     CHECK(!atlas_widget_dispatch_click(beacon_id));
+    CHECK(nm_atlas_widget_unregister(stale_id) == NM_ERR_NOT_FOUND);
+    ClickState replacement{};
+    CHECK(nm_atlas_widget_set_click_callback(+on_click, &replacement) == NM_OK);
+    CHECK(nm_atlas_widget_set_click_callback(nullptr, &click_state) == NM_OK);
+    CHECK(atlas_widget_dispatch_click(beacon_id) && replacement.count == 1 && click_state.count == 1);
+    CHECK(nm_atlas_widget_set_click_callback(nullptr, &replacement) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(beacon_id));
+
 #if defined(NATIVEMODS_SHIM_STATIC)
     // Force a complete host replacement between admission and publication.
     hook_test::before_widget_mutation = [] {

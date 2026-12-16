@@ -161,6 +161,12 @@ public sealed unsafe partial class NativeShimBridge
             }
 
             s_atlasWidgetClickHandlers[token] = onClick;
+            if (s_atlasWidgetSetClickCallback(&OnNativeAtlasWidgetClicked, (void*)token) != NmStatus.Ok)
+            {
+                s_atlasWidgetClickHandlers.TryRemove(token, out _);
+                return EmptySubscription.Instance;
+            }
+
             nint previousToken = _atlasWidgetClickToken;
             if (previousToken != 0)
             {
@@ -168,7 +174,6 @@ public sealed unsafe partial class NativeShimBridge
             }
 
             _atlasWidgetClickToken = token;
-            s_atlasWidgetSetClickCallback(&OnNativeAtlasWidgetClicked, (void*)token);
         }
 
         return new AtlasWidgetClickSubscription(this, token);
@@ -188,7 +193,7 @@ public sealed unsafe partial class NativeShimBridge
             _atlasWidgetClickToken = 0;
             if (s_atlasWidgetSetClickCallback is not null)
             {
-                s_atlasWidgetSetClickCallback(null, null);
+                s_atlasWidgetSetClickCallback(null, (void*)token);
             }
         }
     }
@@ -199,12 +204,7 @@ public sealed unsafe partial class NativeShimBridge
         {
             if (_atlasWidgetClickToken != 0)
             {
-                s_atlasWidgetClickHandlers.TryRemove(_atlasWidgetClickToken, out _);
-                _atlasWidgetClickToken = 0;
-                if (s_atlasWidgetSetClickCallback is not null)
-                {
-                    s_atlasWidgetSetClickCallback(null, null);
-                }
+                ReleaseAtlasWidgetClickToken(_atlasWidgetClickToken);
             }
         }
     }

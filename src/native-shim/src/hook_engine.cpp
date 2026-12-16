@@ -1518,7 +1518,8 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
                      rip < reinterpret_cast<uintptr_t>(chain->head_stub_page) + chain->head_stub_size)) {
                     return finish(false);
                 }
-                if (installing && chain->has_body_edits) {
+                // A non-inlined guard can be suspended before incrementing the active count.
+                if (!installing || chain->has_body_edits) {
                     MEMORY_BASIC_INFORMATION stack{};
                     if (!VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &stack, sizeof(stack)) ||
                         stack.State != MEM_COMMIT || (stack.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return finish(false);
@@ -1531,7 +1532,8 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
                             return finish(false);
                         }
                         for (size_t j = 0; j < size / sizeof(uintptr_t); ++j) {
-                            if (inside(words[j])) return finish(false);
+                            const auto ret = words[j];
+                            if (installing ? inside(ret) : (ret > detour_begin && ret < detour_end)) return finish(false);
                         }
                         sp += size;
                     }

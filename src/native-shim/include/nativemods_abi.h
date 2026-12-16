@@ -3271,6 +3271,7 @@ NM_API nm_status_t NM_CALL nm_atlas_widget_update(
     const nm_atlas_widget_desc_t* desc);
 NM_API nm_status_t NM_CALL nm_atlas_widget_unregister(uint32_t widget_id);
 NM_API nm_status_t NM_CALL nm_atlas_widget_clear_all(void);
+/* A null callback clears only matching user_data, or clears unconditionally if both are null. */
 NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
     nm_atlas_widget_click_fn callback,
     void*                    user_data);

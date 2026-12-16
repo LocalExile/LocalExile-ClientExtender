@@ -314,6 +314,9 @@ static_assert(offsetof(nm_atlas_widget_desc_t, tooltip) == 0x060, "tooltip offse
 static_assert(offsetof(nm_atlas_widget_desc_t, active_tooltip) == 0x160, "active_tooltip offset mismatch");
 static_assert(offsetof(nm_atlas_widget_desc_t, text) == 0x260, "text offset mismatch");
 
+// Synthetic PrimordialBossOptions boss_id base (stock IDs are 1=Maven, 2=Eater, 3=Exarch).
+constexpr int32_t  kSyntheticBossIdBase            = 100000;
+
 constexpr size_t kMaxRegisteredAtlasWidgets = 32;
 
 std::mutex                     g_registry_mutex;
@@ -431,9 +434,6 @@ constexpr float    kMavenAnchorY                   = -230.0f;
 constexpr float    kCounterSlotScaleX              = 1.65f;
 constexpr float    kCounterSlotScaleY              = 1.3f;
 
-// Synthetic PrimordialBossOptions boss_id base (stock IDs are 1=Maven, 2=Eater, 3=Exarch).
-constexpr int32_t  kSyntheticBossIdBase            = 100000;
-
 using AtlasScreenCtorFn         = void* (*)(void* self);
 using AtlasScreenUpdateFn       = void (*)(void* self, void* arg2, float dt, void* arg4);
 using TrackerCtorFn             = void* (*)(void* self, const void* row_handle);
@@ -549,14 +549,6 @@ std::wstring u16_to_wstring(const std::u16string& s) {
 
 std::wstring utf8_to_wstring_bounded(const std::string& utf8, size_t max_units = 512) {
     return u16_to_wstring(utf8_to_u16_bounded(utf8, max_units));
-}
-
-float compute_progress_ratio(int32_t current, int32_t max_count) noexcept {
-    if (max_count <= 0) {
-        return 0.0f;
-    }
-    const float ratio = static_cast<float>(current) / static_cast<float>(max_count);
-    return std::clamp(ratio, 0.0f, 1.0f);
 }
 
 void* alloc_ui_object(uint32_t size) noexcept {
@@ -693,10 +685,11 @@ std::wstring build_beacon_tooltip_title(const AtlasWidgetRecord& rec) {
 }
 
 bool apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) {
-    if (!tracker || !is_readable(tracker, kTrackerAppearProgressOffset + sizeof(float))) {
+    if (!atlas_beacon_writable(tracker)) {
         return false;
     }
     auto* b = reinterpret_cast<uint8_t*>(tracker);
+    void* notches = *reinterpret_cast<void* const*>(b + kTrackerNotchesOffset);
     b[kTrackerUnlockedOffset] = 1u;
     b[kTrackerSelectedOffset] = rec.is_active ? 1u : 0u;
     *reinterpret_cast<uint16_t*>(b + kTrackerDisabledWordOffset) = 0u;
@@ -728,17 +721,16 @@ bool apply_beacon_visuals_unlocked(void* tracker, const AtlasWidgetRecord& rec) 
     const bool body_ok = set_line(0x2c8u, build_beacon_tooltip_body(rec));
     set_line(0x2d0u, L""); // Hide the template boss's disabled reason.
 
-    void* notches = *reinterpret_cast<void* const*>(b + kTrackerNotchesOffset);
-    if (notches && is_readable(notches, kNotchesCountOffset + sizeof(int32_t))) {
+    if (notches) {
         const bool show_notches = rec.max_progress > 0;
         if (g_rt.fn_set_visible) {
             g_rt.fn_set_visible(notches, show_notches ? 1u : 0u);
         }
         if (show_notches) {
             auto* n = reinterpret_cast<uint8_t*>(notches);
-            const int32_t clamped_max = std::clamp(rec.max_progress, 1, 100);
-            *reinterpret_cast<int32_t*>(n + kNotchesCountOffset)     = clamped_max;
-            *reinterpret_cast<float*>(n + kNotchesFillRatioOffset)   = compute_progress_ratio(rec.progress, clamped_max);
+            const auto bar = atlas_progress(rec.progress, rec.max_progress);
+            *reinterpret_cast<int32_t*>(n + kNotchesCountOffset)   = bar.count;
+            *reinterpret_cast<float*>(n + kNotchesFillRatioOffset) = bar.fill;
         }
     }
     return title_ok && body_ok;
@@ -799,11 +791,13 @@ bool spawn_beacon_instance_unlocked(
             const DatRowHandle handle{row_storage->bytes.data(), nullptr};
             return mem ? g_rt.fn_tracker_ctor(mem, &handle) : nullptr;
         }, [&](void* child) {
+            if (!atlas_beacon_writable(child)) return false;
             *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(child) + kUiElementSizeFieldOffset) =
                 kPrimordialTrackerAllocSize;
             return add_child_to_parent(atlas_screen, child);
         })) return false;
     void* beacon = out_inst.elem;
+    if (!atlas_beacon_writable(beacon)) return false;
 
     const float pos_x = kMavenAnchorX + rec.offset_x;
     const float pos_y = kMavenAnchorY + rec.offset_y;
@@ -846,7 +840,9 @@ void set_counter_font(void* element, const uint8_t* stock) noexcept {
     alignas(16) AtlasCounterFont copy{};
     const auto* current = reinterpret_cast<const AtlasCounterFont*>(
         static_cast<const uint8_t*>(element) + kUiElementFontHandleOffset);
-    if (!copy_atlas_counter_font(copy, *reinterpret_cast<const AtlasCounterFont*>(stock + kUiElementFontHandleOffset),
+    const auto& source = *reinterpret_cast<const AtlasCounterFont*>(stock + kUiElementFontHandleOffset);
+    if (source.asset && !ptr_writable(source.asset + 0x3c, sizeof(LONG))) return;
+    if (!copy_atlas_counter_font(copy, source,
         [](void* dst, const char16_t* src, size_t len) {
             g_rt.fn_wstring_assign(dst, reinterpret_cast<const wchar_t*>(src), len);
         },
@@ -873,12 +869,14 @@ bool spawn_counter_instance_unlocked(
         return mem ? g_rt.fn_text_ctor(mem) : nullptr;
     };
     auto attach = [&](void* child) {
+        if (!ptr_writable(child, kUiTextElementAllocSize)) return false;
         *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(child) + kUiElementSizeFieldOffset) =
             kUiTextElementAllocSize;
         return add_child_to_parent(atlas_screen, child);
     };
     if (!atlas_ensure_child(out_inst.elem, out_inst.attached, create, attach)) return false;
     void* counter = out_inst.elem;
+    if (!ptr_writable(counter, kUiTextElementAllocSize)) return false;
 
     // Enable background frame mode (matches AtlasScreen::ctor 0x140784EA9).
     {
@@ -935,6 +933,7 @@ bool spawn_counter_instance_unlocked(
 
     if (!atlas_ensure_child(out_inst.counter_tooltip, out_inst.tip_attached, create, attach)) return false;
     void* tip_txt = out_inst.counter_tooltip;
+    if (!ptr_writable(tip_txt, kUiTextElementAllocSize)) return false;
     auto* tip_frame = reinterpret_cast<uint8_t*>(tip_txt) + kUiElementFrameSubobjOffset;
     const auto tip_frame_vtbl = *reinterpret_cast<const uintptr_t*>(tip_frame);
     if (tip_frame_vtbl && is_readable_addr(tip_frame_vtbl + 0x10u, sizeof(uintptr_t))) {
@@ -1095,11 +1094,7 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
         if (!inst.widget_id) continue;
         if (inst.kind == NM_ATLAS_WIDGET_BEACON && inst.elem && stock_gs) {
             auto* b = reinterpret_cast<uint8_t*>(inst.elem);
-            if (is_readable(b + kTrackerGameStateOffset, sizeof(void*)) &&
-                *reinterpret_cast<void* const*>(b + kTrackerGameStateOffset) == nullptr) {
-                *reinterpret_cast<void**>(b + kTrackerGameStateOffset) = stock_gs;
-                b[kTrackerDirtyOffset] = 1u;
-            }
+            if (!atlas_supply_game_state(b, stock_gs)) g_rt.synced_generation = 0;
         } else if (inst.kind == NM_ATLAS_WIDGET_COUNTER && inst.elem && inst.counter_tooltip && g_rt.fn_set_visible) {
             if (is_readable_addr(reinterpret_cast<uintptr_t>(inst.elem) + kUiElementManagerOffset, sizeof(void*))) {
                 void* ui_mgr = *reinterpret_cast<void* const*>(
@@ -1324,6 +1319,30 @@ bool locate_text_section(uintptr_t module_base, const uint8_t*& out_code, size_t
 
 } // namespace
 
+AtlasProgress atlas_progress(int32_t current, int32_t maximum) noexcept {
+    if (maximum <= 0) return {};
+    const float ratio = static_cast<float>(current) / static_cast<float>(maximum);
+    return {std::min(maximum, 100), std::clamp(ratio, 0.0f, 1.0f)};
+}
+
+#if defined(_WIN32)
+bool atlas_beacon_writable(void* tracker) noexcept {
+    if (!ptr_writable(tracker, kTrackerAppearProgressOffset + sizeof(float))) return false;
+    auto* notches = *reinterpret_cast<void* const*>(static_cast<uint8_t*>(tracker) + kTrackerNotchesOffset);
+    return !notches || ptr_writable(notches, kNotchesCountOffset + sizeof(int32_t));
+}
+
+bool atlas_supply_game_state(uint8_t* tracker, void* state) noexcept {
+    auto* slot = tracker + kTrackerGameStateOffset;
+    if (!is_readable(slot, sizeof(void*))) return false;
+    if (*reinterpret_cast<void* const*>(slot)) return true;
+    if (!ptr_writable(slot, kTrackerDirtyOffset + 1 - kTrackerGameStateOffset)) return false;
+    *reinterpret_cast<void**>(slot) = state;
+    tracker[kTrackerDirtyOffset] = 1u;
+    return true;
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Public portable helpers & registry API
 // ---------------------------------------------------------------------------
@@ -1462,26 +1481,12 @@ nm_status_t atlas_widget_register(const nm_atlas_widget_desc_t* desc, uint32_t* 
         if (g_registry.size() >= kMaxRegisteredAtlasWidgets) {
             return NM_ERR_QUEUE_FULL;
         }
-        // Widget ids map onto synthetic int32 boss ids (kSyntheticBossIdBase + id), so keep them in
-        // [1, kMaxWidgetId] and skip ids still held by a live registration after wrap-around.
-        constexpr uint32_t kMaxWidgetId = 1000000u;
+        // A delayed handle can outlive a registry reset. Never recycle its synthetic boss id.
+        if (g_next_widget_id > static_cast<uint32_t>(INT32_MAX - kSyntheticBossIdBase)) return NM_ERR_QUEUE_FULL;
         AtlasWidgetRecord rec{};
-        for (;;) {
-            if (g_next_widget_id == 0 || g_next_widget_id > kMaxWidgetId) {
-                g_next_widget_id = 1;
-            }
-            const uint32_t candidate = g_next_widget_id++;
-            const bool in_use = std::any_of(
-                g_registry.begin(),
-                g_registry.end(),
-                [candidate](const AtlasWidgetRecord& r) { return r.widget_id == candidate; });
-            if (!in_use) {
-                rec.widget_id = candidate;
-                break;
-            }
-        }
         apply_desc(rec, *desc);
-        const uint32_t id = rec.widget_id;
+        const uint32_t id = g_next_widget_id++;
+        rec.widget_id = id;
         g_registry.push_back(std::move(rec));
         ++g_registry_gen;
         *out_widget_id = id;
@@ -1499,7 +1504,10 @@ nm_status_t atlas_widget_update(uint32_t widget_id, const nm_atlas_widget_desc_t
         std::lock_guard<std::mutex> lock(g_registry_mutex);
         for (auto& rec : g_registry) {
             if (rec.widget_id == widget_id) {
-                apply_desc(rec, *desc);
+                AtlasWidgetRecord replacement{};
+                replacement.widget_id = widget_id;
+                apply_desc(replacement, *desc);
+                rec = std::move(replacement);
                 ++g_registry_gen;
                 return NM_OK;
             }
@@ -1535,8 +1543,9 @@ void atlas_widget_clear_all() noexcept {
 
 void atlas_widget_set_click_callback(nm_atlas_widget_click_fn callback, void* user_data) noexcept {
     std::lock_guard<std::mutex> lock(g_click_cb_mutex);
+    if (!callback && user_data && user_data != g_click_user_data) return;
     g_click_callback  = callback;
-    g_click_user_data = user_data;
+    g_click_user_data = callback ? user_data : nullptr;
 }
 
 size_t atlas_widget_registry_count() noexcept {

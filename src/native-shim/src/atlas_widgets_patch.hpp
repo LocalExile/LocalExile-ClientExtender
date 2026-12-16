@@ -13,6 +13,17 @@ namespace nativemods {
 
 class HookEngine;
 
+struct AtlasProgress {
+    int32_t count;
+    float fill;
+};
+AtlasProgress atlas_progress(int32_t current, int32_t maximum) noexcept;
+
+#if defined(_WIN32)
+bool atlas_beacon_writable(void* tracker) noexcept;
+bool atlas_supply_game_state(uint8_t* tracker, void* state) noexcept;
+#endif
+
 // 3.29.3d SetFont consumes an MSVC UTF-16 string and one intrusive asset reference.
 struct AtlasCounterFont {
     union {

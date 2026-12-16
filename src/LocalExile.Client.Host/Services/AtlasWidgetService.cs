@@ -173,8 +173,10 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
 
         lock (_lifecycleLock)
         {
-            _clickHandlers.TryRemove(widgetId, out _);
-            _bridge.UnregisterAtlasWidget(widgetId);
+            if (_clickHandlers.TryRemove(widgetId, out _))
+            {
+                _bridge.UnregisterAtlasWidget(widgetId);
+            }
         }
     }
 
@@ -220,9 +222,11 @@ public sealed class AtlasWidgetService : IAtlasWidgetService, IDisposable
                 return;
             }
 
-            _clickHandlers.Clear();
             _clickSubscription.Dispose();
-            _bridge.ClearAtlasWidgets();
+            foreach (uint id in _clickHandlers.Keys)
+            {
+                UnregisterInternal(id);
+            }
         }
     }
 

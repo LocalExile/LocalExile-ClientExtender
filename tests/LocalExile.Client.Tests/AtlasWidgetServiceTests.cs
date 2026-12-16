@@ -244,6 +244,25 @@ public sealed class AtlasWidgetServiceTests
     }
 
     [Fact]
+    public void DelayedDisposePreservesReplacementWidgetAndCallback()
+    {
+        var bridge = new SimulatedNativeBridge();
+        var old = new AtlasWidgetService(bridge);
+        using var stale = old.RegisterCounter(new AtlasCounterOptions("old"));
+        bridge.ClearAtlasWidgets();
+        using var replacement = new AtlasWidgetService(bridge);
+        int clicks = 0;
+        using var beacon = replacement.RegisterBeacon(new AtlasBeaconOptions("A", "B", OnClick: () => clicks++));
+
+        old.Dispose();
+        stale.Unregister();
+
+        Assert.Equal(beacon.WidgetId, Assert.Single(bridge.GetSimulatedAtlasWidgets()).WidgetId);
+        Assert.True(bridge.SimulateAtlasWidgetClick(beacon.WidgetId));
+        Assert.Equal(1, clicks);
+    }
+
+    [Fact]
     public void DisposeClearsWidgetsAndNullFallbackWorks()
     {
         var bridge = new SimulatedNativeBridge();
