@@ -367,7 +367,9 @@ public sealed record ClientModManifest(
             DatPatches: datPatches)
         {
             ActionAliases = clientSection.TryGetProperty("actionAliases", out var aliases)
-                ? aliases.Deserialize<ActionAliasDeclaration[]>() ?? throw new JsonException("actionAliases requires an array.")
+                ? (aliases.Deserialize<ActionAliasDeclaration[]>() is { } parsed && parsed.All(a => a is not null)
+                    ? parsed
+                    : throw new JsonException("actionAliases requires an array of non-null objects."))
                 : [],
             OptionalDepends = optionalDepends,
             Conflicts = conflicts,

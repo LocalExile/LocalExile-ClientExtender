@@ -134,6 +134,22 @@ public sealed class ActionServicesTests
             Assert.Throws<InvalidOperationException>(() => host.Loader.LoadMod(manifest with
                 { ActionAliases = [new("Pr3Arrow", "Fireball"), new("IceShot", "Pr3Arrow")] }, dir));
             Assert.False(bridge.QueryAction("Pr3Arrow").IsRegistered);
+
+            // Mods without a files/ payload directory still register aliases from datPatches under mod root.
+            Directory.Delete(Path.Combine(dir, "files"), true);
+            Directory.CreateDirectory(Path.Combine(dir, "patches"));
+            File.WriteAllText(Path.Combine(dir, "patches", "root.datpatch.json"), """
+                {"modId":"root-patch","actionAliases":[{"newActionId":"Pr3RootAlias","baseActionId":"BurningArrow"}]}
+                """);
+            var rootManifest = new ClientModManifest("root-patch", "Root", "1.0.0", DatPatches: ["patches/root.datpatch.json"]);
+            host.Loader.LoadMod(rootManifest, dir);
+            Assert.True(bridge.QueryAction("Pr3RootAlias").IsRegistered);
+            await host.Loader.UnloadModAsync(rootManifest.Id);
+            Assert.False(bridge.QueryAction("Pr3RootAlias").IsRegistered);
+
+            Assert.Throws<System.Text.Json.JsonException>(() => ClientModManifest.Parse("""
+                {"id":"bad","name":"Bad","version":"1.0.0","nativeClient":{"actionAliases":[null]}}
+                """));
         }
         finally { Directory.Delete(dir, true); }
     }

@@ -261,6 +261,7 @@ void detour_preload(uint16_t hash, void* a, void* b, void* c) {
 // A Projectiles RowRef pins the whole loaded table. Retain that owner, validate the
 // existing row and vector stride, and replace only its row pointer. Never fabricate a ref.
 void override_row(Word action, Row* row) {
+    if (!action || !row) return;
     nm_projectile_policy_t p{};
     if (!select(projectiles, identify(action), p) || p.mode != NM_PROJ_POLICY_OVERRIDE_ROW) return;
     bool changed = false;
@@ -348,7 +349,11 @@ uint32_t detour_animate(Word a, uint32_t default_id, Word c, Word d) {
 thread_local int32_t current_variant = -1;
 Row* detour_art(Word a, Row* out, uint32_t variant, uint8_t warn, Word option) {
     nm_projectile_policy_t p{};
-    const auto saved = current_variant;
+    struct VariantGuard {
+        int32_t& slot;
+        int32_t prev;
+        ~VariantGuard() { slot = prev; }
+    } guard{current_variant, current_variant};
     current_variant = select(projectiles, identify(a), p) && (p.mode == NM_PROJ_POLICY_OVERRIDE_ART_VARIATION ||
                                                               p.mode == NM_PROJ_POLICY_OVERRIDE_ROW)
                           ? p.art_variation_index
@@ -359,7 +364,6 @@ Row* detour_art(Word a, Row* out, uint32_t variant, uint8_t warn, Word option) {
     }
     current_variant = -1;
     if (!result || !result->value) result = art.load()(a, out, variant, warn, option);
-    current_variant = saved;
     return result;
 }
 Row* detour_proj_art(Row* out, Word b, Word c, Word d, Word e, uint32_t variant, Word g, uint8_t warn, Word i) {

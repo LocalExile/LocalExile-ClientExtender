@@ -864,11 +864,14 @@ public static partial class DatPatchMerger
                         AlignProjectileVariant(state, rowBytes, index, mod.ModId);
                     fieldOffsets.UnionWith(opOffsets);
                     ApplySkillRules(state, rowBytes, fieldOffsets, lookupContext, mod.ModId, ctx, append: false);
-                    state.Patcher.UpdateRow(targetRow, rowBytes);
-                    state.ModifiedRows.Add(targetRow);
                     var columns = schema.Columns.Where(c => fieldOffsets.Contains(c.Offset))
                         .Select(c => c.Name).ToArray();
-                    state.Edits.Add(new(mod.ModId, targetRow, modEntry.Id, columns));
+                    if (columns.Length > 0)
+                    {
+                        state.Patcher.UpdateRow(targetRow, rowBytes);
+                        state.ModifiedRows.Add(targetRow);
+                        state.Edits.Add(new(mod.ModId, targetRow, modEntry.Id, columns));
+                    }
                     if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
                     {
                         if (!modifiedAreaOffsets.TryGetValue(targetRow, out var modified))
@@ -3211,12 +3214,17 @@ public static partial class DatPatchMerger
                 : ReadPrimaryStringOrFallback(state, rowBytes, $"{state.Schema.Name}:{entryKey}");
             if (policy == Dat64Hash32Policy.UniqueSeed0)
             {
-                uint candidate = PoeHashing.Hash32Seed0(id);
+                uint start = PoeHashing.Hash32Seed0(id);
+                uint candidate = start;
                 while (state.UsedHash32s.Contains(candidate) ||
                     (state.Schema.Policy.Hash16 == Dat64Hash16Policy.FoldFromHash32 &&
                      (PoeHashing.FoldHash16(candidate) == 0 || state.UsedHash16s.Contains(PoeHashing.FoldHash16(candidate)))))
                 {
                     candidate = unchecked(candidate + 1);
+                    if (candidate == start)
+                    {
+                        throw new InvalidOperationException($"Exhausted all unique HASH32/HASH16 candidates for '{state.Schema.Name}' entry '{entryKey}'.");
+                    }
                 }
                 return candidate;
             }

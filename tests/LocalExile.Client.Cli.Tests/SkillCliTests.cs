@@ -230,6 +230,48 @@ public sealed class SkillCliTests
                 var mods = doc.RootElement.GetProperty("includedMods").EnumerateArray().Select(e => e.GetString()!).ToArray();
                 Assert.Equal(["wp-mod"], mods);
             }
+
+            // Trailing directory separators on serverExportDirectory and modsDirectory must not break swaps or parent resolution.
+            string trailingExport = exportDir + Path.DirectorySeparatorChar;
+            string trailingMods = Path.Combine(clientDir, "Mods") + Path.DirectorySeparatorChar;
+            string trailingReply = LocalExile.Client.Waypoint.LeceCacheBridge.InvokeJson(JsonSerializer.Serialize(new
+            {
+                action = "rebuild-cache",
+                modsDirectory = trailingMods,
+                serverExportDirectory = trailingExport,
+            }));
+            using (var doc = JsonDocument.Parse(trailingReply))
+            {
+                Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("rebuilt").GetBoolean());
+            }
+            Assert.True(File.Exists(Path.Combine(exportDir, "content-row-map.json")));
+
+            // Deleting a declared merged .datc64 must mark the cache stale on check-cache.
+            File.Delete(Path.Combine(clientDir, "Mods", ".merged-cache", "Data", "ClientStrings.datc64"));
+            string staleReply = LocalExile.Client.Waypoint.LeceCacheBridge.InvokeJson(JsonSerializer.Serialize(new
+            {
+                action = "check-cache",
+                modsDirectory = trailingMods,
+            }));
+            using (var doc = JsonDocument.Parse(staleReply))
+            {
+                Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+                Assert.False(doc.RootElement.GetProperty("isCurrent").GetBoolean());
+            }
+
+            // Missing declared datPatches file in an enabled mod must fail closed instead of silently skipping.
+            File.Delete(Path.Combine(wpModDir, "files", "patches", "wp.datpatch.json"));
+            string missingPatchReply = LocalExile.Client.Waypoint.LeceCacheBridge.InvokeJson(JsonSerializer.Serialize(new
+            {
+                action = "rebuild-cache",
+                rootDirectory = root,
+            }));
+            using (var doc = JsonDocument.Parse(missingPatchReply))
+            {
+                Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+                Assert.Contains("missing datPatch", doc.RootElement.GetProperty("error").GetString(), StringComparison.OrdinalIgnoreCase);
+            }
         }
         finally { Directory.Delete(root, true); }
     }

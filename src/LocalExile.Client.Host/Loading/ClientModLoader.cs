@@ -1307,7 +1307,7 @@ public sealed class ClientModLoader : IDisposable
         }
 
         // Native unregister waits on dispatch_gate. Never wait with the loader lock held.
-        loaded.Actions.Dispose();
+        loaded.Actions?.Dispose();
         try
         {
             loaded.Instance?.Unload();
@@ -1976,14 +1976,36 @@ public sealed class ClientModLoader : IDisposable
         mod.Actions = new ScopedActions(_runtime.Bridge, this, mod);
         TrackModDisposable(mod, mod.Actions);
         var aliases = new List<ActionAliasDeclaration>(mod.Manifest.ActionAliases);
-        if (mod.PayloadDirectory is { } root)
+        if (mod.Manifest.EffectiveDatPatches.Count > 0 && Directory.Exists(mod.ModDirectory))
         {
+            string modRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mod.ModDirectory)) + Path.DirectorySeparatorChar;
+            StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var bases = new List<string>();
+            if (!string.IsNullOrWhiteSpace(mod.PayloadDirectory)) bases.Add(mod.PayloadDirectory);
+            bases.Add(Path.Combine(mod.ModDirectory, "files"));
+            bases.Add(mod.ModDirectory);
+            bases.Add(Path.Combine(mod.ModDirectory, "client"));
             foreach (string path in mod.Manifest.EffectiveDatPatches)
             {
-                string relative = TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(path);
-                string full = Path.Combine(root, relative);
-                if (!File.Exists(full)) full = Path.Combine(root, relative.ToLowerInvariant());
-                if (!File.Exists(full)) continue;
+                string relative = TextAssetPatcher.ValidateAndNormalizeSafeVirtualPath(path)
+                    .Replace('/', Path.DirectorySeparatorChar);
+                string relativeLower = relative.ToLowerInvariant();
+                string? full = null;
+                foreach (string baseDir in bases.Distinct(StringComparer.Ordinal))
+                {
+                    foreach (string rel in new[] { relative, relativeLower })
+                    {
+                        string candidate = Path.GetFullPath(Path.Combine(baseDir, rel));
+                        if (candidate.StartsWith(modRoot, pathComparison) && File.Exists(candidate) &&
+                            (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) == 0)
+                        {
+                            full = candidate;
+                            break;
+                        }
+                    }
+                    if (full is not null) break;
+                }
+                if (full is null) continue;
                 var patch = DatPatchDocument.LoadFromFile(full);
                 if (!patch.ModId.Equals(mod.Manifest.Id, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Unexpected modId in '{path}'.");
