@@ -490,7 +490,9 @@ public sealed class Lece160WaypointTests
             string installedTextPatch = Assert.Single(Directory.GetFiles(localExileRoot, "sample.textpatch.json", SearchOption.AllDirectories));
             using (new FileStream(installedTextPatch, FileMode.Open, FileAccess.Read, FileShare.None))
             {
-                Assert.ThrowsAny<IOException>(() => installer.Uninstall("mod-sprite-b", localExileRoot, opts));
+                Assert.False(installer.Install(modBDir, localExileRoot, opts).Succeeded);
+                Assert.ThrowsAny<IOException>(() => installer.RebuildMergedCache(localExileRoot, stockClient));
+                Assert.False(installer.Uninstall("mod-sprite-b", localExileRoot, opts).Succeeded);
             }
             Assert.Equal(otBytes, File.ReadAllBytes(mergedOtPath));
             Assert.Equal(spriteBytes, File.ReadAllBytes(mergedSpritesPath));

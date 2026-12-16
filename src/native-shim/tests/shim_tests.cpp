@@ -2101,7 +2101,7 @@ int test_utf16_extensions_nobom_and_overlay_reclaim() {
     {
         auto held = ov.acquire_index();
         ov.clear();
-        CHECK(held != nullptr);
+        CHECK(held != nullptr && !held->empty);
     }
 
     // Clipboard round-trip (mutex-backed stub on Linux, CF_UNICODETEXT on Windows)
@@ -9341,6 +9341,10 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
     CHECK(ov.unregister_file_overlay_dir(late_token) == NM_OK);
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
+    // Range reads must fall back to the same frozen bytes, never reopen the removed file.
+    uint64_t copied_area = 0;
+    uint8_t area_byte = 0;
+    CHECK(!ov.read_disk_overlay_range(area_path, 1, 1, &area_byte, &copied_area) && copied_area == 0);
     uint8_t* abi_bytes = nullptr;
     CHECK(ov.resolve_file_overlay(area_path, &abi_bytes, &sz) == NM_OK && sz == dat_b.size());
     CHECK(std::memcmp(abi_bytes, dat_b.data(), sz) == 0);

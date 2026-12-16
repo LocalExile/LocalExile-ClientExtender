@@ -215,7 +215,7 @@ public sealed class WaypointInstallerAndExtenderTests
             var blocked = installer.InstallFromZip(zipPath, serverRoot, defaultOptions);
             Assert.False(blocked.Succeeded);
             Assert.True(blocked.RawAccessRequested);
-            Assert.Contains("Raw Memory/Hook Access: YES \u2014 ", blocked.ToHumanReadableSummary());
+            Assert.Contains("Raw Memory/Hook Access: YES", blocked.ToHumanReadableSummary());
 
             // Succeeds once player explicitly approves RawAccess
             var approved = installer.InstallFromZip(zipPath, serverRoot, new InstallOptions

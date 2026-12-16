@@ -308,14 +308,8 @@ public sealed record DatPatchDocument
             }
 
             var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("WorldAreas");
-            foreach (var fields in (patch.Append ?? []).Select(row => row?.Fields)
-                         .Concat((patch.Modify ?? []).Select(row => row?.Fields)))
+            foreach (var fields in patch.Append.Select(row => row.Fields).Concat(patch.Modify.Select(row => row.Fields)))
             {
-                if (fields is null)
-                {
-                    continue;
-                }
-
                 foreach (var (field, value) in fields)
                 {
                     if (value.ValueKind != JsonValueKind.String ||

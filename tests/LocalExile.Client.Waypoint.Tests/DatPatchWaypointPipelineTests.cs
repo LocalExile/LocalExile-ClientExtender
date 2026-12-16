@@ -718,7 +718,7 @@ public sealed class DatPatchWaypointPipelineTests
             CreateModPackage(package, modId, Patch(modId, 1236));
             string[] installed = Snapshot(installRoot);
             var upgrade = valid with { EnableOnInstall = true };
-            Assert.Throws<InvalidDataException>(() => installer.Install(package, installRoot, upgrade with { Dat64Source = Stock(true) }));
+            Assert.False(installer.Install(package, installRoot, upgrade with { Dat64Source = Stock(true) }).Succeeded);
             Assert.Equal(installed, Snapshot(installRoot));
 
             string retainedPatch = Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories)
@@ -726,7 +726,7 @@ public sealed class DatPatchWaypointPipelineTests
             byte[] original = File.ReadAllBytes(retainedPatch);
             File.WriteAllText(retainedPatch, "invalid");
             string[] damaged = Snapshot(installRoot);
-            Assert.Throws<InvalidDataException>(() => installer.Install(package, installRoot, upgrade));
+            Assert.False(installer.Install(package, installRoot, upgrade).Succeeded);
             Assert.Equal(damaged, Snapshot(installRoot));
             File.WriteAllBytes(retainedPatch, original);
 
@@ -757,18 +757,19 @@ public sealed class DatPatchWaypointPipelineTests
                 // A failed ledger publication leaves payload, mod state and cache as the ledger describes them.
                 CreateModPackage(package, modId, Patch(modId, 1237));
                 string[] deployed = Snapshot(installRoot);
-                failure = Record.Exception(() => installer.Install(package, installRoot, upgrade with { EnableOnInstall = false }));
-                Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+                Assert.False(installer.Install(package, installRoot, upgrade with { EnableOnInstall = false }).Succeeded);
                 Assert.Equal(deployed, Snapshot(installRoot));
-                failure = Record.Exception(() => installer.Uninstall(retainedId, installRoot, upgrade));
-                Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+                Assert.False(installer.Uninstall(retainedId, installRoot, upgrade).Succeeded);
                 Assert.Equal(deployed, Snapshot(installRoot));
-                Assert.Empty(Directory.GetDirectories(installRoot, ".undo-*", SearchOption.AllDirectories));
+                Assert.Empty(Directory.GetDirectories(installRoot, ".prev-*", SearchOption.AllDirectories));
             }
 
             // Removing the last area mod clears the cache even though the sprite mod's stock sheet is missing.
             string sprites = Path.Combine(root, "sprites");
-            Directory.CreateDirectory(Path.Combine(sprites, "client"));
+            string textures = Path.Combine(sprites, "client", "Art", "Textures", "Mods", "sprite-only");
+            Directory.CreateDirectory(textures);
+            File.WriteAllBytes(Path.Combine(textures, "atlas.dds"), [1]);
+            File.WriteAllBytes(Path.Combine(textures, "atlas.dds.header"), [1]);
             File.WriteAllText(Path.Combine(sprites, "mod.json"), """
                 {
                   "id": "sprite-only", "name": "Sprite only", "version": "1.0.0",
@@ -782,7 +783,7 @@ public sealed class DatPatchWaypointPipelineTests
                 }
                 """);
             var spriteInstall = installer.Install(sprites, installRoot, valid);
-            Assert.True(spriteInstall.Succeeded, spriteInstall.FailureReason);
+            Assert.True(spriteInstall.Succeeded, spriteInstall.ToHumanReadableSummary());
             Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
             installer.Uninstall(retainedId, installRoot, valid);
             Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
@@ -799,8 +800,8 @@ public sealed class DatPatchWaypointPipelineTests
             File.WriteAllBytes(Path.Combine(badStock, "art", "uiimages1.txt"), [1, 2, 3]);
             foreach ((string damagedPatch, InstallOptions uninstall, string cause) in new[]
             {
-                ("invalid", valid, $"'{modId}' has an invalid DAT patch"),
-                ("", valid, $"'{modId}' has an invalid DAT patch"),
+                ("invalid", valid, "Cannot read DAT patch"),
+                ("", valid, "Cannot read DAT patch"),
                 (keptPatchText.Replace("WorldAreas", "Stats"), valid, "closed table 'Stats'"),
                 (keptPatchText, valid with { StockClientDirectory = badStock }, "Expected opening quote for sprite name"),
             })
@@ -820,7 +821,7 @@ public sealed class DatPatchWaypointPipelineTests
             Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
             using (new FileStream(keptPatch, FileMode.Open, FileAccess.Read, FileShare.None))
             {
-                Assert.ThrowsAny<IOException>(() => installer.Uninstall(retainedId, installRoot, valid));
+                Assert.False(installer.Uninstall(retainedId, installRoot, valid).Succeeded);
             }
             Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
             Assert.True(installer.Uninstall(retainedId, installRoot, valid).RemovedClientDir);
