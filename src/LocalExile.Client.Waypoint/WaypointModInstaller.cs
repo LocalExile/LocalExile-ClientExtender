@@ -729,42 +729,53 @@ public sealed class WaypointModInstaller
         bool removedServer = false;
         bool removedClient = false;
 
-        if (Directory.Exists(serverDir))
+        try
         {
-            Directory.Delete(serverDir, recursive: true);
-            removedServer = true;
-        }
+            using var deployment = new StagedDeployment();
 
-        if (Directory.Exists(clientDir))
-        {
-            Directory.Delete(clientDir, recursive: true);
-            removedClient = true;
-        }
-
-        RemoveModStateChoice(serverRoot, modId);
-
-        if (wasInLedger)
-        {
-            string? mergedCacheDigest = ledger.MergedCacheDigest;
-            DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
-            if (remainingDatPatches is not null)
+            if (Directory.Exists(serverDir))
             {
-                MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
-                    localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches);
-                if (buildResult is not null)
-                {
-                    mergedCacheDigest = buildResult.Digest;
-                    mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
-                }
+                deployment.Remove(serverDir);
+                removedServer = true;
             }
 
-            WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, remaining, mergedCacheDigest, mergedCacheUpdatedUtc));
+            if (Directory.Exists(clientDir))
+            {
+                deployment.Remove(clientDir);
+                removedClient = true;
+            }
+
+            if (!removedServer && !removedClient && !wasInLedger)
+                return new(false, modId, false, false, $"Mod '{modId}' is not installed.");
+
+            RemoveModStateChoice(serverRoot, modId, deployment);
+
+            if (wasInLedger)
+            {
+                string? mergedCacheDigest = ledger.MergedCacheDigest;
+                DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
+                if (remainingDatPatches is not null)
+                {
+                    MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
+                        localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches, deployment: deployment);
+                    if (buildResult is not null)
+                    {
+                        mergedCacheDigest = buildResult.Digest;
+                        mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
+                    }
+                }
+
+                WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, remaining, mergedCacheDigest, mergedCacheUpdatedUtc), deployment);
+            }
+
+            deployment.Publish();
+            return new(true, modId, removedServer, removedClient, $"Uninstalled '{modId}' cleanly.");
         }
-
-        if (!removedServer && !removedClient && !wasInLedger)
-            return new(false, modId, false, false, $"Mod '{modId}' is not installed.");
-
-        return new(true, modId, removedServer, removedClient, $"Uninstalled '{modId}' cleanly.");
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException
+            or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
+        {
+            return new(false, modId, false, false, ex.Message);
+        }
     }
 
     /// <summary>Reads <c>Mods/Binaries/mod-state.txt</c> using Waypoint's exact format.</summary>
@@ -804,7 +815,7 @@ public sealed class WaypointModInstaller
         File.WriteAllLines(deployment.Stage(path, isFile: true), lines, new UTF8Encoding(false));
     }
 
-    private static void RemoveModStateChoice(string serverBinariesRoot, string id)
+    private static void RemoveModStateChoice(string serverBinariesRoot, string id, StagedDeployment deployment)
     {
         string path = Path.Combine(serverBinariesRoot, ModStateFileName);
         if (!File.Exists(path)) return;
@@ -814,9 +825,7 @@ public sealed class WaypointModInstaller
             .Where(l => l.Length > 0 && (l.Split(' ', StringSplitOptions.RemoveEmptyEntries) is not [var other, "on" or "off"] || other != id))
             .ToList();
 
-        string tmp = Path.Combine(serverBinariesRoot, $".waypoint-choices-{Guid.NewGuid():N}.tmp");
-        File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        File.WriteAllLines(deployment.Stage(path, isFile: true), lines, new UTF8Encoding(false));
     }
 
     /// <summary>
@@ -1016,7 +1025,9 @@ public sealed class WaypointModInstaller
 
         public string Stage(string target, bool isFile = false)
         {
-            string path = Path.Combine(Path.GetDirectoryName(target)!, $".staging-{Guid.NewGuid():N}");
+            string parent = Path.GetDirectoryName(target)!;
+            Directory.CreateDirectory(parent);
+            string path = Path.Combine(parent, $".staging-{Guid.NewGuid():N}");
             changes.Add((target, path, isFile));
             if (!isFile) Directory.CreateDirectory(path);
             return path;
@@ -1064,7 +1075,11 @@ public sealed class WaypointModInstaller
 
         public void Dispose()
         {
-            while (undo.TryPop(out var step)) Move(step.From, step.To, step.File);
+            while (undo.TryPop(out var step))
+            {
+                try { Move(step.From, step.To, step.File); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
             foreach (var (_, staging, file) in changes)
                 if (staging != null) Cleanup(staging, file);
         }

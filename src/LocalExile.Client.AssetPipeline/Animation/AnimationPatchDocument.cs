@@ -102,6 +102,8 @@ public sealed record AnimationPatchInput(AnimationPatchDocument Document, IReadO
 {
     public static AnimationPatchInput Load(string root, string relative, string modId, ICollection<string>? inputs = null)
     {
+        if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Missing or linked animation payload '{root}'.");
         string Resolve(string rel)
         {
             string current = root;

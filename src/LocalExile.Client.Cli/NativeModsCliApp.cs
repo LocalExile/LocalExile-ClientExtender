@@ -84,7 +84,7 @@ public static class NativeModsCliApp
         {
             return ExitSuccess;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or JsonException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException or JsonException or NotSupportedException or OverflowException)
         {
             stderr.WriteLine($"Error: {ex.Message}");
             return ExitFailure;

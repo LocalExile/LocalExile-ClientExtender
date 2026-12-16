@@ -235,7 +235,9 @@ public static class LeceCacheBridge
         };
     }
 
-    public static BridgeResponse CleanCache(BridgeRequest request)
+    public static BridgeResponse CleanCache(BridgeRequest request) => RunCacheOperation(request, CleanCacheCore);
+
+    private static BridgeResponse CleanCacheCore(BridgeRequest request)
     {
         var (_, _, mergedCacheDir, _, sourceKind) = ResolveDirectories(request);
         bool cleaned = false;

@@ -1,14 +1,17 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LocalExile.Client.AssetPipeline.Animation;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Mesh;
 
 namespace LocalExile.Client.Cli;
 
-internal static class PlayerAnimationCommands
+internal static partial class PlayerAnimationCommands
 {
+    [GeneratedRegex("""//[^\r\n]*|"(?:[^"\\]|\\.)*"|[\w.-]+|[{}=;]""")]
+    private static partial Regex ActTokens();
     public static int Run(string command, string[] args, TextWriter stdout)
     {
         try { return RunCore(command, args, stdout); }
@@ -50,9 +53,10 @@ internal static class PlayerAnimationCommands
         }
         if (input == null) throw new CliUsageException($"Missing input for {command}.");
         string Required(string key) => options.GetValueOrDefault(key) ?? throw new CliUsageException($"Missing {key}.");
-        using var stock = new DirectoryDat64Source(options.GetValueOrDefault("--stock") ??
-            Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR") ?? ".");
-        string? worker = options.GetValueOrDefault("--ooz") ?? stock.OozWorker;
+        string stockDir = options.GetValueOrDefault("--stock") is { Length: > 0 } stockOpt ? stockOpt
+            : Environment.GetEnvironmentVariable("LOCALEXILE_STOCK_CLIENT_DIR") is { Length: > 0 } envStock ? envStock : ".";
+        using var stock = new DirectoryDat64Source(stockDir, options.GetValueOrDefault("--ooz"));
+        string? worker = stock.OozWorker;
         bool json = options.ContainsKey("--json");
         void Report(string message, object data) => stdout.WriteLine(json ? JsonSerializer.Serialize(data) : message);
         if (command == "verify-player-rig")
@@ -64,8 +68,12 @@ internal static class PlayerAnimationCommands
             if (options.TryGetValue("--contacts", out string? file))
             {
                 var overlay = AnimationContactsExporter.Read(File.ReadAllBytes(file));
-                var matches = overlay.Rigs.Where(kv => ao != null ? kv.Key.Equals(ao, StringComparison.OrdinalIgnoreCase)
-                    : overlay.Rigs.Count == 1 || input.Replace('\\', '/').EndsWith(CharacterRigCatalog.Resolve(kv.Key).AstPath, StringComparison.OrdinalIgnoreCase)).ToList();
+                string normInput = input.Replace('\\', '/');
+                var matches = overlay.Rigs.Where(kv => ao != null
+                    ? kv.Key.Equals(ao, StringComparison.OrdinalIgnoreCase)
+                    : overlay.Rigs.Count == 1 || CharacterRigCatalog.Players.Any(r =>
+                        r.AoPath.Equals(kv.Key, StringComparison.OrdinalIgnoreCase) &&
+                        normInput.EndsWith(r.AstPath, StringComparison.OrdinalIgnoreCase))).ToList();
                 if (matches.Count != 1) throw new InvalidDataException("Contacts rig missing or ambiguous. Specify --ao.");
                 rig = matches[0].Value;
                 foreach (var (clipName, item) in rig.Clips ?? [])
@@ -82,13 +90,20 @@ internal static class PlayerAnimationCommands
             return 0;
         }
 
-        byte[] Load(string path) => File.Exists(path) ? File.ReadAllBytes(path) :
+        byte[] LoadStock(string path) =>
             stock.ReadStockAsset(path) ?? throw new InvalidDataException($"Missing stock asset '{path}'.");
         string target = command == "export-character-rig" ? input : Required("--rig");
         bool pathInput = target.EndsWith(".ast", StringComparison.OrdinalIgnoreCase);
         CharacterRig? catalog = pathInput ? CharacterRigCatalog.Players.FirstOrDefault(r =>
             target.Replace('\\', '/').EndsWith(r.AstPath, StringComparison.OrdinalIgnoreCase)) : CharacterRigCatalog.Resolve(target);
-        byte[] ast = Load(pathInput ? target : catalog!.AstPath);
+        bool targetOnDisk = pathInput && File.Exists(target);
+        byte[] ast = !pathInput
+            ? LoadStock(catalog!.AstPath)
+            : targetOnDisk
+                ? File.ReadAllBytes(target)
+                : catalog != null && target.Replace('\\', '/').Equals(catalog.AstPath, StringComparison.OrdinalIgnoreCase)
+                    ? LoadStock(catalog.AstPath)
+                    : throw new FileNotFoundException($"Missing animation asset '{target}'.", target);
         if (command == "export-character-rig")
         {
             string output = Path.GetFullPath(Required("--out"));
@@ -105,10 +120,18 @@ internal static class PlayerAnimationCommands
             catalog = CharacterRigCatalog.Players.FirstOrDefault(r => stock.ReadStockAsset(r.AstPath) is { } bytes &&
                 PoeAstWriter.Read(bytes, skipTracks: true).Bones.SequenceEqual(skeleton.Bones));
         }
-        byte[] metadata = Load(options.GetValueOrDefault("--amd") ??
-            (pathInput && File.Exists(Path.ChangeExtension(target, "amd")) ? Path.ChangeExtension(target, "amd") :
-                catalog?.AmdPath ?? Path.ChangeExtension(target, "amd")));
-        byte[] actions = Load(options.GetValueOrDefault("--act") ?? catalog?.ActPath ?? Path.ChangeExtension(target, "act"));
+        string? targetDir = targetOnDisk ? Path.GetDirectoryName(Path.GetFullPath(target)) : null;
+        byte[] metadata = options.TryGetValue("--amd", out string? amdPath) ? File.ReadAllBytes(amdPath)
+            : targetOnDisk && File.Exists(Path.ChangeExtension(target, "amd")) ? File.ReadAllBytes(Path.ChangeExtension(target, "amd"))
+            : catalog != null ? LoadStock(catalog.AmdPath)
+            : File.ReadAllBytes(Path.ChangeExtension(target, "amd"));
+        string? siblingCatalogAct = targetDir != null && catalog != null
+            ? Path.Combine(targetDir, Path.GetFileName(catalog.ActPath)) : null;
+        byte[] actions = options.TryGetValue("--act", out string? actPath) ? File.ReadAllBytes(actPath)
+            : siblingCatalogAct != null && File.Exists(siblingCatalogAct) ? File.ReadAllBytes(siblingCatalogAct)
+            : targetOnDisk && File.Exists(Path.ChangeExtension(target, "act")) ? File.ReadAllBytes(Path.ChangeExtension(target, "act"))
+            : catalog != null ? LoadStock(catalog.ActPath)
+            : File.ReadAllBytes(Path.ChangeExtension(target, "act"));
         string actor = options.GetValueOrDefault("--ao") ?? catalog?.AoPath ?? ReadAo(actions);
         string directory = Path.GetFullPath(Required("--out-dir"));
         string name = Required("--clip-name");
@@ -130,7 +153,8 @@ internal static class PlayerAnimationCommands
             template = new AnimationPatchDocument(1, mod, new() { [actor] = patch });
             template.Validate();
         }
-        var result = AnimationPatchMerger.MergeRig(actor, ast, metadata, actions, () => null,
+        var result = AnimationPatchMerger.MergeRig(actor, ast, metadata, actions,
+            () => catalog != null ? stock.ReadStockAsset(catalog.ControllerPath) : null,
             [(patch, new Dictionary<string, GlbScene> { [clip.GlbFile] = GlbParser.ParseFile(input) })], worker);
         Directory.CreateDirectory(directory);
         File.WriteAllBytes(Path.Combine(directory, "rig.ast"), result.Ast);
@@ -155,7 +179,10 @@ internal static class PlayerAnimationCommands
     private static string ReadAo(byte[] act)
     {
         if (act.Length % 2 != 0) throw new InvalidDataException("Invalid UTF-16LE ACT.");
-        string[] fields = Encoding.Unicode.GetString(act).Split('"', 3);
-        return fields.Length == 3 ? fields[1] : throw new InvalidDataException("Missing ACT animated_object path.");
+        var tokens = ActTokens().Matches(Encoding.Unicode.GetString(act))
+            .Where(m => !m.Value.StartsWith("//", StringComparison.Ordinal)).Take(3).ToArray();
+        return tokens.Length >= 3 && tokens[0].Value == "animated_object" && tokens[1].Value.StartsWith('"')
+            ? tokens[1].Value.Trim('"')
+            : throw new InvalidDataException("Missing ACT animated_object path.");
     }
 }

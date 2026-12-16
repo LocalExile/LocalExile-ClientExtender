@@ -417,4 +417,69 @@ public sealed class PlayerAnimationCliTests : IDisposable
                 (new AnimationRigPatch(Actions: new() { ["Unarmed"] = new() { ["dup"] = [new("idle")] } }), new Dictionary<string, GlbScene>()),
             ]));
     }
+
+    [Fact]
+    public void UninstallRollbackCleanCacheJsonAndChainedCliPreserveState()
+    {
+        Setup();
+        // CleanCache missing directories must return structured JSON instead of throwing.
+        using (var stdout = new StringWriter(CultureInfo.InvariantCulture))
+        {
+            Assert.Equal(1, NativeModsCliApp.Run(["rebuild-cache", "--clean", "--json"], stdout, TextWriter.Null));
+            using var doc = JsonDocument.Parse(stdout.ToString());
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        // Failed Uninstall cache rebuild must leave both mods, ledger, and cache untouched.
+        string installed = Path.Combine(root, "InstalledUninstall");
+        var installer = new WaypointModInstaller();
+        var options = new InstallOptions { StockClientDirectory = Stock };
+        string first = Package("first", "Alpha"), second = Package("second", "Beta");
+        Assert.True(installer.Install(first, installed, options).Succeeded);
+        Assert.True(installer.Install(second, installed, options).Succeeded);
+        string[] Snapshot() => Directory.EnumerateFiles(installed, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(p => p + " " + DualModPackageValidator.ComputeFileSha256(p)).ToArray();
+        var before = Snapshot();
+        // Corrupt stock AST so remaining mod's cache rebuild throws during uninstall of 'first'.
+        File.WriteAllBytes(Path.Combine(Stock, player.AstPath), [0, 1, 2]);
+        var failedUninstall = installer.Uninstall("first", installed, options);
+        Assert.False(failedUninstall.Succeeded);
+        Assert.Equal(before, Snapshot());
+        Assert.Empty(Directory.EnumerateFileSystemEntries(installed, ".staging-*", SearchOption.AllDirectories));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(installed, ".prev-*", SearchOption.AllDirectories));
+        // Restore stock AST and verify chaining import-player-clip onto preview/rig.ast preserves prior ACT edits,
+        // handles quotes inside leading ACT comments, and rejects clips colliding with stock NoWind.ao view_name.
+        Setup();
+        File.WriteAllBytes(Path.Combine(Stock, player.ActPath), Encoding.Unicode.GetBytes(
+            $"\uFEFF// leading \"quote\" comment\r\nanimated_object \"{player.AoPath}\"\r\n{{\r\n\tIdle = \"idle\";\r\n\tstance Shield {{ }}\r\n}}\r\n"));
+        File.WriteAllBytes(Path.Combine(Stock, player.ControllerPath), Encoding.Unicode.GetBytes(
+            "\uFEFFAnimationController\r\n{\r\n\tmetadata = \"Art/Models/CHARACTERS/Witch/rig.amd\"\r\n\tview_of = \"idle\"\r\n\t\tview_name = \"stock_view\"\r\n}\r\nMelee\r\n{\r\n\tanimations = '[]'\r\n}\r\n"));
+        string glb = Path.Combine(root, "chain.glb");
+        string preview = Path.Combine(root, "preview");
+        using (var stdout = new StringWriter(CultureInfo.InvariantCulture))
+        {
+            Assert.Equal(0, NativeModsCliApp.Run(["export-character-rig", "witch", "--stock", Stock, "--reference-clip", "idle", "--out", glb], stdout, TextWriter.Null));
+            Assert.Equal(1, NativeModsCliApp.Run(["import-player-clip", glb, "--rig", "witch", "--stock", Stock, "--clip-name", "stock_view", "--out-dir", preview, "--json"], stdout, TextWriter.Null));
+            Assert.Equal(0, NativeModsCliApp.Run(["import-player-clip", glb, "--rig", "witch", "--stock", Stock, "--clip-name", "FirstClip", "--action", "Unarmed:FirstAct", "--out-dir", preview], stdout, TextWriter.Null));
+            Assert.Equal(0, NativeModsCliApp.Run(["import-player-clip", glb, "--rig", Path.Combine(preview, "rig.ast"), "--stock", Stock, "--clip-name", "SecondClip", "--action", "Shield:SecondAct", "--out-dir", preview], stdout, TextWriter.Null));
+        }
+        string chainedAct = Encoding.Unicode.GetString(File.ReadAllBytes(Path.Combine(preview, "Int.act")));
+        Assert.Contains("FirstAct = \"FirstClip\";", chainedAct, StringComparison.Ordinal);
+        Assert.Contains("SecondAct = \"SecondClip\";", chainedAct, StringComparison.Ordinal);
+
+        // verify-player-rig with non-player AO key in multi-rig contacts must fail with clean InvalidDataException (not unknown rig crash).
+        string multiContacts = Path.Combine(root, "multi-contacts.json");
+        File.WriteAllBytes(multiContacts, AnimationContactsExporter.Write(new(1, new()
+        {
+            ["Metadata/Monsters/Custom/Custom.ao"] = new(new() { ["idle"] = new(1000, []) }),
+            [player.AoPath] = new(new() { ["FirstClip"] = new(1000, []) }),
+        })));
+        using (var stdout = new StringWriter(CultureInfo.InvariantCulture))
+        {
+            Assert.Equal(1, NativeModsCliApp.Run(["verify-player-rig", Path.Combine(preview, "rig.ast"), "--contacts", multiContacts, "--json"], stdout, TextWriter.Null));
+            using var doc = JsonDocument.Parse(stdout.ToString());
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Contains("Specify --ao", doc.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+        }
+    }
 }
