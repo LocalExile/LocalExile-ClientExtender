@@ -10,12 +10,14 @@
 #define NM_ACTION_CALLER __builtin_return_address(0)
 #endif
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 
 static_assert(sizeof(nm_projectile_policy_t) == 16);
 static_assert(sizeof(nm_animation_override_t) == 80);
@@ -67,6 +69,7 @@ struct Alias {
 };
 struct Adapter {
     uint16_t hash;
+    std::string name;
     nm_action_lifecycle_cb_t callback;
     void* context;
 };
@@ -83,6 +86,26 @@ struct Identity {
 std::mutex gate;
 // A callback may unregister itself. Serialize callback entry and teardown, never call a mod under gate.
 std::recursive_mutex dispatch_gate;
+std::atomic<uint32_t> active_detours{0};
+thread_local uint32_t local_detour_depth = 0;
+thread_local uint32_t projectile_select_depth = 0;
+
+struct DetourGuard {
+    DetourGuard() noexcept {
+        ++local_detour_depth;
+        active_detours.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~DetourGuard() {
+        active_detours.fetch_sub(1, std::memory_order_acq_rel);
+        --local_detour_depth;
+    }
+};
+
+struct DepthGuard {
+    uint32_t& depth;
+    explicit DepthGuard(uint32_t& slot) noexcept : depth(slot) { ++depth; }
+    ~DepthGuard() { --depth; }
+};
 std::map<uint64_t, Alias> aliases;
 std::map<uint64_t, Adapter> adapters;
 std::map<uint64_t, Policy<nm_projectile_policy_t>> projectiles;
@@ -128,14 +151,24 @@ nm_status_t registered(std::set<uint16_t>& keys) {
     return NM_OK;
 }
 
-void dispatch(uint16_t hash, uint32_t phase) {
+void dispatch(uint16_t hash, uint32_t phase, const char* exact_name = nullptr) {
     std::lock_guard serial(dispatch_gate);
     std::vector<uint64_t> ids;
     {
         std::lock_guard lock(gate);
         ++diag.lifecycle_invocations;
-        for (const auto& [id, a] : adapters)
-            if (a.hash == hash) ids.push_back(id);
+        const std::string* active = nullptr;
+        if (!exact_name) {
+            if (auto alias = find_alias(hash); alias != aliases.end())
+                active = &alias->second.name;
+            else if (auto known = stock.find(hash); known != stock.end())
+                active = &known->second;
+        }
+        for (const auto& [id, a] : adapters) {
+            if (a.hash != hash) continue;
+            if (exact_name ? a.name != exact_name : (active && a.name != *active)) continue;
+            ids.push_back(id);
+        }
     }
     for (auto id : ids) {
         Adapter a{};
@@ -235,6 +268,7 @@ Identity identify(Word action) {
 }
 
 const Factory** detour_find(const FactoryMap* map, const Factory** out, const Key* key) {
+    DetourGuard in_flight;
     Key translated{};
     {
         std::lock_guard lock(gate);
@@ -250,41 +284,58 @@ const Factory** detour_find(const FactoryMap* map, const Factory** out, const Ke
 }
 
 void* detour_lookup(uint16_t hash, void* ctx, void* skill, uint8_t flag) {
+    DetourGuard in_flight;
     dispatch(hash, NM_ACTION_PHASE_CREATE);
     return lookup.load()(hash, ctx, skill, flag);
 }
 void detour_preload(uint16_t hash, void* a, void* b, void* c) {
+    DetourGuard in_flight;
     dispatch(hash, NM_ACTION_PHASE_PRELOAD);
     preload.load()(hash, a, b, c);
 }
 
+constexpr size_t kProjectileStride = 234;
+
+bool read_projectile_table(Word owner, Word& start, Word& end) {
+    if (!owner) return false;
+    auto table = read<Word>(owner, 0x28);
+    if (!table) return false;
+    start = read<Word>(table);
+    end = read<Word>(table, 8);
+    return start && end > start && (end - start) % kProjectileStride == 0;
+}
+
 // A Projectiles RowRef pins the whole loaded table. Retain that owner, validate the
 // existing row and vector stride, and replace only its row pointer. Never fabricate a ref.
-void override_row(Word action, Row* row) {
+void override_row(Word action, Row* row, bool has_initial_flags = false, uint8_t initial_flags = 0) {
     if (!action || !row) return;
     nm_projectile_policy_t p{};
     if (!select(projectiles, identify(action), p) || p.mode != NM_PROJ_POLICY_OVERRIDE_ROW) return;
     bool changed = false;
     if (guarded([&] {
-            constexpr size_t stride = 234;
-            auto table = read<Word>(row->owner, 0x28);
-            auto start = read<Word>(table), end = read<Word>(table, 8);
-            if (!start || end <= start || (end - start) % stride || row->value < start || row->value >= end ||
-                (row->value - start) % stride || !in_range(p, (end - start) / stride))
+            Word start = 0, end = 0;
+            if (!read_projectile_table(row->owner, start, end) || row->value < start || row->value >= end ||
+                (row->value - start) % kProjectileStride || !in_range(p, (end - start) / kProjectileStride))
                 return;
-            auto replacement = start + stride * static_cast<size_t>(p.projectile_row_index);
-            if (replacement == row->value || !ptr_readable_cached(reinterpret_cast<void*>(replacement), stride))
+            auto replacement = start + kProjectileStride * static_cast<size_t>(p.projectile_row_index);
+            if (replacement == row->value ||
+                !ptr_readable_cached(reinterpret_cast<void*>(replacement), kProjectileStride))
                 return;
             // The generic selector has already derived its flags from the stock
-            // row. Arrow-specific selectors run earlier, so the game handles those.
+            // row. Stock RVA 0x1bb919d leaves action+0x330 untouched when count == 0,
+            // so restore the incoming flags for empty replacement arrays.
             if (reinterpret_cast<Word>(row) == action + 0x358) {
                 auto count = read<Word>(replacement, 0xd2), values = read<Word>(replacement, 0xda);
                 if (count > 65535 ||
                     (count && (!values || !ptr_readable_cached(reinterpret_cast<void*>(values), count * 4))))
                     return;
-                uint8_t flags = 0;
-                for (size_t i = 0; i < count; ++i) flags |= read<uint8_t>(values, i * 4);
-                *reinterpret_cast<uint8_t*>(action + 0x330) = flags;
+                if (count) {
+                    uint8_t flags = 0;
+                    for (size_t i = 0; i < count; ++i) flags |= read<uint8_t>(values, i * 4);
+                    *reinterpret_cast<uint8_t*>(action + 0x330) = flags;
+                } else if (has_initial_flags) {
+                    *reinterpret_cast<uint8_t*>(action + 0x330) = initial_flags;
+                }
             }
             row->value = replacement;
             changed = true;
@@ -296,21 +347,38 @@ void override_row(Word action, Row* row) {
 }
 
 void detour_projectile(Word a) {
+    DetourGuard in_flight;
     dispatch(identify(a).hash, NM_ACTION_PHASE_SELECT_PROJECTILE);
-    projectile.load()(a);
-    override_row(a, reinterpret_cast<Row*>(a + 0x358));
+    uint8_t initial_flags = 0;
+    const bool has_initial = a && guarded([&] { initial_flags = read<uint8_t>(a, 0x330); });
+    {
+        DepthGuard selecting(projectile_select_depth);
+        projectile.load()(a);
+    }
+    override_row(a, reinterpret_cast<Row*>(a + 0x358), has_initial, initial_flags);
 }
 Row* detour_arrow(Word a, Row* out, Word c, Word d) {
-    auto row = arrow.load()(a, out, c, d);
+    DetourGuard in_flight;
+    Row* row = nullptr;
+    {
+        DepthGuard selecting(projectile_select_depth);
+        row = arrow.load()(a, out, c, d);
+    }
     if (row) override_row(a, row);
     return row;
 }
 Row* detour_burning(Word a, Row* out) {
-    auto row = burning.load()(a, out);
+    DetourGuard in_flight;
+    Row* row = nullptr;
+    {
+        DepthGuard selecting(projectile_select_depth);
+        row = burning.load()(a, out);
+    }
     if (row) override_row(a, row);
     return row;
 }
 void detour_emit(void* action, uint64_t b, float c, uint64_t d, uint64_t e, uint64_t f, uint32_t g, uint8_t h) {
+    DetourGuard in_flight;
     auto key = identify(reinterpret_cast<Word>(action));
     dispatch(key.hash, NM_ACTION_PHASE_EMIT_PRIMARY);
     if (!suppress(key)) emit.load()(action, b, c, d, e, f, g, h);
@@ -324,15 +392,18 @@ float playback(Word action, float value, bool seconds) {
     return std::isfinite(scaled) && scaled > 0 ? scaled : value;
 }
 float detour_duration(Word action) {
+    DetourGuard in_flight;
     auto value = duration.load()(action);
     return reinterpret_cast<Word>(NM_ACTION_CALLER) == timing_calls + 18 ? playback(action, value, true) : value;
 }
 float detour_rate(Word action) {
+    DetourGuard in_flight;
     auto value = rate.load()(action);
     return reinterpret_cast<Word>(NM_ACTION_CALLER) == timing_calls + 6 ? playback(action, value, false) : value;
 }
 
 uint32_t detour_animate(Word a, uint32_t default_id, Word c, Word d) {
+    DetourGuard in_flight;
     auto key = identify(a);
     dispatch(key.hash, NM_ACTION_PHASE_SELECT_ANIMATION);
     nm_animation_override_t cfg{};
@@ -348,16 +419,30 @@ uint32_t detour_animate(Word a, uint32_t default_id, Word c, Word d) {
 // current outer call, including nested/reentrant resolution.
 thread_local int32_t current_variant = -1;
 Row* detour_art(Word a, Row* out, uint32_t variant, uint8_t warn, Word option) {
+    DetourGuard in_flight;
     nm_projectile_policy_t p{};
     struct VariantGuard {
         int32_t& slot;
         int32_t prev;
         ~VariantGuard() { slot = prev; }
     } guard{current_variant, current_variant};
-    current_variant = select(projectiles, identify(a), p) && (p.mode == NM_PROJ_POLICY_OVERRIDE_ART_VARIATION ||
-                                                              p.mode == NM_PROJ_POLICY_OVERRIDE_ROW)
-                          ? p.art_variation_index
-                          : -1;
+    int32_t next_variant = -1;
+    if (select(projectiles, identify(a), p)) {
+        if (p.mode == NM_PROJ_POLICY_OVERRIDE_ART_VARIATION) {
+            next_variant = p.art_variation_index;
+        } else if (p.mode == NM_PROJ_POLICY_OVERRIDE_ROW && p.art_variation_index >= 0 &&
+                   projectile_select_depth == 0) {
+            bool row_out_of_range = false;
+            guarded([&] {
+                Word start = 0, end = 0;
+                const auto owner = read<Word>(a, 0x360);
+                if (read_projectile_table(owner, start, end) && !in_range(p, (end - start) / kProjectileStride))
+                    row_out_of_range = true;
+            });
+            if (!row_out_of_range) next_variant = p.art_variation_index;
+        }
+    }
+    current_variant = next_variant;
     Row* result = nullptr;
     if (current_variant >= 0) {
         guarded([&] { result = art.load()(a, out, static_cast<uint32_t>(current_variant), 0, option); });
@@ -367,6 +452,7 @@ Row* detour_art(Word a, Row* out, uint32_t variant, uint8_t warn, Word option) {
     return result;
 }
 Row* detour_proj_art(Row* out, Word b, Word c, Word d, Word e, uint32_t variant, Word g, uint8_t warn, Word i) {
+    DetourGuard in_flight;
     return proj_art.load()(out, b, c, d, e, current_variant < 0 ? variant : static_cast<uint32_t>(current_variant),
                            g, warn, i);
 }
@@ -426,7 +512,24 @@ void install(nm_build_id_t build, uint64_t image, HookEngine& hooks, std::vector
 }
 #endif
 
+void quiesce() {
+    // Clear registrations before unhooking and drain in-flight callbacks while stubs stay executable.
+    {
+        std::lock_guard lock(gate);
+        aliases.clear();
+        adapters.clear();
+        projectiles.clear();
+        animations.clear();
+    }
+    std::lock_guard serial(dispatch_gate);
+}
+
 void reset() {
+    quiesce();
+    // Wait for other threads to exit detours (including their original calls) before stub reclamation.
+    while (active_detours.load(std::memory_order_acquire) > local_detour_depth) {
+        std::this_thread::yield();
+    }
     std::lock_guard serial(dispatch_gate);
     std::lock_guard lock(gate);
     aliases.clear();
@@ -435,6 +538,7 @@ void reset() {
     animations.clear();
     diag = {};
     factories = nullptr;
+    timing_calls = 0;
     live = false;
 }
 } // namespace nativemods::actions
@@ -496,7 +600,13 @@ nm_status_t NM_CALL nm_action_subscribe_adapter(const char* id, nm_action_lifecy
     // This ABI subscribes to all five phases, with no per-phase filter.
     constexpr unsigned phases = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 6);
     if (live && (diag.hooked_mask & phases) != phases) return NM_ERR_SYMBOL_UNVERIFIED;
-    adapters.emplace(next_handle, Adapter{fold(id), cb, ctx});
+    const uint16_t hash = fold(id);
+    if (auto alias = find_alias(hash); alias != aliases.end()) {
+        if (alias->second.name != id) return NM_ERR_ALREADY_EXISTS;
+    } else if (auto known = stock.find(hash); known != stock.end() && known->second != id) {
+        return NM_ERR_ALREADY_EXISTS;
+    }
+    adapters.emplace(next_handle, Adapter{hash, id, cb, ctx});
     *out = next_handle++;
     return NM_OK;
 }
@@ -553,7 +663,7 @@ nm_status_t NM_CALL nm_action_get_diagnostics(nm_action_diagnostics_t* out) {
 }
 nm_status_t NM_CALL nm_test_dispatch_action_lifecycle(const char* id, uint32_t phase) {
     if (!valid(id) || phase > NM_ACTION_PHASE_EMIT_PRIMARY) return NM_ERR_INVALID_ARG;
-    dispatch(fold(id), phase);
+    dispatch(fold(id), phase, id);
     return NM_OK;
 }
 nm_status_t NM_CALL nm_test_eval_projectile_policy(const char* id, uint32_t count, nm_projectile_policy_t* out) {

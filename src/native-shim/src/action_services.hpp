@@ -29,6 +29,7 @@ struct FactoryMap {
 using BindSite = std::function<bool(const char* name, void* detour, void** original)>;
 void bind_sites(const FactoryMap* map, Word timing_site, const BindSite& bind);
 void install(nm_build_id_t build, uint64_t image, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles);
+void quiesce();
 void reset();
 } // namespace actions
 } // namespace nativemods

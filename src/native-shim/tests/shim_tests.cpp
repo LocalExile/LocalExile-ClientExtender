@@ -7825,13 +7825,40 @@ int64_t NM_CALL fake_oodle_decompress(
     return raw_len;
 }
 
+float (*volatile g_action_timing_target)(nativemods::actions::Word) = nullptr;
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+float invoke_action_timing_site(nativemods::actions::Word act) {
+    float (*fn)(nativemods::actions::Word) = g_action_timing_target;
+    volatile float out = fn(act);
+    return out;
+}
+
 int test_action_detours() {
     using namespace nativemods::actions;
     reset();
     static uint16_t looked_up;
     static unsigned emissions, preloads;
-    static uint32_t variant;
+    static uint32_t variant, stock_anim;
+    static uint8_t select_sets_flag;
+    static bool burning_calls_art;
+    static bool nest_art_once;
+    static uint32_t nested_outer_variant;
     static Row* (*resolve_art)(Row*, Word, Word, Word, Word, uint32_t, Word, uint8_t, Word);
+    static Row* (*outer_art_hook)(Word, Row*, uint32_t, uint8_t, Word);
+    looked_up = 0;
+    emissions = 0;
+    preloads = 0;
+    variant = 0;
+    stock_anim = 2;
+    select_sets_flag = 0;
+    burning_calls_art = false;
+    nest_art_once = false;
+    nested_outer_variant = 99;
     auto fake_find = +[](const FactoryMap* map, const Factory** out, const Key* key) {
         looked_up = key->hash;
         *out = map->begin;
@@ -7839,22 +7866,37 @@ int test_action_detours() {
     };
     auto fake_lookup = +[](uint16_t, void* ctx, void*, uint8_t) { return ctx; };
     auto fake_preload = +[](uint16_t, void*, void*, void*) { ++preloads; };
-    auto fake_select = +[](Word) {};
+    auto fake_select = +[](Word a) {
+        if (select_sets_flag) *reinterpret_cast<uint8_t*>(a + 0x330) = select_sets_flag;
+    };
     auto fake_arrow = +[](Word, Row* row, Word, Word) { return row; };
-    auto fake_burning = +[](Word, Row* row) { return row; };
+    auto fake_burning = +[](Word a, Row* row) {
+        if (burning_calls_art) return outer_art_hook(a, row, 0, 1, 0);
+        return row;
+    };
     static void* emitted_action;
     auto fake_emit = +[](void* action, uint64_t b, float c, uint64_t d, uint64_t e, uint64_t f, uint32_t g, uint8_t h) {
         ++emissions;
         if (b == 0x200000002ull && c == 3.25f && d == 4 && e == 5 && f == 0x600000006ull && g == 7 && h == 8)
             emitted_action = action;
     };
-    auto fake_animation = +[](Word, uint32_t, Word, Word) -> uint32_t { return 2; };
-    auto fake_art = +[](Word, Row* row, uint32_t index, uint8_t, Word) {
+    auto fake_animation = +[](Word, uint32_t, Word, Word) -> uint32_t { return stock_anim; };
+    auto fake_art = +[](Word a, Row* row, uint32_t index, uint8_t, Word) {
+        if (nest_art_once) {
+            nest_art_once = false;
+            Row inner_row = *row;
+            outer_art_hook(0, &inner_row, 0, 0, 0);
+            resolve_art(row, 0, 0, 0, 0, 0, 0, 0, 0);
+            nested_outer_variant = variant;
+            return row;
+        }
+        (void)a;
         return resolve_art(row, 0, 0, 0, 0, index, 0, 0, 0);
     };
     auto fake_inner = +[](Row* row, Word, Word, Word, Word, uint32_t index, Word, uint8_t, Word) {
         variant = index;
-        row->value = index < 3 ? 1 : 0;
+        if (!row->value) row->value = index < 3 ? 1 : 0;
+        else if (index >= 3) row->value = 0;
         return row;
     };
     auto fake_timing = +[](Word) { return 1.0f; };
@@ -7879,6 +7921,7 @@ int test_action_detours() {
     });
     auto hook = [&]<class F>(const char* name, F) { return reinterpret_cast<F>(sites.at(std::string("skills.action_") + name)); };
     resolve_art = hook("resolve_proj_art", fake_inner);
+    outer_art_hook = hook("resolve_art_variation", fake_art);
     uint64_t token{};
     CHECK(nm_action_register_alias("Pr3Arrow", "BurningArrow", 2, &token) == NM_OK);
     uint32_t phases = 0;
@@ -7914,16 +7957,53 @@ int test_action_detours() {
     nm_projectile_policy_t p{NM_PROJ_POLICY_OVERRIDE_ROW, 1, 2, 0};
     CHECK(nm_action_set_projectile_policy("Pr3Arrow", &p, &token) == NM_OK);
     action.selected = row;
+    // Empty replacement CollisionBehaviourFlags must restore incoming action+0x330 flags (stock RVA 0x1bb919d).
+    *reinterpret_cast<uint8_t*>(a + 0x330) = 5;
+    select_sets_flag = 2;
     hook("select_projectile", fake_select)(a);
     CHECK(action.selected.value == first + 234 && action.selected.owner == row.owner);
+    CHECK(*reinterpret_cast<uint8_t*>(a + 0x330) == 5);
+    // Non-empty replacement CollisionBehaviourFlags ORs each 4-byte entry's low byte into action+0x330.
+    uint32_t repl_flags[2]{0x04u, 0x08u};
+    Word flag_count = 2, flag_ptr = reinterpret_cast<Word>(repl_flags);
+    std::memcpy(rows + 234 + 0xd2, &flag_count, sizeof(flag_count));
+    std::memcpy(rows + 234 + 0xda, &flag_ptr, sizeof(flag_ptr));
+    action.selected = row;
+    *reinterpret_cast<uint8_t*>(a + 0x330) = 5;
+    hook("select_projectile", fake_select)(a);
+    CHECK(action.selected.value == first + 234 && *reinterpret_cast<uint8_t*>(a + 0x330) == 0x0cu);
+    // Excessive flag count (> 65535) must reject the row replacement without mutating action+0x330.
+    flag_count = 70000;
+    std::memcpy(rows + 234 + 0xd2, &flag_count, sizeof(flag_count));
+    action.selected = row;
+    *reinterpret_cast<uint8_t*>(a + 0x330) = 5;
+    select_sets_flag = 0;
+    hook("select_projectile", fake_select)(a);
+    CHECK(action.selected.value == first && *reinterpret_cast<uint8_t*>(a + 0x330) == 5);
+    flag_count = 0;
+    std::memcpy(rows + 234 + 0xd2, &flag_count, sizeof(flag_count));
+
     CHECK(hook("proj_arrow_select", fake_arrow)(a, &row, 0, 0)->value == first + 234);
     row.value = first;
     CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first + 234);
+    // Out-of-range OverrideProjectileRow must not commit artVariationIndex when burning_arrow_select resolves art.
     table[1] = first + 234;
     row.value = first;
-    CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first);
+    burning_calls_art = true;
+    variant = 99;
+    CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first && variant == 0);
+    burning_calls_art = false;
+    // Standalone art lookup also respects out-of-range row policy when action.selected exposes table bounds.
+    variant = 99;
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 0);
     row.owner = 0;
     CHECK(hook("burning_arrow_select", fake_burning)(a, &row)->value == first);
+    table[1] = first + sizeof(rows);
+    row.value = first;
+    row.owner = reinterpret_cast<Word>(owner);
+    // Reentrant nested detour_art must restore outer current_variant via RAII VariantGuard.
+    nest_art_once = true;
+    CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && nested_outer_variant == 2);
     CHECK(hook("resolve_art_variation", fake_art)(a, &row, 0, 1, 0)->value && variant == 2);
     p.mode = NM_PROJ_POLICY_OVERRIDE_ART_VARIATION;
     p.art_variation_index = 9;
@@ -7940,9 +8020,108 @@ int test_action_detours() {
     CHECK(nm_action_set_animation_override("Pr3Arrow", &cfg, &token) == NM_OK);
     CHECK(hook("select_animation", fake_animation)(a, 3, 0, 0) == 10);
     CHECK(hook("animation_duration", fake_timing)(a) == 1 && hook("animation_rate", fake_timing)(a) == 1);
+    // Test NM_ANIMATION_SUPPRESS_STOCK and weapon_class_fallback branches.
+    uint64_t anim_tok = 0;
+    nm_animation_override_t sup{-1, 1, -1, NM_ANIMATION_SUPPRESS_STOCK, {}};
+    CHECK(nm_action_set_animation_override("Pr3Arrow", &sup, &anim_tok) == NM_OK);
+    CHECK(hook("select_animation", fake_animation)(a, 7, 0, 0) == 7);
+    CHECK(nm_action_clear_override(anim_tok) == NM_OK);
+    nm_animation_override_t fb{-1, 1, 17, 0, {}};
+    CHECK(nm_action_set_animation_override("Pr3Arrow", &fb, &anim_tok) == NM_OK);
+    stock_anim = 2;
+    CHECK(hook("select_animation", fake_animation)(a, 7, 0, 0) == 2);
+    stock_anim = 179;
+    CHECK(hook("select_animation", fake_animation)(a, 7, 0, 0) == 17);
+    stock_anim = 2;
+    CHECK(nm_action_clear_override(anim_tok) == NM_OK);
+    // Adapter identity: reject stock hash collision ("Custom59906" collides with BurningArrow = 1045).
+    CHECK(nm_action_subscribe_adapter("Custom59906", [](uint16_t, uint32_t, void*) {}, nullptr, &anim_tok)
+          == NM_ERR_ALREADY_EXISTS);
+    // Stale adapter must not fire after an alias hash is reused by a different alias name.
+    uint64_t a535 = 0, a540 = 0, sub535 = 0;
+    int fired535 = 0;
+    CHECK(nm_action_register_alias("Alias535", "BurningArrow", 0, &a535) == NM_OK);
+    CHECK(nm_action_subscribe_adapter("Alias535", [](uint16_t, uint32_t, void* c) { ++*static_cast<int*>(c); },
+                                      &fired535, &sub535) == NM_OK);
+    CHECK(nm_action_unregister(a535) == NM_OK);
+    CHECK(nm_action_register_alias("Alias540", "BurningArrow", 0, &a540) == NM_OK);
+    CHECK(hook("factory_lookup", fake_lookup)(62136, &map, nullptr, 0) == &map && fired535 == 0);
+    CHECK(nm_action_unregister(sub535) == NM_OK && nm_action_unregister(a540) == NM_OK);
+
     nm_action_diagnostics_t d{};
     CHECK(nm_action_get_diagnostics(&d) == NM_OK && d.hooked_mask == 0xfff && phases == 31);
-    CHECK(d.overridden_projectile_selects == 3 && d.suppressed_primary_emissions == 1);
+    CHECK(d.overridden_projectile_selects == 4 && d.suppressed_primary_emissions == 1);
+
+    // Verify playback() scaling when NM_ACTION_CALLER matches timing_calls + 18 / + 6.
+    static Word captured_caller = 0;
+    auto probe_caller = +[](Word) -> float {
+#if defined(_MSC_VER)
+        captured_caller = reinterpret_cast<Word>(_ReturnAddress());
+#else
+        captured_caller = reinterpret_cast<Word>(__builtin_return_address(0));
+#endif
+        return 1.0f;
+    };
+    auto invoke_timing = [](float (*fn)(Word), Word act) -> float {
+        g_action_timing_target = fn;
+        return invoke_action_timing_site(act);
+    };
+    (void)invoke_timing(probe_caller, a);
+    CHECK(captured_caller != 0);
+    reset();
+    bind_sites(&map, captured_caller - 18, [&](const char* name, void* detour, void** original) {
+        sites[name] = detour;
+        *original = reinterpret_cast<void*>(fake_timing);
+        return true;
+    });
+    CHECK(nm_action_register_alias("Pr3Arrow", "BurningArrow", 2, &token) == NM_OK);
+    CHECK(nm_action_set_animation_override("Pr3Arrow", &cfg, &anim_tok) == NM_OK);
+    CHECK(invoke_timing(hook("animation_duration", fake_timing), a) == 0.5f);
+    CHECK(hook("animation_duration", fake_timing)(a) == 1.0f);
+    reset();
+    bind_sites(&map, captured_caller - 6, [&](const char* name, void* detour, void** original) {
+        sites[name] = detour;
+        *original = reinterpret_cast<void*>(fake_timing);
+        return true;
+    });
+    CHECK(nm_action_register_alias("Pr3Arrow", "BurningArrow", 2, &token) == NM_OK);
+    CHECK(nm_action_set_animation_override("Pr3Arrow", &cfg, &anim_tok) == NM_OK);
+    CHECK(invoke_timing(hook("animation_rate", fake_timing), a) == 2.0f);
+    CHECK(hook("animation_rate", fake_timing)(a) == 1.0f);
+
+    // Verify quiesce() + reset() drain an in-flight detour callback AND original call before returning.
+    reset();
+    static std::atomic<bool> in_orig{false}, release_orig{false}, orig_done{false};
+    in_orig = false;
+    release_orig = false;
+    orig_done = false;
+    auto blocking_lookup = +[](uint16_t, void* ctx, void*, uint8_t) -> void* {
+        in_orig.store(true, std::memory_order_release);
+        while (!release_orig.load(std::memory_order_acquire)) std::this_thread::yield();
+        orig_done.store(true, std::memory_order_release);
+        return ctx;
+    };
+    bind_sites(&map, 0, [&](const char* name, void* detour, void** original) {
+        sites[name] = detour;
+        if (std::strcmp(name, "skills.action_factory_lookup") == 0) *original = reinterpret_cast<void*>(blocking_lookup);
+        else *original = reinterpret_cast<void*>(fake_timing);
+        return true;
+    });
+    std::thread worker([&] { (void)hook("factory_lookup", fake_lookup)(1045, &map, nullptr, 0); });
+    while (!in_orig.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::atomic<bool> reset_finished{false};
+    std::thread teardown([&] {
+        quiesce();
+        reset();
+        reset_finished.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    CHECK(!reset_finished.load(std::memory_order_acquire));
+    release_orig.store(true, std::memory_order_release);
+    worker.join();
+    teardown.join();
+    CHECK(orig_done.load(std::memory_order_acquire) && reset_finished.load(std::memory_order_acquire));
+
     reset();
     bind_sites(nullptr, 0, [](const char* site, void*, void**) {
         return std::strcmp(site, "skills.action_proj_emit_primary") != 0;
@@ -7955,6 +8134,9 @@ int test_action_detours() {
     CHECK(nm_action_register_alias("Pr3Arrow", "BurningArrow", 2, &token) == NM_ERR_SYMBOL_UNVERIFIED);
     CHECK(nm_action_subscribe_adapter("BurningArrow", [](uint16_t, uint32_t, void*) {}, nullptr, &token)
           == NM_ERR_SYMBOL_UNVERIFIED);
+    nm_projectile_policy_t sup_p{NM_PROJ_POLICY_SUPPRESS_CLIENT_PREDICTED, -1, -1, 0};
+    CHECK(nm_action_set_projectile_policy("BurningArrow", &sup_p, &token) == NM_ERR_SYMBOL_UNVERIFIED);
+    CHECK(nm_action_set_animation_override("BurningArrow", &cfg, &token) == NM_ERR_SYMBOL_UNVERIFIED);
     reset();
     ++g_tests_passed;
     return 0;
@@ -8034,6 +8216,47 @@ int test_action_services() {
     CHECK(d.projectile_policies == 2 && d.animation_overrides == 1 && d.suppressed_primary_emissions == 1);
     CHECK(d.overridden_animation_selects == 1 && d.overridden_projectile_selects == 1);
     CHECK(table->action_unregister(adapter) == NM_OK && table->action_unregister(alias) == NM_OK);
+    // Self-unregistering callback must not deadlock dispatch_gate and must stop future invocations.
+    static uint64_t self_handle = 0;
+    static int self_calls = 0;
+    self_handle = 0;
+    self_calls = 0;
+    CHECK(table->action_subscribe_adapter(
+              "BurningArrow",
+              [](uint16_t, uint32_t, void*) {
+                  ++self_calls;
+                  (void)nm_action_unregister(self_handle);
+              },
+              nullptr, &self_handle) == NM_OK);
+    CHECK(nm_test_dispatch_action_lifecycle("BurningArrow", 0) == NM_OK && self_calls == 1);
+    CHECK(nm_test_dispatch_action_lifecycle("BurningArrow", 0) == NM_OK && self_calls == 1);
+    // Concurrent unregister waits for an in-flight callback to finish on dispatch_gate.
+    static std::atomic<bool> cb_entered{false}, cb_release{false}, cb_exited{false};
+    cb_entered = false;
+    cb_release = false;
+    cb_exited = false;
+    uint64_t drain_handle = 0;
+    CHECK(table->action_subscribe_adapter(
+              "BurningArrow",
+              [](uint16_t, uint32_t, void*) {
+                  cb_entered.store(true, std::memory_order_release);
+                  while (!cb_release.load(std::memory_order_acquire)) std::this_thread::yield();
+                  cb_exited.store(true, std::memory_order_release);
+              },
+              nullptr, &drain_handle) == NM_OK);
+    std::thread cb_worker([&] { (void)nm_test_dispatch_action_lifecycle("BurningArrow", 0); });
+    while (!cb_entered.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::atomic<bool> unreg_done{false};
+    std::thread unreg_worker([&] {
+        (void)table->action_unregister(drain_handle);
+        unreg_done.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    CHECK(!unreg_done.load(std::memory_order_acquire));
+    cb_release.store(true, std::memory_order_release);
+    cb_worker.join();
+    unreg_worker.join();
+    CHECK(cb_exited.load(std::memory_order_acquire) && unreg_done.load(std::memory_order_acquire));
     phases = 0;
     CHECK(nm_test_dispatch_action_lifecycle("Alias535", 0) == NM_OK && phases == 0);
     CHECK(table->action_query_hash("Alias535", &hash, &found) == NM_OK && !found);
