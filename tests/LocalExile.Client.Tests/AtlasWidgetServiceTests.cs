@@ -9,7 +9,7 @@ namespace LocalExile.Client.Host.Tests;
 public sealed class AtlasWidgetServiceTests
 {
     [Fact]
-    public void HostDoesNotAdvertiseWidgetsInReleased172()
+    public void HostDoesNotAdvertiseWidgetsInReleased180()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "NativeMods.slnx")))
@@ -19,13 +19,40 @@ public sealed class AtlasWidgetServiceTests
         int property = Array.FindIndex(source, line => line.Contains("public AtlasWidgetService AtlasWidgets", StringComparison.Ordinal));
         Assert.True(property > 0);
         Assert.DoesNotContain("1.7.2+", source[property - 1], StringComparison.Ordinal);
+        Assert.DoesNotContain("1.8.0+", source[property - 1], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void WidgetGuideRangeExcludesReleased172()
+    public void WidgetGuideRangeExcludesReleased180()
     {
-        Assert.Equal(SdkVersion.Parsed > new Version(1, 7, 2) && SdkVersion.Parsed < new Version(2, 0, 0),
-            SdkVersion.IsCompatible(">1.7.2 <2.0.0"));
+        Assert.Equal(SdkVersion.Parsed > new Version(1, 8, 0) && SdkVersion.Parsed < new Version(2, 0, 0),
+            SdkVersion.IsCompatible(">1.8.0 <2.0.0"));
+    }
+
+    [Fact]
+    public void SimulatedClickSubscriptionUsesMonotonicTokenAndGuardsDispose()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        uint id = bridge.RegisterAtlasWidget(
+            AtlasWidgetKind.Beacon, "B", null, "tip", null, 0, 1, false, 0f, 0f);
+        Assert.NotEqual(0u, id);
+
+        int hits = 0;
+        Action<uint> shared = _ => hits++;
+        var first = bridge.RegisterAtlasWidgetClickCallback(shared);
+        var second = bridge.RegisterAtlasWidgetClickCallback(shared);
+
+        first.Dispose(); // stale subscription with same delegate must NOT clear newer subscription
+        Assert.True(bridge.SimulateAtlasWidgetClick(id));
+        Assert.Equal(1, hits);
+
+        second.Dispose();
+        Assert.False(bridge.SimulateAtlasWidgetClick(id));
+        Assert.Equal(1, hits);
+
+        bridge.Dispose();
+        using var afterDispose = bridge.RegisterAtlasWidgetClickCallback(shared);
+        Assert.False(bridge.SimulateAtlasWidgetClick(id));
     }
 
     private sealed class WidgetMod : IClientMod

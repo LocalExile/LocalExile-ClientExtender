@@ -1393,7 +1393,14 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
     const NtApi& nt = nt_api();
     const bool skip_freeze_for_wine = nt.is_wine && !hook_test::force_thread_freeze.load(std::memory_order_relaxed);
     if (!nt.next_thread || !nt.query_system || skip_freeze_for_wine) {
-        if (chain->body_active) return false;
+        if (chain->body_active) {
+            if (!skip_freeze_for_wine) return false;
+            const auto& expected = installing ? chain->original_bytes : chain->pending_patch;
+            if (((!installing || chain->has_body_edits) && chain->body_active->load()) ||
+                std::memcmp(target, expected.data(), len) != 0) {
+                return false;
+            }
+        }
         if (skip_freeze_for_wine) {
             try {
                 static std::once_flag wine_bypass_log_once;
@@ -1488,7 +1495,10 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
         if (chain->body_active) {
             const auto& expected = installing ? chain->original_bytes : chain->pending_patch;
             if (((!installing || chain->has_body_edits) && chain->body_active->load()) ||
-                std::memcmp(target, expected.data(), len) != 0) return finish(false);
+                std::memcmp(target, expected.data(), len) != 0) {
+                finish(false);
+                return failed("hook target active or bytes changed during rewrite", 0, 0);
+            }
         }
 
         // Pass 1: read every frozen thread's RIP and decide where it goes. Nothing is changed yet, so a thread whose
@@ -1516,26 +1526,40 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
                     (rip >= tramp_addr && rip < tramp_addr + chain->trampoline_page_size) ||
                     (rip >= reinterpret_cast<uintptr_t>(chain->head_stub_page) &&
                      rip < reinterpret_cast<uintptr_t>(chain->head_stub_page) + chain->head_stub_size)) {
-                    return finish(false);
+                    finish(false);
+                    return failed("frozen thread RIP inside hooked function/detour", t.tid, 0);
                 }
                 // A non-inlined guard can be suspended before incrementing the active count.
                 if (!installing || chain->has_body_edits) {
                     MEMORY_BASIC_INFORMATION stack{};
                     if (!VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &stack, sizeof(stack)) ||
-                        stack.State != MEM_COMMIT || (stack.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return finish(false);
+                        stack.State != MEM_COMMIT || (stack.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+                        const DWORD err = GetLastError();
+                        finish(false);
+                        return failed("VirtualQuery failed on frozen thread stack", t.tid, err);
+                    }
                     const auto end = reinterpret_cast<uintptr_t>(stack.BaseAddress) + stack.RegionSize;
                     uintptr_t words[256];
-                    for (auto sp = ctx.Rsp; sp < end;) {
-                        const size_t size = std::min<size_t>(end - sp, sizeof(words));
-                        if (size % sizeof(uintptr_t) ||
-                            !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(sp), words, size, nullptr)) {
-                            return finish(false);
+                    const uintptr_t raw_sp = static_cast<uintptr_t>(ctx.Rsp);
+                    const uintptr_t aligned_sp = (raw_sp + sizeof(uintptr_t) - 1u) & ~(sizeof(uintptr_t) - 1u);
+                    if (aligned_sp >= raw_sp) {
+                        for (auto sp = aligned_sp; sp < end && (end - sp) >= sizeof(uintptr_t);) {
+                            const size_t avail = (end - sp) & ~(sizeof(uintptr_t) - 1u);
+                            const size_t size = std::min<size_t>(avail, sizeof(words));
+                            if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(sp), words, size, nullptr)) {
+                                const DWORD err = GetLastError();
+                                finish(false);
+                                return failed("ReadProcessMemory failed on frozen thread stack", t.tid, err);
+                            }
+                            for (size_t j = 0; j < size / sizeof(uintptr_t); ++j) {
+                                const auto ret = words[j];
+                                if (installing ? inside(ret) : (ret > detour_begin && ret < detour_end)) {
+                                    finish(false);
+                                    return failed("frozen thread stack references hooked function/detour", t.tid, 0);
+                                }
+                            }
+                            sp += size;
                         }
-                        for (size_t j = 0; j < size / sizeof(uintptr_t); ++j) {
-                            const auto ret = words[j];
-                            if (installing ? inside(ret) : (ret > detour_begin && ret < detour_end)) return finish(false);
-                        }
-                        sp += size;
                     }
                 }
             }

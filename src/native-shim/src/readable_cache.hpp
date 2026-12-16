@@ -59,7 +59,10 @@ inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
         if (VirtualQuery(reinterpret_cast<const void*>(start), &mbi, sizeof(mbi)) == 0) return false;
         if (mbi.State != MEM_COMMIT) return false;
         const DWORD prot = mbi.Protect & 0xFFu;
-        if (prot == PAGE_NOACCESS || (mbi.Protect & PAGE_GUARD) != 0) return false;
+        const bool readable = prot == PAGE_READONLY || prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+                              prot == PAGE_EXECUTE_READ || prot == PAGE_EXECUTE_READWRITE ||
+                              prot == PAGE_EXECUTE_WRITECOPY;
+        if (!readable || (mbi.Protect & PAGE_GUARD) != 0) return false;
         const uintptr_t lo = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
         const uintptr_t hi = lo + mbi.RegionSize;
         if (hi <= start) return false;
@@ -81,9 +84,10 @@ inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
 
 #if defined(_WIN32)
 inline bool ptr_writable(const void* ptr, size_t len) noexcept {
+    if (!ptr || len == 0) return false;
     uintptr_t at = reinterpret_cast<uintptr_t>(ptr);
     const uintptr_t end = at + len;
-    if (!at || end < at) return false;
+    if (end < at) return false;
     while (at < end) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (!VirtualQuery(reinterpret_cast<const void*>(at), &mbi, sizeof(mbi)) ||

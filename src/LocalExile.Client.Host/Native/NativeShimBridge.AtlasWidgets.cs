@@ -271,8 +271,8 @@ public sealed unsafe partial class NativeShimBridge
         desc.Progress = progress;
         desc.MaxProgress = maxProgress;
         desc.IsActive = isActive ? (byte)1 : (byte)0;
-        desc.OffsetX = float.IsFinite(offsetX) ? offsetX : 0f;
-        desc.OffsetY = float.IsFinite(offsetY) ? offsetY : 0f;
+        desc.OffsetX = offsetX;
+        desc.OffsetY = offsetY;
 
         WriteUtf8(title, desc.Title, 64);
         WriteUtf8(tooltip, desc.Tooltip, 256);

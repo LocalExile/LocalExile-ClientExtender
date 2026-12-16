@@ -193,6 +193,17 @@ constexpr int16_t kTrackerOnClickBytes[] = {
 constexpr Pattern kTrackerOnClickPat{
     kTrackerOnClickBytes, sizeof(kTrackerOnClickBytes) / sizeof(kTrackerOnClickBytes[0])};
 
+// PrimordialBossTracker::OnConfigChanged (RVA 0x007b7d20, ConfigObserver vtable[0], observer = tracker + 0x2a0).
+constexpr int16_t kTrackerOnConfigChangedBytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x56, 0x48, 0x83, 0xEC, 0x20,
+    0x4D, 0x8B, 0x58, 0x08, 0x48, 0x8B, 0xD9, 0x4D, 0x8B, 0x10,
+    0xB9, 0x02, 0x00, 0x00, 0x00, 0x4C, 0x3B, 0xD9, 0x4D, 0x8B,
+    0xC3, 0x48, 0x8B, 0xF2, 0x48, 0x8D, 0x15, -1, -1, -1, -1,
+    0x4C, 0x0F, 0x47,
+};
+constexpr Pattern kTrackerOnConfigChangedPat{
+    kTrackerOnConfigChangedBytes, sizeof(kTrackerOnConfigChangedBytes) / sizeof(kTrackerOnConfigChangedBytes[0])};
+
 // PrimordialBossTracker::UpdateOpacityAndScale (RVA 0x007b7e40).
 constexpr int16_t kTrackerUpdateOpacityScaleBytes[] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18,
@@ -391,7 +402,7 @@ bool find_widget_record_copy(uint32_t widget_id, AtlasWidgetRecord& out) noexcep
 // Live Win64 hooks (3.29.3d verified offsets & signatures)
 // ---------------------------------------------------------------------------
 
-HookBatch<6> g_hooks;
+HookBatch<7> g_hooks;
 
 #if defined(_WIN32)
 
@@ -412,6 +423,7 @@ constexpr size_t   kUiElementFrameSubobjOffset     = 0x220u;
 constexpr size_t   kUiElementImageSubobjOffset     = 0x228u;
 constexpr size_t   kUiTextElementTextIfaceOffset   = 0x298u;
 
+constexpr size_t   kTrackerConfigObserverOffset    = 0x2a0u;
 constexpr size_t   kTrackerTooltipTextOffset       = 0x2c0u;
 constexpr size_t   kTrackerNotchesOffset           = 0x2d8u;
 constexpr size_t   kTrackerRowPtrOffset            = 0x2f0u;
@@ -441,6 +453,7 @@ using TrackerRefreshFn          = void (*)(void* self);
 using TrackerUpdateProgressFn   = void (*)(void* self);
 using GetPrimordialTooltipFn    = void* (*)(void* out_pair, int32_t boss_id);
 using TrackerOnClickFn          = void (*)(void* self);
+using TrackerOnConfigChangedFn  = void (*)(void* observer, void* cfg, void* sec, void* key);
 
 using UiAllocatorGetFn          = void** (*)();
 using UiAllocatorAllocSlotFn    = void* (*)(void* mgr, uint32_t size);
@@ -500,6 +513,7 @@ struct RuntimeState {
     HookOriginal<TrackerUpdateProgressFn>   orig_tracker_progress;
     HookOriginal<GetPrimordialTooltipFn>    orig_get_tooltip;
     HookOriginal<TrackerOnClickFn>          orig_tracker_on_click;
+    HookOriginal<TrackerOnConfigChangedFn>  orig_tracker_config_changed;
 
     // Decoded direct helpers
     TrackerRefreshFn          fn_opacity_scale   = nullptr;
@@ -1253,6 +1267,20 @@ void detour_tracker_on_click(void* self) {
     }
 }
 
+void detour_tracker_on_config_changed(void* observer, void* cfg, void* sec, void* key) {
+    ActiveCallGuard guard;
+    if (observer) {
+        const void* tracker = static_cast<const uint8_t*>(observer) - kTrackerConfigObserverOffset;
+        uint32_t wid = 0;
+        if (find_custom_beacon_widget_id(tracker, wid)) {
+            return;
+        }
+    }
+    if (auto orig = g_rt.orig_tracker_config_changed.load()) {
+        orig(observer, cfg, sec, key);
+    }
+}
+
 void reset_widgets() noexcept {
     g_rt.orig_atlas_ctor.reset();
     g_rt.orig_atlas_update.reset();
@@ -1260,6 +1288,7 @@ void reset_widgets() noexcept {
     g_rt.orig_tracker_progress.reset();
     g_rt.orig_get_tooltip.reset();
     g_rt.orig_tracker_on_click.reset();
+    g_rt.orig_tracker_config_changed.reset();
 
     // A reinstallation on the same screen must reuse its existing children.
     g_rt.synced_generation = 0;
@@ -1365,6 +1394,7 @@ bool find_atlas_widgets_patch_locations(
         find_unique_in_range(code, 0, code_size, kTrackerUpdateTooltipPat, out.tracker_update_tooltip_offset) != 1u ||
         find_unique_in_range(code, 0, code_size, kGetPrimordialTooltipPat, out.get_primordial_tooltip_offset) != 1u ||
         find_unique_in_range(code, 0, code_size, kTrackerOnClickPat, out.tracker_onclick_offset) != 1u ||
+        find_unique_in_range(code, 0, code_size, kTrackerOnConfigChangedPat, out.tracker_on_config_changed_offset) != 1u ||
         find_unique_in_range(code, 0, code_size, kTrackerUpdateOpacityScalePat, out.tracker_update_opacity_scale_offset) != 1u) {
         return false;
     }
@@ -1647,7 +1677,8 @@ static bool arm_atlas_widgets_patch(uint64_t image_base, HookEngine& hooks, Add 
         !install_one(loc.tracker_refresh_offset, reinterpret_cast<void*>(&detour_tracker_refresh), g_rt.orig_tracker_refresh, "PrimordialBossTracker::Refresh") ||
         !install_one(loc.tracker_update_progress_offset, reinterpret_cast<void*>(&detour_tracker_update_progress), g_rt.orig_tracker_progress, "PrimordialBossTracker::UpdateProgress") ||
         !install_one(loc.get_primordial_tooltip_offset, reinterpret_cast<void*>(&detour_get_primordial_tooltip), g_rt.orig_get_tooltip, "GetPrimordialTooltip") ||
-        !install_one(loc.tracker_onclick_offset, reinterpret_cast<void*>(&detour_tracker_on_click), g_rt.orig_tracker_on_click, "PrimordialBossTracker::OnClick")) {
+        !install_one(loc.tracker_onclick_offset, reinterpret_cast<void*>(&detour_tracker_on_click), g_rt.orig_tracker_on_click, "PrimordialBossTracker::OnClick") ||
+        !install_one(loc.tracker_on_config_changed_offset, reinterpret_cast<void*>(&detour_tracker_on_config_changed), g_rt.orig_tracker_config_changed, "PrimordialBossTracker::OnConfigChanged")) {
         return false;
     }
     return true;
@@ -1665,7 +1696,7 @@ bool install_atlas_widgets_patch(nm_build_id_t build_id, uint64_t image_base, Ho
 #else
     auto install = [&](auto add) { return arm_atlas_widgets_patch(image_base, hooks, add); };
     if (!g_hooks.install(install, [&](auto h) { return hooks.remove(h) == NM_OK; }, reset_widgets)) return false;
-    logger_logf("INFO", "atlas_widgets_patch: installed 6 Central Atlas Widget hooks on 3.29.3d");
+    logger_logf("INFO", "atlas_widgets_patch: installed 7 Central Atlas Widget hooks on 3.29.3d");
     return true;
 #endif
 }

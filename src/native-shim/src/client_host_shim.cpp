@@ -542,8 +542,9 @@ static nm_status_t initialize_for_build(
     if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
-    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
     if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -649,8 +650,9 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
-    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
     if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();

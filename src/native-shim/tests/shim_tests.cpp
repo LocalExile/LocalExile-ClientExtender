@@ -4350,6 +4350,36 @@ int test_wine_skips_thread_freeze_by_default() {
         CHECK(frozen_on_remove >= 1u);
     }
 
+    // InlineBody (both entry-only and body-edit) must also install, honor active-call drain, and remove cleanly
+    // under Wine's default non-freezing bypass as well as on native Windows.
+    {
+        std::atomic<uint32_t> active{0};
+        const HookEngine::InlineBody entry{{}, {}, &active};
+        nm_hook_handle_t eh = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &eh, &entry) == NM_OK);
+        CHECK(target_fn(10) == 17);
+        active.store(1);
+        CHECK(f.engine.remove(eh) == NM_ERR_ALLOC_FAILED);
+        active.store(0);
+        CHECK(f.engine.remove(eh) == NM_OK);
+        CHECK(std::memcmp(f.code_page, f.original, sizeof(f.original)) == 0);
+
+        auto* code = static_cast<uint8_t*>(f.code_page);
+        const uint8_t b1 = 0x41, b2 = 0x42;
+        const HookEngine::InlineBody body{{f.target_addr + 32, &b1, 1}, {f.target_addr + 64, &b2, 1}, &active};
+        nm_hook_handle_t bh = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &bh, &body) == NM_OK);
+        CHECK(code[32] == b1 && code[64] == b2);
+        active.store(1);
+        CHECK(f.engine.remove(bh) == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == b1 && code[64] == b2);
+        active.store(0);
+        CHECK(f.engine.remove(bh) == NM_OK);
+        CHECK(code[32] == 0 && code[64] == 0 && std::memcmp(f.code_page, f.original, sizeof(f.original)) == 0);
+    }
+
     f.engine.sweep_retired_now();
     HookEngine::free_exec_page(f.code_page, 4096);
     ++g_tests_passed;
@@ -11101,6 +11131,8 @@ int test_atlas_central_widgets_registry_and_abi() {
         CHECK(VirtualProtect(pages + 0x10000, 0x10000, PAGE_READONLY, &old));
         CHECK(VirtualProtect(pages + 0x20000, 0x10000, PAGE_NOACCESS, &old));
         CHECK(ptr_writable(pages, 0x10000));
+        CHECK(!ptr_writable(pages, 0));
+        CHECK(!ptr_writable(nullptr, 1));
         CHECK(!ptr_writable(pages + 0xfffe, 4));
         CHECK(!ptr_writable(pages + 0x10000, sizeof(void*)));
         CHECK(ptr_readable_cached(pages + 0xffff, 2));

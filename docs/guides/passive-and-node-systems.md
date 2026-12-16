@@ -141,15 +141,15 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 
 ### Central Atlas Beacons & Counter Plaques API (`IGameServices.AtlasWidgets`)
 
-**Unreleased.** Build against the matching development SDK, host and shim. Released SDK 1.7.2 lacks this API. For distribution, set the manifest `sdkVersionRange` lower bound to the first release containing all three components once available. A range such as `>1.7.2 <2.0.0` excludes 1.7.2 but does not guarantee widget support.
+**Unreleased.** Build against the matching development SDK, host and shim. Released SDK 1.8.0 (and earlier) lacks this API. For distribution, set the manifest `sdkVersionRange` lower bound to the first release containing all three components once available. A range such as `>1.8.0 <2.0.0` excludes 1.8.0 but does not guarantee widget support.
 
 LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas Beacons** (interactive boss-tracker buttons with progress counter and active glow state) and **Counter Plaques** (centered text plaques with hover-only tooltips) alongside the stock primordial boss trackers (Maven / Searing Exarch / Eater of Worlds) on the Atlas of Worlds screen.
 
 - **Zero hardcoded widgets:** No beacons or counter plaques are registered by default. After reconciliation, idle screen updates check an atomic generation without copying the registry. Active counters still update hover state every frame.
 - **Thread-safe & automatic cleanup:** Widgets are registered through `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). `ClientModLoader` tracks live registrations until release and unregisters any remaining widgets on mod unload or host shutdown.
 - **Native rendering details (`atlas_widgets_patch`):**
-  - Atlas cluster and widget hooks require safe thread suspension for removal. Both stay disabled when the Wine/Proton freeze bypass is active.
-  - 6 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`).
+  - On native Windows, hook install/removal suspends threads to validate active call drains; under Wine/Proton's thread-freeze bypass, byte-verified active-count-checked patching is used cleanly.
+  - 7 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`, `PrimordialBossTracker::OnConfigChanged`).
   - Strings are written into PoE-heap `GameWString` buffers via `fn_wstring_assign` (no cross-allocator frees).
   - Counter plaques check `UIManager::hovered` so tooltips only display while actually hovered.
   - Up to `32` simultaneous custom widgets across all loaded mods; offsets must be finite and within `[-10000, 10000]`.

@@ -1110,6 +1110,7 @@ public sealed partial class SimulatedNativeBridge
     private readonly Dictionary<uint, SimulatedAtlasWidget> _simAtlasWidgets = [];
     private uint _nextSimAtlasWidgetId = 1;
     private Action<uint>? _simAtlasWidgetClickCallback;
+    private long _simAtlasWidgetClickToken;
 
     /// <summary>Snapshot of a custom Central Atlas widget registered against <see cref="SimulatedNativeBridge"/>.</summary>
     public sealed record SimulatedAtlasWidget(
@@ -1286,8 +1287,15 @@ public sealed partial class SimulatedNativeBridge
     public IDisposable RegisterAtlasWidgetClickCallback(Action<uint> onClick)
     {
         ArgumentNullException.ThrowIfNull(onClick);
+        long token;
         lock (_gate)
         {
+            if (Volatile.Read(ref _disposed))
+            {
+                return new ActionDisposable(static () => { });
+            }
+
+            token = ++_simAtlasWidgetClickToken;
             _simAtlasWidgetClickCallback = onClick;
         }
 
@@ -1295,9 +1303,10 @@ public sealed partial class SimulatedNativeBridge
         {
             lock (_gate)
             {
-                if (_simAtlasWidgetClickCallback == onClick)
+                if (_simAtlasWidgetClickToken == token)
                 {
                     _simAtlasWidgetClickCallback = null;
+                    _simAtlasWidgetClickToken = 0;
                 }
             }
         });

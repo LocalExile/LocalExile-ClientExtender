@@ -348,17 +348,6 @@ void retire_atlas(void* atlas) noexcept {
     }
 }
 
-void* __fastcall detour_atlas_dtor(void* self, uint32_t flags) {
-    retire_atlas(self);
-    return g_orig_atlas_dtor.load()(self, flags);
-}
-
-void* __fastcall detour_psg_dtor(void* self, uint32_t flags) {
-    void* expected = self;
-    if (g_main_psg.compare_exchange_strong(expected, nullptr)) retire_atlas(nullptr);
-    return g_orig_psg_dtor.load()(self, flags);
-}
-
 HookBatch<13> g_hooks;
 
 struct ActiveCallGuard {
@@ -366,23 +355,20 @@ struct ActiveCallGuard {
     ~ActiveCallGuard() noexcept { g_hooks.active.fetch_sub(1, std::memory_order_release); }
 };
 
-// Count the whole detour outside the VEH frame, including fault recovery.
-template <auto Fn>
-struct GuardedDetour;
+void* __fastcall detour_atlas_dtor(void* self, uint32_t flags) {
+    ActiveCallGuard guard;
+    retire_atlas(self);
+    auto orig = g_orig_atlas_dtor.load();
+    return orig ? orig(self, flags) : self;
+}
 
-template <typename Result, typename... Args, Result(__fastcall* Fn)(Args...)>
-struct GuardedDetour<Fn> {
-    static Result __fastcall call(Args... args) {
-        ActiveCallGuard guard;
-        if constexpr (std::is_void_v<Result>) {
-            guarded_access([&] { Fn(args...); });
-        } else {
-            Result result{};
-            guarded_access([&] { result = Fn(args...); });
-            return result;
-        }
-    }
-};
+void* __fastcall detour_psg_dtor(void* self, uint32_t flags) {
+    ActiveCallGuard guard;
+    void* expected = self;
+    if (g_main_psg.compare_exchange_strong(expected, nullptr)) retire_atlas(nullptr);
+    auto orig = g_orig_psg_dtor.load();
+    return orig ? orig(self, flags) : self;
+}
 
 bool ptr_readable(const void* ptr, size_t bytes) noexcept {
     return ptr_readable_cached(ptr, bytes);
@@ -599,6 +585,7 @@ bool attach_existing_atlas_clusters_to_renderer(void* renderer, void* atlas) {
 }
 
 void* __fastcall detour_atlas_ctor(void* self, void* a2, void* a3, void* a4) {
+    ActiveCallGuard guard;
     if (self) retire_atlas(self);
     auto orig = g_orig_atlas_ctor.load();
     void* ret = orig ? orig(self, a2, a3, a4) : self;
@@ -607,7 +594,8 @@ void* __fastcall detour_atlas_ctor(void* self, void* a2, void* a3, void* a4) {
         // Clone() and secondary Atlas presets invoke Atlas_Ctor for temporary/inactive instances.
         // Only seed g_active_atlas if we do not currently have a valid live Atlas instance;
         // Graph_SetGraph is authoritative for the displayed Atlas tree.
-        if (get_active_atlas_graph() == nullptr) {
+        bool needs_seed = false;
+        if (guarded_access([&] { needs_seed = (get_active_atlas_graph() == nullptr); }) && needs_seed) {
             g_active_atlas.store(self, std::memory_order_release);
             logger_logf("INFO", "[ATLAS-CLUSTER] Seeded AtlasPassiveSkillGraph=%p", self);
         }
@@ -616,6 +604,7 @@ void* __fastcall detour_atlas_ctor(void* self, void* a2, void* a3, void* a4) {
 }
 
 void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
+    ActiveCallGuard guard;
     auto orig = g_orig_graph_set_graph.load();
     if (orig) {
         orig(renderer, graph);
@@ -630,8 +619,15 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
         }
         return;
     }
-    if (ptr_readable(graph, sizeof(uint64_t))) {
-        const uint64_t vt = *reinterpret_cast<const uint64_t*>(graph);
+    uint64_t vt = 0;
+    bool have_vt = false;
+    guarded_access([&] {
+        if (ptr_readable(graph, sizeof(uint64_t))) {
+            vt = *reinterpret_cast<const uint64_t*>(graph);
+            have_vt = true;
+        }
+    });
+    if (have_vt) {
         if (vt == g_vtable_atlas.load(std::memory_order_relaxed)) {
             void* prev_atlas    = g_active_atlas.exchange(graph, std::memory_order_acq_rel);
             void* prev_renderer = g_atlas_renderer.exchange(renderer, std::memory_order_acq_rel);
@@ -664,6 +660,7 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
 }
 
 void __fastcall detour_psg_on_item_added(void* observer, void* inv, void* item, const uint32_t* slot) {
+    ActiveCallGuard guard;
     if (observer) {
         g_main_psg.store(static_cast<uint8_t*>(observer) - kPsgInventoryObserverOffset, std::memory_order_release);
     }
@@ -676,15 +673,17 @@ void __fastcall detour_psg_on_item_added(void* observer, void* inv, void* item, 
     if (!cg) {
         return;
     }
-    void* atlas    = get_active_atlas_graph();
-    void* renderer = get_validated_atlas_renderer(atlas);
-    auto  add_fn   = g_fn_graph_add_cg.load(std::memory_order_acquire);
-    if (renderer && atlas && add_fn) {
-        logger_logf("INFO", "[ATLAS-CLUSTER] Live AddClusterGraph renderer=%p atlas=%p cg=%p",
-                    renderer, atlas, cg);
-        add_fn(renderer, atlas, cg, 0);
-        refresh_graph_renderer_layout(renderer);
-    }
+    guarded_access([&] {
+        void* atlas    = get_active_atlas_graph();
+        void* renderer = get_validated_atlas_renderer(atlas);
+        auto  add_fn   = g_fn_graph_add_cg.load(std::memory_order_acquire);
+        if (renderer && atlas && add_fn) {
+            logger_logf("INFO", "[ATLAS-CLUSTER] Live AddClusterGraph renderer=%p atlas=%p cg=%p",
+                        renderer, atlas, cg);
+            add_fn(renderer, atlas, cg, 0);
+            refresh_graph_renderer_layout(renderer);
+        }
+    });
 }
 
 void detach_atlas_cluster(void* inv, const uint32_t* slot) {
@@ -747,6 +746,7 @@ void notify_unspent_points(void* atlas) {
 void replay_pending_atlas_cluster_allocs(void* cg, uint64_t revision);
 
 uint8_t __fastcall detour_cluster_graph_build(void* cg) {
+    ActiveCallGuard guard;
     auto orig = g_orig_cg_build.load();
     if (!orig) {
         return 0;
@@ -758,47 +758,58 @@ uint8_t __fastcall detour_cluster_graph_build(void* cg) {
 
     try {
         // If building against Main PSG failed (socket not found in Main .psg), retry with active AtlasPassiveSkillGraph.
-        if (ptr_writable(cg, kClusterGraphFailedOffset + 1)) {
+        void* atlas = nullptr;
+        bool should_retry = false;
+        guarded_access([&] {
+            if (!ptr_writable(cg, kClusterGraphFailedOffset + 1)) return;
             auto*      cg_bytes      = static_cast<uint8_t*>(cg);
             void*      orig_owner    = *reinterpret_cast<void**>(cg_bytes + kClusterGraphOwnerOffset);
-            void*      atlas         = get_active_atlas_graph();
+            void*      active_atlas  = get_active_atlas_graph();
             const bool is_main_owner =
                 orig_owner && ptr_readable(orig_owner, sizeof(uint64_t)) &&
                 *reinterpret_cast<const uint64_t*>(orig_owner) == g_vtable_psg.load(std::memory_order_relaxed);
             if (is_main_owner) {
                 g_main_psg.store(orig_owner, std::memory_order_release);
             }
-            if (atlas && is_main_owner && atlas != orig_owner) {
-                uint64_t revision;
-                {
-                    std::lock_guard<std::mutex> lock(g_pending_mutex);
-                    revision = g_pending.revision(atlas);
-                }
-                auto& owner = *reinterpret_cast<void**>(cg_bytes + kClusterGraphOwnerOffset);
-                const auto atlas_ok = atlas_retry_build(owner, cg_bytes[kClusterGraphFailedOffset], atlas,
-                                                        [&] { return orig(cg); });
-                if (atlas_ok != 0) {
-                    uint8_t* grp = *reinterpret_cast<uint8_t**>(cg_bytes + 0x48);
-                    if (grp && ptr_readable(grp, 0x20)) {
-                        float gx = *reinterpret_cast<const float*>(grp + 0);
-                        float gy = *reinterpret_cast<const float*>(grp + 4);
-                        // Offset the cluster ring out from under the Start Compass into clear space.
-                        // The +/-10 window around the origin only matches the Start Compass group at
-                        // (-0.4, 0.2), which is what the ring inherits when ProxySlot == Socket; Atlas
-                        // jewel-socket groups are not at the origin, so other layouts are left untouched.
-                        if (std::isfinite(gx) && std::isfinite(gy) &&
-                            gx > -10.0f && gx < 10.0f && gy > -10.0f && gy < 10.0f) {
-                            gx -= 1100.0f;
-                            gy += 50.0f;
-                            *reinterpret_cast<float*>(grp + 0) = gx;
-                            *reinterpret_cast<float*>(grp + 4) = gy;
-                        }
-                    }
-                    g_last_built_atlas_cg.store(cg, std::memory_order_release);
-                    if (revision) replay_pending_atlas_cluster_allocs(cg, revision);
-                    return atlas_ok;
-                }
+            if (active_atlas && is_main_owner && active_atlas != orig_owner) {
+                atlas = active_atlas;
+                should_retry = true;
             }
+        });
+        if (!should_retry) {
+            return 0;
+        }
+        uint64_t revision = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_pending_mutex);
+            revision = g_pending.revision(atlas);
+        }
+        auto* cg_bytes = static_cast<uint8_t*>(cg);
+        auto& owner = *reinterpret_cast<void**>(cg_bytes + kClusterGraphOwnerOffset);
+        const auto atlas_ok = atlas_retry_build(owner, cg_bytes[kClusterGraphFailedOffset], atlas,
+                                                [&] { return orig(cg); });
+        if (atlas_ok != 0) {
+            guarded_access([&] {
+                uint8_t* grp = *reinterpret_cast<uint8_t**>(cg_bytes + 0x48);
+                if (grp && ptr_writable(grp, 2 * sizeof(float))) {
+                    float gx = *reinterpret_cast<const float*>(grp + 0);
+                    float gy = *reinterpret_cast<const float*>(grp + 4);
+                    // Offset the cluster ring out from under the Start Compass into clear space.
+                    // The +/-10 window around the origin only matches the Start Compass group at
+                    // (-0.4, 0.2), which is what the ring inherits when ProxySlot == Socket; Atlas
+                    // jewel-socket groups are not at the origin, so other layouts are left untouched.
+                    if (std::isfinite(gx) && std::isfinite(gy) &&
+                        gx > -10.0f && gx < 10.0f && gy > -10.0f && gy < 10.0f) {
+                        gx -= 1100.0f;
+                        gy += 50.0f;
+                        *reinterpret_cast<float*>(grp + 0) = gx;
+                        *reinterpret_cast<float*>(grp + 4) = gy;
+                    }
+                }
+            });
+            g_last_built_atlas_cg.store(cg, std::memory_order_release);
+            if (revision) replay_pending_atlas_cluster_allocs(cg, revision);
+            return atlas_ok;
         }
     } catch (...) {
         return 0;
@@ -865,18 +876,18 @@ void* resolve_for_each_view_psg(void* impl) noexcept {
 }
 
 void __fastcall detour_psg_for_each_cluster_graph(void* psg, void* std_fn) {
+    ActiveCallGuard guard;
     auto orig = g_orig_for_each_cg.load();
-    if (!ptr_readable(psg, kPsgClusterGraphsHeadOffset + sizeof(void*)) ||
-        !ptr_readable(std_fn, 0x40)) {
-        if (orig) {
-            orig(psg, std_fn);
+    void* view_psg = nullptr;
+    guarded_access([&] {
+        if (!ptr_readable(psg, kPsgClusterGraphsHeadOffset + sizeof(void*)) ||
+            !ptr_readable(std_fn, 0x40)) {
+            return;
         }
-        return;
-    }
-
-    // MSVC std::function layout: [fn + 0x38] is _Impl*.
-    void* impl     = *reinterpret_cast<void**>(static_cast<uint8_t*>(std_fn) + 0x38);
-    void* view_psg = resolve_for_each_view_psg(impl);
+        // MSVC std::function layout: [fn + 0x38] is _Impl*.
+        void* impl = *reinterpret_cast<void**>(static_cast<uint8_t*>(std_fn) + 0x38);
+        view_psg   = resolve_for_each_view_psg(impl);
+    });
     if (!view_psg) {
         // Fail open to stock ForEachClusterGraph for unrecognized callers or unreadable layouts.
         if (orig) {
@@ -969,23 +980,31 @@ void* find_cluster_node_in_psg_graphs(void* main_psg, void* atlas, uint16_t id) 
     return nullptr;
 }
 
-void* __fastcall detour_atlas_find_node(void* atlas, uint16_t id, uint8_t is_cluster, const NodeRef* ref) {
-    if (is_cluster != 0) {
-        void* main_psg = get_main_psg();
-        auto  fn       = g_fn_psg_find_node.load(std::memory_order_acquire);
-        if (main_psg && fn) {
-            void* found = fn(main_psg, id, is_cluster, ref);
-            if (found) {
-                return found;
-            }
+void* find_atlas_cluster_node_unlocked(void* atlas, uint16_t id, uint8_t is_cluster, const NodeRef* ref) {
+    void* main_psg = get_main_psg();
+    auto  fn       = g_fn_psg_find_node.load(std::memory_order_acquire);
+    if (main_psg && fn) {
+        void* found = fn(main_psg, id, is_cluster, ref);
+        if (found) {
+            return found;
         }
-        return find_cluster_node_in_psg_graphs(main_psg, atlas, id);
+    }
+    return find_cluster_node_in_psg_graphs(main_psg, atlas, id);
+}
+
+void* __fastcall detour_atlas_find_node(void* atlas, uint16_t id, uint8_t is_cluster, const NodeRef* ref) {
+    ActiveCallGuard guard;
+    if (is_cluster != 0) {
+        void* found = nullptr;
+        guarded_access([&] { found = find_atlas_cluster_node_unlocked(atlas, id, is_cluster, ref); });
+        return found;
     }
     auto orig = g_orig_atlas_find_node.load();
     return orig ? orig(atlas, id, is_cluster, ref) : nullptr;
 }
 
 uint8_t __fastcall detour_atlas_can_allocate(void* atlas, const NodeRef* ref, uint8_t ignore_alloc) {
+    ActiveCallGuard guard;
     auto orig = g_orig_atlas_can_alloc.load();
     if (!orig) {
         return 0;
@@ -995,52 +1014,56 @@ uint8_t __fastcall detour_atlas_can_allocate(void* atlas, const NodeRef* ref, ui
         return stock;
     }
 
-    if (!ref || !ptr_readable(ref, sizeof(NodeRef)) || ref->is_cluster == 0 || !ref->row) {
-        return 0;
-    }
-    if (!ptr_readable(atlas, kAtlasTotalPointsOffset + sizeof(int32_t))) {
-        return 0;
-    }
-
-    const uint16_t* alloc_begin = nullptr;
-    const uint16_t* alloc_end   = nullptr;
-    if (!read_atlas_allocated_range(atlas, alloc_begin, alloc_end)) {
-        return 0;
-    }
-
-    const auto*   atlas_bytes = static_cast<const uint8_t*>(atlas);
-    const int32_t alloc_count = alloc_begin ? static_cast<int32_t>(alloc_end - alloc_begin) : 0;
-    const int32_t total_pts   = *reinterpret_cast<const int32_t*>(atlas_bytes + kAtlasTotalPointsOffset);
-    const int32_t bonus_pts   = *reinterpret_cast<const int32_t*>(atlas_bytes + kAtlasBonusPointsOffset);
-    const int32_t unspent     = atlas_unspent_points(total_pts, alloc_count, bonus_pts);
-
-    if (unspent <= 0) {
-        return 0;
-    }
-    if (!ignore_alloc && atlas_allocated_contains(alloc_begin, alloc_end, ref->graph_id)) {
-        return 0;
-    }
-
-    void* node = detour_atlas_find_node(atlas, ref->graph_id, 1, ref);
-    if (!node) {
-        return 0;
-    }
-
-    try {
-        std::vector<AtlasClusterNeighbor> neighbors;
-        if (!collect_graph_node_neighbors(node, neighbors)) return 0;
-        std::vector<uint16_t> nb_ids;
-        nb_ids.reserve(neighbors.size());
-        for (const auto& nb : neighbors) {
-            nb_ids.push_back(nb.id);
+    uint8_t allowed = 0;
+    guarded_access([&] {
+        if (!ref || !ptr_readable(ref, sizeof(NodeRef)) || ref->is_cluster == 0 || !ref->row) {
+            return;
+        }
+        if (!ptr_readable(atlas, kAtlasTotalPointsOffset + sizeof(int32_t))) {
+            return;
         }
 
-        const bool ok = atlas_can_allocate_cluster_node(
-            alloc_begin, alloc_end, unspent, ref->graph_id, nb_ids.data(), nb_ids.size(), ignore_alloc != 0);
-        return ok ? 1 : 0;
-    } catch (...) {
-        return 0;
-    }
+        const uint16_t* alloc_begin = nullptr;
+        const uint16_t* alloc_end   = nullptr;
+        if (!read_atlas_allocated_range(atlas, alloc_begin, alloc_end)) {
+            return;
+        }
+
+        const auto*   atlas_bytes = static_cast<const uint8_t*>(atlas);
+        const int32_t alloc_count = alloc_begin ? static_cast<int32_t>(alloc_end - alloc_begin) : 0;
+        const int32_t total_pts   = *reinterpret_cast<const int32_t*>(atlas_bytes + kAtlasTotalPointsOffset);
+        const int32_t bonus_pts   = *reinterpret_cast<const int32_t*>(atlas_bytes + kAtlasBonusPointsOffset);
+        const int32_t unspent     = atlas_unspent_points(total_pts, alloc_count, bonus_pts);
+
+        if (unspent <= 0) {
+            return;
+        }
+        if (!ignore_alloc && atlas_allocated_contains(alloc_begin, alloc_end, ref->graph_id)) {
+            return;
+        }
+
+        void* node = find_atlas_cluster_node_unlocked(atlas, ref->graph_id, 1, ref);
+        if (!node) {
+            return;
+        }
+
+        try {
+            std::vector<AtlasClusterNeighbor> neighbors;
+            if (!collect_graph_node_neighbors(node, neighbors)) return;
+            std::vector<uint16_t> nb_ids;
+            nb_ids.reserve(neighbors.size());
+            for (const auto& nb : neighbors) {
+                nb_ids.push_back(nb.id);
+            }
+
+            const bool ok = atlas_can_allocate_cluster_node(
+                alloc_begin, alloc_end, unspent, ref->graph_id, nb_ids.data(), nb_ids.size(), ignore_alloc != 0);
+            allowed = ok ? 1 : 0;
+        } catch (...) {
+            allowed = 0;
+        }
+    });
+    return allowed;
 }
 
 bool build_cluster_node_ref(void* cluster_node, uint16_t id, NodeRef& out) noexcept {
@@ -1062,37 +1085,59 @@ bool build_cluster_node_ref(void* cluster_node, uint16_t id, NodeRef& out) noexc
 }
 
 void replay_pending_atlas_cluster_allocs(void* cg, uint64_t revision) {
-    if (!ptr_readable(cg, kClusterGraphOwnerOffset + sizeof(void*))) return;
-    auto* bytes = static_cast<uint8_t*>(cg);
-    void* atlas = *reinterpret_cast<void**>(bytes + kClusterGraphOwnerOffset);
     auto alloc = g_fn_atlas_alloc_internal.load();
-    if (!atlas || atlas != get_active_atlas_graph() || !alloc) return;
+    if (!alloc) return;
+    void* atlas = nullptr;
+    std::vector<std::pair<uint16_t, NodeRef>> candidates;
+    bool span_ok = false;
+    guarded_access([&] {
+        if (!ptr_readable(cg, kClusterGraphOwnerOffset + sizeof(void*))) return;
+        auto* bytes = static_cast<uint8_t*>(cg);
+        void* owner = *reinterpret_cast<void**>(bytes + kClusterGraphOwnerOffset);
+        if (!owner || owner != get_active_atlas_graph()) return;
+        const auto* begin = *reinterpret_cast<const uint8_t**>(bytes + 0x18);
+        const auto* end   = *reinterpret_cast<const uint8_t**>(bytes + 0x20);
+        if (!begin || !atlas_valid_span(begin, end, 0x18, 64) || !ptr_readable(begin, end - begin)) return;
+        atlas = owner;
+        const size_t count = static_cast<size_t>(end - begin) / 0x18;
+        candidates.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            void*    node = *reinterpret_cast<void* const*>(begin + i * 0x18 + 8);
+            uint16_t id   = 0;
+            NodeRef  ref{};
+            if (ptr_readable(node, 0x94) && read_cluster_node_id_checked(node, id) &&
+                build_cluster_node_ref(node, id, ref)) {
+                candidates.emplace_back(id, ref);
+            }
+        }
+        span_ok = true;
+    });
+    if (!span_ok || !atlas) return;
     {
         std::lock_guard<std::mutex> lock(g_pending_mutex);
         if (g_pending.revision(atlas) != revision) return;
     }
-    const auto* begin = *reinterpret_cast<const uint8_t**>(bytes + 0x18);
-    const auto* end = *reinterpret_cast<const uint8_t**>(bytes + 0x20);
-    if (!begin || !atlas_valid_span(begin, end, 0x18, 64) || !ptr_readable(begin, end - begin)) return;
 
     bool changed = false;
-    const size_t count = static_cast<size_t>(end - begin) / 0x18;
-    for (size_t i = 0; i < count; ++i) {
-        void* node = *reinterpret_cast<void* const*>(begin + i * 0x18 + 8);
-        uint16_t id = 0;
-        NodeRef ref{};
-        if (!ptr_readable(node, 0x94) || !read_cluster_node_id_checked(node, id) ||
-            !build_cluster_node_ref(node, id, ref)) continue;
-        const uint16_t *b, *e;
-        if (!read_atlas_allocated_range(atlas, b, e)) return;
+    for (const auto& [id, ref] : candidates) {
+        bool already_allocated = false;
+        bool range_ok = false;
+        guarded_access([&] {
+            const uint16_t *b = nullptr, *e = nullptr;
+            if (!read_atlas_allocated_range(atlas, b, e)) return;
+            already_allocated = atlas_allocated_contains(b, e, id);
+            range_ok = true;
+        });
+        if (!range_ok) return;
         {
             std::lock_guard<std::mutex> lock(g_pending_mutex);
             if (g_active_atlas.load() != atlas) return;
             if (!g_pending.take(atlas, revision, id)) continue;
         }
-        if (!atlas_allocated_contains(b, e, id)) {
-            alloc(atlas, nullptr, &ref);
-            changed = true;
+        if (!already_allocated) {
+            if (guarded_access([&] { alloc(atlas, nullptr, &ref); })) {
+                changed = true;
+            }
         }
     }
     if (changed) {
@@ -1100,28 +1145,19 @@ void replay_pending_atlas_cluster_allocs(void* cg, uint64_t revision) {
             std::lock_guard<std::mutex> lock(g_pending_mutex);
             if (g_pending.revision(atlas) != revision || g_active_atlas.load() != atlas) return;
         }
-        notify_unspent_points(atlas);
-        if (void* renderer = get_validated_atlas_renderer(atlas)) refresh_graph_renderer_layout(renderer);
+        guarded_access([&] {
+            notify_unspent_points(atlas);
+            if (void* renderer = get_validated_atlas_renderer(atlas)) refresh_graph_renderer_layout(renderer);
+        });
     }
 }
 
 void __fastcall detour_atlas_sync_from_server(void* atlas, const void* nodes_vec, uint32_t respec, uint32_t total) {
+    ActiveCallGuard guard;
     auto orig = g_orig_atlas_sync.load();
     if (!orig) {
         return;
     }
-    if (!atlas || !nodes_vec ||
-        !ptr_readable(atlas, kAtlasAllocatedEndOffset + sizeof(void*)) ||
-        !ptr_readable(nodes_vec, 2 * sizeof(void*))) {
-        return;
-    }
-
-    const uint16_t* srv_begin = *reinterpret_cast<const uint16_t* const*>(nodes_vec);
-    const uint16_t* srv_end   = *reinterpret_cast<const uint16_t* const*>(static_cast<const uint8_t*>(nodes_vec) + sizeof(void*));
-    if (!atlas_valid_span(srv_begin, srv_end, sizeof(uint16_t), kMaxAllocatedNodes)) return;
-    const size_t srv_cnt = srv_begin ? static_cast<size_t>(srv_end - srv_begin) : 0;
-    if (srv_cnt && !ptr_readable(srv_begin, srv_cnt * sizeof(uint16_t))) return;
-
     auto alloc_fn   = g_fn_atlas_alloc_internal.load(std::memory_order_acquire);
     auto dealloc_fn = g_fn_atlas_dealloc_internal.load(std::memory_order_acquire);
     if (!alloc_fn || !dealloc_fn) {
@@ -1130,48 +1166,73 @@ void __fastcall detour_atlas_sync_from_server(void* atlas, const void* nodes_vec
     }
 
     try {
-        const uint16_t *cur_b, *cur_e;
-        if (!read_atlas_allocated_range(atlas, cur_b, cur_e)) return;
-        auto* end_field = static_cast<uint8_t*>(atlas) + kAtlasAllocatedEndOffset;
-        const size_t count = cur_b ? static_cast<size_t>(cur_e - cur_b) : 0;
-        if (!ptr_writable(end_field, sizeof(void*)) ||
-            (count && !ptr_writable(cur_b, count * sizeof(uint16_t)))) return;
-
         std::vector<uint16_t> static_nodes, cluster_nodes, old_clusters;
-        atlas_partition_ids(srv_begin, srv_cnt, [&](uint16_t id) { return find_static_atlas_node(atlas, id); },
-                            static_nodes, cluster_nodes);
-        for (size_t i = 0; i < count; ++i) {
-            if (!find_static_atlas_node(atlas, cur_b[i])) old_clusters.push_back(cur_b[i]);
-        }
+        bool pre_ok = false;
+        guarded_access([&] {
+            if (!atlas || !nodes_vec ||
+                !ptr_readable(atlas, kAtlasAllocatedEndOffset + sizeof(void*)) ||
+                !ptr_readable(nodes_vec, 2 * sizeof(void*))) {
+                return;
+            }
+            const uint16_t* srv_begin = *reinterpret_cast<const uint16_t* const*>(nodes_vec);
+            const uint16_t* srv_end   = *reinterpret_cast<const uint16_t* const*>(static_cast<const uint8_t*>(nodes_vec) + sizeof(void*));
+            if (!atlas_valid_span(srv_begin, srv_end, sizeof(uint16_t), kMaxAllocatedNodes)) return;
+            const size_t srv_cnt = srv_begin ? static_cast<size_t>(srv_end - srv_begin) : 0;
+            if (srv_cnt && !ptr_readable(srv_begin, srv_cnt * sizeof(uint16_t))) return;
 
-        uint64_t revision;
+            const uint16_t *cur_b = nullptr, *cur_e = nullptr;
+            if (!read_atlas_allocated_range(atlas, cur_b, cur_e)) return;
+            auto* end_field = static_cast<uint8_t*>(atlas) + kAtlasAllocatedEndOffset;
+            const size_t count = cur_b ? static_cast<size_t>(cur_e - cur_b) : 0;
+            if (!ptr_writable(end_field, sizeof(void*)) ||
+                (count && !ptr_writable(cur_b, count * sizeof(uint16_t)))) return;
+
+            atlas_partition_ids(srv_begin, srv_cnt, [&](uint16_t id) { return find_static_atlas_node(atlas, id); },
+                                static_nodes, cluster_nodes);
+            for (size_t i = 0; i < count; ++i) {
+                if (!find_static_atlas_node(atlas, cur_b[i])) old_clusters.push_back(cur_b[i]);
+            }
+            pre_ok = true;
+        });
+        if (!pre_ok) return;
+
+        uint64_t revision = 0;
         {
             std::lock_guard<std::mutex> lock(g_pending_mutex);
             revision = g_pending.replace(atlas);
         }
-        // Stock sync cannot remove a non-static ID. Give built nodes their normal refund first.
-        void* main_psg = get_main_psg();
-        for (auto id : old_clusters) {
-            NodeRef ref{};
-            if (build_cluster_node_ref(find_cluster_node_in_psg_graphs(main_psg, atlas, id), id, ref)) {
-                dealloc_fn(atlas, &ref);
-            }
-        }
-        if (!old_clusters.empty()) {
-            if (!read_atlas_allocated_range(atlas, cur_b, cur_e)) return;
-            const size_t left = cur_b ? static_cast<size_t>(cur_e - cur_b) : 0;
-            if (left && !ptr_writable(cur_b, left * sizeof(uint16_t))) return;
-            auto* data = const_cast<uint16_t*>(cur_b);
-            size_t write = 0;
-            for (size_t i = 0; i < left; ++i) {
-                if (!find_static_atlas_node(atlas, data[i])) continue;
-                if (write != i) data[write] = data[i];
-                ++write;
-            }
-            if (write != left) *reinterpret_cast<uint16_t**>(end_field) = data + write;
-        }
 
-        // Run stock SyncFromServer on static-only vector so stock never sees cluster IDs.
+        // Stock sync cannot remove a non-static ID. Give built nodes their normal refund first.
+        bool stripped_ok = true;
+        if (!old_clusters.empty()) {
+            stripped_ok = false;
+            guarded_access([&] {
+                void* main_psg = get_main_psg();
+                for (auto id : old_clusters) {
+                    NodeRef ref{};
+                    if (build_cluster_node_ref(find_cluster_node_in_psg_graphs(main_psg, atlas, id), id, ref)) {
+                        dealloc_fn(atlas, &ref);
+                    }
+                }
+                const uint16_t *cur_b = nullptr, *cur_e = nullptr;
+                if (!read_atlas_allocated_range(atlas, cur_b, cur_e)) return;
+                auto* end_field = static_cast<uint8_t*>(atlas) + kAtlasAllocatedEndOffset;
+                const size_t left = cur_b ? static_cast<size_t>(cur_e - cur_b) : 0;
+                if (left && !ptr_writable(cur_b, left * sizeof(uint16_t))) return;
+                auto* data = const_cast<uint16_t*>(cur_b);
+                size_t write = 0;
+                for (size_t i = 0; i < left; ++i) {
+                    if (!find_static_atlas_node(atlas, data[i])) continue;
+                    if (write != i) data[write] = data[i];
+                    ++write;
+                }
+                if (write != left) *reinterpret_cast<uint16_t**>(end_field) = data + write;
+                stripped_ok = true;
+            });
+        }
+        if (!stripped_ok) return;
+
+        // Run stock SyncFromServer outside guarded_access so stock C++ exceptions unwind cleanly.
         const uint16_t*   s_first = static_nodes.empty() ? nullptr : static_nodes.data();
         const uint16_t*   s_last  = static_nodes.empty() ? nullptr : (static_nodes.data() + static_nodes.size());
         MsvcU16VectorView static_vec_view{s_first, s_last, s_last};
@@ -1182,28 +1243,38 @@ void __fastcall detour_atlas_sync_from_server(void* atlas, const void* nodes_vec
         }
 
         bool added_any_cluster = false;
-        size_t pending = 0;
-        for (uint16_t cid : cluster_nodes) {
-            void*   cnode = find_cluster_node_in_psg_graphs(main_psg, atlas, cid);
-            NodeRef ref{};
-            if (build_cluster_node_ref(cnode, cid, ref)) {
-                alloc_fn(atlas, nullptr, &ref);
-                added_any_cluster = true;
-            } else {
-                cluster_nodes[pending++] = cid;
-            }
+        std::vector<uint16_t> remaining_clusters;
+        if (!cluster_nodes.empty()) {
+            remaining_clusters.reserve(cluster_nodes.size());
+            bool apply_ok = false;
+            guarded_access([&] {
+                void* main_psg = get_main_psg();
+                for (uint16_t cid : cluster_nodes) {
+                    void*   cnode = find_cluster_node_in_psg_graphs(main_psg, atlas, cid);
+                    NodeRef ref{};
+                    if (build_cluster_node_ref(cnode, cid, ref)) {
+                        alloc_fn(atlas, nullptr, &ref);
+                        added_any_cluster = true;
+                    } else {
+                        remaining_clusters.push_back(cid);
+                    }
+                }
+                apply_ok = true;
+            });
+            if (!apply_ok) return;
         }
-        cluster_nodes.resize(pending);
         {
             std::lock_guard<std::mutex> lock(g_pending_mutex);
-            if (!g_pending.publish(atlas, revision, cluster_nodes)) return;
+            if (!g_pending.publish(atlas, revision, remaining_clusters)) return;
         }
 
         if (!old_clusters.empty() || added_any_cluster) {
-            notify_unspent_points(atlas);
-            if (void* renderer = get_validated_atlas_renderer(atlas)) {
-                refresh_graph_renderer_layout(renderer);
-            }
+            guarded_access([&] {
+                notify_unspent_points(atlas);
+                if (void* renderer = get_validated_atlas_renderer(atlas)) {
+                    refresh_graph_renderer_layout(renderer);
+                }
+            });
         }
     } catch (...) {
         // Swallow allocation failures across native detour boundary.
@@ -1211,145 +1282,175 @@ void __fastcall detour_atlas_sync_from_server(void* atlas, const void* nodes_vec
 }
 
 uint32_t __fastcall detour_atlas_get_gold_respec_cost(void* atlas) {
+    ActiveCallGuard guard;
     auto orig = g_orig_atlas_gold_respec.load();
     if (!orig) {
         return 0;
     }
-    const uint16_t* alloc_begin = nullptr;
-    const uint16_t* alloc_end   = nullptr;
-    if (!read_atlas_allocated_range(atlas, alloc_begin, alloc_end)) return 0;
-    if (alloc_begin == alloc_end) return orig(atlas);
 
-    // Fast path: if all allocated IDs are static Atlas nodes, delegate directly to stock.
-    const size_t count = static_cast<size_t>(alloc_end - alloc_begin);
-    bool has_cluster = false;
-    for (size_t i = 0; i < count; ++i) {
-        if (find_static_atlas_node(atlas, alloc_begin[i]) == nullptr) {
-            has_cluster = true;
-            break;
+    enum class RespecPath { Fail, DelegateStock, ComputeCustom };
+    RespecPath path = RespecPath::Fail;
+    uint32_t custom_cost = 0;
+
+    guarded_access([&] {
+        const uint16_t* alloc_begin = nullptr;
+        const uint16_t* alloc_end   = nullptr;
+        if (!read_atlas_allocated_range(atlas, alloc_begin, alloc_end)) return;
+        if (alloc_begin == alloc_end) {
+            path = RespecPath::DelegateStock;
+            return;
         }
-    }
-    if (!has_cluster) {
-        return orig(atlas);
-    }
 
-    // Non-mutating exact computation matching 3.29.3d Atlas_GetGoldRespecCost (0x141ef5b10):
-    // never swaps atlas+0x178/+0x180 pointers, handles cluster IDs safely, and guards uint32 overflow.
-    auto get_cfg = g_fn_get_gold_respec_config.load(std::memory_order_acquire);
-    if (!get_cfg) {
-        return 0;
-    }
-    const uint8_t* cfg = get_cfg();
-    if (!cfg || !ptr_readable(cfg, kGoldRespecUnitCostOffset + sizeof(uint32_t))) {
-        return 0;
-    }
-    const uint64_t unit_cost = *reinterpret_cast<const uint32_t*>(cfg + kGoldRespecUnitCostOffset);
-    void*          main_psg  = get_main_psg();
-    uint64_t       total     = 0;
-
-    for (size_t i = 0; i < count; ++i) {
-        void* node = find_static_atlas_node(atlas, alloc_begin[i]);
-        if (!node && main_psg) {
-            node = find_cluster_node_in_psg_graphs(main_psg, atlas, alloc_begin[i]);
-        }
-        uint64_t mult = 1;
-        if (node && ptr_readable(node, kGraphNodeRowRefOffset + sizeof(void*))) {
-            const uint8_t* row = *reinterpret_cast<const uint8_t* const*>(
-                static_cast<const uint8_t*>(node) + kGraphNodeRowRefOffset);
-            if (row && ptr_readable(row, kPassiveRowHasRespecMultOff + 1) &&
-                *(row + kPassiveRowHasRespecMultOff) != 0) {
-                const int32_t raw_mult = *reinterpret_cast<const int32_t*>(row + kPassiveRowRespecMultOffset);
-                mult                   = raw_mult > 0 ? static_cast<uint64_t>(raw_mult) : 0ULL;
+        // Fast path: if all allocated IDs are static Atlas nodes, delegate directly to stock.
+        const size_t count = static_cast<size_t>(alloc_end - alloc_begin);
+        bool has_cluster = false;
+        for (size_t i = 0; i < count; ++i) {
+            if (find_static_atlas_node(atlas, alloc_begin[i]) == nullptr) {
+                has_cluster = true;
+                break;
             }
         }
-        const uint64_t add = (mult > 0 && unit_cost > (std::numeric_limits<uint64_t>::max() / mult))
-                                 ? static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())
-                                 : (mult * unit_cost);
-        if (total >= std::numeric_limits<uint32_t>::max() ||
-            add >= static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) - total) {
-            return std::numeric_limits<uint32_t>::max();
+        if (!has_cluster) {
+            path = RespecPath::DelegateStock;
+            return;
         }
-        total += add;
-    }
 
-    return static_cast<uint32_t>(total);
+        // Non-mutating exact computation matching 3.29.3d Atlas_GetGoldRespecCost (0x141ef5b10):
+        // never swaps atlas+0x178/+0x180 pointers, handles cluster IDs safely, and guards uint32 overflow.
+        auto get_cfg = g_fn_get_gold_respec_config.load(std::memory_order_acquire);
+        if (!get_cfg) return;
+        const uint8_t* cfg = get_cfg();
+        if (!cfg || !ptr_readable(cfg, kGoldRespecUnitCostOffset + sizeof(uint32_t))) return;
+        const uint64_t unit_cost = *reinterpret_cast<const uint32_t*>(cfg + kGoldRespecUnitCostOffset);
+        void*          main_psg  = get_main_psg();
+        uint64_t       total     = 0;
+
+        for (size_t i = 0; i < count; ++i) {
+            void* node = find_static_atlas_node(atlas, alloc_begin[i]);
+            if (!node && main_psg) {
+                node = find_cluster_node_in_psg_graphs(main_psg, atlas, alloc_begin[i]);
+            }
+            uint64_t mult = 1;
+            if (node && ptr_readable(node, kGraphNodeRowRefOffset + sizeof(void*))) {
+                const uint8_t* row = *reinterpret_cast<const uint8_t* const*>(
+                    static_cast<const uint8_t*>(node) + kGraphNodeRowRefOffset);
+                if (row && ptr_readable(row, kPassiveRowHasRespecMultOff + 1) &&
+                    *(row + kPassiveRowHasRespecMultOff) != 0) {
+                    const int32_t raw_mult = *reinterpret_cast<const int32_t*>(row + kPassiveRowRespecMultOffset);
+                    mult                   = raw_mult > 0 ? static_cast<uint64_t>(raw_mult) : 0ULL;
+                }
+            }
+            const uint64_t add = (mult > 0 && unit_cost > (std::numeric_limits<uint64_t>::max() / mult))
+                                     ? static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())
+                                     : (mult * unit_cost);
+            if (total >= std::numeric_limits<uint32_t>::max() ||
+                add >= static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) - total) {
+                custom_cost = std::numeric_limits<uint32_t>::max();
+                path = RespecPath::ComputeCustom;
+                return;
+            }
+            total += add;
+        }
+
+        custom_cost = static_cast<uint32_t>(total);
+        path = RespecPath::ComputeCustom;
+    });
+
+    if (path == RespecPath::DelegateStock) return orig(atlas);
+    return path == RespecPath::ComputeCustom ? custom_cost : 0;
 }
 
 uint8_t __fastcall detour_atlas_can_refund(void* atlas, const NodeRef* ref) {
+    ActiveCallGuard guard;
     auto orig = g_orig_atlas_can_refund.load();
     if (!orig) {
         return 0;
     }
-    if (!ref || !ptr_readable(ref, sizeof(NodeRef)) || !ref->row) {
-        return 0;
-    }
 
-    const uint16_t* alloc_begin = nullptr;
-    const uint16_t* alloc_end   = nullptr;
-    if (!read_atlas_allocated_range(atlas, alloc_begin, alloc_end)) {
-        return 0;
-    }
+    enum class RefundPath { Deny, Allow, DelegateStock };
+    RefundPath path = RefundPath::Deny;
 
-    try {
-        // Case 1: Normal static Atlas node.
-        if (ref->is_cluster == 0) {
-            // 1a. Jewel socket -> refuse refund if an expanded cluster jewel is attached.
-            if (!ptr_readable(ref->row, kPassiveRowIsJewelSocketOff + 1)) return 0;
-            if (*(ref->row + kPassiveRowIsJewelSocketOff) != 0) {
-                void* socket_node = find_static_atlas_node(atlas, ref->graph_id);
-                std::vector<AtlasClusterNeighbor> neighbors;
-                if (!collect_graph_node_neighbors(socket_node, neighbors)) return 0;
-                const bool has_cluster = std::any_of(
-                    neighbors.begin(), neighbors.end(), [](const AtlasClusterNeighbor& n) { return n.is_cluster; });
-                if (atlas_should_block_socket_refund(true, has_cluster)) return 0;
-            }
+    guarded_access([&] {
+        if (!ref || !ptr_readable(ref, sizeof(NodeRef)) || !ref->row) {
+            return;
+        }
 
-            // 1b. Partition allocated IDs into static vs cluster.
-            //     If no cluster nodes are allocated, stock Atlas_CanRefund works natively.
-            //     If cluster nodes ARE allocated, stock Atlas_CanRefund fails on 0x141f14c20(static_psg, cluster_id),
-            //     so run non-mutating static connectivity BFS anchored at the Atlas start root.
-            std::vector<uint16_t> static_alloc;
-            const size_t count = alloc_begin ? static_cast<size_t>(alloc_end - alloc_begin) : 0;
-            static_alloc.reserve(count);
-            bool has_cluster = false;
-            for (size_t i = 0; i < count; ++i) {
-                if (find_static_atlas_node(atlas, alloc_begin[i]) != nullptr) {
-                    static_alloc.push_back(alloc_begin[i]);
-                } else {
-                    has_cluster = true;
+        const uint16_t* alloc_begin = nullptr;
+        const uint16_t* alloc_end   = nullptr;
+        if (!read_atlas_allocated_range(atlas, alloc_begin, alloc_end)) {
+            return;
+        }
+
+        try {
+            // Case 1: Normal static Atlas node.
+            if (ref->is_cluster == 0) {
+                // 1a. Jewel socket -> refuse refund if an expanded cluster jewel is attached.
+                if (!ptr_readable(ref->row, kPassiveRowIsJewelSocketOff + 1)) return;
+                if (*(ref->row + kPassiveRowIsJewelSocketOff) != 0) {
+                    void* socket_node = find_static_atlas_node(atlas, ref->graph_id);
+                    std::vector<AtlasClusterNeighbor> neighbors;
+                    if (!collect_graph_node_neighbors(socket_node, neighbors)) return;
+                    const bool has_cluster = std::any_of(
+                        neighbors.begin(), neighbors.end(), [](const AtlasClusterNeighbor& n) { return n.is_cluster; });
+                    if (atlas_should_block_socket_refund(true, has_cluster)) return;
                 }
-            }
-            if (!has_cluster) {
-                return orig(atlas, ref);
+
+                // 1b. Partition allocated IDs into static vs cluster.
+                //     If no cluster nodes are allocated, stock Atlas_CanRefund works natively.
+                //     If cluster nodes ARE allocated, stock Atlas_CanRefund fails on 0x141f14c20(static_psg, cluster_id),
+                //     so run non-mutating static connectivity BFS anchored at the Atlas start root.
+                std::vector<uint16_t> static_alloc;
+                const size_t count = alloc_begin ? static_cast<size_t>(alloc_end - alloc_begin) : 0;
+                static_alloc.reserve(count);
+                bool has_cluster = false;
+                for (size_t i = 0; i < count; ++i) {
+                    if (find_static_atlas_node(atlas, alloc_begin[i]) != nullptr) {
+                        static_alloc.push_back(alloc_begin[i]);
+                    } else {
+                        has_cluster = true;
+                    }
+                }
+                if (!has_cluster) {
+                    path = RefundPath::DelegateStock;
+                    return;
+                }
+
+                if (!ptr_readable(atlas, kAtlasStartRowOffset + sizeof(void*))) return;
+                const auto* start_row = *reinterpret_cast<const uint8_t* const*>(
+                    static_cast<const uint8_t*>(atlas) + kAtlasStartRowOffset);
+                auto get_static_neighbors = [atlas, start_row](uint16_t nid, std::vector<uint16_t>& out, bool& adj_root) {
+                    void* n = find_static_atlas_node(atlas, nid);
+                    return n && collect_static_node_neighbors_and_root(start_row, n, out, adj_root);
+                };
+                path = atlas_can_refund_static_node(static_alloc, ref->graph_id, get_static_neighbors)
+                           ? RefundPath::Allow
+                           : RefundPath::Deny;
+                return;
             }
 
-            if (!ptr_readable(atlas, kAtlasStartRowOffset + sizeof(void*))) return 0;
-            const auto* start_row = *reinterpret_cast<const uint8_t* const*>(
-                static_cast<const uint8_t*>(atlas) + kAtlasStartRowOffset);
-            auto get_static_neighbors = [atlas, start_row](uint16_t nid, std::vector<uint16_t>& out, bool& adj_root) {
-                void* n = find_static_atlas_node(atlas, nid);
-                return n && collect_static_node_neighbors_and_root(start_row, n, out, adj_root);
+            // Case 2: Atlas cluster node -> validate connectivity within the cluster component.
+            if (!atlas_allocated_contains(alloc_begin, alloc_end, ref->graph_id)) {
+                return;
+            }
+
+            NodeRef lookup_ref = *ref;
+            auto    get_neighbors = [atlas, &lookup_ref](uint16_t nid, std::vector<AtlasClusterNeighbor>& out) {
+                lookup_ref.graph_id   = nid;
+                lookup_ref.is_cluster = 1;
+                void* n               = find_atlas_cluster_node_unlocked(atlas, nid, 1, &lookup_ref);
+                return n && collect_graph_node_neighbors(n, out);
             };
-            return atlas_can_refund_static_node(static_alloc, ref->graph_id, get_static_neighbors) ? 1 : 0;
+
+            path = atlas_can_refund_cluster_node(alloc_begin, alloc_end, ref->graph_id, get_neighbors)
+                       ? RefundPath::Allow
+                       : RefundPath::Deny;
+        } catch (...) {
+            path = RefundPath::Deny;
         }
+    });
 
-        // Case 2: Atlas cluster node -> validate connectivity within the cluster component.
-        if (!atlas_allocated_contains(alloc_begin, alloc_end, ref->graph_id)) {
-            return 0;
-        }
-
-        NodeRef lookup_ref = *ref;
-        auto    get_neighbors = [atlas, &lookup_ref](uint16_t nid, std::vector<AtlasClusterNeighbor>& out) {
-            lookup_ref.graph_id   = nid;
-            lookup_ref.is_cluster = 1;
-            void* n               = detour_atlas_find_node(atlas, nid, 1, &lookup_ref);
-            return n && collect_graph_node_neighbors(n, out);
-        };
-
-        return atlas_can_refund_cluster_node(alloc_begin, alloc_end, ref->graph_id, get_neighbors) ? 1 : 0;
-    } catch (...) {
-        return 0;
-    }
+    if (path == RefundPath::DelegateStock) return orig(atlas, ref);
+    return path == RefundPath::Allow ? 1 : 0;
 }
 
 void reset_atlas_cluster_state() noexcept {
@@ -1484,19 +1585,19 @@ static bool arm_atlas_cluster_hooks(uint64_t image_base, HookEngine& hooks, Add 
     };
 
     return
-        arm(kRvaAtlasDtor,                kChecks[20].bytes_hex, reinterpret_cast<void*>(&GuardedDetour<detour_atlas_dtor>::call),                   g_orig_atlas_dtor.slot()) &&
-        arm(kRvaPsgDtor,                  kChecks[21].bytes_hex, reinterpret_cast<void*>(&GuardedDetour<detour_psg_dtor>::call),                     g_orig_psg_dtor.slot()) &&
-        arm(kRvaGraphSetGraph,            kChecks[0].bytes_hex,  reinterpret_cast<void*>(&GuardedDetour<detour_graph_set_graph>::call),              g_orig_graph_set_graph.slot()) &&
-        arm(kRvaAtlasCtor,                kChecks[3].bytes_hex,  reinterpret_cast<void*>(&GuardedDetour<detour_atlas_ctor>::call),                   g_orig_atlas_ctor.slot()) &&
-        arm(kRvaPsgForEachClusterGraph,   kChecks[4].bytes_hex,  reinterpret_cast<void*>(&GuardedDetour<detour_psg_for_each_cluster_graph>::call),   g_orig_for_each_cg.slot()) &&
-        arm(kRvaPsgOnItemAdded,           kChecks[6].bytes_hex,  reinterpret_cast<void*>(&GuardedDetour<detour_psg_on_item_added>::call),            g_orig_psg_item_added.slot()) &&
-        arm(kRvaPsgOnItemRemoved,         kChecks[7].bytes_hex,  reinterpret_cast<void*>(&detour_psg_on_item_removed),          g_orig_psg_item_removed.slot()) &&
-        arm(kRvaClusterGraphBuild,        kChecks[8].bytes_hex,  reinterpret_cast<void*>(&GuardedDetour<detour_cluster_graph_build>::call),          g_orig_cg_build.slot()) &&
-        arm(kRvaAtlasCanAllocate,         kChecks[10].bytes_hex, reinterpret_cast<void*>(&GuardedDetour<detour_atlas_can_allocate>::call),           g_orig_atlas_can_alloc.slot()) &&
-        arm(kRvaAtlasCanRefund,           kChecks[11].bytes_hex, reinterpret_cast<void*>(&GuardedDetour<detour_atlas_can_refund>::call),             g_orig_atlas_can_refund.slot()) &&
-        arm(kRvaAtlasFindNode,            kChecks[12].bytes_hex, reinterpret_cast<void*>(&GuardedDetour<detour_atlas_find_node>::call),              g_orig_atlas_find_node.slot()) &&
-        arm(kRvaAtlasSyncFromServer,      kChecks[13].bytes_hex, reinterpret_cast<void*>(&GuardedDetour<detour_atlas_sync_from_server>::call),       g_orig_atlas_sync.slot()) &&
-        arm(kRvaAtlasGetGoldRespecCost,   kChecks[14].bytes_hex, reinterpret_cast<void*>(&GuardedDetour<detour_atlas_get_gold_respec_cost>::call),   g_orig_atlas_gold_respec.slot());
+        arm(kRvaAtlasDtor,                kChecks[20].bytes_hex, reinterpret_cast<void*>(&detour_atlas_dtor),                 g_orig_atlas_dtor.slot()) &&
+        arm(kRvaPsgDtor,                  kChecks[21].bytes_hex, reinterpret_cast<void*>(&detour_psg_dtor),                   g_orig_psg_dtor.slot()) &&
+        arm(kRvaGraphSetGraph,            kChecks[0].bytes_hex,  reinterpret_cast<void*>(&detour_graph_set_graph),            g_orig_graph_set_graph.slot()) &&
+        arm(kRvaAtlasCtor,                kChecks[3].bytes_hex,  reinterpret_cast<void*>(&detour_atlas_ctor),                 g_orig_atlas_ctor.slot()) &&
+        arm(kRvaPsgForEachClusterGraph,   kChecks[4].bytes_hex,  reinterpret_cast<void*>(&detour_psg_for_each_cluster_graph), g_orig_for_each_cg.slot()) &&
+        arm(kRvaPsgOnItemAdded,           kChecks[6].bytes_hex,  reinterpret_cast<void*>(&detour_psg_on_item_added),          g_orig_psg_item_added.slot()) &&
+        arm(kRvaPsgOnItemRemoved,         kChecks[7].bytes_hex,  reinterpret_cast<void*>(&detour_psg_on_item_removed),        g_orig_psg_item_removed.slot()) &&
+        arm(kRvaClusterGraphBuild,        kChecks[8].bytes_hex,  reinterpret_cast<void*>(&detour_cluster_graph_build),        g_orig_cg_build.slot()) &&
+        arm(kRvaAtlasCanAllocate,         kChecks[10].bytes_hex, reinterpret_cast<void*>(&detour_atlas_can_allocate),         g_orig_atlas_can_alloc.slot()) &&
+        arm(kRvaAtlasCanRefund,           kChecks[11].bytes_hex, reinterpret_cast<void*>(&detour_atlas_can_refund),           g_orig_atlas_can_refund.slot()) &&
+        arm(kRvaAtlasFindNode,            kChecks[12].bytes_hex, reinterpret_cast<void*>(&detour_atlas_find_node),            g_orig_atlas_find_node.slot()) &&
+        arm(kRvaAtlasSyncFromServer,      kChecks[13].bytes_hex, reinterpret_cast<void*>(&detour_atlas_sync_from_server),     g_orig_atlas_sync.slot()) &&
+        arm(kRvaAtlasGetGoldRespecCost,   kChecks[14].bytes_hex, reinterpret_cast<void*>(&detour_atlas_get_gold_respec_cost), g_orig_atlas_gold_respec.slot());
 }
 #endif
 

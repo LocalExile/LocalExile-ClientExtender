@@ -119,6 +119,7 @@ struct AtlasWidgetsPatchLocations {
     size_t tracker_update_tooltip_offset        = 0;
     size_t get_primordial_tooltip_offset        = 0;
     size_t tracker_onclick_offset               = 0;
+    size_t tracker_on_config_changed_offset     = 0;
     size_t tracker_update_opacity_scale_offset  = 0;
 
     // Decoded helper targets (relative to .text start)
