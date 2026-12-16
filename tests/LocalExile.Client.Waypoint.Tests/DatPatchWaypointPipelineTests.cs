@@ -824,7 +824,12 @@ public sealed class DatPatchWaypointPipelineTests
                 Assert.False(installer.Uninstall(retainedId, installRoot, valid).Succeeded);
             }
             Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            File.Delete(keptPatch);
+            Directory.CreateDirectory(keptPatch);
+            Assert.False(installer.Uninstall(retainedId, installRoot, valid).Succeeded);
+            Directory.Delete(keptPatch);
             Assert.True(installer.Uninstall(retainedId, installRoot, valid).RemovedClientDir);
+            Assert.Null(WaypointModInstaller.ReadLedger(installRoot).MergedCacheDigest);
             Assert.True(installer.Uninstall(modId, installRoot, valid).RemovedClientDir);
         }
         finally

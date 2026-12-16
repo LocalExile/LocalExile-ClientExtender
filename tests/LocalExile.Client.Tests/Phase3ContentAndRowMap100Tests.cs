@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using LocalExile.Client.Host;
@@ -63,6 +65,7 @@ public sealed class Phase3ContentAndRowMap100Tests
     [InlineData("missing")]
     [InlineData("replaced")]
     [InlineData("truncated")]
+    [InlineData("oversized")]
     public void AreaHandshake_OmitsDigestOnTableDrift(string drift)
     {
         string cache = Path.Combine(Path.GetTempPath(), $"lece-area-drift-{Guid.NewGuid():N}");
@@ -87,6 +90,9 @@ public sealed class Phase3ContentAndRowMap100Tests
             Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
             switch (drift)
             {
+                case "oversized":
+                    using (var file = File.OpenWrite(path)) file.SetLength((16 << 20) + 1);
+                    break;
                 case "missing": File.Delete(path); break;
                 case "replaced": WriteWorldAreas(cache, hash: 4661); break;
                 case "truncated": File.WriteAllBytes(path, original[..12]); break;
@@ -96,6 +102,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
             runtime.MountMergedCache(cache);
             Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+            if (drift == "oversized") Assert.False(runtime.FileOverlayService.Exists(virtualPath));
         }
         finally
         {
@@ -164,6 +171,138 @@ public sealed class Phase3ContentAndRowMap100Tests
             AreaTableBinding = FileOverlayService.ComputeAreaTableBinding(digest,
                 map.Tables.First(t => t.Key.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)).Value.TableSha256),
         } : map;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus ArmedHost(NmHostInfo* info)
+    {
+        info->Flags = NmHostFlags.Initialized | NmHostFlags.FileHooksArmed;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus LowerOverlay(byte* path, byte** bytes, nuint* size)
+    {
+        *bytes = (byte*)NativeMemory.Alloc(1);
+        **bytes = 42;
+        *size = 1;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus ReleaseOverlay(byte* bytes)
+    {
+        NativeMemory.Free(bytes);
+        return NmStatus.Ok;
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public unsafe void MissingNativeStartupTableStaysExcludedAfterUnlock(bool unlockBeforeMount, bool lowerLayer)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string path = "Data/WorldAreas.datc64";
+            var map = BindAreaTable(new ContentRowMap
+            {
+                Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache.FullName) },
+            });
+            File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), map.ToJson());
+            File.WriteAllText(Path.Combine(cache.FullName, "other.txt"), "keep");
+            using var held = File.Open(Path.Combine(cache.FullName, path), FileMode.Open, FileAccess.Read, FileShare.None);
+            // The armed shim has no resolver entry for the locked startup file.
+            NmAbiTable table = new() { StructSize = (uint)sizeof(NmAbiTable), AbiVersion = NativeShimConstants.AbiVersion, GetHostInfo = &ArmedHost };
+            if (lowerLayer)
+            {
+                table.ResolveFileOverlay = &LowerOverlay;
+                table.FreeFileOverlayBuffer = &ReleaseOverlay;
+            }
+            using var bridge = new NativeShimBridge((nint)(&table));
+            var files = new FileOverlayService(bridge);
+            if (unlockBeforeMount) held.Dispose();
+            var mount = files.MountMergedCache(cache.FullName);
+            using var handle = mount.OverlayHandle;
+            using var ordinary = files.RegisterDirectory(cache.FullName);
+            held.Dispose();
+            files.Invalidate(path);
+            Assert.Null(mount.RowMap!.AreaRowsDigest);
+            Assert.DoesNotContain("data/worldareas.datc64", mount.MountedVirtualPaths);
+            Assert.True(files.Exists("other.txt"));
+            Assert.Equal(lowerLayer, files.Exists(path));
+            Assert.Equal(lowerLayer ? new byte[] { 42 } : null, files.ReadAllBytes(path));
+        }
+        finally { cache.Delete(true); }
+    }
+
+    [Fact]
+    public void AreaSnapshotBudgetIsSharedAcrossMountedRoots()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var bridge = new SimulatedNativeBridge();
+            var files = new FileOverlayService(bridge);
+            var handles = new List<IDisposable>();
+            for (int i = 0; i < 5; i++)
+            {
+                string cache = Path.Combine(root.FullName, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                var table = WriteWorldAreas(cache);
+                string path = Path.Combine(cache, "Data", "WorldAreas.datc64");
+                using (var file = File.OpenWrite(path)) file.SetLength(16 << 20);
+                using var input = File.OpenRead(path);
+                table = table with { TableSha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(input)) };
+                var map = BindAreaTable(new ContentRowMap
+                {
+                    Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                    Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = table },
+                });
+                File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), map.ToJson());
+                var mount = files.MountMergedCache(cache);
+                Assert.Equal(i < 4 ? SampleDigestB : null, mount.RowMap!.AreaRowsDigest);
+                if (mount.OverlayHandle is { } handle) handles.Add(handle);
+            }
+            Assert.Equal(4, handles.Count);
+            foreach (var handle in handles) handle.Dispose();
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("areaRowsDigest")]
+    [InlineData("areaTableBinding")]
+    [InlineData("WorldAreas")]
+    public void DuplicateAreaIdentityWithholdsClaim(string field)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            var map = BindAreaTable(new ContentRowMap
+            {
+                Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache.FullName) },
+            });
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions());
+            string json = map.ToJson();
+            using var doc = JsonDocument.Parse(json);
+            var parent = field == "WorldAreas" ? doc.RootElement.GetProperty("tables") : doc.RootElement;
+            string valid = $"\"{field}\": {parent.GetProperty(field).GetRawText()}";
+            foreach (string key in new[] { field, field.ToUpperInvariant() })
+            {
+                string invalid = $"\"{key}\": null";
+                foreach (string pair in new[] { $"{valid},{invalid}", $"{invalid},{valid}" })
+                {
+                    File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), json.Replace(valid, pair, StringComparison.Ordinal));
+                    runtime.MountMergedCache(cache.FullName);
+                    Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+                }
+            }
+        }
+        finally { cache.Delete(true); }
+    }
 
     [Fact]
     public void Sdk100Freeze_PreservesProtocol1Abi040AndBackwardCompatRanges()
@@ -309,6 +448,7 @@ public sealed class Phase3ContentAndRowMap100Tests
 
     [Theory]
     [InlineData("match")]
+    [InlineData("nested")]
     [InlineData("differ")]
     [InlineData("stale")]
     [InlineData("stale-no-server-digest")]
@@ -380,14 +520,28 @@ public sealed class Phase3ContentAndRowMap100Tests
             {
                 ExpectedAreaRowsDigest = kind switch
                 {
-                    "match" => mixedCaseDigest.ToLowerInvariant(),
+                    "match" or "nested" => mixedCaseDigest.ToLowerInvariant(),
                     "stale-no-server-digest" => null,
                     "malformed-server" => "BAD\nLOG",
                     _ => SampleDigestA,
                 },
             };
-            string? sent = runtime.SendHandshake().AreaRowsDigest;
-            runtime.SendHandshake(); // Retries must not repeat the rebuild warning.
+            string? sent = null;
+            if (kind == "nested")
+            {
+                bridge.OnOutgoingRulesetPacket = (_, _) =>
+                {
+                    bridge.OnOutgoingRulesetPacket = null;
+                    sent = runtime.SendHandshake().AreaRowsDigest;
+                    throw new IOException("outer send failed");
+                };
+                Assert.Throws<IOException>(() => runtime.SendHandshake());
+            }
+            else
+            {
+                sent = runtime.SendHandshake().AreaRowsDigest;
+                runtime.SendHandshake(); // Retries must not repeat the rebuild warning.
+            }
             ModEnvelope env = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, serverHs);
             bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
 
@@ -415,7 +569,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             }
 
             (string level, string line) = Assert.Single(logs, l => l.Message.StartsWith("Mod area rows", StringComparison.Ordinal));
-            bool match = kind == "match";
+            bool match = kind is "match" or "nested";
             Assert.Equal(match ? "INFO" : "WARN", level);
             Assert.StartsWith(match ? "Mod area rows match the server's" : "Mod area rows differ from the server's", line);
             Assert.Equal(missing, line.Contains("client none", StringComparison.Ordinal));
@@ -460,29 +614,22 @@ public sealed class Phase3ContentAndRowMap100Tests
     }
 
     [Fact]
-    public async Task SendHandshake_SendsOneAtATime()
+    public void SendHandshake_CallbackCanWaitForAnotherSender()
     {
         using var bridge = new SimulatedNativeBridge();
         using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions());
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        int inside = 0, overlaps = 0;
+        using var sent = new ManualResetEventSlim();
+        int calls = 0;
         bridge.OnOutgoingRulesetPacket = (_, _) =>
         {
-            if (Interlocked.Increment(ref inside) > 1) Interlocked.Increment(ref overlaps);
-            entered.Set();
-            release.Wait(TimeSpan.FromSeconds(10));
-            Interlocked.Decrement(ref inside);
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                _ = Task.Run(() => { runtime.SendHandshake(); sent.Set(); });
+                Assert.True(sent.Wait(TimeSpan.FromSeconds(5)));
+            }
         };
-        Task first = Task.Run(() => runtime.SendHandshake());
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
-        Task second = Task.Run(() => runtime.SendHandshake());
-        // The second send must wait for the first, so a failed send can only undo its own recorded digest.
-        Assert.NotSame(second, await Task.WhenAny(second, Task.Delay(300)));
-        Assert.Equal(0, Volatile.Read(ref overlaps));
-        release.Set();
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(0, Volatile.Read(ref overlaps));
+        runtime.SendHandshake();
+        Assert.Equal(2, calls);
     }
 
     [Fact]

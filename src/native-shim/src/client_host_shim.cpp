@@ -2823,7 +2823,6 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
             StartupOverlayGuard ready_guard(&s.live_hooks);
             s.live_hooks.install_filesystem_hooks(detected_build, base, s.hooks, s.allocator, s.channels);
             if (s.live_hooks.filesystem_hooks_armed()) {
-                std::lock_guard<std::mutex> lock(s.init_mutex);
                 s.flags |= NM_HOST_FLAG_FILE_HOOKS_ARMED;
             }
             s.live_hooks.register_startup_disk_overlays(dll_dir, s.channels);

@@ -41,6 +41,8 @@ public sealed record MergedCacheMountResult(
 public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
 {
     private sealed record VirtualFileLayer(long Id, string NormalizedPath, byte[] Bytes, string OwnerModId, int Priority);
+    internal const int MaxAreaTableBytes = 16 << 20;
+    private const int MaxAreaSnapshotBytes = 64 << 20;
     private const string WorldAreasPath = "data/worldareas.datc64";
     private sealed record DirectoryLayer(long Id, string RootDirectory, string OwnerModId, int Priority, Dictionary<string, string> IndexedFiles,
         IReadOnlySet<string>? ExcludedNormalizedPaths = null, byte[]? ValidatedAreaBytes = null);
@@ -131,6 +133,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             return new ActionDisposable(() => { });
         }
 
+        // A lower native layer may have won because this directory was unreadable at startup.
+        if (_bridge is NativeShimBridge)
+            excludedNormalizedPaths = new HashSet<string>(excludedNormalizedPaths ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase) { WorldAreasPath };
         Dictionary<string, string> indexed = IndexDirectory(full, excludedNormalizedPaths);
         return RegisterIndexedDirectory(ownerModId, full, priority, indexed, excludedNormalizedPaths);
     }
@@ -142,6 +147,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         var layer = new DirectoryLayer(id, full, ownerModId, priority, indexed, excludedNormalizedPaths, validatedAreaBytes);
         lock (_gate)
         {
+            if (validatedAreaBytes is not null && validatedAreaBytes.Length > RemainingAreaBudget())
+                throw new IOException("WorldAreas snapshot budget exceeded.");
             _directories.Add(layer);
             RebuildResolvedIndexLocked();
         }
@@ -170,6 +177,22 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
             PublishKnownPaths();
         });
+    }
+
+    private int RemainingAreaBudget() =>
+        MaxAreaSnapshotBytes - _directories.Sum(d => d.ValidatedAreaBytes?.Length ?? 0);
+
+    private byte[] ReadAreaTable(string path)
+    {
+        using var file = File.OpenRead(path);
+        long length = file.Length;
+        lock (_gate)
+            if (length > MaxAreaTableBytes || length > RemainingAreaBudget())
+                throw new IOException("WorldAreas snapshot budget exceeded.");
+        byte[] bytes = new byte[(int)length];
+        file.ReadExactly(bytes);
+        if (file.ReadByte() != -1) throw new IOException("WorldAreas changed during validation.");
+        return bytes;
     }
 
     private static bool IsOfflineNodeOutput(string directory) =>
@@ -247,7 +270,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 {
                     try
                     {
-                        byte[] bytes = File.ReadAllBytes(areaPath);
+                        byte[] bytes = ReadAreaTable(areaPath);
                         if (DatTableService.MatchesAreaTable(bytes, areas))
                         {
                             validatedAreaBytes = bytes;
@@ -256,6 +279,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
+                        excluded.Add(WorldAreasPath);
                     }
                 }
                 if (validatedAreaBytes is null)
@@ -290,6 +314,15 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             log?.Invoke("WARN", "content", $"The merged cache has WorldAreas but is missing {ContentRowMap.FileName}. " +
                 ClientHostRuntime.AreaCacheRebuildHint);
         }
+
+        // Never let a managed disk reader replace a missing or different native startup snapshot.
+        if (_bridge is NativeShimBridge && !AreaTableHashMatches(_startupWorldAreasSha256, verifiedAreaTableHash))
+        {
+            validatedAreaBytes = null;
+            verifiedAreaTableHash = null;
+            excluded.Add(WorldAreasPath);
+        }
+        if (excluded.Contains(WorldAreasPath)) indexed.Remove(WorldAreasPath);
 
         if (indexed.Count == 0 && rowMap is null)
         {
@@ -420,7 +453,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             }
         }
 
-        return _bridge.HasStockGameFile(normalized);
+        return (normalized == WorldAreasPath && _startupWorldAreasSha256 is not null) || _bridge.HasStockGameFile(normalized);
     }
 
     /// <inheritdoc/>
@@ -549,7 +582,10 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     public byte[]? ReadAllBytes(string virtualPath)
     {
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
-        return ResolveOverlayOnly(normalized) ?? _bridge.ReadStockGameFile(normalized);
+        byte[]? bytes = ResolveOverlayOnly(normalized);
+        if (bytes is null && normalized == WorldAreasPath && _startupWorldAreasSha256 is not null && _bridge is NativeShimBridge native)
+            bytes = native.ReadNativeOverlay(normalized);
+        return bytes ?? _bridge.ReadStockGameFile(normalized);
     }
 
     /// <inheritdoc/>

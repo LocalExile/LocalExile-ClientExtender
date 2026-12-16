@@ -743,18 +743,20 @@ public sealed class WaypointModInstaller
         bool wasInLedger = remaining.Count != ledger.Mods.Count;
         string? cacheFailure = null;
         List<DatPatchDocument>? remainingDatPatches = null;
+        List<TextAssetPatchDocument>? remainingTextPatches = null;
         if (wasInLedger && (options?.RebuildMergedCache ?? true))
         {
             try
             {
+                remainingTextPatches = CollectInstalledModTextPatches(localExileRoot, remaining);
                 remainingDatPatches = CollectInstalledModDatPatches(localExileRoot, remaining);
                 _ = InstalledAnimations(localExileRoot, remaining);
             }
-            catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException { InnerException: JsonException or InvalidDataException })
+            catch (Exception ex) when (remainingTextPatches is not null && ex is (FileNotFoundException or InvalidDataException { InnerException: JsonException or InvalidDataException }))
             {
                 cacheFailure = ex.Message;
             }
-            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or ArgumentException)
             {
                 return new(false, modId, false, false, ex.Message);
             }
@@ -793,7 +795,9 @@ public sealed class WaypointModInstaller
                     try
                     {
                         MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
-                            localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches, deployment: deployment);
+                            localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches, remainingTextPatches, deployment);
+                        if (buildResult?.Built != true && remaining.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
+                            return new(false, modId, false, false, "Cannot rebuild the cache required by remaining animation mods.");
                         mergedCacheDigest = buildResult?.Digest;
                         mergedCacheUpdatedUtc = buildResult?.Built == true ? DateTimeOffset.UtcNow : null;
                     }
@@ -1155,11 +1159,12 @@ public sealed class WaypointModInstaller
         IReadOnlyList<InstalledDualModRecord> installedMods,
         InstallOptions options,
         List<DatPatchDocument>? preloadedPatches = null,
+        List<TextAssetPatchDocument>? preloadedTextPatches = null,
         StagedDeployment? deployment = null)
     {
         var patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         var spritePatches = CollectInstalledModSpritePatches(installedMods);
-        var textPatches = CollectInstalledModTextPatches(localExileRoot, installedMods);
+        var textPatches = preloadedTextPatches ?? CollectInstalledModTextPatches(localExileRoot, installedMods);
         var uiFonts = CollectInstalledModUiFonts(installedMods);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
 
@@ -1358,6 +1363,15 @@ public sealed class WaypointModInstaller
         return result;
     }
 
+    private static string ReadInstalledPatch(string exactPath, string lowerPath)
+    {
+        try { return File.ReadAllText(exactPath); }
+        catch (Exception ex) when (exactPath != lowerPath && ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return File.ReadAllText(lowerPath);
+        }
+    }
+
     private static List<TextAssetPatchDocument> CollectInstalledModTextPatches(
         string localExileRoot,
         IReadOnlyList<InstalledDualModRecord> installedMods)
@@ -1381,20 +1395,7 @@ public sealed class WaypointModInstaller
                 string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
                 string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
                 string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-                string? resolved = File.Exists(exactPath) ? exactPath : File.Exists(lowerPath) ? lowerPath : null;
-                if (resolved is null)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    docs.Add(TextAssetPatchDocument.LoadFromFile(resolved));
-                }
-                catch (Exception ex) when (ex is InvalidDataException or JsonException)
-                {
-                    // Corrupted patch files are surfaced by validation. A file that cannot be read right now is not skipped.
-                }
+                docs.Add(TextAssetPatchDocument.Parse(ReadInstalledPatch(exactPath, lowerPath)));
             }
         }
 
@@ -1559,18 +1560,16 @@ public sealed class WaypointModInstaller
             string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
             string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
             string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-            string? resolved = File.Exists(exactPath) ? exactPath : File.Exists(lowerPath) ? lowerPath : null;
-            if (resolved is null)
-            {
-                if (required)
-                    throw new FileNotFoundException($"Missing DAT patch '{normalized}' from installed mod '{installed.Id}'.");
-                continue;
-            }
-
             DatPatchDocument doc;
             try
             {
-                doc = DatPatchDocument.LoadFromFile(resolved);
+                doc = DatPatchDocument.Parse(ReadInstalledPatch(exactPath, lowerPath));
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                if (required)
+                    throw new FileNotFoundException($"Missing DAT patch '{normalized}' from installed mod '{installed.Id}'.", ex);
+                continue;
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {

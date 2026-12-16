@@ -758,14 +758,14 @@ OverlayAndChannels::ScopedOverlayIndex OverlayAndChannels::rebuild_index_locked(
 }
 
 bool OverlayAndChannels::read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry,
-                                        std::vector<uint8_t>& out_bytes) try {
+                                        std::vector<uint8_t>& out_bytes, size_t max_bytes) try {
     if (entry.startup_bytes) {
         out_bytes = *entry.startup_bytes;
         return true;
     }
     const auto& resolved_path = entry.resolved_path;
     // Worst case: each raw LF expands to four bytes, plus a two-byte BOM.
-    const uint64_t limit = entry.is_utf16_text ? kMaxDiskTextBytes : out_bytes.max_size();
+    const uint64_t limit = entry.is_utf16_text ? kMaxDiskTextBytes : std::min(max_bytes, out_bytes.max_size());
     out_bytes.clear();
 #if defined(_WIN32)
     uint64_t file_size = 0;
@@ -914,20 +914,22 @@ nm_status_t OverlayAndChannels::set_file_overlay_known_paths(
     return NM_ERR_ALLOC_FAILED;
 }
 
-OverlayAndChannels::OverlayDirEntry OverlayAndChannels::scan_dir(const std::string& root, bool startup) {
+OverlayAndChannels::OverlayDirEntry OverlayAndChannels::scan_dir(const std::string& root, size_t* area_budget) {
     auto files = std::make_shared<OverlayIndex::DiskFileMap>();
     size_t skipped_links = 0;
     size_t skipped_oversized_text = 0;
     size_t skipped_too_deep = 0;
     index_disk_directory(root, *files, skipped_links, skipped_oversized_text, skipped_too_deep);
-    if (startup) {
+    if (area_budget) {
         // The game can load this table before the managed host verifies its digest.
         auto area = files->find("data/worldareas.datc64");
         if (area != files->end()) {
             auto bytes = std::make_unique<std::vector<uint8_t>>();
-            if (read_disk_file(area->first, area->second, *bytes))
+            constexpr size_t max_table = 16u << 20;
+            if (read_disk_file(area->first, area->second, *bytes, std::min(max_table, *area_budget))) {
+                *area_budget -= bytes->size();
                 area->second.startup_bytes = std::move(bytes);
-            else
+            } else
                 files->erase(area);
         }
     }
@@ -1004,6 +1006,7 @@ nm_status_t OverlayAndChannels::register_file_overlay_dirs(
         out_file_counts->clear();
     }
     const auto epoch = lifecycle_.load();
+    size_t area_budget = 64u << 20;
     // Scan outside the registry lock, like register_file_overlay_dir.
     std::vector<OverlayDirEntry> scanned(root_dirs_utf8.size());
     std::vector<bool> usable(root_dirs_utf8.size(), false);
@@ -1011,7 +1014,7 @@ nm_status_t OverlayAndChannels::register_file_overlay_dirs(
     for (size_t i = 0; i < root_dirs_utf8.size(); ++i) {
         if (root_dirs_utf8[i].empty()) continue;
         try {
-            scanned[i] = scan_dir(root_dirs_utf8[i], startup);
+            scanned[i] = scan_dir(root_dirs_utf8[i], startup ? &area_budget : nullptr);
             counts[i] = scanned[i].files ? scanned[i].files->size() : 0u;
             usable[i] = true;
         } catch (const std::system_error& error) {
@@ -1086,6 +1089,7 @@ void OverlayAndChannels::invalidate_disk_path(const char* virtual_path_utf8) try
         const auto it = dir->find(normalized);
         if (it == dir->end()) continue;
         const auto& entry = it->second;
+        if (entry.startup_bytes) continue;
         uint64_t raw_size = 0;
 #if defined(_WIN32)
         HANDLE h = open_indexed_file_win32(entry.resolved_path, raw_size);

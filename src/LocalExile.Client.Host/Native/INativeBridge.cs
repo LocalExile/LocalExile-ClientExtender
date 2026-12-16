@@ -1958,10 +1958,10 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         => ReadNativeFile(virtualPath, _table->FilesReadStock);
 
     internal byte[]? ReadNativeOverlay(string virtualPath)
-        => ReadNativeFile(virtualPath, _table->ResolveFileOverlay);
+        => ReadNativeFile(virtualPath, _table->ResolveFileOverlay, Services.FileOverlayService.MaxAreaTableBytes);
 
     private byte[]? ReadNativeFile(
-        string virtualPath, delegate* unmanaged[Cdecl]<byte*, byte**, nuint*, NmStatus> read)
+        string virtualPath, delegate* unmanaged[Cdecl]<byte*, byte**, nuint*, NmStatus> read, int maxBytes = int.MaxValue)
     {
         string normalized = NormalizeAndValidateVirtualPath(virtualPath);
         if (read is null)
@@ -1983,6 +1983,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 }
             }
 
+            if (outSize > (nuint)maxBytes) throw new OverflowException();
             int len = checked((int)outSize);
             byte[] copy = new byte[len];
             if (len > 0)

@@ -572,6 +572,13 @@ int test_address_table_3293d_and_3293c() {
     CHECK(off_flags_3c->offset == 0x1e8u);
     CHECK(nm_shutdown() == NM_OK);
 
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        CHECK(nm_get_host_info(&host) == NM_OK);
+        CHECK((host.flags & NM_HOST_FLAG_FILE_HOOKS_ARMED) == 0);
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
     // 3.29.3c build 327984 (release): distinct table for the 24 RVAs that differ from build 328126
     CHECK(nm_initialize_for_build(
               NM_BUILD_3_29_3C_327984,
@@ -9335,7 +9342,16 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.register_startup_file_overlay_dirs({dir_a.string(), dir_b.string()}, &tokens) == NM_OK);
     CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == dat_b.size());
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
-    fs::remove(dir_b / area_path);
+    for (bool remove : {false, true}) {
+        if (remove) fs::remove(dir_b / area_path);
+        else fs::resize_file(dir_b / area_path, 1);
+        ov.invalidate_disk_path(area_path);
+        CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == dat_b.size());
+        CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
+        uint64_t copied = 0;
+        uint8_t byte = 0;
+        CHECK(!ov.read_disk_overlay_range(area_path, 1, 1, &byte, &copied) && copied == 0);
+    }
     uint64_t late_token = 0;
     CHECK(ov.register_file_overlay_dir(dir_a.string().c_str(), &late_token) == NM_OK);
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
@@ -9356,6 +9372,21 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
     CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
+    constexpr size_t limit = 16u << 20;
+    fs::resize_file(dir_a / area_path, limit + 1);
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
+    CHECK(ov.has_file_overlay(area_path, &sz) != NM_OK);
+    CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+    ov.clear();
+    fs::resize_file(dir_a / area_path, limit);
+    write_bin(dir_b / area_path, dat_b.data(), dat_b.size());
+    std::vector<std::string> roots(4, dir_a.string());
+    roots.push_back(dir_b.string());
+    CHECK(ov.register_startup_file_overlay_dirs(roots, &tokens) == NM_OK);
+    CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == limit);
+    ov.clear();
+    write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
+    fs::remove(dir_b / area_path);
     // A root registered twice: the later registration owns the frozen table.
     CHECK(ov.register_startup_file_overlay_dirs({dir_a.string(), dir_a.string()}, &tokens) == NM_OK);
     CHECK(tokens.size() == 2u);

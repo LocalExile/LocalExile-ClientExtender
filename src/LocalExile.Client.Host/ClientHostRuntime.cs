@@ -149,7 +149,7 @@ public sealed class ClientHostRuntime : IDisposable
     private long _disconnectedSinceTimestamp;
     private ulong _lastObservedConnectionToken;
     private ulong _handshakeConnectionToken;
-    private string? _sentAreaRowsDigest;
+    private readonly LinkedList<string?> _areaSendAttempts = new();
     private bool _warnedEffectiveAreaMismatch;
     private bool _isLiveConnected;
 
@@ -839,21 +839,24 @@ public sealed class ClientHostRuntime : IDisposable
 
         // Sent outside the gate. A remount after the recheck is no different from one after the send: on the
         // native bridge the digest is only ever the one bound to the table the game loaded at startup.
-        // Recorded before the send so the reply cannot outrun it; a send that throws leaves the earlier value.
-        // One send at a time, so a failed send cannot undo the digest another thread just recorded.
+        // A synchronous reply sees the newest attempt. A success supersedes all older attempts.
+        LinkedListNode<string?> attempt;
+        lock (_handshakeSendGate)
+            attempt = _areaSendAttempts.AddLast(areaDigest);
+        try
+        {
+            _systemChannel.Send(handshake);
+        }
+        catch
+        {
+            lock (_handshakeSendGate)
+                if (attempt.List is not null) _areaSendAttempts.Remove(attempt);
+            throw;
+        }
         lock (_handshakeSendGate)
         {
-            string? previousSent = _sentAreaRowsDigest;
-            _sentAreaRowsDigest = areaDigest;
-            try
-            {
-                _systemChannel.Send(handshake);
-            }
-            catch
-            {
-                _sentAreaRowsDigest = previousSent;
-                throw;
-            }
+            while (attempt.Previous is not null)
+                _areaSendAttempts.RemoveFirst();
         }
         return handshake;
     }
@@ -1124,7 +1127,9 @@ public sealed class ClientHostRuntime : IDisposable
         }
         if (handshake.ExpectedAreaRowsDigest is { } expectedAreas && IsSha256Hex(expectedAreas))
         {
-            string? mine = _sentAreaRowsDigest;
+            string? mine;
+            lock (_handshakeSendGate)
+                mine = _areaSendAttempts.Last?.Value;
             bool same = string.Equals(mine, expectedAreas, StringComparison.OrdinalIgnoreCase);
             Log(same ? "INFO" : "WARN", "host", same
                 ? $"Mod area rows match the server's ({expectedAreas})."

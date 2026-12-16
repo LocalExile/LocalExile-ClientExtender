@@ -205,14 +205,14 @@ private:
         void*               user_data;
     };
 
-    static OverlayDirEntry scan_dir(const std::string& root, bool startup = false);
+    static OverlayDirEntry scan_dir(const std::string& root, size_t* area_budget = nullptr);
     static void index_disk_directory(
         const std::string&                                            root_dir,
         std::unordered_map<std::string, OverlayIndex::DiskFileEntry>& out_files,
         size_t&                                                       skipped_links,
         size_t&                                                       skipped_oversized_text,
         size_t&                                                       skipped_too_deep);
-    static bool read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry, std::vector<uint8_t>& out_bytes);
+    static bool read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry, std::vector<uint8_t>& out_bytes, size_t max_bytes = SIZE_MAX);
     static size_t served_size_of(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry);
     bool any_callback_matches_locked(const std::string& normalized) const;
 

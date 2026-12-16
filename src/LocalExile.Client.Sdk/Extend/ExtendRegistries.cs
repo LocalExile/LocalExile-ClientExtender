@@ -557,7 +557,25 @@ public sealed record ContentRowMap
     public static ContentRowMap Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        ContentRowMap map = JsonSerializer.Deserialize<ContentRowMap>(json, ReadOptions)
+        using var document = JsonDocument.Parse(json, new JsonDocumentOptions
+        {
+            CommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+        });
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Expected a row map object.");
+        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in document.RootElement.EnumerateObject())
+        {
+            bool tables = field.Name.Equals("tables", StringComparison.OrdinalIgnoreCase);
+            if ((tables || field.Name.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
+                field.Name.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase)) && !identities.Add(field.Name))
+                throw new InvalidDataException("Duplicate row map identity field.");
+            if (tables && field.Value.ValueKind == JsonValueKind.Object &&
+                field.Value.EnumerateObject().Count(t => t.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)) > 1)
+                throw new InvalidDataException("Duplicate WorldAreas table.");
+        }
+        ContentRowMap map = document.RootElement.Deserialize<ContentRowMap>(ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize content-row-map.json: root evaluated to null.");
         if (map.SchemaVersion != CurrentSchemaVersion)
         {
