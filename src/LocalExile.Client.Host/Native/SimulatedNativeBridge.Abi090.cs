@@ -1125,7 +1125,7 @@ public sealed partial class SimulatedNativeBridge
         float OffsetX,
         float OffsetY);
 
-    private const int MaxSimulatedAtlasWidgets = 16;
+    private const int MaxSimulatedAtlasWidgets = 32;
     private const float MaxSimulatedAtlasWidgetOffset = 10_000f;
 
     /// <summary>Controls whether simulated Central Atlas widget support is advertised.</summary>

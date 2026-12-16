@@ -14,7 +14,7 @@ This guide documents every passive-tree, Atlas, and generated/league node system
 | **2. Ascendancy & Bloodline Trees** | `PassiveSkills` (`AscendancyKey`, `IsAscendancyStartingNode`, `DescendancyKey`), `PassiveSkillMasteryGroups`, `PassiveJewelSlots` | `Metadata/PassiveSkillGraph.psg`, `Data/PassiveJewelDistanceList.pjd` | `passive_tree_patch` (Ascendancy mastery popup + Ascendancy jewel radius pass) | Ascendancy & Bloodline nodes render out-of-the-box; Ascendancy mastery popup positioning and main-tree jewel radius rendering use `passive_tree_patch` + `.pjd` world-position projection. |
 | **3. Atlas Passive Tree** | `PassiveSkills` (`SkillType=1`, `AtlasGroup`), `PassiveJewelSlots`, `PassiveTreeExpansionSkills` | `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` | `passive_tree_patch` (`AtlasPassiveTreeMasteryClick` null-guard, `GetMainPassiveTreeState`/`IsAllocated` redirect) + `atlas_cluster_jewels` (11 hooks) | Normal/notable/keystone/gateway nodes work out-of-the-box; Atlas jewel sockets and Atlas Cluster Jewels require `passive_tree_patch` + `atlas_cluster_jewels`. |
 | **4. Genesis / Brequel Tree** | `PassiveSkills` (`SkillType=2`), `PassiveJewelSlots` | `Metadata/LeagueSkillGraphs/ChayulaTreePassiveSkillGraph.psg` | `passive_tree_patch` (lazy `SetClientData`, Wombgift virtual cursor bypass, `IsAllocated`/`GetMainPassiveTreeState` redirect) | Standard Genesis nodes & `Forsaken Technique`-style choice hubs work out-of-the-box; Genesis jewel sockets require `passive_tree_patch`. |
-| **5. Atlas of Worlds** | `AtlasNode`, `MapPins`, `MapConnections`, `MapDeviceRecipes` | `Data/AtlasNode.datc64`, `Data/MapPins.datc64`, `Data/MapConnections.datc64` | `atlas_widgets_patch` (8 hooks, dynamic zero-default registry) | Map nodes, links, and completion tracking work via DAT + server; custom central Atlas beacons & counter plaques use `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). |
+| **5. Atlas of Worlds** | `AtlasNode`, `MapPins`, `MapConnections`, `MapDeviceRecipes` | `Data/AtlasNode.datc64`, `Data/MapPins.datc64`, `Data/MapConnections.datc64` | `atlas_widgets_patch` (6 hooks, dynamic zero-default registry) | Map nodes, links, and completion tracking work via DAT + server; custom central Atlas beacons & counter plaques use `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). |
 | **6. Generated & League Node Systems** | `IncursionRooms`, `DelveFeatures`, `DelveRooms`, `LabyrinthSection`, `LabyrinthSectionLayout`, `SanctumRoomTypes`, `SanctumRooms`, `DeepwaterRooms`, `VillageShippingPorts` (+ `VillageBaseStats` read-only), `PantheonPanelLayout`, `MemoryLineType` | Respective `Data/*.datc64` tables | None (data-driven) | All listed tables are appendable in `DatPatchMerger` (offline node tables); gameplay generation/rewards remain server-authoritative in LocalExile. |
 
 ---
@@ -93,8 +93,8 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 - **Gateways & Stat Descriptions:**
   - Gateway nodes link distant sectors of the Atlas tree via `PassiveSkills` + `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` edges; stat descriptions resolve through `StatDescriptions` (`atlas_stat_descriptions.txt`) and `Stats`.
 - **Atlas Mastery / `IsJustIcon = 1` Nodes (Defensive Null-Guard):**
-  - On stock `3.29.3d`, clicking an `IsJustIcon = 1` node on the Atlas tree whose `AtlasSubTree` foreign key is null passes a null table pointer (`+0xd4`) into `dat_ensure_loaded` and crashes.
-  - **Hook (`passive_tree_patch`):** Patches `AtlasPassiveTreeMasteryClick` with a fail-closed null guard on `row->AtlasSubTree_table_ptr`.
+  - On stock `3.29.3d`, clicking an `IsJustIcon = 1` node on the Atlas tree whose `AtlasGroup` foreign key is null passes a null table pointer (`+0xd4`) into `dat_ensure_loaded` and crashes.
+  - **Hook (`passive_tree_patch`):** Patches `AtlasPassiveTreeMasteryClick` with a fail-closed null guard on `row->AtlasGroup_table_ptr`.
 - **Atlas Jewel Sockets:**
   - Stock `PassiveTreeState::IsAllocated` and `GetMainPassiveTreeState` assume jewel sockets live on the character passive tree.
   - **Hook (`passive_tree_patch`):** Redirects `GetMainPassiveTreeState` and `PassiveTreeState::IsAllocated` (`0x141efc8d0`, single unified hook shared with `atlas_cluster_jewels`) to the active Atlas tree state when querying Atlas jewel socket nodes.
@@ -133,8 +133,8 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 ### Tables & Map Nodes
 - **Appendable tables:** `AtlasNode`, `MapPins`, `MapConnections`, `MapDeviceRecipes`.
 - **Normal / Unique / Special Map Nodes (`AtlasNode`):**
-  - `WorldAreasKey` -> `WorldAreas`, `ItemVisualIdentityKey`, `X`/`Y` map coordinates, `Tier0`..`Tier4`, `AtlasNode_Adjacent` (links between map nodes), `IsUniqueMapArea`, `DDSFile`, `FlavourTextKey`.
-  - Links are defined symmetrically in `AtlasNode_Adjacent` (and `MapConnections` for campaign/world map pin connections).
+  - `Area1` -> `WorldAreas`, `ItemVisualIdentityKey`, `X`/`Y` map coordinates, `Tier`, `Connections` (links between map nodes), `IsUniqueMap`, `Node_DDSFile`, `FlavourText`.
+  - Links are defined symmetrically in `Connections` (and `MapConnections` for campaign/world map pin connections).
   - Completion and bonus-objective tracking remain server-authoritative (stored per account/league in LocalExile and synced via stock Atlas state packets).
 
 ### Central Atlas Beacons & Counter Plaques API (`IGameServices.AtlasWidgets`)
@@ -144,10 +144,10 @@ LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas 
 - **Zero hardcoded widgets:** No beacons or counter plaques are registered by default. When no mod registers widgets, the native hooks take a lock-free fast-path no-op.
 - **Thread-safe & automatic cleanup:** Widgets are registered through `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). Every returned `IAtlasWidgetHandle` is tracked per mod by `ClientModLoader` and automatically unregistered when the mod unloads or the host shuts down.
 - **Native rendering details (`atlas_widgets_patch`):**
-  - 8 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `PrimordialBossTracker::UpdateTooltip`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`, `PrimordialBossTracker::UpdateOpacityAndScale`).
+  - 6 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`).
   - Strings are written into PoE-heap `GameWString` buffers via `fn_wstring_assign` (no cross-allocator frees).
   - Counter plaques check `UIManager::hovered` so tooltips only display while actually hovered.
-  - Up to `16` simultaneous custom widgets across all loaded mods; offsets must be finite and within `[-10000, 10000]`.
+  - Up to `32` simultaneous custom widgets across all loaded mods; offsets must be finite and within `[-10000, 10000]`.
 
 #### C# SDK Usage Example
 
