@@ -73,6 +73,12 @@ void atlas_visit_owned(Visit visit, Destroy destroy) noexcept {
     guarded_access(destroy);
 }
 
+constexpr int32_t atlas_unspent_points(int32_t total, int32_t allocated, int32_t bonus) noexcept {
+    const int64_t balance = static_cast<int64_t>(total) - allocated + bonus;
+    return total >= 0 && allocated >= 0 && bonus >= 0 && balance > 0 && balance <= INT32_MAX
+        ? static_cast<int32_t>(balance) : 0;
+}
+
 struct AtlasAttachment {
     std::atomic<void*> renderer{nullptr};
     std::atomic<void*> graph{nullptr};
@@ -85,6 +91,7 @@ struct AtlasAttachment {
     template <typename Attach>
     void bind(void* view, void* atlas, Attach attach) noexcept {
         if (renderer.load() == view && graph.load() == atlas) return;
+        clear();
         bool complete = false;
         guarded_access([&] { complete = attach(); });
         if (complete) {

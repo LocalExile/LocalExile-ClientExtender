@@ -146,8 +146,9 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas Beacons** (interactive boss-tracker buttons with progress counter and active glow state) and **Counter Plaques** (centered text plaques with hover-only tooltips) alongside the stock primordial boss trackers (Maven / Searing Exarch / Eater of Worlds) on the Atlas of Worlds screen.
 
 - **Zero hardcoded widgets:** No beacons or counter plaques are registered by default. After reconciliation, idle screen updates check an atomic generation without copying the registry. Active counters still update hover state every frame.
-- **Thread-safe & automatic cleanup:** Widgets are registered through `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). Every returned `IAtlasWidgetHandle` is tracked per mod by `ClientModLoader` and automatically unregistered when the mod unloads or the host shuts down.
+- **Thread-safe & automatic cleanup:** Widgets are registered through `IGameServices.AtlasWidgets` (`IAtlasWidgetService`). `ClientModLoader` tracks live registrations until release and unregisters any remaining widgets on mod unload or host shutdown.
 - **Native rendering details (`atlas_widgets_patch`):**
+  - Atlas cluster and widget hooks require safe thread suspension for removal. Both stay disabled when the Wine/Proton freeze bypass is active.
   - 6 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`).
   - Strings are written into PoE-heap `GameWString` buffers via `fn_wstring_assign` (no cross-allocator frees).
   - Counter plaques check `UIManager::hovered` so tooltips only display while actually hovered.

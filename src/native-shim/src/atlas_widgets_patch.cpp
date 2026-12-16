@@ -478,6 +478,9 @@ struct LiveWidgetInstance {
     int32_t                           boss_id         = 0;
     void*                             elem            = nullptr;
     void*                             counter_tooltip = nullptr;
+    bool                              attached        = false;
+    bool                              tip_attached    = false;
+    bool                              initialized     = false;
     BeaconRowStorage                  row_storage;
     std::string                       last_text;
     std::string                       last_tooltip;
@@ -577,36 +580,37 @@ void* alloc_ui_object(uint32_t size) noexcept {
     return alloc_fn ? alloc_fn(slot, size) : nullptr;
 }
 
-void add_child_to_parent(void* parent_elem, void* child_elem) noexcept {
-    if (!parent_elem || !child_elem || !g_rt.fn_add_child) {
-        return;
+bool add_child_to_parent(void* parent_elem, void* child_elem) noexcept {
+    if (!parent_elem || !child_elem || !g_rt.fn_add_child) return false;
+    auto* children = static_cast<uint8_t*>(parent_elem) + kAtlasScreenChildrenOffset;
+    if (!is_readable(children, 0x18u)) return false;
+    // A previous call may have faulted after inserting the child.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto begin = *reinterpret_cast<const uintptr_t*>(children + 0x08u);
+        const auto end   = *reinterpret_cast<const uintptr_t*>(children + 0x10u);
+        if (end < begin || (end - begin) % sizeof(void*) || (end - begin) / sizeof(void*) > 65536 ||
+            (end != begin && !is_readable_addr(begin, end - begin))) return false;
+        for (auto p = begin; p < end; p += sizeof(void*)) {
+            if (*reinterpret_cast<void* const*>(p) == child_elem) return true;
+        }
+        if (!attempt) g_rt.fn_add_child(children, static_cast<intptr_t>((end - begin) / sizeof(void*)), child_elem);
     }
-    auto* children = reinterpret_cast<uint8_t*>(parent_elem) + kAtlasScreenChildrenOffset;
-    if (!is_readable(children, 0x18u)) {
-        return;
-    }
-    const auto begin = *reinterpret_cast<const uintptr_t*>(children + 0x08u);
-    const auto end   = *reinterpret_cast<const uintptr_t*>(children + 0x10u);
-    if (end < begin) {
-        return;
-    }
-    const intptr_t index = static_cast<intptr_t>(end - begin) >> 3;
-    g_rt.fn_add_child(children, index, child_elem);
+    return false;
 }
 
-void set_text_element_text(void* text_elem, const std::wstring& text) noexcept {
+bool set_text_element_text(void* text_elem, const std::wstring& text) noexcept {
     if (!text_elem || !is_readable(text_elem, kUiTextElementTextIfaceOffset + sizeof(uintptr_t))) {
-        return;
+        return false;
     }
     auto* text_iface = reinterpret_cast<uint8_t*>(text_elem) + kUiTextElementTextIfaceOffset;
     const auto vtbl = *reinterpret_cast<const uintptr_t*>(text_iface);
     if (!vtbl || !is_readable_addr(vtbl + 0x10u, sizeof(uintptr_t))) {
-        return;
+        return false;
     }
     using SetTextFn = void (*)(void*, GameWString*);
     auto set_text = *reinterpret_cast<const SetTextFn*>(vtbl + 0x10u);
     if (!set_text) {
-        return;
+        return false;
     }
     // UITextElement::SetText consumes a game-heap GameWString by value and frees it with PoE's allocator.
     GameWString gw{};
@@ -617,9 +621,10 @@ void set_text_element_text(void* text_elem, const std::wstring& text) noexcept {
         std::wmemcpy(gw.buf, text.c_str(), text.size() + 1u);
         gw.len = text.size();
     } else {
-        return;
+        return false;
     }
     set_text(text_iface, &gw);
+    return true;
 }
 
 void set_element_bg_image(void* elem, const wchar_t* art_path, float scale_x, float scale_y) noexcept {
@@ -790,19 +795,16 @@ bool spawn_beacon_instance_unlocked(
     *reinterpret_cast<int32_t*>(row_storage->bytes.data())       = boss_id;
     *reinterpret_cast<int32_t*>(row_storage->bytes.data() + 4u)  = 0;
 
-    void* mem = alloc_ui_object(kPrimordialTrackerAllocSize);
-    if (!mem) {
-        return false;
-    }
-    const DatRowHandle handle{row_storage->bytes.data(), nullptr};
-    void* beacon = g_rt.fn_tracker_ctor(mem, &handle);
-    if (!beacon) {
-        return false;
-    }
-    *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(beacon) + kUiElementSizeFieldOffset) =
-        kPrimordialTrackerAllocSize;
-    out_inst.elem = beacon;
-    add_child_to_parent(atlas_screen, beacon);
+    if (!atlas_ensure_child(out_inst.elem, out_inst.attached, [&]() -> void* {
+            void* mem = alloc_ui_object(kPrimordialTrackerAllocSize);
+            const DatRowHandle handle{row_storage->bytes.data(), nullptr};
+            return mem ? g_rt.fn_tracker_ctor(mem, &handle) : nullptr;
+        }, [&](void* child) {
+            *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(child) + kUiElementSizeFieldOffset) =
+                kPrimordialTrackerAllocSize;
+            return add_child_to_parent(atlas_screen, child);
+        })) return false;
+    void* beacon = out_inst.elem;
 
     const float pos_x = kMavenAnchorX + rec.offset_x;
     const float pos_y = kMavenAnchorY + rec.offset_y;
@@ -865,23 +867,19 @@ bool spawn_counter_instance_unlocked(
         return false;
     }
 
-    // Finish allocating mod strings before either child is attached.
-    out_inst.last_text = rec.text;
-    out_inst.last_tooltip = rec.tooltip;
     const auto text = utf8_to_wstring_bounded(rec.text, 128);
     const auto tooltip = utf8_to_wstring_bounded(rec.tooltip, 512);
-    void* mem = alloc_ui_object(kUiTextElementAllocSize);
-    if (!mem) {
-        return false;
-    }
-    void* counter = g_rt.fn_text_ctor(mem);
-    if (!counter) {
-        return false;
-    }
-    *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(counter) + kUiElementSizeFieldOffset) =
-        kUiTextElementAllocSize;
-    out_inst.elem = counter;
-    add_child_to_parent(atlas_screen, counter);
+    auto create = []() -> void* {
+        void* mem = alloc_ui_object(kUiTextElementAllocSize);
+        return mem ? g_rt.fn_text_ctor(mem) : nullptr;
+    };
+    auto attach = [&](void* child) {
+        *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(child) + kUiElementSizeFieldOffset) =
+            kUiTextElementAllocSize;
+        return add_child_to_parent(atlas_screen, child);
+    };
+    if (!atlas_ensure_child(out_inst.elem, out_inst.attached, create, attach)) return false;
+    void* counter = out_inst.elem;
 
     // Enable background frame mode (matches AtlasScreen::ctor 0x140784EA9).
     {
@@ -934,55 +932,44 @@ bool spawn_counter_instance_unlocked(
     if (g_rt.fn_set_interactive) {
         g_rt.fn_set_interactive(counter, 1u);
     }
-    set_text_element_text(counter, text);
+    if (!set_text_element_text(counter, text)) return false;
 
-    // Attach hover tooltip text element above the counter plaque.
-    void* tip_txt = nullptr;
-    void* tip_mem = alloc_ui_object(kUiTextElementAllocSize);
-    if (tip_mem) {
-        tip_txt = g_rt.fn_text_ctor(tip_mem);
-        if (tip_txt) {
-            *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(tip_txt) + kUiElementSizeFieldOffset) =
-                kUiTextElementAllocSize;
-            out_inst.counter_tooltip = tip_txt;
-            add_child_to_parent(atlas_screen, tip_txt);
-
-            auto* tip_frame = reinterpret_cast<uint8_t*>(tip_txt) + kUiElementFrameSubobjOffset;
-            const auto tip_frame_vtbl = *reinterpret_cast<const uintptr_t*>(tip_frame);
-            if (tip_frame_vtbl && is_readable_addr(tip_frame_vtbl + 0x10u, sizeof(uintptr_t))) {
-                using SetFrameFn = void (*)(void*, int32_t);
-                auto set_frame = *reinterpret_cast<const SetFrameFn*>(tip_frame_vtbl + 0x10u);
-                if (set_frame) {
-                    set_frame(tip_frame, 0);
-                }
-            }
-            auto* tip_img = reinterpret_cast<uint8_t*>(tip_txt) + kUiElementImageSubobjOffset;
-            const auto tip_img_vtbl = *reinterpret_cast<const uintptr_t*>(tip_img);
-            if (tip_img_vtbl && is_readable_addr(tip_img_vtbl + 0x08u, sizeof(uintptr_t))) {
-                using SetBgColorFn = void (*)(void*, uint32_t);
-                auto set_bg = *reinterpret_cast<const SetBgColorFn*>(tip_img_vtbl + 0x08u);
-                if (set_bg) {
-                    set_bg(tip_img, 0xE6000000u);
-                }
-            }
-
-            apply_style(tip_txt);
-            const auto t_vtbl = *reinterpret_cast<const uintptr_t*>(tip_txt);
-            if (t_vtbl && is_readable_addr(t_vtbl + 0x98u, sizeof(uintptr_t))) {
-                using SetSizeFn = void (*)(void*, const float*);
-                if (auto set_size = *reinterpret_cast<const SetSizeFn*>(t_vtbl + 0x98u)) {
-                    const float box_wh[2] = {640.0f, 96.0f};
-                    set_size(tip_txt, box_wh);
-                }
-            }
-            g_rt.fn_set_pos(tip_txt, pos_x, pos_y - 96.0f);
-            set_text_element_text(tip_txt, tooltip);
-            if (g_rt.fn_set_visible) {
-                g_rt.fn_set_visible(tip_txt, 0u);
-            }
+    if (!atlas_ensure_child(out_inst.counter_tooltip, out_inst.tip_attached, create, attach)) return false;
+    void* tip_txt = out_inst.counter_tooltip;
+    auto* tip_frame = reinterpret_cast<uint8_t*>(tip_txt) + kUiElementFrameSubobjOffset;
+    const auto tip_frame_vtbl = *reinterpret_cast<const uintptr_t*>(tip_frame);
+    if (tip_frame_vtbl && is_readable_addr(tip_frame_vtbl + 0x10u, sizeof(uintptr_t))) {
+        using SetFrameFn = void (*)(void*, int32_t);
+        auto set_frame = *reinterpret_cast<const SetFrameFn*>(tip_frame_vtbl + 0x10u);
+        if (set_frame) {
+            set_frame(tip_frame, 0);
+        }
+    }
+    auto* tip_img = reinterpret_cast<uint8_t*>(tip_txt) + kUiElementImageSubobjOffset;
+    const auto tip_img_vtbl = *reinterpret_cast<const uintptr_t*>(tip_img);
+    if (tip_img_vtbl && is_readable_addr(tip_img_vtbl + 0x08u, sizeof(uintptr_t))) {
+        using SetBgColorFn = void (*)(void*, uint32_t);
+        auto set_bg = *reinterpret_cast<const SetBgColorFn*>(tip_img_vtbl + 0x08u);
+        if (set_bg) {
+            set_bg(tip_img, 0xE6000000u);
         }
     }
 
+    apply_style(tip_txt);
+    const auto t_vtbl = *reinterpret_cast<const uintptr_t*>(tip_txt);
+    if (t_vtbl && is_readable_addr(t_vtbl + 0x98u, sizeof(uintptr_t))) {
+        using SetSizeFn = void (*)(void*, const float*);
+        if (auto set_size = *reinterpret_cast<const SetSizeFn*>(t_vtbl + 0x98u)) {
+            const float box_wh[2] = {640.0f, 96.0f};
+            set_size(tip_txt, box_wh);
+        }
+    }
+    g_rt.fn_set_pos(tip_txt, pos_x, pos_y - 96.0f);
+    if (!set_text_element_text(tip_txt, tooltip)) return false;
+    if (g_rt.fn_set_visible) g_rt.fn_set_visible(tip_txt, 0u);
+
+    out_inst.last_text = rec.text;
+    out_inst.last_tooltip = rec.tooltip;
     out_inst.widget_id       = rec.widget_id;
     out_inst.kind            = NM_ATLAS_WIDGET_COUNTER;
     out_inst.boss_id         = 0;
@@ -1027,7 +1014,7 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
             const bool reused = !inst.widget_id;
             inst.widget_id = rec.widget_id;
             inst.kind = rec.kind;
-            if (!inst.elem) {
+            if (!inst.initialized) {
                 if (!atlas_spawn_widget(inst, [&] {
                         return rec.kind == NM_ATLAS_WIDGET_COUNTER
                             ? spawn_counter_instance_unlocked(atlas_screen, rec, inst)
@@ -1065,11 +1052,17 @@ void sync_widgets_for_screen_impl(void* atlas_screen) {
                     inst.last_active   = rec.is_active;
                 } else {
                     if (inst.last_text != rec.text) {
-                        set_text_element_text(inst.elem, utf8_to_wstring_bounded(rec.text, 128));
+                        if (!set_text_element_text(inst.elem, utf8_to_wstring_bounded(rec.text, 128))) {
+                            all_materialized = false;
+                            continue;
+                        }
                         inst.last_text = rec.text;
                     }
                     if (inst.counter_tooltip && inst.last_tooltip != rec.tooltip) {
-                        set_text_element_text(inst.counter_tooltip, utf8_to_wstring_bounded(rec.tooltip, 512));
+                        if (!set_text_element_text(inst.counter_tooltip, utf8_to_wstring_bounded(rec.tooltip, 512))) {
+                            all_materialized = false;
+                            continue;
+                        }
                         inst.last_tooltip = rec.tooltip;
                     }
                 }
@@ -1167,14 +1160,7 @@ int64_t NM_CALL apply_beacon_guarded_cb(void* ctx) {
 void* detour_atlas_screen_ctor(void* self) {
     ActiveCallGuard guard;
     auto orig = g_rt.orig_atlas_ctor.load();
-    void* result = orig ? orig(self) : self;
-    // Always reset cached live UI pointers on new AtlasScreen construction (prevents heap-reuse UAF).
-    {
-        g_rt.instances = {};
-        g_rt.has_widgets = false;
-        g_rt.atlas_screen      = result;
-        g_rt.synced_generation = 0;
-    }
+    void* result = atlas_construct_screen(g_rt, [&] { return orig ? orig(self) : self; });
     int64_t dummy = 0;
     nm_exception_info_t exc{};
     (void)invoke_guarded(&sync_widgets_guarded_cb, result, &dummy, &exc);
@@ -1633,9 +1619,10 @@ static bool arm_atlas_widgets_patch(uint64_t image_base, HookEngine& hooks, Add 
         g_rt.fn_wstring_assign  = reinterpret_cast<GameWstringAssignFn>(addr(loc.game_wstring_assign_offset));
     }
 
+    const HookEngine::InlineBody entry{{}, {}, &g_hooks.active};
     auto install_one = [&](size_t off, void* detour, auto& orig_slot, const char* name) -> bool {
         nm_hook_handle_t h = NM_HOOK_INVALID;
-        if (hooks.install_inline(reinterpret_cast<uint64_t>(addr(off)), nullptr, detour, orig_slot.slot(), &h) != NM_OK) {
+        if (hooks.install_inline(reinterpret_cast<uint64_t>(addr(off)), nullptr, detour, orig_slot.slot(), &h, &entry) != NM_OK) {
             logger_logf("WARN", "atlas_widgets_patch: HookEngine::install_inline failed for %s", name);
             return false;
         }

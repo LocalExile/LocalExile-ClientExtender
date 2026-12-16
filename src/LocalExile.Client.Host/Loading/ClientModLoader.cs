@@ -2543,7 +2543,7 @@ internal sealed class ScopedGameServices : IGameServices
         track(player);
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
-        AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, loader, mod.Manifest.Id, track);
+        AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, loader, mod, track);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2643,7 +2643,7 @@ internal sealed class ScopedGameServices : IGameServices
     private sealed class TrackedAtlasWidgetService(
         IAtlasWidgetService inner,
         ClientModLoader loader,
-        string modId,
+        LoadedClientMod mod,
         Action<IDisposable> track) : IAtlasWidgetService
     {
         public bool IsAvailable => inner.IsAvailable;
@@ -2651,17 +2651,19 @@ internal sealed class ScopedGameServices : IGameServices
         public IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            IAtlasWidgetHandle handle = inner.RegisterBeacon(WrapBeaconOptions(options));
-            IAtlasWidgetHandle tracked = new FaultIsolatedAtlasWidgetHandle(handle, loader, modId);
-            track(tracked);
-            return tracked;
+            return Track(inner.RegisterBeacon(WrapBeaconOptions(options)));
         }
 
         public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            IAtlasWidgetHandle handle = inner.RegisterCounter(options);
-            IAtlasWidgetHandle tracked = new FaultIsolatedAtlasWidgetHandle(handle, loader, modId);
+            return Track(inner.RegisterCounter(options));
+        }
+
+        private IAtlasWidgetHandle Track(IAtlasWidgetHandle handle)
+        {
+            if (!handle.IsRegistered) return handle;
+            var tracked = new FaultIsolatedAtlasWidgetHandle(handle, loader, mod);
             track(tracked);
             return tracked;
         }
@@ -2674,13 +2676,13 @@ internal sealed class ScopedGameServices : IGameServices
             }
 
             Action onClick = options.OnClick;
-            return options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
+            return options with { OnClick = () => loader.ExecuteFaultIsolated(mod.Manifest.Id, onClick) };
         }
 
         private sealed class FaultIsolatedAtlasWidgetHandle(
             IAtlasWidgetHandle innerHandle,
             ClientModLoader loader,
-            string modId) : IAtlasWidgetHandle
+            LoadedClientMod mod) : IAtlasWidgetHandle
         {
             public uint WidgetId => innerHandle.WidgetId;
             public AtlasWidgetKind Kind => innerHandle.Kind;
@@ -2692,7 +2694,7 @@ internal sealed class ScopedGameServices : IGameServices
                 if (options.OnClick is not null)
                 {
                     Action onClick = options.OnClick;
-                    options = options with { OnClick = () => loader.ExecuteFaultIsolated(modId, onClick) };
+                    options = options with { OnClick = () => loader.ExecuteFaultIsolated(mod.Manifest.Id, onClick) };
                 }
 
                 innerHandle.UpdateBeacon(options);
@@ -2704,8 +2706,13 @@ internal sealed class ScopedGameServices : IGameServices
                 innerHandle.UpdateCounter(options);
             }
 
-            public void Unregister() => innerHandle.Unregister();
-            public void Dispose() => innerHandle.Dispose();
+            public void Unregister()
+            {
+                innerHandle.Unregister();
+                lock (mod.SyncRoot) mod.TrackedDisposables.Remove(this);
+            }
+
+            public void Dispose() => Unregister();
         }
     }
 

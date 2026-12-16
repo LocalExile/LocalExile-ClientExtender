@@ -1012,7 +1012,7 @@ uint8_t __fastcall detour_atlas_can_allocate(void* atlas, const NodeRef* ref, ui
     const int32_t alloc_count = alloc_begin ? static_cast<int32_t>(alloc_end - alloc_begin) : 0;
     const int32_t total_pts   = *reinterpret_cast<const int32_t*>(atlas_bytes + kAtlasTotalPointsOffset);
     const int32_t bonus_pts   = *reinterpret_cast<const int32_t*>(atlas_bytes + kAtlasBonusPointsOffset);
-    const int32_t unspent     = (total_pts - alloc_count) + bonus_pts;
+    const int32_t unspent     = atlas_unspent_points(total_pts, alloc_count, bonus_pts);
 
     if (unspent <= 0) {
         return 0;
@@ -1474,9 +1474,10 @@ static bool arm_atlas_cluster_hooks(uint64_t image_base, HookEngine& hooks, Add 
         reinterpret_cast<GetGoldRespecConfigFn>(static_cast<uintptr_t>(image_base + kRvaGetGoldRespecConfig)),
         std::memory_order_release);
 
+    const HookEngine::InlineBody entry{{}, {}, &g_hooks.active};
     auto arm = [&](uint64_t rva, const char* sig, void* detour, void** orig_slot) -> bool {
         nm_hook_handle_t h = NM_HOOK_INVALID;
-        if (hooks.install_inline(image_base + rva, sig, detour, orig_slot, &h) != NM_OK || h == NM_HOOK_INVALID) {
+        if (hooks.install_inline(image_base + rva, sig, detour, orig_slot, &h, &entry) != NM_OK || h == NM_HOOK_INVALID) {
             return false;
         }
         return add(h);

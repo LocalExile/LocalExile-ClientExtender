@@ -39,6 +39,7 @@ namespace {
 
 struct ShimState {
     std::mutex          init_mutex;
+    HookStartup         startup;
     std::atomic<bool>   initialized{false};
     nm_build_id_t       build_id = NM_BUILD_UNKNOWN;
     uint32_t            flags = NM_HOST_FLAG_NONE;
@@ -516,11 +517,12 @@ NM_API nm_status_t NM_CALL nm_get_abi_table(const nm_abi_table_t** out_table) {
     return NM_OK;
 }
 
-NM_API nm_status_t NM_CALL nm_initialize_for_build(
+static nm_status_t initialize_for_build(
     nm_build_id_t build_id,
     uint64_t      image_base,
     uint32_t      image_size,
-    const char*   exe_sha256_or_null) {
+    const char*   exe_sha256_or_null,
+    uint64_t*     startup_epoch) {
     if (actions::in_detour()) {
         return NM_ERR_INVALID_ARG;
     }
@@ -535,6 +537,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
+    ++s.startup.epoch;
     s.initialized = false;
     if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
@@ -615,6 +618,7 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
 #endif
     s.phase6.configure(build_id, image_base);
 
+    if (startup_epoch) *startup_epoch = s.startup.epoch;
     s.initialized = true;
     logger_logf("INFO", "nm_initialize_for_build: build=%s (%d) image_base=0x%llX image_size=0x%X sha256=%s",
                 build_version_string(build_id),
@@ -625,11 +629,20 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     return NM_OK;
 }
 
+NM_API nm_status_t NM_CALL nm_initialize_for_build(
+    nm_build_id_t build_id,
+    uint64_t      image_base,
+    uint32_t      image_size,
+    const char*   exe_sha256_or_null) {
+    return initialize_for_build(build_id, image_base, image_size, exe_sha256_or_null, nullptr);
+}
+
 NM_API nm_status_t NM_CALL nm_shutdown(void) {
     if (actions::in_detour()) return NM_ERR_INVALID_ARG;
     actions::TeardownGuard teardown;
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
+    ++s.startup.epoch;
     s.initialized = false;
     if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
@@ -2749,11 +2762,12 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         }
     }
 
-    const nm_status_t init_st = nm_initialize_for_build(
+    uint64_t startup_epoch = 0;
+    const nm_status_t init_st = initialize_for_build(
         detected_build,
         base,
         image_size,
-        exe_sha256.empty() ? nullptr : exe_sha256.c_str());
+        exe_sha256.empty() ? nullptr : exe_sha256.c_str(), &startup_epoch);
     if (init_st != NM_OK) {
         logger_logf("ERROR", "nm_initialize_for_build failed (%d)", static_cast<int>(init_st));
         return 0;
@@ -2765,6 +2779,8 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     // boots so early .datc64/.ot/.ao/.ui reads are always intercepted from millisecond 0!
     {
         auto& s = state();
+        auto stage = s.startup.enter(s.init_mutex, startup_epoch);
+        if (!stage) return 0;
         struct StartupOverlayGuard {
             explicit StartupOverlayGuard(LiveEngineHooks* h) : hooks(h) {
                 if (hooks) {
@@ -2791,11 +2807,21 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         s.phase4.install_live_hooks(detected_build, base, s.hooks, s.allocator);
         s.phase5.install_live_hooks(detected_build, base, s.hooks, s.allocator, s.phase4);
         s.phase6.install_live_hooks(detected_build, base, s.hooks, s.allocator);
-        if (detected_build == NM_BUILD_3_29_3D_328228) {
-            (void)nativemods::passive_tree_patch::install(base, s.hooks);
-        }
-        (void)nativemods::install_atlas_cluster_hooks(detected_build, base, s.hooks);
-        (void)nativemods::install_atlas_widgets_patch(detected_build, base, s.hooks);
+    }
+    {
+        auto& s = state();
+        auto install = [&](auto arm) {
+            auto stage = s.startup.enter(s.init_mutex, startup_epoch);
+            if (!stage) return false;
+            arm();
+            return true;
+        };
+        if (detected_build == NM_BUILD_3_29_3D_328228 &&
+            !install([&] { passive_tree_patch::install(base, s.hooks); })) return 0;
+        if (!install([&] { install_atlas_cluster_hooks(detected_build, base, s.hooks); })) return 0;
+        if (!install([&] { install_atlas_widgets_patch(detected_build, base, s.hooks); })) return 0;
+        auto stage = s.startup.enter(s.init_mutex, startup_epoch);
+        if (!stage) return 0;
         overlay::OverlayRuntime::instance().start_live_hooks(&s.hooks);
         if (xinput_throttle_enabled_by_env()) {
             xinput_throttle_install(s.hooks);
@@ -2808,6 +2834,9 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     // after confirming both pass_a and pass_a_hook match.
     const EmbeddedSymbol* active_pass_a_sym = find_symbol(detected_build, "frame.state_stack_pass_a");
     if (pass_a_ok && pass_a_hook_ok && active_pass_a_sym && active_pass_a_sym->rva != 0) {
+        auto& s = state();
+        auto stage = s.startup.enter(s.init_mutex, startup_epoch);
+        if (!stage) return 0;
         void* stub = build_pass_a_frame_stub();
         if (!stub) {
             logger_logf("ERROR", "Failed to allocate executable frame hook stub page");
@@ -2822,8 +2851,6 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                 &handle);
             void* trampoline = g_frame_trampoline.load();
             if (hook_st == NM_OK && trampoline != nullptr) {
-                auto& s = state();
-                std::lock_guard<std::mutex> lock(s.init_mutex);
                 s.frame_hook_handle = handle;
                 s.frame_stub_page = stub;
                 s.flags |= NM_HOST_FLAG_FRAME_HOOK_ARMED;

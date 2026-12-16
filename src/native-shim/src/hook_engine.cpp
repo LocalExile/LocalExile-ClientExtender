@@ -1487,7 +1487,8 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
 
         if (chain->body_active) {
             const auto& expected = installing ? chain->original_bytes : chain->pending_patch;
-            if (chain->body_active->load() || std::memcmp(target, expected.data(), len) != 0) return finish(false);
+            if (((!installing || chain->has_body_edits) && chain->body_active->load()) ||
+                std::memcmp(target, expected.data(), len) != 0) return finish(false);
         }
 
         // Pass 1: read every frozen thread's RIP and decide where it goes. Nothing is changed yet, so a thread whose
@@ -1511,13 +1512,13 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
                 // A body rewrite cannot relocate a partially executed function. Also reject
                 // stock calls parked in a callee with a return address in this function.
                 auto inside = [&](uintptr_t ip) { return ip > target_addr && ip < function_end; };
-                if (inside(rip) || (rip >= detour_begin && rip < detour_end) ||
+                if ((chain->has_body_edits && inside(rip)) || (rip >= detour_begin && rip < detour_end) ||
                     (rip >= tramp_addr && rip < tramp_addr + chain->trampoline_page_size) ||
                     (rip >= reinterpret_cast<uintptr_t>(chain->head_stub_page) &&
                      rip < reinterpret_cast<uintptr_t>(chain->head_stub_page) + chain->head_stub_size)) {
                     return finish(false);
                 }
-                if (installing) {
+                if (installing && chain->has_body_edits) {
                     MEMORY_BASIC_INFORMATION stack{};
                     if (!VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &stack, sizeof(stack)) ||
                         stack.State != MEM_COMMIT || (stack.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return finish(false);
@@ -2243,7 +2244,14 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
         try {
             const auto& a = body->first;
             const auto& b = body->second;
-            if (!body->active || !a.bytes || !b.bytes || !a.size || !b.size ||
+            if (!body->active) return fail();
+            if (!a.size && !b.size && !a.bytes && !b.bytes && !a.address && !b.address) {
+                chain->body_active = body->active;
+                chain->pending_patch.assign(patch, patch + stolen_len);
+                return chain;
+            }
+            chain->has_body_edits = true;
+            if (!a.bytes || !b.bytes || !a.size || !b.size ||
                 a.address < target_address + stolen_len || b.address <= a.address ||
                 a.size > b.address - a.address || b.address - target_address > 4096 ||
                 b.size > 4096 - (b.address - target_address)) return fail();

@@ -42,6 +42,17 @@ private:
     alignas(std::atomic_ref<void*>::required_alignment) mutable void* raw_ = nullptr;
 };
 
+// Initialization and shutdown advance the epoch under the host's init mutex.
+struct HookStartup {
+    uint64_t epoch = 0;
+
+    std::unique_lock<std::mutex> enter(std::mutex& mutex, uint64_t expected) const {
+        std::unique_lock lock(mutex);
+        if (epoch != expected) return {};
+        return lock;
+    }
+};
+
 // Only the installer or remover owns the handles. Neither holds a service lock across thread suspension.
 template <size_t N>
 class HookBatch {
@@ -137,6 +148,7 @@ public:
         const void* bytes;
         size_t size;
     };
+    // Empty edits request exclusive, frozen entry removal for a counted detour.
     struct InlineBody {
         BodyPatch first, second;
         const std::atomic<uint32_t>* active;
@@ -257,6 +269,7 @@ private:
         std::vector<uint8_t>  original_bytes;
         std::vector<uint8_t>  pending_patch;
         const std::atomic<uint32_t>* body_active = nullptr;
+        bool has_body_edits = false;
         std::vector<std::pair<uint16_t, uint16_t>> insn_map; // stolen insn offset -> trampoline offset
         size_t                relocated_size = 0;
         void*                 trampoline_page = nullptr;

@@ -51,10 +51,28 @@ Slot* atlas_widget_slot(std::array<Slot, N>& slots, uint32_t id, uint32_t kind) 
     return available;
 }
 
+template <typename Runtime, typename Construct>
+void* atlas_construct_screen(Runtime& runtime, Construct construct) {
+    // Stock construction can refresh a tracker at a retired beacon's address.
+    runtime.instances = {};
+    runtime.has_widgets = false;
+    runtime.synced_generation = 0;
+    runtime.atlas_screen = nullptr;
+    return runtime.atlas_screen = construct();
+}
+
+template <typename Create, typename Attach>
+bool atlas_ensure_child(void*& child, bool& attached, Create create, Attach attach) {
+    if (!child) child = create();
+    if (child && !attached) attached = attach(child);
+    return attached;
+}
+
 template <typename Slot, typename Spawn, typename Hide>
 bool atlas_spawn_widget(Slot& slot, Spawn spawn, Hide hide) {
     bool attached = false;
-    if (guarded_access([&] { attached = spawn(); }) && attached) return true;
+    slot.initialized = guarded_access([&] { attached = spawn(); }) && attached;
+    if (slot.initialized) return true;
     hide(slot);
     slot.widget_id = 0;
     slot.pos_initialized = false;

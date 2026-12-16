@@ -1,3 +1,4 @@
+using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
@@ -8,10 +9,53 @@ namespace LocalExile.Client.Host.Tests;
 public sealed class AtlasWidgetServiceTests
 {
     [Fact]
+    public void HostDoesNotAdvertiseWidgetsInReleased172()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "NativeMods.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllLines(Path.Combine(root.FullName, "src", "LocalExile.Client.Host", "ClientHostRuntime.cs"));
+        int property = Array.FindIndex(source, line => line.Contains("public AtlasWidgetService AtlasWidgets", StringComparison.Ordinal));
+        Assert.True(property > 0);
+        Assert.DoesNotContain("1.7.2+", source[property - 1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void WidgetGuideRangeExcludesReleased172()
     {
         Assert.Equal(SdkVersion.Parsed > new Version(1, 7, 2) && SdkVersion.Parsed < new Version(2, 0, 0),
             SdkVersion.IsCompatible(">1.7.2 <2.0.0"));
+    }
+
+    private sealed class WidgetMod : IClientMod
+    {
+        public IAtlasWidgetService Widgets { get; private set; } = null!;
+        public void Load(IClientContext context) => Widgets = context.Game.AtlasWidgets;
+    }
+
+    [Fact]
+    public async Task ScopedWidgetsTrackOnlyLiveRegistrationsUntilUnload()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        host.Start();
+        var mod = new WidgetMod();
+        var loaded = host.Loader.LoadInProcessMod(new ClientModManifest("widgets", "Widgets", "1.0.0"), mod);
+        int baseline = loaded.TrackedDisposables.Count;
+        for (int i = 0; i < 5000; ++i)
+        {
+            using var counter = mod.Widgets.RegisterCounter(new AtlasCounterOptions("1"));
+            Assert.True(counter.IsRegistered);
+            mod.Widgets.RegisterBeacon(new AtlasBeaconOptions("A", "B")).Unregister();
+        }
+        Assert.Equal(baseline, loaded.TrackedDisposables.Count);
+        for (int i = 0; i < 32; ++i)
+            Assert.True(mod.Widgets.RegisterCounter(new AtlasCounterOptions("2")).IsRegistered);
+        Assert.False(mod.Widgets.RegisterBeacon(new AtlasBeaconOptions("A", "B")).IsRegistered);
+        Assert.Equal(baseline + 32, loaded.TrackedDisposables.Count);
+        await host.Loader.UnloadModAsync("widgets");
+        Assert.Empty(bridge.GetSimulatedAtlasWidgets());
     }
 
     [Fact]

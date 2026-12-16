@@ -3930,6 +3930,20 @@ int test_inline_hook_call_in_prologue_keeps_return_addresses() {
 
 #if defined(_WIN32)
 namespace {
+std::atomic<bool> entry_parked{false}, release_entry{false};
+std::atomic<uint32_t> entry_active{0}, original_calls{0};
+
+int NM_CALL parked_entry_detour(int x) {
+    entry_parked.store(true);
+    while (!release_entry.load()) {}
+    ++entry_active;
+    const auto orig = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_unanchored_slot).load());
+    const int result = orig ? orig(x) : -1;
+    if (orig) ++original_calls;
+    --entry_active;
+    return result;
+}
+
 struct PrologueFixture {
     nativemods::HookEngine engine;
     void*    code_page = nullptr;
@@ -3994,6 +4008,22 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
     spinner.join();
     CHECK(ok);
     CHECK(g_spin_bad.load() == 0);
+
+    // A caller has passed the entry jump but has not incremented the batch counter.
+    {
+        const HookEngine::InlineBody entry{{}, {}, &entry_active};
+        nm_hook_handle_t handle = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&parked_entry_detour),
+                                      &g_unanchored_slot, &handle, &entry) == NM_OK);
+        int result = 0;
+        std::thread caller([&] { result = reinterpret_cast<TailCheckFn>(f.code_page)(10); });
+        while (!entry_parked.load()) std::this_thread::yield();
+        const bool retained = entry_active.load() == 0 && f.engine.remove(handle) == NM_ERR_ALLOC_FAILED;
+        release_entry.store(true);
+        caller.join();
+        CHECK(retained && result == 17 && original_calls.load() == 1);
+        CHECK(f.engine.remove(handle) == NM_OK);
+    }
 
     // Deterministic variant: a suspended thread parked inside the stolen bytes. A failed install must leave its RIP
     // where it was; moving it into the trampoline would strand it there once the trampoline is freed.
@@ -10613,6 +10643,15 @@ int test_atlas_cluster_jewels() {
         attached.bind(&a, &b, [&] { ++adds; return true; });
         attached.bind(&a, &b, [&] { ++adds; return true; });
         CHECK(adds == 1);
+        attached.bind(&a, &a, [] { return false; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        CHECK(adds == 2);
+        CHECK(atlas_unspent_points(INT32_MIN, 1, 0) == 0);
+        CHECK(atlas_unspent_points(INT32_MAX, 0, 1) == 0);
+        CHECK(atlas_unspent_points(2, 0, -1) == 0);
+        CHECK(atlas_unspent_points(1, 1, 0) == 0);
+        CHECK(atlas_unspent_points(5, 3, 1) == 3);
 
         uint8_t flag = 7;
         void* owner = &a;
@@ -10807,6 +10846,26 @@ int test_atlas_central_widgets_registry_and_abi() {
     CHECK(nm_atlas_widgets_is_ready() == 0u);
     uninstall_atlas_widgets_patch(&engine);
 
+    for (int stop = 0; stop < 3; ++stop) {
+        HookStartup startup;
+        std::mutex mutex;
+        const auto epoch = startup.epoch;
+        HookBatch<1> batches[3];
+        int handles = 0;
+        auto remove = [&](auto) { --handles; return true; };
+        for (int i = 0; i < 3; ++i) {
+            if (i == stop) {
+                std::lock_guard lock(mutex);
+                ++startup.epoch;
+                for (auto& batch : batches) CHECK(batch.uninstall(remove, [] {}));
+            }
+            if (auto stage = startup.enter(mutex, epoch)) {
+                CHECK(batches[i].install([&](auto add) { ++handles; return add(42); }, remove, [] {}));
+            }
+        }
+        CHECK(handles == 0);
+        for (auto& batch : batches) CHECK(!batch.ready());
+    }
     {
         HookBatch<2> batch;
         int originals = 1, attempts = 0;
@@ -10827,8 +10886,25 @@ int test_atlas_central_widgets_registry_and_abi() {
         CHECK(batch.uninstall(remove, reset) && originals == 0 && attempts == 3);
     }
     {
-        struct Slot { uint32_t widget_id{}, kind{}; void* elem{}; int row{}; bool pos_initialized{}; };
+        struct Slot { uint32_t widget_id{}, kind{}; void* elem{}; int row{}; bool pos_initialized{}, initialized{}; };
         std::array<Slot, 64> slots{};
+        struct Screen {
+            std::array<Slot, 1> instances{};
+            bool has_widgets = true;
+            uint64_t synced_generation = 1;
+            void* atlas_screen = nullptr;
+        };
+        for (uint32_t id : {0u, 1u}) {
+            Screen old;
+            int recycled = 0;
+            old.instances[0] = {id, NM_ATLAS_WIDGET_BEACON, &recycled};
+            bool stock_refresh = false;
+            atlas_construct_screen(old, [&] {
+                stock_refresh = old.instances[0].elem != &recycled;
+                return &recycled;
+            });
+            CHECK(stock_refresh && old.atlas_screen == &recycled && !old.has_widgets);
+        }
         int children = 0, hidden = 0;
         auto* first = atlas_widget_slot(slots, 1, NM_ATLAS_WIDGET_BEACON);
         CHECK(first != nullptr);
@@ -10858,6 +10934,40 @@ int test_atlas_central_widgets_registry_and_abi() {
         atlas_reconcile_if_changed(synced, reconcile);
         atlas_reconcile_if_changed(synced, reconcile);
         CHECK(copies == 1);
+    }
+    for (int failure = 0; failure < 4; ++failure) {
+        struct Counter {
+            uint32_t widget_id = 1;
+            bool pos_initialized{}, initialized{}, attached{}, tip_attached{};
+            void* elem{};
+            void* tip{};
+        } slot;
+        int counter = 0, tooltip = 0, children = 0;
+        bool visible = false, retry = false;
+        auto spawn = [&] {
+            auto attach = [&](void*) {
+                if (!retry && failure == 0) return false;
+                ++children;
+                return true;
+            };
+            if (!atlas_ensure_child(slot.elem, slot.attached, [&] { return &counter; }, attach)) return false;
+            if (!retry && failure == 1) throw std::bad_alloc();
+            counter = 1;
+            if (!atlas_ensure_child(slot.tip, slot.tip_attached, [&] {
+                    return !retry && failure == 2 ? nullptr : &tooltip;
+                }, attach)) return false;
+            if (!retry && failure == 3) throw std::bad_alloc();
+            tooltip = 2;
+            visible = true;
+            return true;
+        };
+        auto hide = [&](auto&) { visible = false; };
+        CHECK(!atlas_spawn_widget(slot, spawn, hide));
+        CHECK(!slot.initialized && !slot.widget_id && !visible);
+        retry = true;
+        slot.widget_id = 1;
+        CHECK(atlas_spawn_widget(slot, spawn, hide));
+        CHECK(slot.initialized && visible && counter == 1 && tooltip == 2 && children == 2);
     }
     CHECK(atlas_counter_style_flags(0x80042u) == 0x42u);
     CHECK(atlas_beacon_sprite_offset(false) == 0x330u);
