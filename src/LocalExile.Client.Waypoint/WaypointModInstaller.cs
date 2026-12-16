@@ -1399,14 +1399,15 @@ public sealed class WaypointModInstaller
         for (int i = start; i < common; i++)
             prefix = string.IsNullOrEmpty(prefix) ? exactParts[i] : Path.Combine(prefix, exactParts[i]);
 
-        if (ExactTailExistsOnDisk(prefix, exactParts, common))
+        bool? exactExists = ExactTailExistsOnDisk(prefix, exactParts, common);
+        if (exactExists is null)
+            return null;
+        if (exactExists.Value)
             return exactPath;
-        if (ExactTailExistsOnDisk(prefix, lowerParts, common))
-            return lowerPath;
-        return null;
+        return ExactTailExistsOnDisk(prefix, lowerParts, common) == true ? lowerPath : null;
     }
 
-    private static bool ExactTailExistsOnDisk(string prefix, string[] parts, int startIndex)
+    private static bool? ExactTailExistsOnDisk(string prefix, string[] parts, int startIndex)
     {
         string current = prefix;
         for (int i = startIndex; i < parts.Length; i++)
@@ -1428,7 +1429,7 @@ public sealed class WaypointModInstaller
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return false;
+                return null;
             }
 
             if (match is null)

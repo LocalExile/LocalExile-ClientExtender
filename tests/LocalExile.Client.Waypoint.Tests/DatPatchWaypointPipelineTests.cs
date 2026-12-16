@@ -954,7 +954,8 @@ public sealed class DatPatchWaypointPipelineTests
             // and Mods/.../text.textpatch.json). Whole-path resolution must ignore them and still hit the
             // locked lowercase files.
             string hybridDir = Path.Combine(filesDir, "Mods", modId);
-            if (!Directory.Exists(hybridDir))
+            bool caseSensitive = !Directory.Exists(hybridDir);
+            if (caseSensitive)
             {
                 Directory.CreateDirectory(hybridDir);
                 File.WriteAllText(Path.Combine(hybridDir, "content.datpatch.json"), keptDat, new UTF8Encoding(false));
@@ -988,6 +989,49 @@ public sealed class DatPatchWaypointPipelineTests
             // After unlocking both, retry succeeds cleanly.
             Assert.True(installer.Uninstall(removedId, installRoot, options).RemovedClientDir);
             Assert.False(Directory.Exists(removedClientDir));
+
+            // On case-sensitive Unix, when the exact directory permits traversal (0100) but denies listing,
+            // enumeration is inconclusive and must fall back to reading the exact path directly rather than
+            // silently selecting the lowercase sibling.
+            if (!OperatingSystem.IsWindows() && caseSensitive)
+            {
+                Assert.True(installer.Install(removedPkg, installRoot, options).Succeeded);
+                string exactDat = Path.Combine(hybridDir, "Content.datpatch.json");
+                string exactText = Path.Combine(hybridDir, "Text.textpatch.json");
+                File.WriteAllText(exactDat, keptDat, new UTF8Encoding(false));
+                File.WriteAllText(exactText, keptText, new UTF8Encoding(false));
+
+                string permLedgerBefore = File.ReadAllText(ledgerPath);
+                string permRowMapPath = Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+                string permRowMapBefore = File.ReadAllText(permRowMapPath);
+
+                try
+                {
+                    File.SetUnixFileMode(hybridDir, UnixFileMode.UserExecute);
+                    using (new FileStream(exactDat, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+                    }
+                    Assert.Equal(permLedgerBefore, File.ReadAllText(ledgerPath));
+                    Assert.Equal(permRowMapBefore, File.ReadAllText(permRowMapPath));
+                    Assert.True(Directory.Exists(removedClientDir));
+
+                    using (new FileStream(exactText, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+                    }
+                    Assert.Equal(permLedgerBefore, File.ReadAllText(ledgerPath));
+                    Assert.Equal(permRowMapBefore, File.ReadAllText(permRowMapPath));
+                    Assert.True(Directory.Exists(removedClientDir));
+
+                    Assert.True(installer.Uninstall(removedId, installRoot, options).RemovedClientDir);
+                    Assert.False(Directory.Exists(removedClientDir));
+                }
+                finally
+                {
+                    File.SetUnixFileMode(hybridDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+            }
         }
         finally
         {
