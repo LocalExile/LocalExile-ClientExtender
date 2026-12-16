@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -9631,6 +9632,66 @@ int test_pre_area_pending_connection_selection_and_token_continuity() {
     // Clear active as well -> returns false cleanly.
     sock_a[off.write_open_off] = 0u;
     CHECK(!select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+
+    // 8. Poisoned / corrupt InstanceClient.state values (anything outside {2, 3}, e.g. freed heap 0xFEEEFEEE)
+    //    must be rejected on pending (falling back to active) and on active (returning false).
+    sock_a[off.write_open_off] = 1u;
+    sock_b[off.write_open_off] = 1u;
+    for (uint32_t bad_state : {0u, 1u, 4u, 0xFEEEFEEEu, 0xFFFFFFFFu}) {
+        set_u32(inst_b, off.state_off, bad_state);
+        CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+        CHECK(out_inst == inst_a.data());
+    }
+    set_u32(inst_a, off.state_off, 0xDDDDDDDDu);
+    CHECK(!select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    set_u32(inst_a, off.state_off, 3u);
+    set_u32(inst_b, off.state_off, 2u);
+
+    // 9. Unreadable / dangling cipher pointer must be rejected (SocketStream::Flush dereferences [cipher] vtable).
+    static const void* s_blocked_ptr = nullptr;
+    s_blocked_ptr = &fake_cipher_b;
+    auto reject_blocked_cipher = [](const void* p, size_t) -> bool {
+        return p != nullptr && p != s_blocked_ptr;
+    };
+    CHECK(select_live_connection_ptrs(app.data(), off, true, reject_blocked_cipher, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    s_blocked_ptr = nullptr;
+
+    // 10. Pointer+offset wraparound overflow near UINTPTR_MAX must return false without invoking readable().
+    static bool s_readable_called = false;
+    s_readable_called = false;
+    auto forbid_readable = [](const void*, size_t) -> bool {
+        s_readable_called = true;
+        return true;
+    };
+    void* near_max = reinterpret_cast<void*>(std::numeric_limits<uintptr_t>::max() - 0x10u);
+    CHECK(!select_live_connection_ptrs(near_max, off, true, forbid_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(!s_readable_called);
+
+    // Corrupt instance pointer near UINTPTR_MAX on pending falls back cleanly to active.
+    set_ptr(app, off.pending_instance_off, near_max);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    set_ptr(app, off.pending_instance_off, inst_b.data());
+
+    // Corrupt sock pointer near UINTPTR_MAX on pending falls back cleanly to active.
+    set_ptr(inst_b, off.sock_off, near_max);
+    CHECK(select_live_connection_ptrs(app.data(), off, true, always_readable, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_a.data());
+    set_ptr(inst_b, off.sock_off, sock_b.data());
+
+    // 11. Unreadable connect_stamp degrades gracefully to stamp=0 while still producing a non-zero token.
+    static const void* s_blocked_stamp = nullptr;
+    s_blocked_stamp = inst_b.data() + off.connect_stamp_off;
+    auto reject_stamp = [](const void* p, size_t) -> bool {
+        return p != nullptr && p != s_blocked_stamp;
+    };
+    CHECK(select_live_connection_ptrs(app.data(), off, true, reject_stamp, &out_inst, &out_sock, &out_stamp));
+    CHECK(out_inst == inst_b.data());
+    CHECK(out_sock == sock_b.data());
+    CHECK(out_stamp == 0ull);
+    CHECK(compute_live_connection_token(out_inst, out_sock, out_stamp) != 0ull);
+    s_blocked_stamp = nullptr;
 
     ++g_tests_passed;
     return 0;

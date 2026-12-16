@@ -462,6 +462,39 @@ public sealed class AddressLibraryTests
         bridge3.ActiveConnectionToken = 0x3002ul;
         host3.TickFrame();
         Assert.Equal(2, handshakes3);
+
+        // 7. Immediate reconnect within non-zero DisconnectDebounce after an unanswered pre-area attempt:
+        // must not fire Disconnected and must still send ClientHandshake immediately on the new token!
+        using var bridge4 = new SimulatedNativeBridge { SimulateConnectionLifecycle = true };
+        var handshakes4 = 0;
+        var disc4 = 0;
+        bridge4.OnOutgoingRulesetPacket = (_, payload) =>
+        {
+            var env = LocalExile.Client.Sdk.Protocol.MessageCodec.DecodeEnvelope(payload.Span);
+            if (env.MessageType == nameof(LocalExile.Client.Sdk.Protocol.ClientHandshake))
+            {
+                handshakes4++;
+            }
+        };
+        using var host4 = new ClientHostRuntime(bridge4, new ClientHostOptions
+        {
+            DisconnectDebounce = TimeSpan.FromSeconds(5),
+        });
+        host4.Lifecycle.Disconnected += _ => disc4++;
+        bridge4.ActiveConnectionToken = 0x4001ul;
+        host4.TickFrame();
+        Assert.Equal(1, handshakes4);
+        Assert.Null(host4.LastServerHandshake);
+
+        bridge4.ActiveConnectionToken = 0ul;
+        host4.TickFrame();
+        Assert.Equal(0, disc4);
+        Assert.True(host4.Lifecycle.IsConnected);
+
+        bridge4.ActiveConnectionToken = 0x4002ul;
+        host4.TickFrame();
+        Assert.Equal(0, disc4);
+        Assert.Equal(2, handshakes4);
     }
 
     private static readonly byte[] MockSymName = AllocatePinnedUtf8("frame.state_stack_pass_a_hook");

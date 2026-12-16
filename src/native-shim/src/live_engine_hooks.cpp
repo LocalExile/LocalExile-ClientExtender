@@ -16,6 +16,7 @@
 #include "readable_cache.hpp"
 #include <cstring>
 #include <cwchar>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -119,6 +120,16 @@ std::vector<uint8_t> encode_poe_raw_wire(uint16_t opcode, const uint8_t* payload
 std::atomic<bool>       g_startup_overlays_ready{true};
 std::mutex              g_startup_overlays_mutex;
 std::condition_variable g_startup_overlays_cv;
+
+const uint8_t* checked_ptr_add(const void* base, size_t offset, size_t width) noexcept {
+    if (!base || width == 0) return nullptr;
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(base);
+    constexpr uintptr_t kMaxAddr = std::numeric_limits<uintptr_t>::max();
+    if (offset > kMaxAddr - addr) return nullptr;
+    const uintptr_t field = addr + offset;
+    if (width > kMaxAddr - field) return nullptr;
+    return reinterpret_cast<const uint8_t*>(field);
+}
 
 #if defined(_WIN32)
 
@@ -255,12 +266,13 @@ struct ScopedFsReentrancyGuard {
 
 bool is_ptr_readable(const void* p, size_t len) {
     if (!p || len == 0) return false;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(p);
+    if (len > std::numeric_limits<uintptr_t>::max() - start) return false;
     MEMORY_BASIC_INFORMATION mbi{};
     if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0) return false;
     if (mbi.State != MEM_COMMIT) return false;
     const DWORD prot = mbi.Protect & 0xFFu;
     if (prot == PAGE_NOACCESS || (mbi.Protect & PAGE_GUARD) != 0) return false;
-    const uintptr_t start = reinterpret_cast<uintptr_t>(p);
     const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     return (start + len) <= end;
 }
@@ -1207,7 +1219,8 @@ bool resolve_live_connection_ptrs(nm_build_id_t build_id, uint64_t image_base, v
     if (app_global_addr == 0) return false;
     if (!readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(app_global_addr)), sizeof(void*))) return false;
 
-    void* app = *reinterpret_cast<void* const*>(static_cast<uintptr_t>(app_global_addr));
+    void* app = nullptr;
+    std::memcpy(&app, reinterpret_cast<const void*>(static_cast<uintptr_t>(app_global_addr)), sizeof(app));
     const LiveConnectionOffsets offsets = resolve_live_connection_offsets(build_id);
     return select_live_connection_ptrs(app, offsets, allow_pending, readable, out_instance, out_sock, out_connect_stamp);
 }
@@ -1226,6 +1239,7 @@ nm_status_t write_socket_bytes_locked(
         return NM_ERR_SYMBOL_NOT_FOUND;
     }
 
+    const LiveConnectionOffsets conn_offsets = resolve_live_connection_offsets(build_id);
     struct TxCtx {
         nm_build_id_t  build_id;
         uint64_t       image_base;
@@ -1237,6 +1251,9 @@ nm_status_t write_socket_bytes_locked(
         size_t         write_in_prog_off;
         size_t         threaded_off;
         size_t         srw_lock_off;
+        size_t         cipher_off;
+        size_t         write_open_off;
+        nm_status_t    write_status;
     } ctx{
         build_id,
         image_base,
@@ -1248,6 +1265,9 @@ nm_status_t write_socket_bytes_locked(
         resolve_offset_or(build_id, "network.socket.write_in_progress", 0x240u),
         resolve_offset_or(build_id, "network.socket.threaded_flag", 0x242u),
         resolve_offset_or(build_id, "network.socket.srw_lock", 0x248u),
+        conn_offsets.cipher_off,
+        conn_offsets.write_open_off,
+        NM_OK,
     };
 
     auto tx_fn = [](void* raw) -> int64_t {
@@ -1258,9 +1278,23 @@ nm_status_t write_socket_bytes_locked(
             !sock) {
             return -1;
         }
+
+        const uint8_t* wip_ptr  = checked_ptr_add(sock, c->write_in_prog_off, sizeof(uint8_t));
+        const uint8_t* thr_ptr  = checked_ptr_add(sock, c->threaded_off, sizeof(uint8_t));
+        const uint8_t* srw_ptr  = checked_ptr_add(sock, c->srw_lock_off, sizeof(SRWLOCK));
+        const uint8_t* ciph_ptr = checked_ptr_add(sock, c->cipher_off, sizeof(void*));
+        const uint8_t* open_ptr = checked_ptr_add(sock, c->write_open_off, sizeof(uint8_t));
+        if (!wip_ptr || !thr_ptr || !srw_ptr || !ciph_ptr || !open_ptr ||
+            !is_ptr_readable(wip_ptr, sizeof(uint8_t)) ||
+            !is_ptr_readable(thr_ptr, sizeof(uint8_t)) ||
+            !is_ptr_readable(srw_ptr, sizeof(SRWLOCK)) ||
+            !is_ptr_readable(ciph_ptr, sizeof(void*)) ||
+            !is_ptr_readable(open_ptr, sizeof(uint8_t))) {
+            return -1;
+        }
+
         using SocketWriteFn = void*(NM_CALL*)(void*, const void*, uint64_t);
         using SocketFlushFn = void(NM_CALL*)(void*, uint32_t, uint8_t);
-        auto sock_write = reinterpret_cast<SocketWriteFn>(static_cast<uintptr_t>(c->write_addr));
         auto sock_flush = reinterpret_cast<SocketFlushFn>(static_cast<uintptr_t>(c->flush_addr));
 
         auto* sbytes = static_cast<uint8_t*>(sock);
@@ -1269,9 +1303,44 @@ nm_status_t write_socket_bytes_locked(
 
         sbytes[c->write_in_prog_off] = 1;
         if (threaded) AcquireSRWLockExclusive(srw);
-        sock_write(sock, c->data, static_cast<uint64_t>(c->len));
+
+        // Re-check encryption & send-open state under the SRW lock to close the TOCTOU window.
+        void* cipher = nullptr;
+        std::memcpy(&cipher, sbytes + c->cipher_off, sizeof(cipher));
+        if (!cipher || sbytes[c->write_open_off] == 0u) {
+            if (threaded) ReleaseSRWLockExclusive(srw);
+            sbytes[c->write_in_prog_off] = 0;
+            return -1;
+        }
+
+        // Guard SocketStream::Write inside a nested exception wall so a game MSVC C++ throw
+        // (0xE06D7363, e.g. FUN_140dfa000 buffer overflow) or SEH fault never leaks the SRW lock
+        // or leaves write_in_progress latched on under MinGW VEH recovery.
+        struct WriteCallCtx {
+            uint64_t       write_addr;
+            void*          sock;
+            const uint8_t* data;
+            uint64_t       len;
+        } wctx{c->write_addr, sock, c->data, static_cast<uint64_t>(c->len)};
+        auto write_call = [](void* wraw) -> int64_t {
+            auto* wc = static_cast<WriteCallCtx*>(wraw);
+            auto sock_write = reinterpret_cast<SocketWriteFn>(static_cast<uintptr_t>(wc->write_addr));
+            sock_write(wc->sock, wc->data, wc->len);
+            return 0;
+        };
+        nm_exception_info_t write_ex{};
+        const nm_status_t write_st = invoke_guarded(write_call, &wctx, nullptr, &write_ex);
+
         if (threaded) ReleaseSRWLockExclusive(srw);
         sbytes[c->write_in_prog_off] = 0;
+
+        if (write_st != NM_OK) {
+            c->write_status = write_st;
+            return -2;
+        }
+        if (sbytes[c->write_open_off] == 0u) {
+            return -1;
+        }
 
         // SocketStream::Flush is self-locking — NEVER call while holding socket+0x248 SRW lock!
         sock_flush(sock, 0, 0);
@@ -1282,6 +1351,7 @@ nm_status_t write_socket_bytes_locked(
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(tx_fn, &ctx, &rc, &ex);
     if (st != NM_OK) return st;
+    if (rc == -2) return (ctx.write_status != NM_OK) ? ctx.write_status : NM_ERR_GAME_EXCEPTION;
     return (rc == 0) ? NM_OK : NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 }
 
@@ -1328,37 +1398,40 @@ bool select_live_connection_ptrs(
     if (out_connect_stamp) *out_connect_stamp = 0;
     if (!app || !readable) return false;
 
-    const auto* app_bytes = static_cast<const uint8_t*>(app);
-
     auto try_slot = [&](size_t slot_off) -> bool {
-        if (!readable(app_bytes + slot_off, sizeof(void*))) return false;
+        const uint8_t* slot_ptr = checked_ptr_add(app, slot_off, sizeof(void*));
+        if (!slot_ptr || !readable(slot_ptr, sizeof(void*))) return false;
         void* instance = nullptr;
-        std::memcpy(&instance, app_bytes + slot_off, sizeof(instance));
+        std::memcpy(&instance, slot_ptr, sizeof(instance));
         if (!instance) return false;
 
-        const auto* ib = static_cast<const uint8_t*>(instance);
-        if (!readable(ib + offsets.state_off, sizeof(uint32_t))) return false;
+        const uint8_t* state_ptr = checked_ptr_add(instance, offsets.state_off, sizeof(uint32_t));
+        if (!state_ptr || !readable(state_ptr, sizeof(uint32_t))) return false;
         uint32_t inst_state = 0;
-        std::memcpy(&inst_state, ib + offsets.state_off, sizeof(inst_state));
-        if (inst_state < 2u) return false; // 0 = init, 1 = disconnected; 2 = handshaking, 3 = in-area
+        std::memcpy(&inst_state, state_ptr, sizeof(inst_state));
+        if (inst_state != 2u && inst_state != 3u) return false; // 0 = init, 1 = disconnected; 2 = handshaking, 3 = in-area
 
-        if (!readable(ib + offsets.sock_off, sizeof(void*))) return false;
+        const uint8_t* sock_ptr = checked_ptr_add(instance, offsets.sock_off, sizeof(void*));
+        if (!sock_ptr || !readable(sock_ptr, sizeof(void*))) return false;
         void* sock = nullptr;
-        std::memcpy(&sock, ib + offsets.sock_off, sizeof(sock));
+        std::memcpy(&sock, sock_ptr, sizeof(sock));
         if (!sock) return false;
 
-        const auto* sb = static_cast<const uint8_t*>(sock);
-        if (!readable(sb + offsets.cipher_off, sizeof(void*))) return false;
+        const uint8_t* cipher_ptr = checked_ptr_add(sock, offsets.cipher_off, sizeof(void*));
+        if (!cipher_ptr || !readable(cipher_ptr, sizeof(void*))) return false;
         void* cipher = nullptr;
-        std::memcpy(&cipher, sb + offsets.cipher_off, sizeof(cipher));
-        if (!cipher) return false; // Wait for S->C 0x0011 StartEncryption before writing/advertising
+        std::memcpy(&cipher, cipher_ptr, sizeof(cipher));
+        // Wait for S->C 0x0011 StartEncryption (valid readable Salsa20 cipher object with vtable) before writing/advertising.
+        if (!cipher || !readable(cipher, sizeof(void*))) return false;
 
-        if (!readable(sb + offsets.write_open_off, sizeof(uint8_t))) return false;
-        if (sb[offsets.write_open_off] == 0u) return false;
+        const uint8_t* write_open_ptr = checked_ptr_add(sock, offsets.write_open_off, sizeof(uint8_t));
+        if (!write_open_ptr || !readable(write_open_ptr, sizeof(uint8_t))) return false;
+        if (*write_open_ptr == 0u) return false;
 
         uint64_t stamp = 0;
-        if (readable(ib + offsets.connect_stamp_off, sizeof(uint64_t))) {
-            std::memcpy(&stamp, ib + offsets.connect_stamp_off, sizeof(stamp));
+        const uint8_t* stamp_ptr = checked_ptr_add(instance, offsets.connect_stamp_off, sizeof(uint64_t));
+        if (stamp_ptr && readable(stamp_ptr, sizeof(uint64_t))) {
+            std::memcpy(&stamp, stamp_ptr, sizeof(stamp));
         }
 
         if (out_instance) *out_instance = instance;
